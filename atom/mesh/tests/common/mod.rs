@@ -266,7 +266,27 @@ impl AppTestContext {
 
 /// Helper function to create AppContext for tests
 pub async fn create_test_context(config: RouterConfig) -> (Arc<AppContext>, PreparePoolRuntime) {
-    let prepare_runtime = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
+    create_context(config, None, None).await
+}
+
+/// Helper function to create AppContext for tests with parser factories initialized
+pub async fn create_test_context_with_parsers(
+    config: RouterConfig,
+) -> (Arc<AppContext>, PreparePoolRuntime) {
+    create_context(
+        config,
+        Some(ReasoningParserFactory::new()),
+        Some(ToolParserFactory::new()),
+    )
+    .await
+}
+
+async fn create_context(
+    mut config: RouterConfig,
+    reasoning_parser_factory: Option<ReasoningParserFactory>,
+    tool_parser_factory: Option<ToolParserFactory>,
+) -> (Arc<AppContext>, PreparePoolRuntime) {
+    let prepare_runtime = multi_api::prepare_runtime(&mut config);
     let client = reqwest::Client::new();
 
     // Initialize rate limiter
@@ -312,94 +332,6 @@ pub async fn create_test_context(config: RouterConfig) -> (Arc<AppContext>, Prep
             .client(client)
             .rate_limiter(rate_limiter)
             .tokenizer_registry(Arc::new(TokenizerRegistry::new())) // tokenizer
-            .reasoning_parser_factory(None) // reasoning_parser_factory
-            .tool_parser_factory(None) // tool_parser_factory
-            .worker_registry(worker_registry)
-            .policy_registry(policy_registry)
-            .response_storage(response_storage)
-            .conversation_storage(conversation_storage)
-            .conversation_item_storage(conversation_item_storage)
-            .load_monitor(load_monitor)
-            .worker_job_queue(worker_job_queue)
-            .workflow_engines(workflow_engines)
-            .build()
-            .unwrap(),
-    );
-
-    // Initialize JobQueue after AppContext is created
-    let weak_context = Arc::downgrade(&app_context);
-    let job_queue = mesh::core::JobQueue::new(mesh::core::JobQueueConfig::default(), weak_context);
-    app_context
-        .worker_job_queue
-        .set(job_queue)
-        .expect("JobQueue should only be initialized once");
-
-    // Initialize typed workflow engines
-    use mesh::core::steps::WorkflowEngines;
-    let engines = WorkflowEngines::new(&config);
-    app_context
-        .workflow_engines
-        .set(engines)
-        .expect("WorkflowEngines should only be initialized once");
-
-    (app_context, prepare_runtime)
-}
-
-/// Helper function to create AppContext for tests with parser factories initialized
-pub async fn create_test_context_with_parsers(
-    config: RouterConfig,
-) -> (Arc<AppContext>, PreparePoolRuntime) {
-    let prepare_runtime = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
-    let client = reqwest::Client::new();
-
-    // Initialize rate limiter
-    let rate_limiter = match config.max_concurrent_requests {
-        n if n <= 0 => None,
-        n => {
-            let rate_limit_tokens = config
-                .rate_limit_tokens_per_second
-                .filter(|&t| t > 0)
-                .unwrap_or(n);
-            Some(Arc::new(TokenBucket::new(
-                n as usize,
-                rate_limit_tokens as usize,
-            )))
-        }
-    };
-
-    // Initialize registries
-    let tokenizer_registry = Arc::new(TokenizerRegistry::new());
-    let worker_registry = Arc::new(WorkerRegistry::new());
-    let policy_registry = Arc::new(PolicyRegistry::new(config.policy.clone()));
-
-    // Initialize storage backends (Memory for tests)
-    let response_storage = Arc::new(MemoryResponseStorage::new());
-    let conversation_storage = Arc::new(MemoryConversationStorage::new());
-    let conversation_item_storage = Arc::new(MemoryConversationItemStorage::new());
-
-    // Initialize load monitor
-    let load_monitor = Some(Arc::new(LoadMonitor::new(
-        worker_registry.clone(),
-        policy_registry.clone(),
-        client.clone(),
-        config.worker_startup_check_interval_secs,
-    )));
-
-    // Create empty OnceLock for worker job queue, workflow engines, and mcp manager
-    let worker_job_queue = Arc::new(OnceLock::new());
-    let workflow_engines = Arc::new(OnceLock::new());
-
-    // Initialize parser factories
-    let reasoning_parser_factory = Some(ReasoningParserFactory::new());
-    let tool_parser_factory = Some(ToolParserFactory::new());
-
-    let app_context = Arc::new(
-        AppContext::builder()
-            .prepare_pool(prepare_runtime.handle())
-            .router_config(config.clone())
-            .client(client)
-            .rate_limiter(rate_limiter)
-            .tokenizer_registry(tokenizer_registry)
             .reasoning_parser_factory(reasoning_parser_factory)
             .tool_parser_factory(tool_parser_factory)
             .worker_registry(worker_registry)

@@ -65,14 +65,18 @@
 //! one sends nothing on. A request answered with any other failure once its relay has
 //! gone to decode ends the run, naming the failure: decode would wait on the
 //! clock for it. So does a chunked prefill leg's failure with no stamp while
-//! its request is at its decode too ([`chunked_leg_failed`]).
+//! its request is at its decode too, and its decode leg's before or after its
+//! prefill's reply ([`chunked_leg_failed`]). A decode stream cut off before its
+//! request ends does too, on every dispatch ([`stream`]). A failure after its
+//! request ended or was cancelled ends no run.
 //!
 //! A dual dispatch sends both legs in the placing turn too, and a failure of
-//! either with no stamp ends the run. Its streamed prefill reply is held event
-//! by event on `relay` and sends nothing on ([`drained_stream`]). The decode
-//! events released before that reply's `[DONE]` are handled in their own turns
-//! but go on to traffic in the `[DONE]`'s: the router's join gives its client
-//! nothing earlier ([`join_prefill`]).
+//! either with no stamp ends the run as a chunked leg's does. Its streamed
+//! prefill reply is held event by event on `relay` and sends nothing on
+//! ([`drained_stream`]). The decode events released before that reply's
+//! `[DONE]` are handled in their own turns but go on to traffic in the
+//! `[DONE]`'s: the router's join gives its client nothing earlier
+//! ([`join_prefill`]).
 
 use std::{
     cell::RefCell,
@@ -720,11 +724,13 @@ pub async fn chunked_refused(response: Response, path: &str) -> Response {
     }
 }
 
-/// Under a chunked transfer: the failure `response` of `leg`, `prefill` or
-/// `decode`. One with no stamp, of a request still at both ([`Placed::also`]),
-/// ends the run, naming it: the other leg waits on the clock for KV that is
-/// never written or read. `response` as it is without the clock, when stamped,
-/// or once its request has ended or its prefill reply was drained.
+/// Under a chunked transfer or a dual dispatch: the failure `response` of
+/// `leg`, `prefill` or `decode`. One with no stamp ends the run, naming its
+/// request: a prefill's while the request is at its decode too
+/// ([`Placed::also`]), a decode's until the request ends. A frontend waits on
+/// the clock for it, or its client gets a failure the run did not simulate.
+/// `response` as it is without the clock, when stamped, or once its request
+/// has ended.
 pub async fn chunked_leg_failed(response: Response, leg: &str) -> Response {
     let (Some(lp), Ok(seq)) = (LP.get(), REQUEST.try_with(|h| h.borrow().seq)) else {
         return response;
@@ -732,15 +738,14 @@ pub async fn chunked_leg_failed(response: Response, leg: &str) -> Response {
     if stamped(&response).is_some() {
         return response;
     }
-    // Where its other leg still is.
+    // Where its other leg still is, or its decode once prefill has ended.
     let other = (lp.requests.lock().get_mut(&seq)).and_then(|at| {
-        let (channel, _, seq) = at.also.as_ref()?;
         // It holds a sender of the decode answer's body, read to its end below.
         at.join = None;
-        Some(match leg {
-            "prefill" => (channel.clone(), *seq),
-            _ => (at.channel.clone(), at.seq),
-        })
+        match leg {
+            "prefill" => at.also.as_ref().map(|(to, _, seq)| (to.clone(), *seq)),
+            _ => Some((at.channel.clone(), at.seq)),
+        }
     });
     let Some((channel, at)) = other else {
         return response;
@@ -1161,8 +1166,9 @@ fn event_stamp(event: &[u8], from: &str) -> Option<(usize, String)> {
 /// The decode stream, each event held until it is released and restamped for
 /// traffic. The terminal event drops `guard`, the decode load, before it
 /// counts as handled. A task of its own reads it to its end, so a client
-/// that hangs up loses only the forwarding. Without the clock: the stream
-/// as is, and the guard.
+/// that hangs up loses only the forwarding. A stream cut off before its
+/// request ends ends the run, naming it. Without the clock: the stream as is,
+/// and the guard.
 pub fn stream<S, G>(
     upstream: S,
     guard: G,
@@ -1188,22 +1194,35 @@ where
     drop(requests);
     tokio::spawn(async move {
         let (mut upstream, mut buf, mut guard) = (upstream.boxed(), Vec::new(), Some(guard));
+        let mut done = false;
         while let Some(event) = next_event(&mut upstream, &mut buf).await {
             let event = match event {
                 Ok(event) if event.ends_with(b"\n\n") => {
+                    done |= terminal(&event);
                     match lp.restamp(event, &mut guard, &from, request).await {
-                        Some(event) => Ok(event),
+                        Some(event) => event,
                         None => continue,
                     }
                 }
                 Err(error) => {
-                    // The client sees only a cut body; this names the cause.
-                    error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
-                    Err(error)
+                    let placed = request.filter(|r| lp.requests.lock().contains_key(r));
+                    match placed {
+                        // Its reply is whole, kept until its prefill ends ([`Join`]).
+                        Some(_) if done => {}
+                        Some(request) => fail(format!(
+                            "request {request} failed in its decode's stream from {from}: {error:?}"
+                        )),
+                        None => {
+                            // The client sees only a cut body; this names the cause.
+                            error!("router LP: request {request:?}'s stream from {from} failed: {error:?}");
+                            let _ = forward.send(Err(error));
+                        }
+                    }
+                    break;
                 }
-                rest => rest,
+                Ok(rest) => rest,
             };
-            let _ = forward.send(event.map(Bytes::from));
+            let _ = forward.send(Ok(event.into()));
         }
     });
     let forwarded = tokio_stream::wrappers::UnboundedReceiverStream::new(forwarded);

@@ -427,7 +427,7 @@ from compass.core.clock import (
     RunSummary,
 )
 from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
-from compass.core.clock_transport import MalformedMessage, connect, connect_here, serve
+from compass.core.clock_transport import MalformedMessage, serve
 from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
     AUTHORITY_FILE,
     STEP_TABLE_FILE,
@@ -509,8 +509,9 @@ INSTANCE_KEY = "compass_instance"
 RARE_FULL_GC_GEN2 = 1_000_000
 #: The interpreter's switch interval in an API server that hosts the clock
 #: authority: a thread serving the other LPs' requests waits for the lock at most
-#: this long, not CPython's 5 ms (jgong5/ATOM#5262).
-AUTHORITY_SWITCH_INTERVAL_S = 0.001
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262); 0.5 ms takes DPA4 c128
+#: 2.4 s below 1 ms, and 0.25 ms no further (jgong5/ATOM#5151).
+AUTHORITY_SWITCH_INTERVAL_S = 0.0005
 #: The tmpfs root of a run's `ids_dir`.
 IDS_ROOT = "/dev/shm"
 #: The run-file key that charges each forward its host segments plus its device time.
@@ -624,6 +625,7 @@ COMPASS_ONLY = {
         *("read_time", "read_perf_counter", "READERS", "_now_ns"),
         *("read_time_ns", "read_monotonic_ns", "read_perf_counter_ns"),
         *("_ns", "_clock_gettime", "_LP_CLOCKS", "_CPU_CLOCKS"),
+        *("_calendar", "_hook_calendar", "CALENDAR_READS"),
     },
     "../compass/core/zmq_shim.py": {
         *("_Socket", "_ChannelSocket", "_Context", "_AsyncSocket"),
@@ -1977,7 +1979,7 @@ def lmcache(block_tokens: int) -> None:
 
     _outlive_the_group_stop()
     run = spec()
-    rt = _runtime(LMCACHE, run)
+    rt = compass.engines.runtime(LMCACHE, run)
     rt.client_run_ended = lambda k: _hand_in(run, LMCACHE.name, rt.refusals, k)
     stations = _lmcache_stations(run)
     link = stations.pop("link")
@@ -2142,7 +2144,7 @@ def fabric_lp() -> None:
     _outlive_the_group_stop()
     run = spec()
     entry = fabric.check_entry(run)
-    rt = _runtime(FABRIC, run)
+    rt = compass.engines.runtime(FABRIC, run)
     store_entry = run.get(ENTRY_STORE) if entry.gets else None
     model = fabric.Model(
         entry.topology,
@@ -2193,7 +2195,7 @@ def mooncake_store(block_tokens: int) -> None:
     _outlive_the_group_stop()
     run = spec()
     entry = run[store.ENTRY]
-    rt = _runtime(MOONCAKE_STORE, run)
+    rt = compass.engines.runtime(MOONCAKE_STORE, run)
     served = {c.source.name for c in rt.table.channels_into(MOONCAKE_STORE)}
     # A pipeline's head stage is served; every stage's members plan a chunk.
     heads = {re.sub(r"-pp0$", "", n) for n in sorted(served)}
@@ -2408,26 +2410,20 @@ class _StoppingClock(clock.LPRuntime):
     stop, first ends every LP's run through the authority with a TAR to
     ``+inf``, carrying its send log, so each engine leaves its loop and hands
     in before the server closes the engines. A run a refusal ended, or whose
-    authority died, has nothing left to end."""
+    authority died, has nothing left to end: `frontend_done` raises the error
+    a signal's stop met there."""
 
     def end_run(self) -> None:
         if self.now != math.inf:
-            with contextlib.suppress(ClockAbort, MalformedMessage, OSError):
+            try:
                 self._ca_send(TAR, math.inf, math.inf)
                 while self.conn.recv()[0] != math.inf:  # up to its own +inf grant
                     pass
+            except ClockAbort:
+                pass
+            except (MalformedMessage, OSError) as e:
+                self._lost = e
         super().end_run()
-
-
-def _runtime(
-    lp: LpId, run: dict, member=None, cls=clock.LPRuntime, here=False
-) -> clock.LPRuntime:
-    """`lp`'s runtime on the run's clock; `here` when this process serves it."""
-    reach = connect_here if here else connect
-    table, _ = compass.engines.topology(run)
-    rt = cls(lp, table, reach(lp, run["clock_endpoint"], member))
-    clock.install(rt)
-    return rt
 
 
 @contextlib.contextmanager
@@ -2561,7 +2557,9 @@ def frontend(config):
     _launch_mooncake_store(config, run, side)
     _launch_fabric(config, run, side)
     # A co-hosting frontend reaches the authority in-process, with no socket.
-    rt = _runtime(lp, run, cls=_StoppingClock, here=authority is not None)
+    rt = compass.engines.runtime(
+        lp, run, cls=_StoppingClock, here=authority is not None
+    )
     rt.client_run_ended = lambda k: _frontend_hand_in(run, rt, k)
     from compass.engines.atom.run import metrics
 
@@ -2834,12 +2832,12 @@ def engine(config):
     if side == "P" and _member is not None and (pw := p_wake()) is not None:
         _p_wake_needs(wake, _offloads(config.kv_transfer_config, ENTRY_STORE))
         _p_wake_tick(pw)
-    # Set past the refusals above; a refusal in `_runtime` unsets it again, as
-    # `_named` does when the construction ends.
+    # Set past the refusals above; a refusal in `compass.engines.runtime`
+    # unsets it again, as `_named` does when the construction ends.
     name = lp.name if _member is None else f"{lp.name}.{_member}"
     os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
     try:
-        rt = _runtime(lp, run, _member, _PublishedClock)
+        rt = compass.engines.runtime(lp, run, _member, _PublishedClock)
     except BaseException:
         del os.environ[NOW_ENV]
         raise
@@ -5429,8 +5427,9 @@ def frontend_done(llm_engine) -> bool:
     hand in the frontend's refusals, at a stop with the signal that ended it.
     With the authority co-hosted, then write the step table and the run summary;
     at a stop, after the early end's writer, which has written its own if an LP
-    handed in before the stop, so the summary left counts every hand-in. A
-    recorded real run's served lines move into its record first (`_LineFile`)."""
+    handed in before the stop, so the summary left counts every hand-in. A stop
+    whose authority died hands in that error and raises it. A recorded real
+    run's served lines move into its record first (`_LineFile`)."""
     _move_line_files()
     rt = clock.installed()
     stop = None if rt is None else getattr(rt.loop, "stopped", None)
@@ -5438,7 +5437,12 @@ def frontend_done(llm_engine) -> bool:
         return False
     llm_engine.close()
     run = spec()
+    lost = None if stop is None else rt._lost
+    if lost is not None:
+        rt.refusals.append(f"ended:{rt.me.name} raised {lost!r}")
     _frontend_hand_in(run, rt, stopped=stop)
+    if lost is not None:
+        raise lost
     if _authority is not None:
         if stop is not None:
             _early_end.join()

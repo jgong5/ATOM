@@ -300,8 +300,8 @@ sequenceDiagram
 sends each request to both at once with one `bootstrap_room`. Under the run `get_kv_class`
 returns Compass's classes; SGLang's prefill and decode queues run as they are. At DP2 a
 side, scheduler-P below is prefill rank `bootstrap_room % 2`, the rank prefill's DP
-controller sends the request to and decode resolves, and scheduler-D the decode rank that
-round robin chose.
+controller sends the request to and decode resolves, and scheduler-D the decode rank its
+DP controller chose by the run file's `load_balance_method`, round robin by default.
 
 ```mermaid
 sequenceDiagram
@@ -610,7 +610,11 @@ returns at once, so a real run's modules are untouched. The shims behave as toda
 read of what time it is or how long something took takes it, the nanosecond forms in
 integer nanoseconds and `clock_gettime` for a wall or monotonic clock id; the CPU clocks
 (`process_time`, `thread_time`, the CPU-time clock ids) stay real, as host CPU time is
-not modelled.
+not modelled. The calendar reads `ctime`, `localtime`, `gmtime`, `asctime` and `strftime`
+take it as the current time when given none, or a `None` the standard one accepts, and
+convert a time they are given as the standard ones do. `install` refuses a global bound to
+one of the five itself (`from time import ctime`), and `datetime.date` stays the standard
+class.
 *Rejected:* replacing `sys.modules["time"]` for the process, which reaches every library
 loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 
@@ -618,7 +622,9 @@ loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 parses an engine's source tree and reports each real clock read that is outside the
 adapter's listed modules, or in a form the installer cannot reach (a default argument, a
 class attribute, `functools.partial`: the blind spots `clock_source.py` names), and not
-on the adapter's allow-list with its reason. It prints `UNHOOKED_TIME_READS=<n>`;
+on the adapter's allow-list with its reason. A calendar read counts when it is given no
+time, unless made through a listed module's `time`; `datetime.date.today` always counts.
+It prints `UNHOOKED_TIME_READS=<n>`;
 `tests/compass/test_clock_source_lint.py` keeps its checks over ATOM by calling it.
 *Rejected:* a runtime trap on real clock reads, which sees only the paths a run executes.
 
@@ -1145,10 +1151,12 @@ a worker.
 **DP2 a side.** A side's DP ranks are one instance's, behind its one frontend: atomesh
 sees one worker a side, and MoRI-IO already refuses `dp_aware` routing
 (`atom/mesh/src/config/validation.rs`). vLLM's producer `request_finished` states a
-`remote_dp_rank` and `remote_dp_size` with `remote_dp_rank_override`, and the decode rank
-frontend-D chose reads from that rank. v0.35.0 starts each DP rank of a dense model as
-rank 0 of 1, so both of Qwen3-8B's prefill ranks state 0 of 1, and the same ports
-([#5614](https://github.com/jgong5/ATOM/issues/5614)); Compass's stand-in adds the
+`remote_dp_rank` and `remote_dp_size` with `remote_dp_rank_override`, and its handshake
+and notify ports; the decode rank frontend-D chose reads from the rank they name. For a
+MoE model, `remote_dp_rank` names the prefill rank. For a dense model, the ports name it:
+v0.35.0 starts each of its DP ranks as rank 0 of 1, so both of Qwen3-8B's prefill ranks
+state 0 of 1, and the fork `jgong5/vllm` gives each rank its own ports
+([#5614](https://github.com/jgong5/ATOM/issues/5614)). Compass's stand-in adds the
 producer's own rank to the parameters and reads that one. atomesh's
 `atom/mesh/src/core/placement/backend/vllm_moriio.rs` `validate_decode_kv` accepts a DP
 size of one only; it is changed to accept a `remote_dp_rank` below `remote_dp_size`, with
@@ -1367,8 +1375,8 @@ routes `mooncake` and `moriio-write` through vLLM's push flows, which Compass do
 simulate.
 
 **The adapters.** `ADAPTER.kv_connector` (D133) is `compass.engines.vllm.kv` and
-`compass.engines.sglang.kv`. No fork edit is planned: the registry entry, `get_kv_class`
-and the worker are all reached from `compass`.
+`compass.engines.sglang.kv`. A simulated run needs no fork edit: the registry entry,
+`get_kv_class` and the worker are all reached from `compass`.
 
 **The cells.** Qwen3-8B, 1P1D, one MI308X node, the sides on separate GPUs, `kv_link`
 `intra_node` as `scripts/compass/parity_pd.sh` composes ATOM's, the MVP's aiperf
@@ -1510,7 +1518,7 @@ take an MI308X node.
 | D125 | Layers L0 core, L1 cost, L2 pricing, L3 engines, L4 tools; `artifacts` in L1 (Ruling on #4816, Q2); contracts `compass-layers`, `compass-no-atom` (direct imports), `compass-pricing-independent`, `compass-engines-independent` (Ruling on #4816), `compass-tools-acyclic` and `compass-drive-not-validate` in `pyproject.toml`, run by a test the task gate selects for any change under `compass/`, landed after the move with shrinking ignore lists, each class of their lines owned by a task. | 2026-12-14 (#4815) |
 | D126 | L0 takes the LP runtime, the engine-neutral event loop, the shims and run-file reading; `LPRuntime.observe` gives three lifecycle events, and ATOM's metrics sampler is one observer; the recording authority and its step table move to L0, ATOM keeping its summaries in a subclass, and an MVP run's authority is the process `python -m compass.tools.authority`. | 2026-12-14 (#4815) |
 | D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
-| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. Revised: the shim takes the nanosecond and `clock_gettime` reads of the wall and monotonic clocks too, the CPU clocks staying real. Revised: a `datetime` shim takes `datetime.datetime`'s current-time reads in a listed module. | 2026-12-14 (#4815); revised 2026-12-20 (#5171, [Ruling](https://github.com/jgong5/sglang/pull/1#issuecomment-7886839059)); revised 2026-12-23 (#5222) |
+| D128 | Clock hooks are installed at run time from each adapter's declared module list, revising `01` D1's change 2, D9's item 2 and D1's detector (3); `compass.tools.clock_scan` reports reads outside it; ATOM's plain clock reads move to the list, its semantic hooks stay and are listed; native clock reads get source changes. Revised: the shim takes the nanosecond and `clock_gettime` reads of the wall and monotonic clocks too, the CPU clocks staying real. Revised: a `datetime` shim takes `datetime.datetime`'s current-time reads in a listed module. Revised: the shim's calendar reads (`ctime`, `localtime`, `gmtime`, `asctime`, `strftime`) take the LP clock when given no time, and the scan reports such a read elsewhere and every `datetime.date.today`. | 2026-12-14 (#4815); revised 2026-12-20 (#5171, [Ruling](https://github.com/jgong5/sglang/pull/1#issuecomment-7886839059)); revised 2026-12-23 (#5222); revised 2026-12-25 (#5409) |
 | D129 | A dict registry and one `build_backend(run, deployment)` in L1, called at every construction site, with `Deployment` the engine facts a builder reads; `Module`, the shared roofline helpers and `StepFallbackBackend` move to L1; a run file may carry its readings in place of a store. | 2026-12-14 (#4815) |
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |

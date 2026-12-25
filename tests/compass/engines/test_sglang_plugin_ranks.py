@@ -3,21 +3,27 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """SGLang's plugin at TP2 and DP2: each manager's constructor hook wires its
 sockets to channels its LP holds in the adapter's topology, and a scheduler
-past TP rank 0 installs no runtime.
+past TP rank 0 installs no runtime. Under a load-aware dispatch method the
+ranks' loads cross real zmq sockets to the controller, on channels.
 
-SGLang is in no gate image, so the module the hooks read is a stand-in:
-`get_parallel` with the rank's coordinates.
+SGLang is in no gate image, so the modules the hooks read are stand-ins:
+`get_parallel` with the rank's coordinates, and the loads' address and shared
+memory reader.
 """
 
 import sys
 import types
 
 import pytest
+import zmq
 
 import compass.engines
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
 from compass.engines.sglang import plugin
+from tests.compass.clock.test_lp_runtime import FakeConn
 
 PORTS = types.SimpleNamespace(
     scheduler_input_ipc_name="ipc://request",
@@ -46,6 +52,11 @@ def sglang(monkeypatch):
         "sglang.srt.runtime_context": types.ModuleType("rc"),
     }
     modules["sglang.srt.runtime_context"].get_parallel = lambda: parallel
+    modules["sglang.srt.managers.load_snapshot"] = types.SimpleNamespace(
+        ShmLoadSnapshotReader=lambda path, dp_size: (path, dp_size),
+        _zmq_addr_for=lambda port_args: "ipc://load",
+        should_use_zmq=lambda: True,
+    )
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     return parallel
@@ -55,21 +66,18 @@ def sglang(monkeypatch):
 def runtimes(monkeypatch):
     """Each runtime a hook installs: its LP, socket kinds, and run start."""
     made = []
-
-    def runtime(lp, endpoints, run):
-        table, _ = compass.engines.topology(run)
-        rt = types.SimpleNamespace(me=lp, table=table, endpoints=dict(endpoints))
-        rt.started = False
-        rt.start_run = lambda: setattr(rt, "started", True)
-        made.append(rt)
-        return rt
-
-    monkeypatch.setattr(plugin, "_runtime", runtime)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
+    monkeypatch.setattr(clock, "install", made.append)
+    monkeypatch.setattr(LPRuntime, "start_run", lambda rt: setattr(rt, "started", True))
     return made
 
 
-def _run(dp: int) -> dict:
-    return {"engine": "sglang", "data_parallel_size": dp}
+def _run(dp: int, **more) -> dict:
+    return {
+        "engine": "sglang",
+        "data_parallel_size": dp,
+        "clock_endpoint": "tcp://127.0.0.1:1",
+    } | more
 
 
 def _construct(hook, manager):
@@ -136,3 +144,167 @@ def test_the_detokenizer_takes_every_rank_s_outputs(sglang, runtimes):
         "scheduler-dp0->detokenizer:output#dp0",
         "scheduler-dp1->detokenizer:output#dp1",
     }
+
+
+LOADS = {f"scheduler-dp{r}->controller:load#dp{r}" for r in (0, 1)}
+
+
+def test_a_load_aware_scheduler_names_the_address_of_its_loads(sglang, runtimes):
+    sglang.dp_size, sglang.dp_rank = 2, 1
+    run = _run(2, load_balance_method="total_requests")
+    _construct(plugin._lp(run, plugin._scheduler), object())
+    (rt,) = runtimes
+    assert rt.endpoints["ipc://load"] == "load#dp1"
+    assert _kinds(rt)["load#dp1"] == "scheduler-dp1->controller:load#dp1"
+
+
+def test_a_rank_s_loads_reach_the_controller_on_its_channel(
+    sglang, monkeypatch, tmp_path
+):
+    # More than the socket pair holds at zmq's default high-water marks.
+    burst = 3000
+    table, _ = compass.engines.topology(_run(2, load_balance_method="total_requests"))
+    addr, ch = f"ipc://{tmp_path}/load", "scheduler-dp1->controller:load#dp1"
+    arrival = table.channel(ch).lookahead_s
+    grant = (1.0, {ch: [(k, arrival) for k in range(burst)]})
+    controller = LPRuntime(LpId("controller"), table, FakeConn(grant))
+    monkeypatch.setattr(clock, "_installed", controller)
+    reader = types.SimpleNamespace()
+    plugin._load_reader(reader, addr, "shm", 2)
+    pull = reader._socket
+    plugin._controller_wired(
+        types.SimpleNamespace(
+            workers=[Socket(), Socket()], load_snapshot_reader=reader
+        ),
+        controller,
+    )
+    scheduler = LPRuntime(LpId("scheduler-dp1"), table, FakeConn())
+    scheduler.endpoints[addr] = "load#dp1"
+    monkeypatch.setattr(clock, "_installed", scheduler)
+    writer = types.SimpleNamespace()
+    plugin._load_writer(writer, addr, 2, 1, 0)
+    try:
+        assert set(pull.into) == LOADS and writer._socket.into == (ch,)
+        assert reader._shm_reader == ("shm", 2) and writer.publish_interval == 1
+        controller.start_run()
+        scheduler.start_run()
+        for k in range(burst):
+            writer._socket.send(b"load %d" % k, zmq.NOBLOCK)
+        with pytest.raises(zmq.Again):  # sent, and not yet released
+            plugin._recv(pull, zmq.NOBLOCK)
+        controller.next_event(2.0)
+        read = [plugin._recv(pull, zmq.NOBLOCK) for _ in range(burst)]
+        assert read == [b"load %d" % k for k in range(burst)]
+        with pytest.raises(zmq.Again):
+            plugin._recv(pull, zmq.NOBLOCK)
+    finally:
+        writer._socket.close()
+        pull.close()
+
+
+@pytest.mark.parametrize(
+    "tp_rank, writer, load, raises",
+    [
+        (0, types.SimpleNamespace(publish_counter=0), "load", False),
+        (0, types.SimpleNamespace(publish_counter=1), None, False),  # held back
+        (0, types.SimpleNamespace(publish_counter=0), None, True),  # not sent
+        (0, None, None, True),  # not built
+        (1, None, None, False),
+    ],
+)
+def test_a_load_a_rank_cannot_send_stops_it(sglang, tp_rank, writer, load, raises):
+    sglang.tp_rank = tp_rank
+    scheduler = types.SimpleNamespace(load_snapshot_writer=writer)
+
+    def publish():
+        return plugin._publish_load(lambda self, force: load, scheduler, force=True)
+
+    if raises:
+        with pytest.raises(RuntimeError, match="load did not reach the DP controller"):
+            publish()
+    else:
+        assert publish() == load
+
+
+def test_a_prefill_rank_s_unsent_load_does_not_stop_it(sglang):
+    loads = sys.modules["sglang.srt.managers.load_snapshot"]
+    loads.should_use_zmq = lambda: False
+    scheduler = types.SimpleNamespace(load_snapshot_writer=None)
+    assert plugin._publish_load(lambda self, force: None, scheduler) is None
+
+
+@pytest.mark.parametrize("fault", [None, "decode", "write", "read"])
+def test_a_load_the_controller_cannot_take_stops_it(sglang, fault):
+    slots = {}
+
+    def step(name):
+        if fault == name:
+            raise ValueError(name)
+
+    def decode(frame):
+        step("decode")
+        return types.SimpleNamespace(dp_rank=int(frame[:1]), reqs=int(frame[1:]))
+
+    def writer(path, dp_size, dp_rank):
+        def write(load):
+            step("write")
+            slots[dp_rank] = load
+
+        return types.SimpleNamespace(write=write)
+
+    loads = sys.modules["sglang.srt.managers.load_snapshot"]
+    loads.snapshot_decoder = types.SimpleNamespace(decode=decode)
+    loads.ShmLoadSnapshotWriter = writer
+    frames = [b"01", b"12", b"03"]
+
+    def recv(flags):
+        if not frames:
+            raise zmq.Again()
+        return frames.pop(0)
+
+    reader = types.SimpleNamespace(
+        _socket=types.SimpleNamespace(recv=recv),
+        _shm_path="shm",
+        dp_size=2,
+        _shm_writers={},
+        _shm_reader=types.SimpleNamespace(
+            read=lambda r: None if fault == "read" else slots[r]
+        ),
+    )
+    if fault is None:
+        plugin._poll_loads(reader)
+        assert {r: load.reqs for r, load in slots.items()} == {0: 3, 1: 2}
+        return
+    error = "does not read back from shm" if fault == "read" else fault
+    with pytest.raises((RuntimeError, ValueError), match=error):
+        plugin._poll_loads(reader)
+
+
+@pytest.mark.parametrize("load_aware", [True, False])
+def test_the_controller_drains_the_loads_each_pass_of_a_load_aware_method(
+    monkeypatch, load_aware
+):
+    ended = iter([False, False, True])
+    monkeypatch.setattr(clock, "idle", lambda deadline: next(ended))
+    parked = types.SimpleNamespace(wait=lambda: None)
+    monkeypatch.setattr(
+        plugin, "threading", types.SimpleNamespace(Event=lambda: parked)
+    )
+    passes = []
+
+    def recv(socket, flags):
+        passes.append("requests")
+        raise zmq.Again()
+
+    monkeypatch.setattr(plugin, "_sock_recv", recv)
+    plugin._controller_loop(
+        types.SimpleNamespace(
+            refresh_load_budget_on_dispatch=load_aware,
+            load_snapshot_reader=types.SimpleNamespace(
+                poll=lambda: passes.append("loads")
+            ),
+            soft_watchdog=types.SimpleNamespace(feed=lambda: None),
+            recv_from_tokenizer=None,
+        )
+    )
+    assert passes == (["loads", "requests"] if load_aware else ["requests"]) * 2

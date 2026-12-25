@@ -74,8 +74,10 @@ def test_the_client_sends_the_submission_s_headers_and_atom_keys_them_alike(
     assert done.returncode == 0, done.stdout + done.stderr
     sent = _headers(json.loads((tmp_path / "seen.json").read_text())[1])
 
-    # The submission's client sets the Dynamo header alone.
-    assert sent == _headers({DYNAMO: "1"})
+    # The submission's client, whose aiperf has no X-Session-Affinity, sets the
+    # Dynamo header alone.
+    off = {"AIPERF_HTTP_X_SESSION_AFFINITY_FROM_CORRELATION_ID": "false"}
+    assert sent == _headers({DYNAMO: "1"} | off)
     root, child = sent
     assert root == {
         "X-Request-ID": "r",

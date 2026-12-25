@@ -237,7 +237,7 @@ def test_every_collective_the_inventory_lists_on_torch_distributed_settles_first
     monkeypatch, tmp_path, collectives
 ):
     monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, data_parallel_size=2)))
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     monkeypatch.setattr(compass_run, "_member", None)
     monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setattr(utils, "LP_OF_RANK", None, raising=False)

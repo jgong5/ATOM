@@ -351,6 +351,7 @@ _IO = (
     "run does not price it"
 )
 _CPU = "host CPU time, which the run does not model"
+_DIFFUSION_FILE = f"names an output file of {_DIFFUSION}"
 _OFFSET = (
     "the offset of the wall clock from perf_counter, which calibrate_time_diff "
     "retakes as each request's time stats are made"
@@ -408,6 +409,13 @@ _KEPT_REAL = (
      _STAMP, 1),
     ("sglang/srt/observability/request_metrics_exporter.py", "write_record",
      "datetime.datetime.now", _STAMP, 1),
+    ("sglang/multimodal_gen/apps/ComfyUI_SGLDiffusion/utils.py", "get_image_path",
+     "time.strftime", _DIFFUSION_FILE, 1),
+    *(
+        (f"sglang/multimodal_gen/configs/sample/{name}.py", "_set_output_file_name",
+         "time.strftime", _DIFFUSION_FILE, count)
+        for name, count in (("kandinsky6_sr", 1), ("sampling_params", 2))
+    ),
     *(
         ("sglang/srt/observability/req_time_stats.py", "<module>", call, _OFFSET, 1)
         for call in ("time.time", "time.perf_counter")

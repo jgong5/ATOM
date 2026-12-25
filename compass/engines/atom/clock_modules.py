@@ -131,7 +131,12 @@ ALLOW_FILES: dict[str, str] = {
     "compass/engines/atom/drive/identity.py": (
         "a command's phase boundaries in run.json, and the clock pair that places "
         "its server's JIT compiles among its steps, which are wall and monotonic "
-        "time by definition; the tool process reads them, and no simulated time"
+        "time by definition, and when it saw the cards' PTL state change; the tool "
+        "process reads them, and no simulated time"
+    ),
+    "compass/engines/atom/drive/bundle.py": (
+        "when a bundle was exported, for its manifest; the export is a command of "
+        "its own, outside any simulated run"
     ),
     "compass/engines/atom/bench/measure.py": (
         "when measure steps published an entry, for the entry's provenance; the "
@@ -344,6 +349,8 @@ _KEPT_REAL = (
      "K9", _REPLACED_RUNNER, 2),
     ("atom/model_engine/model_runner.py", "_on_trace_ready", "time.time",
      "K9", _REPLACED_RUNNER, 1),
+    ("atom/model_engine/model_runner.py", "_on_trace_ready", "time.localtime",
+     "K9", _REPLACED_RUNNER, 1),
     ("atom/model_engine/model_runner.py", "_on_trace_ready", "time.monotonic",
      "K9", _REPLACED_RUNNER, 2),
     ("atom/model_engine/model_runner.py", "stop_profiler", "time.monotonic",
@@ -472,8 +479,11 @@ _KEPT_REAL = (
     ("atom/model_loader/expert_staging.py", "_ensure_staging", "time.perf_counter",
      "K9", _LOAD, 2),
     ("atom/model_loader/loader.py", "load_model", "time.perf_counter", "K9", _LOAD, 2),
-    ("atom/model_loader/loader.py", "_save_online_quant_info", "time.time_ns",
-     "K9", "names a file the loader writes at startup, before the simulated window", 1),
+    *(
+        ("atom/model_loader/loader.py", "_save_online_quant_info", call, "K9",
+         "names a file the loader writes at startup, before the simulated window", 1)
+        for call in ("time.strftime", "time.time_ns")
+    ),
     ("atom/model_loader/loading_core.py", "_load", "time.perf_counter",
      "K9", _LOAD, 8),
     ("atom/model_loader/weight_iterator.py", "_run", "time.perf_counter", "K9", _LOAD, 2),
@@ -504,6 +514,7 @@ _KEPT_REAL = (
             ("preload.py", "_hold_unused", "monotonic", 2),
             ("preload.py", "await_freed", "monotonic", 5),
             ("preload.py", "record_launch", "time", 1),
+            ("preload.py", "_spawn_daemon", "strftime", 1),
             ("session.py", "change_weights", "monotonic", 2),
             ("preload.py", "stop_daemon", "monotonic", 4),
             ("transport.py", "__init__", "monotonic", 3),

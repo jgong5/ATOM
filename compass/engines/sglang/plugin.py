@@ -11,7 +11,10 @@ data-parallel controller's, and each data-parallel rank's scheduler's, each
 wiring its sockets to its channels. A rank's schedulers past TP rank 0 open no
 socket and step on the input rank 0 broadcasts each pass, so they join its LP
 and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
-the scheduler and the controller idle on their LP's clock. A server of a
+the scheduler and the controller idle on their LP's clock. Under a load-aware
+dispatch method the ranks' loads reach the controller over SGLang's ZMQ
+transport, on channels, in place of its shared memory; a prefill server, whose
+controller reads no loads, keeps the shared memory. A server of a
 prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
 its transfer backend's classes are `kv`'s: each scheduler takes the KV messages
 the clock released after each intake, and idles no later than its next write's
@@ -53,6 +56,7 @@ REQUEST_JOBS = frozenset(
 #: a timer that does not keep the run alive.
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 
+LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
 )
@@ -137,6 +141,11 @@ def _install() -> None:
         MANAGERS + "data_parallel_controller.DataParallelController.event_loop",
         _controller_loop,
     )
+    if topology.load_aware(run):
+        replace(LOADS + "ZmqLoadSnapshotWriter.__init__", _load_writer)
+        replace(LOADS + "ZmqShmLoadSnapshotReader.__init__", _load_reader)
+        replace(LOADS + "ZmqShmLoadSnapshotReader._poll", _poll_loads)
+        around(MANAGERS + "scheduler.Scheduler.publish_load_snapshot", _publish_load)
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
@@ -168,12 +177,19 @@ def _side(run: dict) -> str:
 def _publish(run: dict):
     """SGLang's `publish`, which each process calls once its settings are
     resolved. The main process, whose role is ``tokenizer``, calls it before it
-    starts any other, so `check_server` refuses there."""
+    starts any other, so `check_server` refuses there, and there a load-aware
+    run picks the server's load transport, which the others inherit: by side, as
+    a prefill server's ZMQ loads would go to a socket on no channel."""
 
     def publish(orig, *args, role: str, **kwargs):
         context = orig(*args, role=role, **kwargs)
         if role == "tokenizer":
             check_server(run)
+            if topology.load_aware(run):
+                from sglang.srt.environ import envs
+
+                on_channels = topology.load_aware(run, _side(run))
+                envs.SGLANG_LOAD_SNAPSHOT_USE_ZMQ.set(on_channels)
         return context
 
     return publish
@@ -229,7 +245,7 @@ def check_server(run: dict) -> None:
             "topology is the run file's"
         )
     if dp > 1:
-        topology.check_dispatch(p.load_balance_method, side)
+        topology.check_dispatch(run, p.load_balance_method, side)
     if not get_serving().skip_server_warmup:
         raise ValueError(
             "the server's warmup request is no request of the run's traffic, "
@@ -258,18 +274,6 @@ def check_server(run: dict) -> None:
         kv.check(run)
 
 
-def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
-    """`lp`'s runtime, installed, with the channel kind of each socket address
-    in `endpoints`."""
-    from compass.core.clock_transport import connect
-
-    table, _ = compass.engines.topology(run)
-    rt = clock.LPRuntime(lp, table, connect(lp, run["clock_endpoint"]))
-    clock.install(rt)
-    rt.endpoints |= endpoints
-    return rt
-
-
 def _lp(run: dict, wiring, wired=lambda manager, rt: None):
     """A manager's constructor that installs its LP's runtime before it opens
     its sockets, and starts the run once they are open. `wiring(run,
@@ -281,7 +285,9 @@ def _lp(run: dict, wiring, wired=lambda manager, rt: None):
         named = wiring(run, port_args)
         if named is None:
             return orig(self, server_args, port_args, *args, **kwargs)
-        rt = _runtime(*named, run)
+        lp, endpoints = named
+        rt = compass.engines.runtime(lp, run)
+        rt.endpoints |= endpoints
         orig(self, server_args, port_args, *args, **kwargs)
         wired(self, rt)
         rt.start_run()
@@ -303,11 +309,17 @@ def _scheduler(run: dict, port_args):
     if p.tp_rank:
         return None
     r = p.dp_rank or 0
-    return LpId(topology.schedulers(run, _side(run))[r]), {
+    endpoints = {
         port_args.scheduler_input_ipc_name: f"request#dp{r}",
         port_args.detokenizer_ipc_name: f"output#dp{r}",
         port_args.tokenizer_ipc_name: f"reply#dp{r}",
     }
+    side = _side(run)
+    if topology.load_aware(run, side):
+        from sglang.srt.managers.load_snapshot import _zmq_addr_for
+
+        endpoints[_zmq_addr_for(port_args)] = f"{topology.LOAD}{r}"
+    return LpId(topology.schedulers(run, side)[r]), endpoints
 
 
 def _detokenizer(run: dict, port_args):
@@ -329,15 +341,111 @@ def _controller_wired(manager, rt: clock.LPRuntime) -> None:
     # A rank's socket is bound at an address SGLang draws as it starts the rank.
     for r, socket in enumerate(manager.workers):
         socket.wrap(rt, (clock.channel_of(rt, f"request#dp{r}"),))
+    loads = tuple(c for c in _into(rt) if f":{topology.LOAD}" in c)
+    if loads:
+        # Every rank's scheduler sends its loads to the one socket it binds.
+        manager.load_snapshot_reader._socket.wrap(rt, loads)
+
+
+def _load_socket(self, kind: int):
+    """The socket of `self`, an end of SGLang's ZMQ load transport, with SGLang's
+    options for a Unix socket but two. ``CONFLATE`` would cut a message to its
+    stamp, and a message dropped at a high-water mark would leave the controller
+    waiting for it."""
+    from compass.core import zmq_shim
+
+    self._zmq = zmq_shim
+    self._ctx = zmq_shim.Context.instance()
+    self._socket = self._ctx.socket(kind)
+    self._socket.setsockopt(zmq_shim.LINGER, 0)
+    self._socket.set_hwm(0)
+    return self._socket
+
+
+def _load_writer(self, endpoint, dp_size, dp_rank, publish_interval=1) -> None:
+    """`ZmqLoadSnapshotWriter.__init__` over `_load_socket`."""
+    import zmq
+
+    self.publish_interval = max(1, publish_interval)
+    self.publish_counter = 0
+    self.dp_size, self.dp_rank = dp_size, dp_rank
+    _load_socket(self, zmq.PUSH).connect(endpoint)
+
+
+def _load_reader(self, endpoint, shm_path, dp_size) -> None:
+    """`ZmqShmLoadSnapshotReader.__init__` over `_load_socket`."""
+    import zmq
+    from sglang.srt.managers.load_snapshot import ShmLoadSnapshotReader
+
+    _load_socket(self, zmq.PULL).bind(endpoint)
+    self._endpoint, self._shm_path, self.dp_size = endpoint, shm_path, dp_size
+    self._shm_reader = ShmLoadSnapshotReader(shm_path, dp_size)
+    self._shm_writers = {}
+
+
+def _publish_load(orig, self, force: bool = False):
+    """`Scheduler.publish_load_snapshot`, raising where SGLang only logs that the
+    rank's writer could not be built or its load not sent: the controller would
+    go on dispatching without it. A prefill server's controller reads no loads."""
+    from sglang.srt.managers.load_snapshot import should_use_zmq
+    from sglang.srt.runtime_context import get_parallel
+
+    load = orig(self, force)
+    writer = self.load_snapshot_writer
+    # A load SGLang holds back to a later step leaves the writer's count above 0.
+    if (
+        load is None
+        and should_use_zmq()
+        and not get_parallel().tp_rank
+        and (writer is None or not writer.publish_counter)
+    ):
+        raise RuntimeError(
+            "this rank's load did not reach the DP controller, which dispatches by "
+            'it: the log\'s "load snapshot" warning names the error'
+        )
+    return load
+
+
+def _poll_loads(self) -> None:
+    """`ZmqShmLoadSnapshotReader._poll`, raising where SGLang only logs a load it
+    could not decode or store: the controller would go on dispatching by the
+    rank's last one."""
+    import zmq
+    from sglang.srt.managers.load_snapshot import (
+        ShmLoadSnapshotWriter,
+        snapshot_decoder,
+    )
+
+    latest = {}
+    while True:
+        try:
+            load = snapshot_decoder.decode(_recv(self._socket, zmq.NOBLOCK))
+        except zmq.Again:
+            break
+        latest[load.dp_rank] = load
+    for r, load in latest.items():
+        if r not in self._shm_writers:
+            self._shm_writers[r] = ShmLoadSnapshotWriter(
+                self._shm_path, self.dp_size, r
+            )
+        self._shm_writers[r].write(load)
+        # SGLang's reader answers None for a slot it cannot open or decode.
+        if self._shm_reader.read(r) != load:
+            raise RuntimeError(
+                f"DP rank {r}'s load does not read back from {self._shm_path}"
+            )
 
 
 def _controller_loop(self) -> None:
     """`DataParallelController.event_loop`, which never blocks, with an idle
-    point on its LP's clock before each drain of the tokenizer's socket; after
-    the run it waits for the harness to stop it."""
+    point on its LP's clock before each drain of the tokenizer's socket, and of
+    the ranks' loads under a method that reads them; after the run it waits for
+    the harness to stop it."""
     import zmq
 
     while not clock.idle(lambda: math.inf):
+        if self.refresh_load_budget_on_dispatch:
+            self.load_snapshot_reader.poll()
         while True:
             self.soft_watchdog.feed()
             try:
@@ -348,17 +456,23 @@ def _controller_loop(self) -> None:
     threading.Event().wait()
 
 
-def _sock_recv(socket, flags: int = 0):
-    """`io_struct.sock_recv` on a channel's socket: a non-blocking read of a
-    socket that holds no released frame raises `zmq.Again`, as pyzmq's does."""
+def _recv(socket, flags: int = 0) -> bytes:
+    """pyzmq's `recv` on a channel's socket too: a non-blocking read of one that
+    holds no released frame raises `zmq.Again`."""
     import zmq
-    from sglang.srt.managers.io_struct import msgpack_decode
 
     if isinstance(socket, clock.WrappedSocket):
         if flags & zmq.NOBLOCK and not socket.poll(0):
             raise zmq.Again()
-        return msgpack_decode(socket.recv())
-    return msgpack_decode(socket.recv(flags=flags))
+        return socket.recv()
+    return socket.recv(flags=flags)
+
+
+def _sock_recv(socket, flags: int = 0):
+    """`io_struct.sock_recv` by `_recv`."""
+    from sglang.srt.managers.io_struct import msgpack_decode
+
+    return msgpack_decode(_recv(socket, flags))
 
 
 def _serve(orig, *args, **kwargs) -> None:
@@ -469,7 +583,8 @@ def _frontend(run: dict):
         side = _side(run)
         request = "request#dp0" if topology.dp_width(run, side) == 1 else "request"
         lp = LpId(topology.lp(FRONTEND.name, side))
-        rt = _runtime(lp, {port_args.scheduler_input_ipc_name: request}, run)
+        rt = compass.engines.runtime(lp, run)
+        rt.endpoints[port_args.scheduler_input_ipc_name] = request
         orig(self, server_args, port_args, *args, **kwargs)
         # The detokenizer's outputs and every DP rank's replies reach one socket.
         http = clock.channel_of(rt, "http")

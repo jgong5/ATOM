@@ -37,9 +37,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_lmcache_mp_scenario as scenario
 import zmq
 from aiter_stub import stubbed_aiter
-from test_vertical_slice import _run_file
+from test_lmcache_lp import lmcache_port  # noqa: F401  the lmcache_port fixture
+from test_vertical_slice import CONSTANT, NEEDS_A_RUN, _run_file, server_command
 
 from atom.model_engine.engine_core_protocol import EngineCoreRequestType
 from atom.model_engine.sequence import SequenceStatus
@@ -48,7 +50,7 @@ from compass.core import clock_transport, zmq_shim
 from compass.core import runtime as clock
 from compass.core.carriers import tracestate_with
 from compass.core.clock import NER, PARK, TAR, LpId, Released
-from compass.core.loop import CompassEventLoop
+from compass.core.loop import CompassEventLoop, charge
 from compass.core.runtime import LPRuntime, WrappedSocket
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.topology import single_engine_table
@@ -400,7 +402,7 @@ def test_an_engine_has_the_handler_it_set_aside_at_ready_back_as_it_leaves(
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
     monkeypatch.setattr(compass_run, "_member", None)
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setattr(clock, "settle_before_collectives", lambda: None)
     monkeypatch.setattr("atom.utils.distributed.utils.LP_OF_RANK", None, raising=False)
@@ -518,6 +520,161 @@ def test_a_frontend_whose_authority_dies_leaves_with_the_first_error(tmp_path, d
         frontend.take_grant()
     assert left.value.__context__ is None
     assert not frontend.in_run
+
+
+def _over_an_authority(
+    monkeypatch, tmp_path, lp=compass_run.FRONTEND, cls=compass_run._StoppingClock
+):
+    """`lp` in its run, installed, and the authority it asks, with its server."""
+    run = _run_file(tmp_path)
+    monkeypatch.setenv(compass_run.ENV, str(run))
+    ca = compass_run._RecordingAuthority(json.loads(run.read_text()))
+    server = clock_transport.serve(ca, "tcp://127.0.0.1:0")
+    conn = clock_transport.connect(lp, server.endpoint)
+    conn._server._sock.settimeout(10)
+    rt = cls(lp, TABLE, conn)
+    monkeypatch.setattr(clock, "_installed", rt)
+    rt.start_run()
+    return rt, ca, server
+
+
+@pytest.mark.parametrize("dies", ["before the stop", "before its answer"])
+def test_a_stop_whose_authority_dies_hands_in_the_error_and_raises_it(
+    monkeypatch, tmp_path, dies
+):
+    _, ca, server = _over_an_authority(monkeypatch, tmp_path)
+    if dies == "before the stop":
+        server.close()
+    else:
+        asked = threading.Event()
+        monkeypatch.setattr(ca, "on_request", lambda *_, **__: asked.set() or [])
+        threading.Thread(target=lambda: asked.wait(10) and server.close()).start()
+    loop = CompassEventLoop()
+    loop.stop_run(signal.SIGTERM)
+    loop.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as left:
+        compass_run.frontend_done(SimpleNamespace(close=lambda: None))
+    hand_in = tmp_path / compass_run.LP_FILE.format("frontend")
+    assert json.loads(hand_in.read_text()) == {
+        "refusals": [f"ended:frontend raised {left.value!r}"],
+        "stopped": "SIGTERM",
+    }
+
+
+def test_an_advance_whose_authority_died_ends_the_run_with_the_first_error(
+    monkeypatch, tmp_path
+):
+    frontend, _, server = _over_an_authority(monkeypatch, tmp_path)
+    server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as left:
+        frontend.advance_to(0.5)
+    assert left.value.__context__ is None
+    assert not frontend.in_run
+
+
+@pytest.mark.parametrize("then", ["charges", "idles"])
+@pytest.mark.parametrize("call", ["advance_to", "next_event"])
+def test_an_engine_that_swallowed_its_clock_error_leaves_with_that_error(
+    monkeypatch, tmp_path, call, then
+):
+    """ATOM's offload schedulers log what their tier lookup raised and go on: the
+    engine's next charge or idle point raises that same error, not a later one,
+    and an engine with nothing to charge does not go round its loop for ever."""
+    engine = compass_run.ENGINE
+    rt, _, server = _over_an_authority(monkeypatch, tmp_path, engine, LPRuntime)
+    server.close()
+    with pytest.raises(clock_transport.MalformedMessage, match="no reply") as first:
+        getattr(rt, call)(0.5)
+    with pytest.raises(clock_transport.MalformedMessage) as left:
+        if then == "charges":
+            clock.charge(SimpleNamespace(predicted_s=0.5))
+        for _ in range(3):  # passes of a loop that charges nothing
+            clock.idle(lambda: math.inf)
+    assert left.value is first.value
+
+
+@NEEDS_A_RUN
+def test_an_lmcache_mp_server_whose_authority_dies_in_a_lookup_leaves(
+    tmp_path, monkeypatch, lmcache_port  # noqa: F811
+):
+    """The authority is gone once the engine asks it for time inside a tier
+    lookup. ATOM's scheduler logs the lookup's error and goes on, and the engine
+    still leaves with that error, before the frontend's shutdown would kill it."""
+    monkeypatch.setattr(scenario, "BURST_S", 0.0)
+    args = [*scenario.ATOM_ARGS, "--no-enable_prefix_caching"]
+    machine = json.loads(scenario.CRS005.read_text())
+    scenario._publish(tmp_path, machine, args, lmcache_port)
+    law = {"lookup_s": [scenario.STATION_S, 0.0], "request_s": scenario.STATION_S}
+    law |= {"server": scenario._server(lmcache_port), "lookup_thread": False}
+    machine = json.loads((tmp_path / "machine.json").read_text())
+    log, ended = tmp_path / "server.log", []
+    with held_ports(2) as (clock_port, port):
+        endpoint = f"tcp://127.0.0.1:{clock_port}"
+        at = {"clock_endpoint": endpoint, "step_stub": CONSTANT}
+        run_file = _run_file(tmp_path, **at, machine=machine, lmcache=law)
+        run = json.loads(run_file.read_text())
+        ca = compass_run._RecordingAuthority(run)
+        served, real = clock_transport.serve(ca, endpoint), ca.on_request
+
+        def on_request(lp, kind, t, sent, *args, **kwargs):
+            if not ended and any(":lookup#" in ch for ch, *_ in sent):
+                ended.append(time.monotonic())
+                served._server._closed_at.set()  # no LP hears of another's close
+                threading.Thread(target=served.close).start()
+            return [] if ended else real(lp, kind, t, sent, *args, **kwargs)
+
+        monkeypatch.setattr(ca, "on_request", on_request)
+        args += ["--host", "127.0.0.1", "--server-port", str(port)]
+        args += ["--compass-clock-endpoint", endpoint]
+        env = os.environ | scenario._offload(lmcache_port)
+        env |= {"PYTHONPATH": str(TREE), "AITER_LOG_LEVEL": "WARNING"}
+        env["ATOM_SHUTDOWN_TIMEOUT_S"] = "60"  # past the bound on the exit below
+        command = server_command(args, run_file)
+        with log.open("w") as sink:
+            to = {"stdout": sink, "stderr": subprocess.STDOUT}
+            server = subprocess.Popen(
+                command, cwd=TREE, env=env, **to, start_new_session=True
+            )
+        late = threading.Timer(300, served.close)
+        late.start()
+        try:
+            requests = scenario.bodies(scenario.MODEL, 3, scenario.PREFIX_WORDS)
+            with pytest.raises(clock_transport.MalformedMessage):
+                scenario.Workload(requests, run, port, server).run()
+            assert ended, log.read_text()[-4000:]
+            assert server.wait(30)
+            print(f"left {time.monotonic() - ended[0]:.2f} s after its authority")
+        finally:
+            late.cancel()
+            served.close()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(server.pid, signal.SIGKILL)
+            server.wait()
+    assert "async lookup failed for request 0" in log.read_text()
+    first = clock_transport.MalformedMessage(
+        "the clock closed the connection with no reply"
+    )
+    left = json.loads((tmp_path / "lp-engine.json").read_text())
+    assert left["refusals"] == [f"ended:engine raised {first!r}"]
+
+
+def test_a_loop_whose_callback_met_a_dead_authority_leaves_with_its_error(
+    monkeypatch, tmp_path
+):
+    """asyncio reports the error the callback's charge raised and goes on: the
+    loop, whose run that ended, still raises it, not waits on wall time."""
+    _, _, server = _over_an_authority(monkeypatch, tmp_path)
+    loop = CompassEventLoop()
+    server.close()
+    loop.call_soon(charge, 0.5)
+    late = threading.Timer(10, loop.call_soon_threadsafe, [loop.stop])
+    late.start()
+    died = pytest.raises(clock_transport.MalformedMessage, match="no reply")
+    with died, contextlib.closing(loop):
+        try:
+            loop.run_until_complete(asyncio.sleep(1))
+        finally:
+            late.cancel()
 
 
 @pytest.mark.parametrize("held_by", ["a call naming a later round", "a park"])
@@ -707,21 +864,28 @@ def test_a_frontend_hands_in_what_a_stop_signal_after_the_run_s_end_cancelled(
     monkeypatch.setattr(clock, "_installed", None)
     frontend = LPRuntime(compass_run.FRONTEND, TABLE, None)
     after = {"signal": "SIGTERM", "cancelled": 2}
-    frontend.loop = SimpleNamespace(executor=SimpleNamespace(refusals=[]), after_end=after)
+    frontend.loop = SimpleNamespace(
+        executor=SimpleNamespace(refusals=[]), after_end=after
+    )
     compass_run._frontend_hand_in(run, frontend)
     compass_run._frontend_hand_in(run, frontend, 0)
     lp = compass_run.LP_FILE.format("frontend")
-    assert json.loads((tmp_path / lp).read_text()) == {"refusals": [], "teardown": after}
-    assert json.loads((tmp_path / compass_run.CLIENT_DIR.format(0) / lp).read_text()) == {
-        "refusals": []
+    assert json.loads((tmp_path / lp).read_text()) == {
+        "refusals": [],
+        "teardown": after,
     }
+    assert json.loads(
+        (tmp_path / compass_run.CLIENT_DIR.format(0) / lp).read_text()
+    ) == {"refusals": []}
 
 
 def test_an_lp_hands_in_the_frames_a_stop_cut_off_at_the_finish(monkeypatch, tmp_path):
     """The frames a stop's +inf grant left unreleased are named in the LP's
     hand-in at the finish (`CUT_OFF`), not at a client run's end."""
     run = {"bound_s": 100.0, "out_dir": str(tmp_path)}
-    store = LPRuntime(compass_run.ENGINE, TABLE, None)  # LP mooncake_store, as it hands in
+    store = LPRuntime(
+        compass_run.ENGINE, TABLE, None
+    )  # LP mooncake_store, as it hands in
     store.cut_off = [("engine-P-pp0->mooncake_store:transfer#dp0", 16036, 762.29)]
     monkeypatch.setattr(clock, "_installed", store)
     compass_run._hand_in(run, "mooncake_store", [])

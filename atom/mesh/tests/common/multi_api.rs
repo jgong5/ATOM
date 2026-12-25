@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use mesh::{
     app_context::AppContext,
     config::RouterConfig,
-    core::{BasicWorkerBuilder, Worker},
+    core::{prepare_pool::PreparePoolRuntime, BasicWorkerBuilder, Worker},
     routers::{http_router, RouterTrait},
     server::{build_app, AppState},
 };
@@ -34,6 +34,14 @@ impl Drop for Backend {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// Starts the preparation threads for `config`. On a busy host a request can wait
+/// longer than the default 250 ms for one and get a 504, so it may wait the whole
+/// preparation deadline.
+pub fn prepare_runtime(config: &mut RouterConfig) -> PreparePoolRuntime {
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
+    PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap()
 }
 
 pub fn request(path: &str, stream: bool) -> Value {
@@ -222,16 +230,13 @@ impl Backend {
     ) -> (
         Arc<AppContext>,
         Arc<dyn Worker>,
-        mesh::core::prepare_pool::PreparePoolRuntime,
+        PreparePoolRuntime,
     ) {
-        let config = RouterConfig {
+        let mut config = RouterConfig {
             disable_retries: true,
             ..Default::default()
         };
-        let prepare_runtime = mesh::core::prepare_pool::PreparePoolRuntime::new(
-            config.resolved_prepare_pool().unwrap(),
-        )
-        .unwrap();
+        let prepare_runtime = prepare_runtime(&mut config);
         let app = Arc::new(
             AppContext::from_config(config, 5, prepare_runtime.handle())
                 .await

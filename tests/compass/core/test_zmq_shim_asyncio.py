@@ -6,6 +6,7 @@ asyncio socket on a recorded address carries its channel, and its reads and
 poller wait on the LP clock, as vLLM's API server reads its engines' output."""
 
 import asyncio
+import fcntl
 import math
 import os
 import signal
@@ -212,6 +213,7 @@ def test_a_closed_asyncio_socket_leaves_no_wakeup_for_a_release(monkeypatch):
         pull.close(linger=0)
         pull.close(linger=0)
         assert pull not in rt.wakes
+        await asyncio.sleep(0)  # the loop closes the eventfd
         with pytest.raises(OSError):
             os.fstat(fd)
         rt.next_event(math.inf)  # releases the frame on OUT
@@ -232,10 +234,45 @@ def test_closing_under_a_pending_read_ends_it_cancelled(monkeypatch):
         read.cancel()
         with pytest.raises(asyncio.CancelledError):
             await read
-        await asyncio.sleep(0)  # pyzmq unwatches the closed fd
+        await asyncio.sleep(0)  # pyzmq unwatches the eventfd, then it closes
         return errors, pull in rt.wakes
 
     assert _closing(monkeypatch, FakeConn(), case) == ([], False)
+
+
+def test_a_descriptor_opened_after_a_close_under_a_pending_read_is_watched(
+    monkeypatch,
+):
+    async def case(pull, rt):
+        loop, old = asyncio.get_running_loop(), pull.wake.fd
+        spare = os.eventfd(0, os.EFD_NONBLOCK)
+
+        async def fires():
+            """The number of a new eventfd, the lowest free one from `old` up,
+            once the loop has seen a write to it."""
+            fd, seen = fcntl.fcntl(spare, fcntl.F_DUPFD, old), asyncio.Event()
+            loop.add_reader(fd, lambda: (os.eventfd_read(fd), seen.set()))
+            try:
+                os.eventfd_write(fd, 1)
+                await asyncio.wait_for(seen.wait(), 5)
+            finally:
+                loop.remove_reader(fd)
+                os.close(fd)
+            return fd
+
+        try:
+            read = pull.recv()
+            for _ in range(3):  # the read waits in pyzmq's poller
+                await asyncio.sleep(0)
+            assert not read.done()
+            pull.close(linger=0)
+            at_once, later = await fires(), await fires()
+            assert at_once > old == later
+            assert read.cancelled()
+        finally:
+            os.close(spare)
+
+    _closing(monkeypatch, FakeConn(), case)
 
 
 def test_a_blocking_read_is_refused_only_while_another_is_pending(monkeypatch):

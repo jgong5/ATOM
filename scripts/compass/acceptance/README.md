@@ -1,8 +1,8 @@
 # Compass acceptance scripts
 
-Each script checks one acceptance item of the engine-neutral refactor
-([topic 20](../../../atom/compass/design/20_engine_neutral_refactor.md#d135-the-acceptance-scripts))
-and ends with one line, exiting with the code that line prints.
+Each script but `engine_tests.sh` checks one acceptance item of the engine-neutral refactor
+([topic 20](../../../atom/compass/design/20_engine_neutral_refactor.md#d135-the-acceptance-scripts)).
+Each ends with one line, exiting with the code that line prints.
 
 ## `mvp_env.sh vllm|sglang`
 
@@ -130,10 +130,14 @@ same arguments; its `run1` is the simulated side. Then it serves Qwen3-8B for
 real on the GPUs `GPUS` names (`HIP_VISIBLE_DEVICES`, as many as the width)
 in `MVP_GPU_CONTAINER` (default `<MVP_CONTAINER>_gpu`), which `mvp_env.sh`
 makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
-`compass_harness` are uninstalled from it, so the engine and aiperf run as
-they ship and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
+`compass_harness` are uninstalled from it, so neither the engine nor aiperf
+loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker and the clock. The metrics are the ones
+sides differ only in the worker, the clock and a warm-up: before aiperf starts, the
+real SGLang server gets three short requests per DP rank, which build its attention
+kernels (about two minutes in a new container) and the Triton kernels that copy
+KV slot indices, and load the PyTorch kernels that sample with `top_k` and `top_p`:
+sort, clamp, min, max, bitwise and scatter. The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
 
@@ -146,6 +150,29 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 `DURATION_S` and `WAIT_S` are `mvp.sh`'s. `OUT` (default a new temporary
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
+
+## `engine_tests.sh`
+
+```
+MODEL=<Qwen3-8B dir> scripts/compass/acceptance/engine_tests.sh
+```
+
+Prints `ENGINE_TESTS_RC=<rc>`.
+
+It checks no acceptance item. It runs `tests/compass/engines/test_<engine>_*.py`
+for vLLM and for SGLang, each in its engine's image as `mvp_env.sh` starts it,
+which the CPU gate cannot do: no engine is installed there. The exit code is 0
+only when both engines ran and every test passed, with none skipped and at least
+one collected for each. A failure in one engine still runs the other. It
+removes the containers it started, also when TERM, INT or HUP stops it.
+
+Run it on a docker host, which needs no GPU, with access to github.com and PyPI
+and with both images or a registry to pull them from. `MODEL` holds `config.json`
+and the tokenizer files of `Qwen/Qwen3-8B` on Hugging Face, no weights, as
+regular files: the links of a Hub snapshot point outside the mount.
+
+Name a test that needs an engine `test_<engine>_*.py`. `test_engine_core_death.py`
+needs none and stays with the CPU gate.
 
 ## `roofline_nogpu.sh [--device D]`
 

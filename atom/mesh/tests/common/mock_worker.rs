@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     convert::Infallible,
     sync::{Arc, Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -22,6 +22,19 @@ use futures_util::stream::{self, StreamExt};
 use serde_json::json;
 use tokio::sync::RwLock;
 use uuid::Uuid;
+
+/// The listeners `pick_port` holds until the workers of those ports start.
+static RESERVED: Mutex<BTreeMap<u16, std::net::TcpListener>> = Mutex::new(BTreeMap::new());
+
+/// A port for a worker whose URL the config must name before the worker starts. It stays
+/// bound until then, so nothing else can take it.
+pub fn pick_port() -> u16 {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("no free port");
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    RESERVED.lock().unwrap().insert(port, listener);
+    port
+}
 
 /// Configuration for mock worker behavior
 #[derive(Clone)]
@@ -90,7 +103,11 @@ impl MockWorker {
     pub async fn start(&mut self) -> Result<String, Box<dyn std::error::Error>> {
         let config = self.config.clone();
         let requested_port = config.read().await.port;
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", requested_port)).await?;
+        let reserved = RESERVED.lock().unwrap().remove(&requested_port);
+        let listener = match reserved {
+            Some(listener) => tokio::net::TcpListener::from_std(listener)?,
+            None => tokio::net::TcpListener::bind(("127.0.0.1", requested_port)).await?,
+        };
         let port = listener.local_addr()?.port();
         config.write().await.port = port;
 

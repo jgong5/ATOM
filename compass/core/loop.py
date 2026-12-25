@@ -1689,6 +1689,10 @@ class CompassSelector(selectors.DefaultSelector):
     def select(self, timeout=None):
         loop, rt = self.loop, self.loop.rt
         if not rt.in_run:  # before the run, or after the +inf grant
+            if rt._lost is not None and loop.ended is None:
+                # The error that ended the run at a charge a callback made:
+                # asyncio reported it and went on, with no grant left to end on.
+                raise rt._lost
             ran = loop.executor.station is not None
             if rt.now == math.inf and loop.ended is None and ran:
                 # A stop's +inf grant answered a TAR the loop's own charge

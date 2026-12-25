@@ -359,38 +359,49 @@ class BackdatedEvent(ClockAbort):
 
 class Released(dict):
     """What a grant releases, ``{channel: [(seq, arrival)]}``, and as `ceiling`
-    the time below which its LP may advance on its own, or None."""
+    the time below which its LP may advance on its own, or None.
+
+    Each attribute is the class's default until a grant sets it on the
+    instance: one is made every grant, so it sets none (jgong5/ATOM#5151)."""
+
+    ceiling: float | None = None
+    # The ceiling without its cycle term, below which the LP answers its
+    # own TARs while its sends since the grant allow (`_replay`).
+    wide: float | None = None
+    # Under `PP_QUIET`, a downstream stage's: the essential horizon at the
+    # grant, at or below which a daemon deadline would be granted.
+    horizon: float | None = None
+    # A stop's ``+inf`` grant (`compass.engines.atom.run`'s authority): the run
+    # ended where a stop found it, not at the finish.
+    stopped: bool = False
 
     def __init__(self, released=(), /) -> None:
         super().__init__(released)
-        self.ceiling: float | None = None
-        # The ceiling without its cycle term, below which the LP answers its
-        # own TARs while its sends since the grant allow (`_replay`).
-        self.wide: float | None = None
-        # Under `PP_QUIET`, a downstream stage's: the essential horizon at the
-        # grant, at or below which a daemon deadline would be granted.
-        self.horizon: float | None = None
-        # A stop's ``+inf`` grant (`compass.engines.atom.run`'s authority): the run
-        # ended where a stop found it, not at the finish.
-        self.stopped = False
+
+
+_INF = math.inf
+#: An empty mapping to read in place of a missing entry (#5151). Every use only
+#: reads it (`get`, `values`); nothing may write it.
+_EMPTY: dict = {}
 
 
 def _seconds(value, finite: bool, what: str, *args) -> float:
     """`value` as seconds; `what.format(*args)` names it in the refusal, and is
     only formatted for one."""
     seconds = float(value)
-    if math.isnan(seconds) or seconds == -math.inf or (finite and seconds == math.inf):
-        kind = "a finite number" if finite else "a number"
-        raise ValueError(
-            f"{what.format(*args)} must be {kind} of seconds, got {value!r}"
-        )
-    return seconds
+    # Comparisons alone, NaN failing each: called a few times a request (#5151).
+    if -_INF < seconds < _INF or (seconds == _INF and not finite):
+        return seconds
+    kind = "a finite number" if finite else "a number"
+    raise ValueError(f"{what.format(*args)} must be {kind} of seconds, got {value!r}")
 
 
 def _by_arrival(ahead: dict, into: tuple) -> list:
     """The messages `ahead` holds, ``{channel: {seq: arrival}}``, as
     ``(arrival, k, n, channel, seq)``, least first: `channel` is ``into[k]``,
     and the message its ``n``-th."""
+    if not ahead:  # nothing ahead, as mostly: no generator to sort (#5151)
+        return []
     return sorted(
         (a, k, n, name, seq)
         for k, name in enumerate(into)
@@ -404,7 +415,8 @@ class ClockAuthority:
     `timeline`, when given, receives one ``record(lp, from, to, kind,
     recovered, released, sent)`` call per reply, in issue order: ``released``
     the ``(channel, seq, arrival)`` messages the reply released, ``sent`` those
-    logged by the requests it answers. `grants` counts each LP's finite grants
+    logged by the requests it answers, or none for a timeline whose
+    ``reads_sent`` is false. `grants` counts each LP's finite grants
     by name, its replayed steps included, and `requests_served` its calls;
     `diagnostics`, the stall diagnostics its serve side printed. `final_clocks`
     is every LP's clock just before the run finished, and ``None`` until it
@@ -868,14 +880,17 @@ class ClockAuthority:
                 f"{lp} sent TAR with daemon deadline {daemon}; only NER has one"
             )
         rounds = [_seconds(r, True, "a round {} asked", lp) for r in rounds]
-        ascending = all(a < b for a, b in zip([t, *rounds], rounds))
-        if rounds and (kind != TAR or not members or not ascending):
+        if rounds and (
+            kind != TAR
+            or not members
+            or not all(a < b for a, b in zip([t, *rounds], rounds))
+        ):
             raise ValueError(
                 f"{lp} asked {kind} rounds {[t, *rounds]}; only a member's TAR "
                 "asks later rounds, each past the one before"
             )
         log = self._catch_up(lp, steps, log, member)
-        owing = self._owing.get(lp, {}).get(member)
+        owing = self._owing.get(lp, _EMPTY).get(member)
         if owing is not None and owing[1]:
             raise ClockAbort(
                 f"{lp}: {member} sent {kind} before reporting the rounds "
@@ -901,7 +916,7 @@ class ClockAuthority:
                 f"{lp} asked for {asked} behind its own clock at {now}",
                 self.lp_table(),
             )
-        if kind != TAR and any(self._ahead.get(lp, {}).values()):
+        if kind != TAR and any(self._ahead.get(lp, _EMPTY).values()):
             raise ClockAbort(
                 f"{lp} asked {kind} with messages sent ahead of it unreached",
                 self.lp_table(),
@@ -929,7 +944,8 @@ class ClockAuthority:
                 self._floor.pop(lp, None)
             else:
                 self._floor[lp] = floor
-        if self.timeline is not None:
+        timeline = self.timeline
+        if timeline is not None and getattr(timeline, "reads_sent", True):
             self._sent[lp] += map(tuple, log)
         for name, at in promises:  # binding only the sends logged after them
             self._promise_on(lp, member, name, at)
@@ -1085,7 +1101,11 @@ class ClockAuthority:
                     continue
                 mine = {c: r for c, r in released.items() if self._owner[i][c] == m}
                 # A message for its handler to offer on goes at once.
-                woken = any(r for c, r in mine.items() if c in self._offering[i])
+                woken, offering = False, self._offering[i]
+                for c, r in mine.items():  # a loop, not a generator (#5151)
+                    if r and c in offering:
+                        woken = True
+                        break
                 held, at = self._parked[i].get(m), g
                 if held is not None:
                     self._hold(held, mine)
@@ -1147,7 +1167,8 @@ class ClockAuthority:
         channel = self._channels.channel(name)
         a = _seconds(arrival, True, "the arrival of {} seq {}", name, seq)
         expected = self._next_seq[name]
-        clock = self._clock_of(lp, member)
+        owing = self._owing.get(lp, _EMPTY).get(member)  # `_clock_of`, inline
+        clock = self._now[lp] if owing is None else owing[0]
         floor = clock + channel.lookahead_s
         if channel.source != lp:
             refusal = f"{lp} logged a send on {name}, whose sender is {channel.source}"
@@ -1231,12 +1252,14 @@ class ClockAuthority:
     def _clock_of(self, lp: LpId, member: str | None) -> float:
         """The clock `member` of `lp` sends at: its own while rounds granted
         ahead of it are unreported, else the LP's."""
-        owing = self._owing.get(lp, {}).get(member)
+        owing = self._owing.get(lp, _EMPTY).get(member)
         return self._now[lp] if owing is None else owing[0]
 
     def _n(self, j: LpId) -> float:
         if self._state[j] == RUNNING:  # no later than a member yet to report
-            return min([self._now[j], *(c for c, _ in self._owing.get(j, {}).values())])
+            return min(
+                [self._now[j], *(c for c, _ in self._owing.get(j, _EMPTY).values())]
+            )
         if self._state[j] == TAR:
             return min(self._target[j], self._offered(j))
         n, quiet = min(self._target[j], self._daemon[j]), math.inf
@@ -1251,11 +1274,12 @@ class ClockAuthority:
 
     def _offered(self, j: LpId) -> float:
         """The earliest unreleased message on an offering channel into `j`."""
-        pending = self._undelivered
-        return min(
-            (a for n in self._offering[j] for a in pending[n].values()),
-            default=math.inf,
-        )
+        pending, least = self._undelivered, math.inf
+        for n in self._offering[j]:  # loops, not a generator: a hot path (#5151)
+            for a in pending[n].values():
+                if a < least:  # noqa: PLR1730 - no call on a hot path
+                    least = a
+        return least
 
     def _row(self, i: LpId) -> tuple[tuple[LpId, float], ...]:
         nv = self._nv
@@ -1791,16 +1815,22 @@ class ClockAuthority:
         # past it that walks it would leave that arrival behind the LP's
         # clock. Its TAR is granted the arrival first, as without a ceiling.
         ceiling = min(ceiling, self._offered(i))
+        undelivered = self._undelivered
         for name in self._into[i] if ahead else ():
-            pending = self._undelivered[name]
+            pending = undelivered[name]
+            if not pending:  # as mostly (#5151)
+                continue
             early = [(seq, a) for seq, a in pending.items() if a < ceiling]
             for seq, _ in early:
                 del pending[seq]
             if early:
                 self._ahead.setdefault(i, {})[name] = dict(early)
                 released[name] += early
-        rest = [a for n in self._into[i] for a in self._undelivered[n].values()]
-        return min([ceiling, *rest])
+        for n in self._into[i]:  # what stays unreleased; loops on a hot path
+            for a in undelivered[n].values():
+                if a < ceiling:  # noqa: PLR1730 - no call on a hot path
+                    ceiling = a
+        return ceiling
 
     def _cycle_of(self, i: LpId, g: float) -> float:
         """`i`'s shortest cycle, or with wide ceilings the least over its
@@ -1815,11 +1845,14 @@ class ClockAuthority:
         for back, j, offering, name, tar_hop in self._returns[i]:
             if back >= best:  # each term below is no less than its `back`
                 break
+            # Through an LP in TAR that answers no sooner than LBTS(i): no term.
+            # Asked first, as most returns end here (jgong5/ATOM#5151).
+            through_tar = not offering and state[j] == TAR
+            if through_tar and tar_hop is None:
+                continue
             p = promise.get(name, -math.inf)
             term = back + (p - g if p > g else 0.0)
-            if not offering and state[j] == TAR:
-                if tar_hop is None:  # it answers no sooner than LBTS(i)
-                    continue
+            if through_tar:
                 term = max(term, self._nv[j] - g + tar_hop)
             if term < best:  # noqa: PLR1730
                 best = term
@@ -1836,14 +1869,19 @@ class ClockAuthority:
         replay each step after them; returns the rest of `log`."""
         if not steps:
             return log
+        # `_seconds`'s floats; the checks below are its refusals. A loop, not
+        # a generator, on this hot path (jgong5/ATOM#5151).
+        read, inf = [], math.inf
         try:
-            # `_seconds`'s floats; the checks below are its refusals.
-            read = [(kind, float(t), float(g), n) for kind, t, g, n in steps]
+            for kind, t, g, n in steps:
+                t, g = float(t), float(g)
+                if not (-inf < t and -inf < g < inf):
+                    read = None
+                    break
+                read.append((kind, t, g, n))
         except (TypeError, ValueError):
             read = None
-        if read is not None and all(
-            -math.inf < t and -math.inf < g < math.inf for _, t, g, _ in read
-        ):
+        if read is not None:
             steps = read
         else:
             try:
@@ -1860,20 +1898,27 @@ class ClockAuthority:
                 raise ClockAbort(
                     f"{lp} reported malformed steps: {malformed}", self.lp_table()
                 ) from malformed
-        ns = [n for *_, n in steps]
-        if any(type(n) is not int for n in ns) or not (
-            ns == sorted(ns) and 0 <= ns[0] and ns[-1] <= len(log)
-        ):
+        # Each step's log index an int, from 0 up, never down, to the log's end.
+        last, counted = 0, True
+        for *_, n in steps:
+            if type(n) is not int or n < last:
+                counted = False
+                break
+            last = n
+        if not counted or last > len(log):
             raise ClockAbort(
                 f"{lp} reported steps {steps} over a log of {len(log)}",
                 self.lp_table(),
             )
         k, recording = 0, self.timeline is not None
+        # A timeline that states `reads_sent` false is handed no sends, so none
+        # are kept for it: a hot path keeps a tuple a send (jgong5/ATOM#5151).
+        keeps_sent = recording and getattr(self.timeline, "reads_sent", True)
         if member is not None:
             for kind, t, to, n in steps:
                 for name, seq, arrival in log[k:n]:
                     self._register(lp, name, seq, arrival, member)
-                if recording:
+                if keeps_sent:
                     self._sent[lp] += map(tuple, log[k:n])
                 self._step_member(lp, member, kind, t, to)
                 k = n
@@ -1888,9 +1933,11 @@ class ClockAuthority:
         # that its sends since the grant allow (`_replay`).
         into, ceiling = self._into[lp], self._ceiling.get(lp, -math.inf)
         pending = self._undelivered
-        first = min(
-            (a for name in into for a in pending[name].values()), default=math.inf
-        )
+        first = math.inf  # loops, not a generator: a hot path (#5151)
+        for name in into:
+            for a in pending[name].values():
+                if a < first:  # noqa: PLR1730 - no call on a hot path
+                    first = a
         ahead = self._ahead.get(lp, {})
         order, q = _by_arrival(ahead, into), 0
         reach = order[0][0] if order else math.inf
@@ -1904,7 +1951,7 @@ class ClockAuthority:
                     back_at = float(arrival) + back[name]
                     if back_at < sent_min.get(lp, math.inf):
                         sent_min[lp] = back_at
-                if recording:
+                if keeps_sent:
                     self._sent[lp] += map(tuple, log[k:n])
                 k = n
             if t < math.inf and t > self._horizon:
@@ -2051,7 +2098,9 @@ class ClockAuthority:
 
     def _record(self, i: LpId, g: float, kind: str, recovered=False, released=()):
         """Hand the timeline `i`'s reply, with what it sent since its last one."""
-        sent, self._sent[i] = tuple(self._sent[i]), []
+        sent = ()
+        if getattr(self.timeline, "reads_sent", True):
+            sent, self._sent[i] = tuple(self._sent[i]), []
         self.timeline.record(i, self._now[i], g, kind, recovered, released, sent)
 
 

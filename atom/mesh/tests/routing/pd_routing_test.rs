@@ -12,7 +12,7 @@ use serde_json::json;
 use tower::ServiceExt;
 
 use crate::common::{
-    mock_worker::{HealthStatus, MockWorkerConfig, WorkerType},
+    mock_worker::{pick_port, HealthStatus, MockWorkerConfig, WorkerType},
     AppTestContext, TestWorkerConfig,
 };
 
@@ -23,15 +23,16 @@ mod pd_routing_tests {
     /// Test basic PD mode routing with prefill and decode workers
     #[tokio::test]
     async fn test_pd_mode_basic_routing() {
+        let [p0, p1, d0, d1] = [(); 4].map(|_| pick_port());
         let config = RouterConfig::builder()
             .prefill_decode_mode(
                 vec![
-                    ("http://127.0.0.1:19800".to_string(), None),
-                    ("http://127.0.0.1:19801".to_string(), None),
+                    (format!("http://127.0.0.1:{p0}"), None),
+                    (format!("http://127.0.0.1:{p1}"), None),
                 ],
                 vec![
-                    "http://127.0.0.1:19802".to_string(),
-                    "http://127.0.0.1:19803".to_string(),
+                    format!("http://127.0.0.1:{d0}"),
+                    format!("http://127.0.0.1:{d1}"),
                 ],
             )
             .power_of_two_policy(1)
@@ -51,11 +52,11 @@ mod pd_routing_tests {
             config,
             vec![
                 // Prefill workers
-                TestWorkerConfig::prefill(19800),
-                TestWorkerConfig::prefill(19801),
+                TestWorkerConfig::prefill(p0),
+                TestWorkerConfig::prefill(p1),
                 // Decode workers
-                TestWorkerConfig::decode(19802),
-                TestWorkerConfig::decode(19803),
+                TestWorkerConfig::decode(d0),
+                TestWorkerConfig::decode(d1),
             ],
         )
         .await;
@@ -90,12 +91,13 @@ mod pd_routing_tests {
     /// Test PD mode with round robin policy
     #[tokio::test]
     async fn test_pd_mode_round_robin() {
+        let [p0, d0, d1] = [(); 3].map(|_| pick_port());
         let config = RouterConfig::builder()
             .prefill_decode_mode(
-                vec![("http://127.0.0.1:19810".to_string(), None)],
+                vec![(format!("http://127.0.0.1:{p0}"), None)],
                 vec![
-                    "http://127.0.0.1:19811".to_string(),
-                    "http://127.0.0.1:19812".to_string(),
+                    format!("http://127.0.0.1:{d0}"),
+                    format!("http://127.0.0.1:{d1}"),
                 ],
             )
             .round_robin_policy()
@@ -112,9 +114,9 @@ mod pd_routing_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::prefill(19810),
-                TestWorkerConfig::decode(19811),
-                TestWorkerConfig::decode(19812),
+                TestWorkerConfig::prefill(p0),
+                TestWorkerConfig::decode(d0),
+                TestWorkerConfig::decode(d1),
             ],
         )
         .await;
@@ -154,12 +156,13 @@ mod pd_routing_tests {
     async fn test_pd_mode_with_failing_decode_worker() {
         use mesh::config::RetryConfig;
 
+        let [p0, d0, d1] = [(); 3].map(|_| pick_port());
         let config = RouterConfig::builder()
             .prefill_decode_mode(
-                vec![("http://127.0.0.1:19820".to_string(), None)],
+                vec![(format!("http://127.0.0.1:{p0}"), None)],
                 vec![
-                    "http://127.0.0.1:19821".to_string(),
-                    "http://127.0.0.1:19822".to_string(),
+                    format!("http://127.0.0.1:{d0}"),
+                    format!("http://127.0.0.1:{d1}"),
                 ],
             )
             .round_robin_policy()
@@ -182,15 +185,15 @@ mod pd_routing_tests {
         let ctx = AppTestContext::new_with_config(
             config,
             vec![
-                TestWorkerConfig::prefill(19820),
+                TestWorkerConfig::prefill(p0),
                 MockWorkerConfig {
-                    port: 19821,
+                    port: d0,
                     worker_type: WorkerType::Decode,
                     health_status: HealthStatus::Healthy,
                     response_delay_ms: 0,
                     fail_rate: 1.0, // Failing decode worker
                 },
-                TestWorkerConfig::decode(19822), // Healthy decode worker
+                TestWorkerConfig::decode(d1), // Healthy decode worker
             ],
         )
         .await;

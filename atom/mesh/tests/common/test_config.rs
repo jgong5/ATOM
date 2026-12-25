@@ -215,9 +215,9 @@ impl TestWorkerConfig {
         }
     }
 
-    /// Create multiple healthy workers with sequential ports
-    pub fn healthy_workers(start_port: u16, count: u16) -> Vec<MockWorkerConfig> {
-        (0..count).map(|i| Self::healthy(start_port + i)).collect()
+    /// Create multiple healthy workers, each on a port the OS picks
+    pub fn healthy_workers(count: usize) -> Vec<MockWorkerConfig> {
+        vec![Self::healthy(0); count]
     }
 
     /// Create an unhealthy worker config
@@ -295,10 +295,8 @@ mod tests {
 
     #[test]
     fn test_healthy_workers() {
-        let workers = TestWorkerConfig::healthy_workers(8000, 3);
+        let workers = TestWorkerConfig::healthy_workers(3);
         assert_eq!(workers.len(), 3);
-        assert_eq!(workers[0].port, 8000);
-        assert_eq!(workers[1].port, 8001);
-        assert_eq!(workers[2].port, 8002);
+        assert!(workers.iter().all(|w| w.port == 0));
     }
 }

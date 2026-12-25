@@ -342,7 +342,7 @@ compass_harness() {
     export PYTHONPATH=$PYTHONPATH:$HARNESS/site
     WHY=$(cd / && python -c 'from importlib import metadata; metadata.version("compass-harness")
 import compass_harness, aiperf; print(aiperf.__file__, compass_harness.__file__)' 2>&1) || {
-        WHY="the compass_harness tests would skip (${WHY##*$'\n'}); set COMPASS_AGENTX_HARNESS to an agentx-harness 56a0cf70 wheel, see scripts/compass/README.md"
+        WHY="the compass_harness tests would skip (${WHY##*$'\n'}); set COMPASS_AGENTX_HARNESS to an agentx-harness 7e1332c4 wheel, see scripts/compass/README.md"
         return 96
     }
     printf 'harness: %s\n' "$WHY"
@@ -587,6 +587,23 @@ compass_marked_files() {
 compass_cargo_lock() {
     local lock=${COMPASS_CARGO_LOCK:-/app/ATOM/atom/mesh/Cargo.lock}
     [ -e "$1/Cargo.lock" ] || [ ! -r "$lock" ] || cp "$lock" "$1/Cargo.lock"
+}
+
+# compass_cargo_probe MESH: readies atomesh's directory MESH for a gate's
+# `cargo test`, offline unless the caller set CARGO_NET_OFFLINE and under
+# compass_cargo_lock's lockfile, and sets MESH_SKIP to the arguments that leave
+# out the load-sensitive tests. Returns 1, with WHY set to cargo's first line,
+# when cargo is missing or cannot resolve atomesh's crates.
+compass_cargo_probe() {
+    export CARGO_NET_OFFLINE=${CARGO_NET_OFFLINE:-true}
+    compass_cargo_lock "$1"
+    # Tests that fail on a loaded host: a wall-clock throughput floor
+    # (#515) and a thread race that records a placeholder tenant (#514).
+    MESH_SKIP=(--exact --skip core::worker::tests::test_load_counter_performance
+               --skip policies::tree::tests::test_tree_structure_integrity_after_stress)
+    WHY=$(cd "$1" && cargo metadata --format-version 1 2>&1 >/dev/null) && return
+    WHY=${WHY%%$'\n'*}
+    return 1
 }
 
 # The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass

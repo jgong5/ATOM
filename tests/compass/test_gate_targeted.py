@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """`gate_targeted.sh` runs the test files a change adds or edits, as
-`gate_cpu.sh` runs them, and says so on one verdict line.
+`gate_cpu.sh` runs them, and the cargo tests an atom/mesh change is due, and
+says so on one verdict line.
 
 Each case runs the real script over a throwaway tree, built as
 `test_gate_cpu_verdict_through_pipe.py` builds its own, with a test file that
@@ -17,7 +18,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-from test_gate_cpu_mesh import BUILD, TIMED
+from test_gate_cpu_mesh import BUILD, CARGO, TARGETS, TIMED
 from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
@@ -68,7 +69,8 @@ def _run(root, *args, **env):
     clean = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("COMPASS_", "ATOM_COMPASS_")) and k != "ATOMESH"
+        if not k.startswith(("COMPASS_", "ATOM_COMPASS_"))
+        and k not in ("ATOMESH", "PYTEST_ADDOPTS")
     }
     clean["PATH"] = os.path.dirname(sys.executable) + os.pathsep + clean["PATH"]
     # A checkout above the temp dir must not make the bare tree look like git.
@@ -370,6 +372,108 @@ def test_only_a_selected_files_driver_run_skip_counts(tree, selected, gpu):
     assert out.stdout.splitlines()[-1] == "GATE_TARGETED_RC=0 PASSED"
 
 
+# A helper's skip line names the helper, which files the change did not select
+# call at module level too. What decides is whether a test of the file ran.
+@pytest.mark.parametrize(
+    "name, rc, args",
+    [
+        ("fixture", 98, []),
+        ("fixture", 98, ["--junitxml=own.xml"]),
+        ("module", 98, []),
+        ("two_lines", 98, []),
+        ("one_ran", 0, []),
+        ("xfail", 0, []),
+        ("package", 0, []),
+        ("ok", 0, []),
+    ],
+)
+def test_a_file_whose_every_test_skipped_for_a_gpu_is_not_run_here(
+    tree, name, rc, args
+):
+    helper = "import pytest\n\n\ndef need(what):\n    pytest.skip(what, allow_module_level=True)\n"
+    (tree / "tests" / "helper.py").write_text(helper)
+    head = "import pytest\nfrom helper import need\n\n\n"
+    asks = "@pytest.fixture\ndef stack():\n    need('needs a {}')\n\n\n"
+    test = "def test_stack(stack):\n    pass\n"
+    xfail = "@pytest.mark.xfail\ndef test_x():\n    assert False\n"
+    for stem, text in {
+        "fixture": head + asks.format("GPU: aiter probes one") + test,
+        "module": head + "need('needs a GPU: aiter probes one')\n",
+        "two_lines": SKIP.format("jq,\\nand a GPU"),
+        "one_ran": head + asks.format("GPU") + test + FILES["tests/test_ok.py"],
+        "xfail": head + asks.format("GPU") + test + xfail,
+        "package": head + asks.format("package") + test,
+    }.items():
+        (tree / "tests" / f"test_{stem}.py").write_text(text)
+    path = f"tests/test_{name}.py"
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=_changed(tree, path))
+    assert out.returncode == rc, out.stdout + out.stderr
+    assert (f"not run here: {path};" in out.stdout) == (rc == 98), out.stdout
+
+
+@pytest.mark.parametrize("skip", ["test", "module"])
+def test_a_checkout_under_a_directory_named_gpu_gives_no_gpu_skip(tmp_path, skip):
+    tree = _tree(tmp_path / "GPU" / "ATOM")
+    module = "import pytest\n\npytest.skip('needs jq', allow_module_level=True)\n"
+    text = SKIP.format("jq") if skip == "test" else module
+    (tree / "tests" / "test_jq.py").write_text(text)
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_jq.py"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 skipped" in out.stdout, out.stdout
+
+
+def test_each_skipped_file_is_named_from_its_own_processs_report(tree):
+    """`test_a.py` and `test_b.py` skip in two processes; `test_a2.py`, whose
+    name starts as `test_a.py`'s does, runs in a third."""
+    files = ["tests/test_a.py", "tests/test_a2.py", "tests/test_b.py"]
+    for name in files:
+        (tree / name).write_text(SKIP.format("a GPU"))
+    (tree / files[1]).write_text(FILES["tests/test_ok.py"])
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, *files))
+    assert out.returncode == 98 and "== process 3 of 3" in out.stdout, out.stdout
+    assert f"not run here: {files[0]} {files[2]};" in out.stdout, out.stdout
+
+
+EXIT = "import os\n\n\ndef test_exit():\n    os._exit(0)\n"
+
+
+@pytest.mark.parametrize(
+    "args, addopts",
+    [
+        ([], ""),
+        (["--junitxml=own.xml"], ""),
+        (["--junitxml=~/own.xml"], ""),
+        ([], "--junitxml=own.xml"),
+    ],
+    ids=["none", "argument", "tilde", "addopts"],
+)
+def test_an_old_report_is_not_read_for_a_process_that_wrote_none(tree, args, addopts):
+    (tree / "tests" / "test_exit.py").write_text(EXIT)
+    (tree / "own.xml").write_text("<testsuites />")
+    lst = _changed(tree, "tests/test_exit.py")
+    env = {"HOME": str(tree), "PYTEST_ADDOPTS": addopts}
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 94, out.stdout + out.stderr
+    assert (tree / "own.xml").read_text() == "<testsuites />"
+
+
+def test_another_processs_report_is_not_read_for_one_that_wrote_none(tree):
+    """The file run alone writes its report just before the other process."""
+    (tree / "tests" / "test_exit.py").write_text(EXIT)
+    alone = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
+    alone.write_text("tests/test_ok.py\n")
+    lst = _changed(tree, "tests/test_ok.py", "tests/test_exit.py")
+    out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst)
+    assert "1 passed" in out.stdout and (tree / "own.xml.alone1").exists(), out.stdout
+    assert out.returncode == 94, out.stdout + out.stderr
+
+
+def test_a_callers_report_that_cannot_be_written_fails_the_gate(tree):
+    lst = _changed(tree, "tests/test_ok.py")
+    out = _run(tree, "--junitxml=changed.txt/own.xml", COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 1, out.stdout + out.stderr
+
+
 @pytest.mark.parametrize("gpu", [False, True])
 def test_a_selected_files_cargo_skip_refuses_with_96(tree, gpu):
     env = {"ATOM_COMPASS_SLICE_MODEL": "/m"} if gpu else {}
@@ -627,6 +731,78 @@ def test_each_process_writes_its_own_junit_and_basetemp(tree, tmp_path):
     assert len(temps) == 2 and len(set(temps.values())) == 2, temps
 
 
+@pytest.mark.parametrize(
+    "alone, want",
+    [
+        (["tests/test_a.py"], {"": "bc", ".alone1": "a"}),
+        (
+            ["tests/sub/test_c.py", "tests/test_a.py"],
+            {"": "b", ".alone1": "c", ".alone2": "a"},
+        ),
+        ([SMOKE], {"": "bc", ".alone1": "a"}),
+    ],
+    ids=["listed", "two-listed", "smoke"],
+)
+def test_each_file_run_alone_writes_its_own_junit_and_basetemp(
+    tree, tmp_path, alone, want
+):
+    """`want` holds the tests in each report, by the suffix of its path."""
+    lst, ran = _recording(tree)
+    if alone == [SMOKE]:
+        _gpu(tree)
+        (tree / SMOKE).parent.mkdir()
+        (tree / RECORDED[0]).rename(tree / SMOKE)
+        _changed(tree, SMOKE, *RECORDED[1:])
+    else:
+        listed = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
+        listed.write_text("\n".join(alone) + "\n")
+    out = _run(
+        tree,
+        f"--junitxml={tmp_path / 'own.xml'}",
+        f"--basetemp={tmp_path / 'bt'}",
+        COMPASS_CHANGED_FILES=lst,
+        COMPASS_GATE_JOBS="1",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    got = {
+        f.name.removeprefix("own.xml"): "".join(
+            sorted(c.get("name")[-1] for c in ET.parse(f).iter("testcase"))
+        )
+        for f in tmp_path.glob("own.xml*")
+    }
+    assert got == want
+    assert len({m.read_text() for m in ran.iterdir()}) == len(want)
+
+
+@pytest.mark.parametrize(
+    "args, addopts, where",
+    [
+        (["--junitxml=~/own.xml"], "", "."),
+        (["--junit-xml", "$HOME/own.xml"], "", "."),
+        (["--junitxml", "own.xml"], "", "."),
+        ([], "--junitxml=own.xml", "."),
+        ([], "-q --junit-xml '~/own.xml'", "."),
+        (["--junitxml=own.xml"], "--junitxml=unused.xml", "."),
+        (["--junitxml=$DIR/own.xml"], "", "$HOME"),
+    ],
+    ids=["tilde", "variable", "space", "addopts", "addopts-tilde", "both", "nested"],
+)
+def test_a_callers_report_is_written_where_pytest_would_write_it(
+    tree, args, addopts, where
+):
+    """`$DIR` holds the text `$HOME`, which pytest does not expand again."""
+    lst, _ = _recording(tree)
+    env = {"HOME": str(tree), "DIR": "$HOME", "PYTEST_ADDOPTS": addopts}
+    env["COMPASS_GATE_JOBS"] = "2"
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    files = sorted(tree.rglob("*.xml*"))
+    own = tree / where / "own.xml"
+    assert files == [own, own.with_suffix(".xml.shard2")], files
+    cases = [c.get("name") for f in files for c in ET.parse(f).iter("testcase")]
+    assert sorted(cases) == ["test_a", "test_b", "test_c"], cases
+
+
 @pytest.mark.parametrize("jobs", ["0", "four"])
 def test_a_job_count_that_is_not_a_count_is_refused(tree, jobs):
     lst, ran = _recording(tree)
@@ -666,3 +842,85 @@ def test_two_processes_never_run_cargo_in_atom_mesh_at_once(tree, tmp_path):
         spans.setdefault(pid, []).append(int(at))
     first, second = sorted(spans.values())
     assert first[1] <= second[0], f"two processes built in atom/mesh at once: {spans}"
+
+
+MESH_DIR = "atom/mesh"
+LOADS = f"{MESH_DIR}/tests/compass_loads_test.rs"
+ROUTING = f"{MESH_DIR}/tests/routing_tests.rs"
+EXT_PROC = f"{MESH_DIR}/tests/ext_proc_tests.rs"
+PROBE = "true metadata --format-version 1"
+#: The load-sensitive tests gate_cpu.sh leaves out.
+SKIPS = TARGETS[TARGETS.index(" -- ") :]
+
+
+def _mesh(tree, *changed, metadata=0, test=0):
+    """Run the gate for `changed` on `tree` with an atom/mesh and a stand-in
+    cargo; the run and what the stand-in was called with."""
+    for name in (LOADS, ROUTING, EXT_PROC):
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("")
+    cargo = tree.parent / "bin" / "cargo"
+    cargo.parent.mkdir()
+    cargo.write_text(CARGO.format(metadata=metadata, test=test))
+    cargo.chmod(0o755)
+    out = _run(
+        tree,
+        COMPASS_CHANGED_FILES=_changed(tree, *changed),
+        PATH=os.pathsep.join(
+            [str(cargo.parent), os.path.dirname(sys.executable), os.environ["PATH"]]
+        ),
+    )
+    log = cargo.with_suffix(".log")
+    return out, log.read_text().splitlines() if log.exists() else []
+
+
+@pytest.mark.parametrize(
+    "changed, targets",
+    [
+        ([LOADS], "--test compass_loads_test"),
+        ([ROUTING, LOADS], "--test compass_loads_test --test routing_tests"),
+        ([f"{MESH_DIR}/src/lib.rs", LOADS], "--tests"),
+        ([f"{MESH_DIR}/tests/routing/cache.rs"], "--tests"),
+        (
+            [f"{MESH_DIR}/tests/gone_test.rs", f"{MESH_DIR}/tests/ext_proc_gone.rs"],
+            None,
+        ),
+        (["atom/x.py"], None),
+    ],
+    ids=["test", "two-tests", "source-and-test", "test-module", "deleted", "no-mesh"],
+)
+def test_a_mesh_change_runs_the_cargo_targets_its_paths_name(tree, changed, targets):
+    out, log = _mesh(tree, *changed, "tests/test_ok.py")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 passed" in out.stdout, out.stdout
+    assert log == ([PROBE, f"true test {targets}{SKIPS}"] if targets else []), log
+
+
+def test_a_failing_cargo_test_ends_the_run_before_pytest(tree):
+    out, _ = _mesh(tree, LOADS, "tests/test_ok.py", test=101)
+    assert out.returncode == 101, out.stdout + out.stderr
+    assert "stand-in output" in out.stdout and "pytest:" not in out.stdout, out.stdout
+
+
+@pytest.mark.parametrize("gpu", [False, True], ids=["cpu", "gpu"])
+def test_a_mesh_change_cargo_cannot_resolve_is_refused(tree, gpu):
+    if gpu:
+        _gpu(tree)
+    out, log = _mesh(tree, LOADS, "tests/test_ok.py", metadata=101)
+    assert out.returncode == 96, out.stdout + out.stderr
+    assert "nothing was run" in out.stdout.splitlines()[-1], out.stdout
+    assert log == [PROBE] and "pytest:" not in out.stdout, out.stdout
+
+
+@pytest.mark.parametrize("name", [EXT_PROC, f"{MESH_DIR}/src/ext_proc/mod.rs"])
+def test_an_ext_proc_change_exits_98_naming_it_after_the_rest_ran(tree, name):
+    out, log = _mesh(tree, name, LOADS, "tests/test_ok.py")
+    assert out.returncode == 98, out.stdout + out.stderr
+    assert log[1:] == [f"true test --test compass_loads_test{SKIPS}"], log
+    assert "1 passed" in out.stdout, out.stdout
+    assert f"not run here: {name};" in out.stdout.splitlines()[-1], out.stdout
+
+
+def test_an_ext_proc_change_alone_exits_98_with_no_cargo_run(tree):
+    out, log = _mesh(tree, EXT_PROC)
+    assert out.returncode == 98 and log == [], out.stdout + out.stderr
