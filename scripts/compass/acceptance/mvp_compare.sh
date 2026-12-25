@@ -46,6 +46,7 @@ if [ "$config" = pd ]; then
     case $layout in
     dp1dp2) sides=(tp1 dp2) ;;
     '') sides=(tp2 tp2) ;; # all four: as many GPUs as the widest takes
+    default*) sides=('') ;; # no pair starts by default: mvp_width's usage line
     *) sides=("$layout" "$layout") ;;
     esac
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"

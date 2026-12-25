@@ -166,8 +166,8 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank, `default.json` of a start with no
-other flag. Their `config.json`, sha256
+Qwen3-8B at 262144 tokens on one MI308X a rank, `default*.json` of starts
+with no flag but the width's. Their `config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 

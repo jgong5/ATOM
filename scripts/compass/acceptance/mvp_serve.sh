@@ -8,19 +8,21 @@
 # Sourced on the docker host (mvp_width alone) and in the engine's container.
 
 # mvp_width ENGINE CONFIG: sets width, the engine's flags for CONFIG, and dp
-# and tp; exits 2 with the caller's usage for a pair it does not name.
+# and tp; exits 2 with the caller's usage for a pair it does not name. vLLM is
+# eager with its extensible KV cache off, but for its default starts.
 # shellcheck disable=SC2034 # read by the caller
 mvp_width() {
     local eager=(--enforce-eager --no-enable-extensible-kv-cache)
+    [[ $2 != default* ]] || eager=()
     case $1:$2 in
-    vllm:default | sglang:tp1) width=() dp=1 tp=1 ;;
-    vllm:tp1) width=("${eager[@]}") dp=1 tp=1 ;;
-    vllm:tp2) width=("${eager[@]}" --tensor-parallel-size 2) dp=1 tp=2 ;;
-    vllm:dp2) width=("${eager[@]}" --data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    vllm:tp1 | vllm:default) width=("${eager[@]}") dp=1 tp=1 ;;
+    vllm:tp2 | vllm:default_tp2) width=("${eager[@]}" --tensor-parallel-size 2) dp=1 tp=2 ;;
+    vllm:dp2 | vllm:default_dp2) width=("${eager[@]}" --data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    sglang:tp1) width=() dp=1 tp=1 ;;
     sglang:tp2) width=(--tp-size 2) dp=1 tp=2 ;;
     sglang:dp2) width=(--dp-size 2) dp=2 tp=1 ;;
     *)
-        echo "usage: $0 vllm|sglang tp1|tp2|dp2${usage_pd:-}, or $0 vllm default" >&2
+        echo "usage: $0 vllm|sglang tp1|tp2|dp2${usage_pd:-}, or $0 vllm default|default_tp2|default_dp2" >&2
         exit 2
         ;;
     esac
