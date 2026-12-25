@@ -15,7 +15,7 @@ from pathlib import Path
 
 from blk import block
 
-PAGES = ("index", "internal")
+PAGE_NAMES = ("index", "internal")
 _ROW = re.compile(r"const ([A-Z][A-Z0-9_]*) = (?=[\{\[])")
 
 
@@ -40,7 +40,7 @@ def dump(value):
 
 def main(pages, data):
     data.mkdir(parents=True, exist_ok=True)
-    for page in PAGES:
+    for page in PAGE_NAMES:
         for name, value in rows((pages / f"{page}.html").read_text("utf-8")).items():
             (data / row_file(page, name)).write_text(dump(value), "utf-8")
             print(f"{page}.html {name} -> {row_file(page, name)}")

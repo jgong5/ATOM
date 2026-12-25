@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 from blk import block, put
-from split import PAGES, row_file, rows
+from split import PAGE_NAMES, row_file, rows
 
 
 def build_page(txt, values):
@@ -31,7 +31,7 @@ def build_page(txt, values):
 
 
 def main(data, pages):
-    texts = {page: (pages / f"{page}.html").read_text("utf-8") for page in PAGES}
+    texts = {page: (pages / f"{page}.html").read_text("utf-8") for page in PAGE_NAMES}
     want = {row_file(p, name): (p, name) for p, t in texts.items() for name in rows(t)}
     have = {f.name for f in data.glob("*.json")}
     refused = [
