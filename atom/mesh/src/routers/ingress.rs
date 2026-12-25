@@ -181,12 +181,49 @@ impl EndpointSpec {
     }
 
     async fn inference(State(state): State<Arc<AppState>>, request: Request) -> Response {
+        crate::compass_stamps::new_request(Self::stamped(state, request)).await
+    }
+
+    /// `handle`, its stages stamped for a Compass record (`compass_stamps`): `body`,
+    /// `resp` when its head is answered, and `end` when that is all of it.
+    async fn stamped(state: Arc<AppState>, request: Request) -> Response {
+        use crate::compass_stamps::{self, stage};
+        let span = compass_stamps::begin_wall();
+        let response = Self::handle(state, request, span).await;
+        if span.is_some() {
+            let (ids, status) = (compass_stamps::ids(), response.status().as_u16());
+            stage(span, "resp", 0, format_args!("{ids} st={status}"));
+            let streams = response.status().is_success()
+                && (response.headers().get(http::header::CONTENT_TYPE))
+                    .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"));
+            if !streams {
+                compass_stamps::end(span, format_args!("status={status}"));
+            }
+        }
+        response
+    }
+
+    async fn handle(
+        state: Arc<AppState>,
+        request: Request,
+        span: Option<crate::compass_stamps::Span>,
+    ) -> Response {
         let (parts, body) = request.into_parts();
         let path = parts.uri.path().to_owned();
         let body = match read_body(body, state.context.router_config.max_payload_size).await {
             Ok(body) => body,
             Err(error) => return error.response(&path),
         };
+        if span.is_some() {
+            let xrid = parts
+                .headers
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok());
+            let xrid = xrid.unwrap_or("-").replace([' ', '\t', '='], "_");
+            let (ids, size) = (crate::compass_stamps::ids(), body.len() as u64);
+            let fields = format_args!("{ids} path={path} xrid={xrid}");
+            crate::compass_stamps::stage(span, "body", size, fields);
+        }
         let envelope = match InferenceEnvelope::parse_for_routing(
             parts.uri,
             parts.headers,
@@ -478,12 +515,20 @@ impl InferenceEnvelope {
         Self::validate_headers(&headers)?;
         let deadline = app.prepare_pool.prepare_deadline();
         let pd = app.router_config.mode.is_pd_mode();
+        // The request's stamps (`compass_stamps`): its parses run on a pool thread.
+        let request = crate::compass_stamps::current();
+        let pooled = crate::compass_stamps::begin_wall();
         let parse = move || -> Result<Self, IngressError> {
             let started = Instant::now();
+            let span = crate::compass_stamps::begin();
             let parsed =
                 ParsedInference::parse(uri.path(), &body).map_err(IngressError::invalid)?;
+            let ids = crate::compass_stamps::Ids(request);
+            let size = body.len() as u64;
+            crate::compass_stamps::stage(span, "parse", size, format_args!("{ids}"));
             // Build the PD forwarding body during the first CPU job. Serializing
             // the typed routing view would discard backend-specific fields.
+            let span = crate::compass_stamps::begin().filter(|_| pd);
             let pd_body = if pd {
                 let mut pd_body = serde_json::from_slice(&body)
                     .map_err(|error: serde_json::Error| IngressError::invalid(error.to_string()))?;
@@ -492,6 +537,7 @@ impl InferenceEnvelope {
             } else {
                 None
             };
+            crate::compass_stamps::stage(span, "pdbody", size, format_args!("{ids}"));
             metrics::histogram!("mesh_prepare_stage_seconds", "stage" => "json_parse")
                 .record(started.elapsed().as_secs_f64());
             let metadata = parsed.metadata_with_text(false);
@@ -507,7 +553,8 @@ impl InferenceEnvelope {
                 routed: None,
             })
         };
-        app.prepare_pool
+        let parsed = app
+            .prepare_pool
             .submit(deadline, move |ctx| -> Result<Self, IngressError> {
                 let mut request = parse()?;
                 if let Some(routing) = routing {
@@ -524,7 +571,10 @@ impl InferenceEnvelope {
             })
             .await?
             .wait()
-            .await?
+            .await?;
+        let ids = crate::compass_stamps::ids();
+        crate::compass_stamps::stage(pooled, "pool", 0, format_args!("{ids}"));
+        parsed
     }
 
     /// Move the envelope through the job and result together.

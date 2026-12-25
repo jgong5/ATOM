@@ -24,6 +24,7 @@ use crate::atom_engine::grpc::{
     PrepareStructuredOutputRequest, PrepareStructuredOutputResponse,
 };
 use crate::atom_engine::wire::pb::SamplingParams;
+use crate::compass_stamps;
 use crate::core::Worker;
 use crate::routers::token_handle::engine_error::EngineError;
 
@@ -67,7 +68,21 @@ impl AtomCalls {
                 Ok(Box::pin(call.map_err(EngineError::Transport)?))
             }
             Self::Session(sessions) => {
+                let (span, rpc) = (
+                    compass_stamps::begin_wall(),
+                    request.structured_output.is_some(),
+                );
                 let (request, sampling) = prepare_structured_output(client, request).await?;
+                if span.is_some() {
+                    let (ids, leg, w) = (
+                        compass_stamps::ids(),
+                        worker.worker_type().as_str(),
+                        worker.url(),
+                    );
+                    let (inst, rpc) = (worker.base_url().trim_end_matches('/'), u8::from(rpc));
+                    let fields = format_args!("{ids} inst={inst} leg={leg} w={w} rpc={rpc}");
+                    compass_stamps::stage(span, "pso", 0, fields);
+                }
                 let stream = request.stream;
                 let (spec, prompt) = request::request_spec(request, sampling)?;
                 let submitted = sessions.submit(worker, spec, prompt, stream).await?;

@@ -13,6 +13,7 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use tracing::{debug, error, warn};
 
 use crate::{
+    compass_stamps,
     observability::metrics::{metrics_labels, MeshMetrics, StreamingMetricsParams},
     protocols::{
         chat::{ChatCompletionRequest, ChatCompletionStreamResponse},
@@ -59,21 +60,33 @@ pub fn process(stream: TokenHandle, ctx: ResponseContext, backend_label: &'stati
     let (tx, rx) = mpsc::unbounded_channel::<Result<Bytes, io::Error>>();
     let cfg = ChatStreamConfig { backend_label };
 
-    tokio::spawn(async move {
+    // The request's stamps (`compass_stamps`) go on in the task.
+    let (request, span) = (compass_stamps::current(), compass_stamps::begin_wall());
+    tokio::spawn(compass_stamps::as_request(request, async move {
         let result = tokio::select! {
             result = run_chat_stream(stream, ctx, chat_request, cfg, &tx) => result,
             // The client left: dropping the stream ends its call and frees its loads.
-            _ = tx.closed() => return,
+            _ = tx.closed() => {
+                compass_stamps::end(span, format_args!("status=499"));
+                return;
+            }
         };
+        let status = if result.is_ok() { 200 } else { 500 };
         if let Err(e) = result {
             let payload = json!({"error": {"message": e, "type": "internal_error"}});
-            let _ = tx.send(Ok(Bytes::from(format!("data: {}\n\n", payload))));
+            let error = format!("data: {}\n\n", payload);
+            compass_stamps::sse(error.len());
+            let _ = tx.send(Ok(Bytes::from(error)));
         }
-        let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n")));
-    });
+        compass_stamps::sse(DONE.len());
+        let _ = tx.send(Ok(Bytes::from(DONE)));
+        compass_stamps::end(span, format_args!("status={status}"));
+    }));
 
     build_sse_response(rx)
 }
+
+const DONE: &str = "data: [DONE]\n\n";
 
 async fn run_chat_stream(
     mut stream: TokenHandle,
@@ -158,6 +171,15 @@ async fn run_chat_stream(
 
     while let Some(item) = stream.next().await {
         let chunk = item.map_err(engine_error_to_string)?;
+        // This output's handling, stamped when the iteration ends (`compass_stamps`).
+        let _stamp = match &chunk {
+            TokenChunk::Partial { token_ids, .. } => {
+                compass_stamps::Entry::start(token_ids.len(), false)
+            }
+            TokenChunk::Complete { token_ids, .. } => {
+                compass_stamps::Entry::start(token_ids.len(), true)
+            }
+        };
         if is_first && ctx.dialect.opening_empty_delta {
             let first_chunk = ChatCompletionStreamResponse::builder(request_id, model)
                 .created(created)
@@ -365,7 +387,9 @@ async fn run_chat_stream(
             .build();
         let s =
             with_usage(&chunk).map_err(|e| format!("Failed to serialize finish chunk: {}", e))?;
-        tx.send(Ok(Bytes::from(format!("data: {}\n\n", s))))
+        let event = format!("data: {}\n\n", s);
+        compass_stamps::sse(event.len());
+        tx.send(Ok(Bytes::from(event)))
             .map_err(|_| "send finish".to_string())?;
     }
 
@@ -377,7 +401,9 @@ async fn run_chat_stream(
             .build();
         let s = with_usage(&usage_chunk)
             .map_err(|e| format!("Failed to serialize usage chunk: {}", e))?;
-        tx.send(Ok(Bytes::from(format!("data: {}\n\n", s))))
+        let event = format!("data: {}\n\n", s);
+        compass_stamps::sse(event.len());
+        tx.send(Ok(Bytes::from(event)))
             .map_err(|_| "send usage".to_string())?;
     }
 
@@ -641,6 +667,7 @@ fn send_bytes(
     buffer: &[u8],
     label: &'static str,
 ) -> Result<(), String> {
+    compass_stamps::sse(buffer.len());
     tx.send(Ok(Bytes::copy_from_slice(buffer)))
         .map_err(|_| format!("Failed to send {}", label))
 }

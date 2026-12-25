@@ -100,6 +100,7 @@ pub fn prepare_chat_with(
     sent: Option<&serde_json::Map<String, Value>>,
 ) -> Result<(GenerationPayload, ResponseContext), Response> {
     let started = std::time::Instant::now();
+    let prepared = crate::compass_stamps::begin();
     let model_id_str = model_id.as_deref().ok_or_else(|| {
         error!("model_id not set");
         error::internal_error("model_id_not_set", "model_id not set in request")
@@ -168,6 +169,7 @@ pub fn prepare_chat_with(
         }
         false => merged_template_kwargs(&body_ref, default_kwargs),
     };
+    let rendering = crate::compass_stamps::begin();
     let (text, rendered_opener) = match controls {
         Some(_) => chat_render::render_chat(&body_ref, sent, &*tokenizer, controls, None)
             .map(|(text, opener)| (text, Some(opener))),
@@ -175,14 +177,21 @@ pub fn prepare_chat_with(
             .map(|processed| (processed.text, None)),
     }
     .map_err(|e| error::bad_request("process_messages_failed", e))?;
+    // The request's stamps (`compass_stamps`): the rendered prompt's bytes, its tokens.
+    let ids = crate::compass_stamps::ids();
+    let size = text.len() as u64;
+    crate::compass_stamps::stage(rendering, "render", size, format_args!("{ids}"));
     let processed = ProcessedMessages {
         text,
         stop_sequences: body_ref.stop.clone(),
     };
+    let encoding_span = crate::compass_stamps::begin();
     let encoding = tokenizer
         .encode(&processed.text, false)
         .map_err(|e| error::internal_error("tokenization_failed", format!("{}", e)))?;
     let token_ids = encoding.token_ids().to_vec();
+    let tokens = token_ids.len() as u64;
+    crate::compass_stamps::stage(encoding_span, "tok", tokens, format_args!("{ids}"));
 
     let tool_constraints = match (body_ref.tools.as_ref(), dialect.forced_tool_choice) {
         (Some(tools), ForcedToolChoice::RouterJsonSchema) => {
@@ -224,6 +233,11 @@ pub fn prepare_chat_with(
         tool_constraints,
         structured_output,
     );
+    // The id each leg's RequestSpec carries as its external_request_id names the
+    // request's later stamps.
+    crate::compass_stamps::named(&request_id);
+    let ids = crate::compass_stamps::ids();
+    crate::compass_stamps::stage(prepared, "prep", tokens, format_args!("{ids}"));
 
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

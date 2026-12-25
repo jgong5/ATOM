@@ -30,10 +30,27 @@ pub async fn apply_policy(
         hash_ring,
         carries_media: descriptor.carries_media(),
     };
+    let span = crate::compass_stamps::begin();
     let (idx, decision) = policy.select_with_decision(candidates, &info).await;
     let selected = idx.map(|idx| candidates[idx].clone());
     // The planner passes the candidates of one pool.
     let pool = candidates[0].worker_type().as_str();
+    if span.is_some() {
+        let (branch, ratio) = (decision.branch, decision.match_ratio);
+        crate::compass_stamps::picked(pool, branch, ratio);
+        let (ids, url) = (
+            crate::compass_stamps::ids(),
+            selected.as_ref().map_or("-", |w| w.url()),
+        );
+        let (policy, n, ratio) = (
+            policy.name(),
+            candidates.len() as u64,
+            ratio.unwrap_or(-1.0),
+        );
+        let fields =
+            format_args!("{ids} pool={pool} policy={policy} w={url} branch={branch} mr={ratio}");
+        crate::compass_stamps::stage(span, "pick", n, fields);
+    }
     record_decision(pool, policy.name(), selected.as_ref(), decision);
     let worker = selected.ok_or(PlacementError::PolicyReturnedNone)?;
     Ok(PlacedWorker {
