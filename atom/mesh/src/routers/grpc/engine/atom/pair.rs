@@ -22,6 +22,7 @@ use super::{server_info_within, AtomCalls, AtomClient, ServerInfoError};
 use crate::atom_engine::grpc::{
     generate_response::Response, GenerateComplete, GenerateRequest, GenerateResponse,
 };
+use crate::compass_stamps;
 use crate::config::types::AtomPdRankMappingPolicy;
 use crate::core::placement::backend::atom::{
     apply_atom_pd_rank_mapping_policy, offers_early_handoff, parse_atom_prefill_info, AtomAdapter,
@@ -173,6 +174,11 @@ impl AtomPairs {
             decode_url: decode.url(),
         }
         .emit();
+        if compass_stamps::on() {
+            let (ids, p, d) = (compass_stamps::ids(), prefill.url(), decode.url());
+            let span = compass_stamps::begin();
+            compass_stamps::stage(span, "pair", 0, format_args!("{ids} p={p} d={d}"));
+        }
         let opened = self
             .run(calls, &prefill, decode, payload, ctx, prefill_load)
             .await
@@ -228,7 +234,9 @@ impl AtomPairs {
             let (_, stream) = tokio::try_join!(
                 async {
                     run_prefill(calls, prefill, &prefill_client, prefill_request).await?;
+                    let span = compass_stamps::begin();
                     drop(prefill_load);
+                    stamp_prefill_done(span, 0, false);
                     Ok::<_, EngineError>(())
                 },
                 open_decode(calls, decode, &decode_client, decode_request),
@@ -237,23 +245,25 @@ impl AtomPairs {
         }
         // P answers its handoff: at once when it took the early handoff asked of it,
         // else with its Complete, when the prefill has ended.
-        let (kv, prefill_end) =
-            match start_prefill(calls, prefill, &prefill_client, prefill_request).await? {
-                PrefillAnswer::Early(kv, rest) => {
-                    (kv, Some(PrefillEnd::follow(rest, prefill_load)))
-                }
-                PrefillAnswer::Done(complete) => {
-                    // P has completed; D's stream must not keep P loaded.
-                    drop(prefill_load);
-                    (complete.kv_transfer_params_json, None)
-                }
-            };
+        let answer = start_prefill(calls, prefill, &prefill_client, prefill_request).await?;
+        let early = matches!(answer, PrefillAnswer::Early(..));
+        let span = compass_stamps::begin();
+        let (kv, prefill_end) = match answer {
+            PrefillAnswer::Early(kv, rest) => (kv, Some(PrefillEnd::follow(rest, prefill_load))),
+            PrefillAnswer::Done(complete) => {
+                // P has completed; D's stream must not keep P loaded.
+                drop(prefill_load);
+                (complete.kv_transfer_params_json, None)
+            }
+        };
         let kv =
             kv.ok_or_else(|| bad_gateway("Prefill response missing kv_transfer_params".into()))?;
+        let size = kv.len();
         let mut kv: Value = serde_json::from_str(&kv)
             .map_err(|e| bad_gateway(format!("Prefill kv_transfer_params parse error: {e}")))?;
         adapter.enrich_decode_kv(&mut kv, &ctx).map_err(internal)?;
         decode_request.kv_transfer_params_json = Some(kv.to_string());
+        stamp_prefill_done(span, size, early);
         let Some(mut prefill_end) = prefill_end else {
             let stream = open_decode(calls, decode, &decode_client, decode_request).await?;
             return Ok(Opened::after_prefill(stream));
@@ -277,6 +287,24 @@ impl AtomPairs {
             prefill_end: Some(prefill_end),
         })
     }
+}
+
+/// Stamp `pcomp` (`compass_stamps`): P's handoff, `early` or with its Complete, handled
+/// from `span`, its kv_transfer_params `size` bytes (0: none read), and D's request
+/// built on it.
+fn stamp_prefill_done(span: Option<compass_stamps::Span>, size: usize, early: bool) {
+    if span.is_none() {
+        return;
+    }
+    let ids = compass_stamps::ids();
+    let Some(leg) = compass_stamps::leg("prefill") else {
+        return compass_stamps::stage(span, "pcomp", size as u64, format_args!("{ids}"));
+    };
+    let msg = compass_stamps::handoff_message(leg.on.sid, leg.seq, early);
+    let msg = msg.map_or("-".into(), |m| m.to_string());
+    let (inst, ses, seq) = (&leg.on.inst, leg.on.ses, leg.seq);
+    let fields = format_args!("{ids} inst={inst} ses={ses} seq={seq} msg={msg}");
+    compass_stamps::stage(span, "pcomp", size as u64, fields);
 }
 
 /// The pair `placement` plans when both of its workers are ATOM's.

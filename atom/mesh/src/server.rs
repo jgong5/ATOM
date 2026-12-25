@@ -535,6 +535,11 @@ pub async fn startup(config: ServerConfig) -> Result<(), Box<dyn std::error::Err
     crate::compass_router::start();
 
     let prepare_config = config.router_config.resolved_prepare_pool()?;
+    crate::compass_stamps::start(crate::compass_stamps::Servers {
+        workers: tokio::runtime::Handle::current().metrics().num_workers(),
+        prepare: prepare_config.workers,
+        queue: prepare_config.queue_capacity,
+    });
     let mut prepare_runtime =
         crate::core::prepare_pool::PreparePoolRuntime::new(prepare_config.clone())?;
     info!(
@@ -546,6 +551,7 @@ pub async fn startup(config: ServerConfig) -> Result<(), Box<dyn std::error::Err
     );
     // Drain the pool on both normal shutdown and startup failure.
     let result = serve_with_prepare_pool(&config, http_address, prepare_runtime.handle()).await;
+    crate::compass_stamps::finish();
     // Keep submissions open until transport drain ends.
     let remaining_workers = prepare_runtime.shutdown().await;
     if remaining_workers != 0 {

@@ -296,10 +296,16 @@ impl Pipeline {
             // the text and tokens alone.
             media_count: 0,
         };
-        self.planner
+        let span = crate::compass_stamps::begin();
+        let plan = self
+            .planner
             .plan(&descriptor)
             .await
-            .map_err(|e| placement_err_to_response_log(e, resp_ctx.model_id.as_deref()))
+            .map_err(|e| placement_err_to_response_log(e, resp_ctx.model_id.as_deref()));
+        if span.is_some() {
+            stamp_plan(span, &plan, payload);
+        }
+        plan
     }
 
     fn record_chat_err(&self, model: &str, _start: Instant, resp: Response) -> Response {
@@ -325,6 +331,28 @@ impl Pipeline {
         );
         resp
     }
+}
+
+/// Stamp the request's `plan` (`compass_stamps`): its workers, and the branch and match
+/// ratio of each pool's policy.
+fn stamp_plan(
+    span: Option<crate::compass_stamps::Span>,
+    plan: &Result<PlacementPlan, Response>,
+    payload: &GenerationPayload,
+) {
+    use crate::compass_stamps::{ids, pick_of};
+    let (p, d) = match plan {
+        Ok(PlacementPlan::Pair {
+            prefill, decode, ..
+        }) => (prefill.url(), decode.url()),
+        Ok(PlacementPlan::Single { worker, .. }) => (worker.url(), "-"),
+        Err(_) => ("-", "-"),
+    };
+    let ((branch, mr), (dbranch, dmr)) = (pick_of("prefill"), pick_of("decode"));
+    let (ids, size) = (ids(), payload.token_ids.len() as u64);
+    let fields =
+        format_args!("{ids} p={p} d={d} branch={branch} mr={mr} dbranch={dbranch} dmr={dmr}");
+    crate::compass_stamps::stage(span, "plan", size, fields);
 }
 
 fn placement_err_to_response_log(err: PlacementError, model_id: Option<&str>) -> Response {

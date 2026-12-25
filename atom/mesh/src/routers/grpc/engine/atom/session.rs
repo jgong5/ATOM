@@ -33,6 +33,7 @@ use crate::atom_engine::wire::{
     pb::{self, envelope::Body, rejected_request::Code, value::Kind},
     Inbound,
 };
+use crate::compass_stamps::{self, SessionId};
 use crate::core::{Worker, WorkerRegistry};
 use crate::routers::token_handle::engine_error::EngineError;
 
@@ -132,7 +133,13 @@ impl AtomSessions {
         prompt: Vec<u32>,
         stream: bool,
     ) -> Result<SessionStream, EngineError> {
-        self.session(worker).await?.submit(spec, prompt, stream)
+        let session = self.session(worker).await?;
+        let span = compass_stamps::begin();
+        let submitted = session.submit(spec, prompt, stream)?;
+        if span.is_some() {
+            session.stamp_submitted(span, worker, &submitted);
+        }
+        Ok(submitted)
     }
 
     /// The instance's open Session, else the one being opened, else a new opening;
@@ -232,7 +239,11 @@ impl Session {
     /// Dropped before it opens, it ends the call and the thread.
     async fn open(url: String, bound: Duration) -> Result<Self, Arc<EngineError>> {
         let (commands, queued) = mpsc::unbounded_channel();
-        let routes = Arc::new(Mutex::new(Routes::default()));
+        let routes = Routes {
+            id: compass_stamps::session(&url),
+            ..Routes::default()
+        };
+        let routes = Arc::new(Mutex::new(routes));
         let (opened, ready) = oneshot::channel();
         let (read_into, aborts) = (routes.clone(), commands.downgrade());
         let (mut session, released) = Self::new(routes, commands);
@@ -255,6 +266,8 @@ impl Session {
         prompt: Vec<u32>,
         stream: bool,
     ) -> Result<SessionStream, EngineError> {
+        let inst = compass_stamps::on().then(|| self.routes.lock().id.inst.clone());
+        let span = compass_stamps::begin();
         // Hashed before the lock: the one part of a submit that grows with the prompt.
         let hashes = match hash_chain::prompt_hash_chain(&prompt, self.hash_block_size) {
             Some((chain, hashes)) => {
@@ -263,6 +276,11 @@ impl Session {
             }
             None => Vec::new(),
         };
+        if let Some(inst) = inst {
+            let (ids, size, block) = (compass_stamps::ids(), prompt.len(), self.hash_block_size);
+            let fields = format_args!("{ids} inst={inst} block={block} B={}", hashes.len());
+            compass_stamps::stage(span, "hash", size as u64, fields);
+        }
         let mut routes = self.routes.lock();
         let bytes = 4 * prompt.len() + hashes.len() + spec.encoded_len();
         if bytes > routes.unsent_budget {
@@ -285,6 +303,10 @@ impl Session {
             message: "every seq_id of the ATOM Session is in use".to_string(),
         })?;
         spec.seq_id = seq_id;
+        if compass_stamps::on() {
+            // Before the writer can send it: the reader notes each message carrying its outputs.
+            compass_stamps::watch(routes.id.sid, seq_id);
+        }
         let (tx, rx) = mpsc::channel(ROUTE_BUFFER);
         let route = Route {
             tx,
@@ -313,6 +335,29 @@ impl Session {
             rx,
             session: self.clone(),
         })
+    }
+}
+
+impl Session {
+    /// Stamp `sub` (`compass_stamps`): `submitted`, the request's `worker` leg, handed
+    /// to the writer since `span`; size its prompt tokens.
+    fn stamp_submitted(
+        &self,
+        span: Option<compass_stamps::Span>,
+        worker: &Arc<dyn Worker>,
+        submitted: &SessionStream,
+    ) {
+        let (id, tokens) = {
+            let routes = self.routes.lock();
+            let route = routes.open.get(&submitted.seq_id);
+            (routes.id.clone(), route.map_or(0, |r| r.prompt_tokens))
+        };
+        let (leg, seq) = (worker.worker_type().as_str(), submitted.seq_id);
+        compass_stamps::submitted(leg, &id, seq);
+        let (ids, w) = (compass_stamps::ids(), worker.url());
+        let (inst, ses) = (&id.inst, id.ses);
+        let fields = format_args!("{ids} inst={inst} ses={ses} seq={seq} leg={leg} w={w}");
+        compass_stamps::stage(span, "sub", u64::from(tokens), fields);
     }
 }
 
@@ -372,8 +417,13 @@ async fn start(
         .await
         .map_err(EngineError::Transport)?;
     let first = inbound.message().await.map_err(EngineError::Transport)?;
+    let ready = compass_stamps::begin();
+    let ready_bytes = (first.as_ref()).map_or(0, |m| m.frames.iter().map(Vec::len).sum());
     match first.map(|message| Inbound::decode(message.frames).map(|m| m.body)) {
         Some(Ok(Body::Ready(_))) => {
+            if let Some(span) = ready {
+                stamp_ready(span, &routes.lock().id, ready_bytes);
+            }
             let info = server_info(url, &client).await;
             let packs_ints = info.get("packed_int_lists") == Some(&Json::Bool(true));
             let hash_block_size = hash_block_size(&info);
@@ -435,21 +485,131 @@ fn writer(
     queued: mpsc::UnboundedReceiver<Command>,
     routes: Arc<Mutex<Routes>>,
 ) -> impl Stream<Item = Frames> + Send + 'static {
-    stream::unfold(queued, move |mut queued| {
+    // With the stamps, the messages written so far (`compass_stamps`).
+    stream::unfold((queued, 0), move |(mut queued, written)| {
         let routes = routes.clone();
         async move {
             let mut commands = vec![queued.recv().await?];
+            let span = compass_stamps::begin();
             while let Ok(command) = queued.try_recv() {
                 commands.push(command);
             }
-            let (commands, packs) = {
+            let (commands, packs, id) = {
                 let mut routes = routes.lock();
-                (routes.take_unsent(commands), routes.packs_ints)
+                let id = span.map(|_| routes.id.clone());
+                (routes.take_unsent(commands), routes.packs_ints, id)
             };
-            Some((encode(commands, packs), queued))
+            let sent = id.map(|id| (id, messages_of(&commands)));
+            let messages = encode(commands, packs);
+            let written = match (span, sent) {
+                (Some(span), Some((id, sent))) => {
+                    stamp_written(span, &id, written, &sent, &messages)
+                }
+                _ => written,
+            };
+            Some((messages, (queued, written)))
         }
     })
     .flat_map(stream::iter)
+}
+
+/// What each message `encode` makes of `commands` carries, as it splits them: a
+/// SubmitBatch's seq_ids (`true`), or an Abort's (`false`).
+fn messages_of(commands: &[Command]) -> Vec<(bool, Vec<u64>)> {
+    let (mut messages, mut requests, mut aborts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut flush = |requests: &mut Vec<u64>, aborts: &mut Vec<u64>| {
+        if !requests.is_empty() {
+            messages.push((true, std::mem::take(requests)));
+        }
+        if !aborts.is_empty() {
+            messages.push((false, std::mem::take(aborts)));
+        }
+    };
+    for command in commands {
+        match command {
+            Command::Submit(spec, ..) => {
+                if !aborts.is_empty() {
+                    flush(&mut requests, &mut aborts);
+                }
+                requests.push(spec.seq_id);
+            }
+            Command::Abort(seq_id) => aborts.push(*seq_id),
+            Command::Queued(..) => {}
+        }
+    }
+    flush(&mut requests, &mut aborts);
+    messages
+}
+
+/// Stamp `wr` (`compass_stamps`) for each of `messages`, written by one run of the
+/// writer since `span`, `sent` what each carries; the Session had written `written`
+/// before them. Size its bytes. Returns the messages written now.
+fn stamp_written(
+    span: compass_stamps::Span,
+    id: &SessionId,
+    written: u64,
+    sent: &[(bool, Vec<u64>)],
+    messages: &[Frames],
+) -> u64 {
+    use std::fmt::Write as _;
+    let (inst, ses) = (&id.inst, id.ses);
+    for (k, ((submit, seqs), message)) in sent.iter().zip(messages).enumerate() {
+        let bytes: usize = message.frames.iter().map(Vec::len).sum();
+        let kind = if *submit { "submit" } else { "abort" };
+        let mut list = String::with_capacity(8 * seqs.len());
+        for (i, seq) in seqs.iter().enumerate() {
+            let _ = write!(list, "{}{seq}", if i == 0 { "" } else { "," });
+        }
+        let (msg, n) = (written + k as u64, seqs.len());
+        let fields = format_args!("inst={inst} ses={ses} msg={msg} type={kind} n={n} seqs={list}");
+        span.end("wr", bytes as u64, fields);
+    }
+    written + messages.len() as u64
+}
+
+/// Stamp `open` and `rd` (`compass_stamps`) for the Ready of Session `id`, `bytes`
+/// long, read since `span`: the first message read on it.
+fn stamp_ready(span: compass_stamps::Span, id: &SessionId, bytes: usize) {
+    let (inst, ses) = (&id.inst, id.ses);
+    span.end("open", 0, format_args!("inst={inst} ses={ses}"));
+    let fields = format_args!("inst={inst} ses={ses} msg=0 type=ready n=0");
+    span.end("rd", bytes as u64, fields);
+}
+
+/// What a message read carries for the stamps: its type, and the seq_ids of its
+/// entries or items in order.
+fn read_of(message: &Inbound<Vec<u8>>) -> (&'static str, Vec<u64>, usize) {
+    match &message.body {
+        Body::Stream(batch) => ("stream", batch.seq_ids.clone(), batch.tokens.len()),
+        Body::Completions(c) => ("completions", c.items.iter().map(|i| i.seq_id).collect(), 0),
+        Body::Rejected(r) => ("rejected", r.items.iter().map(|i| i.seq_id).collect(), 0),
+        _ => ("other", Vec::new(), 0),
+    }
+}
+
+/// Stamp `rd` (`compass_stamps`): message `msg` of Session `id`, `bytes` long, read and
+/// routed since `span`, carrying `read` (`read_of`). Its seq_ids are listed for a
+/// Completions or Rejected message, not a StreamBatch (one per running request).
+fn stamp_read(
+    span: compass_stamps::Span,
+    id: &SessionId,
+    msg: u64,
+    bytes: usize,
+    read: &(&'static str, Vec<u64>, usize),
+) {
+    use std::fmt::Write as _;
+    let ((kind, seqs, tokens), (inst, ses)) = (read, (&id.inst, id.ses));
+    let mut list = String::new();
+    if *kind != "stream" {
+        for (i, seq) in seqs.iter().enumerate() {
+            let _ = write!(list, "{}{seq}", if i == 0 { "" } else { "," });
+        }
+    }
+    let list = if list.is_empty() { "-" } else { list.as_str() };
+    let n = seqs.len();
+    let fields =
+        format_args!("inst={inst} ses={ses} msg={msg} type={kind} n={n} tok={tokens} seqs={list}");
+    span.end("rd", bytes as u64, fields);
 }
 
 /// `commands` as messages: each run of Submits then Aborts as one SubmitBatch then
@@ -574,6 +734,8 @@ async fn read(
     url: String,
     mut released: oneshot::Receiver<()>,
 ) {
+    // With the stamps, the Session's identity and the messages read (Ready was 0).
+    let (id, mut read_n) = (compass_stamps::on().then(|| routes.lock().id.clone()), 0);
     let status = loop {
         let message = tokio::select! {
             message = inbound.message() => message,
@@ -582,7 +744,28 @@ async fn read(
         };
         match message {
             Ok(Some(message)) => {
-                let routed = Inbound::decode(message.frames).and_then(|m| routes.lock().route(&m));
+                let span = compass_stamps::begin();
+                let bytes: usize = match span {
+                    Some(_) => message.frames.iter().map(Vec::len).sum(),
+                    None => 0,
+                };
+                let decoded = Inbound::decode(message.frames);
+                read_n += 1;
+                // Noted before it is routed, so before its requests can look for it.
+                let stamped = match (&id, span, &decoded) {
+                    (Some(id), Some(span), Ok(m)) => {
+                        let read = read_of(m);
+                        compass_stamps::carried(id.sid, read.1.iter().copied(), read_n);
+                        Some((id, span, read))
+                    }
+                    _ => None,
+                };
+                let routed = (decoded.as_ref())
+                    .map_err(String::clone)
+                    .and_then(|m| routes.lock().route(m));
+                if let Some((id, span, read)) = stamped {
+                    stamp_read(span, id, read_n, bytes, &read);
+                }
                 match routed {
                     Ok(overflowed) => {
                         let commands = aborts.upgrade();
@@ -615,6 +798,8 @@ struct Routes {
     next_ticket: u64,
     /// The instance reads packed int lists (its server info's `packed_int_lists`).
     packs_ints: bool,
+    /// The Session in the router's stamps (`compass_stamps`).
+    id: SessionId,
 }
 
 impl Default for Routes {
@@ -628,6 +813,7 @@ impl Default for Routes {
             unsent_budget: UNSENT_BYTES,
             next_ticket: 0,
             packs_ints: false,
+            id: SessionId::default(),
         }
     }
 }

@@ -48,6 +48,8 @@ serde_json = { version = "1.0", default-features = false, features = [
     "preserve_order",
 ] }
 bytes = "1.8.0"
+# The router stamps' clocks (`compass_stamps`): CLOCK_MONOTONIC, the thread CPU clock, gettid.
+libc = "0.2"
 crossbeam-channel = "0.5"
 http-body = "1.0"
 rand = "0.9.2"

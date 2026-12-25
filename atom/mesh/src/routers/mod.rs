@@ -106,8 +106,16 @@ pub trait RouterTrait: Send + Sync + Debug {
         use prepare::inference::ParsedInference;
         let sent = match &request.parsed {
             ParsedInference::Chat(_) => {
+                let span = crate::compass_stamps::begin();
                 match self.sent_chat_body(&request.body, request.metadata.model.as_deref()) {
-                    Ok(sent) => sent,
+                    Ok(sent) => {
+                        // The body is parsed again for this chat (`compass_stamps`).
+                        let (ids, size) = (crate::compass_stamps::ids(), request.body.len());
+                        let span = span.filter(|_| sent.is_some());
+                        let fields = format_args!("{ids}");
+                        crate::compass_stamps::stage(span, "sent", size as u64, fields);
+                        sent
+                    }
                     Err(response) => return response,
                 }
             }
