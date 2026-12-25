@@ -10,6 +10,7 @@ import functools
 import importlib.util
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -238,6 +239,17 @@ class Sized:
         return NS(num_kv_blocks=cache.blocks_within(available))
 
 
+@pytest.fixture(autouse=True)
+def compile_factors(monkeypatch):
+    """vLLM's `compile_factors`, of one variable `memory` lists and one it does not."""
+
+    def factors():
+        defaults = {memory.ESTIMATE: "1", "VLLM_BATCH_INVARIANT": "0"}
+        return {n: os.environ.get(n, v) == "1" for n, v in defaults.items()}
+
+    monkeypatch.setitem(sys.modules, "vllm.envs", NS(compile_factors=factors))
+
+
 @pytest.fixture
 def measuring(monkeypatch, tmp_path):
     """The measuring worker over `Sized`, and the directory its ranks write in."""
@@ -333,8 +345,13 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp
         (None, {"layers": 8}, "model"),
         (None, {"tokens": 8192}, "engine_config.max_num_batched_tokens"),
         (None, {"tp": 2}, "tp"),
+        (
+            None,
+            {"env": {"VLLM_BATCH_INVARIANT": "1"}},
+            "engine_config.VLLM_BATCH_INVARIANT",
+        ),
         (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
-        (GRAPHS, {"estimate": "0"}, "engine_config.cudagraph_estimate"),
+        (GRAPHS, {"env": {memory.ESTIMATE: "0"}}, "engine_config.cudagraph_estimate"),
         (
             GRAPHS,
             {"changed": {"compilation_config.mode": NS(name="NONE")}},
@@ -356,9 +373,9 @@ def test_readings_of_another_start_are_refused_by_field(
     measuring, monkeypatch, tmp_path, mode, start, fields
 ):
     with monkeypatch.context() as env:
-        if "estimate" in start:
-            env.setenv(memory.ESTIMATE, start["estimate"])
-        kwargs = {k: v for k, v in start.items() if k != "estimate"}
+        for name, value in start.get("env", {}).items():
+            env.setenv(name, value)
+        kwargs = {k: v for k, v in start.items() if k != "env"}
         entry = measured(measuring, tmp_path, mode=mode, **kwargs)
     with pytest.raises(ArtifactRefusal, match=rf"differ in {re.escape(fields)}\b(?!,)"):
         taken([entry], config(tmp_path / "model", mode=mode))
@@ -367,9 +384,11 @@ def test_readings_of_another_start_are_refused_by_field(
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     entry = measured(measuring, tmp_path)
     engine = json.loads(entry["key"]["engine_config"])
-    stated = {n: v for n, v in engine.items() if n.startswith(("comp", "cudagraph"))}
+    prefixes = ("comp", "cudagraph", "VLLM_")
+    stated = {n: v for n, v in engine.items() if n.startswith(prefixes)}
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
+    monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default
     assert taken([entry], config(tmp_path / "model")).values
 
 

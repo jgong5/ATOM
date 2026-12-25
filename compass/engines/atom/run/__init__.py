@@ -4055,7 +4055,17 @@ def _tracer(model: str, tp: int, atom_args: tuple, arch: str):
     return tmpdir, Tracer(model, tp, tmpdir.name, atom_args, arch)
 
 
-def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
+def uncommitted() -> bool:
+    """Whether this process's ATOM or aiter tree holds uncommitted files: a
+    trace from it may run but not publish (`_trace`)."""
+    from compass.cost.artifacts import roots_for
+
+    return any(r.dirty for r in roots_for({"atom": "atom", "aiter": "aiter"}))
+
+
+def _trace(
+    root: str, atom_args, arch: str, shape, symbolic=False, command=None
+) -> dict:
     """Trace `shape` as `compass trace ops` traces a record's step, a prefill
     as one forward, or with `symbolic` a DP prefill's graphs that hold G
     (`forward.Tracer.symbolic`, which raises `forward.PerG` where they
@@ -4065,8 +4075,9 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     at `root`, one another engine of the run published first aside. From a
     tree with uncommitted files, which may run but not publish, return each
     graph by its structure and shape instead, as `capture.graph.to_json`
-    writes it; else return an empty dict."""
-    from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule, roots_for
+    writes it; else return an empty dict. Each entry states `command`, by
+    default a run's lazy trace of the shape."""
+    from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule
     from compass.engines.atom.capture.forward import symbolic_shape
     from compass.engines.atom.drive.runfile import _engine_args, engine_only
     from compass.pricing.op.capture import publish
@@ -4075,8 +4086,8 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     engine, kept = _engine_args(atom_args), engine_only(atom_args)
     store, tp = ArtifactStore(root), engine.tensor_parallel_size
     what = symbolic_shape(shape) if symbolic else shape
-    command = f"compass run: a lazy trace of {what}"
-    dirty = any(r.dirty for r in roots_for({"atom": "atom", "aiter": "aiter"}))
+    command = command or f"compass run: a lazy trace of {what}"
+    dirty = uncommitted()
     unpublished = {}
     _, tracer = _tracer(engine.model, tp, tuple(kept), arch)
     graphs = tracer.symbolic(shape) if symbolic else tracer.trace([shape], [shape])
