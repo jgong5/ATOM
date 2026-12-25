@@ -34,7 +34,7 @@ import threading
 import traceback
 
 import compass.engines
-from compass.core import hooks, runfile
+from compass.core import hooks, runfile, time_shim
 from compass.core import runtime as clock
 from compass.core.clock.identity import LpId
 from compass.engines.sglang import topology
@@ -115,6 +115,7 @@ def _install() -> None:
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
+    around(MANAGERS + "prefill_delayer._State.__init__", _delay_start)
     if ROUTER_S in run:
         from sglang.srt.environ import envs
 
@@ -520,6 +521,12 @@ def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
     # and after the run it waits for the harness to stop it.
     if clock.idle(deadline):
         threading.Event().wait()
+
+
+def _delay_start(orig, self, **fields) -> None:
+    # The class binds its real default clock before the hooks reach its module,
+    # which subtracts this start from the run's clock.
+    orig(self, **{"start_time": time_shim.perf_counter()} | fields)
 
 
 # `kv` imports SGLang's transfer modules, which import the hooked ones: each

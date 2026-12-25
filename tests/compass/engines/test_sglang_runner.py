@@ -12,9 +12,11 @@ every name is a class that keeps its keyword arguments, and `runner` is loaded
 over them as a module no other test sees.
 """
 
+import dataclasses
 import importlib.util
 import json
 import sys
+import time
 import types
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -40,6 +42,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.runtime_context.publish", "around"),
+    (M + "prefill_delayer._State.__init__", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
@@ -54,6 +57,7 @@ NAMED = {
         M + "scheduler.Scheduler.init_tp_model_worker",
         "replace",
     ): "_init_tp_model_worker",
+    (M + "prefill_delayer._State.__init__", "around"): "_delay_start",
     (M + "scheduler.Scheduler.on_idle", "around"): "_on_idle",
     (
         "sglang.srt.entrypoints.http_server._setup_and_run_http_server",
@@ -123,6 +127,29 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+def test_a_prefill_delay_starts_on_the_lp_clock_and_keeps_its_start(monkeypatch):
+    @dataclasses.dataclass(frozen=True)
+    class State:
+        delayed_count: int = 0
+        start_time: float = dataclasses.field(default_factory=time.perf_counter)
+
+    init = State.__init__
+    monkeypatch.setattr(
+        State, "__init__", lambda self, **f: plugin._delay_start(init, self, **f)
+    )
+    now = [42.0]
+    clock.install(NS(read_clock=lambda: now[0]))
+    try:
+        state = State()
+        now[0] = 43.0
+        assert dataclasses.replace(state, delayed_count=1) == State(
+            delayed_count=1, start_time=42.0
+        )
+    finally:
+        clock.install(None)
+    assert state.start_time == 42.0
 
 
 @pytest.mark.parametrize("method", ["round_robin", "total_requests", "total_tokens"])

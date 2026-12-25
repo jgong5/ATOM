@@ -621,7 +621,7 @@ loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 **The scan.** `compass/tools/clock_scan.py`, grown from `tests/compass/clock_source.py`,
 parses an engine's source tree and reports each real clock read that is outside the
 adapter's listed modules, or in a form the installer cannot reach (a default argument, a
-class attribute, `functools.partial`: the blind spots `clock_source.py` names), and not
+class attribute, an argument of a call such as `functools.partial`), and not
 on the adapter's allow-list with its reason. A calendar read counts when it is given no
 time, unless made through a listed module's `time`; `datetime.date.today` always counts.
 It prints `UNHOOKED_TIME_READS=<n>`;

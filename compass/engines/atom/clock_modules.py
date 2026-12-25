@@ -96,8 +96,8 @@ _WALL = (
 ALLOW_FILES: dict[str, str] = {
     "compass/engines/atom/run/__init__.py": (
         "each lazy trace's wall seconds: the speed result, which no simulated "
-        "time reads; and a recorded real run's tokenizer-call and HTTP intake "
-        "stamps, which a simulated run never installs"
+        "time reads; and a recorded real run's tokenizer-call, HTTP intake, "
+        "KV pull and handoff stamps, which a simulated run never installs"
     ),
     "compass/engines/atom/run/grpc_stamps.py": (
         "a recorded real server's gRPC Session stamps, which a simulated run "
@@ -252,6 +252,7 @@ _DEBUG_DUMP = (
     "times the state_checksum debug command's dump of a runner's loaded state, "
     "sent by hand to diff two real runs; no simulated result reads it"
 )
+_SHIM = "the shim's own read, taken only while no LP runtime is installed"
 _EPLB = "plans and moves expert weights inside the real forward, which a simulated run replaces"
 _CONTROL_DEADLINE = (
     "the reply deadline of an out-of-band control command, which produces no "
@@ -393,6 +394,8 @@ _KEPT_REAL = (
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "request_finished", "time.monotonic",
      "K9", _REPLACED_TRANSFER, 1),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_wait_for_publication",
+     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+    ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_wait_for_session_publication",
      "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/connector.py", "_refresh_save_stall",
      "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
@@ -609,6 +612,15 @@ _KEPT_REAL = (
     *(
         ("compass/core/runtime.py", scope, "time.monotonic", "K9", _RUN_ENDED, 1)
         for scope in ("_step_through", "served_clock")
+    ),
+    *(
+        ("compass/core/time_shim.py", f"read_{call}", f"time.{call}", "K9", _SHIM, 1)
+        for name in ("time", "monotonic", "perf_counter")
+        for call in (name, f"{name}_ns")
+    ),
+    *(
+        ("compass/core/datetime_shim.py", call, f"datetime.datetime.{call}", "K9", _SHIM, 1)
+        for call in ("now", "today", "utcnow")
     ),
     ("compass/core/recording.py", "on_request", "time.monotonic", "K9", _WALL, 3),
     ("compass/core/recording.py", "wall", "time.monotonic", "K9", _WALL, 1),

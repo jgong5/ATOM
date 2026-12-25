@@ -211,6 +211,10 @@ _SHUTDOWN = (
     "the wall-time grace a shutdown gives a child process to exit, which "
     "comes after the run's +inf grant, where the run's clock times no wait"
 )
+_TIERING = (
+    "a tiered KV offload's job, which only a --kv-transfer-config spec_name makes; "
+    "a simulated run refuses that configuration (compass.engines.vllm.kv.serve_side)"
+)
 # fmt: off
 _KEPT_REAL = (
     ("vllm/logger.py", "_trace_calls", "datetime.datetime.now",
@@ -231,6 +235,12 @@ _KEPT_REAL = (
      _FLYDSL, 2),
     ("vllm/v1/attention/ops/flydsl_ultraquant_decode.py", "_get_kernel", "time.perf_counter",
      _FLYDSL, 2),
+    ("vllm/distributed/kv_transfer/kv_connector/v1/moriio/moriio_common.py", "WriteTask",
+     "time.perf_counter", ("a KV write of MoRI-IO's WRITE mode, which a simulated run "
+     "refuses (compass.engines.vllm.kv.serve_side)"), 1),
+    ("vllm/v1/kv_offload/tiering/base.py", "TransferJob", "time.monotonic", _TIERING, 1),
+    ("vllm/v1/kv_offload/tiering/p2p/manager.py", "_UnboundStoreBatch", "time.monotonic",
+     _TIERING, 1),
     ("vllm/v1/utils.py", "shutdown", "time.monotonic", _SHUTDOWN, 2),
     ("vllm/v1/utils.py", "_shutdown_subprocesses", "time.monotonic", _SHUTDOWN, 2),
 )
