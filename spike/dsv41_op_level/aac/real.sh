@@ -3,7 +3,10 @@
 # tree T on the GPUs G (rocm-smi indexes) with store S, then client.sh's agentx client at
 # concurrency C for D seconds, stopped by the client. LEVEL (default 3) is ATOM's --level.
 # A start with no server.json after START_S (default 1200 s, #5130's KFD stall) is stopped: exit 3.
-# Logs: OUT.record.log, OUT.client.log. Exit: the client's status, else the record's.
+# First, stallcheck.py spins up to eight CPUs spread over the container's set for STALL_S
+# (default 15) s; a stall of over 4 ms on all of them at once (node 43's, owner 2026-12-25)
+# refuses the real: exit 4.
+# Logs: OUT.stall.txt, OUT.record.log, OUT.client.log. Exit: the client's status, else the record's.
 set -u
 H=/shared/amdgpu/home/xingjche_qle
 T=${T:-$H/agent_team/trees/5075@2169599ae/ATOM}
@@ -22,6 +25,10 @@ ARGS=(--model /models/dsv41 --trust-remote-code -tp 4 --enable-dp-attention --mo
 cd /
 mkdir -p "${OUT%/*}"
 [ ! -e "$OUT" ] || { echo "real: $OUT exists" >&2; exit 2; }
+python3 "$(dirname "$0")/stallcheck.py" "${STALL_S:-15}" > "$OUT.stall.txt" 2>&1
+src=$?
+tail -1 "$OUT.stall.txt"
+((src == 0)) || { echo "$(date -u +%FT%TZ) real: stall check rc=$src, not recording ($OUT.stall.txt)" >&2; exit 4; }
 echo "$(date -u +%FT%TZ) record start $OUT C=$C D=$D G=$G LEVEL=${LEVEL:-3}"
 "$T/scripts/compass/compass" record --gpu "$G" --out "$OUT" --store "$S" -- "${ARGS[@]}" > "$OUT.record.log" 2>&1 &
 pid=$!
