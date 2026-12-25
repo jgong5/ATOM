@@ -130,6 +130,13 @@ def pytest_sessionstart(session):
                 raise SystemExit("SIGTERM")
 
     signal.signal(signal.SIGTERM, stop)
+    # Python drops a signal a forked child gets before it runs: hold SIGTERM until then.
+    mask, term = signal.pthread_sigmask, {signal.SIGTERM}
+    os.register_at_fork(
+        before=lambda: mask(signal.SIG_BLOCK, term),
+        after_in_parent=lambda: mask(signal.SIG_UNBLOCK, term),
+        after_in_child=lambda: mask(signal.SIG_UNBLOCK, term),
+    )
 
     # A test can leave a handler of its own, which would take every later SIGTERM.
     class Again:

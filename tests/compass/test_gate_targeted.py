@@ -1024,15 +1024,16 @@ def test_hangs(hangs):
         time.sleep(0.1)
     os.killpg(os.getpgrp(), signal.SIGTERM)
 """
-#: A test that terminates a child it forked.
+#: A test that terminates each child as soon as it has forked it: before some of them run.
 FORKS = """import multiprocessing, signal, time
 
 def test_forks():
-    child = multiprocessing.get_context("fork").Process(target=time.sleep, args=(60,))
-    child.start()
-    child.terminate()
-    child.join()
-    assert child.exitcode == -signal.SIGTERM
+    for _ in range(100):
+        child = multiprocessing.get_context("fork").Process(target=time.sleep, args=(60,))
+        child.start()
+        child.terminate()
+        child.join()
+        assert child.exitcode == -signal.SIGTERM
 """
 
 
