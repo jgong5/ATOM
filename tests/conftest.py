@@ -125,6 +125,14 @@ def pytest_sessionstart(session):
                 raise KeyboardInterrupt("SIGTERM")
 
     signal.signal(signal.SIGTERM, stop)
+
+    # A test can leave a handler of its own, which would take every later SIGTERM.
+    class Again:
+        @staticmethod
+        def pytest_runtest_logstart():
+            signal.signal(signal.SIGTERM, stop)
+
+    session.config.pluginmanager.register(Again)
     # An interrupted test can leave a thread the exit would wait for: end it then.
     session.config.add_cleanup(lambda: session.shouldstop and signal.alarm(10))
 

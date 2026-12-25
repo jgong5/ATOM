@@ -216,7 +216,7 @@ def test_a_sigterm_ends_the_gate_on_its_verdict_with_nothing_left(
     assert len(pids) == n and not left, (pids, left)
 
 
-# Its code takes the SIGTERM the test sends its process group, as a server's does.
+# Its code takes the SIGTERM the test sends its process group, and each later one.
 TAKES = """import os, signal, time
 from pathlib import Path
 
@@ -224,9 +224,8 @@ def test_takes():
     while not Path("owned").exists():
         time.sleep(0.1)
     took = []
-    before = signal.signal(signal.SIGTERM, lambda *_: took.append(1))
+    signal.signal(signal.SIGTERM, lambda *_: took.append(1))
     os.killpg(os.getpgrp(), signal.SIGTERM)
-    signal.signal(signal.SIGTERM, before)
     assert took
 
 def test_after():
