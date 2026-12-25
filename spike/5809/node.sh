@@ -31,7 +31,7 @@ if [ "$1" = in ]; then  # inside CT
     b --offline || b ""
     cp /k768/build/target/release/atomesh /k768/build/atomesh && /k768/build/atomesh --version-verbose | grep -i git ;;
   fit)
-    R=$D/runsL/recP2D8b_c768/real C=$D/calD/calD_f1_080215/rec F=$O/fit; mkdir -p $F
+    R=$D/runsL/recP2D8b_c768/real C=$D/calD/calD_f1_080215/rec F=$O/fit; rm -rf $F && mkdir -p $F || exit 1
     export COMPASS_FIT_GRADED_ONLY=1 COMPASS_ACCEPT_JIT_BUILDS=1
     run() { local n=$1 t0=$(date +%s); shift; nice -n 19 "$@" > $F/$n.log 2>&1; echo "$n rc=$? $(( $(date +%s) - t0 )) s $(tok $F/$n.log)"; }
     CRD=(); for c in $C/*/*/artifacts/client_run.json; do CRD+=(--client-run $C/real $c); done
