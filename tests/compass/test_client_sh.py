@@ -566,6 +566,7 @@ def test_its_workload_is_the_one_cctraces_sim_writes_for_the_same_cell(tmp_path,
 #: A real server's server.json: no run file.
 REAL = {k: SIM[k] for k in ("url", "pid")}
 AGENTX = ["--agentx", "--concurrency", "3"]
+RECIPE = ["--recipe", "--concurrency", "3"]
 
 
 @pytest.mark.parametrize("agentx", [True, False], ids=["agentx", "base"])
@@ -742,24 +743,34 @@ DYNAMO, HEADER = (
 )
 
 
-@pytest.mark.parametrize("value", ["1", "true", "Yes", "0", "false", None])
+@pytest.mark.parametrize(
+    "mode, value",
+    [(AGENTX, v) for v in ("1", "true", "Yes", "0", "false", None)]
+    + [(mode, v) for mode in (GOOD, RECIPE) for v in ("1", None)],
+)
 @pytest.mark.parametrize("server", [SIM, REAL], ids=["simulated", "real"])
-def test_an_arm_s_dynamo_header_replaces_x_session_id_and_the_workload_names_it(
-    tmp_path, value, server
+def test_an_arm_s_dynamo_header_replaces_the_mode_s_and_the_workload_names_it(
+    tmp_path, mode, value, server
 ):
     out, env = _setup(tmp_path, server)
     env.pop(DYNAMO, None)
-    done = _client(out, *AGENTX, env=env | ({} if value is None else {DYNAMO: value}))
+    done = _client(out, *mode, env=env | ({} if value is None else {DYNAMO: value}))
     assert done.returncode == 0, done.stdout + done.stderr
 
     aiperf_env = json.loads((tmp_path / "seen.json").read_text())[1]
     dynamo = value in ("1", "true", "Yes")
     assert aiperf_env.get(DYNAMO) == value
-    assert aiperf_env["AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID"] == (
-        "false" if dynamo else "true"
-    )
+    header = HEADER if dynamo else "X-Session-Affinity" if mode is AGENTX else None
+    on = {
+        name: aiperf_env[f"AIPERF_HTTP_X_SESSION_{name}_FROM_CORRELATION_ID"]
+        for name in ("ID", "AFFINITY")
+    }
+    assert on == {
+        "ID": "true" if header is None else "false",
+        "AFFINITY": "true" if header == "X-Session-Affinity" else "false",
+    }
     workload = json.loads((out / "artifacts/workload.json").read_text())
-    assert workload.get("session_header") == (HEADER if dynamo else None)
+    assert workload.get("session_header") == header
 
 
 def test_a_cell_whose_runs_sent_different_session_headers_names_the_field(tmp_path):
@@ -775,7 +786,8 @@ def test_a_cell_whose_runs_sent_different_session_headers_names_the_field(tmp_pa
         assert done.returncode == 0, done.stdout + done.stderr
         (cell / name).symlink_to(out)
     odd = _odd_workloads(cell, {n: {} for n in runs})
-    assert odd == {"session_header": {"real1": HEADER, "step_linear": None}}
+    headers = {"real1": HEADER, "step_linear": "X-Session-Affinity"}
+    assert odd == {"session_header": headers}
 
 
 @pytest.mark.parametrize("value", ["1", None])
