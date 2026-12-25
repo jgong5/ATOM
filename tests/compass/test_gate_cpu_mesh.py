@@ -233,11 +233,16 @@ def test_after():
     time.sleep(5)
     Path("after").touch()
 """
-# Its teardown outlasts the gate's next SIGTERM.
-OWNS = """import subprocess, time
+# Its teardown outlasts the gate's next SIGTERM, its thread the session.
+OWNS = """import subprocess, threading, time
 from pathlib import Path
 
+def late():
+    time.sleep(40)
+    Path("after").touch()
+
 def test_owns():
+    threading.Thread(target=late).start()
     child = subprocess.Popen(["sleep", "60"], start_new_session=True)
     Path("owned").write_text(str(child.pid))
     try:
@@ -263,8 +268,8 @@ def stoppable(root, takes, owns):
 
 
 def assert_stopped(root, out, name):
-    """The gate `name` ended on its verdict with no test after `TAKES`'s first
-    and nothing of `OWNS`'s left."""
+    """The gate `name` ended on its verdict with no test after `TAKES`'s first,
+    and with `OWNS`'s process and thread ended."""
     assert out.returncode == 143, out.stdout + out.stderr
     assert out.stdout.splitlines()[-1].startswith(f"{name}=143 NOT PASSED"), out.stdout
     assert not (root / "after").exists(), out.stdout
