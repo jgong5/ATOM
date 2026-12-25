@@ -91,8 +91,9 @@ with a layer the step roofline does not match, named by its class. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
-list of them, a key other than `key` and `tokenizer`, or an `encode_batch` or `segment`
-term, or a `decode_stream` that states anything but a finite `fixed_s` of at least 0.
+list of them, a key other than `key` and `tokenizer`, an `encode_batch` or `segment`
+term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
+finite and at least 0.
 
 ## Output detokenization
 

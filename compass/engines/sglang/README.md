@@ -85,6 +85,45 @@ The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
 carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
 
+## The tokenizer
+
+    host: {key: ..., tokenizer: {backend: fast, fingerprint: ..., encode: ..., encode_batch: ...,
+           decode: ..., decode_batch: {fixed_s: 4.0e-6, row_s: 1.5e-6, tokens_per_s: 5.0e+6}}}
+
+The run file's `host` entry's `tokenizer` term charges the calls SGLang makes of its
+Hugging Face tokenizer. The API server's advance the frontend LP, in a request's
+conversion job or on the event loop; the detokenizer's advance the `detokenizer` LP
+before it sends the output.
+
+| Kind | What it prices |
+|---|---|
+| `encode` | one text encoded: a chat prompt, a completion's text, one uncached prompt segment left whole |
+| `encode_batch` | several in one call: the pieces of a long chat prompt or segment, several uncached segments, a request's texts under `--enable-tokenizer-batch-encode` |
+| `decode` | one row of ids decoded, over the token counts its `tokens` range holds: a one-stream batch, and every row under `--disable-tokenizer-batch-decode` |
+| `decode_batch` | several rows decoded in one call: `fixed_s`, `row_s` a row, and the ids of all rows at `tokens_per_s`. The detokenizer makes two calls for a batch of streams, one over the ids that surround the new ones and one over those with the new ones |
+
+A kind the term lacks is charged 0 s, and one warning before the server starts names
+it. A one-row decode outside `tokens` is charged 0 s; the first one warns. SGLang's own
+encodes as its app starts are not charged. Without a term nothing is hooked.
+
+No recorder fits `decode_batch`: time it on the host the entry's `key` names, with
+the model's tokenizer, and state it by hand. Time `batch_decode` of 2, 8 and 64 rows of
+5 ids and of 10 ids. The slope in the rows gives `row_s`, the slope in the ids
+`tokens_per_s`, and the rest is `fixed_s`.
+
+SGLang encodes a Python chat template's prompt in segments, and splits the long ones
+whatever the host's speed or `TOKENIZERS_PARALLELISM`. Of other long prompts it times the
+first it splits, and splits no more if that batch seems to have run on one CPU. Under a
+term a run decides without the timing: it splits these prompts unless
+`TOKENIZERS_PARALLELISM` turns the tokenizers library's threads off. So a run splits them
+all where a real server with too few free CPUs stops after the first.
+
+With a term stated, a server refuses `--skip-tokenizer-init`,
+`--enable-dynamic-batch-tokenizer` and a `--tokenizer-backend` other than `huggingface`.
+
+Not charged: the scheduler's decode of a request's last few ids at each step, which it
+makes only for a request with stop strings or a stop regex.
+
 ## The topology
 
 `topology.py` declares the LPs from the run file: `traffic`, `frontend` (the

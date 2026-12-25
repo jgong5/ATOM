@@ -327,7 +327,8 @@ term 0 s, and the run summary names the term, a kind as `tokenizer.<kind>` and a
 with no `chars_per_s` as `tokenizer.segment.chars_per_s`.** One more kind,
 `decode_stream`, `fixed_s` alone, the seconds per output token detokenized, is charged by
 the vLLM adapter only, which names a kind it charges 0 s in a warning before serving, not
-in a run summary. An `http_intake`
+in a run summary. `decode_batch`, `fixed_s`, `row_s` and `tokens_per_s`, a decode call of
+several rows, is charged by the SGLang adapter only, which warns the same way. An `http_intake`
 with no `idle_s` charges `fixed_s` to every request. Neither term carries a derate: the
 entry is keyed by the host CPU it was fitted on and answers for no other (`09` D54). Why
 every term stays keyed by model, and how `fit host` fits them, is `07` D38, Phase 1c.
