@@ -164,6 +164,27 @@ PREFIXES = ("", DRAFT_KV, DRAFT)
 REFS = ({"context"}, {"module"})
 #: What a price list reads of a leaf, as `_Seen` paths.
 LISTED_READS = {("args",), ("out",), ("stated",)}
+#: The op kinds of a prefill's attention over its rows' cached history, which
+#: a DP group waits for apart from the rest (`OpGraphBackend.history_terms`):
+#: DeepSeek-V4.1's sparse attention, its indexer's scorer and its top-k, as
+#: the capture names each (`capture.forward`'s `V41_ATTENTION`,
+#: `V41_FP8_ATTENTION`, `V41_FUSED_ATTENTION`, `V41_SCORERS`, `V41_TOPKS`).
+#: Not read off a price list's context dimensions: a kind measured at one
+#: context alone is keyed by context too.
+HISTORY_KINDS = frozenset(
+    {
+        "aiter.pa_sparse_prefill_opus.default",
+        "aiter.mla_sparse_prefill_v41.default",
+        "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
+        "aiter.ops.flydsl.kernels.mqa_logits.fp8_paged_mqa_logits_gfx1250:"
+        "flydsl_fp8_paged_mqa_logits_gfx1250",
+        "aiter.ops.triton.attention.pa_mqa_logits:deepgemm_fp8_paged_mqa_logits",
+        "aiter.ops.flydsl.topk.topk_per_row:flydsl_top_k_per_row_decode",
+        "aiter.ops.flydsl.topk.topk_per_row:flydsl_radix_topk_one_block",
+        "aiter._top_k_per_row_decode.default",
+        "aiter_routed.top_k_per_row_decode.default",
+    }
+)
 
 
 class _Seen(Mapping):
@@ -508,6 +529,12 @@ def _ran_at_each(leaf: dict, bound: tuple) -> list:
 
 class OpGraphBackend(CostBackend):
     """A step as its shape's graph, one roofline per leaf, composed by its joins."""
+
+    #: A rank's attention over its rows' cached history (`CostBackend`): each
+    #: of `HISTORY_KINDS`, as the price list's term or the roofline's.
+    history_terms = frozenset(
+        name for k in HISTORY_KINDS for name in (f"op.{k}", f"op.{k}.price_list")
+    )
 
     def __init__(
         self,

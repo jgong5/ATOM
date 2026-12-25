@@ -20,6 +20,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from compass.cost.base import HISTORY_TERMS, phase_max, phase_waits
 from compass.cost.cost import GROUPS
 from compass.cost.cost import group as method_group
 from compass.cost.deployment import Deployment
@@ -196,15 +197,14 @@ def run_accuracy(
             band = _band(key, max((r[1] for r in group.values()), key=lambda c: c[1]))
             _count(declined, band, seconds, refused.declined)
             continue
-        top = step_linear_fit.priced_rank(
-            {i: (c.target_seconds, group[i][1]) for i, c in costs.items()}
-        )
+        charged = group_seconds(costs, backend, key == "prefill")
+        top = step_linear_fit.priced_rank({i: (charged[i], group[i][1]) for i in costs})
         extrapolated += any(t.provenance.extrapolated for t in costs[top].terms)
         # A step a dummy is priced highest on is banded, and its draft priced, at
         # its busiest forwarding rank: a dummy's draft is none of its labels.
         busiest = max((i for i in group if step in views[i]), key=lambda i: group[i][1])
         real = top if step in views[top] else busiest
-        band, price = _band(key, group[real][1]), costs[top].target_seconds
+        band, price = _band(key, group[real][1]), charged[top]
         # Each term of a fallback's answer carries what declined the step.
         if costs[top].refusals:
             _count(fell, band, seconds, dict.fromkeys(costs[top].refusals))
@@ -302,6 +302,25 @@ def run_accuracy(
             for name, s in sorted(terms.items())
         }
     return report
+
+
+def group_seconds(costs: Mapping, backend, prefill: bool) -> dict:
+    """By rank, the target seconds a run charges each rank of a DP group's
+    step of `costs`, each rank's `StepCost` from `backend`: its own, and on a
+    `prefill` under the phase-wise group rule its wait for the group's
+    longest attention over cached history too (`cost.base.phase_waits` over
+    the backend's `history_terms`), as the runner adds it
+    (`runner.overrides.history_phase_wait`)."""
+    seconds = {i: c.target_seconds for i, c in costs.items()}
+    k = phase_max()
+    if not prefill or k <= 0:
+        return seconds
+    names = getattr(backend, "history_terms", HISTORY_TERMS)
+    history = {
+        i: sum(t.seconds for t in c.terms if t.name in names) for i, c in costs.items()
+    }
+    waits = phase_waits(history, k)
+    return {i: s + waits[i] for i, s in seconds.items()}
 
 
 def _filled(priced: dict, law: dict | None) -> dict:

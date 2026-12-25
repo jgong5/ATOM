@@ -597,7 +597,7 @@ SEQS_HINGE_ENV = "COMPASS_FIT_PREFILL_SEQS_HINGE"
 #: less the rank's own), as the runner charges it (`_fit_form`'s `phase`).
 PREFILL_PHASE_MAX_ENV = "COMPASS_FIT_PREFILL_PHASE_MAX"
 #: The prefill columns of a rank's attention over its rows' cached history,
-#: the runner's `HISTORY_TERMS`.
+#: `cost.base.HISTORY_TERMS`.
 PHASE_COLUMNS = ("query_cached", "history", "query_square")
 #: Prefill `GRAPH_COLUMNS`: `tokens` and `query_cached` on a step replaying a
 #: prefill token graph.

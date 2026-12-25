@@ -115,7 +115,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
-from compass.cost.base import CostBackend
+from compass.cost.base import HISTORY_TERMS, CostBackend, phase_max
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
 from compass.engines.atom.runner import shm_collectives
@@ -3265,14 +3265,7 @@ def launch_stall(runner: Any, view: Any, host: Any) -> float:
     return got["first_s"]
 
 
-#: The step-linear prefill terms of a rank's attention over its rows' cached
-#: history (`step_linear`'s query_cached, history and query_square columns).
-HISTORY_TERMS = frozenset(
-    {"prefill.query_cached", "prefill.history", "prefill.query_square"}
-)
-
-
-def history_phase_wait(terms: Any, group: Any) -> float:
+def history_phase_wait(terms: Any, group: Any, history=HISTORY_TERMS) -> float:
     """The seconds this rank's prefill step waits, beyond its own price, for its
     DP group's longest attention over cached history.
 
@@ -3283,12 +3276,14 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     another its largest rest (new tokens, rows), the step runs for about the
     longest history attention plus the largest rest, more than either rank's
     sum. With ``COMPASS_PREFILL_PHASE_MAX=k`` (unset or 0: off) each rank adds
-    ``k`` x (the group's largest `HISTORY_TERMS` seconds - its own), one
-    `all_reduce(MAX)` on `group`, so at ``k`` = 1 the group's max is the
+    ``k`` x (the group's largest seconds of its `history` terms - its own),
+    one `all_reduce(MAX)` on `group`, so at ``k`` = 1 the group's max is the
     longest history attention plus the largest rest. `terms` are the rank's
-    target terms (none for a refused step); `group` the DP group of a step
-    some rank prefills, or None, which waits on nothing. Every rank of the
-    group calls it at the same steps.
+    target terms (none for a refused step); `history` the names of those that
+    price its attention over cached history, its backend's
+    (`CostBackend.history_terms`); `group` the DP group of a step some rank
+    prefills, or None, which waits on nothing. Every rank of the group calls
+    it at the same steps.
 
     #752 cell A v2 DPA4 (U4c law, priced on its records): prefill groups'
     label/price - 1 grows with this premium, (phase - max)/max, on the
@@ -3296,10 +3291,10 @@ def history_phase_wait(terms: Any, group: Any) -> float:
     (c128: +0.4% under 0.5%, +2.5% at 2-5%, +10.4% over 10%); least squares
     on the calibration records alone gives k = 1.04.
     """
-    k = float(os.environ.get("COMPASS_PREFILL_PHASE_MAX") or 0)
+    k = phase_max()
     if group is None or k <= 0:
         return 0.0
-    own = sum(t.seconds for t in terms if t.name in HISTORY_TERMS)
+    own = sum(t.seconds for t in terms if t.name in history)
     top = torch.tensor([own], dtype=torch.float64)
     torch.distributed.all_reduce(top, torch.distributed.ReduceOp.MAX, group)
     return k * (top.item() - own)
@@ -3733,7 +3728,11 @@ def _group_step_seconds(
     # A prefilling group's history attention and the rest wait at different
     # collectives (`history_phase_wait`).
     prefilling = many and not mode.running_tokens_are_unified
-    phase_s = history_phase_wait(terms[:target_terms], group if prefilling else None)
+    phase_s = history_phase_wait(
+        terms[:target_terms],
+        group if prefilling else None,
+        getattr(backend, "history_terms", HISTORY_TERMS),
+    )
     device_s += phase_s
     copy_s, copy_bytes = 0.0, None
     if not refused:

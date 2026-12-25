@@ -38,9 +38,36 @@ from __future__ import annotations
 
 import abc
 import enum
+import os
+from collections.abc import Mapping
 from typing import Any
 
 from compass.cost.cost import StepCost
+
+#: The step-linear prefill terms of a rank's attention over its rows' cached
+#: history (`step_linear`'s query_cached, history and query_square columns).
+HISTORY_TERMS = frozenset(
+    {"prefill.query_cached", "prefill.history", "prefill.query_square"}
+)
+#: ``k`` of the phase-wise group rule (unset or 0: off): a DP group's prefill
+#: step waits on each rank, beyond its own price, ``k`` x (the group's largest
+#: seconds of attention over cached history less the rank's own)
+#: (`phase_waits`, `runner.overrides.history_phase_wait`).
+PHASE_MAX_ENV = "COMPASS_PREFILL_PHASE_MAX"
+
+
+def phase_max() -> float:
+    """The phase-wise group rule's ``k`` this process's environment states
+    (`PHASE_MAX_ENV`), 0 when off."""
+    return float(os.environ.get(PHASE_MAX_ENV) or 0)
+
+
+def phase_waits(history: Mapping, k: float) -> dict:
+    """By rank of `history`, each rank's seconds of attention over its rows'
+    cached history, its wait under the phase-wise group rule: ``k`` x (the
+    group's largest less its own)."""
+    top = max(history.values(), default=0.0)
+    return {rank: k * (top - own) for rank, own in history.items()}
 
 
 class Granularity(enum.Enum):
@@ -52,6 +79,12 @@ class Granularity(enum.Enum):
 
 class CostBackend(abc.ABC):
     """Turns a projected batch into a duration with its decomposition."""
+
+    #: The names of its target terms that price a rank's attention over its
+    #: rows' cached history, which a DP group's prefill waits for apart from
+    #: the rest under the phase-wise group rule (`phase_waits`): the
+    #: step-linear model's, unless a backend states its own.
+    history_terms: frozenset[str] = HISTORY_TERMS
 
     @property
     @abc.abstractmethod

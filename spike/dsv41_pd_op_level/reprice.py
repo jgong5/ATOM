@@ -269,8 +269,10 @@ def reprice(name, record: Path, run, config, machine, points, host: bool, lockst
                 locked[stage, label]["real"].append(real)
                 locked[stage, label]["price"].append(sum(most.values()))
             # the rank `run_accuracy` prices the step as, and its draft at
+            key = next(iter(group.values()))[0]
+            charged = accuracy.group_seconds(costs, backend, key == "prefill")
             top = step_linear_fit.priced_rank(
-                {i: (c.target_seconds, group[i][1]) for i, c in costs.items()}
+                {i: (charged[i], group[i][1]) for i in costs}
             )
             if kind == "draft":
                 busiest = max(
@@ -281,7 +283,7 @@ def reprice(name, record: Path, run, config, machine, points, host: bool, lockst
                 gate["off"] += at_rank.draft_seconds != price_s
                 continue
             tally(costs[top].terms, gate["methods"])
-            gate["off"] += costs[top].target_seconds != price_s
+            gate["off"] += charged[top] != price_s
             error = price_s / real - 1.0
             line = lines[step][top]
             tokens = sum(r[0] for r in line.get("rows", ()))
