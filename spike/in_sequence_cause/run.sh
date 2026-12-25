@@ -3,9 +3,9 @@
 # node, inside one agp lease of one card: tree 5880@SHA's cause.py EXPERIMENTS over `compass measure ops --in-sequence
 # MEASURE_OPS_FLAGS` (shapes, --context, --drafter), DeepSeek-V4.1-Flash with Cell A v2's arguments as #5608's units,
 # into X/OUT (OUT.jsonl the spike's records, OUT/ measure ops' own output), the VAR=VALUE pairs in its environment
-# (GPU_MAX_HW_QUEUES=1: every stream on one hardware queue, as serving's side stream on its launch queue). A
-# scratch store X/Sx5880 of the op graphs and readings #5608's units ran on (hard links of N/l5608/Sx, SD9's
-# store with its decode graphs, never written there). HIP's queue
+# (GPU_MAX_HW_QUEUES=1: every stream on one hardware queue, as serving's side stream on its launch queue). The
+# store #5608's units ran on, N/l5608/Sx: SD9's op graphs and readings, with the decode graphs its file-keyed lookup
+# finds (`lookup_by_files`), which the run publishes its points into. HIP's queue
 # log (AMD_LOG_LEVEL=3, mask QUEUE|CODE, as #5608's units) to X/OUT.hip/log. Pinned to CPUS (pin.sh), memory on
 # NUMA node MEM, nice 10, the whole run under one timeout. Log X/logs/NAME.log, last line "run5880 done rc=<rc>";
 # outputs copied to ~/oplevel/dsv41/5880/.
@@ -22,14 +22,6 @@ exec >> $LOG 2>&1
 echo "$(date -u +%FT%TZ) start $NAME ROCR=$ROCR cpus=$CPUS mem=$MEM tree $SHA out $OUT $EXPS env ${ENVX[*]:-} flags $* host $(hostname)"
 taskset -cp "$CPUS" $$ > /dev/null; renice -n 10 -p $$ > /dev/null
 bash $L/pin.sh $(ps -o pgid= -p $$ | tr -d ' ') "$CPUS" $NAME $LOG "run5880 done" &
-if [ ! -d $X/Sx5880 ]; then
-    [ -d $N/l5608/Sx/op_graph ] || { echo "no #5608 store"; echo "run5880 done rc=2"; exit 2; }
-    mkdir -p $X/Sx5880.tmp
-    for k in $N/l5608/Sx/*; do
-        case ${k##*/} in op_measurement | price_list) ;; *) nice -n 10 cp -al $k $X/Sx5880.tmp/ ;; esac
-    done
-    mv $X/Sx5880.tmp $X/Sx5880
-fi
 numactl --membind=$MEM bash $H/agent_team/trees/5075@63ac939304/ATOM/spike/dsv41_op_level/aac/ctr.sh "$NAME" "$CPUS" "$ROCR" > $X/logs/$NAME.ctr 2>&1 || { cat $X/logs/$NAME.ctr; echo "run5880 done rc=90"; exit 90; }
 G=$(python3 -c '
 import re, sys
@@ -49,7 +41,7 @@ SECONDS=0
 numactl --membind=$MEM podman exec -w / -e PYTHONPATH="$T" -e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENABLE=1 \
     -e AMD_LOG_LEVEL=3 -e AMD_LOG_MASK=16400 -e AMD_LOG_LEVEL_FILE=$X/$OUT.hip/log "${ENVX[@]}" "$NAME" \
     nice -n 10 python3 -P $L/cause.py "$EXPS" $X/$OUT.jsonl -- "$@" --llc-mib 256 \
-    --gpu "$G" --store $X/Sx5880 --out $X/$OUT -- "${ARGS[@]}" > $X/$OUT.log 2>&1
+    --gpu "$G" --store $N/l5608/Sx --out $X/$OUT -- "${ARGS[@]}" > $X/$OUT.log 2>&1
 rc=$?
 echo "$(date -u +%FT%TZ) cause.py rc=$rc ${SECONDS}s: $(wc -l < $X/$OUT.jsonl 2>/dev/null) records; $(tail -1 $X/$OUT.log | cut -c1-200)"
 podman rm -f -t 10 "$NAME" > /dev/null 2>&1
