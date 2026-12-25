@@ -94,7 +94,8 @@ def _family(points, dims=("T", "B", "context")):
     }
 
 
-def test_path_checks_hold_each_t_line_out_and_judge_the_kind_by_the_bar():
+def test_path_checks_hold_each_t_line_out_and_judge_the_kind_by_the_bar(monkeypatch):
+    monkeypatch.setattr(ops, "PATH_READS", 1)
     even = [((t, 1, c), 1000 + t + c) for t in (100, 200, 300) for c in (0, 1000)]
     wild = [
         ((t, 1, c), 1000 * (1 + (t == 200)) + c)
@@ -121,6 +122,12 @@ def _moe(rows, family_name):
     }
     leaf = {"op": ops.MOE, "args": args, "out": []}
     return json.dumps(["prefill G", leaf]), leaf
+
+
+def test_a_verdict_on_fewer_reads_than_the_floor_refuses_the_path():
+    even = [((t, 1, c), 1000 + t + c) for t in (100, 200, 300) for c in (0, 1000)]
+    got = ops.path_checks({"families": {FAMILY: _family(even)}})["across"][OP]
+    assert got["mean_error"] == 0 and got["answers"] is False  # 2 reads
 
 
 def test_a_prefill_moe_reads_along_its_gathered_rows_inside_them_alone():
@@ -209,7 +216,10 @@ def test_an_own_line_read_off_the_bar_reads_the_lines_around_it(answers, own, us
     assert isinstance(barred, str)
 
 
-def test_path_checks_hold_out_an_own_line_read_where_kernels_change_along_it():
+def test_path_checks_hold_out_an_own_line_read_where_kernels_change_along_it(
+    monkeypatch,
+):
+    monkeypatch.setattr(ops, "PATH_READS", 1)
     line = [
         [[8, 1, c], 1000.0 + c, ["a" if c < 2000 else "b"]]
         for c in (0, 1000, 2000, 3000)

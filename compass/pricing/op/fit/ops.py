@@ -147,6 +147,9 @@ GROUP = 9
 #: may show, their mean absolute error and their net error, for the list to
 #: answer on that path (`path_checks`, #5641's bar, ruled for #5878).
 PATH_MEAN, PATH_NET = 0.10, 0.05
+#: The fewest held-out reads a kind's verdict on a path stands on: fewer say
+#: nothing of its error, and its queries there refuse as before.
+PATH_READS = 20
 #: How far off the line through its two neighbours, as a factor, a point of a
 #: context line may lie before the lookup across kernels leaves it out.
 OUTLIER = 2.0
@@ -886,13 +889,13 @@ def _verdict(read: list) -> dict:
     """A kind's held-out reads, each (priced, measured) ns or None where no
     line held it: their count, those unread or reading 0 ns, which no
     relative error holds, their mean absolute and net errors, and whether
-    they meet the bar."""
+    they meet the bar on at least `PATH_READS` reads."""
     got = [r for r in read if r and r[1] > 0]
     if not got:
         return {"points": len(read), "unread": len(read), "answers": False}
     mean = statistics.mean(abs(p / m - 1) for p, m in got)
     net = sum(p for p, _ in got) / sum(m for _, m in got) - 1
-    ok = mean <= PATH_MEAN and abs(net) <= PATH_NET
+    ok = len(got) >= PATH_READS and mean <= PATH_MEAN and abs(net) <= PATH_NET
     out = {"points": len(read), "unread": len(read) - len(got)}
     return out | {"mean_error": mean, "net_error": net, "answers": ok}
 
