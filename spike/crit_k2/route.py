@@ -24,7 +24,7 @@ Disjoint by construction, so they add. Structural, each an alternative to some o
                 sends (bucket pp_send) of every P-pipeline hop, and the stages' idle hops whole (no stage LP of its
                 own to wake); the head's idle polls stay
   concurrency   every LP beside the others, after every measure above: the window's wall floors at the busiest
-                role's LP work (on the path or not, less the hot spots and its silent calls' work) or the
+                role's LP work (on the path or not, less the hot spots and its idle calls' work) or the
                 authority's serve, whichever is larger
 
 Each point's client wall today (POINTS: #5758's timed runs at c4d0c03241, the tip without #5813; c64 #5671's at

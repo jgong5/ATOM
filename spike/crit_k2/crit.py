@@ -555,7 +555,7 @@ def main(argv):
     lp_total = {ph: collections.Counter() for ph in PHASES}
     lp_silent = {
         ph: collections.Counter() for ph in PHASES
-    }  # of it, after silent calls
+    }  # of it, after idle calls
     for b in R:
         st = [x[0] for x in S[b]]
         for _, tgot, _, nrel, _ in R[b]:
@@ -568,7 +568,8 @@ def main(argv):
             w = sum(e - s0 for s0, e in polls(b, tgot, ts))
             ph = "profiling" if tgot > p0 else "warmup"
             lp_total[ph][role(b)] += ts - tgot - w
-            if nrel == 0 and S[b][idx][4] == 0:
+            ask = S[b][idx - 1] if idx > 0 else None  # the request this reply answered
+            if nrel == 0 and S[b][idx][4] == 0 and ask is not None and ask[1] == "NER":
                 lp_silent[ph][role(b)] += ts - tgot - w
     J["lp_total"] = {ph: dict(v) for ph, v in lp_total.items()}
     J["lp_silent"] = {ph: dict(v) for ph, v in lp_silent.items()}
@@ -576,7 +577,7 @@ def main(argv):
         print(
             f"\nLP work by role, on the path or not, {ph} ({wallph[ph]:.1f} wall s): "
             + ", ".join(
-                f"{r} {v:.1f} ({lp_silent[ph][r]:.1f} after silent calls)"
+                f"{r} {v:.1f} ({lp_silent[ph][r]:.1f} after idle calls)"
                 for r, v in lp_total[ph].most_common()
             )
         )
