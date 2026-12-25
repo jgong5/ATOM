@@ -14,7 +14,6 @@ from time import monotonic, perf_counter
 import torch
 import zmq
 
-from atom.compass import run as compass_run
 from atom.config import Config
 from atom.distributed.group_agreement import group_max_each
 from atom.kv_transfer import progress_doorbell
@@ -48,7 +47,6 @@ from atom.model_engine.state_runtime import StateRuntime
 from atom.observability import tracing
 from atom.structured_output import is_structured
 from atom.utils import (
-    clock,
     engine_process_name,
     envs,
     init_exit_handler,
@@ -64,6 +62,8 @@ from atom.utils.gc_utils import (
     tune_gc,
     unfreeze_gc_heap,
 )
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
 
 logger = logging.getLogger("atom")
 
