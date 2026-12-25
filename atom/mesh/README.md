@@ -528,6 +528,13 @@ docstring shows how to run them for another checkpoint.
   tokenization input is limited by `--prepare-max-tokenize-bytes` (default: 1 MiB),
   or for the models fastokens encodes by `--fastokens-max-tokenize-bytes`
   (default: the larger of that limit and 64 MiB).
+  On a busy host the error code names the option to raise. 503
+  `prepare_queue_full`: every preparation thread is taken and the waiting queue is
+  full; raise `--prepare-queue-capacity`. 504 `prepare_queue_timeout`: no
+  preparation thread started the request in time; raise
+  `--prepare-queue-timeout-ms`. The wait also counts against
+  `--prepare-timeout-ms`, which ends it with 504 `prepare_timeout`, so a queue
+  timeout at or above that value has no further effect.
   When ext-proc is enabled, the legacy `--ext-proc-parser-concurrency` and
   `--ext-proc-max-tokenize-bytes` options apply only if the corresponding
   `--prepare-*` option is unset; neither has a default of its own. On shutdown,
