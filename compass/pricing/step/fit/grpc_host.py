@@ -8,7 +8,7 @@ its Session loop's slices and its ``_preprocess`` jobs) and the ``server.json``
 naming its URLs. OUT also holds the router's ``router.stamps``
 (`records.ROUTER_RECORD`, written by `atom/mesh/src/compass_stamps.rs`) and
 ``clock_pairs.jsonl`` (`records.CLOCK_PAIRS`). The client's raw records
-(`records.RAW`) lie beside each client run's export. Each line of both stamp
+(`records.RAW`) lie beside its client run's export. Each line of both stamp
 files reads ``<end ns> <thread> <kind> <start ns> <size> <end cpu ns> <start
 cpu ns> [key=value ...]`` (`read`).
 
@@ -67,6 +67,7 @@ Hops and the relay term, on the deploy clock (`Deployment`):
 `fit` refuses a record that lacks any of: a stamp kind it reads
 (`FRONTEND_KINDS`, `ROUTER_KINDS`), a node's clock pairs, the client export
 or its raw records, or a term's samples. Each refusal names what is missing.
+It also refuses a hop at or below 0 s, which a clock pair's error can give.
 """
 
 import gzip
@@ -181,8 +182,9 @@ class Clocks:
     """Each instance's monotonic clock moved onto the deploy node's, by the
     node its `READY_FILE` URL names (`records.node`) and that node's pairs in
     `CLOCK_PAIRS` (`records.Offsets`). A loopback address is the deploy node,
-    and so is the one node that no pair names: `deploy.sh` pairs each node an
-    instance ran on through ``--on``. Two such nodes refuse, by name."""
+    and so, where no instance names one, is the one node that no pair names:
+    `deploy.sh` pairs each node an instance ran on through ``--on``. Any other
+    node with no pair refuses, by name."""
 
     def __init__(self, out, urls: dict):
         """`urls`, each instance's URL by its directory's name."""
@@ -190,12 +192,15 @@ class Clocks:
         pairs = read_clock_pairs(path) if path.is_file() else {}
         nodes = {name: node(url) for name, url in urls.items()}
         unpaired = sorted({n for n in nodes.values() if n is not None} - set(pairs))
-        if len(unpaired) > 1:
+        if len(unpaired) > (None not in nodes.values()):
             raise ValueError(
-                f"{path}: no clock pairs of nodes {', '.join(unpaired)}; at most "
-                "one of them, the deploy node, can go unpaired"
+                f"{path}: no clock pairs of nodes {', '.join(unpaired)}; only the "
+                "deploy node, named by a loopback address or else the one node "
+                "unpaired, goes without"
             )
         self.offsets = {name: pairs.get(n) for name, n in nodes.items()}
+        self.error_s = max((e for o in pairs.values() for *_, e in o.rows), default=0)
+        self.error_s *= 1e-9
         self.report = {
             name: "deploy node" if n is None or n in unpaired else n
             for name, n in nodes.items()
@@ -213,46 +218,41 @@ class Clocks:
 # --------------------------------------------------------------------- client
 
 
-def client_requests(exports) -> list[dict]:
-    """Each graded request of the client runs `exports` name, by its export
-    (`records.requests`), timed by the raw records beside the export
-    (`records.RAW`, gzipped or not) on the deploy node's CLOCK_MONOTONIC,
-    aiperf's perf counter: its ``send``, ``end``, ``xrid`` (its
-    x-request-id), ``rid`` (the response id its chunks carry) and ``chunks``,
-    each chunk's receipt. Refuses no export, an export or raw records that are
-    missing, and raw records holding none of the export's requests."""
-    if not exports:
-        raise ValueError("no client export: its graded requests bound the fit")
+def client_requests(export) -> list[dict]:
+    """Each request the client run's `export` grades (`records.requests`),
+    timed by the raw records beside it (`records.RAW`, gzipped or not) on the
+    deploy node's CLOCK_MONOTONIC, aiperf's perf counter: its ``send``,
+    ``end``, ``xrid`` (its x-request-id), ``rid`` (the response id its chunks
+    carry) and ``chunks``, each chunk's receipt. Refuses an export or raw
+    records that are missing, and raw records holding none of its requests."""
+    export = Path(export)
+    if not export.is_file():
+        raise ValueError(f"no client export {export}")
+    graded = requests(export)
+    raw = export.with_name(RAW)
+    if not raw.is_file():
+        raw = raw.with_name(f"{RAW}.gz")
+    if not raw.is_file():
+        raise ValueError(f"{export}: no {RAW} beside it")
     out = []
-    for export in map(Path, exports):
-        if not export.is_file():
-            raise ValueError(f"no client export {export}")
-        graded = requests(export)
-        raw = export.with_name(RAW)
-        if not raw.is_file():
-            raw = raw.with_name(f"{RAW}.gz")
-        if not raw.is_file():
-            raise ValueError(f"{export}: no {RAW} beside it")
-        took = []
-        with (gzip.open if raw.suffix == ".gz" else open)(raw, "rb") as lines:
-            for r in map(json.loads, lines):
-                rid = response_id(r.get("responses"))
-                if rid not in graded:
-                    continue
-                meta, sent = r["metadata"], r["start_perf_ns"]
-                end = meta.get("request_end_ns")
-                took.append(
-                    {
-                        "send": sent,
-                        "end": sent + end - meta["request_start_ns"] if end else sent,
-                        "xrid": meta.get("x_request_id"),
-                        "rid": rid,
-                        "chunks": [c["perf_ns"] for c in r.get("responses") or ()],
-                    }
-                )
-        if not took:
-            raise ValueError(f"{raw}: none of the requests {export} grades")
-        out += took
+    with (gzip.open if raw.suffix == ".gz" else open)(raw, "rb") as lines:
+        for r in map(json.loads, lines):
+            rid = response_id(r.get("responses"))
+            if rid not in graded:
+                continue
+            meta, sent = r["metadata"], r["start_perf_ns"]
+            end = meta.get("request_end_ns")
+            out.append(
+                {
+                    "send": sent,
+                    "end": sent + end - meta["request_start_ns"] if end else sent,
+                    "xrid": meta.get("x_request_id"),
+                    "rid": rid,
+                    "chunks": [c["perf_ns"] for c in r.get("responses") or ()],
+                }
+            )
+    if not out:
+        raise ValueError(f"{raw}: none of the requests {export} grades")
     return out
 
 
@@ -583,13 +583,13 @@ def _lone(spans: list[tuple[int, int]]) -> list[bool]:
 
 class Deployment:
     """A gRPC deployment's record at `out`, joined across its router's, its
-    instances' and its client runs' (`exports`) records, each instance's
+    instances' and its client run's (`export`) records, each instance's
     times on the deploy node's clock (`Clocks`), within the client's graded
     window (`client_requests`)."""
 
-    def __init__(self, out, exports):
+    def __init__(self, out, export):
         out = self.out = Path(out)
-        self.clients = client_requests(exports)
+        self.clients = client_requests(export)
         self.window = (
             min(c["send"] for c in self.clients),
             max(c["end"] for c in self.clients),
@@ -779,31 +779,36 @@ class Deployment:
             "router_s_from": "relays alone" if use is alone else "all relays",
             "grpc_relay": relay | {"relays": len(use)},
         }
-        router_in = min(_p10_s(seen["client_to_router"]), _p10_s(seen["into_router"]))
-        if router_in >= router_s:
-            report["router_in_s_clamped"] = router_in
-            router_in = router_s / 2
+        hops = {
+            "router_s": router_s,
+            "router_in_s": min(
+                _p10_s(seen["client_to_router"]), _p10_s(seen["into_router"])
+            ),
+            "admission_s": _p10_s(seen["client_to_router"])
+            + _p10_s(seen["router_to_prefill"]),
+        }
+        if bad := [k for k, v in hops.items() if v <= 0]:
+            raise ValueError(
+                f"{self.out}: {', '.join(bad)} at or below 0 s; the clock pairs' "
+                f"error, up to {self.clocks.error_s * 1e6:.0f} us, can put a hop there"
+            )
+        if hops["router_in_s"] >= router_s:
+            report["router_in_s_clamped"] = hops["router_in_s"]
+            hops["router_in_s"] = router_s / 2
         stream = _p10_s(seen["decode_to_client"]) - router_s
         if stream <= 0:
             report["stream_s_floor"] = stream
             stream = HOP_FLOOR_S
-        admission = _p10_s(seen["client_to_router"]) + _p10_s(seen["router_to_prefill"])
-        prefill = {
-            "hops": {
-                "router_s": router_s,
-                "router_in_s": router_in,
-                "admission_s": admission,
-            },
-            "grpc_relay": {"fixed_s": fixed, "per_token_s": per_token},
-        }
+        grpc_relay = {"fixed_s": fixed, "per_token_s": per_token}
+        prefill = {"hops": hops, "grpc_relay": grpc_relay}
         return {SIDES[0]: prefill, SIDES[1]: {"hops": {"stream_s": stream}}}, report
 
 
-def fit(out, exports) -> tuple[dict, dict]:
+def fit(out, export) -> tuple[dict, dict]:
     """The gRPC record at `out`'s prefill and decode entries' gRPC terms and
-    hops, by side, its client runs named by their `exports`; and the report,
-    by side and ``hops``."""
-    dep = Deployment(out, exports)
+    hops, by side, its client run named by its `export`; and the report, by
+    side and ``hops``."""
+    dep = Deployment(out, export)
     entries, report = dep.hops()
     report = {"hops": report}
     for side, names in zip(SIDES, (dep.prefills, dep.decodes)):

@@ -166,16 +166,19 @@ def _line(end, thread, kind, start, size, cpu1, cpu0, **keys) -> str:
     return f"{end} {thread} {kind} {start} {size} {cpu1} {cpu0}{extras}\n"
 
 
-def write(out, requests: int = 4000, router_ses: int = 0) -> dict:
+def write(
+    out, requests: int = 4000, router_ses: int = 0, decode_node: str = D_NODE
+) -> dict:
     """The synthetic record at `out`, `requests` requests sent `GAPS` apart;
     returns the graded requests' prompt tokens (``tokens``). The router numbers
     its Sessions from `router_ses`, as though that many of its attempts to
-    open one had failed first."""
+    open one had failed first. The decode instance's URLs name
+    `decode_node`, its address on the deploy node."""
     out = Path(out)
     names = ("prefill0", "prefill1", "decode")
     urls = {
         n: (f"http://{node}:{8001 + k}", f"grpc://{node}:{9001 + k}")
-        for k, (n, node) in enumerate(zip(names, (P_NODE, P_NODE, D_NODE)))
+        for k, (n, node) in enumerate(zip(names, (P_NODE, P_NODE, decode_node)))
     }
     lines = {n: [] for n in (*names, "router")}
     loops = {n: Loop(100 + k) for k, n in enumerate(names)}
