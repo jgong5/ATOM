@@ -10,8 +10,11 @@
 //! clock for that request, so the router exits 1, naming it. A chunked leg that
 //! fails ends the run too: a prefill while decode holds the request, a decode
 //! before or after its prefill's reply; and so does a relayed decode's reply
-//! cut off. A decode's cut after its request's cancel ends no run. `fail` ends
-//! the process, so each request runs in a child process of this test.
+//! cut off, and a decode's stream that ends with no stamped `[DONE]`. A
+//! decode's cut after its request's cancel ends no run, and one by a clock
+//! refusal that ends the run is not decode's: the router names the refusal. One
+//! by a stop ends no run either; after a finish's `+inf` grant it still does.
+//! `fail` ends the process, so each request runs in a child process of this test.
 
 use std::{
     process::{Command, Output, Stdio},
@@ -184,15 +187,33 @@ fn a_request_failed_after_its_relay_ends_the_run_naming_it() {
 
 /// In a child: the leg that fails, when and how. `early` is while the other leg
 /// runs, `late` once prefill's reply is drained, `cancelled` once its cancel is
-/// handled too, each under a chunked transfer; `relayed` is on the relay. For
-/// how, see [`failure`].
+/// handled too, each under a chunked transfer; `relayed` is on the relay.
+/// `aborted` is `late`, once the clock has refused the run while the router
+/// waits for an event decode never sent, and `aborting` is with that refusal
+/// at the router after the leg has failed. `stopped` is `aborted` with a stop's
+/// `+inf` grant, and the clock gone after it; `stopping` is `aborting` with that
+/// grant. `finished` is `late` after an ordinary `+inf` grant. For how, see
+/// [`failure`].
 const FAILURE: &str = "COMPASS_LEG_FAILURE";
+/// Why the clock refuses the run.
+const ABORT: &str = "frontend-P closed its connection, so the run ends here";
 
 /// The bytes a frontend fails its request with before it closes the
-/// connection: none (`closed`), a 200 reply cut off mid-body (`cut`) or a 500
-/// with no stamp (`error`).
+/// connection: none (`closed`), a 200 reply cut off mid-body (`cut`), a 500
+/// with no stamp (`error`), or a whole stream with no `[DONE]` (`ended`) or
+/// with one that carries no stamp (`unstamped`); or one that ends well (`whole`).
 fn failure(how: &str) -> String {
+    let stream = |events: &str| {
+        let length = events.len();
+        format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n{events}")
+    };
     match how {
+        "ended" => return stream(": compass a=2.0 s=-\ndata: x\n\n"),
+        "unstamped" => return stream("data: [DONE]\n\n"),
+        "whole" => {
+            let events = ": compass a=2.0 s=0\ndata: x\n\n: compass a=2.5 s=1\ndata: [DONE]\n\n";
+            return stream(events);
+        }
         "closed" => "",
         "cut" => "HTTP/1.1 200 OK\r\ncontent-length: 64\r\n\r\n{\"kv_",
         "error" => "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 4\r\n\r\nboom",
@@ -268,6 +289,9 @@ async fn request_whose_leg_fails(case: &str) {
     if when != "early" {
         released["frontend-P->router:relay"] = json!([[0, 1.5]]);
     }
+    if when == "aborted" || when == "stopped" {
+        released["frontend-D->router:stream"] = json!([[0, 2.0]]);
+    }
     if when == "cancelled" {
         released["traffic->router:http"] = json!([[0, 0.5], [1, 2.0]]);
     }
@@ -275,6 +299,8 @@ async fn request_whose_leg_fails(case: &str) {
     let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
     let [open, handled, never] = [1, 0, 0].map(|n| Arc::new(Semaphore::new(n)));
     let fails = handled.clone();
+    let [aborted, aborting, stopped, stopping, finished] =
+        ["aborted", "aborting", "stopped", "stopping", "finished"].map(|w| w == when);
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let grant = json!({"kind": "GRANT", "G": 3.0, "released": released});
@@ -282,10 +308,31 @@ async fn request_whose_leg_fails(case: &str) {
             read_frame(&mut sock).await;
             write_frame(&mut sock, reply).await;
         }
-        // The router asks again once all that is released is handled. Nothing
-        // more is: the ask waits, and the leg fails.
-        read_frame(&mut sock).await;
+        let abort = json!({"kind": "REFUSED", "error": "ClockAbort", "reason": ABORT, "table": []});
+        let finish = json!({"kind": "GRANT", "G": "+inf", "released": {}});
+        let mut stop = finish.clone();
+        stop["stopped"] = json!(true);
+        if aborted {
+            write_frame(&mut sock, abort.clone()).await;
+        } else if stopped {
+            stop["released"] = json!({"frontend-D->router:stream": [[1, 2.5]]});
+            write_frame(&mut sock, stop).await;
+            drop(sock);
+            handled.add_permits(1);
+            return;
+        } else {
+            // The router asks again once all that is released is handled. Nothing
+            // more is: the ask waits, and the leg fails.
+            read_frame(&mut sock).await;
+            if finished {
+                write_frame(&mut sock, finish).await;
+            }
+        }
         handled.add_permits(1);
+        if aborting || stopping {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            write_frame(&mut sock, if stopping { stop } else { abort }).await;
+        }
         std::future::pending::<()>().await
     });
     let mut lookaheads = json!({"router->traffic:stream": 0.25, "router->traffic:answer": 0.25,
@@ -357,6 +404,10 @@ async fn request_whose_leg_fails(case: &str) {
     let status = answer.status();
     let whole = answer.into_body().collect().await.is_ok();
     eprintln!("answered {status}, whole: {whole}");
+    if how == "unstamped" {
+        // A client takes any `[DONE]` as the end, before the router ends the run.
+        std::future::pending::<()>().await
+    }
 }
 
 /// Each of `cases` in a process of its own that runs `test`, and that process's
@@ -438,7 +489,7 @@ fn a_decode_failed_unstamped_ends_the_run_naming_it() {
     let early = " in its decode while at router->frontend-P:http as seq 0: ";
     let late = " in its decode while at router->frontend-D:http as seq 0: ";
     let stream = " in its decode's stream from frontend-D->router:stream: ";
-    let cut = "IncompleteBody";
+    let [cut, ended] = ["IncompleteBody", "it ended with no stamped [DONE]"];
     each_ends_the_run(
         "a_decode_failed_unstamped_ends_the_run_naming_it",
         [
@@ -449,8 +500,67 @@ fn a_decode_failed_unstamped_ends_the_run_naming_it() {
             ("decode late cut", stream, cut),
             ("decode late error", late, "boom"),
             ("decode relayed cut", stream, cut),
+            ("decode early ended", stream, ended),
+            ("decode late ended", stream, ended),
+            ("decode late unstamped", stream, ended),
+            ("decode relayed ended", stream, ended),
+            ("decode finished cut", stream, cut),
         ],
     );
+}
+
+#[test]
+fn a_decode_failed_by_the_runs_end_is_not_named() {
+    let test = "a_decode_failed_by_the_runs_end_is_not_named";
+    let cases = [
+        "decode aborted cut",
+        "decode aborting cut",
+        "decode aborting closed",
+    ];
+    for child in ended(test, cases).into_iter().flatten() {
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert_eq!(child.status.code(), Some(1), "{said}");
+        let why: Vec<_> = said
+            .lines()
+            .filter(|l| l.starts_with("router LP: "))
+            .collect();
+        let abort = format!(
+            "router LP: the clock refused the request with ClockAbort: {ABORT}; ending the run"
+        );
+        assert_eq!(why, [abort], "{said}");
+    }
+}
+
+#[test]
+fn a_stop_while_a_decode_event_is_awaited_leaves_its_stream_whole() {
+    let test = "a_stop_while_a_decode_event_is_awaited_leaves_its_stream_whole";
+    if let Some([child]) = ended(test, ["decode stopped whole"]) {
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("answered 200 OK, whole: true"), "{said}");
+    }
+}
+
+#[test]
+fn a_decode_failed_by_a_stop_ends_no_run() {
+    let test = "a_decode_failed_by_a_stop_ends_no_run";
+    let [cut, failed, ended_early] = [
+        "answered 200 OK, whole: false",
+        "answered 500 Internal Server Error, whole: true",
+        "answered 200 OK, whole: true",
+    ];
+    let cases = [
+        ("decode stopped cut", cut),
+        ("decode stopping cut", cut),
+        ("decode stopped error", failed),
+        ("decode stopped ended", ended_early),
+    ];
+    let children = ended(test, cases.map(|(case, _)| case));
+    for ((case, answer), child) in cases.into_iter().zip(children.into_iter().flatten()) {
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{case}: {said}");
+        assert!(said.contains(answer), "{case}: {said}");
+    }
 }
 
 #[test]

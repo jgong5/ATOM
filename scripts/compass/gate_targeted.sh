@@ -19,9 +19,10 @@
 #                      in the GPU container only where COMPASS_GATE_INPUTS is set
 #   the smoke's model  ATOM_COMPASS_CCTRACES_MODEL (GPU)
 #   the harness wheel  COMPASS_AGENTX_HARNESS, as in gate_cpu.sh
-#   the processes      COMPASS_GATE_JOBS, the pytest processes the selection
-#                      runs in, in the CPU container (default as many as
-#                      gate_cpu.sh runs)
+#   the processes      COMPASS_GATE_JOBS, the most pytest processes the
+#                      selection runs in, in the CPU container (default as many
+#                      as gate_cpu.sh runs its suites but tests/compile_only in),
+#                      one per unit of gate_units.py when there are fewer
 #
 # A changed atom/mesh/tests/<name>.rs runs as `cargo test --test <name>`, any
 # other path under atom/mesh as `cargo test --tests`, offline, in either
@@ -62,6 +63,9 @@ set -uo pipefail
 # The verdict line is printed exactly once, on every path, and carries its
 # reason, as gate_cpu.sh's does: it is the only line every pipe keeps.
 finish() {
+    [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
+    # A process the signal killed leaves its last output line unended.
+    [ -z "$STOP" ] || echo
     if [ "$1" -eq 0 ]; then
         printf 'GATE_TARGETED_RC=0 PASSED\n'
     else
@@ -69,6 +73,11 @@ finish() {
     fi
     exit "$1"
 }
+# On a SIGTERM to this shell alone the running tests end and leave their reports.
+# On any SIGTERM no others start. The trap must not wait: it also runs while this
+# shell reads a pipe, whose writer ends only once it is read.
+STOP=
+trap STOP=1 TERM
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 for arg in "$@"; do
@@ -217,6 +226,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --compile FILE...: one process that collects FILE... alone under
     # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
+        [ -z "$STOP" ] || return
         local rc desel xml a own= scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
@@ -259,15 +269,16 @@ path = p.parse_known_args(args)[0].junitxml
 print(os.path.expanduser(os.path.expandvars(path)))
 ' "${ARGS[@]}")
     [ -z "$REPORT" ] || ARGS+=(--junitxml="$REPORT")
-    compass_own "" "$LOGS/t0"
     # The cc-traces smoke replays turns longer than the slice model's context,
     # so in the GPU container it runs alone, as gate_gpu.sh runs it.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
-    MAIN=() OTHERS=() ALONE=
+    MAIN=() OTHERS=() ALONE= k=0
     for f in "${RUN[@]}"; do
         if [ -n "$GPU" ] && [ "$f" = "$SMOKE" ]; then
             ALONE=1
         elif printf '%s\n' "${ALONE_FILES[@]}" | grep -qxF -- "$f"; then
+            k=$((k + 1))
+            compass_own ".alone$k" "$LOGS/ta$k"
             run_tests --alone "$f"
         elif printf '%s\n' "${COMPILE_RUN[@]}" | grep -qxF -- "$f"; then
             :
@@ -275,19 +286,22 @@ print(os.path.expanduser(os.path.expandvars(path)))
             MAIN+=("$f")
         fi
     done
-    # The other selected files run as JOBS processes, never more than they are
-    # files, dealt by cpu_gate_durations.txt as gate_cpu.sh deals its own
-    # (_lib.sh, compass_pack). Process 1 prints as it runs, the others' output
-    # follows. A caller's --junitxml or --basetemp path is process 1's; process
-    # k writes <path>.shard<k>. More than one of them can run cargo in atom/mesh
-    # (_lib.sh, compass_cargo_serial).
+    # The other selected files run as JOBS processes, never more than the units
+    # gate_units.py prices them as, dealt by cpu_gate_durations.txt as
+    # gate_cpu.sh deals its own (_lib.sh, compass_pack). Process 1 prints as it
+    # runs, the others' output follows. A caller's --junitxml or --basetemp path
+    # is process 1's; process k writes <path>.shard<k>, the k-th file run alone,
+    # the smoke included, <path>.alone<k>, and the tests/compile_only process
+    # <path>.compile. More than one of the JOBS processes can run cargo in
+    # atom/mesh (_lib.sh, compass_cargo_serial).
     if [ "${#MAIN[@]}" -gt 0 ]; then
-        [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
-        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
-            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
             finish 94 "gate_units.py could not price the selected files by cpu_gate_durations.txt; the files outside cpu_gate_alone.txt were not run"
         mapfile -t PACK <<<"$PACKED"
+        # A unit goes to an empty process while there is one, so those used are 0..JOBS-1.
+        JOBS=$(cut -d' ' -f1 <<<"$PACKED" | sort -u | wc -l)
+        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
+            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         PIDS=()
         for ((j = JOBS - 1; j >= 0; j--)); do
             mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
@@ -301,8 +315,10 @@ print(os.path.expanduser(os.path.expandvars(path)))
             fi
         done
         for ((j = 1; j < JOBS; j++)); do
-            wait "${PIDS[j]}"
+            [ -n "$STOP" ] || wait "${PIDS[j]}"
             c=$?
+            # A signal cuts either wait short, so wait again until none does.
+            [ -z "$STOP" ] || until wait; do :; done
             [ "$RC" -ne 0 ] || RC=$c
             printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
             cat "$LOGS/out$j"
@@ -315,9 +331,11 @@ print(os.path.expanduser(os.path.expandvars(path)))
         compass_own ".compile" "$LOGS/tc"
         run_tests --compile "${COMPILE_RUN[@]}"
     fi
-    [ -z "$ALONE" ] ||
+    if [ -n "$ALONE" ]; then
+        compass_own .alone1 "$LOGS/ta1"
         PYTHONPATH=$ROOT/compass_harness:$PYTHONPATH ATOM_COMPASS_SLICE_MODEL=${ATOM_COMPASS_CCTRACES_MODEL:-} \
             run_tests "$SMOKE"
+    fi
     # skipped: the files the SKIPPED lines on stdin name. A skip line names the
     # file and line that raised it. One outside any function in a test file the
     # change did not select is that file's module-level skip, taken because it

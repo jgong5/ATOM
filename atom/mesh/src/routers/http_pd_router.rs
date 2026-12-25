@@ -2732,7 +2732,12 @@ impl PDRouter {
         headers: Option<HeaderMap>,
         decode_guard: impl Send + Unpin + 'static,
     ) -> Response {
-        let (stream, decode_guard) = crate::compass_router::stream(stream, decode_guard);
+        // A failure's body is no decode stream, with no event to hold or end it.
+        let (stream, decode_guard) = if status.is_success() {
+            crate::compass_router::stream(stream, decode_guard)
+        } else {
+            (stream.boxed(), Some(decode_guard))
+        };
         // Poll the upstream only when the downstream asks for data. Dropping the
         // response also drops the upstream, including while it is idle.
         let stream = futures_util::stream::unfold(

@@ -370,13 +370,19 @@ def test_a_stop_in_a_lookup_ends_the_step_with_the_reply_it_released(
     assert engine.finish() == {"refusals": []}
 
 
-@pytest.mark.parametrize("sent_ahead", [False, True])
+@pytest.mark.parametrize(
+    "sent_ahead, thread",
+    [(False, False), (True, False), (True, True)],
+    ids=["asked-in-turn", "sent-ahead", "lookup-thread"],
+)
 def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
-    tmp_path, monkeypatch, factory, sent_ahead
+    tmp_path, monkeypatch, factory, sent_ahead, thread
 ):
+    monkeypatch.setenv("OFFLOAD_MP_LOOKUP_THREAD", str(int(thread)))
     # The frontend holds the clock at 0, so only the close ends the first wait.
-    engine = Engine(tmp_path, monkeypatch, busy=1)
+    engine = Engine(tmp_path, monkeypatch, busy=1, lookup_thread=thread)
     tier, rt, closed = engine.shell._inner._impl, engine.rt, []
+    client = tier._lookup_client
 
     def close():
         closed.append(time.monotonic())
@@ -390,7 +396,12 @@ def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
     signal.setitimer(signal.ITIMER_REAL, 20, 10)
     try:
         for sid in ("r1", "r2"):
-            assert not sent_ahead or tier._lookup_client.submit(list(TOKENS), sid)
+            if thread:
+                assert client.offer(sid, lambda: list(TOKENS))
+            else:
+                assert not sent_ahead or client.submit(list(TOKENS), sid)
+        rt.advance_to(rt.now)  # its clock call makes the thread's pass
+        assert client.driver_stats["sent"] == 2 * thread
         closer.start()
         lost = []
         for sid in ("r1", "r2"):

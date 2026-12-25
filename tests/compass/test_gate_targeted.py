@@ -65,7 +65,7 @@ def _tree(root):
     return root
 
 
-def _run(root, *args, **env):
+def _run(root, *args, session=False, **env):
     clean = {
         k: v
         for k, v in os.environ.items()
@@ -79,6 +79,7 @@ def _run(root, *args, **env):
         [BASH, "scripts/compass/gate_targeted.sh", *args],
         cwd=root,
         env={**clean, **env},
+        start_new_session=session,
         capture_output=True,
         text=True,
         check=False,
@@ -458,13 +459,13 @@ def test_an_old_report_is_not_read_for_a_process_that_wrote_none(tree, args, add
 
 
 def test_another_processs_report_is_not_read_for_one_that_wrote_none(tree):
-    """The file run alone writes the caller's path just before the other process."""
+    """The file run alone writes its report just before the other process."""
     (tree / "tests" / "test_exit.py").write_text(EXIT)
     alone = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
     alone.write_text("tests/test_ok.py\n")
     lst = _changed(tree, "tests/test_ok.py", "tests/test_exit.py")
     out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst)
-    assert "1 passed" in out.stdout and (tree / "own.xml").exists(), out.stdout
+    assert "1 passed" in out.stdout and (tree / "own.xml.alone1").exists(), out.stdout
     assert out.returncode == 94, out.stdout + out.stderr
 
 
@@ -732,6 +733,49 @@ def test_each_process_writes_its_own_junit_and_basetemp(tree, tmp_path):
 
 
 @pytest.mark.parametrize(
+    "alone, want",
+    [
+        (["tests/test_a.py"], {"": "bc", ".alone1": "a"}),
+        (
+            ["tests/sub/test_c.py", "tests/test_a.py"],
+            {"": "b", ".alone1": "c", ".alone2": "a"},
+        ),
+        ([SMOKE], {"": "bc", ".alone1": "a"}),
+    ],
+    ids=["listed", "two-listed", "smoke"],
+)
+def test_each_file_run_alone_writes_its_own_junit_and_basetemp(
+    tree, tmp_path, alone, want
+):
+    """`want` holds the tests in each report, by the suffix of its path."""
+    lst, ran = _recording(tree)
+    if alone == [SMOKE]:
+        _gpu(tree)
+        (tree / SMOKE).parent.mkdir()
+        (tree / RECORDED[0]).rename(tree / SMOKE)
+        _changed(tree, SMOKE, *RECORDED[1:])
+    else:
+        listed = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
+        listed.write_text("\n".join(alone) + "\n")
+    out = _run(
+        tree,
+        f"--junitxml={tmp_path / 'own.xml'}",
+        f"--basetemp={tmp_path / 'bt'}",
+        COMPASS_CHANGED_FILES=lst,
+        COMPASS_GATE_JOBS="1",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    got = {
+        f.name.removeprefix("own.xml"): "".join(
+            sorted(c.get("name")[-1] for c in ET.parse(f).iter("testcase"))
+        )
+        for f in tmp_path.glob("own.xml*")
+    }
+    assert got == want
+    assert len({m.read_text() for m in ran.iterdir()}) == len(want)
+
+
+@pytest.mark.parametrize(
     "args, addopts, where",
     [
         (["--junitxml=~/own.xml"], "", "."),
@@ -881,3 +925,68 @@ def test_an_ext_proc_change_exits_98_naming_it_after_the_rest_ran(tree, name):
 def test_an_ext_proc_change_alone_exits_98_with_no_cargo_run(tree):
     out, log = _mesh(tree, EXT_PROC)
     assert out.returncode == 98 and log == [], out.stdout + out.stderr
+
+
+#: A test that sends a SIGTERM from the process that writes {report}, once
+#: own.xml is there or {polls} polls have passed. The gate leads its session.
+SENDS = """import os
+import signal
+import sys
+import time
+
+
+def test_first():
+    pass
+
+
+def test_sends():
+    open(f"ran.{{os.getpid()}}", "x").close()
+    if "--junitxml={report}" in sys.argv:
+        for _ in range({polls}):
+            if os.path.exists("own.xml"):
+                break
+            time.sleep(0.1)
+        time.sleep(1)
+        os.{kill}(os.getsid(0), signal.SIGTERM)
+        time.sleep(1)
+"""
+
+
+def _stopped(tree, kill, report="own.xml", polls=0, **env):
+    """Run two files at once, and after them one that must not start."""
+    names = ["tests/test_a.py", "tests/test_b.py", "tests/compile_only/test_c.py"]
+    (tree / "tests" / "compile_only").mkdir()
+    for name in names[:2]:
+        (tree / name).write_text(SENDS.format(kill=kill, report=report, polls=polls))
+    (tree / names[2]).write_text("open('started', 'x').close()\n")
+    env["COMPASS_CHANGED_FILES"] = _changed(tree, *names)
+    out = _run(tree, "--junitxml=own.xml", session=True, **env)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
+    assert not (tree / "started").exists(), out.stdout
+
+
+# The second case's signal finds the gate waiting for process 2, process 1 done.
+@pytest.mark.parametrize("report, polls", [("own.xml", 0), ("own.xml.shard2", 600)])
+def test_a_sigterm_to_the_gate_alone_leaves_the_callers_reports(tree, report, polls):
+    _stopped(tree, "kill", report, polls)
+    for name in ("own.xml", "own.xml.shard2"):
+        assert len(list(ET.parse(tree / name).iter("testcase"))) == 2, name
+    ran = [p.name[len("ran.") :] for p in tree.glob("ran.*")]
+    assert len(ran) == 2 and not [p for p in ran if Path("/proc", p).exists()], ran
+
+
+def test_a_sigterm_to_the_gates_process_group_prints_the_verdict(tree):
+    # Process 2's output, printed last, then ends in a line cut short.
+    _stopped(tree, "killpg", "own.xml.shard2")
+
+
+def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
+    # A list longer than a pipe holds: `sort` ends only once the gate has read it.
+    find = tree / "find"
+    find.write_text(
+        "#!/bin/sh\nsleep 1\nkill $(ps -o sid= $$)\nprintf '%0100000d\\n' 0\n"
+    )
+    find.chmod(0o755)
+    path = [str(tree), os.path.dirname(sys.executable), os.environ["PATH"]]
+    _stopped(tree, "kill", PATH=os.pathsep.join(path))

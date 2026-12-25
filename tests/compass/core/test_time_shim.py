@@ -27,10 +27,15 @@ CALENDAR = {
 
 
 @pytest.fixture
-def lp_clock():
-    runtime.install(SimpleNamespace(read_clock=lambda: LP_NOW))
-    yield
-    runtime.install(None)
+def lp_clock(monkeypatch):
+    """The LP clock at `LP_NOW`, in a zone where local time is not UTC."""
+    with monkeypatch.context() as zone:
+        zone.setenv("TZ", "Asia/Shanghai")
+        time.tzset()
+        runtime.install(SimpleNamespace(read_clock=lambda: LP_NOW))
+        yield
+        runtime.install(None)
+    time.tzset()
 
 
 def _spin(seconds: float) -> None:

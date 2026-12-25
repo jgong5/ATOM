@@ -370,8 +370,8 @@ fn two_runs(test: &str, case: Case) {
             out.status.success(),
             "the {mode} run failed:\n{stdout}\n{stderr}"
         );
-        let line = stdout.lines().find_map(|l| l.strip_prefix("placed: "));
-        line.expect("the run prints its placements").to_owned()
+        let line = stdout.lines().find_map(|l| l.split_once("placed: "));
+        line.expect("the run prints its placements").1.to_owned()
     };
     let (fast, slow) = (placed("fast"), placed("slow"));
     assert_eq!(

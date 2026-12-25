@@ -21,7 +21,8 @@ class CompassAgenticReplay(AgenticReplayStrategy):
     watchdog onto the clock. It refuses, by name, the options whose timing the
     Compass clock does not reach: a second live phase runner, the prefill slot
     released by a first token the traffic LP does not hold, cancellation on a
-    wall-clock timer, and the collectors that poll on the wall clock. It also
+    wall-clock timer, a finite replay, which times each send on the worker's
+    wall clock, and the collectors that poll on the wall clock. It also
     refuses the accelerated warmup bounded by a duration, which no client run
     here has checked against a real one; the one bounded by a request count
     per lane runs, its drain on the clock (``ClockPhaseRunner``).
@@ -43,6 +44,7 @@ class CompassAgenticReplay(AgenticReplayStrategy):
             name
             for name, on in (
                 ("seamless", config.seamless),
+                ("finite replay", config.finite_replay),
                 (
                     "prefill concurrency (--prefill-concurrency)",
                     config.prefill_concurrency is not None,

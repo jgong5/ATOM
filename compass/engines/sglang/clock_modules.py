@@ -373,6 +373,9 @@ _KEPT_REAL = (
     ("sglang/srt/managers/lpm_opportunity.py", "competition_opportunity", "time.perf_counter",
      ("measures the scheduler's own pass over its queue for the report it returns; "
       "no scheduling choice reads it"), 2),
+    ("sglang/srt/managers/prefill_delayer.py", "_State", "time.perf_counter",
+     ("a delay's start, bound before the hooks reach the module; a simulated run "
+      "passes the run's clock in its place (compass.engines.sglang.plugin._delay_start)"), 1),
     ("sglang/srt/speculative/dspark_components/dspark_observability.py", "__init__",
      "time.monotonic", "stamps DSpark's opt-in info dumps; no simulated time reads them", 1),
     ("sglang/srt/utils/bench_utils.py", "bench_kineto", "time.perf_counter",

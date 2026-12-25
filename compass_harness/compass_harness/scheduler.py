@@ -90,7 +90,7 @@ class ClockPacedLoopScheduler(LoopScheduler):
 
     def schedule_later(self, delay_sec, coro, *, group_id=None):
         if delay_sec <= 0:
-            return self.execute_async(coro)
+            return self.execute_async(coro, group_id=group_id)
         timer = _Timer(self._clock.now() + delay_sec, self._wake)
         handle_id = self._track_handle_and_return_id(timer, coro, group_id=group_id)
         timer.armed = next(self._armed)
