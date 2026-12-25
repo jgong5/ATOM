@@ -245,7 +245,8 @@ _STORE_LOOKUP = (
     "never runs: StoreShell gives each pool its client and answers each query"
 )
 _STORE_FAILURE = (
-    "acted on after a failed Store call alone; StoreShell's StandInClient fails none"
+    "acted on after a failed Store call alone; StoreShell's StandInClient fails only a "
+    "get of a missing key, a failure ATOM takes alike however long the call took"
 )
 _STORE_DEADLINE = (
     "for a deadline only the worker's start_load_kv sets; StoreShell never calls it"
