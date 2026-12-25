@@ -125,8 +125,8 @@ before it sends the output.
 
 | Kind | What it prices |
 |---|---|
-| `encode` | one text encoded: a chat prompt, a completion's text, one uncached prompt segment |
-| `encode_batch` | several in one call: the pieces of a long chat prompt, several uncached segments, a request's texts under `--enable-tokenizer-batch-encode` |
+| `encode` | one text encoded: a chat prompt, a completion's text, one uncached prompt segment left whole |
+| `encode_batch` | several in one call: the pieces of a long chat prompt or segment, several uncached segments, a request's texts under `--enable-tokenizer-batch-encode` |
 | `decode` | one row of ids decoded, over the token counts its `tokens` range holds: a one-stream batch, and every row under `--disable-tokenizer-batch-decode` |
 | `decode_batch` | several rows decoded in one call: `fixed_s`, `row_s` a row, and the ids of all rows at `tokens_per_s`. The detokenizer makes two calls for a batch of streams, one over the ids that surround the new ones and one over those with the new ones |
 
@@ -139,19 +139,15 @@ the model's tokenizer, and state it by hand. Time `batch_decode` of 2, 8 and 64 
 5 ids and of 10 ids. The slope in the rows gives `row_s`, the slope in the ids
 `tokens_per_s`, and the rest is `fixed_s`.
 
-SGLang times the first long prompt it splits, and splits no other if that batch seems
-to have run on one CPU. Under a term a run decides without the timing: long prompts
-are split unless `TOKENIZERS_PARALLELISM` turns the tokenizers library's threads off.
-So a run splits them all where a real server with too few free CPUs stops after the
-first.
+SGLang encodes a Python chat template's prompt in segments, and splits the long ones
+whatever the host's speed or `TOKENIZERS_PARALLELISM`. Of other long prompts it times the
+first it splits, and splits no more if that batch seems to have run on one CPU. Under a
+term a run decides without the timing: it splits these prompts unless
+`TOKENIZERS_PARALLELISM` turns the tokenizers library's threads off. So a run splits them
+all where a real server with too few free CPUs stops after the first.
 
-A server refuses, before it starts its other processes, a list of `host` entries, a
-`host` key other than `key` and `tokenizer`, a `segment` or `decode_stream` kind, a
-`decode_batch` with other fields than its three, a kind with no `fixed_s` or with a
-number that is not finite and at least 0 (`tokens_per_s` above 0), and a term whose
-`backend` is not `fast`. With a term stated it also refuses `--skip-tokenizer-init`,
-`--enable-dynamic-batch-tokenizer`, whose thread holds no LP's clock, and a
-`--tokenizer-backend` other than `huggingface`.
+With a term stated, a server refuses `--skip-tokenizer-init`,
+`--enable-dynamic-batch-tokenizer` and a `--tokenizer-backend` other than `huggingface`.
 
 Not charged: the scheduler's decode of a request's last few ids at each step, which it
 makes only for a request with stop strings or a stop regex.
