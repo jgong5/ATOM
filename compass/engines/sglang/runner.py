@@ -9,7 +9,8 @@ by SGLang's own arithmetic over its rank's memory readings, and charges each
 step what the run's backend prices off the scheduled batch on its DP rank's LP
 clock; a rank past TP rank 0 steps with its rank 0, which charges the step
 once. It touches no device: the pools are CPU bookkeeping with no KV buffer,
-and there is no attention backend and no graph.
+there is no attention backend, and no graph is captured, only its size kept to
+price a decode step at.
 
 A step's tokens are all 0: the output SGLang detokenizes is not the model's,
 and only its length, which the scheduler and the client set, is simulated.
@@ -33,9 +34,12 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
     resolve_sliding_window_size,
 )
+from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
+    get_batch_sizes_to_capture,
+)
 from sglang.srt.model_loader.loader import _get_quantization_config, _initialize_model
 from sglang.srt.model_loader.utils import set_default_torch_dtype
-from sglang.srt.runtime_context import get_parallel
+from sglang.srt.runtime_context import get_exec, get_parallel
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
@@ -80,7 +84,9 @@ class Worker(tp_worker.TpModelWorker):
         runner = self.model_runner
         rt = runner.rt
         if rt is not None:
-            seconds = runner.backend.price(project.batch_view(batch)).seconds
+            seconds = runner.backend.price(
+                project.batch_view(batch, runner.graphs)
+            ).seconds
             if seconds > 0:
                 rt.advance_to(rt.now + seconds)
         return GenerationBatchResult(
@@ -253,3 +259,18 @@ class Runner(model_runner.ModelRunner):
     def init_cuda_graphs(self, capture_decode_cuda_graph: bool = True):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
+        execution = get_exec()
+        graph = execution.graph
+        # An unpadded graph is its batch's own size, so a step states none.
+        if (
+            graph.cuda_graph_config.decode.backend == "disabled"
+            or graph.disable_cuda_graph_padding
+        ):
+            self.graphs = ()
+            return
+        if execution.overlap.enable_two_batch_overlap:
+            raise ValueError(
+                "--enable-two-batch-overlap: SGLang replays a decode graph only for "
+                "a batch it can split in two, which the SGLang runner does not price"
+            )
+        self.graphs, _ = get_batch_sizes_to_capture(self)

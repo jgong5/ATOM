@@ -243,6 +243,26 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
         StepRooflineBackend(MACHINE, walk.walk(tree, torch.bfloat16)).price(far)
 
 
+def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
+    graphs = [1, 2, 4, 8, 16]
+    eager = _terms(roofline, project.batch_view(_decode(*[513] * 9)))
+    padded = _terms(roofline, project.batch_view(_decode(*[513] * 9), graphs))
+    at_graph = _terms(roofline, project.batch_view(_decode(*[513] * 16)))
+    # The graph holds the layers and the LM head, so each runs its pad rows; a
+    # pad row has a context of one token.
+    assert padded["roofline.gemm"] == at_graph["roofline.gemm"] > eager["roofline.gemm"]
+    assert padded["roofline.lm_head"] == at_graph["roofline.lm_head"]
+    assert padded["roofline.lm_head"] > eager["roofline.lm_head"]
+
+    def size(batch):
+        return project.batch_view(batch, graphs).graph_rows
+
+    assert [size(_decode(*[513] * n)) for n in (1, 3, 16, 17)] == [1, 4, 16, None]
+    a, b = _req("a"), _req("b")
+    assert size(_extend([a, b], [6, 3], [4, 1], decoding=[b])) is None
+
+
 def test_the_adapter_is_complete_and_imports_no_sglang():
     code = (
         "import sys, compass.engines\n"
