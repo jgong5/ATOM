@@ -14,6 +14,8 @@
 #               run goes to the log: what the run encoded cold (jgong5/ATOM#5758)
 #   timing-cold the same with a store of the run's own, emptied at the start of every try (RUNS/TAG.tok)
 #   no-rare-gc  cell M31PD without serve's --rare-full-gc (M31PD_RARE_FULL_GC=0), the tree's defaults else
+#   tokstore, gc-threshold, rare-gc   one of timing's three alone: the token-ids store (TOKSTORE, as timing),
+#               ATOM_GC_THRESHOLD=10000,10,1000000, or K2P serve's --rare-full-gc (K2_RARE_FULL_GC=1)
 # TOKSTORE is the lane's store when lanes run side by side (chain_lane.sh copies the node's one a lane), so the
 # counts logged are this lane's alone.
 # Each run is pinned to CPUS (rootless podman has no cpuset controller here: everything `podman exec` starts inherits
@@ -35,6 +37,9 @@ while read -r cell point setting tag to; do
     pp-quiet) env=(-e COMPASS_PP_QUIET=1 -e COMPASS_CA_TAR_CUT=1) ;;
     tar-cut) env=(-e COMPASS_CA_TAR_CUT=1) ;;
     no-rare-gc) env=(-e M31PD_RARE_FULL_GC=0) ;;
+    tokstore) tok=${TOKSTORE:-${IN%/*}/tok5758/cc.token_ids}; mkdir -p "$tok"; env=(-e ATOM_COMPASS_TOKEN_IDS="$tok") ;;
+    gc-threshold) env=(-e ATOM_GC_THRESHOLD=10000,10,1000000) ;;
+    rare-gc) env=(-e K2_RARE_FULL_GC=1) ;;
     timing|timing-cold)
       tok=${TOKSTORE:-${IN%/*}/tok5758/cc.token_ids}; [ "$setting" = timing-cold ] && tok=$RUNS/$tag.tok
       mkdir -p "$tok"
