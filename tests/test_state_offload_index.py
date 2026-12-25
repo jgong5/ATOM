@@ -83,6 +83,17 @@ class TestIndexTouches:
         assert idx.take_touches() == [7]
         assert idx.take_touches() == []
 
+    def test_touches_go_out_in_one_order_whatever_the_votes_order(self, offload_clock):
+        """The tier refreshes its images in this order, so it decides which one is
+        evicted first. 8 and 16 share a hash slot: their set reads as it was filled."""
+        touched = []
+        for votes in ((8, 16), (16, 8)):
+            idx = _index(8, 16)
+            for h in votes:
+                idx.want_touch(h)
+            touched.append(idx.take_touches())
+        assert touched == [[8, 16]] * 2
+
     def test_no_touches_without_refresh(self, offload_clock):
         idx = _index(7, verified_for_s=None)
         idx.want_touch(7)

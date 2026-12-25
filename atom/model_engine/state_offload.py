@@ -200,7 +200,7 @@ class StateOffloadIndex:
             return []
         now = monotonic()
         out = []
-        for h in self._touch_wanted:
+        for h in sorted(self._touch_wanted):
             if now - self._touch_sent_at.get(h, -inf) < _TIER_TOUCH_INTERVAL_S:
                 continue
             self._touch_sent_at[h] = now
