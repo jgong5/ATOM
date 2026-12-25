@@ -785,6 +785,15 @@ def test_each_file_run_alone_writes_its_own_junit_and_basetemp(
     assert len({m.read_text() for m in ran.iterdir()}) == len(want)
 
 
+@pytest.mark.parametrize("args", [["--basetemp=bt/"], ["--basetemp", "bt//"]])
+def test_a_basetemp_with_a_trailing_slash_holds_no_other_process_s(tree, args):
+    lst, _ = _recording(tree)
+    (tree / "scripts/compass/cpu_gate_alone.txt").write_text(RECORDED[0] + "\n")
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="1")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert (tree / "bt.alone1").is_dir() and (tree / "bt").is_dir()
+
+
 @pytest.mark.parametrize(
     "args, addopts, where",
     [
