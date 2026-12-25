@@ -32,7 +32,6 @@ import multiprocessing
 import os
 import queue
 import threading
-import warnings
 from concurrent.futures import Future
 from unittest import mock
 
@@ -66,8 +65,6 @@ RENDERER_JOBS = frozenset(
 #: The ``tokenizer`` term's kinds the API server charges: the renderer's jobs'
 #: encodes and decodes, and the output tokens its event loop detokenizes.
 TOKENIZER_KINDS = ("encode", "decode", "decode_stream")
-#: What a ``tokenizer`` term may state: those kinds and the term's checks.
-TOKENIZER_TERMS = frozenset({"backend", "fingerprint", *TOKENIZER_KINDS})
 
 
 def general() -> None:
@@ -123,9 +120,11 @@ def _serve(run: dict) -> None:
 
 
 def _frontend(run: dict) -> None:
+    from compass.pricing.step.tokenizer import stated_term
+
     side = kv.side(run)
     dp = width(run, side)
-    term = _tokenizer_term(run)
+    term = stated_term(run, TOKENIZER_KINDS, "vLLM")
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -239,51 +238,6 @@ def _answered(call):
         return await answer
 
     return answered
-
-
-def _tokenizer_term(run: dict) -> dict | None:
-    """The ``tokenizer`` term of the run file `run`'s ``host`` entry, None when
-    it states none. A run file stating what the API server would not charge is
-    refused: a ``host`` entry per engine config, a ``host`` key other than
-    ``key`` and ``tokenizer``, a term kind other than `TOKENIZER_TERMS`, and a
-    ``decode_stream`` of any field but ``fixed_s``, its seconds per output
-    token. A kind a stated term lacks is charged nothing, and warned of."""
-    host = run.get("host")
-    if host is None:
-        return None
-    if isinstance(host, list):
-        raise TypeError(
-            "the run file holds a host entry per engine config; the vLLM adapter's "
-            "API server serves one, so state one host entry"
-        )
-    if extra := sorted(set(host) - {"key", "tokenizer"}):
-        raise ValueError(
-            f"the run file's host entry states {', '.join(extra)}, which the vLLM "
-            "adapter does not charge: state only key and tokenizer"
-        )
-    term = host.get("tokenizer")
-    if term is None:
-        return None
-    if extra := sorted(set(term) - TOKENIZER_TERMS):
-        raise ValueError(
-            f"the run file's host tokenizer term states {', '.join(extra)}, which "
-            "the vLLM renderer's jobs do not charge: state only "
-            f"{', '.join(sorted(TOKENIZER_TERMS))}"
-        )
-    if "decode_stream" in term:
-        rate = term["decode_stream"]
-        if not isinstance(rate, dict) or set(rate) != {"fixed_s"}:
-            raise ValueError(
-                f"the run file's host tokenizer.decode_stream is {rate!r}: state "
-                "exactly fixed_s, the seconds per output token decoded"
-            )
-    if absent := [f"tokenizer.{k}" for k in TOKENIZER_KINDS if k not in term]:
-        warnings.warn(
-            f"the run file's host entry states no {', '.join(absent)}: the vLLM "
-            "API server is charged 0 s for each",
-            stacklevel=2,
-        )
-    return term
 
 
 def _renderer(run: dict, term: dict | None, base, hf, detokenizer):

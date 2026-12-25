@@ -15,6 +15,59 @@ from compass.pricing.step.ingress import stated
 PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
 
 
+#: The kinds that state exactly these fields, each with what it is.
+KIND_FIELDS = {"decode_stream": {"fixed_s": "the seconds per output token decoded"}}
+
+
+def stated_term(run: dict, kinds: tuple[str, ...], engine: str) -> dict | None:
+    """The ``tokenizer`` term of the run file `run`'s ``host`` entry, None when
+    it states none, for the adapter of `engine`, which charges its `kinds`. A
+    run file stating what that adapter would not charge is refused: a ``host``
+    entry per engine config, a ``host`` key other than ``key`` and
+    ``tokenizer``, a term kind not of `kinds`, and one of `KIND_FIELDS` with
+    other fields than its own. A kind a stated term lacks is charged nothing,
+    and warned of."""
+    host = run.get("host")
+    if host is None:
+        return None
+    if isinstance(host, list):
+        raise TypeError(
+            f"the run file holds a host entry per engine config; the {engine} "
+            "adapter's API server serves one, so state one host entry"
+        )
+    if extra := sorted(set(host) - {"key", "tokenizer"}):
+        raise ValueError(
+            f"the run file's host entry states {', '.join(extra)}, which the "
+            f"{engine} adapter does not charge: state only key and tokenizer"
+        )
+    term = host.get("tokenizer")
+    if term is None:
+        return None
+    terms = {"backend", "fingerprint", *kinds}
+    if extra := sorted(set(term) - terms):
+        raise ValueError(
+            f"the run file's host tokenizer term states {', '.join(extra)}, which "
+            f"the {engine} adapter does not charge: state only "
+            f"{', '.join(sorted(terms))}"
+        )
+    for kind, fields in KIND_FIELDS.items():
+        if kind not in term:
+            continue
+        rate = term[kind]
+        if not isinstance(rate, dict) or set(rate) != set(fields):
+            raise ValueError(
+                f"the run file's host tokenizer.{kind} is {rate!r}: state exactly "
+                + "; ".join(f"{name}, {what}" for name, what in fields.items())
+            )
+    if absent := [f"tokenizer.{k}" for k in kinds if k not in term]:
+        warnings.warn(
+            f"the run file's host entry states no {', '.join(absent)}: the "
+            f"{engine} server is charged 0 s for each",
+            stacklevel=2,
+        )
+    return term
+
+
 def fingerprint(tok) -> str | None:
     """``sha256:<hex>`` of the ``tokenizer.json`` a fast tokenizer was loaded
     from, resolved from its ``name_or_path`` as loading did; None without one."""

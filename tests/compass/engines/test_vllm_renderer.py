@@ -32,6 +32,7 @@ from compass.core import loop as compass_loop
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.engines.vllm import plugin
+from compass.pricing.step.tokenizer import stated_term
 
 #: The directory holding Qwen3-8B's ``config.json`` and tokenizer files.
 QWEN3_8B_ENV = "COMPASS_TEST_QWEN3_8B"
@@ -219,6 +220,10 @@ class _Loop(asyncio.SelectorEventLoop):
         return self.rt.read_clock()
 
 
+def _term(run):
+    return stated_term(run, plugin.TOKENIZER_KINDS, "vLLM")
+
+
 def _serve(monkeypatch, base, hf, detokenizer, make, requests, term=TERM, workers=2):
     """Each of `requests`, a renderer's coroutine function, run at t=0 on the
     frontend station of the renderer `make` builds after the plugin hooks
@@ -240,7 +245,7 @@ def _serve(monkeypatch, base, hf, detokenizer, make, requests, term=TERM, worker
     )
     monkeypatch.setenv(compass_loop.LP_PLACE_ENV, "0")
     run = {"engine": "vllm", "host": {"key": "k", "tokenizer": term}}
-    serving = plugin._renderer(run, plugin._tokenizer_term(run), base, hf, detokenizer)
+    serving = plugin._renderer(run, _term(run), base, hf, detokenizer)
     renderer = make(workers)
     table, _ = compass.engines.topology(run)
     rt = clock.LPRuntime(LpId("frontend"), table, _GrantAll())
@@ -405,7 +410,7 @@ def test_a_term_of_every_kind_warns_of_none():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         run = {"host": {"key": "k", "tokenizer": TERM}}
-        assert plugin._tokenizer_term(run) == TERM
+        assert _term(run) == TERM
 
 
 def test_without_a_term_no_update_is_hooked():
@@ -442,7 +447,7 @@ def test_without_a_tokenizer_term_the_jobs_run_uncharged():
 )
 def test_a_host_entry_the_renderer_does_not_charge_is_refused(host, match):
     with pytest.raises((TypeError, ValueError), match=match):
-        plugin._tokenizer_term({"engine": "vllm", "host": host})
+        _term({"engine": "vllm", "host": host})
 
 
 def test_a_term_fitted_on_the_slow_backend_is_refused_as_serving_starts():
