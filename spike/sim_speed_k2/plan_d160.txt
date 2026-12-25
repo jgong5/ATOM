@@ -1,0 +1,4 @@
+# #5758 round 3, item 2: K2P c160 with #5692's setting (default: the launcher's switches, no token-ids store, GC
+# threshold or --rare-full-gc), at the tree the RUNSD names (3a0ae0034e, 6894453db2, or 6894453db2 + #5703), to split
+# c160's TTFT difference from #5692 one change at a time; simulated metrics only, so no quiet socket is needed.
+K2P c160 default K2_c160_default 43200
