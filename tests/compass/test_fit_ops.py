@@ -468,6 +468,22 @@ def test_a_prefill_size_a_fixed_multiple_of_t_is_one_family_over_t():
     assert fixed.seconds == pytest.approx(5e4 * 1e-9)
 
 
+def test_a_fixed_pass_equal_to_t_at_one_point_leaves_the_multiples_of_t():
+    # the fixed 100-row pass's stride, 400, is T itself at T = 400: that point
+    # reads it as T, and the 4 T strides stay one family over T
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=100) for tk in (256, 400, 512, 1024)]
+    params = ops.fit(points)
+    at = ("prefill", 768, 1, None, 0, 0)
+
+    got = ops.PriceList(params).price((_mhc(768), at, 0))
+    fixed = ops.PriceList(params).price((_mhc(768, rows=100), at, 0))
+
+    assert got.seconds == pytest.approx(3e5 * 1e-9)
+    assert got.provenance.method is Method.ESTIMATED
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
 def test_a_count_a_multiple_of_t_at_few_points_still_names_its_family():
     # a count beside the mix that is 2 T at one point in five, as G is where
     # both DP ranks run T tokens: the bar keeps it a count

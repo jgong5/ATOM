@@ -335,19 +335,20 @@ def _tokens_at(members) -> list[int]:
     ]
 
 
-def _times_at(members, plain) -> list[int]:
+def _times_at(members) -> list[int]:
     """The positions `prefill_leaf` reads as a multiple of T in a prefill
-    skeleton's points: those not read as T (`plain`), whose values differ
-    between shapes and are a multiple of T, two or more, at `TIMES_SHARE` or
-    more of its points that ran their leaf at one B with T two or more, and
-    hold a count they state, B or G or one more, at fewer than `TIMES_SHARE`
-    of its points: that count's. Each point reads such a position where it
-    holds a multiple, so an instance whose buffer there is fixed keeps its
-    integer."""
+    skeleton's points: those whose values differ between shapes and are a
+    multiple of T, two or more, at `TIMES_SHARE` or more of its points that
+    ran their leaf at one B with T two or more, and hold a count they state,
+    B or G or one more, at fewer than `TIMES_SHARE` of its points: that
+    count's. Each point reads such a position where it holds a multiple, so an
+    instance whose buffer there is fixed keeps its integer, and one read as T
+    too (`_tokens_at`, which one point makes: a fixed 128 x 256 entries at
+    T = 32768) reads as T where it holds T."""
     each, held = _point_ints(members)
     out = []
     for i in range(len(each[0][0])):
-        if i in plain or not _moving(held, i):
+        if not _moving(held, i):
             continue
         at = [(v[i], t) for v, t, ns in each if len(ns) == 1 and t >= 2]
         hits = sum(x >= 2 * t and x % t == 0 for x, t in at)
@@ -490,7 +491,7 @@ def fit(points) -> dict:
     for skel, members in groups.items():
         if skel.startswith('["prefill'):
             t_at[skel] = _tokens_at(members)
-            m_at[skel] = _times_at(members, t_at[skel])
+            m_at[skel] = _times_at(members)
         tokens, times = t_at.get(skel, ()), m_at.get(skel, ())
         for p in members:
             key = skeleton(p["shape"], p["leaf"], tokens, times)
