@@ -132,12 +132,13 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
 sides differ only in the worker, the clock and a warm-up: before aiperf starts, the
-real SGLang server gets three short requests per DP rank, which build its attention
-kernels (about two minutes in a new container) and the Triton kernels that copy
-KV slot indices, and load the PyTorch kernels that sample with `top_k` and `top_p`:
-sort, clamp, min, max, bitwise and scatter. The metrics are the ones
-`compass.tools.validate.runs` grades; a stat missing from either export, or a
-failed request on either side, fails the run.
+real SGLang server gets lists of short prompts and one of over 8192 tokens, until
+every DP rank has taken them all. They build its attention kernels (about two
+minutes in a new container) and the Triton kernels that copy a batch's inputs, one
+for each shape a batch of under 16 prompts takes, and load the PyTorch kernels that
+sample with `top_k` and `top_p`: sort, clamp, min, max, bitwise and scatter. The
+metrics are the ones `compass.tools.validate.runs` grades; a stat missing from
+either export, or a failed request on either side, fails the run.
 
 `MODEL` is Qwen3-8B's directory with its weights. Its `config.json` must state
 a rope that covers the servers' 262144 tokens, such as YaRN at factor 8 over
@@ -177,10 +178,9 @@ engine's `compass` branch.
 
 The real pair is warmed through atomesh before aiperf starts, until every DP
 rank of the pair has taken every warm-up prompt, so that no kernel is built in
-a measured request. Beside the three above, SGLang's pair takes a prompt
-of over 8192 tokens, which its prefill copies by another kernel, and vLLM's
-takes one for each kernel its attention builds by context length. No chat prompt
-starts with a warm-up prompt, so none is a prefix hit of one.
+a measured request. SGLang's pair takes the prompts above, and vLLM's one for each
+kernel its attention builds by context length. No chat prompt starts with a
+warm-up prompt, so none is a prefix hit of one.
 
 A server or router that leaves before the pair is up fails the run, which names
 it and its exit code. One that hangs, as vLLM does on a port already taken,
