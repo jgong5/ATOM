@@ -434,9 +434,12 @@ def _decided_at(geometry, monkeypatch, tmp_path, seq_factory, *, on):  # noqa: F
     _forward(pd.p, pd.rt_p, 2.0)
     send, pair, *_ = conn._sends[x.id]
     assert pair is not None, "its write request is in before its last forward"
+    # Each clock call hands the sends logged so far on: read them before it.
     _forward(pd.p, pd.rt_p, 3.0)
+    dones = [e for e in pd.rt_p.send_log if e[0] == DONE]
     _forward(pd.p, pd.rt_p, 3.25)
-    [(_, _, arrival)] = [e for e in pd.rt_p.send_log if e[0] == DONE]
+    dones += [e for e in pd.rt_p.send_log if e[0] == DONE]
+    [(_, _, arrival)] = dones
     return send, arrival
 
 
