@@ -17,6 +17,7 @@ import dataclasses
 import importlib
 import importlib.machinery
 import os
+import signal
 import sys
 import types
 from itertools import count
@@ -102,6 +103,29 @@ def pytest_configure(config):
     # Compass's driver-run hooks (see their import above).
     if not config.pluginmanager.is_registered(driver_run_skips):
         config.pluginmanager.register(driver_run_skips, "compass_driver_run_skips")
+
+
+def pytest_sessionstart(session):
+    """In a Compass gate, a SIGTERM ends the session as Ctrl-C does, so the
+    running test's teardown runs. The gate sends it again until this process
+    ends (scripts/compass/_lib.sh, compass_gate_stops): a later one changes
+    nothing until the teardown is over, and from then on kills."""
+    if "COMPASS_GATE_STOPS" not in os.environ:
+        return
+    pid = os.getpid()
+
+    def stop(signum, frame):
+        if os.getpid() != pid:  # a child a test forked
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+        elif not session.shouldstop:
+            # Stops the session even where the test catches the KeyboardInterrupt.
+            session.shouldstop = "SIGTERM"
+            if not os.environ.get("PYTEST_CURRENT_TEST", "").endswith("(teardown)"):
+                raise KeyboardInterrupt("SIGTERM")
+
+    signal.signal(signal.SIGTERM, stop)
+    session.config.add_cleanup(lambda: signal.signal(signal.SIGTERM, signal.SIG_DFL))
 
 
 # ── 3. MockConfig ──────────────────────────────────────────────────────────

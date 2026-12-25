@@ -18,7 +18,17 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-from test_gate_cpu_mesh import BUILD, CARGO, GATE, GROUP, STOPS, TARGETS, TIMED
+from test_gate_cpu_mesh import (
+    BUILD,
+    CARGO,
+    GATE,
+    GROUP,
+    STOPS,
+    TARGETS,
+    TIMED,
+    assert_stopped,
+    stoppable,
+)
 from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
@@ -982,6 +992,14 @@ def test_a_sigterm_to_the_gates_process_group_prints_the_verdict(tree):
     _stopped(tree, "killpg", "own.xml.shard2")
 
 
+def test_a_stopped_gate_ends_a_process_whose_test_took_the_sigterm(tree):
+    names = ["tests/test_a.py", "tests/test_b.py"]  # processes 1 and 2
+    stoppable(tree, *names)
+    changed = _changed(tree, *names)
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=changed)
+    assert_stopped(tree, out, "GATE_TARGETED_RC")
+
+
 def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
     # A list longer than a pipe holds: `sort` ends only once the gate has read it.
     find = tree / "find"
@@ -993,10 +1011,16 @@ def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
     _stopped(tree, "kill", PATH=os.pathsep.join(path))
 
 
-@pytest.mark.parametrize("to", [GROUP, GATE], ids=["group", "gate"])
-def test_a_sigterm_while_cargo_runs_prints_the_verdict_and_starts_no_test(tree, to):
+@pytest.mark.parametrize(
+    "when, to",
+    [("test", GROUP), ("test", GATE), ("metadata", GATE)],
+    ids=["group", "gate", "gate-before-cargo-test"],
+)
+def test_a_sigterm_while_cargo_runs_prints_the_verdict_and_starts_no_test(
+    tree, when, to
+):
     (tree / "tests" / "test_ok.py").write_text("open('started', 'x').close()\n")
-    stand_in = STOPS.format(when="test", n=1, to=to)
+    stand_in = STOPS.format(when=when, n=1, to=to)
     out, pids = _mesh(tree, LOADS, "tests/test_ok.py", stand_in=stand_in, session=True)
     assert out.returncode == 143, out.stdout + out.stderr
     assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
