@@ -41,6 +41,8 @@ READ_OR_IDLE = {
     for config, names in {
         "": "device_config instance_id kv_events_config kv_transfer_config "
         "logging_config observability_config optimization_level performance_mode "
+        # The sampler's: no forward reads it, and it holds a few words a sequence.
+        "reasoning_config "
         "scheduler_config shutdown_timeout structured_outputs_config watchdog_config",
         "model_config.": "dtype enforce_eager generation_config hf_token "
         "max_logprobs max_model_len model override_generation_config "
@@ -141,6 +143,8 @@ def _moved(config, listed, path=""):
     zero, false and empty are one value, as vLLM resolves an unset one."""
     for field in dataclasses.fields(config):
         name, value = path + field.name, getattr(config, field.name)
+        # vLLM resolves a Hub model's revision even where the start asks for none.
+        value = getattr(value, "initial", value)
         if name in listed or not (field.init or name == UNTIED):
             continue
         declared = type(config).__pydantic_fields__[field.name]
@@ -170,6 +174,8 @@ def settings(vllm_config) -> tuple[bool, dict]:
     the start sets anything else that is not in `READ_OR_IDLE`."""
     eager = vllm_config.model_config.enforce_eager
     idle = EAGER_IDLE if eager else set()
+    if vllm_config.cache_config.kv_cache_memory_bytes:
+        idle = idle | {"load_config"}  # no profile is read, and no weight loaded
     moved = dict(_moved(vllm_config, READ_OR_IDLE | idle))
     extensible = moved.pop("cache_config.enable_extensible_kv_cache", False)
     compiled = {}

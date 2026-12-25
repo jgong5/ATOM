@@ -101,6 +101,10 @@ def init_device(runner, monkeypatch):
         lora=None,
         ubatch=0,
         invariant=False,
+        reasoning=None,
+        load_format="auto",
+        revision=None,
+        overrides=None,
     ):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
         spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
@@ -109,8 +113,12 @@ def init_device(runner, monkeypatch):
         monkeypatch.setitem(sys.modules, "vllm.envs", envs)
         worker = runner.Worker()
         worker.vllm_config = config = settings(
-            model_config=settings(enforce_eager=mode == "NONE"),
+            model_config=settings(
+                enforce_eager=mode == "NONE", revision=None, hf_overrides=None
+            ),
             cache_config=settings(kv_cache_memory_bytes=None),
+            load_config=settings(load_format="auto"),
+            reasoning_config=None,
             parallel_config=settings(
                 tensor_parallel_size=tp,
                 data_parallel_size=dp,
@@ -126,6 +134,10 @@ def init_device(runner, monkeypatch):
         config.cache_config.kv_cache_memory_bytes = 1 << 30
         config.parallel_config.ubatch_size = ubatch
         config.lora_config = lora
+        config.reasoning_config = reasoning
+        config.load_config.load_format = load_format
+        config.model_config.revision = revision
+        config.model_config.hf_overrides = overrides
         worker.rank = worker.local_rank = 0
         worker.distributed_init_method = "tcp://127.0.0.1:0"
         worker.init_device()
@@ -149,6 +161,8 @@ def init_device(runner, monkeypatch):
         ({"lora": NS()}, ValueError, "^lora_config: "),
         ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
         ({"invariant": True}, ValueError, "^VLLM_BATCH_INVARIANT is set: "),
+        ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
+        ({"revision": NS(initial="b")}, ValueError, r"^model_config\.revision: "),
     ],
 )
 def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, match):
@@ -159,6 +173,18 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"reasoning": NS()},
+        {"load_format": "dummy"},
+        {"revision": NS(initial=None)},  # a Hub model's, as vLLM resolves it
+    ],
+)
+def test_the_worker_starts_with_a_setting_that_changes_no_price(init_device, case):
+    assert init_device(**case) == ["gloo"]
 
 
 @pytest.mark.parametrize("mode", project.MODES)
