@@ -37,9 +37,9 @@ to OUT/`FILE`, one JSON document, and no other file changes:
   --host`), this one for a loopback or unspecified address, and each other
   node's instances, prefill and decode alike, are joined to this clock by that
   node's offset. Where OUT holds that node's clock paired with this one's
-  (`clock_pair.FILE`, which `deploy.sh` record writes), each of its events
+  (`records.CLOCK_PAIRS`, which `deploy.sh` record writes), each of its events
   takes the offset measured at it, piecewise linear between the pairs
-  (`clock_pair.Offsets`); else the node takes one offset, which the events of
+  (`records.Offsets`); else the node takes one offset, which the events of
   each request that cross between this node and that one bound.
   ``node_offsets_s`` gives each other node's, by its address, as ``offset_s``,
   the one taken, and ``bounds_s``: at least each request's send less its
@@ -104,7 +104,6 @@ from compass.cost.records import (
     prefill_transfer_ids,
     response_id,
 )
-from compass.engines.atom.drive import clock_pair
 
 RECORDS = "artifacts/profile_export.jsonl"
 #: Where an instance names the URL it served at (`drive.serve.READY_FILE`).
@@ -314,7 +313,7 @@ def _join(
     return {"node_offsets_s": joined}, moved
 
 
-def _measured(offsets: clock_pair.Offsets, bounds: list | None) -> dict:
+def _measured(offsets: records.Offsets, bounds: list | None) -> dict:
     """A node's entry in ``node_offsets_s``, its clock measured as `offsets`
     holds it and bounded by `bounds`; no request yet out of order."""
     # The client's clock less that node's, as an offset the bounds hold is.
@@ -390,8 +389,8 @@ def split(run) -> dict:
     clock = {"clock": "virtual" if simulated else "monotonic"}
     moved = {}
     if not simulated and meta.get("across_nodes", meta.get("kv_link") == "inter_node"):
-        pairs = run / clock_pair.FILE
-        measured = clock_pair.read(pairs) if pairs.exists() else {}
+        pairs = run / records.CLOCK_PAIRS
+        measured = records.read_clock_pairs(pairs) if pairs.exists() else {}
         joined, moved = _join(events, own, decoded_by, prefills, decodes, measured)
         clock |= joined
     # Each measured node's requests out of order within its offsets' errors.

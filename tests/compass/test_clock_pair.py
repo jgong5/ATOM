@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from compass.engines.atom.drive import clock_pair as read_back
+from compass.cost import records as read_back
 from compass.tools.drive import clock_pair
 
 #: A prefix as `ssh <node>`: its first word the node, the rest run in a shell.
@@ -82,7 +82,7 @@ def test_of_two_pairs_out_of_order_on_that_node_s_clock_the_smaller_error_stays(
 def test_a_file_of_pairs_reads_as_each_node_s_offsets_and_refuses_a_line_of_none(
     tmp_path,
 ):
-    path = tmp_path / read_back.FILE
+    path = tmp_path / read_back.CLOCK_PAIRS
     rows = [
         {"node": "10.0.0.2", "mono_ns": 2 * 10**9, "offset_ns": 7, "error_ns": 1},
         {"node": "10.0.0.3", "mono_ns": 10**9, "offset_ns": 5, "error_ns": 1},
@@ -90,14 +90,14 @@ def test_a_file_of_pairs_reads_as_each_node_s_offsets_and_refuses_a_line_of_none
     ]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
-    read = read_back.read(path)
+    read = read_back.read_clock_pairs(path)
 
     assert list(read) == ["10.0.0.2", "10.0.0.3"]
     assert read["10.0.0.2"].rows == [(10**9, 3, 1), (2 * 10**9, 7, 1)]
     with open(path, "a") as more:
         more.write('{"node": "10.0.0.2", "mono_ns": 1}\n')
     with pytest.raises(ValueError, match=f"{path} line 4 is no clock pair"):
-        read_back.read(path)
+        read_back.read_clock_pairs(path)
 
 
 def test_a_pair_over_a_prefix_runs_this_file_there_and_states_its_error(on):
@@ -118,7 +118,7 @@ def test_a_pair_over_a_prefix_runs_this_file_there_and_states_its_error(on):
 def _main(tmp_path, *words, env=None):
     """The command's run on `words` after its file, under `env` or this
     process's environment, and the pairs it wrote."""
-    out = tmp_path / read_back.FILE
+    out = tmp_path / read_back.CLOCK_PAIRS
     command = [sys.executable, "-m", "compass.tools.drive.clock_pair", str(out)]
     done = subprocess.run(
         [*command, *words],
@@ -200,7 +200,7 @@ def test_a_node_its_prefix_cannot_reach_writes_no_pair_and_fails_naming_it(
 def test_every_s_seconds_from_its_start_it_pairs_each_node_until_a_sigterm(
     tmp_path, on
 ):
-    out = tmp_path / read_back.FILE
+    out = tmp_path / read_back.CLOCK_PAIRS
     command = [sys.executable, "-m", "compass.tools.drive.clock_pair", str(out)]
     command += ["--every", "3", "--", "http://10.0.0.2:8000", "2", str(on), "b"]
     started = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
