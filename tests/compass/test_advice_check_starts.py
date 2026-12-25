@@ -2,7 +2,8 @@
 """A budget space's pair starts in `compass advice`'s check: as many at once
 as this process's CPUs hold their ranks, each rank one CPU, a start wider
 than them alone; the states those of a check on one CPU; and a signal
-stopping every running start.
+stopping every running start. A SIGTERM ends the start of a space with no
+budget too, and either advice command.
 
 The configuration and the start stub are `test_advice_check`'s, the walk of
 the model's modules `test_advice_roofline`'s. ATOM's resolution is a
@@ -21,16 +22,24 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
-from test_advice_check import REFUSED, resolved, starts, stubbed  # noqa: F401
+from test_advice_check import (  # noqa: F401  (stubbed is a fixture)
+    REFUSED,
+    advise,
+    resolved,
+    starts,
+    stubbed,
+)
 from test_advice_check_layouts import budget_space
+from test_advice_reuse import law, law_file
 from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from test_memory_readings import publish_readings
 
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import runfile
-from compass.tools.advice import space
+from compass.tools.advice import size, space
 
 #: The searchable pairs, in the order the check starts them.
 PAIRS = ("TP1-TP1", "TP1-DP1", "DP1-TP1", "DP1-DP1", "TEP1-TP1", "TEP1-DP1")
@@ -150,3 +159,60 @@ def test_a_signal_during_the_check_stops_every_running_start_and_names_itself(
     assert sorted(at.name for at in ran) == sorted(f"{n}-c8" for n in PAIRS[:2])
     assert all((at / "stopped").is_file() for at in ran)
     assert not (tmp_path / "out" / check.STATES).exists()
+
+
+@pytest.fixture
+def earlier():
+    """The SIGTERM handler a command finds, which ends nothing."""
+
+    def handler(signum, frame):
+        pass
+
+    was = signal.signal(signal.SIGTERM, handler)
+    yield handler
+    signal.signal(signal.SIGTERM, was)
+
+
+def test_a_sigterm_during_a_start_with_no_budget_ends_it_and_names_itself(
+    tmp_path,
+    stubbed,  # noqa: F811
+    earlier,
+):
+    law_file(tmp_path, law(stubbed))
+    ended = []
+
+    def stop():
+        at = tmp_path / "out" / "starts" / "d-c1"
+        for _ in range(1200):
+            if at.is_dir():
+                mine = psutil.Process().children()
+                ended.extend(p for p in mine if str(at) in p.cmdline())
+                os.kill(os.getpid(), signal.SIGTERM)
+                return
+            time.sleep(0.05)
+
+    threading.Thread(target=stop, daemon=True).start()
+    with pytest.raises(SystemExit, match="compass advice: stopped by signal 15"):
+        advise(tmp_path, {"d": {"env": {"STUB_STALL": "1"}}})
+
+    (stub,) = ended
+    assert not stub.is_running()
+    assert len(starts(tmp_path)) == 1
+    assert signal.getsignal(signal.SIGTERM) is earlier
+
+
+def test_a_sigterm_during_the_backtest_ends_it_and_names_itself(
+    tmp_path, earlier, monkeypatch
+):
+    monkeypatch.setattr(
+        size, "backtest", lambda *given: os.kill(os.getpid(), signal.SIGTERM) or []
+    )
+    points = tmp_path / "points.json"
+    points.write_text("{}")
+
+    with pytest.raises(SystemExit, match="advice.size: stopped by signal 15"):
+        size.main(
+            ["--backtest", "roof", "--points", str(points), "--out", str(tmp_path)]
+        )
+
+    assert signal.getsignal(signal.SIGTERM) is earlier

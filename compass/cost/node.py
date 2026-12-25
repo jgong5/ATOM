@@ -501,6 +501,21 @@ def _stop_signals():
             signal.signal(s, handler)
 
 
+@contextmanager
+def sigterm_raises(prog: str):
+    """Under it, SIGTERM raises a SystemExit naming `prog` and the signal, so
+    a start waited for (`launched`) is ended, as on Ctrl-C."""
+
+    def stop(signum, frame):
+        raise SystemExit(f"{prog}: stopped by signal {signum}")
+
+    was = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, was)
+
+
 def _stop(group: int, kfd=None, written=None) -> None:
     """SIGTERM the process group `group`; SIGKILL what is left after
     `STOP_GRACE_S`. Given `kfd`, the processes KFD listed before the server
