@@ -56,6 +56,7 @@ def drive(monkeypatch, seed, steps=160, requests=0.3, forwards=0.3, device=1.5, 
     and those `Reprojected` made."""
     rng = random.Random(seed)
     cls, st = stage(law=LAW, now=0.0, **kw)
+    st._notice, st._stop_proj, st._stop_new = True, None, INF  # as the connector's `__init__` leaves a stopping stage
     monkeypatch.setattr(connector, "_SERVING", [st])
     made, first_done = [], transfer.first_done
     monkeypatch.setattr(connector, "first_done", lambda *a, **k: made.append(1) or first_done(*a, **k))
@@ -137,6 +138,7 @@ def test_a_projection_ends_where_a_pass_would_order_its_tied_calls_otherwise():
 
 def test_a_forward_launched_after_the_waits_it_read_keeps_the_stop_and_a_store_window_projects_again(clean):
     cls, st = stage(law=LAW, ps=PS, now=0.0, msgs=[("A", (1, 64, 0.0, 0))])
+    st._notice, st._stop_proj, st._stop_new = True, None, INF
     clean.setattr(connector, "_SERVING", [st])
     st._at_stop(0.0)  # four writes on workers 0-3, worker 0's slots waiting the queue: four calls each
     stop = st._next_stop()
