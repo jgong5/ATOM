@@ -216,9 +216,8 @@ pub fn create_local_worker_workflow(
 ///     update_remaining_policies
 /// ```
 ///
-/// A chain, with no step beside another: a step that ends just after one running beside it
-/// can go unseen by wfaas before 1.1.0, which then fails the run as deadlocked and leaves
-/// the worker registered.
+/// A step that detaches a worker runs before the worker leaves the registry: after it, a
+/// late detach could hit the same worker registered again.
 pub fn create_worker_removal_workflow() -> WorkflowDefinition<WorkerRemovalWorkflowData> {
     WorkflowDefinition::new("worker_removal", "Remove worker from router")
         .add_step(

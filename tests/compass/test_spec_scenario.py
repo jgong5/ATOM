@@ -164,7 +164,7 @@ def verify_prices(record: Path) -> list[tuple[float, float, list[str]]]:
     ]
 
 
-def test_a_speculative_run_meets_every_scenario_check_under_the_step_roofline(
+def test_a_speculative_run_under_the_step_roofline_meets_every_scenario_check(
     roofline,
 ):
     """Every check but the hand-computed timeline, which only a constant stub's
