@@ -27,6 +27,8 @@ FLAGS=(--op-graph --device mi355x --ptl disabled --store "$S" --on-refusal "${ON
     --network "${NETWORK:-nic-400g}")
 [ -z "${HOST_P:-}" ] || FLAGS+=(--host-laws "$HOST_P")
 [ -z "${HOST_D:-}" ] || FLAGS+=(--host-laws "$HOST_D")
+# REACH: a routings table D's live-share pricer reads (#5431's reach_final.json), in the run file (`compass run --reach`)
+[ -z "${REACH:-}" ] || FLAGS+=(--reach "$REACH")
 POWN=()
 # P_MONO: P's ATOM_MONO_ENABLE (the reals' P ran 0), D keeps ENGINE_ENV's
 [ -z "${P_MONO:-}" ] || POWN+=(--env "ATOM_MONO_ENABLE=$P_MONO")
