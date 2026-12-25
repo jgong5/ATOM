@@ -21,7 +21,7 @@ import pytest
 
 from atom.model_engine.dp_sync_gate import DPSyncGate
 from atom.model_engine.engine_stats import EngineStats
-from atom.utils import clock
+from compass.core import runtime as clock
 
 ENGINE_CORE = Path(__file__).resolve().parents[1] / "atom/model_engine/engine_core.py"
 

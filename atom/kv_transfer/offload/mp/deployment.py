@@ -18,7 +18,8 @@ from typing import Any
 
 from atom.kv_transfer.offload import config as offcfg
 from atom.model_engine.dp_routing.topology import shared_prefix_routing_enabled
-from atom.utils import clock, envs
+from atom.utils import envs
+from compass.core import runtime as clock
 
 logger = logging.getLogger("atom")
 
@@ -418,7 +419,7 @@ def _make_scheduler_adapter(
     }
     if clock.installed() is not None:
         # A simulated run: the client's requests and replies ride the LP clock.
-        from atom.compass.kv.lmcache_mp import clocked_adapter
+        from compass.engines.atom.kv.lmcache_mp import clocked_adapter
 
         return clocked_adapter(_SaltedSchedulerAdapter, config, **kwargs)
     return _SaltedSchedulerAdapter(context=zmq.Context.instance(), **kwargs)
