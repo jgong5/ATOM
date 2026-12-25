@@ -1,0 +1,3 @@
+# job4957s lane A, NUMA0 CPUs 64-94 even (16 cores, one thread each): the reproduction (PR #5859, option b)
+Kimi-K3 c8 k3h-c8-r4
+Kimi-K3 c8 k3h-c8-r6
