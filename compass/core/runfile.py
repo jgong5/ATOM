@@ -10,9 +10,9 @@ an engine's adapter checks its own.
 """
 
 import json
-import math
 import os
 import re
+import sys
 from pathlib import Path
 
 ENV = "ATOM_COMPASS_RUN"
@@ -64,6 +64,12 @@ PER_RUN = (
 )
 
 
+def finite(v: float) -> bool:
+    """Whether `v` is a number a float can hold, neither infinite nor nan.
+    `math.isfinite` raises on an int too large for one, which JSON can state."""
+    return abs(v) <= sys.float_info.max
+
+
 def spec() -> dict | None:
     """The run file's mapping, or None on a real run."""
     path = os.environ.get(ENV)
@@ -71,7 +77,7 @@ def spec() -> dict | None:
         return None
     run = json.loads(Path(path).read_text())
     bound = run.get("bound_s")
-    if not isinstance(bound, (int, float)) or not math.isfinite(bound):
+    if not isinstance(bound, (int, float)) or not finite(bound):
         raise ValueError(
             f"{path}: bound_s is {bound!r}; a run needs a finite simulated-time "
             "bound, or a timer nobody declared daemon keeps it alive forever"

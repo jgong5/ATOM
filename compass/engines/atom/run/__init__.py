@@ -443,6 +443,7 @@ from compass.core.runfile import (
     RARE_FULL_GC,
     SELECT_SERVE,
     WORKER_ORDER,
+    finite,
 )
 from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
@@ -1384,7 +1385,7 @@ def _knot(term: dict) -> bool:
     return (
         all(k in term for k in KNOT_KEYS)
         and type(knot) in (int, float)
-        and math.isfinite(knot)
+        and finite(knot)
         and knot > 0
     )
 
@@ -1395,10 +1396,7 @@ def _seconds(term, required: set, optional: set = frozenset()) -> bool:
     return (
         isinstance(term, dict)
         and required <= term.keys() <= required | optional
-        and all(
-            type(v) in (int, float) and math.isfinite(v) and v >= 0
-            for v in term.values()
-        )
+        and all(type(v) in (int, float) and finite(v) and v >= 0 for v in term.values())
     )
 
 

@@ -76,9 +76,9 @@ be read back as one that did.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, fields
 
+from compass.core.runfile import finite
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
 from compass.cost.geometry import Parallelism
@@ -165,7 +165,7 @@ class Coefficients:
     def __post_init__(self) -> None:
         for spec in fields(self):
             value = getattr(self, spec.name)
-            if not math.isfinite(value) or value < 0.0:
+            if not finite(value) or value < 0.0:
                 raise ValueError(f"{spec.name}={value} is not a usable coefficient")
 
     @property

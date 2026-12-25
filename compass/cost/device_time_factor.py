@@ -22,9 +22,9 @@ backend answers as the one it wraps: each keeps its price.
 from __future__ import annotations
 
 import dataclasses
-import math
 from collections.abc import Mapping
 
+from compass.core.runfile import finite
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
 from compass.cost.provenance import Method
@@ -59,7 +59,7 @@ def checked_factor(factor: object, key: str = KEY, kind: str | None = None) -> f
     float; refused, naming both, unless a finite number above 0 and not 1,
     which would take no effect."""
     number = isinstance(factor, (int, float)) and not isinstance(factor, bool)
-    if not (number and math.isfinite(factor) and factor > 0 and factor != 1):
+    if not (number and finite(factor) and factor > 0 and factor != 1):
         named = f"{kind}={factor!r}" if kind else repr(factor)
         raise ValueError(
             f"{key} {named}: a factor is a number above 0, and not 1, which "
