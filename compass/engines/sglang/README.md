@@ -102,7 +102,11 @@ A run serves TP and DP over one pipeline stage with no drafter: it refuses
 the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
-rank's memory readings, and holds no KV buffer, attention backend or graph. Each step is priced by the step
+rank's memory readings, and holds no KV buffer, attention backend or graph.
+SGLang resolves the server's arguments as on an AMD GPU: its own ROCm branch
+picks each model's default attention backend, it scales `mem_fraction_static` by
+its own factor for `aiter` where the context is over 8192, and an operator's
+`--attention-backend` decides instead. Each step is priced by the step
 roofline over the walk (`walk.py`) of the rank's model, on its DP rank's LP
 clock, from the batch's projection (`project.py`). A rank's schedulers past TP
 rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge

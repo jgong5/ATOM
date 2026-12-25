@@ -289,6 +289,23 @@ def test_a_start_that_does_not_answer_in_start_s_refuses_its_candidate(
     }
 
 
+def test_an_interrupt_while_a_start_is_waited_for_ends_its_command(tmp_path):
+    log = tmp_path / "start.log"
+
+    def interrupted():
+        if log.read_text():
+            raise KeyboardInterrupt
+
+    command = ["bash", "-c", "echo $$; exec sleep 600"]
+    with pytest.raises(KeyboardInterrupt):
+        node.launched(command, {}, tmp_path / "start", interrupted)
+
+    group = int(log.read_text())
+    if left := node._live(group):
+        os.killpg(group, signal.SIGKILL)
+    assert not left
+
+
 def test_a_refusal_at_one_point_outranks_another_point_s_missing_law(tmp_path, stubbed):
     # Past the gate on records at the head: c1, whose ladder the law covers,
     # is refused; c4, whose bound of 32 passes the ladder, lacks the eager rung.

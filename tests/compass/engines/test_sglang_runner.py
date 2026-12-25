@@ -9,8 +9,8 @@ KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. One test takes SGLang's own
-`PrefillDelayer`, and skips where SGLang is absent.
+over them as a module no other test sees. Two tests take SGLang's own code, its
+`PrefillDelayer` and its argument resolution, and skip where SGLang is absent.
 """
 
 import contextlib
@@ -18,6 +18,8 @@ import dataclasses
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 import time
 import types
@@ -45,6 +47,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup", "replace"),
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
+    ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
@@ -62,6 +65,7 @@ NAMED = {
         "replace",
     ): "_init_tp_model_worker",
     (M + "prefill_delayer._State.__init__", "around"): "_delay_start",
+    ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"): "_resolve",
     (M + "scheduler.Scheduler.on_idle", "around"): "_on_idle",
     (
         "sglang.srt.entrypoints.http_server._setup_and_run_http_server",
@@ -81,6 +85,7 @@ SGLANG = (
     "sglang.srt.model_executor.model_runner",
     "sglang.srt.model_executor.model_runner_components.layer_setup",
     "sglang.srt.model_executor.model_runner_components.load_model_utils",
+    "sglang.srt.model_executor.runner.base_cuda_graph_runner",
     "sglang.srt.model_loader.loader",
     "sglang.srt.model_loader.utils",
     "sglang.srt.runtime_context",
@@ -132,6 +137,83 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+#: Resolves a server's arguments, with an operator's backend and without, as
+#: `launch_server.py` does.
+RESOLVE = """
+import sys
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.arg_groups.overrides import resolved_view
+from sglang.srt.server_args import prepare_server_args
+qwen, mla = sys.argv[1:]
+for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
+    args = prepare_server_args(["--mem-fraction-static", "0.75", "--model-path", *case])
+    args.resolve_once()
+    view = resolved_view(args)
+    graphs = view.cuda_graph_config.decode.max_bs
+    print("resolved", view.attention_backend, view.mem_fraction_static, graphs, view.device)
+"""
+
+
+def _under_a_run(tmp_path, script: str, *args) -> list[str]:
+    """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
+    directory and `args`, in a process under a run."""
+    pytest.importorskip("sglang")
+    run = {"engine": "sglang", "bound_s": 600.0, "machine": MACHINE}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    out = subprocess.run(
+        [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
+        env=os.environ | {runfile.ENV: str(tmp_path / "run.json")},
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    return out.stdout.splitlines()
+
+
+def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
+    # MLA over 8 KV heads: SGLang's ROCm default is aiter at 16 and 128 alone.
+    mla = {"architectures": ["MiniCPM3ForCausalLM"], "model_type": "minicpm3"}
+    heads = {"num_attention_heads": 40, "num_key_value_heads": 8}
+    (tmp_path / "config.json").write_text(json.dumps(mla | heads))
+    out = _under_a_run(tmp_path, RESOLVE, tmp_path)
+    assert [x for x in out if x.startswith("resolved")] == [
+        "resolved aiter 0.6375 512 cpu",
+        "resolved triton 0.75 512 cpu",
+        "resolved triton 0.75 512 cpu",
+    ]
+
+
+#: Prints the decode graphs the runner prices at on a server with each set of
+#: flags, the arguments published as a scheduler's process publishes them.
+GRAPHS = """
+import sys
+from types import SimpleNamespace as NS
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.runtime_context import SpawnRanks, publish
+from sglang.srt.server_args import prepare_server_args
+from compass.engines.sglang.runner import Runner
+for flags in ("", "--cuda-graph-bs-decode 8 48", "--disable-decode-cuda-graph"):
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+    runner = Runner.__new__(Runner)
+    runner.server_args, runner.req_to_token_pool = args, NS(size=100)
+    runner.init_cuda_graphs()
+    print("graphs", *runner.graphs)
+"""
+
+
+def test_the_runner_prices_at_the_decode_graphs_sglang_captures(tmp_path):
+    out = _under_a_run(tmp_path, GRAPHS)
+    assert [x.split()[1:] for x in out if x.startswith("graphs")] == [
+        # SGLang's default sizes, up to the 100 requests the server runs.
+        [str(n) for n in (1, 2, 4, 8, 12, *range(16, 97, 8), 100)],
+        ["8", "48"],
+        [],
+    ]
 
 
 @pytest.fixture
@@ -453,7 +535,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     rt = NS(now=2.0, advance_to=advanced.append) if on_lp else None
     backend = NS(price=lambda view: viewed.append(view) or NS(seconds=0.25))
     worker = runner.Worker()
-    worker.model_runner = NS(rt=rt, backend=backend)
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
     batch = NS(
         forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5, 9], reqs=[1, 2]
     )
@@ -462,6 +544,36 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
         assert advanced == [2.25]
-        assert viewed == [project.batch_view(batch)]
+        assert viewed == [project.batch_view(batch, [4])]
     else:
         assert advanced == viewed == []
+
+
+@pytest.mark.parametrize(
+    "setup, graphs",
+    [
+        ({}, [4, 8]),
+        ({"backend": "disabled"}, ()),
+        ({"backend": "disabled", "tbo": True}, ()),
+        ({"unpadded": True}, ()),
+        ({"tbo": True}, None),
+    ],
+)
+def test_the_runner_keeps_the_graphs_a_decode_pads_to(
+    runner, monkeypatch, setup, graphs
+):
+    decode = NS(backend=setup.get("backend", "full"))
+    graph = NS(
+        cuda_graph_config=NS(decode=decode),
+        disable_cuda_graph_padding=setup.get("unpadded", False),
+    )
+    overlap = NS(enable_two_batch_overlap=setup.get("tbo", False))
+    monkeypatch.setattr(runner, "get_exec", lambda: NS(graph=graph, overlap=overlap))
+    monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: ([4, 8], []))
+    r = runner.Runner()
+    if graphs is None:
+        with pytest.raises(ValueError, match="--enable-two-batch-overlap"):
+            r.init_cuda_graphs()
+        return
+    r.init_cuda_graphs()
+    assert r.graphs == graphs
