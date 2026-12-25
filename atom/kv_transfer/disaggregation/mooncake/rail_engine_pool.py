@@ -8,6 +8,8 @@ import threading
 import time
 from collections.abc import Callable
 
+from atom.utils import mooncake_hca
+
 logger = logging.getLogger("atom")
 
 
@@ -150,6 +152,7 @@ class RailEnginePool:
                     raise RuntimeError(
                         f"initialize({device}, {local_ip}) returned {ret}"
                     )
+                mooncake_hca.refuse_rdma_without_hcas(engine, "rdma", device)
                 # Individual registration makes rollback exact on partial failure.
                 for ptr, size in self._regions:
                     ret = engine.register_memory(ptr, size)
