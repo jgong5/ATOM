@@ -19,6 +19,11 @@ traced under, so this process's must be the one the runs' engine files
 state. A run after the pre-warm still traces lazily each shape the store
 does not hold.
 
+Refused besides: a tree with uncommitted files, whose traces would publish
+nothing (`run.uncommitted`); and a DP run with no drafter, which reads its
+prefills from graphs that hold G (`run._op_graphs`), as `compass trace ops
+--population --symbolic` traces them.
+
 Prints the shapes, how many the store held and how many were traced, and the
 wall seconds; exits 1, naming each, when a trace failed.
 """
