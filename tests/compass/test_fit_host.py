@@ -507,8 +507,8 @@ def test_a_server_that_renders_no_template_fits_its_intake_on_its_pool_jobs(
     # A prefill-decode deployment's decode side renders no chat template: each
     # request reads its body, submits its pool job and is sent. The same requests
     # stamped so fit the same term, each request of a burst marked by its pool
-    # job's submit, stamped where its template began. Each pool job encodes, as
-    # its record's tokenizer record says, so no job's wall joins its intake.
+    # job's submit, stamped where its template began. No pool job's wall joins
+    # its intake: the job runs on a pool thread while the loop takes other work.
     rendered, bare = tmp_path / "rendered", tmp_path / "bare"
     for d in (rendered, bare):
         (d / "steps").mkdir(parents=True)
@@ -522,21 +522,9 @@ def test_a_server_that_renders_no_template_fits_its_intake_on_its_pool_jobs(
             # `stamped` gives only the lone requests a pool job's wait.
             kept.append([row[3], row[1], "wait", row[3], "0", row[6], row[6]])
     stamps.write_text("".join(" ".join(row) + "\n" for row in kept))
-    record = bare / "steps" / compass_run.TOKENIZER_RECORD
-    jobs = [
-        {"call": "encode", "tokens": 1, "items": 1, "thread": int(row[1])}
-        | {"t_start_ns": int(row[3]), "t_end_ns": int(row[0])}
-        for row in kept
-        if row[2] == "prep"
-    ]
-    record.write_text(record.read_text() + "".join(json.dumps(j) + "\n" for j in jobs))
 
     got = [
-        fit_intake(
-            [d / "steps" / compass_run.INTAKE_RECORD],
-            [d / "steps" / compass_run.TOKENIZER_RECORD],
-        )
-        for d in (rendered, bare)
+        fit_intake([d / "steps" / compass_run.INTAKE_RECORD]) for d in (rendered, bare)
     ]
     assert got[1] == got[0]
     term, report = got[1]
@@ -763,12 +751,11 @@ def test_the_segment_term_takes_what_its_stored_prefix_search_compared(tmp_path)
     assert why == "the records give no time per compared character"
 
 
-def test_a_request_given_its_token_ids_takes_its_pool_job_in_with_its_intake(tmp_path):
+def test_a_request_given_its_token_ids_leaves_its_pool_job_out_of_its_intake(tmp_path):
     # A prefill-decode decode side's requests: no template, and a pool job
-    # that builds the sequence and calls no tokenizer, which no tokenizer law
-    # prices, so its wall joins the loop's CPU time. One whose job encodes
-    # (a text prompt) leaves its job to the tokenizer laws.
-    t, cpu, lines, expect, calls = 10**12, 0, [], [], [TOKENIZER]
+    # that builds the sequence on a pool thread while the loop takes other
+    # work, so its seconds are the loop's CPU time alone (#5622).
+    t, cpu, lines, expect = 10**12, 0, [], []
     for k, size in enumerate(np.linspace(30_000, 900_000, 6).astype(int).tolist()):
         t += 10**9
         loop, job = round((IDLE + PER_BYTE * size) * 1e9), 100_000 + 3 * size
@@ -780,24 +767,12 @@ def test_a_request_given_its_token_ids_takes_its_pool_job_in_with_its_intake(tmp
             _stamp("prep", p, p + job, thread=POOL[k % 2]),
             _stamp("send", e, e + 10_000, 0, (cpu, cpu + loop)),
         ]
-        encodes = k == 5
-        if encodes:
-            calls.append(
-                {"call": "encode", "tokens": 9, "items": 1, "thread": POOL[k % 2]}
-                | {"t_start_ns": p + 10, "t_end_ns": p + 20}
-            )
-        expect.append((size, (loop + (0 if encodes else job)) * 1e-9))
+        expect.append((size, loop * 1e-9))
         cpu += loop + 10**6
     path = tmp_path / compass_run.INTAKE_RECORD
     path.write_text("\n".join(lines) + "\n")
-    record = tmp_path / compass_run.TOKENIZER_RECORD
-    record.write_text("".join(json.dumps(c) + "\n" for c in calls))
-    lone, bursts, sizes = _intakes(path, record)
+    lone, bursts, sizes = _intakes(path)
     assert lone == pytest.approx(expect) and not bursts and len(sizes) == 6
-    # With no tokenizer record, no job is known to have called one.
-    assert _intakes(path)[0][-1] == pytest.approx(
-        (sizes[-1], expect[-1][1] + 3e-9 * sizes[-1] + 1e-4)
-    )
 
 
 def _relayed(directory, sizes, fixed, per_byte, rows=3, others=()):

@@ -36,6 +36,10 @@ STORE_PAIRED = "store_paired"
 #: The run-file key that has a decode DP group state a send floor at a step
 #: every rank of it idles (`LPRuntime.advance_group`).
 DECODE_IDLE_FLOOR = "decode_idle_floor"
+#: The run-file key of the router LP's queue of servers.
+ROUTER_QUEUE = "router_queue"
+#: The fields of that entry that its parameters file gives.
+ROUTER_QUEUE_FIELDS = ("workers", "request_s", "relay_s", "chunk_s", "prepare", "mode")
 #: Keys that differ between two runs of one configuration, kept out of its name.
 #: The store is a place: the memory readings a run reads from it are keyed by
 #: the configuration and the machine spec, which the name holds. Local grants

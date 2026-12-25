@@ -65,11 +65,13 @@ def refuse_unsimulated(vllm_config, run) -> None:
     """Raise unless `Worker` simulates the engine `vllm_config` describes under
     the run file `run`."""
     pc, sc = vllm_config.parallel_config, vllm_config.speculative_config
-    if pc.pipeline_parallel_size != 1 or sc is not None:
+    pp = pc.pipeline_parallel_size
+    pcp, dcp = pc.prefill_context_parallel_size, pc.decode_context_parallel_size
+    if (pp, pcp, dcp) != (1, 1, 1) or sc is not None:
         raise ValueError(
-            f"PP {pc.pipeline_parallel_size}, speculative {sc is not None}: "
-            "the vLLM worker simulates TP and DP over one pipeline stage, "
-            "with no drafter"
+            f"PP {pp}, speculative {sc is not None}, PCP {pcp}, DCP {dcp}: the "
+            "vLLM worker simulates TP and DP over one pipeline stage, with no "
+            "context parallelism and no drafter"
         )
     mode = vllm_config.compilation_config.cudagraph_mode.name
     if mode not in project.MODES:

@@ -475,6 +475,19 @@
    "mechanism_why": "starting a process cannot park; the process is the engine's own, prices nothing and sends nothing"
   },
   {
+   "id": "compass/engines/atom/run/prewarm.py::main::ProcessPoolExecutor( args.jobs, mp_context=spawn, initializer=declare, initargs=(run[\"arch\"],) )::thread_start#0",
+   "file": "compass/engines/atom/run/prewarm.py",
+   "symbol": "main",
+   "call": "ProcessPoolExecutor",
+   "expr": "ProcessPoolExecutor( args.jobs, mp_context=spawn, initializer=declare, initargs=(run[\"arch\"],) )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "compass trace prewarm traces earlier runs' step shapes in --jobs spawned processes, each declaring the runs' device, as a run's lazy trace process does",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; the pre-warm command is no LP: it runs between simulated runs, and its traces publish graphs that a later run's lookup reads"
+  },
+  {
    "id": "compass/engines/atom/run/__init__.py::_op_graphs.lazily::process[0].submit(_trace, root, atom_args, arch, shape, **kwargs)::executor_handoff#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_op_graphs.lazily",

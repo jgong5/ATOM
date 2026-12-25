@@ -14,7 +14,9 @@
 //! before a clock refusal that its client's end brings. A decode's cut after
 //! its request's cancel ends no run, and one by a clock
 //! refusal that ends the run is not decode's: the router names the refusal. One
-//! by a stop ends no run either; after a finish's `+inf` grant it still does.
+//! by a stop, or a cancel that a stop kept from its frontend, ends no run
+//! either and is logged with its cause; after a finish's `+inf` grant a cut
+//! still ends the run.
 //! `fail` ends the process, so each request runs in a child process of this test.
 
 use std::{
@@ -189,6 +191,8 @@ fn a_request_failed_after_its_relay_ends_the_run_naming_it() {
 /// In a child: the leg that fails, when and how. `early` is while the other leg
 /// runs, `late` once prefill's reply is drained, `cancelled` once its cancel is
 /// handled too, each under a chunked transfer; `relayed` is on the relay.
+/// `undelivered` is `cancelled` with that cancel dropped by decode's frontend,
+/// and a stop's grant after it.
 /// `aborted` is `late`, once the clock has refused the run while the router
 /// waits for an event decode never sent, and `aborting` is with that refusal
 /// at the router after the leg has failed. `stopped` is `aborted` with a stop's
@@ -231,9 +235,10 @@ fn ok(body: Value) -> String {
 }
 
 /// A frontend on a raw listener: it answers a request with the bytes `answer`
-/// once `open` has a permit, `GET /kv_transfer_info` with `info`, a cancel 204
-/// and anything else 404, and closes the connection after each.
-async fn frontend(info: &Value, answer: String, open: Arc<Semaphore>) -> String {
+/// once `open` has a permit, `GET /kv_transfer_info` with `info`, a cancel 204,
+/// or nothing if it `drops` them, and anything else 404, and closes the
+/// connection after each.
+async fn frontend(info: &Value, answer: String, open: Arc<Semaphore>, drops: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let info = ok(info.clone());
@@ -261,6 +266,9 @@ async fn frontend(info: &Value, answer: String, open: Arc<Semaphore>) -> String 
                     "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
                         .to_owned()
                 } else if body.starts_with(br#"{"compass_cancel""#) {
+                    if drops {
+                        return;
+                    }
                     "HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n".to_owned()
                 } else {
                     let _ = open.acquire().await.unwrap();
@@ -287,6 +295,12 @@ async fn request_whose_leg_fails(case: &str) {
     let [leg, when, how] = case.split(' ').collect::<Vec<_>>()[..] else {
         panic!("no case {case}");
     };
+    // The router's warnings go to its log alone.
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+    let [cancelled, undelivered] = ["cancelled", "undelivered"].map(|w| w == when);
     let mut released = json!({"traffic->router:http": [[0, 0.5]]});
     if when != "early" {
         released["frontend-P->router:relay"] = json!([[0, 1.5]]);
@@ -294,7 +308,7 @@ async fn request_whose_leg_fails(case: &str) {
     if when == "aborted" || when == "stopped" {
         released["frontend-D->router:stream"] = json!([[0, 2.0]]);
     }
-    if when == "cancelled" {
+    if cancelled || undelivered {
         released["traffic->router:http"] = json!([[0, 0.5], [1, 2.0]]);
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -337,9 +351,9 @@ async fn request_whose_leg_fails(case: &str) {
         if answered {
             let _ = whole.acquire().await.unwrap();
             write_frame(&mut sock, abort).await;
-        } else if aborting || stopping {
+        } else if aborting || stopping || undelivered {
             tokio::time::sleep(Duration::from_millis(200)).await;
-            write_frame(&mut sock, if stopping { stop } else { abort }).await;
+            write_frame(&mut sock, if aborting { abort } else { stop }).await;
         }
         std::future::pending::<()>().await
     });
@@ -390,8 +404,8 @@ async fn request_whose_leg_fails(case: &str) {
     let kind = WorkerType::Prefill {
         bootstrap_port: None,
     };
-    registered(&context, &frontend(&info, p.0, p.1).await, kind);
-    let decode = frontend(&info, d.0, d.1).await;
+    registered(&context, &frontend(&info, p.0, p.1, false).await, kind);
+    let decode = frontend(&info, d.0, d.1, undelivered).await;
     registered(&context, &decode, WorkerType::Decode);
     let router = RouterFactory::create_router(&context).await.unwrap();
     let state = Arc::new(AppState {
@@ -403,7 +417,7 @@ async fn request_whose_leg_fails(case: &str) {
 
     let request = json!({"model": "m", "prompt": "hi", "stream": leg == "decode"}).to_string();
     let answer = tokio::spawn(app.clone().oneshot(stamped("a:0.5;s:0", request)));
-    if when == "cancelled" {
+    if cancelled || undelivered {
         let cancel = stamped("a:2.0;s:1", r#"{"compass_cancel": 0}"#);
         let cancelled = app.oneshot(cancel).await.unwrap();
         assert_eq!(cancelled.status(), StatusCode::NO_CONTENT);
@@ -416,6 +430,10 @@ async fn request_whose_leg_fails(case: &str) {
     if how == "unstamped" && !over && !stopping {
         // Its client has the whole reply; only the router ends the run.
         std::future::pending::<()>().await
+    }
+    if undelivered {
+        // Past the second the router waits before it says so.
+        tokio::time::sleep(Duration::from_secs(3)).await;
     }
 }
 
@@ -552,26 +570,42 @@ fn a_stop_while_a_decode_event_is_awaited_leaves_its_stream_whole() {
     }
 }
 
+/// `child` ended no run, and its router logged `failed`, `why` it did, and that
+/// it was after a stop.
+fn warned(case: &str, child: &Output, failed: &str, why: &str) {
+    let said = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{case}: {said}");
+    let line = said
+        .lines()
+        .find(|l| l.contains(&format!("WARN mesh::compass_router: router LP: {failed}")));
+    let line = line.unwrap_or_else(|| panic!("{case}: no warning of the failure in {said}"));
+    assert!(line.contains(why), "{case}: {line}");
+    assert!(line.ends_with(", after a stop"), "{case}: {line}");
+}
+
 #[test]
 fn a_decode_failed_by_a_stop_ends_no_run() {
     let test = "a_decode_failed_by_a_stop_ends_no_run";
+    let stream = "request 0 failed in its decode's stream from frontend-D->router:stream: ";
+    let failed_at = "request 0 failed 500 Internal Server Error in its decode while at ";
+    let [broken, no_done] = ["IncompleteBody", "it ended with no stamped [DONE]"];
     let [cut, failed, ended_early] = [
         "answered 200 OK, whole: false",
         "answered 500 Internal Server Error, whole: true",
         "answered 200 OK, whole: true",
     ];
     let cases = [
-        ("decode stopped cut", cut),
-        ("decode stopping cut", cut),
-        ("decode stopping unstamped", ended_early),
-        ("decode stopped error", failed),
-        ("decode stopped ended", ended_early),
-        ("decode over unstamped", ended_early),
+        ("decode stopped cut", cut, stream, broken),
+        ("decode stopping cut", cut, stream, broken),
+        ("decode stopping unstamped", ended_early, stream, no_done),
+        ("decode stopped error", failed, failed_at, "boom"),
+        ("decode stopped ended", ended_early, stream, no_done),
+        ("decode over unstamped", ended_early, stream, no_done),
     ];
-    let children = ended(test, cases.map(|(case, _)| case));
-    for ((case, answer), child) in cases.into_iter().zip(children.into_iter().flatten()) {
+    let children = ended(test, cases.map(|(case, ..)| case));
+    for ((case, answer, at, why), child) in cases.into_iter().zip(children.into_iter().flatten()) {
+        warned(case, &child, at, why);
         let said = String::from_utf8_lossy(&child.stderr);
-        assert!(child.status.success(), "{case}: {said}");
         assert!(said.contains(answer), "{case}: {said}");
     }
 }
@@ -583,5 +617,15 @@ fn a_decode_cut_after_its_cancel_ends_no_run() {
         let said = String::from_utf8_lossy(&child.stderr);
         assert!(child.status.success(), "{said}");
         assert!(said.contains("answered 200 OK, whole: false"), "{said}");
+    }
+}
+
+#[test]
+fn a_cancel_undelivered_after_a_stop_ends_no_run() {
+    let test = "a_cancel_undelivered_after_a_stop_ends_no_run";
+    let case = "decode undelivered cut";
+    if let Some([child]) = ended(test, [case]) {
+        let failed = "a cancel on router->frontend-D:http was not delivered: ";
+        warned(case, &child, failed, "error sending request");
     }
 }

@@ -3,11 +3,12 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """A vLLM rank's memory readings: the key they are matched by, the split of
 vLLM's memory profile into them, and the rank's member off the run file. It
-imports no vLLM module: each function takes vLLM's own objects."""
+imports vLLM only in `environment`: each other function takes vLLM's own objects."""
 
 import dataclasses
 import json
 import os
+from unittest import mock
 
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
@@ -88,6 +89,18 @@ EAGER_IDLE = {
 }
 #: Whether vLLM takes the graph pool it estimates off the KV cache.
 ESTIMATE = "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS"
+#: The variables of vLLM's `compile_factors` that leave its memory profile alone,
+#: each with why.
+IDLE_ENV = {
+    ESTIMATE: "of graphs alone; `key` states it of a start that has them",
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "lets a max_model_len pass, which `key` states",
+    "VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT": "the API server's wait for a prompt",
+    "VLLM_CONFIGURE_LOGGING": "whether vLLM sets its loggers up",
+    "VLLM_DISABLE_LOG_LOGO": "what the API server logs as it starts",
+    "VLLM_ENGINE_READY_TIMEOUT_S": "how long processes wait for each other to start",
+    "VLLM_PROCESS_NAME_PREFIX": "the title of vLLM's processes",
+    "VLLM_USAGE_SOURCE": "a label of the usage report",
+}
 #: Read off the checkpoint, where vLLM fills every other field a start cannot set
 #: from the settings and the model's config.
 UNTIED = "model_config.word_embeddings_untied_by_checkpoint"
@@ -140,6 +153,17 @@ def _moved(config, listed, path=""):
             yield name, value
 
 
+def environment(idle) -> dict:
+    """The variables of vLLM's `compile_factors` that this process's environment
+    takes off the value vLLM reads without them, by name, less those of `idle`."""
+    from vllm.envs import compile_factors
+
+    now = compile_factors()
+    with mock.patch.object(os, "environ", {}):
+        default = compile_factors()
+    return {n: now[n] for n in default if n not in idle and now[n] != default[n]}
+
+
 def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
     """The key of the readings of `model`, built under `vllm_config`, at
     `widths` on `platform`; refused, by name, where the start sets anything that
@@ -174,7 +198,7 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "kv_cache_dtype": str(cc.cache_dtype),
         "attention_backend": sorted(attention),
         "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
-    }
+    } | environment(IDLE_ENV)
     if not mc.enforce_eager:
         # What a compiled forward holds, and the graph pool, move with these.
         engine["compilation_mode"] = vllm_config.compilation_config.mode.name
