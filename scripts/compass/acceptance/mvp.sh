@@ -9,6 +9,9 @@
 # aiperf under compass-harness, twice; then the step tables compared and the
 # engine's installed source scanned for clock reads the adapter does not hook.
 #
+# vLLM serves tp1, tp2 and dp2 eager with its extensible KV cache off. `mvp.sh
+# vllm default` is vLLM's own start at TP1: graphs, and that cache on.
+#
 # `pd` serves a prefill and a decode server behind atomesh, both at the width
 # the third argument names, or at DP1 and DP2 for `dp1dp2`; without one, the
 # four in turn, each printing its own line, and exits 0 only when all did. A

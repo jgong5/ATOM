@@ -19,14 +19,14 @@ from typing import Any
 import pydantic
 import pytest
 import torch
-from test_vllm_runner import MACHINE, runner  # noqa: F401  (a fixture)
+from test_vllm_runner import MACHINE, VLLM, runner  # noqa: F401  (a fixture)
 from torch import nn
 
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.artifacts.keys import machine_platform
 from compass.cost.artifacts.naming import member_name
 from compass.cost.memory import graph_pool
-from compass.cost.memory.readings import ModelTerms, device_readings
+from compass.cost.memory.readings import MemoryRefusal, ModelTerms, device_readings
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import memory
 
@@ -35,6 +35,11 @@ CAPACITY = int(SPEC.value("device.memory.capacity_bytes"))
 ACCEPTANCE = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
 UTIL = 0.92
 GRAPHS = "FULL_AND_PIECEWISE"
+#: vLLM's default start: with graphs and the extensible KV cache.
+DEFAULT = {
+    "mode": GRAPHS,
+    "changed": {"cache_config.enable_extensible_kv_cache": True},
+}
 
 
 class Model(nn.Linear):
@@ -51,7 +56,11 @@ LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
 
 
 #: The fields of `config` that vLLM fills in and a start cannot set.
-FILLED = {"static_forward_context", "word_embeddings_untied_by_checkpoint"}
+FILLED = {
+    "resolved_gpu_memory_utilization",
+    "static_forward_context",
+    "word_embeddings_untied_by_checkpoint",
+}
 
 
 def settings(**values):
@@ -118,6 +127,7 @@ def config(
             static_forward_context=None,
         ),
         kernel_config=settings(
+            enable_jit_warmup=True,
             ir_op_priority=settings(rms_norm=["vllm_c", "native"]),
         ),
         load_config=settings(load_format="auto"),
@@ -128,6 +138,7 @@ def config(
         model=str(directory),
         dtype=torch.bfloat16,
         max_model_len=4096,
+        max_logprobs=20,
         enforce_eager=mode is None,
         seed=0,
         enable_prompt_embeds=False,
@@ -141,8 +152,41 @@ def config(
     return vllm_config
 
 
+def extensible_module():
+    """vLLM's `extensible_kv_cache`, its cache growing a block a granule."""
+
+    class ExtensibleKVCache:
+        def __init__(self, kv_cache_config, device, layout):
+            self.capacity_blocks = kv_cache_config.num_blocks
+            self.buffer = module.ExtensibleTensor(device=device)
+
+        def blocks_within(self, num_bytes):
+            return min(num_bytes // self.buffer.granularity, self.capacity_blocks)
+
+    def measure_kv_cache_bytes(
+        *,
+        requested_memory,
+        init_free_memory,
+        free_memory,
+        committed_bytes,
+        transient_peak_bytes,
+        torch_reserve_growth_bytes,
+    ):
+        held = free_memory + committed_bytes
+        available = min(requested_memory - (init_free_memory - held), held)
+        return available - max(transient_peak_bytes, torch_reserve_growth_bytes)
+
+    module = NS(
+        ExtensibleKVCache=ExtensibleKVCache,
+        ExtensibleTensor=lambda device: NS(granularity=2 << 20),
+        measure_kv_cache_bytes=measure_kv_cache_bytes,
+    )
+    return module
+
+
 class Sized:
-    """vLLM's GPU worker as its memory profile leaves it, by vLLM's arithmetic."""
+    """vLLM's GPU worker as its memory profile and its warmup leave it, by vLLM's
+    arithmetic."""
 
     graphs, plan, fallback = 0, None, None
 
@@ -153,7 +197,8 @@ class Sized:
         self.scheduler_config = vllm_config.scheduler_config
         self.model_runner = NS(model_memory_usage=LOADED)
         self.init_snapshot = NS(total_memory=CAPACITY)
-        self.requested_memory = math.ceil(CAPACITY * UTIL)
+        util = self.cache_config.resolved_gpu_memory_utilization
+        self.requested_memory = math.ceil(CAPACITY * util)
 
     def get_model(self):
         return MODEL
@@ -172,12 +217,35 @@ class Sized:
         )
         return self.available_kv_cache_memory_bytes
 
+    def compile_or_warm_up_model(self):
+        if not self.cache_config.enable_extensible_kv_cache:
+            return NS(num_kv_blocks=None)
+        module = sys.modules["vllm.v1.worker"].extensible_kv_cache
+        cache = module.ExtensibleKVCache(NS(num_blocks=1 << 20), "cuda", None)
+        self.model_runner.extensible_kv_cache = cache
+        measured = {
+            "init_free_memory": CAPACITY - 1_500_000_000,
+            "free_memory": CAPACITY - 20_000_000_000,
+            "committed_bytes": 150_000_000,
+            "transient_peak_bytes": 1_600_000_000,
+            "torch_reserve_growth_bytes": 2_200_000_000,
+        }
+        available = module.measure_kv_cache_bytes(
+            requested_memory=int(self.requested_memory), **measured
+        )
+        # What vLLM's warning of a request below the device's memory reads.
+        module.measure_kv_cache_bytes(requested_memory=CAPACITY, **measured)
+        return NS(num_kv_blocks=cache.blocks_within(available))
+
 
 @pytest.fixture
 def measuring(monkeypatch, tmp_path):
     """The measuring worker over `Sized`, and the directory its ranks write in."""
     engine = NS(Worker=Sized, maybe_rocm_profiling_fallback=lambda _: Sized.fallback)
-    monkeypatch.setitem(sys.modules, "vllm.v1.worker", NS(gpu_worker=engine))
+    package = VLLM["vllm.v1.worker"]  # `runner`'s own
+    monkeypatch.setattr(package, "gpu_worker", engine)
+    monkeypatch.setattr(package, "extensible_kv_cache", extensible_module())
+    monkeypatch.setitem(sys.modules, "vllm.v1.worker", package)
     spec = importlib.util.find_spec("compass.engines.vllm.measure")
     measure = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(measure)
@@ -201,7 +269,9 @@ def measured(measuring, tmp_path, **kwargs):
     for r in range(dp):
         for rank in range(tp):
             vllm_config = config(tmp_path / "model", dp_rank=r, **kwargs)
-            measuring.Worker(vllm_config, rank).determine_available_memory()
+            worker = measuring.Worker(vllm_config, rank)
+            worker.determine_available_memory()
+            worker.compile_or_warm_up_model()
     log = tmp_path / "server.log"
     log.write_text("a start's log")
     held = {f.name: json.loads(f.read_text()) for f in measuring.out.iterdir()}
@@ -303,24 +373,113 @@ def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     assert taken([entry], config(tmp_path / "model")).values
 
 
+def simulated(runner, vllm_config, entry):  # noqa: F811
+    """The simulated worker under `vllm_config`, on a run that carries `entry`."""
+    worker = runner.Worker()
+    worker.run = {"machine": MACHINE, "memory_readings": [entry]}
+    worker.machine, worker.model, worker.rank = SPEC, MODEL, 0
+    worker.vllm_config = vllm_config
+    worker.cache_config = vllm_config.cache_config
+    worker.parallel_config = vllm_config.parallel_config
+    return worker
+
+
 @pytest.mark.parametrize("mode, graphs", [(None, 0), (GRAPHS, 700_000_000)])
 def test_the_simulated_worker_sizes_the_cache_vllm_sized(
     measuring, runner, monkeypatch, tmp_path, mode, graphs  # noqa: F811
 ):
     monkeypatch.setattr(Sized, "graphs", graphs)
     vllm_config = config(tmp_path / "model", mode=mode)
-    real = measuring.Worker(vllm_config)
-    available = real.determine_available_memory()
-    worker = runner.Worker()
-    worker.run = {
-        "machine": MACHINE,
-        "memory_readings": [measured(measuring, tmp_path, mode=mode)],
-    }
-    worker.machine, worker.model, worker.rank = SPEC, MODEL, 0
-    worker.vllm_config = vllm_config
-    worker.cache_config = vllm_config.cache_config
-    worker.parallel_config = vllm_config.parallel_config
+    available = measuring.Worker(vllm_config).determine_available_memory()
+    entry = measured(measuring, tmp_path, mode=mode)
+    worker = simulated(runner, vllm_config, entry)
     assert worker.determine_available_memory() == available
+
+
+@pytest.mark.parametrize("util", [1.0, 0.5])
+def test_the_simulated_worker_backs_the_extensible_cache_vllm_sized(
+    measuring, runner, monkeypatch, tmp_path, util  # noqa: F811
+):
+    monkeypatch.setattr(Sized, "graphs", 700_000_000)
+    monkeypatch.setattr(runner, "CompilationTimes", lambda *_, **kw: NS(**kw))
+    entry = measured(measuring, tmp_path, **DEFAULT)
+    vllm_config = config(tmp_path / "model", **DEFAULT)
+    vllm_config.cache_config.resolved_gpu_memory_utilization = util
+    vllm_config.cache_config.get_resolved_kv_cache_layout = lambda: None
+    real = measuring.Worker(vllm_config)
+    capacity = real.determine_available_memory()
+    blocks = real.compile_or_warm_up_model().num_kv_blocks
+
+    worker = simulated(runner, vllm_config, entry)
+    assert worker.extensible_kv_cache_unsupported_reason() is None
+    assert worker.determine_available_memory() == capacity
+    state = NS(ensure_kv_transfer_initialized=lambda *_: None)
+    monkeypatch.setitem(
+        sys.modules, "vllm.distributed.kv_transfer", NS(kv_transfer_state=state)
+    )
+    worker.initialize_from_config(NS(num_blocks=1 << 20))
+    assert worker.compile_or_warm_up_model().num_kv_blocks == blocks
+    worker.extend_kv_cache(blocks)
+    worker.initialize_from_config(NS(num_blocks=100))
+    assert worker.compile_or_warm_up_model().num_kv_blocks == 100
+
+
+@pytest.mark.parametrize(
+    "off", [True, False], ids=["measured with it", "measured without it"]
+)
+def test_readings_of_the_other_kv_cache_are_refused(measuring, tmp_path, off):
+    starts = [DEFAULT, {"mode": GRAPHS}]
+    other, ours = starts if off else reversed(starts)
+    entry = measured(measuring, tmp_path, **other)
+    with pytest.raises(
+        ArtifactRefusal, match=r"differ in engine_config\.extensible_kv_cache\b(?!,)"
+    ):
+        taken([entry], config(tmp_path / "model", **ours))
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [("model_config.max_logprobs", 0), ("kernel_config.enable_jit_warmup", False)],
+)
+def test_a_setting_the_warmup_follows_moves_the_extensible_key_alone(
+    measuring, tmp_path, name, value
+):
+    entry = measured(measuring, tmp_path, mode=GRAPHS)
+    changed = {name: value}
+    assert taken([entry], config(tmp_path / "model", mode=GRAPHS, changed=changed))
+    entry = measured(measuring, tmp_path, **DEFAULT)
+    changed |= DEFAULT["changed"]
+    with pytest.raises(ArtifactRefusal, match=r"engine_config\.extensible_kv_cache"):
+        taken([entry], config(tmp_path / "model", mode=GRAPHS, changed=changed))
+
+
+def test_an_extensible_start_writes_no_readings_before_its_warmup(measuring, tmp_path):
+    worker = measuring.Worker(config(tmp_path / "model", **DEFAULT))
+    worker.determine_available_memory()
+    assert not list(measuring.out.iterdir())
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("granularity", 0),
+        ("free_memory", -1),
+        ("free_memory", 1.5),
+        ("free_memory", None),
+    ],
+)
+def test_a_member_without_the_terms_after_warmup_is_refused(
+    measuring, tmp_path, field, value
+):
+    entry = measured(measuring, tmp_path, **DEFAULT)
+    ((name, member),) = entry["members"].items()
+    vllm_config = config(tmp_path / "model", **DEFAULT)
+    terms = member["after_warmup"] | {field: value}
+    less = {k: v for k, v in terms.items() if k != field}
+    for held in (terms, less, None):
+        entry["members"][name] = member | {"after_warmup": held}
+        with pytest.raises(MemoryRefusal, match=f"{name} holds after_warmup "):
+            taken([entry], vllm_config)
 
 
 def test_readings_measured_on_atom_are_refused_by_field(tmp_path):
@@ -330,20 +489,18 @@ def test_readings_measured_on_atom_are_refused_by_field(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "extensible, plan, fallback, message",
+    "plan, fallback, message",
     [
-        (True, None, None, "--no-enable-extensible-kv-cache"),
-        (False, 1 << 30, None, "kv_cache_memory_bytes is 1073741824"),
-        (False, None, 7, "fallback of 7 bytes"),
+        (1 << 30, None, "kv_cache_memory_bytes is 1073741824"),
+        (None, 7, "fallback of 7 bytes"),
     ],
 )
 def test_a_size_vllm_did_not_profile_is_refused(
-    measuring, monkeypatch, tmp_path, extensible, plan, fallback, message
+    measuring, monkeypatch, tmp_path, plan, fallback, message
 ):
     monkeypatch.setattr(Sized, "plan", plan)
     monkeypatch.setattr(Sized, "fallback", fallback)
     vllm_config = config(tmp_path / "model")
-    vllm_config.cache_config.enable_extensible_kv_cache = extensible
     with pytest.raises(ValueError, match=message):
         measuring.Worker(vllm_config).determine_available_memory()
     assert not list(measuring.out.iterdir())
@@ -396,8 +553,3 @@ def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(
     changed["lora_config"] = NS(max_loras=1)
     with pytest.raises(ValueError, match="^lora_config: "):
         measured(measuring, tmp_path, mode=GRAPHS, changed=changed)
-
-
-def test_the_simulated_worker_refuses_the_extensible_kv_cache(runner):  # noqa: F811
-    with pytest.raises(ValueError, match="--no-enable-extensible-kv-cache"):
-        runner.Worker().extensible_kv_cache_unsupported_reason()

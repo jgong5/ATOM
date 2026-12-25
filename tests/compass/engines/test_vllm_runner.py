@@ -30,6 +30,7 @@ VLLM = {
     "vllm.utils.torch_utils": MagicMock(),
     "vllm.v1.attention.backend": MagicMock(),
     "vllm.v1.outputs": NS(EMPTY_MODEL_RUNNER_OUTPUT=None, ModelRunnerOutput=object),
+    "vllm.v1.worker": NS(extensible_kv_cache=None, gpu_worker=None),
     "vllm.v1.worker.gpu.attn_utils": MagicMock(),
     "vllm.v1.worker.gpu.cudagraph_utils": MagicMock(),
     "vllm.v1.worker.gpu_worker": MagicMock(),
