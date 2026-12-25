@@ -146,6 +146,11 @@ BOUND = (None, "T", "B", "G", "context")
 ROWS = 8
 
 
+#: SPIKE #5384 (e), lever (k)'s what-if for P, never for landing: with this set
+#: to 1, a prefill fused_moe_ the list cannot key or bracket reads linearly over
+#: G off its family's points (`PriceList._along_g`), at `INTERP_MIN_G` rows or
+#: more.
+INTERP, INTERP_MIN_G = "COMPASS_PRICE_INTERP", 8192
 #: SPIKE #5384 (e), never for landing: a JSON file of op kind -> factor, each
 #: kind's in-situ time over its alone time at the same leaf in a traced window
 #: (ungraded), applied to every price the list gives the kind: a what-if.
@@ -798,6 +803,8 @@ class PriceList(CostSource):
             shape += "" if bound[3] is None else f" G={bound[3]}"
             name, at = self._family(shape, sig), {}
         if name is None:
+            if (ns := self._along_g(kind, phase, bound, None)) is not None:
+                return self._term(kind, ns, False, False)
             return self.refuse(f"{kind}: no point of its signature was measured")
         dims, top = self.params["families"][name]["dims"], None
         at |= {d: bound[i] for i, d in enumerate(BOUND) if d in dims}
@@ -815,9 +822,40 @@ class PriceList(CostSource):
             top = bound[5]
         got = self._lookup(name, tuple(at[d] for d in dims), top)
         if isinstance(got, str):
+            if (ns := self._along_g(kind, phase, bound, name)) is not None:
+                return self._term(kind, ns, False, False)
             return self.refuse(f"{kind}: {got}")
         ns, *rest = got
         return self._term(kind, ns * _insitu().get(kind, 1.0), *rest)
+
+    def _along_g(self, kind, phase, bound, name) -> float | None:
+        """SPIKE #5384 (e), lever (k)'s read for P, never for landing: with
+        `INTERP` set to 1, a prefill fused_moe_ at a step stating G of
+        `INTERP_MIN_G` rows or more, whose family's lookup refused (`name`)
+        or which has none (None: no family of the step's T and G), read
+        linearly over G between the two nearest G of its family's points at
+        any T, B and context, each G's points' mean: in situ the leaf follows
+        the rows its rank receives, not its rank's T. None elsewhere, and
+        outside the points' G."""
+        import os
+
+        if os.environ.get(INTERP) != "1" or phase != "prefill" or "fused_moe_" not in kind:
+            return None
+        g = bound[3]
+        if g is None or g < INTERP_MIN_G or name is None:
+            return None
+        fam = self.params["families"][name]
+        if "G" not in fam["dims"]:
+            return None
+        i, by = fam["dims"].index("G"), {}
+        for at, ns, _ in fam["points"]:
+            by.setdefault(at[i], []).append(ns)
+        xs = sorted(by)
+        if len(xs) < 2 or not xs[0] <= g <= xs[-1]:
+            return None
+        ys = [sum(by[x]) / len(by[x]) for x in xs]
+        j = min(max(bisect.bisect_left(xs, g), 1), len(xs) - 1)
+        return ys[j - 1] + (ys[j] - ys[j - 1]) * (g - xs[j - 1]) / (xs[j] - xs[j - 1])
 
     def _term(self, kind: str, ns: float, measured: bool, validated: bool):
         """The term of a leaf of `kind` at `ns`, as `_lookup` read it."""
