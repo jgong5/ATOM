@@ -110,8 +110,14 @@ The command and the simulated worker also refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. Of the `VLLM_*` environment variables only
-`VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS` is checked, in the key.
+until it is listed.
+
+The key also states each environment variable of vLLM's `envs.compile_factors()` that is
+off its default, so a start that sets one, `VLLM_BATCH_INVARIANT=1` for example, is
+refused by that name against readings taken without it, and the other way round.
+`IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
+A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
+run serves with. No other variable is checked, `PYTORCH_CUDA_ALLOC_CONF` for one.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
