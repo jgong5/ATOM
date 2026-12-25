@@ -19,11 +19,7 @@ use mesh::{
 use serde_json::json;
 use tower::ServiceExt;
 
-use crate::common::{AppTestContext, TestWorkerConfig};
-
-fn pick_port() -> u16 {
-    portpicker::pick_unused_port().expect("no free port")
-}
+use crate::common::{mock_worker::pick_port, AppTestContext, TestWorkerConfig};
 
 /// Build a PD mode config from pre-assigned ports.
 fn pd_config(prefill_ports: &[u16], decode_ports: &[u16], policy: &str) -> RouterConfig {
@@ -39,7 +35,7 @@ fn pd_config(prefill_ports: &[u16], decode_ports: &[u16], policy: &str) -> Route
     let mut builder = RouterConfig::builder()
         .prefill_decode_mode(prefill_urls, decode_urls)
         .host("127.0.0.1")
-        .port(pick_port())
+        .port(3000)
         .max_payload_size(256 * 1024 * 1024)
         .request_timeout_secs(30)
         .worker_startup_timeout_secs(5)
@@ -68,7 +64,7 @@ fn regular_config(worker_ports: &[u16]) -> RouterConfig {
         .regular_mode(worker_urls)
         .round_robin_policy()
         .host("127.0.0.1")
-        .port(pick_port())
+        .port(3000)
         .max_payload_size(256 * 1024 * 1024)
         .request_timeout_secs(30)
         .worker_startup_timeout_secs(5)

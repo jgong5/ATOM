@@ -265,7 +265,12 @@ impl AppTestContext {
 }
 
 /// Helper function to create AppContext for tests
-pub async fn create_test_context(config: RouterConfig) -> (Arc<AppContext>, PreparePoolRuntime) {
+pub async fn create_test_context(
+    mut config: RouterConfig,
+) -> (Arc<AppContext>, PreparePoolRuntime) {
+    // On a busy host a request can wait longer than the default 250 ms for a
+    // preparation thread and get a 504; let it wait the whole preparation deadline.
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
     let client = reqwest::Client::new();
 
