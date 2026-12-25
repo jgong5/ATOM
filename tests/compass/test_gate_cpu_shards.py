@@ -356,20 +356,56 @@ def test_a_split_file_that_binds_an_unpriced_test_is_priced_whole(
     assert out.stdout == ("27.0 tests/compass/test_s.py\n" if whole else SPLIT_TABLE)
 
 
-def test_gate_targeted_runs_a_split_file_s_tests_once(tmp_path):
+@pytest.mark.parametrize(
+    "files, jobs, count", [("s t1 t2", 3, 3), ("s", 36, 3), ("s", 2, 2)]
+)
+def test_gate_targeted_runs_a_split_file_s_tests_once(tmp_path, files, jobs, count):
+    """In as many processes as COMPASS_GATE_JOBS, and at most as the units: the
+    groups of test_s.py's tests and the other files."""
     from test_gate_targeted import _changed
     from test_gate_targeted import _run as _targeted
     from test_gate_targeted import _tree as _targeted_tree
 
     root = _targeted_tree(tmp_path / "ATOM")
     ran, names = _split(root)
-    files = [f"tests/compass/test_{n}.py" for n in ("s", "t1", "t2")]
-    lst = _changed(root, *files)
-    out = _targeted(root, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="3")
+    lst = _changed(root, *(f"tests/compass/test_{n}.py" for n in files.split()))
+    out = _targeted(
+        root,
+        f"--junitxml={tmp_path / 'own.xml'}",
+        COMPASS_CHANGED_FILES=lst,
+        COMPASS_GATE_JOBS=str(jobs),
+    )
     assert out.returncode == 0, out.stdout + out.stderr
     procs, pids = _dealt(ran, names)
-    assert sorted(pids) == sorted(names + ["t1", "t2"]), pids
-    assert len(procs) == 3 and pids["f"] == pids["foo"], pids
+    assert sorted(pids) == sorted(names + files.split()[1:]), pids
+    assert len(procs) == count and pids["f"] == pids["foo"], pids
+    reports = list(tmp_path.glob("own.xml*"))
+    cases = [c.get("name") for x in reports for c in ET.parse(x).iter("testcase")]
+    assert len(reports) == count, reports
+    assert sorted(cases) == sorted(f"test_{n}" for n in pids), cases
+
+
+def test_a_compass_file_over_a_quarter_of_a_process_s_share_is_split(tmp_path):
+    """3200 s over 32 processes: test_s.py's 40 s are over a quarter of the 100 s
+    share and under all of it, test_t.py's 20 s under both."""
+    root = _tree(tmp_path / "ATOM", stamped=True)
+    (root / "tests" / "compass").mkdir()
+    log = "3140.00s call tests/compass/test_long.py::test_long\n"
+    for name, seconds in (("s", 20), ("t", 10)):
+        path = f"tests/compass/test_{name}.py"
+        (root / path).write_text("def test_g():\n    pass\ndef test_h():\n    pass\n")
+        for t in "gh":
+            log += f"{seconds}.00s call {path}::test_{t}\n"
+            log += f"gate_units: uses {path}::test_{t}\n"
+    (root / "log").write_text(log)
+    out = _run(root, "python scripts/compass/gate_units.py table log 32 3")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert out.stdout.splitlines() == [
+        "3140.0 tests/compass/test_long.py",
+        "20.0 tests/compass/test_s.py::test_g",
+        "20.0 tests/compass/test_s.py::test_h",
+        "20.0 tests/compass/test_t.py",
+    ]
 
 
 def test_regen_prices_each_group_of_a_split_file_s_tests(tmp_path):
