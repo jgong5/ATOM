@@ -62,6 +62,7 @@ set -uo pipefail
 # The verdict line is printed exactly once, on every path, and carries its
 # reason, as gate_cpu.sh's does: it is the only line every pipe keeps.
 finish() {
+    [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
     if [ "$1" -eq 0 ]; then
         printf 'GATE_TARGETED_RC=0 PASSED\n'
     else
@@ -69,6 +70,9 @@ finish() {
     fi
     exit "$1"
 }
+# On SIGTERM the running tests end and leave their reports, and no others start.
+STOP=
+trap 'STOP=1; wait' TERM
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 for arg in "$@"; do
@@ -217,6 +221,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --compile FILE...: one process that collects FILE... alone under
     # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
+        [ -z "$STOP" ] || return
         local rc desel xml a own= scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
