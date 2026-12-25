@@ -102,6 +102,28 @@ IDLE_ENV = {
     "VLLM_PROCESS_NAME_PREFIX": "the title of vLLM's processes",
     "VLLM_USAGE_SOURCE": "a label of the usage report",
 }
+#: Those that leave the time of a step alone, on the device and on the host, each
+#: with why. A variable can be of one list alone: a kernel's time can change where
+#: its memory does not.
+STEP_IDLE_ENV = {
+    ESTIMATE: "whether the KV cache's size leaves room for the graphs' pool",
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "lets a max_model_len pass, itself a setting",
+    "VLLM_BUILD_COMMIT": "a label an image is built with",
+    "VLLM_BUILD_PIPELINE": "a label an image is built with",
+    "VLLM_BUILD_URL": "a label an image is built with",
+    "VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT": "the API server's wait for a prompt",
+    "VLLM_CONFIGURE_LOGGING": "whether vLLM sets its loggers up as it starts",
+    "VLLM_DISABLE_LOG_LOGO": "what the API server logs as it starts",
+    "VLLM_ENGINE_READY_TIMEOUT_S": "how long processes wait for each other to start",
+    "VLLM_IMAGE_TAG": "a label an image is built with",
+    "VLLM_PLUGINS": "which of the installed plugins load; without it, all do",
+    "VLLM_PROCESS_NAME_PREFIX": "the title of vLLM's processes",
+    "VLLM_USAGE_SOURCE": "a label of the usage report",
+} | {
+    f"RAY_EXPERIMENTAL_NOSET_{device}_VISIBLE_DEVICES": "keeps Ray from choosing "
+    "the devices a worker sees; vLLM's Ray executor sets it"
+    for device in ("CUDA", "HIP", "ROCR")
+}
 #: Read off the checkpoint, where vLLM fills every other field a start cannot set
 #: from the settings and the model's config.
 UNTIED = "model_config.word_embeddings_untied_by_checkpoint"
