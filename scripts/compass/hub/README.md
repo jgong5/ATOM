@@ -54,3 +54,19 @@ python3 $H/build.py dashboard/data/compass dashboard/compass
 edited by hand in a form `blk.py` cannot reproduce, so it is written once in
 `json.dumps`' default form, with the same value; every other byte of the page
 stays.
+
+Each check then prints the same on the built pages (`built/`) as on the pages
+before the switch (`live/`). The one line that differs is `check_v2_equal.py`'s
+byte comparison of `internal.html`'s `DATA`, the row rewritten above; its
+deep-equal line still passes. `cmp_lang_1225.js` compares a page with the last
+`index.html` before the page took English (LLM-Booster `5862046d97`, in `zh/`):
+
+```bash
+for d in live built; do
+  node $H/hubv2_harness_1225.js user $d/index.html > $d.user.txt
+  node $H/hubv2_harness_1225.js internal $d/internal.html > $d.internal.txt
+  python3 $H/check_v2_equal.py $d live/internal.html > $d.v2.txt
+  mkdir -p /tmp/lang_$d && node $H/cmp_lang_1225.js zh/index.html $d/index.html /tmp/lang_$d > $d.lang.txt
+done
+for c in user internal v2 lang; do diff live.$c.txt built.$c.txt; done
+```
