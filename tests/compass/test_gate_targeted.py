@@ -458,13 +458,13 @@ def test_an_old_report_is_not_read_for_a_process_that_wrote_none(tree, args, add
 
 
 def test_another_processs_report_is_not_read_for_one_that_wrote_none(tree):
-    """The file run alone writes the caller's path just before the other process."""
+    """The file run alone writes its report just before the other process."""
     (tree / "tests" / "test_exit.py").write_text(EXIT)
     alone = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
     alone.write_text("tests/test_ok.py\n")
     lst = _changed(tree, "tests/test_ok.py", "tests/test_exit.py")
     out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst)
-    assert "1 passed" in out.stdout and (tree / "own.xml").exists(), out.stdout
+    assert "1 passed" in out.stdout and (tree / "own.xml.alone1").exists(), out.stdout
     assert out.returncode == 94, out.stdout + out.stderr
 
 
@@ -729,6 +729,49 @@ def test_each_process_writes_its_own_junit_and_basetemp(tree, tmp_path):
     assert sorted(cases) == ["test_a", "test_b", "test_c"], cases
     temps = {m.name.split(".")[1]: m.read_text() for m in ran.iterdir()}
     assert len(temps) == 2 and len(set(temps.values())) == 2, temps
+
+
+@pytest.mark.parametrize(
+    "alone, want",
+    [
+        (["tests/test_a.py"], {"": "bc", ".alone1": "a"}),
+        (
+            ["tests/sub/test_c.py", "tests/test_a.py"],
+            {"": "b", ".alone1": "c", ".alone2": "a"},
+        ),
+        ([SMOKE], {"": "bc", ".alone1": "a"}),
+    ],
+    ids=["listed", "two-listed", "smoke"],
+)
+def test_each_file_run_alone_writes_its_own_junit_and_basetemp(
+    tree, tmp_path, alone, want
+):
+    """`want` holds the tests in each report, by the suffix of its path."""
+    lst, ran = _recording(tree)
+    if alone == [SMOKE]:
+        _gpu(tree)
+        (tree / SMOKE).parent.mkdir()
+        (tree / RECORDED[0]).rename(tree / SMOKE)
+        _changed(tree, SMOKE, *RECORDED[1:])
+    else:
+        listed = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
+        listed.write_text("\n".join(alone) + "\n")
+    out = _run(
+        tree,
+        f"--junitxml={tmp_path / 'own.xml'}",
+        f"--basetemp={tmp_path / 'bt'}",
+        COMPASS_CHANGED_FILES=lst,
+        COMPASS_GATE_JOBS="1",
+    )
+    assert out.returncode == 0, out.stdout + out.stderr
+    got = {
+        f.name.removeprefix("own.xml"): "".join(
+            sorted(c.get("name")[-1] for c in ET.parse(f).iter("testcase"))
+        )
+        for f in tmp_path.glob("own.xml*")
+    }
+    assert got == want
+    assert len({m.read_text() for m in ran.iterdir()}) == len(want)
 
 
 @pytest.mark.parametrize(

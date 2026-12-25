@@ -259,15 +259,16 @@ path = p.parse_known_args(args)[0].junitxml
 print(os.path.expanduser(os.path.expandvars(path)))
 ' "${ARGS[@]}")
     [ -z "$REPORT" ] || ARGS+=(--junitxml="$REPORT")
-    compass_own "" "$LOGS/t0"
     # The cc-traces smoke replays turns longer than the slice model's context,
     # so in the GPU container it runs alone, as gate_gpu.sh runs it.
     SMOKE=tests/compass/test_cctraces_sim_smoke.py
-    MAIN=() OTHERS=() ALONE=
+    MAIN=() OTHERS=() ALONE= k=0
     for f in "${RUN[@]}"; do
         if [ -n "$GPU" ] && [ "$f" = "$SMOKE" ]; then
             ALONE=1
         elif printf '%s\n' "${ALONE_FILES[@]}" | grep -qxF -- "$f"; then
+            k=$((k + 1))
+            compass_own ".alone$k" "$LOGS/ta$k"
             run_tests --alone "$f"
         elif printf '%s\n' "${COMPILE_RUN[@]}" | grep -qxF -- "$f"; then
             :
@@ -278,9 +279,11 @@ print(os.path.expanduser(os.path.expandvars(path)))
     # The other selected files run as JOBS processes, never more than they are
     # files, dealt by cpu_gate_durations.txt as gate_cpu.sh deals its own
     # (_lib.sh, compass_pack). Process 1 prints as it runs, the others' output
-    # follows. A caller's --junitxml or --basetemp path is process 1's; process
-    # k writes <path>.shard<k>. More than one of them can run cargo in atom/mesh
-    # (_lib.sh, compass_cargo_serial).
+    # follows. A caller's --junitxml or --basetemp path is process 1's; process k
+    # writes <path>.shard<k>, the k-th file run alone, the smoke included,
+    # <path>.alone<k>, and the tests/compile_only process <path>.compile. More
+    # than one of the JOBS processes can run cargo in atom/mesh (_lib.sh,
+    # compass_cargo_serial).
     if [ "${#MAIN[@]}" -gt 0 ]; then
         [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
         [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
@@ -315,9 +318,11 @@ print(os.path.expanduser(os.path.expandvars(path)))
         compass_own ".compile" "$LOGS/tc"
         run_tests --compile "${COMPILE_RUN[@]}"
     fi
-    [ -z "$ALONE" ] ||
+    if [ -n "$ALONE" ]; then
+        compass_own .alone1 "$LOGS/ta1"
         PYTHONPATH=$ROOT/compass_harness:$PYTHONPATH ATOM_COMPASS_SLICE_MODEL=${ATOM_COMPASS_CCTRACES_MODEL:-} \
             run_tests "$SMOKE"
+    fi
     # skipped: the files the SKIPPED lines on stdin name. A skip line names the
     # file and line that raised it. One outside any function in a test file the
     # change did not select is that file's module-level skip, taken because it
