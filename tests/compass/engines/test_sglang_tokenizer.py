@@ -461,6 +461,7 @@ def test_sglang_s_stop_check_is_charged_a_decode_a_call(
     qwen3_8b, monkeypatch, stop, finish_s, stream_s
 ):
     from sglang.srt import runtime_context
+    from sglang.srt.hf_transformers import get_tokenizer
     from sglang.srt.managers.schedule_batch import Req
     from sglang.srt.sampling.sampling_params import SamplingParams
 
@@ -468,13 +469,14 @@ def test_sglang_s_stop_check_is_charged_a_decode_a_call(
     monkeypatch.setattr(runtime_context, "get_parallel", lambda: rank)
     run = qwen3_8b.run
     run["host"]["tokenizer"]["decode"] = {"fixed_s": 1e-3}
+    tok = get_tokenizer(qwen3_8b.path)  # as the scheduler loads its own
     params = SamplingParams(max_new_tokens=64, **stop)
-    params.normalize(qwen3_8b.tok)
-    req = Req("r", "", array("q", [5]), params, vocab_size=len(qwen3_8b.tok))
-    manager = NS(tokenizer=qwen3_8b.tok)
+    params.normalize(tok)
+    req = Req("r", "", array("q", [5]), params, vocab_size=len(tok))
+    manager = NS(tokenizer=tok)
     wired = functools.partial(plugin._scheduler_wired, run)
     plugin._lp(run, plugin._scheduler, wired)(lambda *_: None, manager, None, PORTS)
-    req.tokenizer = manager.tokenizer
+    req.tokenizer = tok
     req.output_ids.extend([5] * 8)
     rt = clock.installed()
     assert _seconds(rt, req.update_finish_state) == pytest.approx(finish_s)
