@@ -571,11 +571,16 @@ def _listener(answer) -> str:
 
 
 def _reset(conn: socket.socket) -> None:
-    """End `conn` with a reset once its request is in, unread, as Linux resets a
-    connection its listener's full backlog dropped."""
-    conn.recv(1, socket.MSG_PEEK)
+    """End `conn` with a reset."""
     conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     conn.close()
+
+
+def _reset_unread(conn: socket.socket) -> None:
+    """Reset `conn` once its request is in, unread, as Linux resets a connection
+    its listener's full backlog dropped."""
+    conn.recv(1, socket.MSG_PEEK)
+    _reset(conn)
 
 
 def _run_file(tmp_path, monkeypatch, endpoint: str) -> None:
@@ -612,7 +617,7 @@ def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeyp
             waited.put(ended)
 
     async def run():
-        async with Harness(tmp_path, monkeypatch, url=_listener(_reset)) as h:
+        async with Harness(tmp_path, monkeypatch, url=_listener(_reset_unread)) as h:
             await h.stamp(0)
             return await h.send(0)
 
