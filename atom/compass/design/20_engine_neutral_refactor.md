@@ -866,6 +866,7 @@ The contract each part keeps, so an adapter is held to it rather than to ATOM's 
 `compass_harness`; each engine's defaults; the step roofline; no speculative decoding,
 EP or quantization. *Revised (2026-12-23, #5533, owner's ruling):* P/D joins M4, one
 prefill and one decode instance, each side in one of the three layouts, as D182 decides.
+*Revised (2026-12-25, #5465):* vLLM leaves the step roofline for two laws of its own, below.
 
 **Images and branches**, read 2026-12-14:
 
@@ -901,6 +902,145 @@ socket several LPs share is not such a change; L0 carries it (D133).
 **Containers.** `scripts/compass/acceptance/mvp_env.sh <engine>` starts the pinned
 image with no GPU device, installs `compass` and `compass_harness` editable from the tree
 and aiperf at the harness's pinned commit.
+
+### vLLM's step law and host law
+
+*Revised (2026-12-25, #5465, [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)):*
+vLLM gets a step law for device time and a host law, both measured on one serve of vLLM.
+Until they land its steps keep the step roofline, and no constant is fitted meanwhile.
+#4814's acceptance does not wait for them.
+
+**What they close.** [#5874's split](https://github.com/jgong5/ATOM/issues/5874#issuecomment-8067941919)
+of a real serve against the simulated one, Qwen3-8B TP1 on one MI308X card:
+
+| Real minus simulated, s | TTFT | Decode | Both | Closed by |
+|---|---|---|---|---|
+| Step price | 16.715 | 2.543 | 19.258 | TTFT: the step law. Decode: the host law's `W_launch` |
+| Host inside a step | 0.003 | 13.350 | 13.353 | the host law's `W_launch` |
+| Different batches | 0 | 0 | 0 | nothing to close |
+| Host between steps | 0.021 | 0.478 | 0.499 | the host law's `E` and `W_post` |
+| Frontend and transfer | 0.662 | −0.005 | 0.657 | neither law |
+| A missing record | 0 | 0 | 0 | nothing to close |
+| Gap | 17.401 | 16.366 | 33.767 | 33.110 by the two laws, 0.657 by neither |
+
+The step law corrects decode's device time too, but those steps end with their launch, so
+their price moves with the host law alone. The table assigns seconds to laws; what the laws
+leave is known once they are fitted.
+
+The split is one run, with no spread. It ran one request at a time, so it holds no mixed
+step and no decode step of several rows. Its decode kernel time was read under the profiler
+and has no unprofiled check. Prefill kernels took 1.6 to 3.6 times their roofline price and
+decode's 1.3 times, for a cause not known. The step law measures the seconds and scales no
+roofline price.
+
+**The host time is the eager mode's own work.** With `enforce_eager`, which the MVP's worker
+requires, vLLM launches a decode step's kernels one by one, near 500 a step. In #5874's
+trace the last kernel of a decode step ends as its launch returns, and no blocking HIP call
+falls inside a launch. The 13.350 s is therefore the launch loop, vLLM's intended work in
+this mode, and the host law prices it. A serve with compiled graphs launches otherwise,
+stays refused, and would need its own laws. A blocking call inside a launch, if a recording
+shows one, is left out of the label and reported, since Compass does not model an engine's
+stalls.
+
+**What records a step.** A real serve of the pinned image, eager, warmed and without a
+profiler, whose `--worker-cls` is a recording subclass of vLLM's own worker. For each step
+it writes the rows as `project.batch_view` reads them, so a mixed step is recorded as one,
+and one of two labels. Every rank takes the same kind of step, chosen by step index:
+
+- **Held steps give the device time.** The worker queues one long kernel ahead of the step,
+  so that the step's own kernels wait for it and then run back to back. `D` is the time
+  between a device event after that kernel and one after the step's last. At TP2 a
+  one-element all-reduce follows the long kernel, so that the ranks leave it together. A
+  step whose first event completed before its launch returned is cut: ATOM's
+  launch-exposed cut (`09`). Without holding, that cut would take every decode step.
+- **Free steps give the host time.** `E` runs from the start of `Scheduler.schedule` to the
+  worker's `execute_model`; `W_launch` from there to `sample_tokens`' return; `W_post` from
+  the output's arrival to its hand-over to the frontend. The wait for the output is in none
+  of them, and time in blocking HIP calls comes out through
+  `compass/tools/parity/blocked.cpp`. The step after a held one runs behind it, so it gives
+  no label.
+
+Free steps also keep vLLM's own elapsed time (`IterationTimer`), which checks the two laws
+together. The serve runs a ladder of concurrencies, with prompts from under one chunk to
+several, so that it holds prefill, decode and mixed steps.
+
+*Rejected:* vLLM's iteration log alone, whose time includes the host's gaps and whose
+workload fields are sums that do not give each row's context; and a profiled window, which
+slows the host and whose kernel times carry the profiler's own error.
+
+**The step law's form.** `StepLinearLaw`, its non-negative solver, hulls and held-out errors
+are reused. A step is priced by the kernels it runs, read in v0.35.0's
+`chunked_prefill_paged_decode` and `rocm_unquantized_gemm_impl`:
+
+| Step | Kernels | Terms |
+|---|---|---|
+| Prefill rows only | prompt attention, the body over all tokens | ATOM's prefill vector: 1, tokens, Σ N_Q², Σ N_Q·cached |
+| Mixed | the same, and paged attention on the decode rows | the same with every row's token in `tokens`, plus the decode rows and their Σ context |
+| Decode rows only | paged attention, the body on kernels for a few rows | 1, rows, Σ context; one vector on each side of the row count where the body's kernel changes |
+
+So a mixed step is priced whole by one vector, fitted on prefill and mixed steps together.
+Adding a prefill price to a decode price would count the body's fixed cost twice, and would
+price the decode rows' body on kernels a mixed step does not run. A one-token prompt row
+counts as a decode row, as vLLM's kernels take it. ATOM's laws, without the two added
+terms, still refuse a mixed step. Graph rungs and padding do not apply to an eager step.
+
+**The host law's form.** `fit_host`'s solver and its features (step, tokens, rows) are
+reused, with the kinds `decode`, `prefill` and `mixed`: a mixed step launches both attention
+kernels. Its launch provider and its other segments read ATOM's runner and are left out.
+Jitter and waits for another request stay out, as in `09`.
+
+**Each law's key.** A run whose settings differ from a law's key is refused, naming the
+field.
+
+| Key | Step law | Host law |
+|---|---|---|
+| Model, dtype, KV cache dtype, block size, `enforce_eager` | yes | yes |
+| vLLM image digest, card, partition and power state | yes | yes |
+| TP width, attention backend, KV connector and its side | yes | yes |
+| Host CPU, executor class, `async_scheduling` and its depth, DP width | no | yes |
+
+A KV connector is in the key because vLLM drops its ROCm attention backend under one. The
+image digest covers vLLM, torch and ROCm. `max_num_batched_tokens`, `max_num_seqs`,
+`long_prefill_token_threshold` and the scheduler's other limits change which steps are
+made, not what a given step costs. The law file records them, and the hull marks a step
+outside the measured range `EXTRAPOLATED`.
+
+**How the two add up.** `plugin.py`'s `_charge` runs `01` D4's recurrence, with the engine
+core's own order of calls:
+
+```
+launch     = max(now + E, launch_end of the step before)
+launch_end = launch + W_launch
+end        = max(max(launch, end of the step before) + D, launch_end)
+```
+
+The output is ready at `end`, and `W_post` follows. An executor that runs its worker in the
+engine core holds the engine core until `launch_end`; the others do not. A KV read moves the
+device's start as it does today. No wait is measured: the device's wait for the host and the
+host's wait for the device both come out of `max`, once each. A decode step ends at
+`launch_end` and a long prefill at its start plus `D`. The accepted error is a step whose
+device and launch times are close, since some kernels then wait for their launch and others
+do not. The free steps' elapsed time measures it.
+
+**What neither law covers.** The frontend and transfer's 0.657 s: a run file's `tokenizer`
+term prices the tokenizer's part where stated, and the rest stays unpriced. The first cold
+forward, the CPU's cache state and the host's jitter are not modelled. A step kind with no
+fitted vector aborts the run. It does not fall back to the roofline, which would mix two
+prices in one run.
+
+**Code tasks.** Lines are `line_count.py` code / test lines. No issue is opened for them
+before the owner has reviewed the list, and W27 does not wait for them.
+
+| # | Task | File set | Code / test | Depends on |
+|---|---|---|---|---|
+| V1 | The recording worker, its held steps and the engine core's stamps | `compass/engines/vllm/{record,plugin}.py`, `HOOKS.md`, `tests/compass/engines/test_vllm_record.py` | 280 / 130 | this design |
+| V2 | The mixed vector and the eager decode vectors, in the law and its fit | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `tests/compass/test_step_linear_mixed.py` | 180 / 130 | this design |
+| V3 | Samples from V1's record, and the host law's fit on them | `compass/engines/vllm/fit.py`, `compass/pricing/step/step_linear_fit.py`, `tests/compass/engines/test_vllm_fit.py` | 230 / 120 | V1, V2 |
+| V4 | The adapter prices by both laws: keys checked, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py` | 150 / 150 | V2 |
+| V5 | The TP1 serve on one MI308X card, both laws fitted, and #5874's table again under them | `scripts/compass/acceptance/vllm_laws.sh`, `README.md` | 150 / 0 | V3, V4 |
+
+V5 fits Qwen3-8B at TP1. TP2, DP2 x TP1 and each side of a prefill-decode pair differ in
+key, so each keeps the step roofline until it has its own serve.
 
 ## D135. The acceptance scripts
 
@@ -1385,6 +1525,9 @@ SGLang's `fake` ends every transfer at once and carries no metadata.
 
 ## Low confidence
 
+- **D134: vLLM's held steps.** That one queued kernel makes a step's kernels run back to
+  back is not tried. A blocking call inside a launch would defeat it; #5874's trace, at TP1
+  and one request at a time, shows none. V1's first record settles it.
 - **D132: `build_arch` for ATOM on H100.** A8 checks `roofline_nogpu.sh --device h100`,
   and A4 defines that script as ATOM's. Pricing ATOM's module list on a device ATOM does
   not run on reads A8 as a test of the device schema, which is what A8's text checks.
@@ -1498,7 +1641,7 @@ take an MI308X node.
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
 | D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) |
-| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling) |
+| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. Revised: vLLM's steps are priced by a step law and a host law measured on one serve of vLLM, a mixed step by one vector, and by the step roofline until they land. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling); revised 2026-12-25 ([#5465](https://github.com/jgong5/ATOM/issues/5465), [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
