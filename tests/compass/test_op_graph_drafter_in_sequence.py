@@ -149,8 +149,8 @@ def test_a_pass_in_sequence_splits_a_par_over_its_longest_branch_alone():
     )
     asked = []
 
-    def in_sequence(units, chunk):
-        asked.append((units, chunk))
+    def in_sequence(units, plan):
+        asked.append((units, plan))
         return [[12.0, 90.0, 11.0, 13.0], [14.0, 84.0, 11.0, 13.0]], [126.0, 122.0]
 
     stub = SimpleNamespace(kept=dict.fromkeys(alone), in_sequence=in_sequence)

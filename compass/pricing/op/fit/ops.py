@@ -91,12 +91,13 @@ held-out point lists under `brackets` the neighbours it was priced from, and
 an answer between them is validated. Per phase and operator the report gives
 the median and largest error of the points that decline nothing.
 
-A decode pass timed in graph order (`measure ops --in-sequence`'s
-`IN_SEQUENCE` points), a drafter's or its target's, is no family: the params
-hold, by its width, each kind's in-sequence over alone ratio (`in_sequence`),
-the drafter's under ``in_sequence`` and the target's under
+A pass timed in graph order (`measure ops --in-sequence`'s `IN_SEQUENCE`
+points), a drafter's or its target's, is no family: the params hold, by a
+decode pass's width, each kind's in-sequence over alone ratio
+(`in_sequence`), the drafter's under ``in_sequence`` and the target's under
 ``target_in_sequence``, which a run prices that part's listed decode terms at
-(`op_graph.OpGraphBackend`).
+(`op_graph.OpGraphBackend`). A prefill's pass is kept in the store alone: no
+run prices a prefill at a ratio.
 
 `PriceList` is that reader: a run's first source for each leaf of an
 `op_graph` (`backends.op_graph`).
@@ -578,7 +579,13 @@ def fit(points) -> dict:
     } | {
         name: in_sequence(held)
         for name, part in (("in_sequence", "draft"), ("target_in_sequence", "target"))
-        if (held := [p for p in passes if p.get("part", "draft") == part])
+        if (
+            held := [
+                p
+                for p in passes
+                if p.get("part", "draft") == part and p["shape"].startswith("decode")
+            ]
+        )
     }
 
 

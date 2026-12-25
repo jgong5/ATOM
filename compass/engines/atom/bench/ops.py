@@ -228,10 +228,10 @@ drawn at one (`point_key`): a point of any other leaf answers at
 every layout, and one S holds is not measured again; one another run
 publishes to S while this one measures it is listed as S holds it, and named.
 
-`--in-sequence`, on one GPU at decode widths, times the leaves of each
-width's decode pass alone, whether S holds them or not, then the pass in
-graph order in the process that timed them (`_passed`): the target's
-forward, or with `--drafter` the drafter's pass. A unit of the pass is a
+`--in-sequence`, on one GPU, times the leaves of each shape's pass alone,
+whether S holds them or not, then the pass in graph order in the process
+that timed them (`_passed`): the target's forward at a decode width or a
+prefill, or with `--drafter` the drafter's decode pass. A unit of the pass is a
 leaf's launch outside a `Par`, on the copy its point built for that
 occurrence, or a `Par` whole, its branches on two streams as ATOM's
 dual-stream MoE runs them; a leaf that refused, a collective on one rank, is
@@ -239,9 +239,10 @@ left out. A unit's time in sequence is the graph of the units up to it less
 the graph of those before it, each replayed as a point is, behind one kernel
 that holds the replay's start, in each of `SEQUENCE_ROUNDS` rounds
 (`Stub.in_sequence`). The target's pass holds some twenty times the
-drafter's units, so there the units up to one are those of its chunk of
-`SEQUENCE_CHUNK` units before it and the whole chunk before that, and each
-round also replays the whole pass. The pass is one point of
+drafter's units, so there the units up to one are those of its chunk
+before it and the whole chunk before that, each round also replays the
+whole pass, and a prefill's long kernels take shorter chunks, fewer rounds
+and fewer replays a graph (`SEQUENCED`). The pass is one point of
 `op_graph.IN_SEQUENCE`, keyed by the digest of its units and naming its
 part: by the term each kind prices under, its ns a pass alone and each
 round's in sequence, a `Par`'s split over its longest branch's launches pro
@@ -940,10 +941,15 @@ DRAFTED = ((True, True), (True, KV), (False, True))
 #: The rounds `--in-sequence` times a decode pass in graph order; `fit ops`
 #: reads each kind's median over them.
 SEQUENCE_ROUNDS = 5
-#: The units of a target's decode pass `--in-sequence` times after the same
-#: number before them at most (`Stub.in_sequence`): a pass of all its units
-#: before each one is some 3,000 graphs of up to 3,000 units a round.
-SEQUENCE_CHUNK = 64
+#: By phase, how `--in-sequence` times a target's pass (`Stub.in_sequence`):
+#: the units of a chunk, each timed after the chunk before it at most, since
+#: a pass of all its units before each one is some 3,000 graphs of up to
+#: 3,000 units a round; its rounds; each graph's warmup and timed replays. A
+#: prefill's graphs run up to seconds a pass at 32k tokens.
+SEQUENCED = {
+    "decode": (64, SEQUENCE_ROUNDS, WARMUPS, REPEATS),
+    "prefill": (16, 3, 1, 4),
+}
 #: The variable `--plan` sets for its measuring processes past its first round
 #: when some step's decode rows are ragged: there a uniform decode point the KV
 #: pool cannot hold refuses, as a ragged one does, unless every leaf it times is
@@ -982,10 +988,10 @@ def main(argv: list[str]) -> None:
         raise ValueError("--drafter times a named shape's drafter graphs; name one")
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
-    if args.in_sequence and (args.prefill or len(args.gpu) > 1):
+    if args.in_sequence and (len(args.gpu) > 1 or args.drafter and args.prefill):
         raise ValueError(
-            "--in-sequence times decode passes on one GPU: name --width and one "
-            "--gpu, and no --prefill"
+            "--in-sequence times passes on one GPU, a drafter's at decode widths: "
+            "name one --gpu, and with --drafter no --prefill"
         )
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
     engine = engine.parse_args(argv[cut + 1 :])
@@ -1396,7 +1402,7 @@ def _passed(stub, shape, context, units, points, part) -> dict:
     the target's or its drafter's, at `shape` and `context`, whose leaves'
     `points` `stub` timed last: the units less each launch of a leaf that
     refused, timed in sequence (`Stub.in_sequence`), the target's by chunk
-    (`SEQUENCE_CHUNK`), by kind (`_kinds`), keyed by the digest of `units`."""
+    (`SEQUENCED`), by kind (`_kinds`), keyed by the digest of `units`."""
     alone = {
         r["leaf"]: (r["op"], r["cold_ns"])
         for r in points
@@ -1410,8 +1416,8 @@ def _passed(stub, shape, context, units, points, part) -> dict:
             b for b in ([x for x in b if x[0] in alone] for b in unit) if b
         ]:
             timed.append(branches)
-    chunk = SEQUENCE_CHUNK if part == "target" else None
-    rounds, whole = stub.in_sequence(timed, chunk)
+    plan = SEQUENCED[shape.phase] if part == "target" else None
+    rounds, whole = stub.in_sequence(timed, plan)
     digest = hashlib.sha256(json.dumps(units).encode()).hexdigest()
     leaf = {"op": IN_SEQUENCE, "pass": f"sha256:{digest}"}
     return {
@@ -2303,12 +2309,12 @@ class Stub:
         self.placed = []
         return got
 
-    def in_sequence(self, units, chunk=None) -> tuple[list[list[float]], list[float]]:
+    def in_sequence(self, units, plan=None) -> tuple[list[list[float]], list[float]]:
         """Each round's ns of each of `units` (`_sequence`), whose leaves'
         calls `kept` holds, run in their order, and each round's ns of them
         all: the graph of the units up to it less the graph of those before
-        it, with a `chunk` only those of its chunk of `chunk` units and of the
-        chunk before, each replayed as a point is
+        it, with a `plan` (`SEQUENCED`) only those of its chunk and of the
+        chunk before, in its rounds and replays, each replayed as a point is
         (`_replay`) behind one kernel that holds the replay's start, a `Par`'s
         branches on two streams as ATOM's dual-stream MoE runs them: torch's
         pool streams taken one after the other, so on two hardware queues,
@@ -2340,9 +2346,11 @@ class Stub:
 
         snap = next(iter(self.kept.values()))[1][0][1]
 
+        chunk, rounds_n, *replays = plan or (None, SEQUENCE_ROUNDS, WARMUPS, REPEATS)
+
         def total(prefix) -> float:
             calls = [({"unit": u}, snap) for u in [None, *prefix]]
-            times = _replay(run, calls, self.flush, capture)
+            times = _replay(run, calls, self.flush, capture, *replays)
             return statistics.median(times) * len(calls)
 
         try:
@@ -2354,7 +2362,7 @@ class Stub:
                     run(unit)
             torch.cuda.synchronize()
             rounds, whole = [], []
-            for _ in range(SEQUENCE_ROUNDS):
+            for _ in range(rounds_n):
                 got = []
                 for before, own in _chunks(units, chunk):
                     ends = [total(before + own[:i]) for i in range(len(own) + 1)]
@@ -4222,9 +4230,12 @@ def _timed(fn, calls, flush=None) -> tuple[list[float], dict | None]:
     return times, {name: statistics.median(t) for name, (_, t) in got.items()}
 
 
-def _replay(fn, calls, flush=None, stream=None) -> list[float]:
-    """Each timed replay of one graph of `calls`, captured on `stream` when
-    given, else on torch's capture stream, in ns per call, each started
+def _replay(
+    fn, calls, flush=None, stream=None, warmups=WARMUPS, repeats=REPEATS
+) -> list[float]:
+    """Each of `repeats` timed replays, past `warmups`, of one graph of
+    `calls`, captured on `stream` when given, else on torch's capture
+    stream, in ns per call, each started
     on every rank together (`_together`) after one read of `flush` when
     given, outside the timed events, the capture refused on every rank
     when any rank's refused, and nothing it left read by a later one
@@ -4267,10 +4278,10 @@ def _replay(fn, calls, flush=None, stream=None) -> list[float]:
                 forward_context._forward_context = snap
                 fn(**kwargs)
     if any("Graph is empty" in str(w.message) for w in caught):
-        return [0.0] * REPEATS
+        return [0.0] * repeats
     start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
     times = []
-    for i in range(WARMUPS + REPEATS):
+    for i in range(warmups + repeats):
         if flush is not None:
             # read, not written, so the replay writes back no line of it; either
             # way it pushes the graph's kernel arguments, cached between
@@ -4283,7 +4294,7 @@ def _replay(fn, calls, flush=None, stream=None) -> list[float]:
         end.record()
         end.synchronize()
         ms = start.elapsed_time(end)
-        if i >= WARMUPS:
+        if i >= warmups:
             times.append(ms * 1e6 / len(calls))
         time.sleep(ms * REST / 1e3)
     return times

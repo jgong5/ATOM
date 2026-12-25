@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MIT
-"""A target's decode pass timed in graph order, and its terms priced so.
+"""A target's pass timed in graph order, and its decode terms priced so.
 
-`measure ops --in-sequence` without `--drafter` times the target's decode
-pass at each rung alone and in graph order, in chunks, and stores one point
-of the pass by kind, naming its part (`bench.ops._passed`). `fit ops` keeps
-each kind's in-sequence over alone ratio by the rung apart from a drafter's,
-and a run built over that price list prices each listed target term of a
-decode at its kind's ratio at the rung of the target's graph
-(`op_graph.OpGraphBackend`). DeepSeek-V4.1-Flash's small target decode kinds
-run 1.55 to 2.38 times their points alone at c8 (#5608).
+`measure ops --in-sequence` without `--drafter` times the target's pass at
+each decode rung or prefill alone and in graph order, in chunks, and stores
+one point of the pass by kind, naming its part (`bench.ops._passed`). `fit
+ops` keeps each kind's in-sequence over alone ratio by a decode's rung apart
+from a drafter's, and a run built over that price list prices each listed
+target term of a decode at its kind's ratio at the rung of the target's
+graph (`op_graph.OpGraphBackend`). DeepSeek-V4.1-Flash's small target decode
+kinds run 1.55 to 2.38 times their points alone at c8 (#5608).
 """
 
 from types import SimpleNamespace
@@ -27,7 +27,8 @@ from test_op_graph_drafter_in_sequence import (
     run,
 )
 
-from compass.engines.atom.bench.ops import SEQUENCE_CHUNK, _chunks, _passed, _sequence
+from compass.engines.atom.bench.ops import SEQUENCED, _chunks, _passed, _sequence
+from compass.engines.atom.capture.forward import decode, prefill
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.op.exchange import signature
 from compass.pricing.op.fit import ops as fit_ops
@@ -79,13 +80,18 @@ def test_a_target_s_prefill_is_not_read_in_sequence():
 
 
 def test_fit_ops_keeps_a_target_s_ratios_apart_from_its_drafter_s():
-    params = fit_ops.fit(points(passed(RUNG), target(RUNG, gemm=(1500.0,) * 3)))
+    prefill_pass = target(RUNG) | {"shape": "prefill T=512 B=1"}
+    params = fit_ops.fit(
+        points(passed(RUNG), target(RUNG, gemm=(1500.0,) * 3), prefill_pass)
+    )
 
+    # A prefill's pass is no decode rung's.
     assert params["in_sequence"] == {str(RUNG): {f"op.{GEMM}": 1.2}}
     assert params["target_in_sequence"] == {str(RUNG): {f"op.{GEMM}": 1.5}}
 
 
-def test_a_target_s_pass_is_timed_by_chunk_and_names_its_part():
+@pytest.mark.parametrize("shape", [decode(2), prefill(512, 1)])
+def test_a_target_s_pass_is_timed_by_chunk_and_names_its_part(shape):
     gemm, moe = signature(REGION["seq"][0]), signature(MOE)
     side = signature(REGION["seq"][1]["par"][1])
     second = signature(REGION["seq"][1]["par"][0]["seq"][1])
@@ -94,18 +100,19 @@ def test_a_target_s_pass_is_timed_by_chunk_and_names_its_part():
     records.append({"leaf": signature(COLLECTIVE), "op": "x", "refused": "alone"})
     asked = []
 
-    def in_sequence(units, chunk):
-        asked.append(chunk)
+    def in_sequence(units, plan):
+        asked.append(plan)
         return [[12.0, 90.0, 11.0, 13.0]], [130.0]
 
     stub = SimpleNamespace(kept=dict.fromkeys(alone), in_sequence=in_sequence)
 
-    point = _passed(stub, "decode B=2", 8192, _sequence(REGION), records, "target")
+    point = _passed(stub, shape, 8192, _sequence(REGION), records, "target")
 
-    assert asked == [SEQUENCE_CHUNK]
+    # A prefill's long kernels take its own chunks, rounds and replays.
+    assert asked == [SEQUENCED[shape.phase]]
     assert (point["part"], point["pass_ns"]) == ("target", [130.0])
     # Its key names its part, so a drafter's pass of the same units is another.
-    drafted = _passed(stub, "decode B=2", 8192, _sequence(REGION), records, "draft")
+    drafted = _passed(stub, shape, 8192, _sequence(REGION), records, "draft")
     assert point["leaf"] != drafted["leaf"]
 
 
