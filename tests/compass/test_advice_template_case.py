@@ -5,10 +5,10 @@ priced by step linear laws (``backend`` left out) and the other by the step
 roofline. They differ in ``backend`` alone, since ``compass advice
 --roofline`` refuses a step-roofline search whose expansion differs from the
 space's in anything else; and each, its Store entries replaced by a
-temporary entry a key, gives each pair of the 8 prefill layouts it keys by
-name that layout's entry (the layouts of one chunk form name one path), every
-other pair the entry of its prefill layout's world, at worlds 1, 2 and 4, and
-none at a world it names none at.
+temporary entry a key, gives each pair of a prefill layout it keys by name
+that layout's entry (the layouts of one chunk form name one path), every other
+pair the entry of its prefill layout's world, at worlds 1, 2 and 4, and none
+at a world it names none at.
 
 The recipe's settings, alike in both files: the Store's capacity, in each
 entry ``common.mooncake_store`` names (``capacity_bytes``); chunked transfer,
@@ -103,7 +103,7 @@ def test_each_pair_holds_its_prefill_layout_s_store_entry_else_its_world_s(
         held.setdefault(key, set()).add(candidate.get("mooncake_store"))
     for key, paths in held.items():
         print(f"{key}: {sorted(Path(p).name if p else 'none' for p in paths)}")
-    # Each of the 8 layouts' pairs hold its own entry, every other pair its
+    # Each keyed layout's pairs hold its own entry, every other pair its
     # world's; no entry at world 8: its pairs name none, and their start
     # refuses.
     assert held == {key: {stores[key]} for key in layouts} | {
