@@ -389,7 +389,8 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
         runner, "set_default_torch_dtype", lambda dtype: contextlib.nullcontext()
     )
     monkeypatch.setattr(runner, "_initialize_model", build)
-    monkeypatch.setattr(runner, "_get_quantization_config", lambda *_: None)
+    for name in ("_get_quantization_config", "resolve_sliding_window_size"):
+        monkeypatch.setattr(runner, name, lambda *_: None)
     r = runner.Runner()
     r.model_config = NS(dtype=torch.bfloat16)
     r.load_model()
