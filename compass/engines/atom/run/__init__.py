@@ -3717,6 +3717,9 @@ def deployment(
         fields["price_list"] = PRICE_LIST in run and _price_list(run, config, machine)
         fields["drafts"] = drafted.num_speculative_tokens if drafted else 0
         fields["block_drafter"] = bool(drafted) and drafted.use_dspark()
+        # A P/D producer's idle group's dummies (`op_graph`, Idle group).
+        fields["dp_attention"] = config.enable_dp_attention
+        fields["side"] = _pd_side(config)
     return Deployment(**fields)
 
 

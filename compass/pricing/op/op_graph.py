@@ -97,6 +97,17 @@ leaf of both micro-batches, `measured` when each sat on a measured point and
 A roofline term's `by_bound` is each price's seconds under its largest bound
 (`work.binding`); a price list's term and ``op.tbo`` leave it empty.
 
+Idle group. Built with `idle_group`, a P/D producer's data-parallel width,
+a dummy forward every rank of its group runs (`cost.idle_group`) carries
+`IDLE_DP_GROUP`, under which the host laws' `cost.IDLE_GROUP_PERIOD` gives
+the step its whole period, as the step roofline's do. Its graph, a decode
+at one row, prices only the kernels: on a producer that keeps a DSpark
+drafter, capture records no graph at one query token, so the real dummy
+runs eagerly and its host launch sets its time. #5384's DEPA2 P: on the
+calibration records (cal, hi) an idle group's dummy takes 50.6 ms from its
+entry to the next input pull, its launch window 49 ms, against 2.2 ms its
+graph prices.
+
 Refused: a step with image tokens, since no graph holds the vision encoder; a
 two-batch-overlap step on MoRI's split send and receive (`split_send_recv`),
 whose transfer in flight lies on no stream, whose split names no pair for
@@ -121,7 +132,14 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from compass.cost.base import CostBackend, Granularity
-from compass.cost.cost import CostTerm, StepCost, fold_parts, fold_seconds
+from compass.cost.cost import (
+    IDLE_DP_GROUP,
+    CostTerm,
+    StepCost,
+    fold_parts,
+    fold_seconds,
+    idle_group,
+)
 from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
 from compass.cost.shape import IMAGES, BatchView
@@ -523,8 +541,12 @@ class OpGraphBackend(CostBackend):
         price_list: CostSource | None = None,
         drafts: int = 0,
         block: bool = False,
+        idle_group: int | None = None,
     ) -> None:
         self.machine = machine
+        #: A P/D producer's data-parallel width, whose idle group's dummies
+        #: carry `IDLE_DP_GROUP` (`price`); None on any other deployment.
+        self.idle_group = idle_group
         self.graph = graph
         self.tp = tp
         self.ep = ep
@@ -563,6 +585,18 @@ class OpGraphBackend(CostBackend):
         return Granularity.OP
 
     def price(self, batch_view: BatchView) -> StepCost:
+        cost = self._price(batch_view)
+        dp = self.idle_group
+        if dp and idle_group(batch_view, dp):
+            # Priced from its graph all the same; the treatment lets the host
+            # laws' `cost.IDLE_GROUP_PERIOD` give the step its whole measured
+            # period, as under the step roofline and a step linear law.
+            return StepCost(
+                cost.terms, (*cost.treatments, IDLE_DP_GROUP), cost.draft_terms
+            )
+        return cost
+
+    def _price(self, batch_view: BatchView) -> StepCost:
         refused: list[Refusal] = []
         self._step, self._passes, self._read = {}, {}, set()
         if batch_view.micro_batch_tokens is None or batch_view.image_tokens:
@@ -1154,7 +1188,8 @@ class OpGraphBackend(CostBackend):
 
 def build(entry, deployment) -> OpGraphBackend:
     """The ``op_graph`` builder (`registry.BUILDERS`): the backend over the
-    deployment's op-graph lookup, with its price list when it names one."""
+    deployment's op-graph lookup, with its price list when it names one; on a
+    P/D producer, its data-parallel width as `idle_group`."""
     d = deployment
     return OpGraphBackend(
         d.machine,
@@ -1168,4 +1203,5 @@ def build(entry, deployment) -> OpGraphBackend:
         price_list=d.price_list,
         drafts=d.drafts,
         block=d.block_drafter,
+        idle_group=(d.dp if d.dp_attention else 1) if d.side == "P" else None,
     )
