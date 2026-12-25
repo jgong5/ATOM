@@ -129,6 +129,9 @@ for i in "${!servers[@]}"; do
     s=${servers[i]} side=()
     mvp_width "$engine" "${@:i+1:1}"
     (($# == 1)) || mvp_side "$engine" "$s" "${ports[i]}"
+    # SGLang's default decode pool leaves an MI308X too little for the attention
+    # workspace it sizes by requests times context: at TP2 it runs out of memory.
+    [ "$engine $s" != "sglang decode" ] || side+=(--mem-fraction-static 0.75)
     # The GPUs of the next server follow this one's.
     mine=$(IFS=,; echo "${gpus[*]:0:dp * tp}") gpus=("${gpus[@]:dp * tp}")
     # shellcheck disable=SC2086 # MVP_SERVER_ARGS is a word list

@@ -161,7 +161,9 @@ Without the third argument the four layouts run in turn, each into
 `OUT/<layout>` and with its own table and `MVP_COMPARE_RC` line, and the script
 exits 0 only when all four do. The real servers take `mvp.sh`'s flags for the
 layout without the simulated worker, and the real vLLM pair moves its KV by
-MoRI-IO's RDMA read.
+MoRI-IO's RDMA read. The real SGLang decode server also takes
+`--mem-fraction-static 0.75`: its default KV pool leaves an MI308X too little
+memory to start at TP2.
 
 `GPUS` names prefill's GPUs, then decode's: two for `tp1`, three for `dp1dp2`,
 four for `tp2`, `dp2` or all four layouts. The two servers share none, and GPUs
