@@ -1,0 +1,4 @@
+# jgong5/ATOM#5855 on mi355-gpu-44, lane B: K2P c160 traced over a lane store warm for c160, then c64 traced over
+# the same store (cold for c64's texts, as #5671's c64 ran)
+K2P c160 trace K2_c160_tr 21600
+K2P c64 trace K2_c64_tr 21600
