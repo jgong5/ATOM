@@ -78,6 +78,25 @@ from compass.engines.atom.runner.step_output import filler_token_ids
 
 NAME = "fresh-contiguous"
 VERSION = 4
+#: SPIKE #5384 (e), never for landing: a seed under which each block id a rule
+#: lays out maps through one seeded permutation of the pool's blocks, so a
+#: point's KV gathers read blocks spread over the whole pool, as a serving run's
+#: fragmented block tables do, not one contiguous run of it.
+PROBE_SCATTER = "COMPASS_OPS_PROBE_SCATTER"
+_PERMUTED: dict = {}
+
+
+def _scattered(ids: list, blocks: int) -> list:
+    """`ids` mapped through `PROBE_SCATTER`'s permutation of `blocks`, or as given."""
+    import os
+    import random
+
+    seed = os.environ.get(PROBE_SCATTER)
+    if not seed:
+        return ids
+    if blocks not in _PERMUTED:
+        _PERMUTED[blocks] = random.Random(int(seed)).sample(range(blocks), blocks)
+    return [_PERMUTED[blocks][i] for i in ids]
 
 
 def state_slots_per_request(config) -> int:
@@ -197,7 +216,9 @@ class ReplayRule:
             seq.type = SequenceType.DECODE if decode else SequenceType.PREFILL
             seq.num_cached_tokens = context - query
             own = -(-(context + self.lookahead) // self.block_size) - shared
-            seq.block_table = new_block_table([*prefix, *range(block, block + own)])
+            seq.block_table = new_block_table(
+                _scattered([*prefix, *range(block, block + own)], self.num_blocks)
+            )
             block += own
             if self.stateful:
                 first = slot + i * self.slots_per_row
