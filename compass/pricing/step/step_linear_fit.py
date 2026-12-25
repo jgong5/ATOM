@@ -153,10 +153,12 @@ server's tokenizer calls (`fit_tokenizer`), and its ``http_intake`` term on its
 HTTP intake stamps (`fit_intake`): ``per_byte_s`` and ``idle_s`` on the lone
 requests, ``fixed_s`` from the bursts or else ``idle_s``, and ``bytes`` over every
 request's body; given spans to read them in, ``fixed_s`` from the loop's busy
-periods there instead (`_busy`). On a prefill-decode deployment's two sides'
-stamps it fits the prefill host entry's ``relay`` term (`fit_relay`): what
-carrying a prefill's response through the router to decode's app call costs per
-request and per byte. On a streaming server's stamps it fits the ``http_stream`` term
+periods there instead (`_busy`). On a server that streams, none of these
+spans holds an SSE event the loop sent (`_sse`), which ``http_stream`` prices
+apart. On a prefill-decode deployment's two sides' stamps it fits the
+prefill host entry's ``relay`` term (`fit_relay`): what carrying a prefill's
+response through the router to decode's app call costs per request and per
+byte. On a streaming server's stamps it fits the ``http_stream`` term
 (`fit_stream`): its API loop's CPU per SSE event its streamed responses send,
 from the loop thread's CPU clock over windows of the record.
 
@@ -1905,6 +1907,21 @@ def _stamps(path) -> list[tuple]:
     )
 
 
+def _sse(ev) -> np.ndarray:
+    """The end ns of each SSE event the loop sent among the stamps `ev`,
+    sorted: on a server that streamed (a ``head`` stamped), each output row
+    its output thread took in (``out``), one event each as `_loop_windows`
+    counts them; none on a server that streamed nothing."""
+    if not any(e[2] == "head" for e in ev):
+        return np.array([], dtype=np.int64)
+    return np.array(sorted(e[1] for e in ev if e[2] == "out"), dtype=np.int64)
+
+
+def _streamed(sse: np.ndarray, start: int, end: int) -> bool:
+    """Whether one of the SSE events `sse` (`_sse`) left from `start` to `end`."""
+    return bool(np.searchsorted(sse, end, "right") > np.searchsorted(sse, start))
+
+
 def _requests(ev) -> tuple[list, np.ndarray]:
     """Each request's app call (`records.app_call`) among the stamps `ev`, in
     order, and every engine send's end, sorted."""
@@ -1988,11 +2005,15 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     during which its thread made no tokenizer call other than a decode by the
     tokenizer record at `calls` (none where there is none), is priced by no
     tokenizer law: its wall time, which the loop awaits, joins the request's
-    seconds. A request's mark is its template's start or, on a server that
-    renders none, its pool job's submit: either follows its body's parse. A
-    burst is a run of requests each of whose app call came before the mark of
-    the one ahead of it, the loop taking them in one after another, its marks
-    on the loop's thread, the only one whose CPU clock their gaps read.
+    seconds. On a server that streams, a request is lone only if the loop sent
+    no SSE event (`_sse`) from its app call to its send's end: the event's
+    work, which ``http_stream`` prices, would join its seconds. A request's
+    mark is its template's start or, on a server that renders none, its pool
+    job's submit: either follows its body's parse. A burst is a run of
+    requests each of whose app call came before the mark of the one ahead of
+    it, the loop taking them in one after another, its marks on the loop's
+    thread, the only one whose CPU clock their gaps read, and no SSE event
+    sent between two of them, which ends the run there.
     With `windows`, host-clock spans (`within`), only the lone requests whose
     app call, the bursts whose first mark and the bodies whose read starts
     within one are given: each is still read among all of the record's stamps."""
@@ -2009,6 +2030,7 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     # either's body share one in `calls`, so a count of `calls` falls behind
     # the sends for the rest of the record and no later request is lone.
     read = np.array(sorted(e[0] for e in ev if e[2] == "body"), dtype=np.int64)
+    sse = _sse(ev)
     lone = []
     for call, after in zip(calls, calls[1:] + [math.inf]):
         span = ev[np.searchsorted(at, call, "right") : np.searchsorted(at, after)]
@@ -2023,6 +2045,8 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
         ):
             continue
         body, *rendered, prep, send = between
+        if _streamed(sse, call, send[1]):
+            continue
         start, loop = cpu[call]
         seconds = send[5] - start - waits
         for tmpl in rendered:
@@ -2044,6 +2068,10 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     queued = [np.searchsorted(called, m[0]) > k + 1 for k, m in enumerate(marks)]
     bursts, run = [], []
     for k, m in enumerate(marks):
+        if run and _streamed(sse, run[-1][1], m[0]):
+            if len(run) > 1 and within(run[0][1], windows):
+                bursts.append(run)
+            run = []
         run.append((sizes[k], m[0], m[4]))
         if not queued[k]:
             if len(run) > 1 and within(run[0][1], windows):
@@ -2134,8 +2162,10 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     started in the period, and of each pool job started there whose thread
     made no tokenizer call other than a decode by the tokenizer record at
     `calls`, which no tokenizer law prices. A period still open at the
-    record's end is not given. With `windows`, host-clock spans (`within`),
-    only the periods whose app call is within one are given."""
+    record's end is not given, nor, on a server that streams, one in which
+    the loop sent an SSE event (`_sse`), which ``http_stream`` prices. With
+    `windows`, host-clock spans (`within`), only the periods whose app call
+    is within one are given."""
     ev = _stamps(path)
     tokenized = _tokenizing(calls)
     loops = {e[6] for e in ev if e[2] == "app"}
@@ -2162,7 +2192,7 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     aside.sort()
     at = np.array([a for a, _ in aside], dtype=np.int64)
     spent = np.concatenate([[0], np.cumsum([c for _, c in aside])])
-    out, held, start = [], 0, None
+    out, held, start, sse = [], 0, None, _sse(ev)
     for t, step, size, x in sorted(marks):
         if step > 0:
             if held == 0:
@@ -2170,7 +2200,9 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
             held, n, nbytes = held + 1, n + 1, nbytes + size
         elif held > 0:
             held -= 1
-            if held == 0 and n > 1 and within(start, windows):
+            if held or n < 2 or not within(start, windows):
+                continue
+            if not _streamed(sse, start, t):
                 a, b = np.searchsorted(at, start), np.searchsorted(at, t)
                 out.append((n, nbytes, (x - cpu[start] + spent[b] - spent[a]) * 1e-9))
     return out
