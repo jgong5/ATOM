@@ -6,9 +6,10 @@ under expert parallelism.
 distinct, from a layer's routed experts, seeded: the same ids for the same
 arguments on one kind of device. The op bench draws a router's ids with it
 (`ops.Stub._route`), but under a reach table (`Reach`): there a decode point's
-expert leaf draws them the same way within a pool of each rank's experts
-(`pooled_ids`), sized so its rows reach, per rank, the share of uniform's
-experts live rows reach at as many rows.
+expert leaf, at a routing the table states, draws them the same way within a
+pool of each rank's experts (`pooled_ids`), one pool of the layer's experts
+with expert parallelism off, sized so its rows reach, per rank, the share of
+uniform's experts live rows reach at as many rows.
 
 Under expert parallelism a rank's MoE time follows the rows routed to its own
 experts, and a replayed batch's filler tokens route neither as the workload's
@@ -27,17 +28,23 @@ some MoE paths by whether a layer has one (`model_ops/moe.py::Mxfp4MoEMethod.app
 path the target does not run.
 """
 
-import hashlib
+import itertools
 import json
 import zlib
 
 import torch
 
+from compass.pricing.op.exchange import table_digest
+
 #: What a reach table states of the runs it was measured on, which a run it
-#: prices must match: its model's config.json digest, the experts its MoE
-#: layers route over and their top-k, the EP width, and the drafts a decode row
-#: verifies.
-STATED = ("model", "experts", "top_k", "ep", "drafts")
+#: prices must match: its model's config.json digest, the EP width (1 with
+#: expert parallelism off), and the drafts a decode row verifies.
+STATED = ("model", "ep", "drafts")
+#: What a routing of a reach table holds: its routed experts and top-k, its
+#: decode bins, and the decode rungs it draws uniformly at (`Reach`).
+ROUTING = ("experts", "top_k", "decode", "uniform")
+#: The single-routing form's keys, one routing at the table's top.
+SINGLE = ("experts", "top_k", "bins")
 
 
 def uniform_ids(rows: int, experts: int, k: int, seed: int, device) -> torch.Tensor:
@@ -78,39 +85,107 @@ def reach(pool: int, routes: float) -> float:
 
 
 class Reach:
-    """A reach table, JSON `text`: for each bin of rows the EP group's MoE
-    routes in a decode step (``bins``, each ``rows`` its least and most), live
-    routing's mean experts reached per rank (``live``) and uniform routing's
-    at the same rows (``uniform``), and the bin's steps; what `STATED` names,
-    and how it was measured (``measured``: its command, the source's commit
-    and the prompt set). Its `digest` is its text's."""
+    """A reach table, JSON `text`: what `STATED` names, how it was measured
+    (``measured``: its command, each script's digest, each capture's tree, run
+    and prompt set), and its ``routings``, each an `(experts, top_k)` routing
+    whose ``decode`` bins of real rows the MoE routes in a decode step (each
+    ``rows`` its least and most) state live routing's mean experts reached per
+    rank (``live``) and uniform routing's at the same rows (``uniform``), and
+    the bin's steps, and whose ``uniform`` lists the decode rungs it draws
+    uniformly at. The single-routing form, ``experts``, ``top_k`` and
+    ``bins`` at the top, reads as one routing. Its `digest` is its text's
+    (`table_digest`). Refused, naming it, where it holds both forms, a routing
+    holds a key past `ROUTING`, or a routing's bins overlap."""
 
     def __init__(self, text: str) -> None:
         table = json.loads(text)
-        self.digest = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+        self.digest = table_digest(text)
         self.stated = {name: table[name] for name in STATED}
-        self.bins = sorted(
-            (*b["rows"], b["live"] / b["uniform"]) for b in table["bins"]
-        )
-        for (_, most, _), (least, *_) in zip(self.bins, self.bins[1:]):
-            if least <= most:
-                raise ValueError(f"the reach table's bins overlap at {least} rows")
+        single = [k for k in SINGLE if k in table]
+        if single and "routings" in table:
+            raise ValueError(
+                f"the reach table holds routings and {', '.join(single)} at its "
+                "top: it states the single-routing form or routings, not both"
+            )
+        if single:
+            routings = [{"experts": table["experts"], "top_k": table["top_k"]}]
+            routings[0]["decode"] = table["bins"]
+        else:
+            routings = table["routings"]
+        self.routings = {}
+        for routing in routings:
+            stated = routing["experts"], routing["top_k"]
+            if past := sorted(set(routing) - set(ROUTING)):
+                raise ValueError(
+                    f"the reach table's routing {stated} holds {', '.join(past)}: "
+                    f"a routing holds {', '.join(ROUTING)} alone"
+                )
+            bins = sorted(
+                (*b["rows"], b["live"] / b["uniform"]) for b in routing["decode"]
+            )
+            for (_, most, _), (least, *_) in itertools.pairwise(bins):
+                if least <= most:
+                    raise ValueError(
+                        f"the reach table's bins overlap at {least} rows, in its "
+                        f"routing {stated}"
+                    )
+            self.routings[stated] = bins, set(routing.get("uniform", ()))
 
-    def check(self, **run) -> None:
-        """Refused, naming each, where the run's `STATED` are not the table's."""
+    def check(self, target, drafter, **run) -> None:
+        """Refused, naming each, where the run's `STATED` are not the
+        table's; where it states a routing neither the run's MoE layers,
+        `target`, nor its drafter's, `drafter`, take, or one both take; and
+        where the two take routings of one top-k, by which a leaf's routing
+        is told (`routing_of`)."""
         if differ := [n for n in STATED if run[n] != self.stated[n]]:
             told = "; ".join(f"{n} {self.stated[n]}, the run {run[n]}" for n in differ)
             raise ValueError(f"the reach table states {told}")
+        target, drafter = set(map(tuple, target)), set(map(tuple, drafter))
+        for routing in self.routings:
+            if routing not in target | drafter:
+                raise ValueError(
+                    f"the reach table states the routing {routing}, which the "
+                    f"run's MoE layers do not take: {sorted(target | drafter)}"
+                )
+            if routing in target & drafter:
+                raise ValueError(
+                    f"the reach table states the routing {routing}, which both the "
+                    "target's and the drafter's MoE layers take: its bins could be "
+                    "either's"
+                )
+        tops = [{k for _, k in side} for side in (target, drafter, self.routings)]
+        if shared := set.intersection(*tops):
+            raise ValueError(
+                f"the target's and the drafter's MoE layers both route top-"
+                f"{min(shared)}, {sorted(target | drafter)}, and a reach table "
+                "tells a leaf's routing by its top-k"
+            )
 
-    def draw(self, rows: int, real: int, seed: int, device):
-        """`rows` tokens' ids drawn within each rank's pool (`pooled_ids`)
-        whose reach at the routes per rank of `real` routed rows is nearest
-        their bin's live share of uniform's, and the bin, pool and the reach
-        aimed at; refused, naming them, where no bin holds `real` rows."""
-        experts, k, ep = (self.stated[n] for n in ("experts", "top_k", "ep"))
-        held = [(lo, hi, r) for lo, hi, r in self.bins if lo <= real <= hi]
+    def routing_of(self, top_k: int) -> tuple | None:
+        """The routing the table states at `top_k`, None where it states
+        none."""
+        return next((r for r in self.routings if r[1] == top_k), None)
+
+    def draws(self, routing, rung: int) -> bool:
+        """Whether a decode point of `routing` at rung `rung` draws at the
+        table: the table states the routing and it does not list the rung
+        in its ``uniform``."""
+        return routing in self.routings and rung not in self.routings[routing][1]
+
+    def draw(self, rows: int, real: int, seed: int, device, routing):
+        """`rows` tokens' ids at `routing` drawn within each rank's pool
+        (`pooled_ids`) whose reach at the routes per rank of `real` routed
+        rows is nearest their bin's live share of uniform's, and the bin,
+        pool and the reach aimed at; refused, naming them, where no bin of
+        the routing holds `real` rows."""
+        (experts, k), ep = routing, self.stated["ep"]
+        held = [
+            (lo, hi, r) for lo, hi, r in self.routings[routing][0] if lo <= real <= hi
+        ]
         if not held:
-            raise ValueError(f"no bin of the reach table holds {real} rows")
+            raise ValueError(
+                f"no bin of the reach table holds {real} rows, in its routing {routing}"
+            )
         [(least, most, ratio)] = held
         local, routes = experts // ep, real * k / ep
         target = ratio * reach(local, routes)

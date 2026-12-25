@@ -517,3 +517,178 @@ def test_a_table_of_another_model_ep_width_or_drafts_refuses_the_run(
 
     for told in ("model sha256:0, the run sha256:", "ep 8, the run 4", "drafts 1"):
         assert told in str(refused.value)
+
+
+# DeepSeek-V4.1's DPA4 with expert parallelism off, as a reach table in the
+# routings form states it: the target's MoE, top-6 of 384, drawn uniformly at
+# rung 2, and its DSpark drafter's, top-3 of 128, each at c128 rung 8's live
+# share of uniform's reach (pools of 180 and 46).
+ROUTINGS = {
+    "ep": 1,
+    "drafts": 5,
+    "measured": {"command": "", "scripts": {}, "captures": []},
+    "routings": [
+        {
+            "experts": 384,
+            "top_k": 6,
+            "decode": [{"rows": [6, 768], "live": 0.537, "uniform": 1.0, "steps": 9}],
+            "uniform": [2],
+        },
+        {
+            "experts": 128,
+            "top_k": 3,
+            "decode": [{"rows": [5, 640], "live": 0.392, "uniform": 1.0, "steps": 9}],
+        },
+    ],
+}
+
+
+def _off(monkeypatch, tmp_path, table=ROUTINGS, drafter=(128, 3)):
+    """A stub of one DP-attention rank of 4 with expert parallelism off, its
+    model routing top-6 of 384 and its drafter `drafter`, under `table`; and
+    the table."""
+    model = tmp_path / "model"
+    model.mkdir(exist_ok=True)
+    (model / "config.json").write_text("{}")
+    digest = "sha256:" + hashlib.sha256(b"{}").hexdigest()
+    text = json.dumps(table | {"model": digest})
+    (tmp_path / "reach.json").write_text(text)
+    monkeypatch.setenv(ops.REACH, str(tmp_path / "reach.json"))
+    monkeypatch.setattr(fctx._forward_kv_cache_context, "kv_cache_data", {})
+    runner = _Runner()
+    runner.config.model = str(model)
+    runner.config.speculative_config = SimpleNamespace(num_speculative_tokens=5)
+    runner.config.parallel_config = SimpleNamespace(data_parallel_size=4)
+    runner.model.append(_Experts(384, 6))
+    runner.drafter = SimpleNamespace(model=torch.nn.Sequential(_Experts(*drafter)))
+    return ops.Stub(runner, 10_000), Reach(text)
+
+
+def _expert(rows, k, drafted=False):
+    """aiter's fused MoE over `rows` routed rows of top-`k` ids, no expert mask
+    in it, as with expert parallelism off; a drafter's where `drafted`."""
+    args = MOE["args"] | {"topk_ids": _spec([rows, k])}
+    args |= {"w1": _spec([4, 3, 3], F32, "weight")}
+    leaf = {"op": MOE["op"], "args": args, "occurrences": 3, "out": []}
+    return leaf | ({"drafted": True} if drafted else {})
+
+
+def _drafted_point(stub, shape, *leaves):
+    """`stub`'s records of `leaves` at `shape` under five drafts, and the
+    copies each leaf's first graph cycled over, by leaf, told by the rows of
+    its ids."""
+    graphs = []
+
+    def replay(fn, calls, flush=None):
+        graphs.append(calls)
+        return [1.0] * ops.REPEATS
+
+    rule = SimpleNamespace(
+        block_size=16, drafts=5, batch=lambda view, block, slot: (block, slot)
+    )
+    found = {ops.signature(leaf): (leaf, [{}]) for leaf in leaves}
+    with (
+        patch.object(ops, "_function", return_value=lambda **kwargs: None),
+        patch.object(ops, "_kernels", return_value=(["k"], [None], 1.0)),
+        patch.object(ops, "_replay", side_effect=replay),
+    ):
+        records = stub.point(rule, shape, 20, found)
+    copies = []
+    for leaf, record in zip(leaves, records):
+        rows = leaf["args"]["topk_ids"]["shape"][0]
+        [g, *_] = [g for g in graphs if len(g[0][0]["topk_ids"]) == rows]
+        copies.append([kwargs for kwargs, _ in g[: record["copies"]]])
+    return records, copies
+
+
+def _rows_routed(ids):
+    """The rows of `ids` routed to an expert."""
+    return [i for i, row in enumerate(ids.tolist()) if row[0] >= 0]
+
+
+def test_with_expert_parallelism_off_a_decode_point_draws_target_and_drafter_pooled(
+    monkeypatch, tmp_path
+):
+    # c128's rung 8: 126 real rows of the 192 the target's MoE gathers over 4
+    # ranks, and the drafter's pass of 160 rows routing ceil(126 / 6) = 21
+    # requests' 5 rows each, the 55 others to no expert, as ATOM routes them
+    stub, reach = _off(monkeypatch, tmp_path)
+    shape = decode(8)._replace(real=126)
+    target, drafter = _expert(192, 6), _expert(160, 3, drafted=True)
+
+    records, copies = _drafted_point(stub, shape, target, drafter)
+
+    for record, leaf in zip(records, (target, drafter)):
+        assert "refused" not in record
+        assert record["reach"] == reach.digest == ops.at_reach(reach, shape, leaf)
+    drawn = [
+        (r["routing"]["reach"]["pool"], r["routing"]["reach"]["bin"]) for r in records
+    ]
+    assert drawn == [(180, [6, 768]), (46, [5, 640])]
+    spread = [range(32), range(48, 80), range(96, 127), range(144, 175)]
+    requests = [range(r * 40, r * 40 + 5 * n) for r, n in enumerate([6, 5, 5, 5])]
+    for kwargs in copies[0]:
+        assert _rows_routed(kwargs["topk_ids"]) == [i for r in spread for i in r]
+        assert len(kwargs["topk_ids"][:, :6].unique()) <= 180 + 1  # and -1
+    for kwargs in copies[1]:
+        ids = kwargs["topk_ids"]
+        assert _rows_routed(ids) == [i for r in requests for i in r]
+        assert len(ids[ids >= 0].unique()) <= 46 and int(ids.max()) < 128
+    # each published at a key holding the table's digest, not the uniform one's
+    store, key = _published(tmp_path, monkeypatch, records[1])
+    point = "decode B=8 R=126", 20, ops.signature(drafter)
+    assert store.directory_for(key(*point, False, reach.digest)).exists()
+    assert not store.directory_for(key(*point)).exists()
+
+
+def test_a_rung_a_routing_lists_uniform_and_a_routing_the_table_leaves_out_draw_uniformly(
+    monkeypatch, tmp_path
+):
+    # rung 2: the target's routing lists it in uniform; the drafter's routing
+    # left out of the table
+    table = ROUTINGS | {"routings": ROUTINGS["routings"][:1]}
+    stub, reach = _off(monkeypatch, tmp_path, table)
+    shape = decode(2)._replace(real=30)
+    target, drafter = _expert(48, 6), _expert(40, 3, drafted=True)
+
+    records, copies = _drafted_point(stub, shape, target, drafter)
+
+    for record, leaf, rows, k, experts in zip(
+        records, (target, drafter), (48, 40), (6, 3), (384, 128)
+    ):
+        assert "reach" not in record and "reach" not in record["routing"]
+        assert ops.at_reach(reach, shape, leaf) is None
+        assert record["routing"]["experts"] == experts
+    for c, kwargs in enumerate(copies[0]):
+        ids = kwargs["topk_ids"]
+        drawn = ops.uniform_ids(48, 384, 6, ops.SEED * ops.CALLS + c, "cpu")
+        assert torch.equal(ids[ids[:, 0] >= 0], drawn[ids[:, 0] >= 0])
+    store, key = _published(tmp_path, monkeypatch, records[1])
+    assert store.directory_for(key(str(shape), 20, ops.signature(drafter))).exists()
+    # rung 8 the target's routing draws at the table
+    assert ops.at_reach(reach, decode(8), target) == reach.digest
+
+
+def test_prefill_other_leaves_and_a_drafter_s_point_stating_no_real_rows_keep_uniform(
+    monkeypatch, tmp_path
+):
+    _, reach = _off(monkeypatch, tmp_path)
+    target, drafter = _expert(192, 6), _expert(160, 3, drafted=True)
+    other = {"op": "aiter.some_router.default", "args": MOE["args"]}
+
+    assert ops.at_reach(reach, prefill(8, 2), target) is None
+    assert ops.at_reach(reach, decode(8), other) is None
+    assert ops.at_reach(reach, decode(8), drafter) is None
+    assert ops.at_reach(reach, decode(8)._replace(real=126), drafter) == reach.digest
+    # a leaf whose ids aiter widens with a fused shared expert states its top-k
+    shared = target | {"args": target["args"] | {"topk_ids": _spec([192, 7])}}
+    assert ops.at_reach(reach, decode(8), shared) is None
+    stated = shared | {"stated": {"top_k": 6, "fused_shared_experts": 1}}
+    assert ops.at_reach(reach, decode(8), stated) == reach.digest
+
+
+def test_a_table_stating_a_routing_the_run_does_not_take_refuses_the_run(
+    monkeypatch, tmp_path
+):
+    with pytest.raises(ValueError, match=r"routing \(128, 3\), which the run's MoE"):
+        _off(monkeypatch, tmp_path, drafter=(256, 2))
