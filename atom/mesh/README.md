@@ -535,6 +535,12 @@ docstring shows how to run them for another checkpoint.
   `--prepare-queue-timeout-ms`. The wait also counts against
   `--prepare-timeout-ms`, which ends it with 504 `prepare_timeout`, so a queue
   timeout at or above that value has no further effect.
+  A larger queue helps with a burst only: under a lasting overload requests still
+  fail, with 504 `prepare_queue_timeout` in place of 503 once the queue is too long
+  to drain in time. The inference endpoints give the code in the
+  `X-Mesh-Error-Code` header and, except `/v1/messages`, in the body's
+  `error.code`. `/v1/tokenize` and `/v1/detokenize` give it only in the body's
+  `error.type`.
   When ext-proc is enabled, the legacy `--ext-proc-parser-concurrency` and
   `--ext-proc-max-tokenize-bytes` options apply only if the corresponding
   `--prepare-*` option is unset; neither has a default of its own. On shutdown,
