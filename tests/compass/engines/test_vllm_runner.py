@@ -5,13 +5,16 @@
 builds, and the TP and DP widths it takes, without vLLM: `runner` is loaded over
 stand-ins for the vLLM modules it imports, as a module no other test sees."""
 
+import dataclasses
 import importlib.util
 import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
+from typing import Any
 from unittest.mock import MagicMock
 
+import pydantic
 import pytest
 from test_vllm_walk import _engine, _step
 from torch import nn
@@ -38,6 +41,29 @@ VLLM = {
 }
 
 
+#: The fields of a config that vLLM fills in and a start cannot set.
+FILLED = {
+    "resolved_gpu_memory_utilization",
+    "static_forward_context",
+    "word_embeddings_untied_by_checkpoint",
+}
+
+
+def settings(**values):
+    """A config object of the kind vLLM's are, `values` its fields' defaults."""
+    fields = [
+        (
+            name,
+            Any,
+            dataclasses.field(
+                default_factory=lambda value=value: value, init=name not in FILLED
+            ),
+        )
+        for name, value in values.items()
+    ]
+    return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
+
+
 @pytest.fixture
 def runner(monkeypatch):
     for name, module in VLLM.items():
@@ -52,7 +78,8 @@ def runner(monkeypatch):
 def init_device(runner, monkeypatch):
     """`Worker.init_device` on a run it simulates, with `run`'s keys and the
     engine's settings over it; a key `run` sets to None is left out of the run
-    file. Returns the backend its process group starts on."""
+    file, and the KV cache's bytes are stated. Returns the backend its process
+    group starts on."""
     started = []
     monkeypatch.setattr(
         runner,
@@ -71,22 +98,46 @@ def init_device(runner, monkeypatch):
         dcp=1,
         mode="NONE",
         drafter=None,
+        lora=None,
+        ubatch=0,
+        invariant=False,
+        reasoning=None,
+        load_format="auto",
+        revision=None,
+        overrides=None,
     ):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
         spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
+        envs = NS(VLLM_BATCH_INVARIANT=invariant)
+        monkeypatch.setitem(sys.modules, "vllm.envs", envs)
         worker = runner.Worker()
-        worker.vllm_config = NS(
-            parallel_config=NS(
+        worker.vllm_config = config = settings(
+            model_config=settings(
+                enforce_eager=mode == "NONE", revision=None, hf_overrides=None
+            ),
+            cache_config=settings(kv_cache_memory_bytes=None),
+            load_config=settings(load_format="auto"),
+            reasoning_config=None,
+            parallel_config=settings(
                 tensor_parallel_size=tp,
                 data_parallel_size=dp,
                 pipeline_parallel_size=pp,
                 prefill_context_parallel_size=pcp,
                 decode_context_parallel_size=dcp,
+                ubatch_size=0,
             ),
             speculative_config=drafter,
-            compilation_config=NS(cudagraph_mode=NS(name=mode)),
+            lora_config=None,
+            compilation_config=settings(cudagraph_mode=NS(name=mode)),
         )
+        config.cache_config.kv_cache_memory_bytes = 1 << 30
+        config.parallel_config.ubatch_size = ubatch
+        config.lora_config = lora
+        config.reasoning_config = reasoning
+        config.load_config.load_format = load_format
+        config.model_config.revision = revision
+        config.model_config.hf_overrides = overrides
         worker.rank = worker.local_rank = 0
         worker.distributed_init_method = "tcp://127.0.0.1:0"
         worker.init_device()
@@ -107,6 +158,11 @@ def init_device(runner, monkeypatch):
         ({"run": {"on_refusal": "mark"}}, ValueError, "only with on_refusal abort"),
         ({"run": {"on_refusal": None}}, ValueError, "only with on_refusal abort"),
         ({"run": {"step_linear": {}}}, ValueError, "by the step roofline alone"),
+        ({"lora": NS()}, ValueError, "^lora_config: "),
+        ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
+        ({"invariant": True}, ValueError, "^VLLM_BATCH_INVARIANT is set: "),
+        ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
+        ({"revision": NS(initial="b")}, ValueError, r"^model_config\.revision: "),
     ],
 )
 def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, match):
@@ -117,6 +173,18 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"reasoning": NS()},
+        {"load_format": "dummy"},
+        {"revision": NS(initial=None)},  # a Hub model's, as vLLM resolves it
+    ],
+)
+def test_the_worker_starts_with_a_setting_that_changes_no_price(init_device, case):
+    assert init_device(**case) == ["gloo"]
 
 
 @pytest.mark.parametrize("mode", project.MODES)
