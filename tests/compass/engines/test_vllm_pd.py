@@ -24,7 +24,7 @@ import compass.engines
 from compass.core import runfile
 from compass.core import runtime as clock
 from compass.core.clock import LpId
-from compass.cost.artifacts.naming import RankCoords, Topology, member_name
+from compass.cost.artifacts.naming import RankCoords, Topology
 from compass.engines.vllm import kv, plugin
 from compass.engines.vllm.topology import engines
 
@@ -604,10 +604,25 @@ def test_the_worker_reads_its_sides_member_and_builds_its_connector(
     monkeypatch.setenv(kv.SIDE, "D")
     worker = runner.Worker()
     worker.run, worker.rank = _run(1, decode_data_parallel_size=2), 0
-    worker.vllm_config = NS()
-    worker.parallel_config = NS(tensor_parallel_size=1, data_parallel_index=1)
-    coords = RankCoords(Topology(dp=2, tp=1), dp=1, tp=0)
-    assert worker.member() == member_name("readings", coords, "json")
+    worker.model, worker.cache_config = None, NS(kv_cache_memory_bytes=None)
+    widths = NS(
+        pipeline_parallel_size=1,
+        prefill_context_parallel_size=1,
+        tensor_parallel_size=1,
+        data_parallel_index=1,
+    )
+    worker.vllm_config = NS(parallel_config=widths)
+
+    class Read(Exception):
+        """The rank's readings are read."""
+
+    def readings(run, vllm_config, coords, model):
+        raise Read(coords)
+
+    monkeypatch.setattr(runner.memory, "readings", readings)
+    with pytest.raises(Read) as read:
+        worker.determine_available_memory()
+    assert read.value.args == (RankCoords(Topology(dp=2, tp=1), dp=1, tp=0),)
     worker.initialize_from_config("cache")
     built.assert_called_once_with(worker.vllm_config, "cache")
     assert worker.get_kv_connector_handshake_metadata() is None
