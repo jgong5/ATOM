@@ -357,6 +357,10 @@ class TestTheRung:
         with pytest.raises(ValueError, match="smaller than the 3 decode"):
             BatchView((decode(10), decode(10), decode(10)), graph_rows=2)
 
+    def test_a_token_graph_smaller_than_the_step_is_refused(self):
+        with pytest.raises(ValueError, match="smaller than the 256 it replays"):
+            BatchView((prefill(256),), graph_tokens=128)
+
     def test_without_a_rung_the_padding_term_is_zero_and_still_named(self):
         step = StepStubBackend().price(BatchView((decode(10), decode(10))))
         assert named(step)["decode.graph_padding"] == 0.0

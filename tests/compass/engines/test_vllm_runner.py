@@ -13,6 +13,8 @@ from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
 import pytest
+from test_vllm_walk import _engine, _step
+from torch import nn
 
 from compass.core import runfile
 from compass.engines.vllm import project
@@ -104,6 +106,38 @@ def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
 @pytest.mark.parametrize("mode", project.MODES)
 def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
     assert init_device(mode=mode) == ["gloo"]
+
+
+def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypatch):
+    # Held here, so that the worker plants no stand-in past this test.
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
+    monkeypatch.setattr(runner.walk, "walk", lambda model: [])
+    built, priced = [], []
+    backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5))
+    monkeypatch.setattr(
+        runner, "build_backend", lambda run, d: built.append(d) or backend
+    )
+    # The stand-in of the vLLM output it derives from has no fields.
+    monkeypatch.setattr(runner, "Priced", MagicMock())
+    worker = runner.Worker()
+    worker.run, worker.machine = {}, None
+    worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
+    worker.model_config = config.model_config
+    worker.model_config.__dict__.update(
+        dtype=None, hf_text_config=NS(hidden_size=8), enforce_eager=False
+    )
+
+    def settle(*args, **kwargs):
+        config.compilation_config.cudagraph_mode = NS(name="FULL_DECODE_ONLY")
+
+    config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
+    worker.load_model()
+    for so, lens in (_step(5), _step(0, new=100)):
+        so.total_num_scheduled_tokens, worker.lens = 1, lens
+        worker.execute_model(so)
+    assert [d.eager for d in built] == [False]
+    assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
 
 
 @pytest.mark.parametrize(
