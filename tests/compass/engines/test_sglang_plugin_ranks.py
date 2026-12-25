@@ -177,13 +177,22 @@ def test_the_frontend_sends_its_requests_to_the_lp_that_takes_them(
     http_server, runtimes, dp, request_channel
 ):
     manager = types.SimpleNamespace(recv_from_detokenizer=Socket())
-    init = mock.create_autospec(http_server.TokenizerManager.__init__)
+    opened = {}
+
+    def opens(*_):  # SGLang opens its request socket in the constructor
+        (rt,) = runtimes
+        opened.update(
+            {a: clock.socket_channels(rt, k) for a, k in rt.endpoints.items()}
+        )
+
+    init = mock.create_autospec(
+        http_server.TokenizerManager.__init__, side_effect=opens
+    )
     plugin._frontend(_run(dp))(init, manager, None, PORTS)
     init.assert_called_once_with(manager, None, PORTS)
     (rt,) = runtimes
     assert rt.me == LpId("frontend") and rt.started
-    channels = {a: clock.socket_channels(rt, k) for a, k in rt.endpoints.items()}
-    assert channels == {"ipc://request": (request_channel,)}
+    assert opened == {"ipc://request": (request_channel,)}
     ranks = ["scheduler"] if dp == 1 else ["scheduler-dp0", "scheduler-dp1"]
     assert manager.recv_from_detokenizer.channels == {
         "detokenizer->frontend:output",

@@ -6,8 +6,9 @@ starts it: the LP it installs, and the channels its sockets' addresses carry
 as vLLM opens them.
 
 The modules are vLLM's own where it is installed, as in its engine image, and
-otherwise the stand-ins below, whose functions take vLLM's arguments. No socket
-is opened: vLLM's functions that open them are replaced, by signature.
+otherwise the stand-ins below, whose functions take vLLM's arguments, those
+that are passed here. No socket is opened: vLLM's functions that open them are
+replaced, by signature.
 """
 
 import importlib.util
@@ -32,24 +33,14 @@ class DPCoordinatorProc:
         front_publish_address,
         back_output_address,
         back_publish_address,
-        zmq_addr_pipe=None,
-        min_stats_update_interval_ms=100,
         enable_wave_coordination=True,
-        logging_config=None,
     ):
         DPCoordinatorProc().process_input_socket(
-            front_publish_address,
-            back_output_address,
-            back_publish_address,
-            zmq_addr_pipe,
+            front_publish_address, back_output_address, back_publish_address
         )
 
     def process_input_socket(
-        self,
-        front_publish_address,
-        back_output_address,
-        back_publish_address,
-        zmq_addr_pipe=None,
+        self, front_publish_address, back_output_address, back_publish_address
     ):
         pass
 
