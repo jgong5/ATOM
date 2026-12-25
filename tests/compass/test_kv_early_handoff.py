@@ -412,3 +412,67 @@ def test_prefill_s_frontend_takes_each_rank_s_answer_once_released(
     while len(heard) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
     assert sorted(heard) == ["early-a", "early-b"]
+
+
+# -- COMPASS_KV_NOTICE_AT_FORWARD ------------------------------------------
+
+
+def _decided_at(geometry, monkeypatch, tmp_path, seq_factory, *, on):  # noqa: F811
+    """An early request of a 40-token prompt over forwards at 1, 2 and 3 s,
+    decode's write request in between, at 1.5 s plus the hop; then a forward
+    at 3.25 s. Its send and the arrival of its write-done notice."""
+    if on:
+        monkeypatch.setenv(connector_module.NOTICE_AT_FORWARD, "1")
+    pd, tid = _pd(geometry, monkeypatch, tmp_path), f"early-fwd-{int(on)}"
+    conn = pd.p.kv_connector
+    assert conn._notice_at_forward is on
+    x = _prefill_seq(tid)
+    pd.p.add(x)
+    _forward(pd.p, pd.rt_p, 1.0)
+    _, a = _decode_asks(pd, seq_factory, tid, 1.5)
+    _at(pd.rt_p, a, **{REQ: [(0, a)]})
+    _forward(pd.p, pd.rt_p, 2.0)
+    send, pair, *_ = conn._sends[x.id]
+    assert pair is not None, "its write request is in before its last forward"
+    # Each clock call hands the sends logged so far on: read them before it.
+    _forward(pd.p, pd.rt_p, 3.0)
+    dones = [e for e in pd.rt_p.send_log if e[0] == DONE]
+    _forward(pd.p, pd.rt_p, 3.25)
+    dones += [e for e in pd.rt_p.send_log if e[0] == DONE]
+    [(_, _, arrival)] = dones
+    return send, arrival
+
+
+def test_notice_at_forward_stamps_the_notice_at_the_send_s_end_from_its_last_forward(
+    geometry, monkeypatch, tmp_path, seq_factory  # noqa: F811
+):
+    """The forward at 3 s computes the prompt's end: the send hands off then
+    and is decided to its end there, its notice arriving one hop after its
+    last write, before the next forward's poll."""
+    send, arrival = _decided_at(geometry, monkeypatch, tmp_path, seq_factory, on=True)
+    assert send.handoff == 3.0
+    assert send.done == max(send.writes[-1][1], 3.0) < 3.25
+    assert arrival == pytest.approx(send.done + L)
+
+
+def test_unset_the_notice_leaves_at_the_next_poll_that_finds_the_send_done(
+    geometry, monkeypatch, tmp_path, seq_factory  # noqa: F811
+):
+    """Unset, the poll at 3 s comes before the handoff: the 3.25 s forward's
+    poll decides the send and its notice leaves then, after the send's end."""
+    send, arrival = _decided_at(geometry, monkeypatch, tmp_path, seq_factory, on=False)
+    assert send.done < 3.25
+    assert arrival == pytest.approx(3.25 + L)
+
+
+def test_notice_at_forward_is_refused_under_a_serving_stage_or_a_pipeline(monkeypatch):
+    check = connector_module.notice_at_forward_check
+    assert check(True, True, None, 1) is False, "unset"
+    monkeypatch.setenv(connector_module.NOTICE_AT_FORWARD, "1")
+    assert check(True, True, None, 1) is True
+    assert check(False, True, None, 1) is False, "decode"
+    assert check(True, False, None, 1) is False, "no chunked transfer"
+    with pytest.raises(ValueError, match="serving stage"):
+        check(True, True, object(), 1)
+    with pytest.raises(ValueError, match="one prefill stage"):
+        check(True, True, None, 2)

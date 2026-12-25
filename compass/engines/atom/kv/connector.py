@@ -550,6 +550,40 @@ def notice_take_every(serve, law) -> float:
     return serve.gather_s + law.call_c0_s
 
 
+#: ``COMPASS_KV_NOTICE_AT_FORWARD=1`` (opt-in; unset or 0, nothing changes;
+#: #5384): a head prefill's chunked send whose prompt a forward computes to its
+#: end hands off with that forward and is decided to its end there, its
+#: write-done notice stamped to arrive at the send's end, as a later stage's
+#: is (`prefill_done`); unset, the notice leaves at the next KV poll that finds
+#: the send done, a forward later on a busy prefill. Mooncake's producer takes
+#: a write request on its listener thread and notifies decode as the last
+#: write ends, off the step loop: on DeepSeek-V4.1's ungraded hi record a
+#: write decode asked for after prefill's exit was done 3.3-3.8 ms later at
+#: p50 at every prompt size while prefill ran 100-700 ms steps, where the
+#: poll-bound notice left 17.6 ms (p50) to 99 ms (p90) late in the simulated
+#: c128 run. Not under a stage's serving (`NOTICE_AT_DONE` is its own) or
+#: above one prefill stage. Nothing is fitted.
+NOTICE_AT_FORWARD = "COMPASS_KV_NOTICE_AT_FORWARD"
+
+
+def notice_at_forward_on() -> bool:
+    """`NOTICE_AT_FORWARD` set to 1 (`atom.compass.switches.switch_on`)."""
+    return switch_on(NOTICE_AT_FORWARD)
+
+
+def notice_at_forward_check(producer: bool, chunked: bool, serve, pp_size: int) -> bool:
+    """`NOTICE_AT_FORWARD` on a chunked head producer; False unset, on decode
+    or without a chunked transfer. Refused under a stage's serving and above
+    one prefill stage, whose notices are timed their own way."""
+    if not (notice_at_forward_on() and producer and chunked):
+        return False
+    if serve is not None:
+        raise ValueError(f"{NOTICE_AT_FORWARD}=1 times a chunked send's notice; a serving stage's is {NOTICE_AT_DONE}'s")
+    if pp_size > 1:
+        raise ValueError(f"{NOTICE_AT_FORWARD}=1 is for one prefill stage; a pipeline's stages notify on decode's release")
+    return True
+
+
 def _hook_stops(stage) -> None:
     """`NOTICE_AT_DONE`: `stage`'s LP clock stops at its next transfer's end
     and inside a TAR at most every `notice_take_every`, where it takes and
@@ -951,6 +985,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._pool_cap = send_pool_cap(kv_config, self._serve, self.is_producer)
         # COMPASS_KV_TAKE_ARRIVAL: the write requests taken across pairs in arrival order (False: unset).
         self._take_arrival = take_arrival_check(self._pool_cap, self._serve, self.is_producer)
+        # COMPASS_KV_NOTICE_AT_FORWARD: a chunked send decided at its last forward (False: unset).
+        self._notice_at_forward = notice_at_forward_check(
+            self.is_producer, self._chunked, self._serve, self._pp_size
+        )
         # COMPASS_KV_SERIAL_SLOTS: the send pool's threads and the stage's
         # complete-view timeline, its forwards at their price (None: unset).
         if serial_slots_check(self._pool_cap, self._serve, self.is_producer):
@@ -1712,6 +1750,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     # A later stage hands off with its last forward: the head
                     # samples once the last stage's has run.
                     held[0].finish(t)
+                elif self._notice_at_forward and int(tokens) >= held[3]:
+                    # NOTICE_AT_FORWARD: the head samples its first token with
+                    # the forward that computed the prompt's end.
+                    held[0].finish(t)
         if self._stage:
             # A later stage takes no step loop's poll: it settles at its
             # forwards, deciding every send to its end as far as what is
@@ -1721,6 +1763,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # behind what is decided).
             chunk_writes([v[0] for v in self._sends.values()], math.inf)
             self._settle_chunked(self._rt.now)
+        elif self._notice_at_forward:
+            # NOTICE_AT_FORWARD: every send decided to this forward's end in
+            # time order, then each one handed off decided to its end, its
+            # notice stamped to arrive then, as a later stage's is above; one
+            # still waiting for its write request decides nothing yet.
+            sends = [v[0] for v in self._sends.values()]
+            chunk_writes(sends, t)
+            chunk_writes([send for send in sends if send.handoff is not None], math.inf)
+            self._settle_chunked(self._rt.now)
 
     def _handoff(self, seq) -> None:
         """Prefill: a chunked request finished its prefill, or was aborted;
@@ -1729,7 +1780,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         aborted = getattr(seq, "leave_reason", None) == "aborted"
         if held is not None and not aborted:
             # An early send's pages stay pinned until its write request is in.
-            held[0].finish(self._rt.read_clock())
+            # NOTICE_AT_FORWARD: it handed off with its last forward already.
+            if not (self._notice_at_forward and held[0].handoff is not None):
+                held[0].finish(self._rt.read_clock())
         elif held is not None and held[1] is None:
             # An early send no write request reached: its source goes, and
             # decode's write request, when it comes, fails.
