@@ -2,7 +2,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Each engine's adapter: `compass.engines.<engine>`, whose `ADAPTER` is an
-`EngineAdapter`; and the walk the vLLM and SGLang walkers share."""
+`EngineAdapter`; the start of an LP's runtime, which every adapter calls; and
+the walk the vLLM and SGLang walkers share."""
 
 from __future__ import annotations
 
@@ -57,6 +58,20 @@ def topology(run: dict):
     `topology` module is imported, so a process holding no engine reads it."""
     engine = run.get("engine", "atom")
     return importlib.import_module(f"{__name__}.{engine}.topology").topology(run)
+
+
+def runtime(lp, run: dict, member=None, cls=None, here=False):
+    """`lp`'s runtime, a `cls` or else an `LPRuntime`, connected to the run's
+    clock as `member` and installed; `here` when this process serves the clock."""
+    # Imported here: a process that only reads the topology loads no runtime.
+    from compass.core import clock_transport
+    from compass.core import runtime as clock
+
+    reach = clock_transport.connect_here if here else clock_transport.connect
+    table, _ = topology(run)
+    rt = (cls or clock.LPRuntime)(lp, table, reach(lp, run["clock_endpoint"], member))
+    clock.install(rt)
+    return rt
 
 
 #: Weight and KV formats a module is priced at, by the torch dtype's name.

@@ -400,7 +400,7 @@ def test_an_engine_has_the_handler_it_set_aside_at_ready_back_as_it_leaves(
     (tmp_path / "run.json").write_text(json.dumps(run))
     monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
     monkeypatch.setattr(compass_run, "_member", None)
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setattr(clock, "settle_before_collectives", lambda: None)
     monkeypatch.setattr("atom.utils.distributed.utils.LP_OF_RANK", None, raising=False)

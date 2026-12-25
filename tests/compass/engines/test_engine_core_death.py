@@ -73,9 +73,11 @@ def test_the_api_servers_client_raises_once_an_engine_core_dies(monkeypatch):
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     monkeypatch.setattr(loop, "_parts", {})
-    monkeypatch.setattr(plugin, "_runtime", MagicMock())
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
+    monkeypatch.setattr(clock, "_installed", None)
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")  # put back after
-    plugin._frontend({"engine": "vllm"})
+    plugin._frontend({"engine": "vllm", "clock_endpoint": "tcp://127.0.0.1:1"})
+    assert clock.installed().me == FRONTEND
 
     async def ask():
         client = MagicMock()

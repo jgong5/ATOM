@@ -22,6 +22,7 @@ from aiter.dist.shm_broadcast import MessageQueue
 from atom.model_engine import async_proc
 from atom.model_engine.block_table_codec import BlockTableDeltaDecoder
 from atom.utils.distributed import utils
+from compass.core import clock_transport
 from compass.core import runtime as clock
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.runner.doorbell import RingingQueue, SleepingWorker
@@ -158,7 +159,7 @@ def test_an_engine_built_in_a_simulated_run_rings_workers_that_sleep(
     for name in clock.COLLECTIVES:  # the engine's bootstrap wraps each
         monkeypatch.setattr(dist, name, getattr(dist, name))
     monkeypatch.setattr(compass_run, "_member", None)
-    monkeypatch.setattr(compass_run, "connect", lambda lp, endpoint, member: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda lp, endpoint, member: None)
     # ATOM's manager constructor, with no worker process, socket thread or signal.
     targets = []
     process = SimpleNamespace(start=lambda: None)
