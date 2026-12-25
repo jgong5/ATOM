@@ -3074,7 +3074,9 @@ def _park_before_dispatch() -> None:
     A member waiting on the lmcache MP server, or on a Mooncake Store
     renewal, asks for time alone while its peers, their forwards dispatched,
     wait on it in the predicted forward's gather and make no clock call; a
-    park stands in for each of them."""
+    park stands in for each of them. Where it waits so before `schedule()`,
+    each member parks at its prefill delayer's all_reduce too
+    (`park_at_the_prefill_delayer`)."""
     from atom.model_engine.async_proc import AsyncIOProcManager
     from atom.model_engine.engine_core import DPEngineCoreProc
 
@@ -3084,11 +3086,7 @@ def _park_before_dispatch() -> None:
     def parking(self, func_name, *args, **kwargs):
         rt = clock.installed()
         if func_name in FORWARD_CALLS and rt and rt.in_run:
-            cpu, at = time.thread_time(), rt.now
-            rt.park()
-            _end_step_at_a_stop()
-            parks = rt.__dict__.setdefault("parks", [])
-            parks.append((at, rt.now, time.thread_time() - cpu))
+            _park(rt)
         return call(self, func_name, *args, **kwargs)
 
     @functools.wraps(sync)
@@ -3101,6 +3099,42 @@ def _park_before_dispatch() -> None:
 
     AsyncIOProcManager.call_func = parking
     DPEngineCoreProc._sync_dp_state = synced
+
+
+def park_at_the_prefill_delayer() -> None:
+    """A DP member parks at its prefill delayer's all_reduce, as well as before
+    its dispatch; once in a process. Armed where its step hook asks for time
+    alone before `schedule()` (`compass.engines.atom.kv.load_wait`): a peer
+    waiting in that all_reduce makes no clock call, so the wait would never
+    complete. From the park to the one before the dispatch the member asks no
+    TAR. A stop met before the all_reduce ends the step there, so no member
+    joins it."""
+    from atom.model_engine.prefill_delayer import PrefillDelayer
+
+    allow = PrefillDelayer.should_allow_prefill
+    if getattr(allow, "compass_parks", False):
+        return
+
+    @functools.wraps(allow)
+    def parked(self, *args, **kwargs):
+        _end_step_at_a_stop()
+        rt = clock.installed()
+        if self.cpu_group is not None and rt and rt.in_run:
+            _park(rt)
+            rt.parking = True
+        return allow(self, *args, **kwargs)
+
+    parked.compass_parks = True
+    PrefillDelayer.should_allow_prefill = parked
+
+
+def _park(rt) -> None:
+    """`rt.park()`, recorded for the engine's hand-in (``parks``): its clock
+    before and after and its CPU seconds. A stop that answers it ends the step."""
+    cpu, at = time.thread_time(), rt.now
+    rt.park()
+    _end_step_at_a_stop()
+    rt.__dict__.setdefault("parks", []).append((at, rt.now, time.thread_time() - cpu))
 
 
 def dp_wake_s(host: dict, config) -> float:
@@ -5717,12 +5751,10 @@ def _summary(
     return summary
 
 
-#: Counters of an ``offload`` hand-in that are levels, not counts, and the
-#: Store shell's ``load_wait`` note: reported as they stand, never less an
-#: earlier client run's.
+#: Counters of an ``offload`` hand-in that are levels, not counts: reported as
+#: they stand, never less an earlier client run's.
 OFFLOAD_LEVELS = frozenset(
     {
-        "load_wait",
         "held_chunks",
         "held_images",
         "loads_pending",

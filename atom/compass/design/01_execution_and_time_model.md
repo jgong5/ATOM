@@ -78,6 +78,10 @@ way or unanswered.
 *What-ifs* are the keys of one registry, which `run.json` records and every grader refuses,
 `host.skip` set by `--host-skip` (`23` D162, D165).
 
+**Revised 2026-12-25 by the [ruling on #4672](https://github.com/jgong5/ATOM/issues/4672#issuecomment-8066212255):**
+where a DP member's step hook asks for time alone before `schedule()`, D6.1's park is
+used twice a step, at the prefill delayer's all_reduce and before the dispatch.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -3327,6 +3331,17 @@ the step-seconds `all_gather`, runs in the runner, not on the clock owner thread
 park is one call on the step loop before the forward dispatch, and costs one CA round
 per step per member.
 
+**At the prefill delayer** ([ruling on #4672](https://github.com/jgong5/ATOM/issues/4672#issuecomment-8066212255)).
+A step hook that asks for time alone before `schedule()`, the Store's offload load wait
+(D6.2's *Interception sites*), waits while its peers sit in the prefill delayer's
+all_reduce in `schedule()`, outside the clock. Where that hook is built, each member
+also parks as it enters the all_reduce (`run/__init__.py::park_at_the_prefill_delayer`):
+the park used twice a step, its join rules unchanged. The last member to park there
+releases the group at its clock, so the all_reduce returns at the holding member's
+time. From the return of `_sync_dp_state` to the dispatch's park the check still
+refuses any TAR, and a stop met before the all_reduce ends the step there. Without such
+a hook a member parks once a step.
+
 **Service time.** Two stations in the server LP: the request loop, one server, FIFO,
 pricing a LOOKUP by a declared law in prompt chunks and the bookkeeping requests at a
 declared constant; and the copy engine, a stated width, pricing a STORE or RETRIEVE as a
@@ -3716,7 +3731,7 @@ for ROCm/ATOM #3772's offload load wait, which the engine runs on the LP clock
 | `_may_emit_save`, `_retry_or_retire_failed_save` (the save pause, set only by a failed save) | K2 | `monotonic`, hooked (`clock_modules.py`) |
 | `ChunkedOffloadSchedulerBase.activate_block_leases`, `reclaim_stale_leases` (a save source's age, which `_refresh_save_reclaim_clock` already stamps on the hooked `monotonic`), shared with `lmcache_mp` and `lmcache_offload` | K2 | `monotonic`, hooked (`clock_modules.py`); `lookup_would_defer` reads it since #3759 |
 | `_StoreLookup`'s pool pauses and reconnects, `_build_save_request`'s `dispatched_at`, perf counters, stats and warnings, and everything in `worker.py`, `client.py`, `pool.py`, `taint.py` | K9 | the worker is replaced; no simulated call fails |
-| `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 beside the prefill delayer, whose all_reduce in `schedule()` holds the peers outside the clock while a holding member waits for them to park, no hook is built, as with `ATOM_OFFLOAD_LOAD_EVENT_WAIT=0`, and the run states `load-wait hold off: prefill delayer on, #4672`. The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
+| `load_wait.py::OffloadLoadWait` (#3772), the engine step hook `load_wait_hook` builds where the tier loads early: its hold before `schedule()` for the loads it started, on a `threading.Event` to a bound of one forward's wall time, and its fresh answer after a doorbell ring | K3 (the hold), K5 (the answer) | `kv/load_wait.py::ClockedLoadWait`, ATOM's decisions on the engine LP's clock: the hold is an idle point to its bound, the next load's priced end (`StoreShell.next_load_end`) or an arrival, the doorbell rung as each load lands, the tick the forward's span on the clock. Under the Store owner model a load lands when LP fabric's quiet answer is read, so past its priced end, the answer still due, the hold looks again every `ANSWER_LOOK_S`, never past its bound: it ends at most one look after the answer, where ATOM's hold wakes on the doorbell at the load's end. At DP width above 1 every member also parks at the prefill delayer's all_reduce in `schedule()`, which would hold the peers outside the clock while a holding member waits for them to park (D6.1, *At the prefill delayer*). The run summary states each engine's hold totals over the run (`load_wait`), which ATOM's wall-clock log windows reset. Refused by name: `ATOM_OFFLOAD_MIDFORWARD_LOAD` |
 | `progress_doorbell.serve`, the engine's doorbell channel and its listener | K9 | not opened: a simulated engine's rings are its shell's, on the step loop |
 
 **Calibration.** No new probe, command or store kind. One run-file entry,

@@ -7,7 +7,9 @@ peer's park stands in its rounds, the member's time moves alone, and the last
 park releases every member at its clock. Between the DP state sync and the
 park a member asks no TAR. A stop that answers the park, or another wait in a
 step, ends the step before its forward, or before a completion is post-processed;
-one that answers a command's pipeline drain ends the run there.
+one that answers a command's pipeline drain ends the run there. Where a member's
+step hook waits alone before `schedule()`, every member also parks at the prefill
+delayer's all_reduce, and a stop met before it ends the step there.
 """
 
 import json
@@ -20,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+import torch
 import zmq
 from test_dp_member_step_end import collectives  # noqa: F401
 from test_dp_slice import _deployment
@@ -30,6 +33,7 @@ from atom.model_engine.block_table_codec import BlockTableDeltaEncoder
 from atom.model_engine.engine_core import DPEngineCoreProc, EngineCore
 from atom.model_engine.engine_utility import EngineUtilityHandler
 from atom.model_engine.pp_engine_core import PPEngineCoreProc
+from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.utils.distributed import utils
 from compass.core import clock_transport
 from compass.core import runtime as clock
@@ -259,6 +263,123 @@ def test_an_idle_step_that_waits_alone_parks_and_releases_its_peer_at_its_now(dp
     assert handled == [(b"r", 0.25 + table.lookahead(REQUEST))]
     server.close()
     ctx.destroy(linger=0)
+
+
+@pytest.fixture
+def delayer_parks(monkeypatch):
+    """The park at the prefill delayer's all_reduce, armed as a member that
+    builds the Store's offload load wait arms it; ATOM's delayer put back
+    after."""
+    allow = PrefillDelayer.should_allow_prefill
+    monkeypatch.setattr(PrefillDelayer, "should_allow_prefill", allow)
+    compass_run.park_at_the_prefill_delayer()
+
+
+def _schedule():
+    """A DP rank's `schedule()` with nothing to schedule: rank 0's prefill
+    delayer in a group of two decides, its all_reduce run."""
+    delayer = PrefillDelayer(2, SimpleNamespace(rank=lambda: 0), 8192)
+    delayer.should_allow_prefill(False, 0, prefill_budget=0)
+
+
+def test_beside_a_holding_member_a_peer_s_all_reduce_runs_at_its_clock(
+    dp2, collectives, delayer_parks  # noqa: F811
+):
+    """dp1 holds alone before `schedule()` until 0.4, as the Store's offload
+    load wait does, while dp0 parks at its prefill delayer's all_reduce: the
+    group leaves at 0.4, so dp0's all_reduce runs at dp1's clock. Later in the
+    step dp1 waits alone again, for a Store renewal's reply at 0.5, while dp0
+    parks before its dummy: both leave at 0.5. dp0 parks twice a step."""
+    endpoint, table = dp2["clock_endpoint"], compass_run.channel_table(dp2)
+    server = clock_transport.serve(
+        ClockAuthority(table, members=topology._members(table, 2)), endpoint
+    )
+    traffic = clock_transport.connect(TRAFFIC, endpoint)
+    traffic.send((NER, INF, [], INF))
+    at_reduce, left = [], []
+
+    def frontend():
+        rt = LPRuntime(FRONTEND, table, clock_transport.connect(FRONTEND, endpoint))
+        rt.start_run()
+        rt.next_event(INF)
+
+    def dp1():  # the hold, its park at the delayer, a renewal, its dispatch
+        peer.start_run()
+        for t, out in ((0.4, at_reduce), (0.5, left)):
+            while peer.now < t:
+                peer.next_event(t)
+            peer.park()
+            out.append(peer.now)
+        peer.advance_group([peer.now + STEP_S] * 2, peer.now + STEP_S)
+        peer.next_event(INF)
+
+    member = threading.Thread(target=dp1, daemon=True)
+    peer = LPRuntime(
+        ENGINE, table, clock_transport.connect(ENGINE, endpoint, "dp1"), owner=member
+    )
+    member.start()
+    threads = [_thread(frontend), member]
+    rt = _enter(0)
+    rank = _IdleRank(
+        _schedule, SimpleNamespace(predicted_s=STEP_S, group_targets=(STEP_S,) * 2)
+    )
+    rank._sync_dp_state(False, False, False)
+    synced = len(collectives)
+    assert rank._process_engine_step() is False
+    rank._execute_dummy_batch()
+
+    assert collectives[synced:] == [0.4]  # the delayer's all_reduce
+    assert [p[:2] for p in rt.parks] == [(0.0, 0.4), (0.4, 0.5)]
+    assert rt.now == 0.5 + STEP_S and not rt.refusals
+    rt.next_event(INF)
+    for t in threads:
+        t.join(timeout=10)
+    assert at_reduce == [0.4] and left == [0.5]
+    server.close()
+
+
+def test_from_its_park_at_the_delayer_to_its_dispatch_a_member_asks_no_tar(
+    monkeypatch, dp2, collectives, delayer_parks  # noqa: F811
+):
+    asked = []
+    conn = SimpleNamespace(send=asked.append, recv=lambda: (0.0, {}))
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: conn)
+    rt = _enter(0)
+
+    _schedule()
+
+    assert asked[-1][:2] == ("PARK", INF) and collectives == [0.0]
+    with pytest.raises(RuntimeError, match="between the DP state sync and the forward"):
+        rt.advance_to(1.0)
+
+
+@pytest.mark.parametrize("stop", ["at the park", "in the hold"])
+def test_a_stop_met_before_the_delayer_s_all_reduce_ends_the_step_there(
+    monkeypatch, tmp_path, delayer_parks, stop
+):
+    """A stop's ``+inf`` grant that answers a member's park at the prefill
+    delayer, or its hold before `schedule()`, ends the step before the
+    delayer's all_reduce, which a peer that met the stop would not join, and
+    before its forward."""
+    rt, asked = _engine(monkeypatch, tmp_path)
+    reduced = []
+    monkeypatch.setattr(
+        torch.distributed, "all_reduce", lambda *a, **k: reduced.append(a)
+    )
+    hold = SimpleNamespace(
+        before_schedule=lambda: stop == "in the hold" and rt.next_event(INF)
+    )
+    core = MagicMock(kv_transfer_enabled=False, step_hooks=[hold], pp_size=1)
+    core.runner_mgr = object.__new__(AsyncIOProcManager)
+    core.scheduler.engine_stats = core.scheduler.kv_connector = None
+    core.scheduler.schedule = _schedule
+    with compass_run.engine_loop(core):
+        EngineCore._process_engine_step_inner(core)
+    assert asked[-1][:2] == ("PARK" if stop == "at the park" else "NER", INF)
+    assert reduced == []
+    core.scheduler.metrics.record_forward.assert_not_called()
+    hand_in = json.loads((tmp_path / compass_run.LP_FILE.format("engine")).read_text())
+    assert hand_in["refusals"] == [] and compass_run.ENDED_MID_STEP in hand_in
 
 
 def _engine(monkeypatch, tmp_path):
