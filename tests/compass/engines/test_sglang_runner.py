@@ -9,8 +9,9 @@ KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. Two tests take SGLang's own code, its
-`PrefillDelayer` and its argument resolution, and skip where SGLang is absent.
+over them as a module no other test sees. The tests of SGLang's own code, its
+`PrefillDelayer`, its argument resolution and its decode graph sizes, skip where
+SGLang is absent.
 """
 
 import dataclasses
@@ -88,9 +89,8 @@ SGLANG = (
     "sglang.srt.model_loader.utils",
     "sglang.srt.runtime_context",
 )
-MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
-)
+MACHINES = Path(__file__).parents[1] / "machines"
+MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
 
 
 class Registry:
@@ -155,11 +155,11 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
-def _under_a_run(tmp_path, script: str, *args) -> list[str]:
+def _under_a_run(tmp_path, script: str, *args, machine=MACHINE) -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
-    directory and `args`, in a process under a run."""
+    directory and `args`, in a process under a run on `machine`."""
     pytest.importorskip("sglang")
-    run = {"engine": "sglang", "bound_s": 600.0, "machine": MACHINE}
+    run = {"engine": "sglang", "bound_s": 600.0, "machine": machine}
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -182,6 +182,50 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
         "resolved triton 0.75 512 cpu",
         "resolved triton 0.75 512 cpu",
     ]
+
+
+#: Resolves a server with each set of flags that only a gfx950 card serves, after
+#: SGLang has cached that this host has no such card.
+GFX950 = """
+import sys
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.arg_groups.overrides import resolved_view
+from sglang.srt.server_args import prepare_server_args
+from sglang.srt.utils.device import is_gfx95_supported
+is_gfx95_supported()
+for flags in (
+    "--enable-deterministic-inference --prefill-attention-backend aiter",
+    "--enable-deterministic-inference --decode-attention-backend aiter",
+    "--enable-dsa-fp4-indexer",
+):
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    try:
+        args.resolve_once()
+    except ValueError as e:
+        print("start refused:", "gfx950" in str(e))
+        continue
+    view = resolved_view(args)
+    print("start", view.prefill_attention_backend, view.decode_attention_backend, view.page_size)
+"""
+
+
+@pytest.mark.parametrize(
+    ("machine", "starts"),
+    [
+        (
+            "mi355x-node1",
+            ["start aiter None 128", "start None aiter 1", "start None None 1"],
+        ),
+        ("mi308x-node1", ["start refused: True"] * 3),
+    ],
+)
+def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
+    tmp_path, machine, starts
+):
+    machine = json.loads((MACHINES / f"{machine}.json").read_text())
+    out = _under_a_run(tmp_path, GFX950, machine=machine)
+    assert [x for x in out if x.startswith("start")] == starts
 
 
 #: Prints the decode graphs the runner prices at on a server with each set of
