@@ -493,9 +493,11 @@ def main(argv):
     for b in R:
         rr, ss = R[b], S[b]
         st = [x[0] for x in ss]
+        in_run = False  # the call before was silent: this one extends a run of them
         for j, (tcall, tgot, g, nrel, ceil) in enumerate(rr):
             ph = "profiling" if tgot > p0 else "warmup" if tgot >= t0 else None
             if ph is None or tgot > t1:
+                in_run = False
                 continue
             c = calls[ph][role(b)]
             c["calls"] += 1
@@ -506,7 +508,11 @@ def main(argv):
                 c["zero_advance"] += 1
             if nrel:
                 c["released"] += 1
-            if nxt is not None and nrel == 0 and nxt[4] == 0:
+            silent_call = nxt is not None and nrel == 0 and nxt[4] == 0
+            if silent_call and not in_run:
+                c["silent_runs"] += 1  # a run of silent calls merges into one call
+            in_run = silent_call
+            if silent_call:
                 c["silent"] += 1
                 if prev is not None and nxt[1:4] == prev[1:4]:
                     c["re_ask"] += 1
@@ -568,7 +574,9 @@ def main(argv):
             w = ", ".join(
                 f"{k[7:]} {v}"
                 for k, v in sorted(c.items())
-                if k.startswith("silent_") and k != "silent_steps" and v
+                if k.startswith("silent_")
+                and k not in ("silent_steps", "silent_runs")
+                and v
             )
             a = J["silent_advance"].get(f"{r}|{ph}")
             if a:
@@ -578,7 +586,7 @@ def main(argv):
             f"\ncalls by role, {ph} ({simph[ph]:.1f} sim s); on the path: silent hops, re-asks, their seconds"
         )
         print(
-            f"{'':14s}{'calls':>9s}{'silent':>9s}{'re-ask':>9s}{'0-adv':>8s}{'rel':>9s}{'steps':>9s}{'s.silent':>9s}"
+            f"{'':14s}{'calls':>9s}{'silent':>9s}{'runs':>9s}{'re-ask':>9s}{'0-adv':>8s}{'rel':>9s}{'steps':>9s}{'s.silent':>9s}"
             f"{'sends':>9s}  requests by kind{'':14s}on path: hops  re-ask  s  s(re-ask)"
         )
         for r, c in sorted(calls[ph].items(), key=lambda x: -x[1]["calls"]):
@@ -587,7 +595,7 @@ def main(argv):
             )
             so = silent_on[ph].get(r, [0, 0, 0.0, 0.0])
             print(
-                f"{r[:14]:14s}{c['calls']:9d}{c['silent']:9d}{c['re_ask']:9d}{c['zero_advance']:8d}"
+                f"{r[:14]:14s}{c['calls']:9d}{c['silent']:9d}{c['silent_runs']:9d}{c['re_ask']:9d}{c['zero_advance']:8d}"
                 f"{c['released']:9d}{c['steps']:9d}{c['silent_steps']:9d}{c['sends']:9d}  {kinds[:30]:30s}"
                 f"{so[0]:8d}{so[1]:8d}{so[2]:7.1f}{so[3]:7.1f}"
             )
