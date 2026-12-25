@@ -2,8 +2,8 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B [G])... [--context C] [--drafter]
-        [--in-sequence] [--region-units] [--reach FILE] --llc-mib M --gpu G
-        --store S --out DIR
+        [--in-sequence] [--region-units] [--cold-code] [--reach FILE]
+        --llc-mib M --gpu G --store S --out DIR
         -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
@@ -265,6 +265,18 @@ of the unit after it (none where the region ends the pass or another follows
 it), the ns alone of the region's longest branch and of that unit, and each
 round's ns (`_region_point`). Measured and reported only, as `--in-sequence`'s.
 
+`--cold-code` times, in the same process, each kind of the pass's kernels (a
+unit of at least `KERNEL_NS` alone) outside its two-stream regions and past
+the first after each join, which the join holds up (`_cold_sites`): the
+launches, up to `COLD_LAUNCHES`, of its leaf the pass launches most, each
+behind one kernel over 64 MiB (M) and 32 different small kernels (C) or one
+small kernel 32 times (C0), as ([M C A] - [M C]) - ([M C0 A] - [M C0]) a
+launch, in each of `COLD_ROUNDS` rounds (`Stub.cold_code`, `_cold_arms`,
+`_far`). The pass is one point of `op_graph.COLD_CODE`, keyed as
+`--in-sequence`'s is: by kind, that leaf, the kind's launches in the pass,
+its ns alone and each round's ns a launch (`_cold_coded`). Measured and
+reported only.
+
 `--plan` measures, in rounds, the points the steps of record directories call
 for (`record`'s or `trace steps`' output), under `--enable-tbo` a step its DP
 group split as its two micro-batches, as `trace ops --population` traces it
@@ -395,6 +407,7 @@ from compass.pricing.op.exchange import (
     signature,
 )
 from compass.pricing.op.op_graph import (
+    COLD_CODE,
     DRAFT,
     DRAFT_KV,
     IN_SEQUENCE,
@@ -1017,6 +1030,54 @@ SEQUENCE_ROUNDS = 5
 #: `--region-units`: the units before a region in the pass it is timed after,
 #: as `SEQUENCED`'s decode chunk times one, and its rounds.
 BEFORE, REGION_ROUNDS = 64, 3
+#: `--cold-code`: the rounds it times each kind in, the launches of a kind's
+#: leaf it times at most, and the ns alone under which a unit is a view or a
+#: no-op, no kernel of its own.
+COLD_ROUNDS, COLD_LAUNCHES, KERNEL_NS = 3, 16, 300
+#: `--cold-code`'s small kernels: in place over the same 4 MiB, each its own
+#: code, as many kinds as fill the instruction cache, at fp32 and then bf16.
+SMALL = (
+    "exp_",
+    "log_",
+    "sin_",
+    "cos_",
+    "tan_",
+    "tanh_",
+    "sigmoid_",
+    "sqrt_",
+    "abs_",
+    "neg_",
+    "floor_",
+    "ceil_",
+    "round_",
+    "trunc_",
+    "frac_",
+    "erf_",
+    "erfc_",
+    "expm1_",
+    "log1p_",
+    "log2_",
+    "log10_",
+    "reciprocal_",
+    "rsqrt_",
+    "square_",
+    "sinh_",
+    "cosh_",
+    "atan_",
+    "asinh_",
+    "exp2_",
+    "digamma_",
+    "lgamma_",
+    "erfinv_",
+    "asin_",
+    "acos_",
+    "acosh_",
+    "atanh_",
+    "sgn_",
+    "sinc_",
+    "i0_",
+    "logit_",
+)
 #: By phase, how `--in-sequence` times a target's pass (`Stub.in_sequence`):
 #: the units of a chunk, each timed after the chunk before it at most, since
 #: a pass of all its units before each one is some 3,000 graphs of up to
@@ -1067,12 +1128,12 @@ def main(argv: list[str]) -> None:
         raise ValueError("--drafter times a named shape's drafter graphs; name one")
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
-    sequenced = args.in_sequence or args.region_units
+    sequenced = args.in_sequence or args.region_units or args.cold_code
     if sequenced and (len(args.gpu) > 1 or args.drafter and args.prefill):
         raise ValueError(
-            "--in-sequence and --region-units time passes on one GPU, a "
-            "drafter's at decode widths: name one --gpu, and with --drafter no "
-            "--prefill"
+            "--in-sequence, --region-units and --cold-code time passes on one "
+            "GPU, a drafter's at decode widths: name one --gpu, and with "
+            "--drafter no --prefill"
         )
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
     engine = engine.parse_args(argv[cut + 1 :])
@@ -1103,7 +1164,11 @@ def main(argv: list[str]) -> None:
     # by shape, the graph of the decode pass, the target's or the drafter's,
     # whose leaves alone it times, and its part
     part = "draft" if args.drafter else "target"
-    timed = {"in_sequence": args.in_sequence, "region_units": args.region_units}
+    timed = {
+        "in_sequence": args.in_sequence,
+        "region_units": args.region_units,
+        "cold_code": args.cold_code,
+    }
     passes = {
         str(s): graph(store, config, s, None, True, args.drafter)
         | {"part": part}
@@ -1194,6 +1259,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="each two-stream region of each shape's pass with the unit after "
         "its join, timed after the units before it in the pass",
+    )
+    p.add_argument(
+        "--cold-code",
+        action="store_true",
+        help="each kind of each shape's pass outside its two-stream regions "
+        "timed with its code out of L2 against held there",
     )
     p.add_argument(
         "--reach",
@@ -1381,8 +1452,9 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
     named, suffixed `.<rank>` over several ranks. With `passes`, by shape, the
     graph of a decode pass and, under ``part``, whose it is, the target's or
     its drafter's: after each shape's points, its pass's in-sequence point
-    (`_passed`) and region-units point (`_region_point`), as ``in_sequence``
-    and ``region_units`` name them."""
+    (`_passed`), region-units point (`_region_point`) and cold-code point
+    (`_cold_coded`), as ``in_sequence``, ``region_units`` and ``cold_code``
+    name them."""
     from compass.engines.atom.bench import ranks
     from compass.engines.atom.bench.replay import ReplayRule
 
@@ -1401,6 +1473,9 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
                 points = stub.point(rule, shape, context, found)
                 got += points
                 # each before `_passed`, whose pass frees the leaves' calls
+                if units and held["cold_code"]:
+                    coded = _cold_coded(stub, shape, context, units, points, held)
+                    got += _journal(journal, [coded])
                 if units and held["region_units"]:
                     timed = _region_point(stub, shape, context, units, points, held)
                     got += _journal(journal, [timed])
@@ -1508,6 +1583,109 @@ def _region_point(stub, shape, context, units, points, held) -> dict:
         "region_units": stub.region_units(_kept(units, alone), alone),
         "protocol": PROTOCOL,
     }
+
+
+def _cold_coded(stub, shape, context, units, points, held) -> dict:
+    """The cold-code point of `held`'s pass of `units` (`_sequence`) at
+    `shape` and `context`, whose leaves' `points` `stub` timed last: by kind
+    of its kernels outside its two-stream regions and past the first after
+    each join (`_cold_sites`), the leaf of the kind it launches most, the
+    kind's launches in the pass, that leaf's ns alone and each round's ns a
+    launch with its code out of L2 against held there (`Stub.cold_code`),
+    keyed by the digest of `units` and its part."""
+    alone = _alone(stub, points)
+    timed = _kept(units, alone)
+    digest = hashlib.sha256(json.dumps(units).encode()).hexdigest()
+    leaf = {"op": COLD_CODE, "pass": f"sha256:{digest}", "part": held["part"]}
+    kinds = {}
+    for kind, (sig, at, launches) in _cold_sites(timed, alone).items():
+        kinds[kind] = {
+            "leaf": sig,
+            "launches": launches,
+            "alone_ns": alone[sig][1],
+            "far_ns": stub.cold_code([timed[i] for i in at[:COLD_LAUNCHES]]),
+        }
+    return {
+        "shape": str(shape),
+        "context": context,
+        "op": COLD_CODE,
+        "leaf": json.dumps(leaf),
+        "part": held["part"],
+        "kinds": kinds,
+        "protocol": PROTOCOL,
+    }
+
+
+def _cold_sites(timed, alone) -> dict[str, tuple[str, list[int], int]]:
+    """By kind of `timed`'s kernels (a unit of at least `KERNEL_NS` alone)
+    outside its two-stream regions and past the first after each join: the
+    leaf of that kind launched most, the indices of its launches, and the
+    kind's launches."""
+    kernels = [
+        i
+        for i, u in enumerate(timed)
+        if isinstance(u, tuple) and alone[u[0]][1] >= KERNEL_NS
+    ]
+    joined = {
+        next((k for k in kernels if k > i), None)
+        for i, u in enumerate(timed)
+        if isinstance(u, list)
+    }
+    by_kind: dict[str, dict[str, list[int]]] = {}
+    for i in kernels:
+        if i not in joined:
+            sig = timed[i][0]
+            by_kind.setdefault(alone[sig][0], {}).setdefault(sig, []).append(i)
+    return {
+        kind: (*max(by.items(), key=lambda kv: len(kv[1])), sum(map(len, by.values())))
+        for kind, by in by_kind.items()
+    }
+
+
+def _cold_arms(launches) -> dict[str, list]:
+    """`Stub.cold_code`'s four arms of `launches`: each launch behind the
+    kernel over 64 MiB (-1) and 32 different small kernels (``far1``) or one
+    small kernel 32 times (``far0``), and each arm without the launches
+    (``far1b``, ``far0b``)."""
+    many, one, over = list(range(32)), [0] * 32, [-1]
+    n = len(launches)
+    return {
+        "far1": [u for x in launches for u in [*over, *many, x]],
+        "far1b": [*over, *many] * n,
+        "far0": [u for x in launches for u in [*over, *one, x]],
+        "far0b": [*over, *one] * n,
+    }
+
+
+def _far(ns: dict[str, list[float]], n: int) -> list[float]:
+    """Each round's ns a launch of `Stub.cold_code`'s arms `ns` (`_cold_arms`),
+    `n` launches: ([M C A] - [M C]) - ([M C0 A] - [M C0]), C many codes, C0
+    one."""
+    return [
+        (a - b - c + d) / n
+        for a, b, c, d in zip(
+            ns["far1"], ns["far1b"], ns["far0"], ns["far0b"], strict=True
+        )
+    ]
+
+
+def _small_kernels(device):
+    """run(n): the n-th of `SMALL`'s kernels, fp32 then bf16, in place over the
+    same 4 MiB; run(-1): one kernel over 64 MiB, which turns L2 over and not the
+    cache behind it. Each runs once here, eager."""
+    f32 = torch.full((1 << 20,), 0.5, device=device)
+    bf16 = torch.full((1 << 21,), 0.5, dtype=torch.bfloat16, device=device)
+    over = torch.zeros(1 << 24, dtype=torch.int32, device=device)
+
+    def run(n):
+        if n < 0:
+            over.add_(1)
+        else:
+            getattr(bf16 if n >= len(SMALL) else f32, SMALL[n % len(SMALL)])()
+
+    for n in range(-1, 32):
+        run(n)
+    return run
 
 
 def _region_rows(timed, alone, total) -> list[list]:
@@ -1766,6 +1944,8 @@ class Stub:
         self.sequenced, self.kept = Counter(), {}
         # the pass's capture stream and its side stream (`in_sequence`)
         self.streams = None
+        # `--cold-code`'s small kernels (`_small_kernels`), built at their first use
+        self.small = None
         self.modules = dict(runner.model.named_modules())
         self.contexts = runner.config.compilation_config.static_forward_context
         drafter = getattr(runner, "drafter", None)
@@ -2416,6 +2596,55 @@ class Stub:
             got += _journal(self.journal, [record])
         self.placed = []
         return got
+
+    def cold_code(self, launches) -> list[float]:
+        """Each of `COLD_ROUNDS` rounds' ns a launch of `launches` (each a leaf's
+        launch, on the copy the pass runs it on, at least four, cycled) with its
+        code out of L2 against held there (`_far`): each arm of `_cold_arms` a
+        graph replayed as a point is (`_replay`) behind one kernel that holds
+        its start, the arms in turn, backwards every other round."""
+        from atom.utils import forward_context
+
+        if self.streams is None:
+            self.streams = torch.cuda.Stream(), torch.cuda.Stream()
+        capture = self.streams[0]
+        if self.small is None:
+            self.small = _small_kernels(self.runner.device)
+        anchor = torch.zeros(1, device=self.runner.device)
+        while len(launches) < 4:
+            launches = launches + launches
+
+        def run(unit=None):
+            if unit is None:
+                anchor.zero_()
+            elif isinstance(unit, int):
+                self.small(unit)
+            else:
+                fn, calls = self.kept[unit[0]]
+                kwargs, forward_context._forward_context = calls[unit[1] % len(calls)]
+                fn(**kwargs)
+
+        snap = next(iter(self.kept.values()))[1][0][1]
+        arms = _cold_arms(launches)
+
+        def total(units) -> float:
+            calls = [({"unit": u}, snap) for u in [None, *units]]
+            times = _replay(run, calls, self.flush, capture)
+            return statistics.median(times) * len(calls)
+
+        try:
+            capture.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(capture):
+                for unit in launches:
+                    run(unit)
+            torch.cuda.synchronize()
+            ns = {k: [] for k in arms}
+            for r in range(COLD_ROUNDS):
+                for k in sorted(arms, reverse=bool(r % 2)):
+                    ns[k].append(total(arms[k]))
+            return _far(ns, len(launches))
+        finally:
+            forward_context._forward_context = forward_context.ForwardContext()
 
     def region_units(self, timed, alone) -> list[list]:
         """`_region_rows` of `timed` (`_kept`'s units, whose leaves' calls

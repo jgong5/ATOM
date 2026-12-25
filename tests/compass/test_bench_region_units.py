@@ -145,5 +145,5 @@ def test_region_units_time_passes_on_one_gpu(tmp_path):
     argv = ["--width", "2", "--context", "100", "--region-units", "--llc-mib"]
     argv += ["256", "--gpu", "0,1", "--store", str(tmp_path), "--out", str(tmp_path)]
 
-    with pytest.raises(ValueError, match="--region-units time passes on one GPU"):
+    with pytest.raises(ValueError, match=r"--region-units.* time passes on one GPU"):
         ops.main(argv)

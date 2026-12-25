@@ -154,8 +154,12 @@ IN_SEQUENCE = "compass.in_sequence"
 #: The op of a `measure ops --region-units` point: each two-stream region of a
 #: pass with the unit after its join, timed after the units before it.
 REGION_UNITS = "compass.region_units"
+#: The op of a `measure ops --cold-code` point: by kind of a pass's kernels
+#: outside its two-stream regions, a launch with its code out of L2 against
+#: held there.
+COLD_CODE = "compass.cold_code"
 #: The ops of the points `measure ops` measures and reports and no price list reads.
-REPORTED = (IN_SEQUENCE, REGION_UNITS)
+REPORTED = (IN_SEQUENCE, REGION_UNITS, COLD_CODE)
 #: The leaves a backend keeps; past it, it forgets them all.
 KEPT = 1 << 16
 #: The graphs a backend keeps the prices of (`_Plan`), and the steps it keeps
