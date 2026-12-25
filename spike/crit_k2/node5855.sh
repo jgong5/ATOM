@@ -6,6 +6,7 @@
 # one of the lane's own (TOKSTORE): STORE_FROM's cc.token_ids (a store already warm for the lane's point, read only),
 # else the node's tok5758 when present; and spike/crit_k2/PLAN run by #5758's lane.sh in
 # container xingjche_5855_LANE on CPUS, its siblings SIBS idle, detached. Runs go to RUNS = B/runs_5855.
+# ROUTER_FROM names a router binary built from this tree elsewhere (setup.sh's build is then skipped).
 # MESH_JOBS sets the router build's cargo jobs and SETUP_CPUS the CPUs setup runs on (both inherit them: rootless podman
 # has no cpuset controller here, so a `podman exec` keeps its caller's CPU list).
 # The store copy is hardlinks (`cp -al`): the store renames each file it writes into place, so the source's files are
@@ -20,9 +21,15 @@ log() { echo "$(date -u +%FT%TZ) $*" | tee -a $L/node5855.log; }
 [ -e $S ] || ln -s /media/NVME/var/tmp/$USER/spk $S
 [ -d $B/in ] || { log "no #4921 inputs at $B/in on $(hostname -s)"; exit 1; }
 first=${1#*:}; c0=${first%%:*}; rest=${first#*:}; s0=${rest%%:*}
+if [ -n "${ROUTER_FROM:-}" ] && [ ! -e $B/build/atomesh_$N ]; then  # a router built from this tree elsewhere
+  mkdir -p $B/build && cp "$ROUTER_FROM" $B/build/atomesh_$N.tmp && mv $B/build/atomesh_$N.tmp $B/build/atomesh_$N
+  log "router from $ROUTER_FROM: $($B/build/atomesh_$N --version-verbose 2>&1 | grep -E 'Git (Commit|Status)' | tr -s ' ' | tr '\n' ' ')"
+fi
 if ! { [ -x $B/build/atomesh_$N ] && [ -d $T ] && [ -e $B/in_$N/laws/done ]; }; then
   # the router's cargo build takes MESH_JOBS jobs (setup.sh: 16), the whole setup SETUP_CPUS (default the first lane's)
-  tar -xOf $STAGE/tree.tar ATOM/spike/send_floor/setup.sh | sed "s/ -j 16 / -j ${MESH_JOBS:-16} /" > $L/setup_$N.sh
+  # and its setup container is this spike's own, not setup.sh's shared xingjche_5463_setup
+  tar -xOf $STAGE/tree.tar ATOM/spike/send_floor/setup.sh \
+    | sed "s/ -j 16 / -j ${MESH_JOBS:-16} /; s/CTR=xingjche_5463_setup/CTR=xingjche_5855_setup/" > $L/setup_$N.sh
   sc=${SETUP_CPUS:-$c0,$s0}
   log "setup $N from $STAGE on CPUs $sc, router build -j ${MESH_JOBS:-16}"
   N=$N LAWS=spike/send_floor/k2laws.sh K2PKG=$HOME/agent_team/k2in/perzhang_k2_m31_1p1d_inputs \
