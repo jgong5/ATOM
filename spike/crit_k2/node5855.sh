@@ -48,5 +48,13 @@ for spec in "$@"; do
   TOKSTORE=$S/4921/tok5855_$ln/cc.token_ids setsid nohup bash $T/spike/send_floor/lane.sh xingjche_5855_$ln $c $s \
     $S/4921/runs_5855/plan_$ln.txt > $L/lane_$ln.out 2>&1 < /dev/null &
 done
+# MON_CPU: mon5855.py beside the lanes on that CPU (a lane's idle sibling), each socket's busy cores, the busy cores
+# on socket 0 outside the lanes and the NVMe's MB/s every 5 s, to B/runs_5855/mon.jsonl
+if [ -n "${MON_CPU:-}" ]; then
+  lanes=$(for spec in "$@"; do IFS=: read -r _ c s _ <<< "$spec"; printf '%s,%s,' "$c" "$s"; done)
+  setsid nohup taskset -c $MON_CPU python3 -I $T/spike/crit_k2/mon5855.py $B/runs_5855/mon.jsonl "${lanes%,}" 5 \
+    > $L/mon.out 2>&1 < /dev/null &
+  echo $! > $L/mon.pid  # stopped by its PID once the lanes end
+fi
 sleep 30
 log "lanes started: $(podman ps --format '{{.Names}}' | grep xingjche_5855_ | tr '\n' ' ')"
