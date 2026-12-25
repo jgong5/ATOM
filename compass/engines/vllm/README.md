@@ -76,9 +76,9 @@ size of the graph vLLM would replay: `project.batch_view` pads it as
 graph holds runs at its own. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 
-The worker serves one pipeline stage with no context parallelism and no drafter,
+The worker serves one pipeline stage with no drafter,
 priced by the step roofline alone, one instance or a prefill and a decode one, and
-refuses any other: PP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
+refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
 measured on another deployment, named by the fields that differ, a run file whose
 backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
