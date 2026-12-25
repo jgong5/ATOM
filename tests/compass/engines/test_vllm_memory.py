@@ -97,6 +97,7 @@ def config(
             resolved_gpu_memory_utilization=UTIL,
         ),
         parallel_config=settings(
+            _numa_bind_auto=False,
             pipeline_parallel_size=1,
             prefill_context_parallel_size=1,
             tensor_parallel_size=tp,
@@ -379,6 +380,7 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "cache_config.gpu_memory_utilization": 0.5,
         "model_config.seed": 3,
         "model_config.enable_cumem_allocator": False,  # as vLLM resolves it
+        "parallel_config._numa_bind_auto": True,
         "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
     assert taken([entry], config(tmp_path / "model", changed=changed)).values

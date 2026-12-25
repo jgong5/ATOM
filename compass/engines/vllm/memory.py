@@ -35,6 +35,8 @@ READ_OR_IDLE = {
         "enable_prefix_caching gpu_memory_utilization kv_cache_memory_bytes "
         "num_gpu_blocks_override prefix_caching_hash_algo",
         "parallel_config.": "_api_process_count _api_process_rank _coord_store_port "
+        # Set with `numa_bind` where vLLM binds itself; it places host memory alone.
+        "_numa_bind_auto "
         "_data_parallel_master_port_list all2all_backend assigned_physical_gpu_ids "
         "data_parallel_backend data_parallel_master_ip data_parallel_master_port "
         "data_parallel_rank data_parallel_rank_local data_parallel_rpc_port "
