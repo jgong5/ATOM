@@ -18,7 +18,9 @@ SLOW = COMMAND.replace("import json,", "import time, json,").replace(
 
 
 @pytest.mark.parametrize("trace", [True, False])
-def test_a_trace_runs_command_gets_longer_to_leave_than_wait_s(tmp_path, trace):
+def test_a_trace_runs_command_gets_longer_to_leave_than_wait_s(
+    tmp_path, trace, request
+):
     """With WAIT_S at 1 s, the command leaving 3 s after SIGTERM is waited for
     when its OUT holds a trace run's `trace` directory, and refused when not."""
     assert SLOW.count("time.sleep(3)") == 1 and "import time" in SLOW
@@ -27,6 +29,9 @@ def test_a_trace_runs_command_gets_longer_to_leave_than_wait_s(tmp_path, trace):
         (out / "trace").mkdir()
     (tmp_path / "compass_command.py").write_text(SLOW)
     command = subprocess.Popen([sys.executable, tmp_path / "compass_command.py", out])
+    # Run last first: a stopped test ends the command and waits for it.
+    request.addfinalizer(command.wait)
+    request.addfinalizer(command.terminate)
     while not (out / "server.json").exists():
         assert command.poll() is None
         time.sleep(0.1)

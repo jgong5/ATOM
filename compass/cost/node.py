@@ -570,12 +570,18 @@ START_S = 3 * 600
 def launched(command: list, env: dict, at: Path, until) -> "Command":
     """`command` under `env`, run into `at` afresh, its output beside it in
     ``<at>.log``, and waited for until it leaves, the ``server.json`` it
-    writes in `at` names its server, or `until()` holds, at most `START_S`."""
+    writes in `at` names its server, or `until()` holds, at most `START_S`. When
+    the wait raises, as on Ctrl-C, which does not reach the command's session,
+    the command is ended first."""
     shutil.rmtree(at, ignore_errors=True)
     at.parent.mkdir(parents=True, exist_ok=True)
     server = Command(command, env, at.with_name(at.name + ".log"))
     ready = at / READY_FILE
-    server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())
+    try:
+        server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())
+    except BaseException:
+        server.end()
+        raise
     return server
 
 
