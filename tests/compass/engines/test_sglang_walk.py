@@ -214,19 +214,22 @@ def test_projection_reads_each_requests_prefix_and_extension():
     )
 
 
-def test_a_chunk_short_of_its_prompt_produces_no_output():
-    a = _req("a")
-    assert not project.batch_view(_extend([a], [0], [4], chunked=a)).produces_output
-
-
 def _terms(roofline, view) -> dict[str, float]:
     return {t.name: t.seconds for t in roofline.price(view).terms}
 
 
+def test_a_step_of_a_middle_chunk_runs_the_lm_head_on_its_last_row():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
+    a = _req("a")
+    chunk = _terms(roofline, project.batch_view(_extend([a], [0], [512], chunked=a)))
+    # The same rows cost the same, whether or not they reach their prompt's end.
+    assert chunk == _terms(roofline, project.batch_view(_extend([a], [0], [512])))
+    assert chunk["roofline.lm_head"] > 0
+
+
 def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
-    a, b = _req("a"), _req("b")
-    prefill = _terms(roofline, project.batch_view(_extend([a], [0], [512])))
+    prefill = _terms(roofline, project.batch_view(_extend([_req("a")], [0], [512])))
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
     assert prefill.keys() == {f"roofline.{k}" for k in kinds}
     assert all(s > 0 for s in prefill.values())
@@ -234,9 +237,6 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     near = _terms(roofline, project.batch_view(_decode(513)))
     far = project.batch_view(_decode(8193))
     assert near["roofline.attention"] < _terms(roofline, far)["roofline.attention"]
-    # A chunk short of its prompt samples nothing, so runs no LM head.
-    chunk = project.batch_view(_extend([b], [0], [512], chunked=b))
-    assert _terms(roofline, chunk).get("roofline.lm_head", 0) == 0
     tree = _qwen3_8b(layers=1)
     tree.model.extra = _cls(L + "mystery.Mystery")()
     with pytest.raises(CostRefused, match="Mystery at model.extra"):

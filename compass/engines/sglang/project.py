@@ -5,8 +5,9 @@
 
 A decode batch states each request's length with the token it decodes, an
 extend batch each request's cached prefix and the tokens it extends by; a
-mixed batch's decoding requests extend by one. Every request samples a token
-but the one whose prefill the batch chunks.
+mixed batch's decoding requests extend by one. The LM head runs on every
+request's last row, that of the one whose prefill the batch chunks too, though
+SGLang drops its token.
 
 A decode batch runs at the size of the CUDA graph it replays, the smallest
 `DecodeCudaGraphRunner` captured that holds it, and eagerly past the largest;
@@ -28,6 +29,4 @@ def batch_view(batch, graphs=()) -> BatchView:
         RequestShape(n, p + n, decode=id(r) in decoding)
         for r, p, n in zip(batch.reqs, batch.prefix_lens, batch.extend_lens)
     )
-    return BatchView(
-        rows, produces_output=any(r is not batch.chunked_req for r in batch.reqs)
-    )
+    return BatchView(rows, produces_output=True)
