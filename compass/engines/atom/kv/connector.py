@@ -2439,4 +2439,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             floor = min(min((job.next_ask() for job, *_ in left), default=now), now) - SERVE_HORIZON_S
             self._wspans.forget_before(floor)
             if getattr(self, "_nic", None) is not None:
+                if floor > self._nic.tl:  # NOTICE_AT_DONE: the fluid runs on from tl, through what this forgets
+                    self._stop_new = -math.inf
                 self._nic.forget_before(floor)
