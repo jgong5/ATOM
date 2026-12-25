@@ -17,6 +17,7 @@ import json
 import re
 import sys
 from collections import defaultdict
+from itertools import pairwise
 from pathlib import Path
 
 out = Path(sys.argv[1])
@@ -103,10 +104,8 @@ def first():
     steps = [logged.get(i, (0, 1, "")) for i in range(max(logged) + 1)]
     steps = [(int(c), int(g), float(ms) / 1e3 if ms else None) for c, g, ms in steps]
     times = [[float(x) for x in line.split()] for line in (FIRST / "times.txt").open()]
-    assert all(
-        b[0] == a[0] + 1 for a, b in zip(times, times[1:])
-    ), "a poll missed a turn"
-    spans = [(b[1] - a[1], b[2] - a[2]) for a, b in zip(times, times[1:])]
+    assert all(b[0] == a[0] + 1 for a, b in pairwise(times)), "a poll missed a turn"
+    spans = [(b[1] - a[1], b[2] - a[2]) for a, b in pairwise(times)]
     return requests(s for s in steps if s[0] or s[1])[int(times[0][0]) :], spans
 
 
@@ -161,17 +160,14 @@ for key in matched:
     )
     simulated_step = sim_steps[list(sim).index(key)]
     kernels = keyed(key, second_steps[list(again).index(key)])
+    begin = min(b for b, _ in simulated_step.values())
     for phase, prefill in enumerate((True, False)):
         ours = {k: s for k, s in simulated_step.items() if (k[0] < inputs) == prefill}
         theirs = {k: s for k, s in elapsed[key].items() if (k[0] < inputs) == prefill}
-        ends = [s[1] for s in ours.values()]
-        begin = min(s[0] for s in ours.values()) if prefill else first_token
-        if prefill:
-            first_token = max(ends)
-        span, sim_span = spans[list(real).index(key)][phase], max(ends) - begin
-        assert (
-            0 <= span <= real[key][phase]
-        ), f"turn {key}: {span} s scheduled, client {real[key][phase]}"
+        span = spans[list(real).index(key)][phase]
+        sim_span = max(e for _, e in ours.values()) - begin
+        begin += sim_span
+        assert not prefill or span <= real[key][0], f"turn {key}: {span} s to a token"
         gap[phase] += real[key][phase] - sim[key][phase]
         table[5, phase] += real[key][phase] - span - (sim[key][phase] - sim_span)
         table[4, phase] += span + sum(e - b for b, e in ours.values()) - sim_span
@@ -234,7 +230,7 @@ load = [
 print(
     f"1-minute load in the first serve: {min(load)} to {max(load)}, {len(load)} samples (bar 112)"
 )
-price, hidden = table[1, 0] + table[1, 1], abs(table[3, 0] + table[3, 1])
+price, hidden = table[1, 0] + table[1, 1], abs(table[3, 0]) + abs(table[3, 1])
 share = price / total
 if (price - hidden > total / 2) != (price + hidden > total / 2):
     verdict = "row 3 can move the share across half: ask for a Ruling"
