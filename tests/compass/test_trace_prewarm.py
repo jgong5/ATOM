@@ -79,6 +79,7 @@ def stood_in(tmp_path, monkeypatch):
     """The server's config and the run's lazy trace stood in, each trace
     recorded; the store and its lookup are the real ones."""
     config = deployment(tmp_path, max_num_seqs=8, max_num_batched_tokens=64).config
+    config.hf_config.architectures = ["Qwen3ForCausalLM"]  # which a key names
     monkeypatch.setattr(drive_run, "_config", lambda atom_args, arch=None: config)
     traced = []
     monkeypatch.setattr(
