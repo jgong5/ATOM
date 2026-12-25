@@ -32,6 +32,9 @@ FLAGS=(--op-graph --device mi355x --ptl disabled --store "$S" --on-refusal "${ON
 POWN=()
 # P_MONO: P's ATOM_MONO_ENABLE (the reals' P ran 0), D keeps ENGINE_ENV's
 [ -z "${P_MONO:-}" ] || POWN+=(--env "ATOM_MONO_ENABLE=$P_MONO")
+# P_ENV: more of P's own variables, KEY=VALUE pairs space-separated (#5384's delayer what-if:
+# ATOM_ENABLE_PREFILL_DELAYER=0 ATOM_DP_IDLE_WHEN_BLOCKED=0)
+for kv in ${P_ENV:-}; do POWN+=(--env "$kv"); done
 if [ -n "${STORE_ENTRY:-}" ]; then
     FLAGS+=(--mooncake-store "$STORE_ENTRY")
     # LP mooncake_store plays the master: the addresses are the config's, and nothing listens there
