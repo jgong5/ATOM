@@ -113,8 +113,6 @@ docker run --rm --ulimit nofile=65536:65536 -e ATOMESH_VERSION -e ATOMESH_COMMIT
 unzip <dir>/*.whl -d <dir>/whl && chmod +x <dir>/whl/atomesh-*.data/scripts/atomesh
 ```
 
-`mvp_compare.sh` does not take `pd`.
-
 ## `mvp_compare.sh vllm|sglang tp1|tp2|dp2`
 
 ```
@@ -133,13 +131,20 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 `compass_harness` are uninstalled from it, so neither the engine nor aiperf
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker, the clock and a warm-up: before aiperf starts, the
-real SGLang server gets three short requests per DP rank, which build its attention
-kernels (about two minutes in a new container) and the Triton kernels that copy
-KV slot indices, and load the PyTorch kernels that sample with `top_k` and `top_p`:
-sort, clamp, min, max, bitwise and scatter. The metrics are the ones
+sides differ only in the worker, the clock and SGLang's warm-up. The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
+
+Before aiperf starts, the real SGLang server is warmed; the real vLLM server is not.
+A pass sends three short prompts, two of them the same, and one of over 8192 tokens,
+each once per DP rank. They build SGLang's attention kernels (about two minutes in a
+new container) and the Triton kernels that copy KV slot indices, and load the kernel
+that copies the inputs of a prefill past 8192 tokens and the PyTorch kernels that
+sample with `top_k` and `top_p`: sort, clamp, min, max, bitwise and scatter. Passes
+repeat until the server's log shows, for each DP rank, a prefill of over 8192 new
+tokens, one of a single new token (a repeated prompt), and copies that start at an
+even and at an odd place of its list of free KV slots. After 20 passes without them
+the run fails.
 
 `MODEL` is Qwen3-8B's directory with its weights. Its `config.json` must state
 a rope that covers the servers' 262144 tokens, such as YaRN at factor 8 over
@@ -150,6 +155,90 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 `DURATION_S` and `WAIT_S` are `mvp.sh`'s. `OUT` (default a new temporary
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
+
+### `mvp_compare.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
+
+```
+GPUS=0,1,2,3 ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp_compare.sh vllm pd
+GPUS=0,1,2 ATOMESH=<atomesh> MODEL=... TRACES=... scripts/compass/acceptance/mvp_compare.sh sglang pd dp1dp2
+```
+
+The same comparison of `mvp.sh`'s prefill and decode servers behind atomesh.
+Without the third argument the four layouts run in turn, each into
+`OUT/<layout>` and with its own table and `MVP_COMPARE_RC` line, and the script
+exits 0 only when all four do. The real servers take `mvp.sh`'s flags for the
+layout without the simulated worker, and the real vLLM pair moves its KV by
+MoRI-IO's RDMA read. The real SGLang decode server also takes
+`--mem-fraction-static 0.75`: its default KV pool leaves an MI308X too little
+memory to start at TP2.
+
+`GPUS` names prefill's GPUs, then decode's: two for `tp1`, three for `dp1dp2`,
+four for `tp2`, `dp2` or all four layouts. The two servers share none, and GPUs
+past a layout's count stay idle. `ATOMESH` is `mvp.sh`'s.
+
+The real pair's container is `<MVP_CONTAINER>_pd_gpu`, apart from the one of
+the other configs since it also takes the host's network and IPC,
+`/dev/infiniband`, `IPC_LOCK` and unlimited locked memory. One already present
+is reused as it is: remove it after a change to `MVP_RUN_ARGS` or to the
+engine's `compass` branch.
+
+The real pair of either engine is warmed before aiperf starts, so that no kernel is
+built in a measured request. The passes go through atomesh, each prompt once per DP
+rank of the server that has more, and end by the engine's own check, or fail the
+run after 20:
+
+- SGLang's pair takes the prompts above, and the check above reads the prefill
+  server's log. Nothing checks which decode rank took a prompt.
+- vLLM's pair takes the three short prompts and one for each kernel its attention
+  builds by context length. On both servers, each DP rank's count of prompt tokens
+  must grow in one pass by the length of all the prompts together. The count names
+  no prompt: a rank that missed some and took others of the same total length twice
+  passes.
+
+No chat prompt starts with a warm-up prompt, so none is a prefix hit of one.
+
+A server or router that leaves before the pair is up fails the run, which names
+it and its exit code. One that hangs, as vLLM does on a port already taken,
+fails it after `WAIT_S`, named too.
+
+**What a host needs to serve** goes in two word lists, which every config takes:
+
+- `MVP_RUN_ARGS`, added to `docker run` when a container is made, such as
+  the mount of a NIC's user-space driver or an environment variable;
+- `MVP_SERVER_ARGS`, added to the real servers' flags alone, after the script's
+  own.
+
+For example, some NICs register no memory region that spans two of the GPU's
+allocation blocks, and split a transfer only when told to. There a vLLM pair
+needs a KV pool that fits one block, and MoRI-IO's chunking:
+
+```
+export MVP_RUN_ARGS="-v <driver file>:<driver file>:ro -v <driver library>:<its path in the image>:ro \
+  -e MORI_IO_ENABLE_CHUNKING=1 -e MORI_IO_CHUNK_BYTES=8192 -e MORI_IO_MAX_CHUNKS=4096 \
+  -e PYTORCH_ALLOC_CONF=roundup_power2_divisions:2"
+export MVP_SERVER_ARGS="--kv-cache-memory-bytes 17179869184 --max-model-len 114688"
+```
+
+The simulated pair keeps `mvp.sh`'s KV pool and context whatever
+`MVP_SERVER_ARGS` says. That is a fair comparison only while the load fits both
+pools: at the default `SESSIONS` and `DURATION_S` the requests take about 89
+thousand tokens together, and the 16 GiB above hold 116 thousand at TP1.
+
+The real SGLang pair needs neither list. It moves its KV by Mooncake, which
+copies between two GPUs of one host by HIP and sends the small host buffers by
+TCP; each server's log says `HIP transport installed for intra-node GPU P2P`.
+Where Mooncake finds a NIC it takes RDMA for the host buffers, and some NICs'
+drivers refuse its queue pairs: leave such a driver out of `MVP_RUN_ARGS` for
+SGLang, and the log says `Found 0 HCAs`. Should the HIP copies fail,
+`MVP_RUN_ARGS="-e MC_FORCE_TCP=1"` sends everything by TCP.
+
+At `dp2` the real SGLang prefill server needs a fix that v1.0.0 lacks and v1.0.1
+has: without it, the requests its second DP rank takes fail with HTTP 500.
+`mvp_env.sh` installs it from the `compass` branch of `jgong5/sglang`, so a container
+made before that branch had it must be removed and made again. The other three
+layouts do not need it. At `dp1dp2` the prefill server also sees decode's GPUs,
+after its own, and uses only its own: HIP lets a process open the second GPU's KV
+pool only when it sees two GPUs.
 
 ## `engine_tests.sh`
 
