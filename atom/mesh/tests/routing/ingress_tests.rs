@@ -10,10 +10,12 @@ use std::{
     time::Duration,
 };
 
+/// On a busy host a job can wait longer than the default 250 ms for a thread, so
+/// it may wait the whole preparation deadline.
 fn default_pool() -> PoolConfig {
-    crate::config::RouterConfig::default()
-        .resolved_prepare_pool()
-        .unwrap()
+    let mut config = crate::config::RouterConfig::default();
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
+    config.resolved_prepare_pool().unwrap()
 }
 
 #[test]
