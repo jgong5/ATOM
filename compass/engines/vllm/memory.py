@@ -164,25 +164,33 @@ def environment(idle) -> dict:
     return {n: now[n] for n in default if n not in idle and now[n] != default[n]}
 
 
-def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
-    """The key of the readings of `model`, built under `vllm_config`, at
-    `widths` on `platform`; refused, by name, where the start sets anything that
-    may change what vLLM profiles and that the key does not state."""
-    mc, cc = vllm_config.model_config, vllm_config.cache_config
-    pc, sc = vllm_config.parallel_config, vllm_config.scheduler_config
-    idle = EAGER_IDLE if mc.enforce_eager else set()
+def settings(vllm_config) -> tuple[bool, dict]:
+    """Whether the KV cache is extensible, and the `COMPILED` settings off their
+    default of a start that is not eager, by dotted name; refused, by name, where
+    the start sets anything else that is not in `READ_OR_IDLE`."""
+    eager = vllm_config.model_config.enforce_eager
+    idle = EAGER_IDLE if eager else set()
     moved = dict(_moved(vllm_config, READ_OR_IDLE | idle))
     extensible = moved.pop("cache_config.enable_extensible_kv_cache", False)
     compiled = {}
-    if not mc.enforce_eager:
+    if not eager:
         compiled = {n: moved.pop(n) for n in list(moved) if n.startswith(COMPILED)}
         compiled.pop("compilation_config.mode", None)  # stated by its name
     if moved:
         raise ValueError(
             f"{', '.join(moved)}: not at vLLM's default, which may change the "
-            "memory vLLM profiles, and no field of the memory readings' key states "
-            "it; start vLLM without it"
+            "memory vLLM profiles or a step's time, and no field of the memory "
+            "readings' key states it; start vLLM without it"
         )
+    return extensible, compiled
+
+
+def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
+    """The key of the readings of `model`, built under `vllm_config`, at
+    `widths` on `platform`; refused where `settings` refuses the start."""
+    mc, cc = vllm_config.model_config, vllm_config.cache_config
+    pc, sc = vllm_config.parallel_config, vllm_config.scheduler_config
+    extensible, compiled = settings(vllm_config)
     attention = {
         m.get_attn_backend().get_name()
         for m in model.modules()

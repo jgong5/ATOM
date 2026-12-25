@@ -83,7 +83,8 @@ measured on another deployment, named by the fields that differ, a run file whos
 backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
-with a layer the step roofline does not match, named by its class. The
+with a layer the step roofline does not match, named by its class. It also refuses
+`VLLM_BATCH_INVARIANT=1`, which swaps kernels, and each setting the memory readings' key does. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry the renderer's jobs would not
@@ -106,14 +107,15 @@ grows by. The command refuses a GPU
 another process holds memory of, before the start or after it, a KV cache size vLLM did
 not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback).
 
-The command and the simulated worker also refuse, by name, a start with any vLLM
+The command and the simulated worker, with `--kv-cache-memory-bytes` or without, also
+refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
 until it is listed.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so a start that sets one, `VLLM_BATCH_INVARIANT=1` for example, is
+off its default, so a start that sets one, `VLLM_ROCM_USE_AITER=1` for example, is
 refused by that name against readings taken without it, and the other way round.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the

@@ -5,7 +5,6 @@
 into a member, the entry a simulated rank takes by its key, and what the
 measuring worker, loaded over stand-ins for vLLM's, refuses."""
 
-import dataclasses
 import functools
 import importlib.util
 import json
@@ -15,12 +14,10 @@ import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
-from typing import Any
 
-import pydantic
 import pytest
 import torch
-from test_vllm_runner import MACHINE, VLLM, runner  # noqa: F401  (a fixture)
+from test_vllm_runner import MACHINE, VLLM, runner, settings  # noqa: F401  (a fixture)
 from torch import nn
 
 from compass.cost.artifacts import ArtifactRefusal
@@ -54,29 +51,6 @@ class Model(nn.Linear):
 
 MODEL = Model()
 LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
-
-
-#: The fields of `config` that vLLM fills in and a start cannot set.
-FILLED = {
-    "resolved_gpu_memory_utilization",
-    "static_forward_context",
-    "word_embeddings_untied_by_checkpoint",
-}
-
-
-def settings(**values):
-    """A config object of the kind vLLM's are, `values` its fields' defaults."""
-    fields = [
-        (
-            name,
-            Any,
-            dataclasses.field(
-                default_factory=lambda value=value: value, init=name not in FILLED
-            ),
-        )
-        for name, value in values.items()
-    ]
-    return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
 
 
 def config(
