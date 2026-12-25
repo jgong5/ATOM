@@ -515,20 +515,37 @@ def _either(counts) -> str:
 def interpolate(points: dict, at: tuple, dims):
     """The time at `at` over `points`, {coordinates: (ns, kernels)}, and the
     kernels it was priced from, multilinear over `dims` in order."""
-    if not dims:
+    return _interpolate(levels(points), at, dims)
+
+
+def levels(points: dict):
+    """`points`, {coordinates: value}, as nested levels: at no coordinates the
+    value, else the first coordinate's values in order and, by each, the level
+    of the points that hold it, their coordinates less it."""
+    if () in points:
         return points[()]
-    x, values = at[0], sorted({c[0] for c in points})
-    lo = max((v for v in values if v <= x), default=None)
-    hi = min((v for v in values if v >= x), default=None)
+    by: dict = {}
+    for c, p in points.items():
+        by.setdefault(c[0], {})[c[1:]] = p
+    return sorted(by), {v: levels(line) for v, line in by.items()}
+
+
+def _interpolate(level, at: tuple, dims):
+    """`interpolate` over a family's `levels`."""
+    if not dims:
+        return level
+    (values, lines), x = level, at[0]
+    i, j = bisect.bisect_right(values, x), bisect.bisect_left(values, x)
+    lo = values[i - 1] if i and values[i - 1] <= x else None
+    hi = values[j] if j < len(values) and values[j] >= x else None
     if lo is None or hi is None:
         raise Declined(
             f"{dims[0]} = {x} is outside the measured {values[0]} to {values[-1]}"
         )
     ends = []
     for v in sorted({lo, hi}):
-        line = {c[1:]: p for c, p in points.items() if c[0] == v}
         try:
-            ends.append(interpolate(line, at[1:], dims[1:]))
+            ends.append(_interpolate(lines[v], at[1:], dims[1:]))
         except Declined as why:
             raise Declined(f"at {dims[0]} = {v}, {why}") from None
     if len(ends) == 1:
@@ -673,6 +690,8 @@ class PriceList(CostSource):
         self._lookup = functools.lru_cache(maxsize=1 << 14)(self._lookup)
         self._term = functools.lru_cache(maxsize=1 << 14)(self._term)
         self._table = functools.cache(self._table)
+        self._levels = functools.cache(self._levels)
+        self._gaps = functools.cache(self._gaps)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
         # By leaf object and rows, each entry holding its leaf so its id names it alone
@@ -817,6 +836,22 @@ class PriceList(CostSource):
         points = {tuple(c): (ns, k) for c, ns, k in f["points"]}
         return points, [sorted({c[i] for c in points}) for i in range(len(f["dims"]))]
 
+    def _levels(self, name: str):
+        """A family's points as `levels`, which `_at` interpolates over."""
+        return levels(self._table(name)[0])
+
+    def _gaps(self, name: str) -> tuple[dict, list[set]]:
+        """A family's declined gaps, each its place in the fit's list, its
+        low, high, reason and other coordinates, by its dimension's index and
+        those coordinates, which `held_out` writes one per other dimension;
+        and each dimension's measured values."""
+        f, (_, axes) = self.params["families"][name], self._table(name)
+        gaps: dict = {}
+        for n, (dim, rest, lo, hi, why) in enumerate(f.get("declined", ())):
+            key = f["dims"].index(dim), tuple(rest)
+            gaps.setdefault(key, []).append((n, lo, hi, why, rest))
+        return gaps, [set(a) for a in axes]
+
     def _index(self, name: str) -> dict:
         """Per leading coordinates of a family's points, the values its next
         dimension takes there, in order."""
@@ -865,18 +900,24 @@ class PriceList(CostSource):
     def _at(self, name: str, at: tuple):
         """`interpolate` at `at`, declining inside a gap the fit declined:
         one along a dimension `at` lies inside off its measured values, whose
-        other coordinates are `at`'s, or a value bracketing it."""
+        other coordinates are `at`'s, or a value bracketing it; of several,
+        the first the fit lists. It reads only the gaps at those coordinates."""
 
-        f, (points, axes) = self.params["families"][name], self._table(name)
-        dims = f["dims"]
-        near = self._near(name, at)
-        for dim, rest, lo, hi, why in f.get("declined", ()):
-            i = dims.index(dim)
-            others = [near[j] for j in range(len(dims)) if j != i]
-            between = lo < at[i] < hi and at[i] not in axes[i]
-            if between and all(r in o for r, o in zip(rest, others)):
-                where = "".join(
-                    f" at {d} = {r}" for d, r in zip(dims[:i] + dims[i + 1 :], rest)
-                )
-                raise Declined(f"the fit declined {dim}{where}: {why}")
-        return interpolate(points, at, dims)
+        dims, (gaps, measured) = self.params["families"][name]["dims"], self._gaps(name)
+        near, first = None, None
+        for i, x in enumerate(at):
+            if not gaps or x in measured[i]:
+                continue
+            if near is None:
+                near = self._near(name, at)
+            for others in itertools.product(*near[:i], *near[i + 1 :]):
+                for n, lo, hi, why, rest in gaps.get((i, others), ()):
+                    if lo < x < hi and (first is None or n < first[0]):
+                        first = n, i, why, rest
+        if first is not None:
+            _, i, why, rest = first
+            where = "".join(
+                f" at {d} = {r}" for d, r in zip(dims[:i] + dims[i + 1 :], rest)
+            )
+            raise Declined(f"the fit declined {dims[i]}{where}: {why}")
+        return _interpolate(self._levels(name), at, dims)
