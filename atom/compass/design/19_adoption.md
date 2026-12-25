@@ -1004,14 +1004,16 @@ Ruling's items and #5247's acceptance items each step serves.
                 \                                     /
                  bounds.MARGINS, each with its worst case and report
                                     |
- Store entries at worlds 1 and 2, and for the forms of P TP1.PP2, TP2.PP2 and TP4
-   (#5747): P records on a perf node under gpool, fit_offload on CPU
+ Store entries at worlds 1 and 2: P records on a perf node under gpool, fit_offload on CPU
                                     |
  the recipe: rr2's three settings, by Ruling (c) on #5530: Store 4 x 400 GiB,
    chunked transfer off (ATOM_PD_EARLY_HANDOFF=0 on the prefill), prefill
    --max-num-seqs 24; #5530's 3,600 s window check on both layouts
  the case's spaces carry it at the case's head (#5284), with its prefill
    layouts' memory readings at --max-num-seqs 24 (#5578)                         item 1
+                                    |
+ Store entries for the forms of P TP1.PP2, TP2.PP2 and TP4 on that recipe (#5747),
+   recorded and fitted as above; the spaces name each layout's entry (#5748)
                                     |
  compass advice ROOF_SPACE ROOF_OUT        (backend step_roofline, c = 64, CPU, #5287)
    the cell's walk and last line on the roofline                                 A1, A5
@@ -4544,9 +4546,9 @@ last start ends; fits, simulations and searches run on the functional-test node'
 |---|---|---|---|
 | V1 | `bound.py --law` over every calibrated law with records present; `MARGINS`' roofline margin set with its report, a one-line PR | none | V1's law beside the roofline |
 | V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop, estimate and stability margins set with the report, s at least 0.19, a one-line PR | none | V2's report |
-| The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them; by the [Ruling on #5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8037446844), #5747's three form entries the same way (D140.2) | a whole perf node a world, about 3 h each; #5747's a node a form, within its 110 GPU-hour cap | none to record; the Store entry by world or layout to use them |
+| The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them; by the [Ruling on #5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8037446844), #5747's three form entries the same way on the case's recipe (D140.2) | a whole perf node a world, about 3 h each; #5747's a node a form, within its 110 GPU-hour cap | none to record but #5747's, the recipe; the Store entry by world, and #5748's by layout, to use them |
 | The recipe | #5530: `rr2`'s three settings by [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794), its 3,600 s window check on the 8-GPU 1P1D, P TP1.PP4 beside D TP4.ICP and beside D DEP4; #5284 puts the three in the case's two spaces and pins the case's head; #5578 measures there the readings of the case's prefill layouts at `--max-num-seqs` 24 | one memory reading of P TP1.PP4 at `--max-num-seqs` 24, a 4-GPU functional lease ([Ruling (auto) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7988697592)); #5578's readings, one functional node, about 16 GPU-hours leased | the case's two spaces (PR #5525); #5578 the case's head |
-| The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world, the side-pair config and the settled recipe, one with `backend: step_roofline`; at the case's head, that one's search to its last line (ROOF_OUT), its spot check, and its ranking of what the bounds leave by roofline throughput per GPU (#5287) | none | the bounded walk, the cell's lines, the Store entry by world, V2, the Store entries, the recipe |
+| The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world and by prefill layout, the side-pair config and the settled recipe, one with `backend: step_roofline`; at the case's head, that one's search to its last line (ROOF_OUT), its spot check, and its ranking of what the bounds leave by roofline throughput per GPU (#5287) | none | the bounded walk, the cell's lines, the Store entry by world, #5748's by layout, V2, the Store entries, the recipe |
 | The calibrations | #5579: #5285's laws moved out of the case's store; the pairs the ranking's top-ranked deployments use calibrated anew on the case's recipe by their `pair/calibrate.sh` commands, two records a side (#5576), fits on CPU, each law passing the reuse check, each law's V1 line; no other layout calibrated | the pairs' recordings on pit2's perf nodes, a whole node a pair, 30 to 60 GPU-hours apart from the loop's; past 60, a ruling request | V1, the roofline search's ranking, #5576 |
 | The comparison search | #5286: the case's step-linear search with `--roofline ROOF_OUT` on #5579's laws to its last line; each other layout lacking a law bounded out with its bound or named open with its pair's command, not calibrated; its pick, for the report | none | the roofline search, the calibrations |
 | The real-run loop | #5288: the ranking's highest run for real, seed 42, at the placement its cell line printed, `deploy.sh OUT record` then `client.sh` at c = 64 for the space's window; each deployment below R* by roofline throughput per GPU, or past 7 s by roofline TTFT p90, dropped; each skip against B* whose bound is above R* re-entered; until none is left | at most 6 runs and 90 GPU-hours, one lease a run, about 1.75 h each; past either cap, a ruling request | the roofline search |
