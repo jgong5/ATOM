@@ -91,6 +91,10 @@ entry serves every fraction. The servers of a prefill-decode run take the entrie
 their widths. The key states no environment variable: measure with the environment the
 run stands for, `PYTORCH_CUDA_ALLOC_CONF` and SGLang's own variables included.
 
+`scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
+Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
+`compass/engines/vllm/README.md` describes.
+
 ## The simulated serve
 
 A run serves TP and DP over one pipeline stage with no drafter: it refuses

@@ -1,0 +1,29 @@
+{
+ "key": {
+  "decode_context_parallel_size": 1,
+  "device": "MI308X gfx942",
+  "dp": 1,
+  "enable_dp_attention": false,
+  "enable_expert_parallel": false,
+  "engine_config": "{\"engine\": \"sglang\"}",
+  "model": "sha256:98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803",
+  "pcp": 1,
+  "pp": 1,
+  "ptl": "disabled",
+  "software_stack": "rocm 7.2.4 / aiter 0.1.29.dev156+g581579ab5.d20261201 / rccl 2.27.7",
+  "torch": "2.11.0+rocm7.2",
+  "tp": 1
+ },
+ "members": {
+  "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json": {
+   "activation_bytes": 0,
+   "allocator_retained_after_load_bytes": 99915776,
+   "capacity_bytes": 206141652992,
+   "cudagraph_pool_bytes": null,
+   "driver_and_collective_reserve_bytes": 614465536,
+   "persistent_forward_buffer_bytes": 0,
+   "record": "sha256:c4afb78bcc7fb59f8e18596801fa8ddca2cfeb4c9a383242ceaac40f27d1434b",
+   "warmup_tokens": 0
+  }
+ }
+}

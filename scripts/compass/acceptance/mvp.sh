@@ -22,13 +22,13 @@
 # Runs on the docker host. The container is MVP_CONTAINER (default
 # compass_mvp_<engine>), made by mvp_env.sh when absent; one present must
 # import compass and compass_harness from this tree. The run file is roofline_nogpu.sh's, from
-# roofline_nogpu/mi308x.json and roofline_nogpu/readings.json, for the engine;
-# vLLM's carries instead the readings measured on vLLM at each server's width,
-# mvp_vllm/<width>.json, and under pd mvp_vllm/<width>_pd.json.
+# roofline_nogpu/mi308x.json, for the engine, with the readings measured on the
+# engine at each server's width, mvp_<engine>/<width>.json; vLLM's of a pd server
+# are mvp_vllm/<width>_pd.json.
 #
 # Takes MODEL (Qwen3-8B's directory; its config.json and tokenizer are copied
-# in, no weights; for vLLM the config.json mvp_vllm was measured with, see the
-# vLLM README), TRACES (cc-traces-256k's traces.jsonl), SESSIONS (default
+# in, no weights; the config.json must be the one the readings were measured
+# with, see the vLLM README), TRACES (cc-traces-256k's traces.jsonl), SESSIONS (default
 # 1), DURATION_S (aiperf's --benchmark-duration, default 60), WAIT_S (seconds
 # a server has to start, aiperf has past DURATION_S, and each process to leave
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
@@ -118,25 +118,22 @@ tar -C "$MODEL" --exclude='*.safetensors' --exclude='*.bin' --exclude='*.pt' --e
 head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$name" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 
-# SGLang's readings are ATOM's at TP1; vLLM's are its own, a file per width.
-readings=("$here/roofline_nogpu/readings.json")
-if [ "$engine" = vllm ]; then
-    readings=()
-    for side in "${sides[@]}"; do
-        file=$here/mvp_vllm/$side$([ "$config" != pd ] || echo _pd).json
-        [[ " ${readings[*]} " == *" $file "* ]] || readings+=("$file")
-    done
-fi
-docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$engine" "$tp" "$work/run.json" \
+# The engine's own readings, a file per width: vLLM's under pd are apart.
+readings=() pair=
+[ "$engine $config" != "vllm pd" ] || pair=_pd
+for side in "${sides[@]}"; do
+    file=$here/mvp_$engine/$side$pair.json
+    [[ " ${readings[*]} " == *" $file "* ]] || readings+=("$file")
+done
+docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$engine" "$work/run.json" \
     "${#dps[@]}" "${dps[@]}" "${readings[@]}" <<'EOF'
 import json, sys, tempfile
 
 from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
-from compass.cost.artifacts.naming import Topology, member_name
 from compass.cost.spec.fit_device import assumed_entry
 from compass.cost.spec.layers import composed, datasheet
 
-template, engine, tp, out, sides, *rest = sys.argv[1:]
+template, engine, out, sides, *rest = sys.argv[1:]
 dps, readings = rest[: int(sides)], rest[int(sides) :]
 spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
@@ -149,12 +146,6 @@ for held in carried:
     if held["key"]["device"] != platform["device"]:
         sys.exit(f"mvp: {held['law']} was measured on {held['key']['device']}, not {platform['device']}")
     held["key"] |= platform
-if engine != "vllm":
-    # The readings are TP1's; each rank of a wider serve, or of a pair's servers,
-    # takes a copy of them.
-    (member,) = carried[0]["members"].values()
-    ranks = [r for dp in dps for r in Topology(dp=int(dp), tp=int(tp)).ranks()]
-    carried[0]["members"] = {member_name("readings", r, "json"): member for r in ranks}
 spec |= {
     "engine": engine,
     # Neither adapter writes a run summary to mark a refused step in.
