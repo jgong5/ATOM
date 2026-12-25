@@ -2,12 +2,13 @@
 """`compass trace prewarm`: earlier simulated runs' step shapes that their store
 holds no op graph at, traced ahead of the next run.
 
-    compass trace prewarm RUN_DIR... [--jobs N]
+    compass trace prewarm RUN_DIR... [--jobs N] [--store S]
 
 Each RUN_DIR is the `--out` of an op-graph `compass run` that ended, so it
 holds its run file, its `run.json` and its step records; every RUN_DIR names
 one store, one set of ATOM arguments and one device, and anything else
-refuses. Its shapes are its steps', as the op-level backend prices them
+refuses. The graphs go into that store, or into `--store`'s, for a run on
+another store. Its shapes are its steps', as the op-level backend prices them
 (`capture.population_shapes`). A shape the store holds a graph at, by the key
 a run's lookup reads (`forward.structure`, `capture.lookup`), is held; each
 other is traced as a run's lookup traces it lazily (`run._trace`): alone, in
@@ -110,10 +111,12 @@ def main(argv: list[str]) -> None:
     p = argparse.ArgumentParser(prog="compass trace prewarm", description=__doc__)
     p.add_argument("runs", nargs="+", help="an ended op-graph `compass run --out`")
     p.add_argument("--jobs", type=int, default=1, help="processes tracing at once")
+    p.add_argument("--store", help="the store to fill, by default the runs' own")
     args = p.parse_args(argv)
     if args.jobs < 1:
         p.error("--jobs: at least 1")
     run = _run_file(args.runs)
+    run["store"] = args.store or run["store"]
     if why := _env_refusal(args.runs):
         raise ValueError(why)
     began = time.monotonic()
