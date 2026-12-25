@@ -21,7 +21,8 @@ busy samples in on-path LP work):
   clock_lp      the LP side of each other call (bucket clock)
 Disjoint by construction, so they add. Structural, each an alternative to some of the above, not added to them:
   pp_merge      the P pipeline (head and stages) as one process: transport, ca, settle waits and clock_lp of every
-                P-pipeline hop, silent ones whole
+                P-pipeline hop, and the stages' silent hops whole (no stage LP of its own to wake); the head's
+                silent polls stay
   concurrency   every LP beside the others: the window's wall floors at the busiest role's LP work (all of it, on
                 the path or not, less the three hot spots) or the authority's serve, whichever is larger
 
@@ -97,26 +98,26 @@ def savings(J):
                 m["silent"] -= sum(b.get(bk, 0.0) for bk in HOT.values())
             else:
                 m["clock_lp"] += b.get("clock", 0.0)
-                if role in PIPE:
-                    m["pp_merge"] += b.get("clock", 0.0)
+            if role in PIPE and not (silent and role != "P head"):
+                m["pp_merge"] += b.get("clock", 0.0)
         for key, seg in J["path_rs"].items():
             p, role, silent = key.split("|")
             if p != ph:
                 continue
+            comm = (
+                seg["ca_serve"] + seg["ca_queue"] + seg["transport"] + seg["msg_wait"]
+            )
+            if role in PIPE:  # one process: no socket or authority between its parts
+                m["pp_merge"] += comm
+                if (
+                    silent == "True" and role != "P head"
+                ):  # and no stage of its own to wake
+                    m["pp_merge"] += seg["lp_work"]
             if silent == "True":
                 m["silent"] += sum(seg.values())
-                if role in PIPE:
-                    m["pp_merge"] += sum(seg.values())
                 continue
             m["ca"] += seg["ca_serve"] + seg["ca_queue"]
             m["transport"] += seg["transport"] + seg["msg_wait"]
-            if role in PIPE:
-                m["pp_merge"] += (
-                    seg["ca_serve"]
-                    + seg["ca_queue"]
-                    + seg["transport"]
-                    + seg["msg_wait"]
-                )
         wall = J["wall"][ph]
         hot = {r: 0.0 for r in J["lp_total"][ph]}
         for key, v in J["stacks"].items():
