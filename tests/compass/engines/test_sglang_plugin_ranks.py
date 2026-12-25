@@ -8,17 +8,19 @@ ranks' loads cross real zmq sockets to the controller, on channels.
 
 SGLang is in no gate image, so the modules the hooks read are stand-ins:
 `get_parallel` with the rank's coordinates, and the loads' address and shared
-memory reader.
+memory reader. The HTTP server's module is SGLang's own where it is installed.
 """
 
+import importlib.util
 import sys
 import types
+from unittest import mock
 
 import pytest
 import zmq
 
 import compass.engines
-from compass.core import clock_transport
+from compass.core import clock_transport, loop
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
@@ -143,6 +145,49 @@ def test_the_detokenizer_takes_every_rank_s_outputs(sglang, runtimes):
     assert detokenizer.recv_from_scheduler.channels == {
         "scheduler-dp0->detokenizer:output#dp0",
         "scheduler-dp1->detokenizer:output#dp1",
+    }
+
+
+class TokenizerManager:
+    def __init__(self, server_args, port_args):
+        pass
+
+
+@pytest.fixture
+def http_server(monkeypatch):
+    """SGLang's HTTP server module, its app a mock."""
+    if importlib.util.find_spec("sglang") is None:
+        server = types.SimpleNamespace(app=None, TokenizerManager=TokenizerManager)
+        entrypoints = types.SimpleNamespace(http_server=server)
+        environ = types.SimpleNamespace(envs=None)
+        monkeypatch.setitem(sys.modules, "sglang.srt.entrypoints", entrypoints)
+        monkeypatch.setitem(sys.modules, "sglang.srt.environ", environ)
+    from sglang.srt.entrypoints import http_server
+
+    monkeypatch.setattr(http_server, "app", mock.MagicMock())
+    monkeypatch.setattr(loop, "_parts", {})
+    return http_server
+
+
+@pytest.mark.parametrize(
+    "dp, request_channel",
+    [(1, "frontend->scheduler:request#dp0"), (2, "frontend->controller:request")],
+)
+def test_the_frontend_sends_its_requests_to_the_lp_that_takes_them(
+    http_server, runtimes, dp, request_channel
+):
+    manager = types.SimpleNamespace(recv_from_detokenizer=Socket())
+    init = mock.create_autospec(http_server.TokenizerManager.__init__)
+    plugin._frontend(_run(dp))(init, manager, None, PORTS)
+    init.assert_called_once_with(manager, None, PORTS)
+    (rt,) = runtimes
+    assert rt.me == LpId("frontend") and rt.started
+    channels = {a: clock.socket_channels(rt, k) for a, k in rt.endpoints.items()}
+    assert channels == {"ipc://request": (request_channel,)}
+    ranks = ["scheduler"] if dp == 1 else ["scheduler-dp0", "scheduler-dp1"]
+    assert manager.recv_from_detokenizer.channels == {
+        "detokenizer->frontend:output",
+        *(f"{lp}->frontend:reply#dp{r}" for r, lp in enumerate(ranks)),
     }
 
 
