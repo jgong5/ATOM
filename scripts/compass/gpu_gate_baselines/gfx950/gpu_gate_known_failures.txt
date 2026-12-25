@@ -5,8 +5,6 @@
 # same-sized set of *different* failures is a regression the counts cannot see.
 # Blank lines and # comments are ignored. The count here and BASE_FAILED are two
 # statements of one fact; gate_gpu.sh refuses to run if they disagree.
-tests/test_benchmark_catalog.py::test_agentic_dispatch_replay_preserves_profile[test]
-tests/test_benchmark_catalog.py::test_agentic_dispatch_replay_preserves_profile[nightly]
 tests/test_ci_gate_suites.py::test_every_file_is_classified_once
 tests/test_ci_gate_suites.py::test_a_suites_definition_covers_everything_its_pr_run_is_seen_to_use[atom-test]
 tests/test_ci_gate_suites.py::test_a_suites_definition_covers_everything_its_pr_run_is_seen_to_use[atom-sglang-test]
