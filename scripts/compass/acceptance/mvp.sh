@@ -139,6 +139,7 @@ spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
     key, document, _, where = assumed_entry(ArtifactStore(empty), "MI355X", "disabled")
 machine = composed(datasheet(spec.pop("device")), key, document, source=where)
+# The readings stand for the run's machine, whatever stack they were measured on.
 platform = keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
 carried = [json.load(open(path)) | {"law": path} for path in readings]
 for held in carried:

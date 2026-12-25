@@ -155,11 +155,11 @@ def main(argv=None) -> None:
     env = {ENV: json.dumps(told), "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu)}
     drop = (runfile.ENV, runfile.CLOCK_ENV)
     env = {k: v for k, v in os.environ.items() if k not in drop} | env
-    with node._stop_signals() as stopped, log.open("w") as out:
+    with node._stop_signals() as stopped, log.open("w") as sink:
         kfd = node._kfd()
         server = subprocess.Popen(
             ["vllm", "serve", *args.serve, "--worker-cls", WORKER],
-            stdout=out,
+            stdout=sink,
             stderr=subprocess.STDOUT,
             env=env,
             start_new_session=True,
@@ -181,10 +181,10 @@ def main(argv=None) -> None:
     if stopped or not serves:
         raise ValueError(f"the server did not start, so nothing is read; see {log}")
     held = {f.name: json.loads(f.read_text()) for f in ranks.glob("*.json")}
-    out = args.out / "readings.json"
+    entry_file = args.out / "readings.json"
     taken = entry(held, len(args.gpu), log)
-    write_whole(out, json.dumps(taken, indent=1, sort_keys=True) + "\n")
-    print(out)
+    write_whole(entry_file, json.dumps(taken, indent=1, sort_keys=True) + "\n")
+    print(entry_file)
 
 
 if __name__ == "__main__":
