@@ -106,7 +106,16 @@ def _f(x) -> str:
 
 
 def _carried(request) -> str:
-    """kind target daemon nlog nsteps first silent, from (kind, t, log, t_daemon, *extra)."""
+    """kind target daemon nlog nsteps first silent, from (kind, t, log, t_daemon, *extra); a
+    request not of that shape is left for the connection to refuse, as without the trace.
+    """
+    try:
+        return _carried_of(request)
+    except Exception:  # noqa: BLE001 - never raise where the connection would not
+        return "? - - 0 0 0 0"
+
+
+def _carried_of(request) -> str:
     kind, t, log, t_daemon, *extra = request
     nlog = len(log) if log is not None else 0
     steps = extra[0] if extra and isinstance(extra[0], (list, tuple)) else ()
@@ -119,6 +128,13 @@ def _carried(request) -> str:
 
 def _released(reply) -> str:
     """G nrel ceiling of a reply (G, released, ...)."""
+    try:
+        return _released_of(reply)
+    except Exception:  # noqa: BLE001 - a trace never ends a run
+        return "nan -1 -"
+
+
+def _released_of(reply) -> str:
     g, released = reply[0], (reply[1] if len(reply) > 1 else None)
     try:
         n = sum(len(v) for v in released.values()) if released else 0
