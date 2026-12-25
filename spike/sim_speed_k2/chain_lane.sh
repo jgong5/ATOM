@@ -4,7 +4,8 @@
 # less CPUS, siblings included) show at most 0.5 busy cores over 30 s (rechecked each minute, logged). Monitor on the
 # lane's last sibling. CPUs from the lease's Slurm CPU_IDs (`scontrol show job -d`: OS = x // 2 + 128 * (x % 2)).
 # With LANESTORE=1 the lane first copies the node's token-ids store (RUNS/../tok5758) to one of its own and runs over
-# that (queue.sh's TOKSTORE), so a run's logged store growth is its own (jgong5/ATOM#5758). Run from a node-local
+# that (queue.sh's TOKSTORE), so a run's logged store growth is its own (jgong5/ATOM#5758); RUNSD names the runs
+# directory (default 5758). Run from a node-local
 # copy, beside go5758.sh's (L).
 LN=$1 C=$2 SB=$3 SOCK=$4; shift 4
 L=/media/NVME/var/tmp/xingjche_qle/s5758
@@ -41,7 +42,7 @@ for np in "$@"; do
   free
   for i in $(seq 60); do o=$(outside); log "socket $SOCK outside lane $LN: $o busy cores"; python3 -I -c "import sys; sys.exit(float(sys.argv[1]) > 0.5)" "$o" && break; sleep 30; done
   log "lane $LN: $n $plan"
-  N=$n RUNSD=5758 bash $L/go5758.sh $LN $C $SB ${SB##*-} $plan >> $L/go_$LN.out 2>&1
+  N=$n RUNSD=${RUNSD:-5758} bash $L/go5758.sh $LN $C $SB ${SB##*-} $plan >> $L/go_$LN.out 2>&1
   sleep 60; free; log "lane $LN: $plan done"
 done
 log "chain_lane $LN done"
