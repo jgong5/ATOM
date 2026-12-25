@@ -150,6 +150,7 @@ ROWS = 8
 #: to 1, a prefill fused_moe_ the list cannot key or bracket reads linearly over
 #: G off its family's points (`PriceList._along_g`), at `INTERP_MIN_G` rows or
 #: more.
+#: COMPASS_PRICE_INTERP_MIN_G sets that floor (the owner's 12-25 floor for (k): 256).
 INTERP, INTERP_MIN_G = "COMPASS_PRICE_INTERP", 8192
 #: SPIKE #5384 (e), never for landing: a JSON file of op kind -> factor, each
 #: kind's in-situ time over its alone time at the same leaf in a traced window
@@ -842,7 +843,8 @@ class PriceList(CostSource):
         if os.environ.get(INTERP) != "1" or phase != "prefill" or "fused_moe_" not in kind:
             return None
         g = bound[3]
-        if g is None or g < INTERP_MIN_G or name is None:
+        floor = int(os.environ.get(INTERP + "_MIN_G", INTERP_MIN_G))
+        if g is None or g < floor or name is None:
             return None
         fam = self.params["families"][name]
         if "G" not in fam["dims"]:
