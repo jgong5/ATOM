@@ -514,6 +514,30 @@ def test_a_dp2_record_rebuilds_each_step_s_group_counts(tmp_path, monkeypatch):
     assert [s.view.moe_tokens for s in label(tmp_path / "dp0.jsonl")[0]] == [4, None]
 
 
+def test_a_dp_record_s_dummies_are_empty_where_its_stated_tokens_fall_below_the_group_s(
+    tmp_path, monkeypatch
+):
+    # Rank 1's decode a dummy forward scheduling one row: rank 0's line states
+    # its own 3 tokens, below the group's 4, so the dummy is empty (as ATOM's
+    # is); an older record stating none rebuilds 4 and keeps the dummy's row.
+    _dp2_record(tmp_path, monkeypatch)
+    path = tmp_path / "dp1.jsonl"
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    lines[0] |= {"is_dummy_run": True, "rows": [[1, 1, True]]}
+    path.write_text("".join(json.dumps(s) + "\n" for s in lines))
+    dp0 = tmp_path / "dp0.jsonl"
+    lines = [json.loads(x) for x in dp0.read_text().splitlines()]
+    lines[0]["moe_tokens"] = 3
+    dp0.write_text("".join(json.dumps(s) + "\n" for s in lines))
+    view = _views(dp0)[0]
+    assert (view.moe_tokens, view.group_dummies, view.empty_dummies) == (3, 1, True)
+
+    del lines[0]["moe_tokens"]
+    dp0.write_text("".join(json.dumps(s) + "\n" for s in lines))
+    view = _views(dp0)[0]
+    assert (view.moe_tokens, view.group_dummies, view.empty_dummies) == (4, 1, False)
+
+
 #: A DP2 group's steps as the projection states them: rank 0 decodes eagerly
 #: while rank 1 prefills, then both decode in a rung-4 graph.
 BESIDE = [
