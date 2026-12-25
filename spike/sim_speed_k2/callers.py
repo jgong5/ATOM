@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """callers.py FILE...: for each py-spy raw (collapsed) file, one process, the share of its samples that wait on the
-clock socket (leaf `readinto (socket.py)`), then, of the rest (its busy samples), the share under each frame NAMES lists,
-line numbers dropped. The hot-spot shares in jgong5/ATOM#5758 are these busy shares. Stdlib only, spike-only."""
+clock socket (leaf `readinto (socket.py)`), then, of the rest (its busy samples), the share under each frame NAMES lists
+and the TOP (default 8) leaf frames, line numbers dropped. The hot-spot shares in jgong5/ATOM#5758 are these busy
+shares. callers.py [--top N] FILE...; stdlib only, spike-only."""
 
 import collections
 import re
@@ -15,8 +16,11 @@ LINE = re.compile(r":\d+\)")
 
 
 def main() -> None:
-    for path in sys.argv[1:]:
-        busy, n, hit = 0, 0, collections.Counter()
+    args, top = sys.argv[1:], 8
+    if args[:1] == ["--top"]:
+        top, args = int(args[1]), args[2:]
+    for path in args:
+        busy, n, hit, leaf = 0, 0, collections.Counter(), collections.Counter()
         for line in open(path, errors="replace"):
             stack, _, c = line.rstrip("\n").rpartition(" ")
             if not c.isdigit():
@@ -27,6 +31,7 @@ def main() -> None:
             if not frames or frames[-1].startswith("readinto (socket.py"):
                 continue
             busy += c
+            leaf[frames[-1]] += c
             joined = ";".join(frames)
             for name in NAMES:
                 if name in joined:
@@ -36,6 +41,8 @@ def main() -> None:
         for name in NAMES:
             if hit[name]:
                 print(f"   {hit[name] / busy:6.1%} {name}")
+        for f, c in leaf.most_common(top):
+            print(f"   leaf {c / max(busy, 1):6.1%} {f[:140]}")
 
 
 if __name__ == "__main__":
