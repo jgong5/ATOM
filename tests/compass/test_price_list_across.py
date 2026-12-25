@@ -181,3 +181,12 @@ def test_fit_keys_a_scorer_s_widths_in_one_family_over_t():
     assert params["widthless"] is True
     (family,) = params["families"].values()
     assert family["dims"][0] == "T" and len(family["points"]) == 3
+
+
+def test_fit_leaves_out_a_point_reading_0_ns_whose_leaf_dispatched_kernels():
+    points = [_scorer_point(t, t // 2) for t in (1000, 2000, 4000)]
+    points[1]["cold_ns"] = 0.0
+    params = ops.fit(points)
+    (family,) = params["families"].values()
+    assert [c[0] for c, _, _ in family["points"]] == [1000, 4000]
+    assert params["left_out"][-1]["shape"] == "prefill T=2000 B=1"

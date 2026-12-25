@@ -386,7 +386,8 @@ def fit(points) -> dict:
     whose leaf may have run at two places in its family (`ran_counts`) or a
     compressor's stating no rows, by its shape, operator and why, and each
     coordinate whose points launched other kernels, by its family, operator,
-    coordinates and why, a family left with no point dropped;
+    coordinates and why, a family left with no point dropped, and each point
+    that reads 0 ns though its leaf dispatched kernels;
     ``tokens`` (`_tokens_at`); ``g_held_only``, true: G keys a family only
     where its leaf holds G (`_head`), which a list without it did for every
     leaf at a shape stating G; ``gatherv_path``, true: an ``all_gatherv``
@@ -429,6 +430,9 @@ def fit(points) -> dict:
             f["row_bytes"].add(
                 None if gathered else nbytes / counts.get("T", counts["B"])
             )
+        elif p["cold_ns"] == 0 and p.get("kernels"):
+            why = "it reads 0 ns though its leaf dispatched kernels: no reading"
+            left_out.append({"shape": p["shape"], "op": p["op"], "why": why})
         else:
             groups.setdefault(skeleton(p["shape"], p["leaf"], wide=True), []).append(p)
     # a prefill skeleton splits by where its positions read as T hold it
