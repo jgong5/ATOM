@@ -151,8 +151,11 @@ DRAFT_KV, KV = "draft_kv ", "kv"
 #: The op of a `measure ops --in-sequence` point: a decode or prefill pass timed
 #: in graph order, each of its kinds by the term it prices under (`REPORTED`).
 IN_SEQUENCE = "compass.in_sequence"
+#: The op of a `measure ops --region-units` point: each two-stream region of a
+#: pass with the unit after its join, timed after the units before it.
+REGION_UNITS = "compass.region_units"
 #: The ops of the points `measure ops` measures and reports and no price list reads.
-REPORTED = (IN_SEQUENCE,)
+REPORTED = (IN_SEQUENCE, REGION_UNITS)
 #: The leaves a backend keeps; past it, it forgets them all.
 KEPT = 1 << 16
 #: The graphs a backend keeps the prices of (`_Plan`), and the steps it keeps

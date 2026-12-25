@@ -2,7 +2,8 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B [G])... [--context C] [--drafter]
-        [--in-sequence] [--reach FILE] --llc-mib M --gpu G --store S --out DIR
+        [--in-sequence] [--region-units] [--reach FILE] --llc-mib M --gpu G
+        --store S --out DIR
         -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
@@ -254,6 +255,16 @@ part: by the term each kind prices under, its ns a pass alone and each
 round's in sequence, a `Par`'s split over its longest branch's launches pro
 rata to their times alone, and the same of its `Par`s alone (`_kinds`).
 
+`--region-units` times, in the same process after the leaves alone, each
+two-stream region of the pass, a `Par` whole, with the unit after its join,
+which the join holds up: the graph of the `BEFORE` units before the region and
+the two less the graph of those units, in each of `REGION_ROUNDS` rounds
+(`Stub.region_units`, `_region_rows`). The pass is one point of
+`op_graph.REGION_UNITS`, keyed as `--in-sequence`'s is: by region, the kind
+of the unit after it (none where the region ends the pass or another follows
+it), the ns alone of the region's longest branch and of that unit, and each
+round's ns (`_region_point`). Measured and reported only, as `--in-sequence`'s.
+
 `--plan` measures, in rounds, the points the steps of record directories call
 for (`record`'s or `trace steps`' output), under `--enable-tbo` a step its DP
 group split as its two micro-batches, as `trace ops --population` traces it
@@ -383,7 +394,14 @@ from compass.pricing.op.exchange import (
     routed_rows,
     signature,
 )
-from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, IN_SEQUENCE, KV, PERMILLE
+from compass.pricing.op.op_graph import (
+    DRAFT,
+    DRAFT_KV,
+    IN_SEQUENCE,
+    KV,
+    PERMILLE,
+    REGION_UNITS,
+)
 
 PROG = "compass measure ops"
 #: aten's copies: each moves a host operand of any size by DMA, where another
@@ -996,6 +1014,9 @@ DRAFTED = ((True, True), (True, KV), (False, True))
 #: The rounds `--in-sequence` times a decode pass in graph order; `fit ops`
 #: reads each kind's median over them.
 SEQUENCE_ROUNDS = 5
+#: `--region-units`: the units before a region in the pass it is timed after,
+#: as `SEQUENCED`'s decode chunk times one, and its rounds.
+BEFORE, REGION_ROUNDS = 64, 3
 #: By phase, how `--in-sequence` times a target's pass (`Stub.in_sequence`):
 #: the units of a chunk, each timed after the chunk before it at most, since
 #: a pass of all its units before each one is some 3,000 graphs of up to
@@ -1046,10 +1067,12 @@ def main(argv: list[str]) -> None:
         raise ValueError("--drafter times a named shape's drafter graphs; name one")
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
-    if args.in_sequence and (len(args.gpu) > 1 or args.drafter and args.prefill):
+    sequenced = args.in_sequence or args.region_units
+    if sequenced and (len(args.gpu) > 1 or args.drafter and args.prefill):
         raise ValueError(
-            "--in-sequence times passes on one GPU, a drafter's at decode widths: "
-            "name one --gpu, and with --drafter no --prefill"
+            "--in-sequence and --region-units time passes on one GPU, a "
+            "drafter's at decode widths: name one --gpu, and with --drafter no "
+            "--prefill"
         )
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
     engine = engine.parse_args(argv[cut + 1 :])
@@ -1080,10 +1103,13 @@ def main(argv: list[str]) -> None:
     # by shape, the graph of the decode pass, the target's or the drafter's,
     # whose leaves alone it times, and its part
     part = "draft" if args.drafter else "target"
+    timed = {"in_sequence": args.in_sequence, "region_units": args.region_units}
     passes = {
-        str(s): graph(store, config, s, None, True, args.drafter) | {"part": part}
+        str(s): graph(store, config, s, None, True, args.drafter)
+        | {"part": part}
+        | timed
         for s in shapes
-        if args.in_sequence
+        if sequenced
     }
     if passes:
         todo = [
@@ -1107,7 +1133,7 @@ def main(argv: list[str]) -> None:
             for sig, (op, _) in list(found.items()):
                 drawn = at_reach(reach, shape, op)
                 at = key(shape, context, sig, exchange(op) is not None, drawn)
-                if store.directory_for(at).exists() and not args.in_sequence:
+                if store.directory_for(at).exists() and not passes:
                     del found[sig]
                     held.append(_stored(store, at, shape))
         print(f"{len(held)} points already in the store", flush=True)
@@ -1162,6 +1188,12 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="each width's decode pass also timed in graph order: the "
         "target's, or with --drafter the drafter's",
+    )
+    p.add_argument(
+        "--region-units",
+        action="store_true",
+        help="each two-stream region of each shape's pass with the unit after "
+        "its join, timed after the units before it in the pass",
     )
     p.add_argument(
         "--reach",
@@ -1349,7 +1381,8 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
     named, suffixed `.<rank>` over several ranks. With `passes`, by shape, the
     graph of a decode pass and, under ``part``, whose it is, the target's or
     its drafter's: after each shape's points, its pass's in-sequence point
-    (`_passed`)."""
+    (`_passed`) and region-units point (`_region_point`), as ``in_sequence``
+    and ``region_units`` name them."""
     from compass.engines.atom.bench import ranks
     from compass.engines.atom.bench.replay import ReplayRule
 
@@ -1367,9 +1400,14 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
                 units = held and _sequence(held["region"], stub.sequenced)
                 points = stub.point(rule, shape, context, found)
                 got += points
-                if units:
+                # each before `_passed`, whose pass frees the leaves' calls
+                if units and held["region_units"]:
+                    timed = _region_point(stub, shape, context, units, points, held)
+                    got += _journal(journal, [timed])
+                if units and held["in_sequence"]:
                     passed = _passed(stub, shape, context, units, points, held["part"])
                     got += _journal(journal, [passed])
+                stub.kept = {}  # the leaves' calls, past the pass's points
         return got
     finally:
         runner.exit()
@@ -1450,6 +1488,53 @@ def _kept(units, alone) -> list:
         ]:
             timed.append(branches)
     return timed
+
+
+def _region_point(stub, shape, context, units, points, held) -> dict:
+    """The region-units point of `held`'s pass of `units` (`_sequence`) at
+    `shape` and `context`, whose leaves' `points` `stub` timed last: each
+    `Par` with the unit after it, timed after the `BEFORE` units before it in
+    the pass (`Stub.region_units`), keyed by the digest of `units` and its
+    part."""
+    alone = _alone(stub, points)
+    digest = hashlib.sha256(json.dumps(units).encode()).hexdigest()
+    leaf = {"op": REGION_UNITS, "pass": f"sha256:{digest}", "part": held["part"]}
+    return {
+        "shape": str(shape),
+        "context": context,
+        "op": REGION_UNITS,
+        "leaf": json.dumps(leaf),
+        "part": held["part"],
+        "region_units": stub.region_units(_kept(units, alone), alone),
+        "protocol": PROTOCOL,
+    }
+
+
+def _region_rows(timed, alone, total) -> list[list]:
+    """Each `Par` of `timed` (`_kept`'s units) in run order with the unit
+    after it, the one its join holds up: that unit's kind, or None where the
+    `Par` ends the pass or another follows it, the ns alone of the `Par`'s
+    longest branch and of that unit, and each of `REGION_ROUNDS` rounds' ns of
+    the two: `total` (a list of units' ns in sequence) of the `BEFORE` units
+    before the `Par` and the two, less `total` of those units."""
+    got = []
+    for i, unit in enumerate(timed):
+        if isinstance(unit, tuple):
+            continue
+        after = timed[i + 1] if i + 1 < len(timed) else None
+        after = after if isinstance(after, tuple) else None
+        before = timed[max(0, i - BEFORE) : i]
+        own = [unit, after] if after else [unit]
+        branch = max(unit, key=lambda b: sum(alone[s][1] for s, _ in b))
+        got.append(
+            [
+                alone[after[0]][0] if after else None,
+                sum(alone[s][1] for s, _ in branch),
+                alone[after[0]][1] if after else 0.0,
+                *(total(before + own) - total(before) for _ in range(REGION_ROUNDS)),
+            ]
+        )
+    return got
 
 
 def _chunks(units, chunk=None) -> list[tuple[list, list]]:
@@ -2331,6 +2416,51 @@ class Stub:
             got += _journal(self.journal, [record])
         self.placed = []
         return got
+
+    def region_units(self, timed, alone) -> list[list]:
+        """`_region_rows` of `timed` (`_kept`'s units, whose leaves' calls
+        `kept` holds) and `alone`, each list of units timed in sequence as a
+        graph replayed as a point is (`_replay`) behind one kernel that holds
+        its start, a `Par`'s branches on two streams."""
+        from atom.utils import forward_context
+
+        if self.streams is None:
+            self.streams = torch.cuda.Stream(), torch.cuda.Stream()
+        capture, side = self.streams
+        anchor = torch.zeros(1, device=self.runner.device)
+
+        def run(unit=None):
+            if unit is None:
+                anchor.zero_()
+            elif isinstance(unit, tuple):
+                fn, calls = self.kept[unit[0]]
+                kwargs, forward_context._forward_context = calls[unit[1] % len(calls)]
+                fn(**kwargs)
+            else:
+                main = torch.cuda.current_stream()
+                side.wait_stream(main)
+                for i, branch in enumerate(unit):
+                    with torch.cuda.stream(side if i else main):
+                        for launch in branch:
+                            run(launch)
+                main.wait_stream(side)
+
+        snap = next(iter(self.kept.values()))[1][0][1]
+
+        def total(units) -> float:
+            calls = [({"unit": u}, snap) for u in [None, *units]]
+            times = _replay(run, calls, self.flush, capture)
+            return statistics.median(times) * len(calls)
+
+        try:
+            capture.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(capture):
+                for unit in timed:
+                    run(unit)
+            torch.cuda.synchronize()
+            return _region_rows(timed, alone, total)
+        finally:
+            forward_context._forward_context = forward_context.ForwardContext()
 
     def in_sequence(self, units, plan=None) -> tuple[list[list[float]], list[float]]:
         """Each round's ns of each of `units` (`_sequence`), whose leaves'
