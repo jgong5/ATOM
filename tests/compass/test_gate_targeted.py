@@ -65,7 +65,7 @@ def _tree(root):
     return root
 
 
-def _run(root, *args, **env):
+def _run(root, *args, session=False, **env):
     clean = {
         k: v
         for k, v in os.environ.items()
@@ -79,6 +79,7 @@ def _run(root, *args, **env):
         [BASH, "scripts/compass/gate_targeted.sh", *args],
         cwd=root,
         env={**clean, **env},
+        start_new_session=session,
         capture_output=True,
         text=True,
         check=False,
@@ -924,3 +925,68 @@ def test_an_ext_proc_change_exits_98_naming_it_after_the_rest_ran(tree, name):
 def test_an_ext_proc_change_alone_exits_98_with_no_cargo_run(tree):
     out, log = _mesh(tree, EXT_PROC)
     assert out.returncode == 98 and log == [], out.stdout + out.stderr
+
+
+#: A test that sends a SIGTERM from the process that writes {report}, once
+#: own.xml is there or {polls} polls have passed. The gate leads its session.
+SENDS = """import os
+import signal
+import sys
+import time
+
+
+def test_first():
+    pass
+
+
+def test_sends():
+    open(f"ran.{{os.getpid()}}", "x").close()
+    if "--junitxml={report}" in sys.argv:
+        for _ in range({polls}):
+            if os.path.exists("own.xml"):
+                break
+            time.sleep(0.1)
+        time.sleep(1)
+        os.{kill}(os.getsid(0), signal.SIGTERM)
+        time.sleep(1)
+"""
+
+
+def _stopped(tree, kill, report="own.xml", polls=0, **env):
+    """Run two files at once, and after them one that must not start."""
+    names = ["tests/test_a.py", "tests/test_b.py", "tests/compile_only/test_c.py"]
+    (tree / "tests" / "compile_only").mkdir()
+    for name in names[:2]:
+        (tree / name).write_text(SENDS.format(kill=kill, report=report, polls=polls))
+    (tree / names[2]).write_text("open('started', 'x').close()\n")
+    env["COMPASS_CHANGED_FILES"] = _changed(tree, *names)
+    out = _run(tree, "--junitxml=own.xml", session=True, **env)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
+    assert not (tree / "started").exists(), out.stdout
+
+
+# The second case's signal finds the gate waiting for process 2, process 1 done.
+@pytest.mark.parametrize("report, polls", [("own.xml", 0), ("own.xml.shard2", 600)])
+def test_a_sigterm_to_the_gate_alone_leaves_the_callers_reports(tree, report, polls):
+    _stopped(tree, "kill", report, polls)
+    for name in ("own.xml", "own.xml.shard2"):
+        assert len(list(ET.parse(tree / name).iter("testcase"))) == 2, name
+    ran = [p.name[len("ran.") :] for p in tree.glob("ran.*")]
+    assert len(ran) == 2 and not [p for p in ran if Path("/proc", p).exists()], ran
+
+
+def test_a_sigterm_to_the_gates_process_group_prints_the_verdict(tree):
+    # Process 2's output, printed last, then ends in a line cut short.
+    _stopped(tree, "killpg", "own.xml.shard2")
+
+
+def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
+    # A list longer than a pipe holds: `sort` ends only once the gate has read it.
+    find = tree / "find"
+    find.write_text(
+        "#!/bin/sh\nsleep 1\nkill $(ps -o sid= $$)\nprintf '%0100000d\\n' 0\n"
+    )
+    find.chmod(0o755)
+    path = [str(tree), os.path.dirname(sys.executable), os.environ["PATH"]]
+    _stopped(tree, "kill", PATH=os.pathsep.join(path))
