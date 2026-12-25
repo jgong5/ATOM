@@ -34,6 +34,7 @@ SPEC = MachineSpec.from_mapping(MACHINE)
 CAPACITY = int(SPEC.value("device.memory.capacity_bytes"))
 ACCEPTANCE = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
 UTIL = 0.92
+GRAPHS = "FULL_AND_PIECEWISE"
 
 
 class Model(nn.Linear):
@@ -68,9 +69,21 @@ def settings(**values):
     return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
 
 
-def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384, changed=None):
+def config(
+    directory,
+    *,
+    layers=36,
+    tp=1,
+    dp=1,
+    dp_rank=0,
+    tokens=16384,
+    mode=None,
+    sizes=(1, 2),
+    changed=None,
+):
     """The vLLM config of a dense model of `layers` layers in `directory`, with
-    the settings `changed` names off their defaults; vLLM states no DP width there."""
+    the settings `changed` names off their defaults; vLLM states no DP width
+    there. Eager without a graph `mode`."""
     directory.mkdir(exist_ok=True)
     (directory / "config.json").write_text(json.dumps({"num_hidden_layers": layers}))
     vllm_config = settings(
@@ -84,6 +97,7 @@ def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384, changed
             resolved_gpu_memory_utilization=UTIL,
         ),
         parallel_config=settings(
+            _numa_bind_auto=False,
             pipeline_parallel_size=1,
             prefill_context_parallel_size=1,
             tensor_parallel_size=tp,
@@ -94,7 +108,14 @@ def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384, changed
         ),
         scheduler_config=settings(max_num_batched_tokens=tokens, max_num_seqs=128),
         compilation_config=settings(
-            cudagraph_mode=NS(name="NONE"), mode=0, static_forward_context=None
+            mode=NS(name="NONE" if mode is None else "VLLM_COMPILE"),
+            cudagraph_mode=NS(name=mode or "NONE"),
+            max_cudagraph_capture_size=max(sizes),
+            max_decode_cudagraph_capture_tokens=None,
+            decode_cudagraph_capture_request_sizes=list(sizes),
+            prefill_cudagraph_capture_token_sizes=list(sizes),
+            custom_ops=[],
+            static_forward_context=None,
         ),
         kernel_config=settings(
             ir_op_priority=settings(rms_norm=["vllm_c", "native"]),
@@ -107,6 +128,7 @@ def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384, changed
         model=str(directory),
         dtype=torch.bfloat16,
         max_model_len=4096,
+        enforce_eager=mode is None,
         seed=0,
         enable_prompt_embeds=False,
         enable_cumem_allocator=None,
@@ -236,19 +258,69 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp
 
 
 @pytest.mark.parametrize(
-    "start, fields",
+    "mode, start, fields",
     [
-        ({"layers": 8}, "model"),
-        ({"tokens": 8192}, "engine_config.max_num_batched_tokens"),
-        ({"tp": 2}, "tp"),
+        (None, {"layers": 8}, "model"),
+        (None, {"tokens": 8192}, "engine_config.max_num_batched_tokens"),
+        (None, {"tp": 2}, "tp"),
+        (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
+        (GRAPHS, {"estimate": "0"}, "engine_config.cudagraph_estimate"),
+        (
+            GRAPHS,
+            {"changed": {"compilation_config.mode": NS(name="NONE")}},
+            "engine_config.compilation_mode",
+        ),
+        (
+            GRAPHS,
+            {"changed": {"compilation_config.custom_ops": ["+rms_norm"]}},
+            "engine_config.compilation_settings",
+        ),
+        (
+            GRAPHS,
+            {"changed": {"kernel_config.ir_op_priority.rms_norm": ["native"]}},
+            "engine_config.compilation_settings",
+        ),
     ],
 )
 def test_readings_of_another_start_are_refused_by_field(
-    measuring, tmp_path, start, fields
+    measuring, monkeypatch, tmp_path, mode, start, fields
 ):
-    entry = measured(measuring, tmp_path, **start)
+    with monkeypatch.context() as env:
+        if "estimate" in start:
+            env.setenv(memory.ESTIMATE, start["estimate"])
+        kwargs = {k: v for k, v in start.items() if k != "estimate"}
+        entry = measured(measuring, tmp_path, mode=mode, **kwargs)
     with pytest.raises(ArtifactRefusal, match=rf"differ in {re.escape(fields)}\b(?!,)"):
-        taken([entry], config(tmp_path / "model"))
+        taken([entry], config(tmp_path / "model", mode=mode))
+
+
+def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
+    entry = measured(measuring, tmp_path)
+    engine = json.loads(entry["key"]["engine_config"])
+    stated = {n: v for n, v in engine.items() if n.startswith(("comp", "cudagraph"))}
+    assert stated == {"cudagraph_mode": "NONE"}
+    monkeypatch.setenv(memory.ESTIMATE, "0")
+    assert taken([entry], config(tmp_path / "model")).values
+
+
+@pytest.mark.parametrize("mode, graphs", [(None, 0), (GRAPHS, 700_000_000)])
+def test_the_simulated_worker_sizes_the_cache_vllm_sized(
+    measuring, runner, monkeypatch, tmp_path, mode, graphs  # noqa: F811
+):
+    monkeypatch.setattr(Sized, "graphs", graphs)
+    vllm_config = config(tmp_path / "model", mode=mode)
+    real = measuring.Worker(vllm_config)
+    available = real.determine_available_memory()
+    worker = runner.Worker()
+    worker.run = {
+        "machine": MACHINE,
+        "memory_readings": [measured(measuring, tmp_path, mode=mode)],
+    }
+    worker.machine, worker.model, worker.rank = SPEC, MODEL, 0
+    worker.vllm_config = vllm_config
+    worker.cache_config = vllm_config.cache_config
+    worker.parallel_config = vllm_config.parallel_config
+    assert worker.determine_available_memory() == available
 
 
 def test_readings_measured_on_atom_are_refused_by_field(tmp_path):
@@ -308,6 +380,7 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "cache_config.gpu_memory_utilization": 0.5,
         "model_config.seed": 3,
         "model_config.enable_cumem_allocator": False,  # as vLLM resolves it
+        "parallel_config._numa_bind_auto": True,
         "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
     assert taken([entry], config(tmp_path / "model", changed=changed)).values
@@ -316,16 +389,13 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
 def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(
     measuring, tmp_path
 ):
-    changed = {
-        "compilation_config.cudagraph_mode": NS(name="FULL"),
-        "compilation_config.mode": 2,
-        "kernel_config.ir_op_priority.rms_norm": ["native"],
-    }
-    entry = measured(measuring, tmp_path, changed=changed)
-    assert '"cudagraph_mode": "FULL"' in entry["key"]["engine_config"]
+    changed = {"kernel_config.ir_op_priority.rms_norm": ["native"]}
+    entry = measured(measuring, tmp_path, mode=GRAPHS, changed=changed)
+    engine = json.loads(entry["key"]["engine_config"])
+    assert engine["compilation_settings"] == changed
     changed["lora_config"] = NS(max_loras=1)
     with pytest.raises(ValueError, match="^lora_config: "):
-        measured(measuring, tmp_path, changed=changed)
+        measured(measuring, tmp_path, mode=GRAPHS, changed=changed)
 
 
 def test_the_simulated_worker_refuses_the_extensible_kv_cache(runner):  # noqa: F811

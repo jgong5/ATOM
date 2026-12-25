@@ -7,14 +7,42 @@ A scheduler output states each scheduled request's tokens this step and those
 computed before it, and a request's prefill (its prompt, and on a resume the
 tokens it had generated) only in the step that first schedules it, so the
 caller keeps `lens`, the prefill length of each request in flight.
+
+A step runs at the size of the CUDA graph it replays, which `batch_view` states
+as `CudaGraphManager.dispatch` picks it for a runner with no drafter.
 """
 
-from compass.cost.shape import BatchView, RequestShape
+from compass.cost.shape import BatchView, RequestShape, sum_tokens
+
+#: The CUDA graph modes `graph_sizes` states the graphs of. vLLM settles any
+#: other, `FULL`, by its attention backends as it builds the KV cache.
+MODES = ("NONE", "PIECEWISE", "FULL_DECODE_ONLY", "FULL_AND_PIECEWISE")
 
 
-def batch_view(so, lens: dict[str, int]) -> BatchView:
-    """The step `so` schedules, one row a request; `lens` takes the prefill
-    lengths `so` states and drops the requests it finishes."""
+def graph_sizes(vllm_config) -> tuple[list[int], list[int]]:
+    """The CUDA graphs vLLM captures under `vllm_config`, ascending: the
+    requests of each graph of a one-token decode, and the tokens of each graph
+    any step may run in."""
+    cc, sc = vllm_config.compilation_config, vllm_config.scheduler_config
+    mode, decode, tokens = cc.cudagraph_mode.name, [], []
+    if mode in ("FULL_DECODE_ONLY", "FULL_AND_PIECEWISE"):
+        widest = cc.max_cudagraph_capture_size or 0
+        limit = min(
+            sc.max_num_seqs, widest, cc.max_decode_cudagraph_capture_tokens or widest
+        )
+        sizes = cc.decode_cudagraph_capture_request_sizes or []
+        decode = sorted({min(n, limit) for n in sizes})
+    if mode in ("PIECEWISE", "FULL_AND_PIECEWISE"):
+        most = sc.max_num_seqs * vllm_config.model_config.max_model_len
+        sizes = cc.prefill_cudagraph_capture_token_sizes or []
+        tokens = sorted(n for n in sizes if n <= most)
+    return decode, tokens
+
+
+def batch_view(so, lens: dict[str, int], graphs=((), ())) -> BatchView:
+    """The step `so` schedules, one row a request, at the size of the graph of
+    `graphs` (`graph_sizes`) it replays; `lens` takes the prefill lengths `so`
+    states and drops the requests it finishes."""
     for req_id in so.finished_req_ids:
         lens.pop(req_id, None)
     for req in so.scheduled_new_reqs:
@@ -23,7 +51,19 @@ def batch_view(so, lens: dict[str, int]) -> BatchView:
         RequestShape(n, done + n, decode=done >= lens[req_id])
         for req_id, n, done in scheduled(so)
     ]
-    return BatchView(tuple(rows), produces_output=any(sampled(so, lens)))
+    decode, sizes = graphs
+    # A prompt's one token over a cached context runs as a decode.
+    if all(r.query_tokens == 1 and r.cached_tokens for r in rows):
+        sizes = (*decode, *sizes)
+    tokens = sum_tokens(rows)
+    size = next((n for n in sizes if n >= tokens), None)
+    pure = all(r.decode for r in rows)
+    return BatchView(
+        tuple(rows),
+        graph_rows=size if pure else None,
+        graph_tokens=None if pure else size,
+        produces_output=any(sampled(so, lens)),
+    )
 
 
 def sampled(so, lens: dict[str, int]) -> list[bool]:

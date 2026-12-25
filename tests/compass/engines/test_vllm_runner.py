@@ -13,19 +13,25 @@ from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
 import pytest
+from test_vllm_walk import _engine, _step
+from torch import nn
 
 from compass.core import runfile
+from compass.engines.vllm import project
 
 MACHINE = json.loads(
     (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
 #: The vLLM modules `runner` imports; a class it derives from is a plain one.
 VLLM = {
+    "vllm.compilation.breakable_cudagraph": MagicMock(),
     "vllm.config": MagicMock(),
     "vllm.model_executor.model_loader.utils": MagicMock(),
     "vllm.utils.torch_utils": MagicMock(),
+    "vllm.v1.attention.backend": MagicMock(),
     "vllm.v1.outputs": NS(EMPTY_MODEL_RUNNER_OUTPUT=None, ModelRunnerOutput=object),
     "vllm.v1.worker.gpu.attn_utils": MagicMock(),
+    "vllm.v1.worker.gpu.cudagraph_utils": MagicMock(),
     "vllm.v1.worker.gpu_worker": MagicMock(),
     "vllm.v1.worker.worker_base": NS(CompilationTimes=None, WorkerBase=object),
 }
@@ -53,7 +59,7 @@ def init_device(runner, monkeypatch):
         lambda *args, backend: started.append(backend),
     )
 
-    def init(*, run=(), no_run=False, tp=1, dp=1, pp=1, eager=True, drafter=None):
+    def init(*, run=(), no_run=False, tp=1, dp=1, pp=1, mode="NONE", drafter=None):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
         spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
@@ -65,7 +71,7 @@ def init_device(runner, monkeypatch):
                 pipeline_parallel_size=pp,
             ),
             speculative_config=drafter,
-            model_config=NS(enforce_eager=eager),
+            compilation_config=NS(cudagraph_mode=NS(name=mode)),
         )
         worker.rank = worker.local_rank = 0
         worker.distributed_init_method = "tcp://127.0.0.1:0"
@@ -78,8 +84,8 @@ def init_device(runner, monkeypatch):
 @pytest.mark.parametrize(
     "case, error, match",
     [
-        ({"pp": 2}, ValueError, "PP 2, enforce_eager True, speculative False"),
-        ({"eager": False}, ValueError, "enforce_eager False"),
+        ({"pp": 2}, ValueError, "PP 2, speculative False"),
+        ({"mode": "FULL"}, ValueError, "cudagraph_mode FULL: "),
         ({"drafter": NS()}, ValueError, "speculative True"),
         ({"no_run": True}, RuntimeError, "set ATOM_COMPASS_RUN"),
         ({"run": {"on_refusal": "mark"}}, ValueError, "only with on_refusal abort"),
@@ -95,6 +101,43 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+
+
+@pytest.mark.parametrize("mode", project.MODES)
+def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
+    assert init_device(mode=mode) == ["gloo"]
+
+
+def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypatch):
+    # Held here, so that the worker plants no stand-in past this test.
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
+    monkeypatch.setattr(runner.walk, "walk", lambda model: [])
+    built, priced = [], []
+    backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5))
+    monkeypatch.setattr(
+        runner, "build_backend", lambda run, d: built.append(d) or backend
+    )
+    # The stand-in of the vLLM output it derives from has no fields.
+    monkeypatch.setattr(runner, "Priced", MagicMock())
+    worker = runner.Worker()
+    worker.run, worker.machine = {}, None
+    worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
+    worker.model_config = config.model_config
+    worker.model_config.__dict__.update(
+        dtype=None, hf_text_config=NS(hidden_size=8), enforce_eager=False
+    )
+
+    def settle(*args, **kwargs):
+        config.compilation_config.cudagraph_mode = NS(name="FULL_DECODE_ONLY")
+
+    config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
+    worker.load_model()
+    for so, lens in (_step(5), _step(0, new=100)):
+        so.total_num_scheduled_tokens, worker.lens = 1, lens
+        worker.execute_model(so)
+    assert [d.eager for d in built] == [False]
+    assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
 
 
 @pytest.mark.parametrize(

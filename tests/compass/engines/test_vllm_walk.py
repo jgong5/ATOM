@@ -3,8 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's walker and projection, without vLLM: Qwen3-8B's layer types as
 fixture classes named as vLLM's are, on the meta device; scheduler outputs as
-plain namespaces, priced by the step roofline; and the adapter, which imports
-no vLLM module.
+plain namespaces, priced by the step roofline at the CUDA graph vLLM would replay,
+which the engine's own dispatch picks where vLLM is installed; and the adapter,
+which imports no vLLM module.
 """
 
 import json
@@ -229,6 +230,116 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     tree.model.extra = _cls("vllm.model_executor.layers.mystery.Mystery")()
     with pytest.raises(CostRefused, match="Mystery at model.extra"):
         StepRooflineBackend(MACHINE, walk.walk(tree)).price(far)
+
+
+def _engine(mode, cc=NS, seqs=100, **settings):
+    """A vLLM config of `seqs` requests whose graphs go up to 64 rows."""
+    sizes = {
+        "cudagraph_mode": NS(name=mode),
+        "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8, 16, 32, 100],
+        "prefill_cudagraph_capture_token_sizes": [1, 2, 4, 8, 16, 128, 512],
+        "max_cudagraph_capture_size": 512,
+        "max_decode_cudagraph_capture_tokens": 64,
+    }
+    return NS(
+        compilation_config=cc(**sizes | settings),
+        scheduler_config=NS(max_num_seqs=seqs),
+        model_config=NS(max_model_len=4096),
+        parallel_config=NS(tensor_parallel_size=1, data_parallel_size=1),
+    )
+
+
+def _step(rows, new=0, computed=0):
+    """The projected inputs of a step of `rows` decodes and, where `new` is not
+    zero, a prompt's last `new` tokens over its `computed` ones."""
+    lens = {f"r{i}": 512 for i in range(rows)}
+    step = dict.fromkeys(lens, 1) | ({"p": new} if new else {})
+    prompt = [_new("p", computed + new, computed)] if new else []
+    return _so(new=prompt, cached=[(r, 512) for r in lens], **step), lens
+
+
+@pytest.mark.parametrize(
+    "mode, step, graph_rows, graph_tokens",
+    [
+        ("FULL_AND_PIECEWISE", _step(5), 8, None),
+        # Past the decode graphs, a decode takes a graph any step may run in.
+        ("FULL_AND_PIECEWISE", _step(65), 128, None),
+        ("FULL_DECODE_ONLY", _step(33), 64, None),
+        ("FULL_DECODE_ONLY", _step(65), None, None),
+        ("PIECEWISE", _step(33), 128, None),
+        ("NONE", _step(5), None, None),
+        ("FULL_AND_PIECEWISE", _step(5, new=200), None, 512),
+        ("FULL_AND_PIECEWISE", _step(0, new=513), None, None),
+        ("FULL_DECODE_ONLY", _step(5, new=200), None, None),
+        # A prompt's one token runs as a decode over a cached context alone.
+        ("FULL_DECODE_ONLY", _step(4, new=1, computed=16), None, 8),
+        ("FULL_DECODE_ONLY", _step(4, new=1), None, None),
+    ],
+)
+def test_a_step_states_the_graph_it_replays(mode, step, graph_rows, graph_tokens):
+    view = project.batch_view(*step, project.graph_sizes(_engine(mode)))
+    assert (view.graph_rows, view.graph_tokens) == (graph_rows, graph_tokens)
+
+
+def test_the_widest_decode_graph_is_of_max_num_seqs():
+    graphs = project.graph_sizes(_engine("FULL_DECODE_ONLY", seqs=6))
+    assert project.batch_view(*_step(5), graphs).graph_rows == 6
+
+
+def test_the_step_roofline_prices_a_step_at_its_graph():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
+    graphs = project.graph_sizes(_engine("FULL_AND_PIECEWISE"))
+    per_token = ("embedding", "gemm", "norm", "act")
+
+    def terms(step, graphs=((), ())):
+        priced = _terms(roofline, project.batch_view(*step, graphs))
+        return [priced[f"roofline.{k}"] for k in per_token], priced
+
+    for real, full in [
+        (_step(33), _step(64)),
+        (_step(0, new=200), _step(0, new=512)),
+    ]:
+        padded, all_padded = terms(real, graphs)
+        eager, all_eager = terms(real)
+        assert padded == terms(full)[0]
+        assert all(p > e for p, e in zip(padded, eager))
+        # Attention runs over the real rows.
+        assert all_padded["roofline.attention"] == all_eager["roofline.attention"]
+
+
+@pytest.mark.parametrize("mode", project.MODES)
+def test_the_graphs_are_those_vllm_dispatches(mode, monkeypatch):
+    cudagraph_utils = pytest.importorskip("vllm.v1.worker.gpu.cudagraph_utils")
+    from vllm.config.compilation import CompilationConfig, CUDAGraphMode
+    from vllm.v1.worker.utils import get_uniform_decode_token_count
+
+    monkeypatch.setattr(
+        cudagraph_utils, "get_pp_group", lambda: NS(is_first_rank=1, is_last_rank=1)
+    )
+    # Making the pool and capturing need a device; dispatching needs neither.
+    pool = NS(get_global_graph_pool=lambda: None)
+    monkeypatch.setattr(cudagraph_utils, "current_platform", pool)
+    vllm_mode = CUDAGraphMode[mode]
+    config = _engine(mode, CompilationConfig, cudagraph_mode=vllm_mode)
+    manager = cudagraph_utils.CudaGraphManager(config, None, vllm_mode, {1: 100})
+    manager._graphs_captured = True
+    graphs = project.graph_sizes(config)
+
+    decodes = [(_step(n), n, 1) for n in range(1, 101)]
+    mixed = [
+        (_step(n, new=q, computed=c), n + 1, q)
+        for n in (0, 1, 4, 63, 64, 99)
+        for q in (1, 2, 100, 513)
+        for c in (0, 16)
+    ]
+    for (so, lens), reqs, longest in decodes + mixed:
+        view = project.batch_view(so, lens, graphs)
+        tokens = sum(so.num_scheduled_tokens.values())
+        # `GPUModelRunner.gather_batch_req_state`: one new token over a context.
+        eligible = longest == 1 and all(c for _, _, c in project.scheduled(so))
+        uniform = get_uniform_decode_token_count(reqs, tokens, longest, eligible)
+        picked = manager.dispatch(reqs, tokens, uniform, 0)
+        assert (view.graph_rows or view.graph_tokens or tokens) == picked.num_tokens
 
 
 def test_the_adapter_is_complete_and_imports_no_vllm():

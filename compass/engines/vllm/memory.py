@@ -7,6 +7,7 @@ imports no vLLM module: each function takes vLLM's own objects."""
 
 import dataclasses
 import json
+import os
 
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
@@ -14,6 +15,7 @@ from compass.cost.memory.carried import match
 from compass.cost.memory.readings import MemoryReadings, ModelTerms
 from compass.cost.records import _file_digest
 from compass.cost.spec.machine import MachineSpec
+from compass.engines.vllm import project
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
@@ -33,6 +35,8 @@ READ_OR_IDLE = {
         "enable_prefix_caching gpu_memory_utilization kv_cache_memory_bytes "
         "num_gpu_blocks_override prefix_caching_hash_algo",
         "parallel_config.": "_api_process_count _api_process_rank _coord_store_port "
+        # Set with `numa_bind` where vLLM binds itself; it places host memory alone.
+        "_numa_bind_auto "
         "_data_parallel_master_port_list all2all_backend assigned_physical_gpu_ids "
         "data_parallel_backend data_parallel_master_ip data_parallel_master_port "
         "data_parallel_rank data_parallel_rank_local data_parallel_rpc_port "
@@ -45,11 +49,31 @@ READ_OR_IDLE = {
         "tensor_parallel_size worker_cls",
         "attention_config.": "backend sparse_mla_prefill_workspace_factor",
         "kernel_config.": "enable_flashinfer_autotune enable_jit_warmup",
-        "compilation_config.": "backend compile_ranges_endpoints cudagraph_mode "
-        "custom_ops inductor_compile_config pass_config",
+        "compilation_config.": "cache_dir cudagraph_capture_sizes cudagraph_mode "
+        "debug_dump_path decode_cudagraph_capture_request_sizes "
+        "max_cudagraph_capture_size max_decode_cudagraph_capture_requests "
+        "max_decode_cudagraph_capture_tokens max_prefill_cudagraph_capture_tokens "
+        "prefill_cudagraph_capture_token_sizes",
     }.items()
     for name in names.split()
 }
+#: The settings a compiled forward follows, which `key` states of a start that is
+#: not eager.
+COMPILED = ("compilation_config.", "kernel_config.ir_op_priority.")
+#: Those that vLLM also resolves off their default in an eager start, which
+#: compiles nothing.
+EAGER_IDLE = {
+    f"compilation_config.{name}"
+    for name in (
+        "backend",
+        "compile_ranges_endpoints",
+        "custom_ops",
+        "inductor_compile_config",
+        "pass_config",
+    )
+}
+#: Whether vLLM takes the graph pool it estimates off the KV cache.
+ESTIMATE = "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS"
 #: Read off the checkpoint, where vLLM fills every other field a start cannot set
 #: from the settings and the model's config.
 UNTIED = "model_config.word_embeddings_untied_by_checkpoint"
@@ -84,22 +108,22 @@ def rank_coords(vllm_config, dp: int, rank: int) -> RankCoords:
     )
 
 
-def _moved(config, path=""):
+def _moved(config, listed, path=""):
     """The settings of vLLM's config object `config` that are not at their
-    default and not of `READ_OR_IDLE`, by dotted name; None, zero, false and
-    empty are one value, as vLLM resolves an unset one."""
+    default and not of `listed`, by dotted name, each with its value; None,
+    zero, false and empty are one value, as vLLM resolves an unset one."""
     for field in dataclasses.fields(config):
         name, value = path + field.name, getattr(config, field.name)
-        if name in READ_OR_IDLE or not (field.init or name == UNTIED):
+        if name in listed or not (field.init or name == UNTIED):
             continue
         declared = type(config).__pydantic_fields__[field.name]
         default = declared.get_default(call_default_factory=True)
         # Every start has a model_config, though vLLM declares its default None.
         nested = name == "model_config" or dataclasses.is_dataclass(default)
         if nested and dataclasses.is_dataclass(value):
-            yield from _moved(value, f"{name}.")
+            yield from _moved(value, listed, f"{name}.")
         elif (value or None) != (EAGER_OPS.get(name, default) or None):
-            yield name
+            yield name, value
 
 
 def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
@@ -108,11 +132,12 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
     may change what vLLM profiles and that the key does not state."""
     mc, cc = vllm_config.model_config, vllm_config.cache_config
     pc, sc = vllm_config.parallel_config, vllm_config.scheduler_config
-    graphs = vllm_config.compilation_config.cudagraph_mode.name
-    moved = list(_moved(vllm_config))
-    if graphs != "NONE":  # the key's cudagraph_mode is then one no run simulates
-        compiled = ("compilation_config.", "kernel_config.ir_op_priority.")
-        moved = [name for name in moved if not name.startswith(compiled)]
+    idle = EAGER_IDLE if mc.enforce_eager else set()
+    moved = dict(_moved(vllm_config, READ_OR_IDLE | idle))
+    compiled = {}
+    if not mc.enforce_eager:
+        compiled = {n: moved.pop(n) for n in list(moved) if n.startswith(COMPILED)}
+        compiled.pop("compilation_config.mode", None)  # stated by its name
     if moved:
         raise ValueError(
             f"{', '.join(moved)}: not at vLLM's default, which may change the "
@@ -133,8 +158,14 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "block_size": cc.block_size,
         "kv_cache_dtype": str(cc.cache_dtype),
         "attention_backend": sorted(attention),
-        "cudagraph_mode": graphs,
+        "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
     }
+    if not mc.enforce_eager:
+        # What a compiled forward holds, and the graph pool, move with these.
+        engine["compilation_mode"] = vllm_config.compilation_config.mode.name
+        engine["compilation_settings"] = compiled
+        engine["cudagraph_sizes"] = project.graph_sizes(vllm_config)
+        engine["cudagraph_estimate"] = bool(int(os.environ.get(ESTIMATE, "1")))
     return Key.of(
         Kind.MEMORY_READINGS,
         model=_file_digest(mc.model, "config.json"),
@@ -142,7 +173,7 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         enable_expert_parallel=pc.enable_expert_parallel,
         enable_dp_attention=False,
         decode_context_parallel_size=pc.decode_context_parallel_size,
-        engine_config=json.dumps(engine, sort_keys=True),
+        engine_config=json.dumps(engine, sort_keys=True, default=str),
         **keyed_platform(Kind.MEMORY_READINGS, platform),
     )
 

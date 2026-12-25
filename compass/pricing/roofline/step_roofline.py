@@ -13,8 +13,9 @@ over modules, device busy time only: host time is the runner's host
 recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
-pads to, `BatchView.graph_rows` rows of the decode rows' query length, or at the real
-rows when built with `padded=False` (the run file's ``padding: none``).
+pads to, `BatchView.graph_rows` rows of the decode rows' query length or
+`BatchView.graph_tokens` where the step prefills, or at the real rows when
+built with `padded=False` (the run file's ``padding: none``).
 Attention and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
@@ -435,6 +436,8 @@ class StepRooflineBackend(CostBackend):
         if self.padded and batch_view.graph_rows:
             pad = batch_view.graph_rows - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
+        if self.padded and batch_view.graph_tokens:
+            tokens = batch_view.graph_tokens
         # The rows the LM head runs on: a prefill's last ones, or a decode's
         # every row, its graph's pad rows too.
         sampled = 0
