@@ -11,7 +11,6 @@ from typing import Any
 
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
-from atom.compass import run as compass_run
 from atom.config import Config
 from atom.model_engine.engine_core_mgr import CoreManager, DisaggCoreManager
 from atom.model_engine.per_request_state import holds_per_request_state
@@ -28,7 +27,9 @@ from atom.structured_output.validation import (
     require_available,
     validate_execution_options,
 )
-from atom.utils import clock, envs
+from atom.utils import envs
+from compass.core import runtime as clock
+from compass.engines.atom import run as compass_run
 
 logger = logging.getLogger("atom")
 
