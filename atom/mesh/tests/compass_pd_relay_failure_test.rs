@@ -10,8 +10,9 @@
 //! clock for that request, so the router exits 1, naming it. A chunked leg that
 //! fails ends the run too: a prefill while decode holds the request, a decode
 //! before or after its prefill's reply; and so does a relayed decode's reply
-//! cut off, and a decode's stream that ends with no stamped `[DONE]`. A
-//! decode's cut after its request's cancel ends no run, and one by a clock
+//! cut off, and a decode's stream that ends with no stamped `[DONE]`, named
+//! before a clock refusal that its client's end brings. A decode's cut after
+//! its request's cancel ends no run, and one by a clock
 //! refusal that ends the run is not decode's: the router names the refusal. One
 //! by a stop ends no run either; after a finish's `+inf` grant it still does.
 //! `fail` ends the process, so each request runs in a child process of this test.
@@ -192,8 +193,9 @@ fn a_request_failed_after_its_relay_ends_the_run_naming_it() {
 /// waits for an event decode never sent, and `aborting` is with that refusal
 /// at the router after the leg has failed. `stopped` is `aborted` with a stop's
 /// `+inf` grant, and the clock gone after it; `stopping` is `aborting` with that
-/// grant. `finished` is `late` after an ordinary `+inf` grant. For how, see
-/// [`failure`].
+/// grant. `finished` is `late` once the router has taken an ordinary `+inf`
+/// grant, and `over` a stop's. `answered` is `late`, the clock refusing the run
+/// once the client has the whole reply. For how, see [`failure`].
 const FAILURE: &str = "COMPASS_LEG_FAILURE";
 /// Why the clock refuses the run.
 const ABORT: &str = "frontend-P closed its connection, so the run ends here";
@@ -297,10 +299,11 @@ async fn request_whose_leg_fails(case: &str) {
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
-    let [open, handled, never] = [1, 0, 0].map(|n| Arc::new(Semaphore::new(n)));
-    let fails = handled.clone();
+    let [open, handled, never, whole] = [1, 0, 0, 0].map(|n| Arc::new(Semaphore::new(n)));
+    let (fails, replied) = (handled.clone(), whole.clone());
     let [aborted, aborting, stopped, stopping, finished] =
         ["aborted", "aborting", "stopped", "stopping", "finished"].map(|w| w == when);
+    let [over, answered] = ["over", "answered"].map(|w| w == when);
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let grant = json!({"kind": "GRANT", "G": 3.0, "released": released});
@@ -324,12 +327,17 @@ async fn request_whose_leg_fails(case: &str) {
             // The router asks again once all that is released is handled. Nothing
             // more is: the ask waits, and the leg fails.
             read_frame(&mut sock).await;
-            if finished {
-                write_frame(&mut sock, finish).await;
+            if finished || over {
+                write_frame(&mut sock, if over { stop.clone() } else { finish }).await;
+                // The router leaves the clock once it has taken the grant.
+                assert!(sock.read_u8().await.is_err());
             }
         }
         handled.add_permits(1);
-        if aborting || stopping {
+        if answered {
+            let _ = whole.acquire().await.unwrap();
+            write_frame(&mut sock, abort).await;
+        } else if aborting || stopping {
             tokio::time::sleep(Duration::from_millis(200)).await;
             write_frame(&mut sock, if stopping { stop } else { abort }).await;
         }
@@ -404,8 +412,9 @@ async fn request_whose_leg_fails(case: &str) {
     let status = answer.status();
     let whole = answer.into_body().collect().await.is_ok();
     eprintln!("answered {status}, whole: {whole}");
-    if how == "unstamped" {
-        // A client takes any `[DONE]` as the end, before the router ends the run.
+    replied.add_permits(1);
+    if how == "unstamped" && !over && !stopping {
+        // Its client has the whole reply; only the router ends the run.
         std::future::pending::<()>().await
     }
 }
@@ -503,6 +512,7 @@ fn a_decode_failed_unstamped_ends_the_run_naming_it() {
             ("decode early ended", stream, ended),
             ("decode late ended", stream, ended),
             ("decode late unstamped", stream, ended),
+            ("decode answered unstamped", stream, ended),
             ("decode relayed ended", stream, ended),
             ("decode finished cut", stream, cut),
         ],
@@ -516,6 +526,7 @@ fn a_decode_failed_by_the_runs_end_is_not_named() {
         "decode aborted cut",
         "decode aborting cut",
         "decode aborting closed",
+        "decode aborting unstamped",
     ];
     for child in ended(test, cases).into_iter().flatten() {
         let said = String::from_utf8_lossy(&child.stderr);
@@ -552,8 +563,10 @@ fn a_decode_failed_by_a_stop_ends_no_run() {
     let cases = [
         ("decode stopped cut", cut),
         ("decode stopping cut", cut),
+        ("decode stopping unstamped", ended_early),
         ("decode stopped error", failed),
         ("decode stopped ended", ended_early),
+        ("decode over unstamped", ended_early),
     ];
     let children = ended(test, cases.map(|(case, _)| case));
     for ((case, answer), child) in cases.into_iter().zip(children.into_iter().flatten()) {
