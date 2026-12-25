@@ -10,6 +10,10 @@ E1  each two-stream region with the units up to the first kernel after its join 
     T(region + add) as one unit; T(region); T(add); each branch alone on one stream; and the same region in the
     pass, after the 64 units before it (the chunk `in_sequence` times it after), as the pass reads it.
 E2  the region's two branches one after the other on one stream, with and without the add (with E1).
+E3  the cost of switching kernels, by kind: for each kind of kernel outside the regions and the kernels after their
+    joins, its most launched leaf's first N launches A_j and the kernel B_j right before each in the pass:
+    T(A_0..A_N-1), T(B_0..B_N-1) and T(B_0 A_0 B_1 A_1 ...), each A_j and B_j on its own copy as the pass runs
+    it; (T(BA) - T(A) - T(B)) / 2N is the time a kernel adds when the one before it is another.
 
 Not a test and never landed: the spike's script, run inside the bench's container with PYTHONPATH at the tree.
 """
@@ -91,6 +95,8 @@ def passed(stub, shape, context, units, points, part) -> dict:
         for name in os.environ["SPIKE_EXPERIMENTS"].split(","):
             if name in ("E1", "E2", "E12"):
                 regions(graph, timed, alone, head)
+            if name == "E3":
+                switches(graph, timed, alone, head)
     finally:
         forward_context._forward_context = forward_context.ForwardContext()
         stub.sequenced, stub.kept = Counter(), {}
@@ -202,6 +208,70 @@ def regions(graph, timed, alone, head):
         print(
             f"{head['shape']} region {n}: region+add {med['region_add']:.1f} us alone, in the pass "
             f"{med['pass_region_add']:.1f}; serial+add {med['serial_add']:.1f}",
+            flush=True,
+        )
+
+
+def switches(graph, timed, alone, head, most=16):
+    """E3 at each kind of kernel outside the regions and the kernels after their joins, `ROUNDS` rounds, one
+    record a kind."""
+    out = os.environ["SPIKE_OUT"]
+    kernel = [
+        i
+        for i, u in enumerate(timed)
+        if isinstance(u, tuple) and alone[u[0]][1] > ADD_NS
+    ]
+    joined = {
+        next((k for k in kernel if k > i), None)
+        for i, u in enumerate(timed)
+        if isinstance(u, list)
+    }
+    at = {
+        i: k for k, i in zip([None, *kernel], kernel)
+    }  # each kernel's kernel before it, a region between none
+    sites = {}
+    for i in kernel:
+        before = at[i]
+        if (
+            i in joined
+            or before is None
+            or any(isinstance(u, list) for u in timed[before + 1 : i])
+        ):
+            continue
+        sites.setdefault(alone[timed[i][0]][0], {}).setdefault(timed[i][0], []).append(
+            (timed[before], timed[i])
+        )
+    print(f"{head['shape']}: E3 over {len(sites)} kinds, {ROUNDS} rounds", flush=True)
+    for kind, by_leaf in sorted(sites.items()):
+        leaf, pairs = max(by_leaf.items(), key=lambda kv: len(kv[1]))
+        pairs = pairs[:most]
+        a, b = [p[1] for p in pairs], [p[0] for p in pairs]
+        rounds = {"a": [], "b": [], "ba": []}
+        for _ in range(ROUNDS):
+            start = graph([])
+            rounds["a"].append(graph(a) - start)
+            rounds["b"].append(graph(b) - start)
+            rounds["ba"].append(graph([u for p in pairs for u in p]) - start)
+        med = {k: statistics.median(v) for k, v in rounds.items()}
+        n = len(pairs)
+        record = head | {
+            "experiment": "E3",
+            "kind": kind,
+            "leaf": leaf,
+            "n": n,
+            "launches": sum(len(v) for v in by_leaf.values()),
+            "alone_ns": alone[leaf][1],
+            "before": sorted({alone[u[0]][0] for u in b}),
+            "alone_before_ns": statistics.fmean(alone[u[0]][1] for u in b),
+            "ns": rounds,
+            "switch_ns": (med["ba"] - med["a"] - med["b"]) / (2 * n),
+            "at": time.time(),
+        }
+        with open(out, "a") as f:
+            f.write(json.dumps(record) + "\n")
+        print(
+            f"{head['shape']} {kind[-50:]}: {n} pairs, A alone {med['a'] / n / 1e3:.2f} us, after B "
+            f"{(med['ba'] - med['b']) / n / 1e3:.2f}; a switch {record['switch_ns'] / 1e3:+.2f} us",
             flush=True,
         )
 
