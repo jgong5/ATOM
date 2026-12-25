@@ -78,11 +78,11 @@ PY
   exit
 fi
 [ "$1" = stage ] || taskset -cp "$(cat $NV/cpus)" $$ > /dev/null
-X() { podman exec -w / -e CHECK_ONLY=${CHECK_ONLY:-0} -e PYTHONPYCACHEPREFIX=/tmp/pyc -e GIT_OPTIONAL_LOCKS=0 $CT bash $S5/node.sh in "$@"; }
+X() { podman exec -w / -e CHECK_ONLY=${CHECK_ONLY:-0} -e GIT_OPTIONAL_LOCKS=0 $CT bash $S5/node.sh in "$@"; }
 case $1 in
 stage)
   mkdir -p $NV/in $NV/out $NV/build $NV/empty_kfd && echo "$2" > $NV/cpus && taskset -cp "$2" $$ > /dev/null || exit 1
-  cp -a ~/agent_team/k768/c512opt $NV/in/ && mkdir -p $NV/in/c512opt/clients && cp -a ~/agent_team/5287/in/venv/venv-sim $NV/in/c512opt/clients/
+  [ -d $NV/in/c512opt ] || { cp -a ~/agent_team/k768/c512opt $NV/in/ && mkdir -p $NV/in/c512opt/clients && cp -a ~/agent_team/5287/in/venv/venv-sim $NV/in/c512opt/clients/; } || exit 1
   [ -s $NV/in/traces.jsonl ] || cp ~/agent_team/5075/in/traces.jsonl $NV/in/traces.jsonl
   [ "$(nice -n 19 sha256sum $NV/in/traces.jsonl | cut -c1-64)" = $TRACES_SHA ] || { echo "traces: sha256 differs"; exit 1; }
   rm -rf $NV/tree && mkdir -p $NV/tree && cp -a "$3" $NV/tree/ATOM && git -C $NV/tree/ATOM log --oneline -1 && git -C $NV/tree/ATOM status --short | head -3
@@ -93,7 +93,7 @@ stage)
     -v $HOME/aacspk/reaper.py:/reaper.py:ro -v $NV:/k768 -v $NV/in/c512opt:$D:ro -v $NV/in/traces.jsonl:$TRACES:ro \
     -v $HOME/models/DeepSeek-V4.1-Flash:$M:ro -v $HOME/agent_team/k768/dsv41speed/bin:$B:ro \
     --entrypoint python3 $IMG -u /reaper.py > /dev/null || exit 1
-  podman exec -e PYTHONPYCACHEPREFIX=/tmp/pyc $CT bash -c "git config --global --add safe.directory '*'; nproc; cd /; PYTHONPATH=$T python3 -c 'import atom; print(atom.__file__)'" ;;
+  podman exec $CT bash -c "git config --global --add safe.directory '*'; nproc; cd /; PYTHONPATH=$T python3 -c 'import atom; print(atom.__file__)'" ;;
 router | fit | rekey) X $1 ;;
 check) CHECK_ONLY=1 X cell check "$(cat $NV/cpus)" "" ;;
 fill) X cell fill "$(cat $NV/cpus)" $O/warm ;;
