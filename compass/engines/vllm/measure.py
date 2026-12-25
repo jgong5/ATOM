@@ -89,9 +89,9 @@ class Worker(gpu_worker.Worker):
 def _platform(gpus: tuple[int, ...]) -> dict:
     """The platform of the rocm-smi GPUs `gpus` and this process's stack; aiter
     is vLLM's own wheel, which has a version and no commit."""
-    devices = {f"{gpu['name']} {gpu['arch']}" for gpu in node._device(gpus)}
+    devices = sorted({f"{gpu['name']} {gpu['arch']}" for gpu in node._device(gpus)})
     if len(devices) != 1:
-        raise ValueError(f"the cards are {sorted(devices)}; start on one device")
+        raise ValueError(f"the cards are {devices}; start on one device")
     rocm = Path(os.environ["ROCM_PATH"], ".info", "version").read_text().strip()
     stack = {
         "rocm": rocm,
@@ -99,7 +99,7 @@ def _platform(gpus: tuple[int, ...]) -> dict:
         "rccl": ".".join(map(str, torch.cuda.nccl.version())),
         "torch": torch.__version__,
     }
-    return platform_of(devices.pop(), stack, node._ptl(gpus))
+    return platform_of(devices[0], stack, node._ptl(gpus))
 
 
 def _quiet(gpus: tuple[int, ...], when: str) -> None:
@@ -109,7 +109,7 @@ def _quiet(gpus: tuple[int, ...], when: str) -> None:
     for gpu in gpus:
         at = node.KFD / f"topology/nodes/{nodes[gpu]}/gpu_id"
         vram = f"vram_{at.read_text().strip()}"
-        for pid in node._kfd() - {me}:
+        for pid in sorted(node._kfd() - {me}):
             try:
                 held = int((node.KFD / "proc" / pid / vram).read_text())
             except FileNotFoundError:  # it has exited
