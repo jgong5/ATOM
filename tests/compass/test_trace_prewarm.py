@@ -118,10 +118,14 @@ def test_a_prewarm_traces_each_shape_the_store_lacks_once_and_holds_the_rest(
 
     args = ["--model", str(run), "--max-num-seqs", "8"]
     assert traced == [(str(tmp_path / "store"), args, ARCH, s) for s in shapes[1:]]
-    # each asked as a run's lookup asks for a step's target, at the declared arch
-    assert [k[1] for k in keys] == [
-        (s.phase, True, ARCH, True, False, None, s.micro_batch) for s in shapes
+    # each asked as a run's lookup asks for a step's target, at the declared
+    # arch, and one the store lacks also as for a step's drafter
+    asked = [
+        (s.phase, True, ARCH, True, draft, None, s.micro_batch)
+        for s in shapes
+        for draft in ((False,) if s == shapes[0] else (False, True))
     ]
+    assert [k[1] for k in keys] == asked
     out = capsys.readouterr().out
     assert f"{len(shapes)} shapes, 1 held, {len(shapes) - 1} to trace" in out
     assert f"traced {len(shapes) - 1} in" in out

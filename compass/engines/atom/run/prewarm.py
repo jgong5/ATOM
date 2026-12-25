@@ -73,9 +73,10 @@ def _env_refusal(dirs: list[str]) -> str | None:
 
 def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, int]:
     """The shapes the runs `dirs` stepped at that `store` holds no graph at, in
-    their first step's order, and how many shapes they stepped at; held by the
-    key a run's lookup reads for a step's target, under the config the
-    server resolves on `arch` (`drive.run._config`)."""
+    their first step's order, and how many shapes they stepped at; held where
+    the store holds the graph a run's lookup reads at the shape for a step's
+    target or for its drafter, under the config the server resolves on `arch`
+    (`drive.run._config`)."""
     from compass.cost.artifacts import ArtifactStore
     from compass.engines.atom.capture.forward import structure
     from compass.engines.atom.drive.run import _config
@@ -87,12 +88,18 @@ def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, in
     shapes = list(dict.fromkeys(population_shapes(dirs, config.enable_tbo, drafts)))
     held = ArtifactStore(store)
 
-    def at(shape):
+    def key(shape, draft: bool) -> str:
         return structure(
-            config, shape.phase, True, arch, True, False, None, shape.micro_batch
+            config, shape.phase, True, arch, True, draft, None, shape.micro_batch
         )
 
-    return [s for s in shapes if lookup(held, at(s), str(s)) is None], len(shapes)
+    def holds(shape) -> bool:
+        # a drafter's shape is asked under its drafter's key, any other under
+        # its target's: a trace of the shape publishes the one it is asked at
+        text = str(shape)
+        return any(lookup(held, key(shape, d), text) is not None for d in (False, True))
+
+    return [s for s in shapes if not holds(s)], len(shapes)
 
 
 def _traced(job: tuple) -> str | None:
