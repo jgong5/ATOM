@@ -77,7 +77,10 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from compass.cost import node
 from compass.tools.advice import bounds, layouts, replay
+
+PROG = "python -m compass.tools.advice.size"
 
 #: Each check's bound, the requirement's (#4881): the prefill load's fitted
 #: on the step-roofline grid points, the others its prototype's.
@@ -1244,8 +1247,9 @@ def _said(calls: list, apart: list) -> list[str]:
     return said + [f"not counted: {', '.join(apart)}"]
 
 
+@node.sigterm_raises(PROG)
 def main(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser(prog="python -m compass.tools.advice.size")
+    parser = argparse.ArgumentParser(prog=PROG)
     parser.add_argument(
         "--backtest", nargs="+", required=True, metavar="DIR", help="grid summaries"
     )
@@ -1273,4 +1277,4 @@ def main(argv: list[str]) -> None:
 if __name__ == "__main__":
     from compass.cost.refusal import refusing
 
-    refusing("python -m compass.tools.advice.size", main, sys.argv[1:])
+    refusing(PROG, main, sys.argv[1:])
