@@ -817,7 +817,8 @@ the 450–650 range needs re-costing before W1.9 starts:
 in `06` D34 is observed to advance on the virtual clock — plus a stated disposition for the
 two timers in T75. Those line numbers are pinned to agentx-harness
 `56a0cf70f4c0359454ee4bd15a17770b541a3e3e`; re-verify them against that revision, or
-re-derive them from the whole-tree grep in `06` D34, before building the test to them.
+re-derive them from the whole-tree grep in `06` D34, before building the test to them, as
+`tests/compass/test_harness_pacing.py` does for the later revision the package now pins.
 "None of the seven advances on the real clock" was unimplementable as written; the seven
 added four *methods* to three *call sites*.
 

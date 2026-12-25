@@ -34,7 +34,7 @@ import threading
 import traceback
 
 import compass.engines
-from compass.core import hooks, runfile
+from compass.core import hooks, runfile, time_shim
 from compass.core import runtime as clock
 from compass.core.clock.identity import LpId
 from compass.engines.sglang import topology
@@ -115,6 +115,7 @@ def _install() -> None:
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
+    around(MANAGERS + "prefill_delayer._State.__init__", _delay_start)
     if ROUTER_S in run:
         from sglang.srt.environ import envs
 
@@ -274,18 +275,6 @@ def check_server(run: dict) -> None:
         kv.check(run)
 
 
-def _runtime(lp: LpId, endpoints: dict[str, str], run: dict) -> clock.LPRuntime:
-    """`lp`'s runtime, installed, with the channel kind of each socket address
-    in `endpoints`."""
-    from compass.core.clock_transport import connect
-
-    table, _ = compass.engines.topology(run)
-    rt = clock.LPRuntime(lp, table, connect(lp, run["clock_endpoint"]))
-    clock.install(rt)
-    rt.endpoints |= endpoints
-    return rt
-
-
 def _lp(run: dict, wiring, wired=lambda manager, rt: None):
     """A manager's constructor that installs its LP's runtime before it opens
     its sockets, and starts the run once they are open. `wiring(run,
@@ -297,7 +286,9 @@ def _lp(run: dict, wiring, wired=lambda manager, rt: None):
         named = wiring(run, port_args)
         if named is None:
             return orig(self, server_args, port_args, *args, **kwargs)
-        rt = _runtime(*named, run)
+        lp, endpoints = named
+        rt = compass.engines.runtime(lp, run)
+        rt.endpoints |= endpoints
         orig(self, server_args, port_args, *args, **kwargs)
         wired(self, rt)
         rt.start_run()
@@ -522,6 +513,12 @@ def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
         threading.Event().wait()
 
 
+def _delay_start(orig, self, **fields) -> None:
+    # The class binds its real default clock before the hooks reach its module,
+    # which subtracts this start from the run's clock.
+    orig(self, **{"start_time": time_shim.perf_counter()} | fields)
+
+
 # `kv` imports SGLang's transfer modules, which import the hooked ones: each
 # hook imports it as it is first called.
 def _on_idle_pd(orig, self) -> None:
@@ -593,7 +590,8 @@ def _frontend(run: dict):
         side = _side(run)
         request = "request#dp0" if topology.dp_width(run, side) == 1 else "request"
         lp = LpId(topology.lp(FRONTEND.name, side))
-        rt = _runtime(lp, {port_args.scheduler_input_ipc_name: request}, run)
+        rt = compass.engines.runtime(lp, run)
+        rt.endpoints[port_args.scheduler_input_ipc_name] = request
         orig(self, server_args, port_args, *args, **kwargs)
         # The detokenizer's outputs and every DP rank's replies reach one socket.
         http = clock.channel_of(rt, "http")

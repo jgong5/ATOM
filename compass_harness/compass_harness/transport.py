@@ -166,7 +166,9 @@ class CompassTransport(AioHttpTransport):
             request_info.credit_phase, request_info.phase_index, request_info.credit_num
         )
 
-    async def send_request(self, request_info, payload, *, first_token_callback=None):
+    async def send_request(
+        self, request_info, payload, *, first_token_callback=None, **callbacks
+    ):
         key = self._key(request_info)
         if self._sizes:
             # The body aiperf's own send writes (AioHttpTransport.send_request).
@@ -224,7 +226,7 @@ class CompassTransport(AioHttpTransport):
 
         try:
             record = await super().send_request(
-                request_info, payload, first_token_callback=on_event
+                request_info, payload, first_token_callback=on_event, **callbacks
             )
         finally:
             del self._sending[key], self._stamps[key]
@@ -239,7 +241,8 @@ class CompassTransport(AioHttpTransport):
                 "stream ended without a stamped [DONE] event",
             )
         # Every time aiperf derives a latency or the run's duration from is a stamp;
-        # the readings with none (response headers, credit issue and drop) are dropped.
+        # the readings with none (response headers, the body's end, credit issue
+        # and drop) are dropped.
         record.responses = stamped
         record.timestamp_ns = record.start_perf_ns = _ns(sent)
         record.end_perf_ns = (
@@ -247,8 +250,8 @@ class CompassTransport(AioHttpTransport):
             if answer is not None
             else stamped[-1].perf_ns if stamped else record.start_perf_ns
         )
-        record.recv_start_perf_ns = request_info.drop_perf_ns = None
-        request_info.credit_issued_ns = None
+        record.recv_start_perf_ns = record.response_body_eof_perf_ns = None
+        request_info.drop_perf_ns = request_info.credit_issued_ns = None
         # aiperf's http_req_* metrics would time the real localhost socket.
         record.trace_data = None
         return record

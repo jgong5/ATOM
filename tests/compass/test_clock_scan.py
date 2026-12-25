@@ -532,14 +532,19 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
         ("time.strftime('%Y')", True),
         ("time.strftime('%Y', given)", False),
         ("time.strftime('%Y', *given)", True),
+        ("time.asctime()", True),
         ("time.asctime(given)", False),
         ("time.gmtime(None)", True),
-        ("time.localtime(given)", False),
+        ("time.localtime(0)", False),
         ("functools.partial(time.strftime, '%Y')", True),
+        ("map(time.ctime, given)", True),
+        ("map(given or time.ctime, given)", True),
+        ("map(given if given else time.ctime, given)", True),
+        ("dataclasses.field(default_factory=time.ctime)", True),
     ],
 )
 def test_a_calendar_read_counts_unless_it_is_given_a_time(read, counts):
-    source = f"import functools\nimport time\n\n\ndef f(given):\n    return {read}\n"
+    source = f"import dataclasses\nimport functools\nimport time\n\n\ndef f(given):\n    return {read}\n"
     assert bool(clock_scan.ClockScan().scan_source(source, "engine.py")) is counts
 
 

@@ -39,7 +39,7 @@ D87.1, and, for D139, `20` (D129, D138), for D140, D140.1 and D140.2, `20` D138,
 | D111: a recommendation and a runner-up over every point | none in a budget space's results, each simulated point shown with its SLO mark; none in any space's since the [Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746) (D111) | D140 |
 | D140: a cell's level rounds from N* and its pivot's bracket | one walk in the estimate's order, a level, a deployment or a layout's calibration skipped only by a bound; on step linear laws each layout lacking a law paired and bounded by the roofline search's starts | D140.1 |
 | D110: the space file's fields | `margins`, each a margin `bounds.MARGINS` names, widened and never narrowed | D140.1 |
-| D110: one `mooncake_store` path a candidate | in a budget space, a path for each prefill world | D140.2 |
+| D110: one `mooncake_store` path a candidate | in a budget space, a path for each prefill world and for a prefill layout by its name | D140.2 |
 
 ---
 
@@ -1011,6 +1011,9 @@ Ruling's items and #5247's acceptance items each step serves.
    --max-num-seqs 24; #5530's 3,600 s window check on both layouts
  the case's spaces carry it at the case's head (#5284), with its prefill
    layouts' memory readings at --max-num-seqs 24 (#5578)                         item 1
+                                    |
+ Store entries for the forms of P TP1.PP2, TP2.PP2 and TP4 on that recipe (#5747),
+   recorded and fitted as above; the spaces name each layout's entry (#5748)
                                     |
  compass advice ROOF_SPACE ROOF_OUT        (backend step_roofline, c = 64, CPU, #5287)
    the cell's walk and last line on the roofline                                 A1, A5
@@ -3718,22 +3721,38 @@ for each prefill world, so prefill worlds 1 and 2 are searchable beside 4 on eit
 At 589b8cea1 the 12-GPU search refused each pair whose prefill's world was 1 or 2 with the
 Store check's line, its one entry fitted at P TP1.PP4
 ([Ruling (a) on #5032](https://github.com/jgong5/ATOM/issues/5032#issuecomment-7906667736)).
+[Ruling (a) on #5745](https://github.com/jgong5/ATOM/issues/5745#issuecomment-8056237041)
+adds a key by prefill layout: at d036252ea the Store's plan check, replayed over the
+search's starts, refused each pair of 8 prefill layouts whose chunks their world's entry
+does not state ([#5287's run](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8036724689)).
 
 **Rule.**
 
 - **The field.** A budget space's `mooncake_store`, where D110 sets it, takes a path, as
-  before, or an object from a prefill world to a path, each an absolute path to an entry
-  whose `world` equals its key, refused by name otherwise. Each pair takes the path of its
-  prefill layout's world, counted as Compass's Store check counts a DP replica's writer
-  ranks (`compass/engines/atom/run/__init__.py::_launch_mooncake_store`): 1 under attention
-  DP, else TP, times PP, read off the layout's values (`compass/tools/advice/layouts.py`).
-  A world with no entry gives its pairs none, and their start refuses with the check's
-  line, as now. `candidates.json` states each pair's path. A space without `budget` keeps
-  one path.
-- **One entry a world.** The check compares the world, protocol, chunk tokens, workers and
-  each rank's slots, and at 589b8cea1 the entry fitted at P TP1.PP4 served TP4 and TP2.PP2,
-  so one entry serves its world's forms. A form whose slots part from its world's entry is
-  refused with that line, which the case's report names.
+  before, or an object whose keys are prefill worlds and prefill layout names, as
+  `compass/tools/advice/layouts.py::Layout.name` names them (`TP1.PP2`, `TEP4.ICP`). Each key
+  maps to the absolute path of an entry whose `world` is the key's: the world itself, or
+  the named layout's. A key whose entry breaks that, or a name no generated prefill layout
+  has, is refused by name. A layout's world is counted as Compass's Store check counts a
+  DP replica's writer ranks (`compass/engines/atom/run/__init__.py::_launch_mooncake_store`):
+  1 under attention DP, else TP, times PP, read off the layout's values
+  (`layouts.py::Layout.store_world`). Each pair takes its prefill layout's path where the
+  space names one, else its world's; with neither it has none, and its start refuses with
+  the check's line, as now. `candidates.json` states each pair's one path. A space without
+  `budget` keeps one path.
+- **One entry a chunk form.** The Store prices each save and load by its chunk, the KV a
+  rank's block holds for the chunk's tokens: a pipelined prefill's rank holds its own
+  stage's layers, and a TP rank its part of each layer, so the forms of one world plan
+  different chunks. At world 4, P TP1.PP4's ranks plan 2,654,208 or 4,612,096 B by stage,
+  P TP2.PP2's 2,764,800 or 4,075,520 B, and P TP4's 3,973,120 B each. The start's check
+  compares the world, protocol, chunk tokens, workers and each rank's slots, the slots
+  derived from the entry's own chunk bytes, so it compares no chunk bytes: at 589b8cea1 P
+  TP4's and P TP2.PP2's starts passed against the entry fitted at P TP1.PP4. Chunk bytes
+  are compared only by LP `mooncake_store`'s plan check
+  (`compass/engines/atom/kv/mooncake_store_server.py::check_plans`), run once a point's
+  engines publish their plans, which refuses a rank whose chunk or world is not its
+  entry's. Layouts whose ranks plan alike share a form and its entry, as P TEP4 shares
+  TP4's.
 - **The entries.** Recorded as `01`'s Store calibration does, P records with
   `OFFLOAD_PROFILE=1` at the client runs the world-4 entry was fitted on (its `fit.logs`):
   world 1 at P DEP2, whose ranks each hold the whole KV and half the experts, beside D TP4,
@@ -3742,21 +3761,50 @@ Store check's line, its one entry fitted at P TP1.PP4
   [Ruling (a) on #5305](https://github.com/jgong5/ATOM/issues/5305#issuecomment-7930680369)),
   each on one perf node under one gpool lease; fitted by
   `compass/pricing/step/step_linear_fit.py::fit_offload` on the functional-test node, with
-  the world-4 entry's `capacity_bytes` and master. The case's space names all three.
+  the world-4 entry's `capacity_bytes` and master. The 8 layouts whose chunks their world's
+  entry does not state take a form's entry, which
+  [#5747](https://github.com/jgong5/ATOM/issues/5747) recorded as above on the case's
+  recipe (scenario 27), each beside a decode ATOM's connector serves, and fitted on CPU
+  with world 4's master and `capacity_bytes`, under
+  `/share_nfs/xingjche/agent_team/advreal/m31/`:
+  - `mooncake_store_TP1.PP2_cap4x400.json`, world 2: P TP1.PP2 and TEP1.PP2, recorded at
+    P TP1.PP2 beside D TP4;
+  - `mooncake_store_TP2.PP2_cap4x400.json`, world 4: P TP2.PP2 and TEP2.PP2, recorded at
+    P TP2.PP2 beside D TP2;
+  - `mooncake_store_TP4_cap4x400.json`, world 4: P TP4, TP4.ICP, TEP4 and TEP4.ICP,
+    recorded at P TP4 beside D TP4.
 
-**Reason.** The entry's fields are what its laws were fitted at, so each world needs its
-own, and the world is a layout's value the generator already holds: choosing the path at
-pairing leaves the run file, the start, the check and sizing reading one path as they do.
+  Each entry's chunk bytes, slots and terms are in
+  [#5747's report](https://github.com/jgong5/ATOM/issues/5747#issuecomment-8053677905). The
+  case's spaces name the three world entries and each of the 8 layouts' form entry.
+
+**Reason.** The entry's fields are what its laws were fitted at, so each chunk form needs
+its own, and a layout's world and name are values the generator already holds: choosing
+the path at pairing leaves the run file, the start, the check and sizing reading one path
+as they do.
 
 **Basis.** The requirement on #5247 (scope, A1); #5244; D110, D123, `01` D6.2;
 `compass/engines/atom/run/__init__.py::_launch_mooncake_store`, `step_linear_fit.py::fit_offload`,
 `/share_nfs/xingjche/roof4/m31/mooncake_store.json`; #5032's 12-GPU `layouts.json` at
-589b8cea1.
+589b8cea1. For the layout key: the
+[Ruling on #5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8037446844),
+which has Compass price the 8 layouts; `mooncake_store_server.py::check_plans`; #5747's
+entries, against which its replay over #5287's d036252ea starts refuses none of the 8
+layouts' pairs; and [the canary on #5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8055414905)
+at 9527c3c3b, which simulated each of them on its form's entry with no Store refusal.
 
 **Rejected.**
 
-- A list of entries the run matches to the deployment: the run file, `compass run`'s flag,
-  the check and `size_inputs` would each take a list, for forms one entry a world serves.
+- A list of entries a world, each pair taking the one its start's chunk matches (option (b)
+  on #5745): the run file, `compass run`'s flag, the check and `size_inputs` would each
+  take a list, where a layout's key leaves each pair one path.
+- A prefill rule of the space's `layouts` setting `mooncake_store` over a class (`when` on
+  `tp`, `pp`, `dp_attention`), one rule a form (option (c) on #5745): a second way to fill
+  the one field beside the world object, or that object retired.
+- A form priced from its world's entry by its chunk bytes, with no recording, which the
+  Ruling on #5287 did not take: bytes do not set a chunk's price. World 4's entry fits a
+  per-chunk store term of 0.49 to 0.62 ms at 2,654,208 B and 1.12 ms at 4,612,096 B, and a
+  per-chunk load term of 0.70 to 0.95 ms and 0.15 ms.
 - World 1 recorded at P TP1: 224 GB of weights on a 288 GB card leave little KV for the
   case's 140K-token prompts.
 
@@ -3931,9 +3979,6 @@ against the config file
   a deployment it left open meets. The case's 12-GPU cell is the first chance to see one,
   its lines naming each round's sides; the order skips nothing, so a wrong one costs points,
   not a proof.
-- **D140.2's world-2 entry and P TP1.PP2.** One entry a world served world 4's forms at
-  589b8cea1; whether the entry recorded at P TP2 serves TP1.PP2's ranks is unmeasured, and
-  its start refuses it by name if not.
 - **The MiniMax-M3.1-Flash side-pair config.** `scripts/compass/pair/` holds DeepSeek-V4.1's
   alone; the M3.1 config's records and fits follow its world-4 recipe and #5032's spaces,
   and the first calibration is its test.
@@ -4143,9 +4188,9 @@ widened at run time, and a Store entry at world 8.
 | `compass/tools/advice/__main__.py`, `results.py` | `--roofline ROOF_OUT` and its refusals; layouts lacking a law paired; each pair lacking a law bounded from ROOF_OUT's start; each cell's lines: each skip with its bound and inputs, the ceiling, each violation, each layout lacking a law bounded out or open with its command | D140.1 |
 | `compass/tools/advice/space.py`, `__main__.py` | the space's `margins`, each a margin `bounds.MARGINS` names, refused by name where it narrows one; a rerun changing only the SLO or the margins re-planning each cell from OUT's outcomes | D110, D140.1 |
 | `compass/tools/advice/margins.py` (new), `compass/engines/atom/validate/bound.py` | V2's report and margins over the backtest's and the budget outputs' points; V1's `--law`, a law's price beside the roofline's on each recorded step | D140.1 |
-| `compass/tools/advice/space.py`, `layouts.py` | a budget space's `mooncake_store` by prefill world, each pair taking its world's path | D140.2 |
+| `compass/tools/advice/space.py`, `layouts.py` | a budget space's `mooncake_store` by prefill world and by prefill layout name, each pair taking its layout's path where named, else its world's | D140.2 |
 | `scripts/compass/pair/m31.json` (new), `scripts/compass/pair/README.md` | MiniMax-M3.1-Flash's side-pair calibration config | D140.1 |
-| `scripts/compass/ADVICE.md`, `.claude/skills/compass-advice/` | the bounds, `--roofline`, `margins`, the Store entry by world | D140.1, D140.2 |
+| `scripts/compass/ADVICE.md`, `.claude/skills/compass-advice/` | the bounds, `--roofline`, `margins`, the Store entry by world or prefill layout | D140.1, D140.2 |
 
 **Acceptance items**, each walked by the scenario named:
 
@@ -4501,9 +4546,9 @@ last start ends; fits, simulations and searches run on the functional-test node'
 |---|---|---|---|
 | V1 | `bound.py --law` over every calibrated law with records present; `MARGINS`' roofline margin set with its report, a one-line PR | none | V1's law beside the roofline |
 | V2 | the backtest at the tip (item 26's command) and #5032's budget outputs through `margins.py`; `MARGINS`' closed-loop, estimate and stability margins set with the report, s at least 0.19, a one-line PR | none | V2's report |
-| The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them | a whole perf node a world, about 3 h each | none to record; the Store entry by world to use them |
+| The Store entries | P DEP2 beside D TP4 and P TP2 beside D TP2 records with `OFFLOAD_PROFILE=1`, `fit_offload` on CPU; the entries published, the case's spaces naming them; by the [Ruling on #5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8037446844), #5747's three form entries the same way on the case's recipe (D140.2) | a whole perf node a world, about 3 h each; #5747's a node a form, within its 110 GPU-hour cap | none to record but #5747's, the recipe; the Store entry by world, and #5748's by layout, to use them |
 | The recipe | #5530: `rr2`'s three settings by [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794), its 3,600 s window check on the 8-GPU 1P1D, P TP1.PP4 beside D TP4.ICP and beside D DEP4; #5284 puts the three in the case's two spaces and pins the case's head; #5578 measures there the readings of the case's prefill layouts at `--max-num-seqs` 24 | one memory reading of P TP1.PP4 at `--max-num-seqs` 24, a 4-GPU functional lease ([Ruling (auto) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7988697592)); #5578's readings, one functional node, about 16 GPU-hours leased | the case's two spaces (PR #5525); #5578 the case's head |
-| The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world, the side-pair config and the settled recipe, one with `backend: step_roofline`; at the case's head, that one's search to its last line (ROOF_OUT), its spot check, and its ranking of what the bounds leave by roofline throughput per GPU (#5287) | none | the bounded walk, the cell's lines, the Store entry by world, V2, the Store entries, the recipe |
+| The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world and by prefill layout, the side-pair config and the settled recipe, one with `backend: step_roofline`; at the case's head, that one's search to its last line (ROOF_OUT), its spot check, and its ranking of what the bounds leave by roofline throughput per GPU (#5287) | none | the bounded walk, the cell's lines, the Store entry by world, #5748's by layout, V2, the Store entries, the recipe |
 | The calibrations | #5579: #5285's laws moved out of the case's store; the pairs the ranking's top-ranked deployments use calibrated anew on the case's recipe by their `pair/calibrate.sh` commands, two records a side (#5576), fits on CPU, each law passing the reuse check, each law's V1 line; no other layout calibrated | the pairs' recordings on pit2's perf nodes, a whole node a pair, 30 to 60 GPU-hours apart from the loop's; past 60, a ruling request | V1, the roofline search's ranking, #5576 |
 | The comparison search | #5286: the case's step-linear search with `--roofline ROOF_OUT` on #5579's laws to its last line; each other layout lacking a law bounded out with its bound or named open with its pair's command, not calibrated; its pick, for the report | none | the roofline search, the calibrations |
 | The real-run loop | #5288: the ranking's highest run for real, seed 42, at the placement its cell line printed, `deploy.sh OUT record` then `client.sh` at c = 64 for the space's window; each deployment below R* by roofline throughput per GPU, or past 7 s by roofline TTFT p90, dropped; each skip against B* whose bound is above R* re-entered; until none is left | at most 6 runs and 90 GPU-hours, one lease a run, about 1.75 h each; past either cap, a ruling request | the roofline search |
@@ -4530,7 +4575,7 @@ last start ends; fits, simulations and searches run on the functional-test node'
 | D139 | A P/D deployment sized by Compass: `deployment` `pd`, a listed shape pair with no counts, on AgentX alone, `slo` optional there; the replay's lanes write its probe file first, and the check gives it its one start, 1P1D under that probe; the estimate, #4881's checks on inputs read from Compass (the start's pool record and its side's step prices through the backend its run installed, the connector's record and price of a transfer, the recipe, a replay of the space's traces), gives N*; round 1 simulates N*'s stable splits and their one-smaller and one-larger neighbours, later rounds the bracket of the smallest simulated deployment meeting the SLO and one step up a search, at most 8 points a shape pair, each `pd` point showing its simulated deployments with their SLO marks and that one's bracket and edge, recommending none; every judged deployment's checks, binding check and sources written and printed; a backtest command for the grid points. An `lmcache_offload` prefill's tier is the entry's chunks that fit in a rank's LMCache pool less the state tier's bytes, times the chunk size; the backtest rebuilds a grid point with its run file's offload entry and, where its env script defines `role_env`, each side's variables as its sim script exports them. Amends D110 (`slo`), D109 (the SLO-only rerun) and D123's rejected range of x and y, for `pd` alone. | 2026-12-15 ([#4882](https://github.com/jgong5/ATOM/issues/4882), the requirement on [#4881](https://github.com/jgong5/ATOM/issues/4881)); the `lmcache_offload` tier and Kimi-K3's rebuild 2026-12-18 ([#5007](https://github.com/jgong5/ATOM/issues/5007)); the point its rounds read and no recommendation the same day ([Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746)) |
 | D140 | A P/D deployment's layouts and counts chosen within a GPU and node budget: a space states `budget` and lists no shapes or counts; each side's layouts generated from ATOM's parallel dimensions at widths 1, 2, 4 and 8 within one node and the budget, the recipe's settings by layout from `layouts` rules, each layout once with the recipe's draft where it states one; phase one judges each layout once (ATOM's resolution, the readings, the roofline's classification, layouts ATOM resolves alike grouped), `--layouts` listing them; phase two pairs the searchable sides as `pd` candidates, each judged by its one 1P1D start; each concurrency's cell walks the GPU levels holding a stable deployment from N*, at most three a level by estimated throughput per GPU, then the bracket of its pivot, the simulated point with the most throughput per GPU among those meeting the SLO, the frontier's three nearest where none is stable, at most 12 points, each deployment not simulated with why; any placement on the budget's nodes; each cell's simulated deployments shown with the GPUs each uses of the budget, its checks and its result row, its last line the one meeting the SLO with the most throughput per GPU, every tied one, or that none meets the SLO, with the lowest TTFT p90; nothing else printed as an answer, recommendation or runner-up. Amends D110 (`dimensions`), D109 (`--layouts`), D111 (no recommendation or runner-up) and D139's search, for budget spaces alone. | 2026-12-17 ([#5016](https://github.com/jgong5/ATOM/issues/5016), the requirement on [#5015](https://github.com/jgong5/ATOM/issues/5015)); each cell's simulated deployments shown and none recommended, the same day ([Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089), [#5035](https://github.com/jgong5/ATOM/issues/5035)); widths 1, 2, 4 and 8, each layout once with the recipe's MTP, and each cell's last line its SLO-meeting deployment with the most throughput per GPU, 2026-12-21 ([Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043), [Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900126890), [#5232](https://github.com/jgong5/ATOM/issues/5232)) |
 | D140.1 | The budget search pruned only by bounds, on either backend: the closed-loop bound skips a GPU level, the estimate times its validated margin a deployment, both against the best SLO-meeting simulated point, and the estimate's checks a deployment only past the stability margin s V2 measures, at least 0.19; one walk in the estimate's order, three open deployments a round, the 12-point ceiling named; a bound a point passes printed, its cell's skips unproven; margins in code with their sources, widened only by a space; V1 a law beside the roofline on its records, V2 the estimate and the closed-loop bound against #4881's and #5032's points; on step linear laws each layout lacking a law bounded by the same space's roofline search, its prices lowered by V1's margin, or open, listed highest bound first with its pair's command; after a round with none meeting, and while none does, the deployments with a side, a layout and its count, not yet taken first. Amends D140's cell and phase two. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), the requirement on [#5247](https://github.com/jgong5/ATOM/issues/5247)); the stability margin the same day ([Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371)); the sides while none meets 2026-12-22 ([#5318](https://github.com/jgong5/ATOM/issues/5318), [Ruling](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7938688648)); a layout lacking a law open, not calibrated, and A6's re-check against real runs 2026-12-23 ([Ruling on the proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7985098755), [Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)); the comparison's laws calibrated anew for the top-ranked pairs on `rr2`'s recipe, two records a side, the same day ([Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914), [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)) |
-| D140.2 | A Mooncake Store entry per prefill world: a budget space's `mooncake_store` by prefill world, each pair taking its prefill's world's entry; worlds 1 and 2 recorded at P DEP2 and P TP2. Amends D110 for budget spaces. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), [#5244](https://github.com/jgong5/ATOM/issues/5244)) |
+| D140.2 | A Mooncake Store entry per prefill world: a budget space's `mooncake_store` by prefill world and by prefill layout name, each pair taking its layout's entry where named, else its world's, an entry's `world` its key's; worlds 1 and 2 recorded at P DEP2 and P TP2, and the chunk forms of P TP1.PP2, TP2.PP2 and TP4 each at its own layout. Amends D110 for budget spaces. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), [#5244](https://github.com/jgong5/ATOM/issues/5244)); the layout key 2026-12-25 ([Ruling (a) on #5745](https://github.com/jgong5/ATOM/issues/5745#issuecomment-8056237041)) |
 
 ---
 

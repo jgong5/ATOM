@@ -651,8 +651,10 @@ agentx-harness is a fork of **NVIDIA AIPerf v0.12.0**, Apache-2.0, ~203,654 line
 `src/aiperf/`. **Every file:line citation in this decision is against the checkout at
 `llm_infer_deploy_study/repos/agentx-harness`, commit
 `56a0cf70f4c0359454ee4bd15a17770b541a3e3e` (2026-08-18)** — a version string is not a
-revision, and W1.9's acceptance iterates these line numbers. Two facts make the adapter
-small:
+revision, and W1.9's acceptance iterates these line numbers. The package now pins a later
+one, the commit `compass_harness/pyproject.toml` names, and `fingerprint.py` holds the
+source it relies on there; the citations below stay those of the decision. Two facts make
+the adapter small:
 
 1. **34 plugin categories**, discovered via an `aiperf.plugins` setuptools entry point
    (`pyproject.toml:84`). An out-of-tree package can register a transport, service manager,
@@ -854,7 +856,8 @@ scheduler-mediated pacing calls reachable on `AGENTIC_REPLAY` are **nine**:
 | `timing/branch_orchestrator.py` | 1265, 1467 |
 | `timing/replay_dependencies.py` | 319 |
 
-Those line numbers are pinned to `56a0cf70f` (above). W1.9's acceptance iterates this
+Those line numbers are pinned to `56a0cf70f` (above); `tests/compass/test_harness_pacing.py`
+holds the list at the revision the package pins. W1.9's acceptance iterates this
 table, so it re-verifies the list against that revision — or re-derives it from the
 whole-tree grep for the seven `LoopScheduler` pacing methods, which returns 19 hits: 2
 in the `loop_scheduler.py` docstring, 8 in `fixed_schedule.py`, `request_rate.py` and
@@ -1082,12 +1085,11 @@ lane's starting instant uniformly from that share of its trace's span, seeded by
 trace and lane; warmup primes the conversation there and the profile resumes at the next
 turn (agentx-harness `timing/trajectory_source.py`).
 
-- **On the pinned revision, as flags.** The scenario
+- **As flags.** The scenario
   (`aiperf/common/scenario/inferencex_agentx_mvp.py::AGENTX`) arrived in
-  `agentx-v1.0.13`, after the `56a0cf70f` that D34 pins, and that release changes
-  functions Compass fingerprints. Each of its defaults is an option at `56a0cf70f`, so
-  `client.sh` passes them as flags on `inferencex-agentx-mvp`, as ATOM's nightly agentic
-  benchmark does (`.github/scripts/aiperf_agentic.sh`).
+  `agentx-v1.0.13`, after the revision D34 was decided on. Each of its defaults is an
+  option of `inferencex-agentx-mvp`, so `client.sh` passes them as flags on that one, as
+  ATOM's nightly agentic benchmark does (`.github/scripts/aiperf_agentic.sh`).
 - **The per-trace idle cap runs on the Compass clock**, by `ClockTimer`, as
   `CompassAgenticReplay._arm_system_idle_watchdog` already runs the system cap; #3261
   replaces the strategy's refusal of `trace_idle_gap_cap_seconds`. Both timers of T75 are
