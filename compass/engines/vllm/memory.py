@@ -25,26 +25,24 @@ READ_OR_IDLE = {
         "": "device_config instance_id kv_events_config kv_transfer_config "
         "logging_config observability_config optimization_level performance_mode "
         "scheduler_config shutdown_timeout structured_outputs_config watchdog_config",
-        "model_config.": "dtype enforce_eager generation_config hf_config "
-        "hf_text_config hf_token max_logprobs max_model_len model "
-        "override_generation_config renderer_num_workers seed served_model_name "
-        "skip_tokenizer_init tokenizer tokenizer_mode tokenizer_revision "
-        "trust_remote_code",
-        "cache_config.": "_block_size_resolved _extensible_kv_cache_resolved "
-        "block_size cache_dtype enable_extensible_kv_cache enable_prefix_caching "
-        "gpu_memory_utilization kv_cache_memory_bytes num_gpu_blocks_override "
-        "prefix_caching_hash_algo user_specified_block_size",
+        "model_config.": "dtype enforce_eager generation_config hf_token "
+        "max_logprobs max_model_len model override_generation_config "
+        "renderer_num_workers seed served_model_name skip_tokenizer_init tokenizer "
+        "tokenizer_mode tokenizer_revision trust_remote_code",
+        "cache_config.": "block_size cache_dtype enable_extensible_kv_cache "
+        "enable_prefix_caching gpu_memory_utilization kv_cache_memory_bytes "
+        "num_gpu_blocks_override prefix_caching_hash_algo",
         "parallel_config.": "_api_process_count _api_process_rank _coord_store_port "
         "_data_parallel_master_port_list all2all_backend assigned_physical_gpu_ids "
-        "data_parallel_backend data_parallel_index data_parallel_master_ip "
-        "data_parallel_master_port data_parallel_rank data_parallel_rank_local "
-        "data_parallel_rpc_port data_parallel_size data_parallel_size_local "
-        "dbo_schedule dcp_comm_backend dcp_q_replicate decode_context_parallel_size "
+        "data_parallel_backend data_parallel_master_ip data_parallel_master_port "
+        "data_parallel_rank data_parallel_rank_local data_parallel_rpc_port "
+        "data_parallel_size data_parallel_size_local dbo_schedule dcp_comm_backend "
+        "dcp_q_replicate decode_context_parallel_size "
         "disable_nccl_for_dp_synchronization distributed_executor_backend "
         "distributed_timeout_seconds elastic_ep_max_dp_size enable_expert_parallel "
         "is_moe_model master_addr master_port numa_bind numa_bind_cpus numa_bind_nodes "
         "pipeline_parallel_size prefill_context_parallel_size rank "
-        "tensor_parallel_size worker_cls world_size",
+        "tensor_parallel_size worker_cls",
         "attention_config.": "backend sparse_mla_prefill_workspace_factor",
         "kernel_config.": "enable_flashinfer_autotune enable_jit_warmup",
         "compilation_config.": "backend compile_ranges_endpoints cudagraph_mode "
@@ -52,6 +50,9 @@ READ_OR_IDLE = {
     }.items()
     for name in names.split()
 }
+#: Read off the checkpoint, where vLLM fills every other field a start cannot set
+#: from the settings and the model's config.
+UNTIED = "model_config.word_embeddings_untied_by_checkpoint"
 #: The kernels vLLM's ROCm platform runs an eager start's ops on.
 EAGER_OPS = {
     f"kernel_config.ir_op_priority.{op}": ["vllm_c", "native"]
@@ -89,7 +90,7 @@ def _moved(config, path=""):
     empty are one value, as vLLM resolves an unset one."""
     for field in dataclasses.fields(config):
         name, value = path + field.name, getattr(config, field.name)
-        if name in READ_OR_IDLE:
+        if name in READ_OR_IDLE or not (field.init or name == UNTIED):
             continue
         declared = type(config).__pydantic_fields__[field.name]
         default = declared.get_default(call_default_factory=True)

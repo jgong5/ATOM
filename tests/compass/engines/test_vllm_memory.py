@@ -49,10 +49,20 @@ MODEL = Model()
 LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
 
 
+#: The fields of `config` that vLLM fills in and a start cannot set.
+FILLED = {"static_forward_context", "word_embeddings_untied_by_checkpoint"}
+
+
 def settings(**values):
     """A config object of the kind vLLM's are, `values` its fields' defaults."""
     fields = [
-        (name, Any, dataclasses.field(default_factory=lambda value=value: value))
+        (
+            name,
+            Any,
+            dataclasses.field(
+                default_factory=lambda value=value: value, init=name not in FILLED
+            ),
+        )
         for name, value in values.items()
     ]
     return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
@@ -83,7 +93,9 @@ def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384, changed
             world_size=tp,
         ),
         scheduler_config=settings(max_num_batched_tokens=tokens, max_num_seqs=128),
-        compilation_config=settings(cudagraph_mode=NS(name="NONE"), mode=0),
+        compilation_config=settings(
+            cudagraph_mode=NS(name="NONE"), mode=0, static_forward_context=None
+        ),
         kernel_config=settings(
             ir_op_priority=settings(rms_norm=["vllm_c", "native"]),
         ),
@@ -99,6 +111,7 @@ def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384, changed
         enable_prompt_embeds=False,
         enable_cumem_allocator=None,
         quantization=None,
+        word_embeddings_untied_by_checkpoint=False,
     )
     for name, value in (changed or {}).items():
         *path, last = name.split(".")
@@ -269,6 +282,7 @@ def test_a_size_vllm_did_not_profile_is_refused(
     [
         ("model_config.enable_prompt_embeds", True),
         ("model_config.quantization", "fp8"),
+        ("model_config.word_embeddings_untied_by_checkpoint", True),
         ("lora_config", NS(max_loras=1)),
         ("load_config.load_format", "dummy"),
         ("offload_config.uva.cpu_offload_gb", 2),
@@ -294,6 +308,7 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "cache_config.gpu_memory_utilization": 0.5,
         "model_config.seed": 3,
         "model_config.enable_cumem_allocator": False,  # as vLLM resolves it
+        "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
     assert taken([entry], config(tmp_path / "model", changed=changed)).values
 
