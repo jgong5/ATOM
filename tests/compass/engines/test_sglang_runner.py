@@ -145,8 +145,9 @@ from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.arg_groups.overrides import resolved_view
 from sglang.srt.server_args import prepare_server_args
-for backend in ([], ["--attention-backend", "triton"]):
-    args = prepare_server_args([*sys.argv[1:], *backend])
+qwen, mla = sys.argv[1:]
+for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
+    args = prepare_server_args(["--mem-fraction-static", "0.75", "--model-path", *case])
     args.resolve_once()
     view = resolved_view(args)
     graphs = view.cuda_graph_config.decode.max_bs
@@ -154,15 +155,14 @@ for backend in ([], ["--attention-backend", "triton"]):
 """
 
 
-def _under_a_run(tmp_path, script: str, *flags: str) -> list[str]:
-    """The lines `script`, over SGLang's own modules, prints of a server of
-    Qwen3-8B with `flags`, in a process under a run."""
+def _under_a_run(tmp_path, script: str, *args) -> list[str]:
+    """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
+    directory and `args`, in a process under a run."""
     pytest.importorskip("sglang")
     run = {"engine": "sglang", "bound_s": 600.0, "machine": MACHINE}
     (tmp_path / "run.json").write_text(json.dumps(run))
-    model = ["--model-path", os.environ["COMPASS_TEST_QWEN3_8B"]]
     out = subprocess.run(
-        [sys.executable, "-c", script, *model, *flags],
+        [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
         env=os.environ | {runfile.ENV: str(tmp_path / "run.json")},
         stdout=subprocess.PIPE,
         text=True,
@@ -172,9 +172,14 @@ def _under_a_run(tmp_path, script: str, *flags: str) -> list[str]:
 
 
 def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
-    out = _under_a_run(tmp_path, RESOLVE, "--mem-fraction-static", "0.75")
+    # MLA over 8 KV heads: SGLang's ROCm default is aiter at 16 and 128 alone.
+    mla = {"architectures": ["MiniCPM3ForCausalLM"], "model_type": "minicpm3"}
+    heads = {"num_attention_heads": 40, "num_key_value_heads": 8}
+    (tmp_path / "config.json").write_text(json.dumps(mla | heads))
+    out = _under_a_run(tmp_path, RESOLVE, tmp_path)
     assert [x for x in out if x.startswith("resolved")] == [
         "resolved aiter 0.6375 512 cpu",
+        "resolved triton 0.75 512 cpu",
         "resolved triton 0.75 512 cpu",
     ]
 
@@ -190,7 +195,7 @@ from sglang.srt.runtime_context import SpawnRanks, publish
 from sglang.srt.server_args import prepare_server_args
 from compass.engines.sglang.runner import Runner
 for flags in ("", "--cuda-graph-bs-decode 8 48", "--disable-decode-cuda-graph"):
-    args = prepare_server_args([*sys.argv[1:], *flags.split()])
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
     publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
     runner = Runner.__new__(Runner)
     runner.server_args, runner.req_to_token_pool = args, NS(size=100)
