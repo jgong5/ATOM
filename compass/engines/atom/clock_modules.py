@@ -96,7 +96,9 @@ _WALL = (
 ALLOW_FILES: dict[str, str] = {
     "compass/engines/atom/run/__init__.py": (
         "each lazy trace's wall seconds: the speed result, which no simulated "
-        "time reads; and a recorded real run's tokenizer-call and HTTP intake "
+        "time reads; the waits for files other processes write, up to a real "
+        "deadline that only raises (_published_plans, _read_hand_ins); and a "
+        "recorded real run's tokenizer-call, HTTP intake, KV pull and handoff "
         "stamps, which a simulated run never installs"
     ),
     "compass/engines/atom/run/grpc_stamps.py": (
@@ -216,6 +218,7 @@ ALLOW_FILES: dict[str, str] = {
 _REPLACED_RUNNER = "the real model runner, which a simulated run replaces"
 _REPLACED_TRANSFER = "a transfer backend the simulator replaces with a priced one"
 _LOG_ONLY = "times real work for a log line; nothing in the simulated record reads it"
+_LOG_PACE = "paces a log line or a warning; nothing in the simulated record reads it"
 _COMPILE = "torch.compile at startup, before the simulated window"
 _LOAD = "loads or warms up the model at startup, before the simulated window"
 _WORKER_RPC = (
@@ -225,8 +228,28 @@ _WORKER_RPC = (
 )
 _STARTUP = "waits for the deployment to come up, before the simulated window"
 _STATE_TIER = (
-    "the state-cache offload tier's verdict and touch ages; a simulated run "
-    "refuses an lmcache_offload layout that keeps a state tier"
+    "the request-state offload tier's ages, on the run's clock in a simulated run "
+    "that builds the tier (compass.engines.atom.run.state_clock.install)"
+)
+_DSV4_OFFLOAD = (
+    "DeepSeek-V4's offload worker; a simulated run refuses its layout "
+    "(compass.engines.atom.kv.lmcache_offload.tier_config)"
+)
+_STORE_STATE = (
+    "the Mooncake Store's request-state tier, which a simulated run refuses "
+    "(compass.engines.atom.run._store_shell)"
+)
+#: ATOM's Store halves run in a simulated run, inside
+#: `compass.engines.atom.kv.mooncake_store.StoreShell`.
+_STORE_LOOKUP = (
+    "never runs: StoreShell gives each pool its client and answers each query"
+)
+_STORE_FAILURE = (
+    "acted on after a failed Store call alone; StoreShell's StandInClient fails only a "
+    "get of a missing key, a failure ATOM takes alike however long the call took"
+)
+_STORE_DEADLINE = (
+    "for a deadline only the worker's start_load_kv sets; StoreShell never calls it"
 )
 _STEP_HOOK = (
     "the KV offload load wait (#3772) and the forward timing it reads, an engine "
@@ -252,6 +275,7 @@ _DEBUG_DUMP = (
     "times the state_checksum debug command's dump of a runner's loaded state, "
     "sent by hand to diff two real runs; no simulated result reads it"
 )
+_SHIM = "the shim's own read, taken only while no LP runtime is installed"
 _EPLB = "plans and moves expert weights inside the real forward, which a simulated run replaces"
 _CONTROL_DEADLINE = (
     "the reply deadline of an out-of-band control command, which produces no "
@@ -265,8 +289,9 @@ _CONTROL_DEADLINE = (
 #: def holds). A def holding a different number fails, so a new read beside a
 #: kept one is not excused by it. K8 stays real on purpose, out of the clock
 #: authority's reach; K9 is outside the model -- outside the simulated window,
-#: in code a simulated run replaces, or a timing only a log line reads. Every
-#: other read takes the LP clock through a name `CLOCK_MODULES` lists.
+#: in code a simulated run replaces, refuses or never calls, or a timing nothing
+#: in its record reads -- or is hooked outside `CLOCK_MODULES` (`_STATE_TIER`).
+#: Every other read takes the LP clock through a name `CLOCK_MODULES` lists.
 # fmt: off
 _KEPT_REAL = (
     ("atom/model_engine/async_proc.py", "exit", "time.monotonic",
@@ -379,52 +404,54 @@ _KEPT_REAL = (
     ("atom/kv_transfer/offload/chunked_scheduler.py", "build_connector_meta",
      "time.perf_counter", "K9", _LOG_ONLY, 2),
     ("atom/kv_transfer/offload/dense/connector.py", "_do_load_req", "time.perf_counter",
-     "K9", _REPLACED_TRANSFER, 4),
+     "K9", _LOG_ONLY, 4),
     ("atom/kv_transfer/offload/dense/connector.py", "_do_save_req", "time.perf_counter",
-     "K9", _REPLACED_TRANSFER, 4),
+     "K9", _LOG_ONLY, 4),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_load_page", "time.perf_counter",
-     "K9", _REPLACED_TRANSFER, 4),
+     "K9", _DSV4_OFFLOAD, 4),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_do_save_req", "time.perf_counter",
-     "K9", _REPLACED_TRANSFER, 4),
+     "K9", _DSV4_OFFLOAD, 4),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_save_retries_expired",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", _DSV4_OFFLOAD, 1),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_release_save_watermark",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", _DSV4_OFFLOAD, 1),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "request_finished", "time.monotonic",
-     "K9", _REPLACED_TRANSFER, 1),
+     "K9", _DSV4_OFFLOAD, 1),
     ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_wait_for_publication",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", _DSV4_OFFLOAD, 1),
+    ("atom/kv_transfer/offload/hybrid/dsv4/connector.py", "_wait_for_session_publication",
+     "time.monotonic", "K9", _DSV4_OFFLOAD, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/connector.py", "_refresh_save_stall",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", _STATE_TIER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "oldest_store_age_s",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", _STATE_TIER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "submit_store", "time.monotonic",
-     "K9", _REPLACED_TRANSFER, 1),
+     "K9", _STATE_TIER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "submit_load", "time.monotonic",
-     "K9", _REPLACED_TRANSFER, 1),
+     "K9", _STATE_TIER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "_do_load", "time.monotonic",
-     "K9", _REPLACED_TRANSFER, 1),
+     "K9", _STATE_TIER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "arm", "time.monotonic",
-     "K9", _REPLACED_TRANSFER, 1),
+     "K9", _STATE_TIER, 1),
     ("atom/kv_transfer/offload/hybrid/kimi_k3/state_tier.py", "reclaim_stale_parks",
-     "time.monotonic", "K9", _REPLACED_TRANSFER, 1),
+     "time.monotonic", "K9", _STATE_TIER, 1),
     *(
-        (f"atom/kv_transfer/{path}", scope, f"time.{call}", "K9", _REPLACED_TRANSFER, n)
-        for path, sites in (
-            ("disaggregation/mooncake/landing.py", (
+        (f"atom/kv_transfer/{path}", scope, f"time.{call}", "K9", why, n)
+        for path, why, sites in (
+            ("disaggregation/mooncake/landing.py", _REPLACED_TRANSFER, (
                 ("acquire", "monotonic", 2), ("begin", "monotonic", 1),
                 ("__init__", "monotonic", 1), ("quarantine", "monotonic", 1),
                 ("_retire_locked", "monotonic", 1), ("_scatter", "monotonic", 2),
                 ("sweep", "monotonic", 1), ("_unquarantine_locked", "monotonic", 1))),
-            ("disaggregation/chunked_prefill.py", (
+            ("disaggregation/chunked_prefill.py", _REPLACED_TRANSFER, (
                 ("__init__", "monotonic", 1), ("publish", "monotonic", 1),
                 ("finish", "monotonic", 1), ("source_safe", "monotonic", 1),
                 ("release", "monotonic", 1))),
-            ("disaggregation/mooncake/send_process.py", (
+            ("disaggregation/mooncake/send_process.py", _REPLACED_TRANSFER, (
                 ("__init__", "monotonic", 1), ("_await_bound", "monotonic", 1),
                 ("_get_kv_cache_ready_event", "monotonic", 1),
                 ("child_main", "monotonic", 2))),
-            ("disaggregation/mooncake/mooncake_connector.py", (
+            ("disaggregation/mooncake/mooncake_connector.py", _REPLACED_TRANSFER, (
                 ("admission_ready", "monotonic", 1), ("build_connector_meta", "monotonic", 1),
                 ("_complete_recv", "monotonic", 1),
                 ("_dispatch_ready_chunked_requests", "monotonic", 1),
@@ -434,7 +461,7 @@ _KEPT_REAL = (
                 ("record_kv_cache_ready", "monotonic", 1), ("_record_write_ack", "monotonic", 1),
                 ("_report_held_failures", "monotonic", 1), ("start_load_kv", "monotonic", 1),
                 ("_write_listener", "monotonic", 2), ("_passed_deadline", "monotonic", 1))),
-            ("disaggregation/moriio/moriio_connector.py", (
+            ("disaggregation/moriio/moriio_connector.py", _REPLACED_TRANSFER, (
                 ("_accept_write_request", "monotonic", 1),
                 ("_collect_write_reports", "time", 1), ("_finish_write", "monotonic", 1),
                 ("_forget_finished_writes", "monotonic", 1), ("_hold_failure", "monotonic", 1),
@@ -442,30 +469,39 @@ _KEPT_REAL = (
                 ("_report_held_failures", "monotonic", 1), ("_request_write", "time", 1),
                 ("_service_write_requests", "monotonic", 2),
                 ("_service_write_requests", "time", 1), ("start_load_kv", "monotonic", 1))),
-            ("offload/mooncake_store/async_lookup.py", (
-                ("_warn_failure", "monotonic", 1), ("_query", "monotonic", 1))),
-            ("offload/mooncake_store/client.py", (
+            ("offload/mooncake_store/async_lookup.py", _LOG_PACE, (
+                ("_warn_failure", "monotonic", 1),)),
+            ("offload/mooncake_store/async_lookup.py", _STORE_LOOKUP, (
+                ("_query", "monotonic", 1),)),
+            ("offload/mooncake_store/client.py", _STORE_FAILURE, (
                 ("__init__", "monotonic", 1), ("__init__", "time", 1),
                 ("seconds", "monotonic", 1), ("seconds", "time", 1))),
-            ("offload/mooncake_store/state_tier.py", (
+            ("offload/mooncake_store/state_tier.py", _STORE_STATE, (
                 ("_past", "monotonic", 1), ("_stamp_state_dispatch", "monotonic", 1),
                 ("_state_transfer_deadline", "monotonic", 1))),
-            ("offload/mooncake_store/scheduler.py", (
-                ("_connect", "monotonic", 1), ("_exists_on", "monotonic", 1),
-                ("lookup", "perf_counter", 2), ("_pools_to_ask", "monotonic", 1))),
+            ("offload/mooncake_store/scheduler.py", _STORE_LOOKUP, (("_connect", "monotonic", 1),)),
+            ("offload/mooncake_store/scheduler.py", _STORE_FAILURE, (
+                ("_exists_on", "monotonic", 1), ("_pools_to_ask", "monotonic", 1))),
+            ("offload/mooncake_store/scheduler.py", _LOG_ONLY, (("lookup", "perf_counter", 2),)),
             # The Store's lookup pause and warning, shared by the stores since
             # upstream main moved them here from mooncake_store's `_pause`, `_warn`.
-            ("offload/kv_store/scheduler.py", (
-                ("_build_save_request", "monotonic", 1), ("_count_lookup", "monotonic", 1),
-                ("__init__", "monotonic", 1), ("pause_lookups", "monotonic", 1),
+            ("offload/kv_store/scheduler.py", _STORE_DEADLINE, (
+                ("_build_save_request", "monotonic", 1),)),
+            ("offload/kv_store/scheduler.py", _LOG_PACE, (
+                ("_count_lookup", "monotonic", 1), ("__init__", "monotonic", 1),
                 ("warn", "monotonic", 1))),
-            ("offload/kv_store/worker.py", (
-                ("_do_load_req", "perf_counter", 6), ("_do_save_req", "monotonic", 1),
-                ("_do_save_req", "perf_counter", 8), ("_maybe_log_store_stats", "monotonic", 1),
-                ("register_kv_caches", "monotonic", 1), ("start_load_kv", "monotonic", 1),
-                ("_warn_rate_limited", "monotonic", 1), ("_save_segments", "perf_counter", 2))),
-            ("offload/kv_store/save_pipeline.py", (
-                ("_put_native", "perf_counter", 2), ("close", "monotonic", 2))),
+            ("offload/kv_store/scheduler.py", _STORE_FAILURE, (("pause_lookups", "monotonic", 1),)),
+            ("offload/kv_store/worker.py", _LOG_ONLY, (
+                ("_do_load_req", "perf_counter", 6), ("_do_save_req", "perf_counter", 8),
+                ("_save_segments", "perf_counter", 2))),
+            ("offload/kv_store/worker.py", _LOG_PACE, (
+                ("_maybe_log_store_stats", "monotonic", 1), ("register_kv_caches", "monotonic", 1),
+                ("_warn_rate_limited", "monotonic", 1))),
+            ("offload/kv_store/worker.py", _STORE_DEADLINE, (
+                ("_do_save_req", "monotonic", 1), ("start_load_kv", "monotonic", 1))),
+            ("offload/kv_store/save_pipeline.py", _LOG_ONLY, (("_put_native", "perf_counter", 2),)),
+            ("offload/kv_store/save_pipeline.py", "the drain bound at shutdown, after the window", (
+                ("close", "monotonic", 2),)),
         )
         for scope, call, n in sites
     ),
@@ -609,6 +645,15 @@ _KEPT_REAL = (
     *(
         ("compass/core/runtime.py", scope, "time.monotonic", "K9", _RUN_ENDED, 1)
         for scope in ("_step_through", "served_clock")
+    ),
+    *(
+        ("compass/core/time_shim.py", f"read_{call}", f"time.{call}", "K9", _SHIM, 1)
+        for name in ("time", "monotonic", "perf_counter")
+        for call in (name, f"{name}_ns")
+    ),
+    *(
+        ("compass/core/datetime_shim.py", call, f"datetime.datetime.{call}", "K9", _SHIM, 1)
+        for call in ("now", "today", "utcnow")
     ),
     ("compass/core/recording.py", "on_request", "time.monotonic", "K9", _WALL, 3),
     ("compass/core/recording.py", "wall", "time.monotonic", "K9", _WALL, 1),

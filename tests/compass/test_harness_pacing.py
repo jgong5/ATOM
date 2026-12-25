@@ -5,7 +5,7 @@ Each pacing call on aiperf's AGENTIC_REPLAY path is driven through the upstream
 method that makes it, on the objects a real ``PhaseRunner`` built, with a
 stand-in clock and with the event loop's timers made to raise. Needs
 compass-harness installed in the interpreter that runs this file, beside an
-aiperf whose pinned functions match (agentx-harness 56a0cf70); skips by name
+aiperf whose pinned functions match (agentx-harness 7e1332c4); skips by name
 otherwise.
 """
 
@@ -35,7 +35,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
@@ -48,6 +48,7 @@ import aiperf
 import aiperf.timing.phase.runner as runner_module
 from aiperf.common.enums import CreditPhase
 from aiperf.common.loop_scheduler import LoopScheduler
+from aiperf.credit.structs import TurnToSend
 from aiperf.plugin.enums import TimingMode
 from aiperf.timing.config import CreditPhaseConfig
 from aiperf.timing.request_cancellation import RequestCancellationConfig
@@ -68,6 +69,13 @@ OTHER_TIMING_MODES = {
     "timing/strategies/fixed_schedule.py",
     "timing/strategies/request_rate.py",
     "timing/strategies/user_centric_rate.py",
+}
+# Not reached by a run Compass takes.
+REFUSED = {
+    ("timing/strategies/agentic_replay.py", 445): "finite replay",
+    ("timing/strategies/agentic_replay.py", 1003): "finite replay",
+    ("timing/replay_dependencies.py", 970): "finite replay",
+    ("timing/branch_orchestrator.py", 1724): "a fixed schedule",
 }
 
 
@@ -110,6 +118,7 @@ def _build(
     monkeypatch.setattr(ClockPacedLoopScheduler, "clock", clock)
     source = MagicMock(spec=TrajectorySource)
     source.trajectories = []
+    source.finite_root_ids = ()
     run = MagicMock()
     run.cfg.get_default_dataset.return_value = SimpleNamespace(
         trace_idle_gap_cap_seconds=trace_cap
@@ -250,7 +259,7 @@ async def _accelerated_warmup(s, o, b, sched):
 
 async def _next_turn(s, o, b, sched):
     s.conversation_source.get_next_turn_metadata = lambda credit: SimpleNamespace(
-        delay_ms=2_500.0, has_forks=False
+        delay_ms=2_500.0, has_forks=False, no_request=False
     )
     credit = SimpleNamespace(
         conversation_id="c", x_correlation_id="c", turn_index=0, num_turns=3, agent_depth=0,
@@ -261,15 +270,13 @@ async def _next_turn(s, o, b, sched):
     return 2.5
 
 
-async def _profiling_snapshot(s, o, b, sched):
+async def _profiling_snapshot(s, agent_depth):
     state = SimpleNamespace(
         x_correlation_id="c", root_correlation_id="c", conversation_id="c", waiting_on_children=False,
-        next_dispatch_offset_ms=7_000.0, agent_depth=1, next_turn_index=0,
+        next_dispatch_offset_ms=7_000.0, agent_depth=agent_depth, next_turn_index=0,
     )  # fmt: skip
     s._get_snapshot = lambda trajectory: SimpleNamespace(states=[state])
-    s._build_turn_for_session = lambda session, index: MagicMock(
-        effective_root_correlation_id="c"
-    )
+    s._build_turn_for_session = lambda session, index: TurnToSend("c", "c", 0, 2)
     s._lane_root_corr = lambda snapshot: None
     s.branch_orchestrator = None
     await s._dispatch_snapshot_for_profiling(
@@ -278,9 +285,21 @@ async def _profiling_snapshot(s, o, b, sched):
     return 7.0
 
 
+async def _profiling_child(s, o, b, sched):
+    return await _profiling_snapshot(s, agent_depth=1)
+
+
+async def _profiling_root(s, o, b, sched):
+    return await _profiling_snapshot(s, agent_depth=0)
+
+
 async def _child_offset(s, o, b, sched):
     o._start_delayed_first_turn(
-        SimpleNamespace(effective_root_correlation_id="child"), 1_500.0, "parent"
+        SimpleNamespace(
+            x_correlation_id="child", effective_root_correlation_id="child"
+        ),
+        1_500.0,
+        "parent",
     )
     return 1.5
 
@@ -302,15 +321,16 @@ async def _root_idle_cap(s, o, b, sched):
 
 
 DRIVE = {
-    ("timing/strategies/agentic_replay.py", 390): _tree_drained,
-    ("timing/strategies/agentic_replay.py", 552): _system_idle_cap,
-    ("timing/strategies/agentic_replay.py", 763): _warmup_spread,
-    ("timing/strategies/agentic_replay.py", 810): _accelerated_warmup,
-    ("timing/strategies/agentic_replay.py", 1560): _next_turn,
-    ("timing/strategies/agentic_replay.py", 1797): _profiling_snapshot,
-    ("timing/branch_orchestrator.py", 1265): _child_offset,
-    ("timing/branch_orchestrator.py", 1467): _join_deadline,
-    ("timing/replay_dependencies.py", 319): _root_idle_cap,
+    ("timing/strategies/agentic_replay.py", 449): _tree_drained,
+    ("timing/strategies/agentic_replay.py", 639): _system_idle_cap,
+    ("timing/strategies/agentic_replay.py", 850): _warmup_spread,
+    ("timing/strategies/agentic_replay.py", 897): _accelerated_warmup,
+    ("timing/strategies/agentic_replay.py", 1886): _next_turn,
+    ("timing/strategies/agentic_replay.py", 1907): _profiling_child,
+    ("timing/strategies/agentic_replay.py", 2162): _profiling_root,
+    ("timing/branch_orchestrator.py", 1443): _child_offset,
+    ("timing/branch_orchestrator.py", 1726): _join_deadline,
+    ("timing/replay_dependencies.py", 774): _root_idle_cap,
 }
 
 
@@ -322,7 +342,7 @@ def test_the_driven_sites_are_every_pacing_call_on_the_agentic_path():
         for n, line in enumerate(path.read_text().splitlines(), 1)
         if re.search(rf"scheduler\.({PACING})\(", line)
     }
-    assert found == set(DRIVE)
+    assert found == set(DRIVE) | set(REFUSED)
 
 
 @pytest.mark.parametrize(
@@ -537,6 +557,7 @@ def test_a_cancel_moves_the_clock_wait_to_the_next_timer_or_withdraws_it(
     "option, name",
     [
         ({"seamless": True}, "seamless"),
+        ({"finite_replay": True}, "finite replay"),
         ({"metrics_off": False}, "server metrics"),
         ({"gpu_off": False}, "GPU telemetry"),
         ({"prefill_concurrency": 2}, "prefill concurrency (--prefill-concurrency)"),
@@ -552,6 +573,18 @@ def test_each_unpaced_option_is_refused_by_name(option, name, monkeypatch):
 
     with pytest.raises(ValueError, match=f"turn them off: {re.escape(name)}"):
         asyncio.run(main())
+
+
+def test_work_due_now_runs_in_its_trace_s_group(monkeypatch):
+    """aiperf defers a trace's idle cap while its group has a task running."""
+
+    async def main():
+        monkeypatch.setattr(ClockPacedLoopScheduler, "clock", StandInClock())
+        scheduler = ClockPacedLoopScheduler()
+        scheduler.schedule_later(0.0, _nothing(), group_id="root")
+        return scheduler.running_count_for_group("root")
+
+    assert asyncio.run(main()) == 1
 
 
 def test_timers_fire_at_their_own_times_and_in_arming_order_when_due_together(

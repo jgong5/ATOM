@@ -339,7 +339,7 @@ def roofline(tmp_path_factory):
 
 @NEEDS_A_PD_RUN
 @capability("pd_prefill_pp", 1)
-def test_a_prefill_pipeline_meets_every_scenario_check_under_the_step_roofline(
+def test_a_prefill_pipeline_under_the_step_roofline_meets_every_scenario_check(
     roofline,
 ):
     """Every check, and each prefill stage prices its own layers."""

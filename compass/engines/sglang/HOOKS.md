@@ -3,7 +3,9 @@
 Every hook Compass holds in SGLang v1.0.0. The hooks reach SGLang through its
 plugin groups, a module global, SGLang's hook registry
 (`sglang.srt.plugins.hook_registry.HookRegistry`), which `plugin.general`
-registers with, or that registry's own `apply_hooks`, which it wraps.
+registers with, or that registry's own `apply_hooks`, which it wraps. The last row is
+the one change on the fork `jgong5/sglang` branch `compass`: it is for a run on real
+devices, and no hook needs it.
 
 | Hook | SGLang site | What it carries |
 |---|---|---|
@@ -28,6 +30,8 @@ registers with, or that registry's own `apply_hooks`, which it wraps.
 | `TokenizerManager.__init__` (around) | `srt/managers/tokenizer_manager.py` | the frontend's runtime and the event loop's parts (`compass.core.loop.register`): the API server's request jobs (`REQUEST_JOBS`) and the shutdown watchdog's timer that keeps no run alive (`DAEMON_TIMERS`); the HTTP channel middleware |
 | `Scheduler.init_tp_model_worker` (replace) | `srt/managers/scheduler.py` | `runner.Worker`, whose model runner is `runner.Runner` |
 | `Scheduler.on_idle` (around) | `srt/managers/scheduler.py` | an idle pass waits on the scheduler LP's clock, on a prefill server no later than its next KV write's end; a scheduler past TP rank 0 holds none and waits on its rank 0's broadcast |
+| `prefill_delayer._State.__init__` (around) | `srt/managers/prefill_delayer.py`, made as a prefill's delay starts | the delay's `start_time` from the run's clock: the dataclass binds `time.perf_counter` as its default before the clock hooks reach the module, whose queue timeout and wait histogram subtract it from the run's clock |
 | `disaggregation.utils.get_kv_class` (around), where the run file states `router_s` | `srt/disaggregation/utils.py`, called by `prefill.py`, `decode.py` and the HTTP server's bootstrap | `kv.kv_class`: the simulated transfer's manager, sender, receiver and bootstrap server in the transfer backend's place |
 | `Scheduler.ingest_requests` (around), where the run file states `router_s` | `srt/managers/scheduler.py` | `kv.Manager.settle`: after each intake every TP rank applies the KV messages its rank 0's clock has released |
 | `TokenizerControlMixin.get_internal_state` (replace), where the run file states `router_s` | `srt/managers/tokenizer_control_mixin.py`, called by the HTTP server's `/server_info` | nothing: the router reads `/server_info` as it registers a server, before the run's first event, so the schedulers' live state is left out of the answer; `SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION` is set False with it, so `/health` sends the scheduler no request either |
+| `CommonKVManager.prefill_dp_rank`, on the fork | `srt/disaggregation/common/conn.py`, read as `CommonKVSender` starts a request and as it registers one's rank | only upstream's `c817c9937` (sgl-project/sglang#55237), which v1.0.1 has: each DP rank of a dense prefill server gives its own rank, not 0, so a real server at `--dp-size` 2 serves the requests its second rank takes. A simulated run does not read it |

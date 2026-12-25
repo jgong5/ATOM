@@ -11,7 +11,7 @@ from lmcache.v1.multiprocess.custom_types import IPCCacheServerKey
 from lmcache.v1.multiprocess.transport.factory import RequestClientFactory
 from lmcache.v1.multiprocess.transport.zmq_impl.wire import encode_operation
 
-from atom.compass.kv.lmcache_server import LMCacheRefusal, LMCacheServer
+from compass.engines.atom.kv.lmcache_server import LMCacheRefusal, LMCacheServer
 
 CHUNK = 4
 GIB = 1 << 30

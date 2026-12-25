@@ -4,14 +4,15 @@
 
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    Arc,
+    mpsc, Arc,
 };
 
 use axum::{
-    body::Body,
+    body::{to_bytes, Body},
     extract::Request,
     http::{header::CONTENT_TYPE, StatusCode},
 };
+use futures::future::select;
 use mesh::config::RouterConfig;
 use serde_json::json;
 use tower::ServiceExt;
@@ -133,7 +134,9 @@ mod rate_limiting_tests {
     /// Test unlimited concurrent requests when set to 0
     #[tokio::test]
     async fn test_unlimited_concurrent_requests() {
-        let config = TestRouterConfig::with_concurrency(3402, 0); // Unlimited
+        let mut config = TestRouterConfig::with_concurrency(3402, 0); // Unlimited
+        // The router queues 10 requests per preparation thread, too few for 20 on one CPU
+        config.prepare_pool.queue_capacity = Some(20);
 
         let ctx =
             AppTestContext::new_with_config(config, vec![TestWorkerConfig::slow(19302, 10)]).await;
@@ -180,6 +183,51 @@ mod rate_limiting_tests {
             20,
             "All requests should succeed with unlimited concurrency"
         );
+
+        ctx.shutdown().await;
+    }
+
+    /// A request past the preparation queue's capacity gets a 503 that names the full queue
+    #[tokio::test]
+    async fn test_full_prepare_queue_is_refused() {
+        let mut config = TestRouterConfig::with_concurrency(3408, 0); // Unlimited
+        config.prepare_pool.workers = Some(1);
+        config.prepare_pool.queue_capacity = Some(1);
+        config.prepare_pool.prepare_timeout_ms = 60_000;
+
+        let ctx = AppTestContext::new_with_config(config, vec![TestWorkerConfig::healthy(0)]).await;
+
+        let app = ctx.create_app().await;
+
+        // Hold the only preparation thread until the test releases it
+        let (release, held) = mpsc::channel::<()>();
+        let pool = &ctx.app_context.prepare_pool;
+        let _holder = pool
+            .submit(pool.prepare_deadline(), move |_| held.recv())
+            .await
+            .unwrap();
+
+        // One request takes the queue's place, so only the refused one can finish
+        let send = || {
+            let req = Request::builder()
+                .method("POST")
+                .uri("/generate")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"text": "Hello", "stream": false}"#))
+                .unwrap();
+            app.clone().oneshot(req)
+        };
+        let (refused, queued) = select(send(), send()).await.factor_first();
+        let refused = refused.unwrap();
+
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.headers()["X-Mesh-Error-Code"], "prepare_queue_full");
+        let body = to_bytes(refused.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], "prepare_queue_full");
+
+        release.send(()).unwrap();
+        assert_eq!(queued.await.unwrap().status(), StatusCode::OK);
 
         ctx.shutdown().await;
     }

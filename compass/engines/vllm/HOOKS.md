@@ -2,7 +2,8 @@
 
 Every hook Compass holds in vLLM v0.35.0. Each reaches vLLM through vLLM's own
 plugin groups, its arguments and environment, a module global or a class
-attribute; none edits vLLM's source. The last row is the one change on the fork
+attribute; none edits vLLM's source. The two `measure` rows hold in a measuring
+start on real devices, with no run. The last row is the one change on the fork
 `jgong5/vllm` branch `compass`: it is for a run on real devices, and no hook
 needs it.
 
@@ -34,6 +35,9 @@ needs it.
 | `COMPASS_VLLM_PD_SIDE` | set in the API server's environment as `vllm serve` dispatches, from `--kv-transfer-config`'s `kv_role` | the server's side, `P` or `D`, read by every process it starts to name its LPs; what the side cannot serve is refused there, before the model loads |
 | `sys.modules["aiter.ops.triton.unified_attention"]` | `vllm/v1/attention/backends/rocm_aiter_unified_attn.py`, the attention backend vLLM picks where a KV connector is set | an empty module where none is imported yet: the kernel's import reads the device, and no step runs it |
 | `--worker-cls compass.engines.vllm.runner.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | the meta build, the KV cache size from the readings, each step priced and charged on the engine LP's clock |
+| `extensible_kv_cache_unsupported_reason` on that worker | `vllm/v1/engine/core.py`, asked of every worker where the extensible KV cache is on | a refusal naming `--no-enable-extensible-kv-cache`; a reason returned would have vLLM turn the feature off and serve |
+| `--worker-cls compass.engines.vllm.measure.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | vLLM's GPU worker, writing its rank's memory readings once `determine_available_memory` returns |
+| `gpu_worker.maybe_rocm_profiling_fallback` | `vllm/v1/worker/gpu_worker.py`, a module global `determine_available_memory` calls, wrapped by `measure.Worker` for that call | the memory profile vLLM sized the KV cache from, and whether its ROCm fallback replaced it |
 | `serve.run_multi_api_server` | `vllm/entrypoints/cli/serve.py`, a module global `ServeSubcommand.cmd` calls at `--api-server-count` above 1 | refused: the topology declares one API server |
 | `DPCoordinator.__init__` | `vllm/v1/engine/coordinator.py`, built by the API server at `data_parallel_size` 2 and above | a MoE model's wave coordination refused, and the coordinator's publish endpoint named as the `stats` and `subscribe` channels |
 | `DPCoordinatorProc.run_coordinator` | `vllm/v1/engine/coordinator.py`, the static method the coordinator process runs | `plugin._coordinator`: the clock hooks and the `coordinator` LP runtime, its endpoints named, then vLLM's coordinator |

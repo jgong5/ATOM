@@ -11,7 +11,7 @@ Skips without a driver (the engine core and the TP1 worker import aiter), and
 without ``ATOM_COMPASS_SLICE_MODEL`` (a model directory holding a config and a
 tokenizer, whose context holds the replayed session's turns, as Qwen3.8-27B's
 does and Qwen3-0.6B's does not), ``ATOM_COMPASS_CCTRACES`` (a cc-traces ``traces.jsonl``) and
-``COMPASS_HARNESS_PYTHON`` (a Python with agentx-harness 56a0cf70 and
+``COMPASS_HARNESS_PYTHON`` (a Python with agentx-harness 7e1332c4 and
 compass-harness installed).
 
 ``test_a_1p1d_pair_answers_through_the_router_and_transfers_kv`` runs the same
@@ -22,7 +22,7 @@ pair as a 1P1D cell, through `pd_sim.sh` and atomesh, which must be on PATH;
 ``test_a_real_cell_warms_up_on_the_simulated_cells_requests`` runs the cell
 once more with ``REAL=1`` on zero dummy weights, which needs the GPU free of
 anything else, and ``COMPASS_AIPERF_PYTHON``, a Python with agentx-harness
-56a0cf70 and without compass-harness.
+7e1332c4 and without compass-harness.
 """
 
 import copy

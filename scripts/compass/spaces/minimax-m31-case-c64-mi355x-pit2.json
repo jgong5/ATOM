@@ -28,7 +28,15 @@
   "mooncake_store": {
    "1": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world1_cap4x400.json",
    "2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world2_cap4x400.json",
-   "4": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world4_cap4x400.json"
+   "4": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_world4_cap4x400.json",
+   "TP1.PP2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP1.PP2_cap4x400.json",
+   "TEP1.PP2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP1.PP2_cap4x400.json",
+   "TP2.PP2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP2.PP2_cap4x400.json",
+   "TEP2.PP2": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP2.PP2_cap4x400.json",
+   "TP4": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP4_cap4x400.json",
+   "TP4.ICP": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP4_cap4x400.json",
+   "TEP4": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP4_cap4x400.json",
+   "TEP4.ICP": "/share_nfs/xingjche/agent_team/advreal/m31/mooncake_store_TP4_cap4x400.json"
   },
   "args": {
    "--trust-remote-code": true,

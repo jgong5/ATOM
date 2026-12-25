@@ -29,7 +29,7 @@ def _config(monkeypatch, **kwargs):
 @pytest.mark.parametrize(
     "qualname",
     [
-        "atom.compass.runner.model_runner.CompassModelRunner",
+        "compass.engines.atom.runner.model_runner.CompassModelRunner",
         "atom.rollout.model_runner_ext.RLHFModelRunner",
         "some.other.module.RapidServeModelRunner",
         SUBCLASS,  # not listed in RAPIDSERVE_RUNNERS

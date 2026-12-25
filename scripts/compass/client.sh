@@ -229,8 +229,7 @@ else
     need=(MODEL TRACES HARNESS_PYTHON)
 fi
 for v in "${need[@]}"; do [[ -n ${!v-} ]] || bad "$v is not set"; done
-# The agentx scenario's defaults, as flags on the base scenario: the scenario
-# itself arrived in a later agentx-harness than the one compass-harness pins.
+# The agentx scenario's defaults, as flags on the base scenario.
 agentx_args=()
 if ((agentx)); then
     last=$(awk 'END {print NR - 1}' "$TRACES") || fail "traces: cannot read $TRACES"
@@ -301,7 +300,7 @@ if ((sweep)); then
     exit 0
 fi
 # The MLPerf client is the run's traffic LP itself (compass/engines/atom/mlperf):
-# no aiperf, no compass-harness. The session header is aiperf's, as below.
+# no aiperf, no compass-harness. The session header is that of --traces, below.
 if [[ -n $mlperf ]]; then
     [[ -n $run_file ]] ||
         fail "server: --mlperf-endpoints drives a simulated server; against a real one run mlcommons/endpoints 4b385eb itself"
@@ -444,23 +443,29 @@ args=(--endpoint-type chat --custom-dataset-type weka_trace
     --streaming --use-server-token-count --extra-inputs ignore_eos:true
     "${hashed_scrape[@]}" --no-gpu-telemetry --ui none "${agentx_args[@]}" "${trust[@]}" "${extra[@]}")
 
-# Each request carries X-Session-ID, as the nightly's agentic cell sends it, or
-# in its place the Dynamo session header where the arm sets it, as ATOM's DP
-# submissions do, which workload.json then names. The raw records
-# leave out each request's payload, its prompt, and are compressed once the
-# export is written. aiperf runs as a job, so that any exit of this script,
-# a SIGTERM's included, stops it. Its graceful stop is SIGINT, which a
-# client.sh started as a shell's background job inherits ignored and would
-# pass on ignored, so aiperf starts with SIGINT at its default. Its tokenizer
-# is MODEL's directory, read with no network; offline, aiperf looks the name up
-# in the Hugging Face cache alone and refuses a directory, so it runs with the
-# offline switches unset.
-dynamo=$(compass_dynamo_header) session=true
-[[ -z $dynamo ]] || session=false
+# Each request carries one session header: the Dynamo one where the arm sets it,
+# as ATOM's DP submissions do; else, with --agentx, X-Session-Affinity, aiperf's
+# default, which InferenceX's ATOM recipes keep; else X-Session-ID, as the
+# nightly's agentic cell and the --recipe runs sent it. workload.json names the
+# first two. The raw records leave out each request's payload, its prompt, and
+# are compressed once the export is written. aiperf runs as a job, so that any
+# exit of this script, a SIGTERM's included, stops it. Its graceful stop is
+# SIGINT, which a client.sh started as a shell's background job inherits ignored
+# and would pass on ignored, so aiperf starts with SIGINT at its default. Its
+# tokenizer is MODEL's directory, read with no network; offline, aiperf looks
+# the name up in the Hugging Face cache alone and refuses a directory, so it
+# runs with the offline switches unset.
+header=$(compass_dynamo_header) affinity=false session=false
+if [[ -z $header ]] && ((agentx && !recipe)); then
+    header=X-Session-Affinity affinity=true
+elif [[ -z $header ]]; then
+    session=true
+fi
 default_int='import os, signal, sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])'
 trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
 (cd "$OUT/client" && unset HF_HUB_OFFLINE TRANSFORMERS_OFFLINE &&
     AIPERF_DATASET_MMAP_BASE_PATH=$OUT/client AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=$session \
+    AIPERF_HTTP_X_SESSION_AFFINITY_FROM_CORRELATION_ID=$affinity \
     AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec python3 -c "$default_int" "$HARNESS_PYTHON" "${aiperf[@]}" \
     profile --url "${url#http://}" --model "$MODEL" --tokenizer "$MODEL" \
     --input-file "$OUT/client/traces" --artifact-dir "$OUT/artifacts" "${scrape[@]}" \
@@ -544,7 +549,7 @@ path.write_text(json.dumps(json.loads(path.read_text()) | order, sort_keys=True)
 EOF
 fi
 gzip "$OUT/artifacts/profile_export_raw.jsonl" || stop_and_fail "export: cannot compress $OUT/artifacts/profile_export_raw.jsonl"
-python3 - "$OUT" "$TRACES" "$dynamo" "${args[@]}" <<'EOF' || stop_and_fail "workload: cannot write $OUT/artifacts/workload.json"
+python3 - "$OUT" "$TRACES" "$header" "${args[@]}" <<'EOF' || stop_and_fail "workload: cannot write $OUT/artifacts/workload.json"
 import hashlib, json, sys
 from pathlib import Path
 

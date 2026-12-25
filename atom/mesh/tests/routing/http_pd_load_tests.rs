@@ -420,7 +420,7 @@ async fn pd_router_new_wires_each_vllm_kv_connector() {
             tp_size: 1,
             dp_size: 1,
         };
-        let config = RouterConfig {
+        let mut config = RouterConfig {
             mode: RoutingMode::PrefillDecode {
                 prefill_urls: vec![(p.worker.url().to_string(), p.worker.bootstrap_port())],
                 decode_urls: vec![d.worker.url().to_string()],
@@ -443,6 +443,7 @@ async fn pd_router_new_wires_each_vllm_kv_connector() {
             },
             ..Default::default()
         };
+        config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
         let pool = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
         let app = Arc::new(
             AppContext::from_config(config, 5, pool.handle())
@@ -873,7 +874,7 @@ async fn pd_ingress_dispatches_next_request_while_prefill_body_is_blocked() {
     let raw = Bytes::from_static(
         br#"{"model":"pd-ingress-test","messages":[{"role":"user","content":"hello"}],"vendor":{"keep":[1,2]}}"#,
     );
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
             decode_urls: vec![],
@@ -890,6 +891,7 @@ async fn pd_ingress_dispatches_next_request_while_prefill_body_is_blocked() {
         },
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let mut pool = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
     let app = Arc::new(
         AppContext::from_config(config, 5, pool.handle())
@@ -1004,7 +1006,7 @@ async fn atom_pd_ingress_relays_an_image_chat_without_chunked_transfer() {
     })
     .await;
     let mut decode = IngressBackend::start(WorkerType::Decode).await;
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
             decode_urls: vec![],
@@ -1017,6 +1019,7 @@ async fn atom_pd_ingress_relays_an_image_chat_without_chunked_transfer() {
         disable_retries: true,
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let mut pool = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
     let app = Arc::new(
         AppContext::from_config(config, 5, pool.handle())

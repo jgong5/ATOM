@@ -332,6 +332,9 @@ class BatchView:
     whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
     A backend that reads it counts the attention features zero and notes the
     price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
+    `graph_tokens` is the tokens of the graph a step with prefill rows replays,
+    which it pads its own to; None for a step that replays none, or when the
+    caller did not say. The step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -362,6 +365,7 @@ class BatchView:
     prefill_duty: float | None = None
     recurrent_state: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
+    graph_tokens: int | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -394,6 +398,11 @@ class BatchView:
             raise ValueError(
                 f"group max tokens {peak} is fewer than the {sum_tokens(rows)} "
                 "this rank scheduled"
+            )
+        if self.graph_tokens is not None and self.graph_tokens < sum_tokens(rows):
+            raise ValueError(
+                f"a graph of {self.graph_tokens} tokens is smaller than the "
+                f"{sum_tokens(rows)} it replays"
             )
         if self.graph_rows is None:
             return

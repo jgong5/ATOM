@@ -599,17 +599,12 @@ KNOT_KEYS = ("knot_bytes", "per_byte_hi_s")
 STREAM_TERM = "http_stream"
 #: The kinds of call a ``tokenizer`` term prices, each 0 s where it is absent.
 TOKENIZER_KINDS = ("encode", "encode_batch", "decode", "segment")
-#: Compass source the host-law key leaves out, by path under the package: all
-#: of it (None), or the top-level names (def, class or assigned) only a simulated
-#: run reaches, with the comments above each and the module docstring. A path
-#: outside the package, from its directory, names a file a real run executes,
-#: which the key takes in too, less the names given.
+#: Compass source the host-law key leaves out, by path from ATOM's package
+#: directory: the top-level names (def, class or assigned) only a simulated run
+#: reaches, with the comments above each and the module docstring. A path
+#: outside the package names a file a real run executes, which the key takes in
+#: too, less the names given.
 COMPASS_ONLY = {
-    "compass": None,
-    "utils/compass_loop.py": None,
-    "utils/clock.py": None,
-    "utils/time_shim.py": None,
-    "utils/zmq_shim.py": None,
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         "served_clock",
@@ -4966,12 +4961,10 @@ def atom_digest(root: Path | None = None) -> str:
 def atom_text(path: Path, relative: Path) -> bytes | None:
     """The bytes of ATOM's file at `path`, `relative` under its package, as
     `atom_digest` takes them: less the names `COMPASS_ONLY` leaves out; None
-    for a file it leaves out whole and for `INSTALL_WRITTEN`."""
+    for `INSTALL_WRITTEN`."""
     if relative == INSTALL_WRITTEN:
         return None
     skip = next((v for k, v in COMPASS_ONLY.items() if relative.is_relative_to(k)), ())
-    if skip is None:
-        return None
     lines = path.read_bytes().splitlines(keepends=True)
     tree = ast.parse(b"".join(lines)) if skip else None
     doc = tree.body[0] if tree and ast.get_docstring(tree) is not None else None

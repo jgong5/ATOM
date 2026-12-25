@@ -10,10 +10,10 @@
   pytest -p scripts.compass.gate_units   prints the fixture lines table reads
 
 A unit is a test file, or a node id `<file>::<name>` of one of its top-level
-tests. The table splits a tests/compass file whose seconds exceed its share of
-tests/compass over SHARDS processes, or a tests/compile_only file over its share
-of tests/compile_only over COMPILE_SHARDS, into the groups of its tests that
-must share a process, when there are two or more and every test the run timed
+tests. The table splits a tests/compass file whose seconds exceed a quarter of
+its share of tests/compass over SHARDS processes, or a tests/compile_only file
+over its share of tests/compile_only over COMPILE_SHARDS, into the groups of its
+tests that must share a process, when there are two or more and every test the run timed
 is one the file binds at its top level. A group holds the tests that share a fixture
 instance only the file's tests can request (module or class scope, or a wider
 one the file defines) whose setup took at least 0.05 s in the run, the least
@@ -185,13 +185,15 @@ def table(log, shards, compile_shards):
             ):
                 secs[m[2]][m[3]] += float(m[1])
     procs = dict(zip(_SUITES, (int(shards), int(compile_shards))))
-    share = {
+    bound = {
         s: sum(sum(c.values()) for p, c in secs.items() if p.startswith(s)) / n
         for s, n in procs.items()
     }
+    # gate_targeted.sh can select one file, and then no other fills its processes.
+    bound["tests/compass/"] /= 4
     for path, c in sorted(secs.items()):
         suite = _suite(path)
-        tree = _parse(path) if suite and sum(c.values()) > share[suite] else None
+        tree = _parse(path) if suite and sum(c.values()) > bound[suite] else None
         names = _tests(tree) if tree else set()
         groups = []
         if names and c.keys() <= names:

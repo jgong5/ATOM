@@ -21,7 +21,17 @@ from types import SimpleNamespace
 
 import pytest
 from starlette.datastructures import Headers
-from test_client_sh import AGENTX, DYNAMO, REAL, SIM, TREE, _client, _setup
+from test_client_sh import (
+    AGENTX,
+    DYNAMO,
+    GOOD,
+    REAL,
+    RECIPE,
+    SIM,
+    TREE,
+    _client,
+    _setup,
+)
 from test_dp_load_balance import _make_mgr
 from test_parity_record import BLOCK, _drive, _key
 
@@ -74,8 +84,10 @@ def test_the_client_sends_the_submission_s_headers_and_atom_keys_them_alike(
     assert done.returncode == 0, done.stdout + done.stderr
     sent = _headers(json.loads((tmp_path / "seen.json").read_text())[1])
 
-    # The submission's client sets the Dynamo header alone.
-    assert sent == _headers({DYNAMO: "1"})
+    # The submission's client, whose aiperf has no X-Session-Affinity, sets the
+    # Dynamo header alone.
+    off = {"AIPERF_HTTP_X_SESSION_AFFINITY_FROM_CORRELATION_ID": "false"}
+    assert sent == _headers({DYNAMO: "1"} | off)
     root, child = sent
     assert root == {
         "X-Request-ID": "r",
@@ -208,16 +220,28 @@ def test_a_real_and_a_simulated_run_send_one_session_id_per_trace_and_branch(
             assert headers["X-Dynamo-Parent-Session-ID"] == ids[f"{k}/{root}"]
 
 
-def test_without_the_arm_s_header_the_client_sends_x_session_id_as_before(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "mode, header",
+    [
+        (AGENTX, "X-Session-Affinity"),
+        (GOOD, "X-Session-ID"),
+        (RECIPE, "X-Session-ID"),
+    ],
+    ids=["agentx", "traces", "recipe"],
+)
+def test_without_the_arm_s_header_the_mode_s_carries_the_session_id_atom_keys(
+    tmp_path, monkeypatch, mode, header
 ):
     out, env = _setup(tmp_path, SIM)
     env = {k: v for k, v in env.items() if not k.startswith("AIPERF_")}
-    done = _client(out, *AGENTX, env=env)
+    done = _client(out, *mode, env=env)
     assert done.returncode == 0, done.stdout + done.stderr
-    root, child = _headers(json.loads((tmp_path / "seen.json").read_text())[1])
-    assert root == {"X-Request-ID": "r", "X-Correlation-ID": "c", "X-Session-ID": "c"}
+    sent = _headers(json.loads((tmp_path / "seen.json").read_text())[1])
+    root, child = sent
+    assert root == {"X-Request-ID": "r", "X-Correlation-ID": "c", header: "c"}
     assert child == root
+    # --agentx sends what aiperf sends with none of its header settings given.
+    assert (sent == _headers({})) is (mode is AGENTX)
     monkeypatch.setenv("ATOM_DP_SESSION_AFFINITY", "1")
     request = SimpleNamespace(headers=Headers(root))
     assert _get_dp_session_affinity_ids(request) == ("c", None)

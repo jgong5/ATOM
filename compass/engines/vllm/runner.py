@@ -24,24 +24,26 @@ from dataclasses import dataclass
 from types import ModuleType
 
 import torch
+from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import set_current_vllm_config
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
+from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, ModelRunnerOutput
 from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
+from vllm.v1.worker.gpu.cudagraph_utils import has_compiled_submodule
 from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
-from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.deployment import Deployment
 from compass.cost.memory import graph_pool
-from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
+from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, project, walk
+from compass.engines.vllm import kv, memory, project, walk
 from compass.engines.vllm.topology import width
 
 logger = logging.getLogger("compass")
@@ -49,9 +51,6 @@ logger = logging.getLogger("compass")
 #: The kernel module vLLM's attention backend imports where a KV connector is
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
-
-#: The run file's carried memory readings, as ATOM's run reads them.
-READINGS = "memory_readings"
 
 
 @dataclass(slots=True)
@@ -65,13 +64,17 @@ def refuse_unsimulated(vllm_config, run) -> None:
     """Raise unless `Worker` simulates the engine `vllm_config` describes under
     the run file `run`."""
     pc, sc = vllm_config.parallel_config, vllm_config.speculative_config
-    eager = vllm_config.model_config.enforce_eager
-    if pc.pipeline_parallel_size != 1 or sc is not None or not eager:
+    if pc.pipeline_parallel_size != 1 or sc is not None:
         raise ValueError(
-            f"PP {pc.pipeline_parallel_size}, enforce_eager {eager}, "
-            f"speculative {sc is not None}: "
-            "the vLLM worker simulates eager TP and DP over one pipeline "
-            "stage, with no drafter"
+            f"PP {pc.pipeline_parallel_size}, speculative {sc is not None}: "
+            "the vLLM worker simulates TP and DP over one pipeline stage, "
+            "with no drafter"
+        )
+    mode = vllm_config.compilation_config.cudagraph_mode.name
+    if mode not in project.MODES:
+        raise ValueError(
+            f"cudagraph_mode {mode}: the vLLM worker prices a step at its graph's "
+            f"size only under {', '.join(project.MODES)}"
         )
     if run is None:
         raise RuntimeError(f"{__name__}.Worker simulates a run: set {runfile.ENV}")
@@ -88,7 +91,7 @@ def refuse_unsimulated(vllm_config, run) -> None:
 
 
 class Worker(WorkerBase):
-    """One rank's worker of an eager engine, at any TP and DP width."""
+    """One rank's worker, eager or with CUDA graphs, at any TP and DP width."""
 
     def init_device(self) -> None:
         self.run = runfile.spec()
@@ -134,9 +137,19 @@ class Worker(WorkerBase):
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=True,
+            eager=self.model_config.enforce_eager,
         )
         self.backend = build_backend(self.run, deployment)
+        # vLLM settles the mode as it builds the KV cache: a model it does not
+        # compile has no piecewise graph.
+        cc = self.vllm_config.compilation_config
+        cc.resolve_cudagraph_mode_and_sizes(
+            AttentionCGSupport.ALWAYS,
+            None,
+            piecewise_capture_available=is_breakable_cudagraph_enabled(cc)
+            or has_compiled_submodule(self.model),
+        )
+        self.graphs = project.graph_sizes(self.vllm_config)
 
     def get_model(self):
         return self.model
@@ -144,42 +157,37 @@ class Worker(WorkerBase):
     def get_kv_cache_layer_configs(self):
         return get_kv_cache_layer_configs(self.vllm_config)
 
-    def member(self) -> str:
-        """The readings member of this worker's rank."""
-        pc = self.parallel_config
-        dp, tp = width(self.run, kv.side(self.run)), pc.tensor_parallel_size
-        coords = RankCoords(
-            Topology(dp=dp, tp=tp), dp=pc.data_parallel_index, tp=self.rank
+    def extensible_kv_cache_unsupported_reason(self) -> None:
+        """Refuse the extensible KV cache, which vLLM asks a worker about only
+        where it is on, and which it turns off itself where a reason is given."""
+        raise ValueError(
+            "the extensible KV cache is sized after warmup, which the vLLM worker "
+            "does not simulate; serve with --no-enable-extensible-kv-cache"
         )
-        return member_name("readings", coords, "json")
 
     def determine_available_memory(self) -> int:
         """`kv_cache_memory_bytes` where it is set, else vLLM's request less the
-        readings' ``peak_torch`` and ``non_torch``; eager, nothing is reserved
-        for graphs."""
+        readings' ``peak_torch``, ``non_torch`` and graph pool, which vLLM
+        measured and an eager start has none of."""
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
-        entries = self.run.get(READINGS) or []
-        if len(entries) != 1:
-            raise ValueError(
-                f"the run file carries {len(entries)} {READINGS} entries; the "
-                "vLLM worker sizes its KV cache from exactly one, its deployment's"
-            )
-        member = self.member()
-        memory = MemoryReadings.from_member(
-            entries[0]["members"].get(member), f"{READINGS}[0] {member}"
-        )
+        dp = width(self.run, kv.side(self.run))
+        coords = memory.rank_coords(self.vllm_config, dp, self.rank)
+        held = memory.readings(self.run, self.vllm_config, coords, self.model)
         readings = device_readings(
             self.machine,
-            memory=memory,
+            memory=held,
             tp_width=self.parallel_config.tensor_parallel_size,
-            model=ModelTerms.from_tree(self.model, activations=memory.activations()),
+            model=ModelTerms.from_tree(self.model, activations=held.activations()),
+            # ATOM's estimate, not vLLM's: the pool is taken off below.
             cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
         )
-        logger.info("%s", readings)
+        pool = graph_pool.predicts(held)
+        logger.info("%s\n%s", readings, pool)
         util = self.cache_config.resolved_gpu_memory_utilization
         requested = math.ceil(readings.total.total * util)
-        return requested - readings.peak_torch.total - readings.non_torch.total
+        taken = readings.peak_torch.total + readings.non_torch.total
+        return requested - taken - (pool.total if pool else 0)
 
     def initialize_from_config(self, kv_cache_config) -> None:
         # No cache is allocated: the scheduler's block table is the KV state. A
@@ -207,7 +215,7 @@ class Worker(WorkerBase):
         """Price the step; its output is `sample_tokens`'."""
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
-        view = project.batch_view(scheduler_output, self.lens)
+        view = project.batch_view(scheduler_output, self.lens, self.graphs)
         sampled = [
             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
         ]

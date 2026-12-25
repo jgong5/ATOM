@@ -56,11 +56,6 @@ from test_vertical_slice import (
     _run_file,
 )
 
-from atom.compass import run as compass_run
-from atom.compass.clock_transport import connect, serve
-from atom.compass.kv.connector import WRITE_REQ_KEY, SimulatedKVConnector
-from atom.compass.kv.lmcache_mp import LMCacheMPShell
-from atom.compass.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
 from atom.kv_transfer.disaggregation.types import (
     KVConnectorOutput,
@@ -77,9 +72,15 @@ from atom.kv_transfer.offload.metadata import (
 from atom.kv_transfer.offload.mp import native_state_worker, transfer
 from atom.model_engine.engine_core import EngineCore
 from atom.model_engine.page_unit_checkpoint import PagedStateCheckpointSpec
-from atom.utils import clock, envs, forward_context
+from atom.utils import envs, forward_context
 from atom.utils.distributed import utils as dist_utils
+from compass.core import runtime as clock
 from compass.core.clock import LpId
+from compass.core.clock_transport import connect, serve
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv.connector import WRITE_REQ_KEY, SimulatedKVConnector
+from compass.engines.atom.kv.lmcache_mp import LMCacheMPShell
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, RunnerRefusal
 from compass.tools.drive.gpu import smi_gpus
 from tests.compass.held_ports import held_ports
 
@@ -370,13 +371,19 @@ def test_a_stop_in_a_lookup_ends_the_step_with_the_reply_it_released(
     assert engine.finish() == {"refusals": []}
 
 
-@pytest.mark.parametrize("sent_ahead", [False, True])
+@pytest.mark.parametrize(
+    "sent_ahead, thread",
+    [(False, False), (True, False), (True, True)],
+    ids=["asked-in-turn", "sent-ahead", "lookup-thread"],
+)
 def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
-    tmp_path, monkeypatch, factory, sent_ahead
+    tmp_path, monkeypatch, factory, sent_ahead, thread
 ):
+    monkeypatch.setenv("OFFLOAD_MP_LOOKUP_THREAD", str(int(thread)))
     # The frontend holds the clock at 0, so only the close ends the first wait.
-    engine = Engine(tmp_path, monkeypatch, busy=1)
+    engine = Engine(tmp_path, monkeypatch, busy=1, lookup_thread=thread)
     tier, rt, closed = engine.shell._inner._impl, engine.rt, []
+    client = tier._lookup_client
 
     def close():
         closed.append(time.monotonic())
@@ -390,7 +397,12 @@ def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
     signal.setitimer(signal.ITIMER_REAL, 20, 10)
     try:
         for sid in ("r1", "r2"):
-            assert not sent_ahead or tier._lookup_client.submit(list(TOKENS), sid)
+            if thread:
+                assert client.offer(sid, lambda: list(TOKENS))
+            else:
+                assert not sent_ahead or client.submit(list(TOKENS), sid)
+        rt.advance_to(rt.now)  # its clock call makes the thread's pass
+        assert client.driver_stats["sent"] == 2 * thread
         closer.start()
         lost = []
         for sid in ("r1", "r2"):
@@ -416,7 +428,7 @@ def test_a_lookup_after_a_swallowed_clock_error_ends_with_that_error(
 def test_a_native_state_rank_saves_on_its_channel_and_loads_with_its_restore(
     tmp_path, monkeypatch, factory, caplog
 ):
-    caplog.set_level(logging.INFO, logger="atom")
+    caplog.set_level(logging.INFO, logger="compass")
     engine = Engine(tmp_path, monkeypatch, blocks=NATIVE_BLOCKS, image=IMAGE)
     shell, rt = engine.shell, engine.rt
     [rank] = shell._ranks
@@ -695,7 +707,7 @@ def test_a_one_deployment_run_loads_a_stored_prefix_back(
     ``HIP_VISIBLE_DEVICES`` names: the first stores the prompt's chunks, the
     second loads them back, prefix caching being off, and the third, past the
     eviction loop and a session sweep, finds the server empty."""
-    from atom.compass import cli
+    from compass.tools import cli
 
     monkeypatch.setattr(test_vertical_slice, "SCRAPE_S", math.inf)
     # The readings are keyed by the performance environment the server runs in.

@@ -6,6 +6,7 @@ each kind, it prints exactly the reads `compass.core.hooks.install` leaves on
 the real clock, and their count."""
 
 import contextlib
+import gc
 import importlib
 import sys
 import time
@@ -532,14 +533,19 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
         ("time.strftime('%Y')", True),
         ("time.strftime('%Y', given)", False),
         ("time.strftime('%Y', *given)", True),
+        ("time.asctime()", True),
         ("time.asctime(given)", False),
         ("time.gmtime(None)", True),
-        ("time.localtime(given)", False),
+        ("time.localtime(0)", False),
         ("functools.partial(time.strftime, '%Y')", True),
+        ("map(time.ctime, given)", True),
+        ("map(given or time.ctime, given)", True),
+        ("map(given if given else time.ctime, given)", True),
+        ("dataclasses.field(default_factory=time.ctime)", True),
     ],
 )
 def test_a_calendar_read_counts_unless_it_is_given_a_time(read, counts):
-    source = f"import functools\nimport time\n\n\ndef f(given):\n    return {read}\n"
+    source = f"import dataclasses\nimport functools\nimport time\n\n\ndef f(given):\n    return {read}\n"
     assert bool(clock_scan.ClockScan().scan_source(source, "engine.py")) is counts
 
 
@@ -583,23 +589,30 @@ def _crossed(length: int, indent: str = "") -> str:
 @pytest.mark.parametrize(
     "source, found",
     [
-        (_bound_twice(18) + "v18()\n", []),
+        (_bound_twice(20) + "v20()\n", []),
         (
-            _bound_twice(18)
-            + "def f(time):\n    time = v18\n    return time.monotonic()\n",
+            _bound_twice(20)
+            + "def f(time):\n    time = v20\n    return time.monotonic()\n",
             ["time.monotonic"],
         ),
-        (_crossed(18) + "a18()\n", []),
-        ("def f():\n" + _crossed(18, "    ") + "    return a18()\n", []),
+        (_crossed(20) + "a20()\n", []),
+        ("def f():\n" + _crossed(20, "    ") + "    return a20()\n", []),
     ],
     ids=["no_clock", "clock_spelled", "crossed", "crossed_in_a_def"],
 )
 def test_a_chain_of_names_each_bound_twice_scans_in_under_a_second(source, found):
     """Its paths double at each name, so the scan must follow them where they
-    meet; a parameter named `time` keeps the clock it spells to the chain's end."""
-    started = time.perf_counter()
-    reads = clock_scan.ClockScan().scan_source(source, "chain.py")
-    assert time.perf_counter() - started < 1.0
+    meet; a parameter named `time` keeps the clock it spells to the chain's end.
+    The collector is off while it scans: in a gate process, which collects all
+    of `tests/`, one full collection can take longer than the bound."""
+    gc.disable()
+    try:
+        wall, cpu = time.perf_counter(), time.process_time()
+        reads = clock_scan.ClockScan().scan_source(source, "chain.py")
+        wall, cpu = time.perf_counter() - wall, time.process_time() - cpu
+    finally:
+        gc.enable()
+    assert wall < 1.0, f"wall {wall:.2f} s, CPU {cpu:.2f} s, collector off"
     assert [read.call for read in reads] == found
 
 

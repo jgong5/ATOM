@@ -128,8 +128,10 @@ args=(--endpoint-type chat --custom-dataset-type weka_trace
 # shellcheck disable=SC2206 # AIPERF_EXTRA_ARGS is a word list
 args+=($AIPERF_EXTRA_ARGS)
 # Where the arm sets aiperf's Dynamo session header, aiperf sends it in place
-# of X-Session-ID, as client.sh's does, and the workload names it.
+# of X-Session-ID, and the workload names it.
 DYNAMO=$(compass_dynamo_header)
+# atomesh keys a session on this header too, and no graded cell sent it.
+export AIPERF_HTTP_X_SESSION_AFFINITY_FROM_CORRELATION_ID=false
 [[ -z $DYNAMO ]] || export AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=false
 
 read -r MODE CLOCK_PORT PORT DECODE_PORT ROUTER_PORT KV_WRITE_REQ_PORT PROMETHEUS_PORT < <(
