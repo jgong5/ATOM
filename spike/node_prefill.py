@@ -17,7 +17,7 @@ for side in sides:
     print((side / "state.txt").read_text())
     samples = [list(map(float, s.split())) for s in (side / "samples.txt").open()]
     print(
-        f"{'span':<9} {'s':>6} {'sclk MHz':>8} {'mclk':>5} {'W':>4} {"C":>3} {"HBM C":>5}"
+        f"{'span':<9} {'s':>6} {'sclk MHz':>8} {'mclk':>5} {'W':>4} {'C':>3} {'HBM C':>5}"
     )
     for line in (side / "spans.txt").open():
         name, start, end, *rest = line.split(maxsplit=3)
