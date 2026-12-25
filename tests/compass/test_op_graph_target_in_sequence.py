@@ -156,3 +156,23 @@ def test_a_unit_in_a_chunk_is_timed_after_the_chunk_before_it():
 
     assert _chunks(units, 2) == [([], [0, 1]), ([0, 1], [2, 3]), ([2, 3], [4])]
     assert _chunks(units) == [([], units)]
+
+
+def test_a_pass_is_timed_in_sequence_on_every_rank_of_the_layout(monkeypatch):
+    from compass.engines.atom.bench import ops, ranks
+
+    seen = {}
+
+    def launch(fn, config, *args):
+        seen["fn"], seen["args"] = fn, args
+        return [[{"shape": "decode B=4", "op": "x", "cold_ns": ns}] for ns in (1, 2)]
+
+    monkeypatch.setattr(ranks, "launch", launch)
+    passes = {"decode B=4": {"region": {"seq": []}, "part": "target"}}
+
+    got = ranks.measure("config", ["todo"], 256, 4, passes)
+
+    # Every rank times the pass, its collectives live beside its peers'.
+    assert (seen["fn"].func, seen["fn"].keywords) == (ops.measure, {"passes": passes})
+    assert seen["args"] == (["todo"], 256)
+    assert got[0]["rank_cold_ns"] == [1, 2]

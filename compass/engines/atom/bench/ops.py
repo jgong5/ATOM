@@ -229,7 +229,8 @@ drawn at one (`point_key`): a point of any other leaf answers at
 every layout, and one S holds is not measured again; one another run
 publishes to S while this one measures it is listed as S holds it, and named.
 
-`--in-sequence`, on one GPU, times the leaves of each shape's pass alone,
+`--in-sequence`, on one GPU or on each rank of the layout, there with its
+collectives timed live, times the leaves of each shape's pass alone,
 whether S holds them or not, then the pass in graph order in the process
 that timed them (`_passed`): the target's forward at a decode width or a
 prefill, or with `--drafter` the drafter's decode pass. A unit of the pass is a
@@ -991,10 +992,10 @@ def main(argv: list[str]) -> None:
         raise ValueError("--drafter times a named shape's drafter graphs; name one")
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
-    if args.in_sequence and (len(args.gpu) > 1 or args.drafter and args.prefill):
+    if args.in_sequence and args.drafter and args.prefill:
         raise ValueError(
-            "--in-sequence times passes on one GPU, a drafter's at decode widths: "
-            "name one --gpu, and with --drafter no --prefill"
+            "--in-sequence times a drafter's passes at decode widths: with "
+            "--drafter, name no --prefill"
         )
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
     engine = engine.parse_args(argv[cut + 1 :])
@@ -1057,10 +1058,8 @@ def main(argv: list[str]) -> None:
                     held.append(_stored(store, at, shape))
         print(f"{len(held)} points already in the store", flush=True)
         todo = [point for point in todo if point[2]]
-        if passes:  # its leaves' copies stay in the process that times it
-            results = _child(measure, config, todo, args.llc_mib << 20, 0, passes)
-        else:
-            results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
+        # a pass's leaves' copies stay in the processes that time it
+        results = _measured(config, todo, args.llc_mib << 20, len(args.gpu), passes)
     publish(store, key, config, run, " ".join(command), results, out, held)
     refused = [
         f"{r['op']} at {r['shape']}: {r['refused']}" for r in results if "refused" in r
@@ -6061,9 +6060,9 @@ def _journal(path, records: list[dict]) -> list[dict]:
     return records
 
 
-def _measured(config, todo, llc: int, gpus: int = 1) -> list[dict]:
+def _measured(config, todo, llc: int, gpus: int = 1, passes=None) -> list[dict]:
     """`measure` of `todo` on `gpus` GPUs (`ranks.measure`), a child of its own
-    on each. A launch whose child dies keeps the points every rank finished;
+    on each, with `passes` to time in sequence there. A launch whose child dies keeps the points every rank finished;
     the first it left, the one it died measuring, refuses, and another launch
     measures the rest: the pool ends every rank once one dies. Two launches in
     a row that die having finished no point raise: a child itself is failing,
@@ -6081,7 +6080,7 @@ def _measured(config, todo, llc: int, gpus: int = 1) -> list[dict]:
                 path.write_text("")
             try:
                 with patch.dict(os.environ, {JOURNAL: str(journal)}):
-                    return got + ranks.measure(config, todo, llc, gpus)
+                    return got + ranks.measure(config, todo, llc, gpus, passes)
             except BrokenProcessPool:
                 new = ranks.merge(
                     [[json.loads(x) for x in p.read_text().splitlines()] for p in paths]

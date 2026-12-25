@@ -14,6 +14,7 @@ rank's cold time beside it (`merge`).
 
 import contextlib
 import copy
+import functools
 import multiprocessing
 from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
 
@@ -74,15 +75,18 @@ def launch(fn, config, *args) -> list:
         return [r.result() for r in running]
 
 
-def measure(config, todo, llc: int, gpus: int) -> list[dict]:
+def measure(config, todo, llc: int, gpus: int, passes=None) -> list[dict]:
     """`ops.measure` of `todo` on `gpus` GPUs, a rank of `config`'s layout on
-    each: one in a child of its own; else rank 0's records, each with every
-    rank's cold time, refused where any rank refused."""
+    each, with `passes` to time in sequence (`ops.measure`'s): one in a child
+    of its own; else rank 0's records, each with every rank's cold time,
+    refused where any rank refused."""
     from compass.engines.atom.bench import ops
 
     if gpus == 1:
-        return ops._child(ops.measure, config, todo, llc)
-    return merge(launch(ops.measure, config, todo, llc))
+        return ops._child(ops.measure, config, todo, llc, 0, passes)
+    return merge(
+        launch(functools.partial(ops.measure, passes=passes), config, todo, llc)
+    )
 
 
 def merge(by_rank: list) -> list[dict]:
