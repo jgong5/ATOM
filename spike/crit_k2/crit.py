@@ -280,6 +280,16 @@ def main(argv):
     mism = {a: (len(S[a]), req_k[a]) for a in have_lp if len(S[a]) != req_k[a]}
     rt = {a: [x[1] for x in v] for a, v in R.items()}
     gt = {a: [x[0] for x in v] for a, v in grants_by.items()}
+    m_s = {a: [x[0] for x in v] for a, v in M.items()}
+    m_e = {a: [x[1] for x in v] for a, v in M.items()}
+
+    def polls(b, lo, hi):
+        """B's settle polls inside [lo, hi], cut to it (one owner thread: they do not overlap)."""
+        if b not in M:
+            return []
+        i0, i1 = bisect.bisect_right(m_e[b], lo), bisect.bisect_left(m_s[b], hi)
+        return [(max(s0, lo), min(e, hi)) for s0, e in M[b][i0:i1]]
+
     kt = {p: [x[0] for x in v] for p, v in K.items()}
     kids = collections.defaultdict(list)
     for p, pp in PPID.items():
@@ -332,11 +342,7 @@ def main(argv):
             if jg < 0:
                 break
             gtd, gi, _, _ = grants_by[b][jg]
-            waits = [
-                (max(s0, tgot), min(e, ts))
-                for s0, e in M.get(b, ())
-                if e > tgot and s0 < ts
-            ]
+            waits = polls(b, tgot, ts)
             for s0, e in waits:
                 add(b, "msg_wait", s0, e, cost)
             add(b, "lp_work", tgot, ts, cost)
@@ -510,6 +516,26 @@ def main(argv):
             c["sends"] += x[4]
     J["calls"] = {ph: {r: dict(c) for r, c in v.items()} for ph, v in calls.items()}
     J["path_rs"] = {"|".join(map(str, k)): v for k, v in path_rs.items()}
+    # every call's LP work, on the path or not: a reply taken to the next request sent, less settle polls; the
+    # busiest LP's is the wall's floor were every LP to run beside the others
+    lp_total = {ph: collections.Counter() for ph in PHASES}
+    for b in R:
+        st = [x[0] for x in S[b]]
+        for _, tgot, *_ in R[b]:
+            if not t0 <= tgot <= t1:
+                continue
+            idx = bisect.bisect_right(st, tgot)
+            if idx >= len(st):
+                continue
+            ts = st[idx]
+            w = sum(e - s0 for s0, e in polls(b, tgot, ts))
+            lp_total["profiling" if tgot > p0 else "warmup"][role(b)] += ts - tgot - w
+    J["lp_total"] = {ph: dict(v) for ph, v in lp_total.items()}
+    for ph in PHASES:
+        print(
+            f"\nLP work by role, on the path or not, {ph} ({wallph[ph]:.1f} wall s): "
+            + ", ".join(f"{r} {v:.1f}" for r, v in lp_total[ph].most_common())
+        )
     J["silent_on_path"] = {
         ph: {r: v for r, v in d.items()} for ph, d in silent_on.items()
     }

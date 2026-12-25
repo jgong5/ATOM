@@ -2,10 +2,13 @@
 # node5855.sh STAGE LANE:CPUS:SIBS:PLAN...: on an AAC node under jgong5/ATOM#5855's CPU-only lease, pinned to its CPUs
 # (the Slurm job's CPU_IDs, ~/agent_team/s5758/aac/lease_cpus.py). First #5758's spike/send_floor/setup.sh lays out
 # stage.sh's STAGE as tree N (default s5855) under #4921's node layout, K2's laws re-keyed to it (k2laws.sh) and its
-# router built, pinned to the first lane's CPUs and siblings. Then each lane, side by side: the node's token-ids store
-# (tok5758, when present) copied to one of the lane's own (TOKSTORE), and spike/crit_k2/PLAN run by #5758's lane.sh in
+# router built, pinned to the first lane's CPUs and siblings. Then each lane, side by side: a token-ids store copied to
+# one of the lane's own (TOKSTORE): STORE_FROM's cc.token_ids (a store already warm for the lane's point, read only),
+# else the node's tok5758 when present; and spike/crit_k2/PLAN run by #5758's lane.sh in
 # container xingjche_5855_LANE on CPUS, its siblings SIBS idle, detached. Runs go to RUNS = B/runs_5855.
-# Run it from a node-local copy (never from a file that may change while it runs). Log L/node5855.log.
+# ATOMESH_FROM names a router build on the node to link as N's instead of building one (setup.sh then skips the build).
+# The store copy is hardlinks (`cp -al`): the store renames each file it writes into place, so the source's files are
+# only read. Run it from a node-local copy (never from a file that may change while it runs). Log L/node5855.log.
 set -u
 STAGE=$1; shift
 B=/media/NVME/var/tmp/$USER/spk/4921 S=/tmp/xingjche_spk L=/media/NVME/var/tmp/$USER/s5855
@@ -16,6 +19,9 @@ log() { echo "$(date -u +%FT%TZ) $*" | tee -a $L/node5855.log; }
 [ -e $S ] || ln -s /media/NVME/var/tmp/$USER/spk $S
 [ -d $B/in ] || { log "no #4921 inputs at $B/in on $(hostname -s)"; exit 1; }
 first=${1#*:}; c0=${first%%:*}; rest=${first#*:}; s0=${rest%%:*}
+if [ -n "${ATOMESH_FROM:-}" ] && [ ! -e $B/build/atomesh_$N ]; then
+  ln -s "$ATOMESH_FROM" $B/build/atomesh_$N && log "router: atomesh_$N -> $ATOMESH_FROM ($($B/build/atomesh_$N --version 2>&1 | head -1))"
+fi
 if ! { [ -x $B/build/atomesh_$N ] && [ -d $T ] && [ -e $B/in_$N/laws/done ]; }; then
   tar -xOf $STAGE/tree.tar ATOM/spike/send_floor/setup.sh > $L/setup_$N.sh
   log "setup $N from $STAGE on $c0,$s0"
@@ -28,9 +34,10 @@ cd /tmp
 for spec in "$@"; do
   IFS=: read -r ln c s plan <<< "$spec"
   tok=$B/tok5855_$ln; rm -rf $tok; mkdir -p $tok/cc.token_ids
-  [ -d $B/tok5758/cc.token_ids ] && cp -a $B/tok5758/cc.token_ids/. $tok/cc.token_ids/
+  src=${STORE_FROM:-$B/tok5758}/cc.token_ids
+  [ -d $src ] && cp -al $src/. $tok/cc.token_ids/
   grep -v '^#' $T/spike/crit_k2/$plan > $B/runs_5855/plan_$ln.txt
-  log "lane $ln on $c (siblings $s idle): $(tr '\n' ';' < $B/runs_5855/plan_$ln.txt); store $(find $tok -type f | wc -l) files"
+  log "lane $ln on $c (siblings $s idle): $(tr '\n' ';' < $B/runs_5855/plan_$ln.txt); store $(find $tok -type f | wc -l) files from $src"
   TOKSTORE=$S/4921/tok5855_$ln/cc.token_ids setsid nohup bash $T/spike/send_floor/lane.sh xingjche_5855_$ln $c $s \
     $S/4921/runs_5855/plan_$ln.txt > $L/lane_$ln.out 2>&1 < /dev/null &
 done

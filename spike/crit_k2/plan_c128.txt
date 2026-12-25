@@ -1,3 +1,2 @@
-# jgong5/ATOM#5855: K2P c128 with the timing settings, a warm-up run over the lane's token-ids store, then the traced run
-K2P c128 timing K2_c128_wu 21600
+# jgong5/ATOM#5855: K2P c128 with the timing settings, traced, over a lane store already warm for c128 (node5855.sh STORE_FROM)
 K2P c128 trace K2_c128_tr 21600
