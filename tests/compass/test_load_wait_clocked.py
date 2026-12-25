@@ -586,23 +586,19 @@ def test_a_simulated_engine_never_runs_atom_s_own_hold(
 
 
 @pytest.mark.parametrize("owner_model", [False, True], ids=["x", "owner-model"])
-def test_beside_the_prefill_delayer_a_dp_member_builds_no_hook_and_says_so(
+def test_beside_the_prefill_delayer_a_dp_member_builds_the_clocked_hook(
     monkeypatch, rt, unwrapped, envs_unset, owner_model
 ):
-    """A DP member whose prefill delayer runs (ATOM's default at DP above 1)
-    builds no hook until #4672, so no doorbell is installed and its steps are
-    those of ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``, the tip's before the Store
-    loaded early; its Store shell states the skipped hold for the run's
-    record. Under the owner model too (cell P's switches). Without DP the
-    hold is clocked."""
+    """#4672's what-if (the dashboard session's patch4672, not ruled): a DP
+    member whose prefill delayer runs builds the clocked hook as one without
+    DP does, and its Store shell states no skipped hold. Under the owner model
+    too (cell P's switches)."""
     clocked_mod.substitute()
     monkeypatch.setenv("ATOM_ENABLE_PREFILL_DELAYER", "1")
     shell = _shell(owner_model)
 
-    assert load_wait.load_wait_hook(_engine_on(shell), _hook_config(STORE, 2)) is None
-    assert not progress_doorbell.installed()
-    assert shell.load_wait == clocked_mod.DELAYER_NOTE
-    assert "#4672" in clocked_mod.DELAYER_NOTE
+    hook = load_wait.load_wait_hook(_engine_on(shell), _hook_config(STORE, 2))
+    assert type(hook) is ClockedLoadWait and hook.hold and shell.load_wait is None
     alone = _shell()
     hook = load_wait.load_wait_hook(_engine_on(alone), _hook_config(STORE, 1))
     assert type(hook) is ClockedLoadWait and hook.hold and alone.load_wait is None

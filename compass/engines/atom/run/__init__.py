@@ -3034,7 +3034,7 @@ def _park_before_dispatch() -> None:
     @functools.wraps(allow)
     def paired(self, *args, **kwargs):
         rt = clock.installed()
-        if self.cpu_group is not None and rt and rt.in_run:
+        if self.cpu_group is not None and rt and getattr(rt, "in_run", False):
             # The delayer's all_reduce returns once every member is in it: a
             # member already there stands parked while a peer's load wait asks
             # for time alone, and all leave at the latest member's clock.
