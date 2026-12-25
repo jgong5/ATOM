@@ -1,0 +1,3 @@
+# jgong5/ATOM#5855: K2P c128 traced on mi355-gpu-40 within the window before 08:35Z (a 45-min cap), over a hardlinked
+# copy of the node's token-ids store (c256's texts: cold for c128's)
+K2P c128 trace K2_c128_tr40 2700

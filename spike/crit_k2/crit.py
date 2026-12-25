@@ -485,6 +485,9 @@ def main(argv):
 
     # ---- calls by role, over each phase ----
     calls = {ph: collections.defaultdict(collections.Counter) for ph in PHASES}
+    adv = collections.defaultdict(
+        list
+    )  # (phase, role) -> each silent call's simulated advance
     for b in R:
         rr, ss = R[b], S[b]
         st = [x[0] for x in ss]
@@ -505,6 +508,16 @@ def main(argv):
                 c["silent"] += 1
                 if prev is not None and nxt[1:4] == prev[1:4]:
                     c["re_ask"] += 1
+                # what the silent call's grant was: its own target, its daemon deadline, or neither (a
+                # ceiling's or an offered arrival's); and the simulated time it moved
+                woke = "other"
+                if prev is not None and g == prev[2]:
+                    woke = "target"
+                elif prev is not None and g == prev[3]:
+                    woke = "daemon"
+                c[f"silent_{prev[1] if prev else '?'}_{woke}"] += 1
+                if j > 0 and g < math.inf and rr[j - 1][2] is not None:
+                    adv[(ph, role(b))].append(g - rr[j - 1][2])
         for x in ss:
             ph = "profiling" if x[0] > p0 else "warmup" if x[0] >= t0 else None
             if ph is None or x[0] > t1:
@@ -515,6 +528,11 @@ def main(argv):
             c["silent_steps"] += x[7]
             c["sends"] += x[4]
     J["calls"] = {ph: {r: dict(c) for r, c in v.items()} for ph, v in calls.items()}
+    J["silent_advance"] = {}
+    for (ph, r), v in sorted(adv.items()):
+        v.sort()
+        q = [v[min(len(v) - 1, int(f * len(v)))] for f in (0.1, 0.5, 0.9)]
+        J["silent_advance"][f"{r}|{ph}"] = q + [len(v)]
     J["path_rs"] = {"|".join(map(str, k)): v for k, v in path_rs.items()}
     # every call's LP work, on the path or not: a reply taken to the next request sent, less settle polls; the
     # busiest LP's is the wall's floor were every LP to run beside the others
@@ -539,6 +557,20 @@ def main(argv):
     J["silent_on_path"] = {
         ph: {r: v for r, v in d.items()} for ph, d in silent_on.items()
     }
+    for ph in PHASES:
+        print(
+            f"\nsilent calls, {ph}: what woke each (own target, daemon deadline, other) and its simulated advance"
+            " p10 / p50 / p90"
+        )
+        for r, c in sorted(calls[ph].items(), key=lambda x: -x[1]["silent"]):
+            w = ", ".join(
+                f"{k[7:]} {v}"
+                for k, v in sorted(c.items())
+                if k.startswith("silent_") and v
+            )
+            a = J["silent_advance"].get(f"{r}|{ph}")
+            if a:
+                print(f"  {r:14s} {w}; advance {a[0]:.6f} / {a[1]:.6f} / {a[2]:.6f}")
     for ph in PHASES:
         print(
             f"\ncalls by role, {ph} ({simph[ph]:.1f} sim s); on the path: silent hops, re-asks, their seconds"
