@@ -23,7 +23,8 @@ LP work from the grant's put to the request's arrival, both transports in it.
 (local steps included). Re-ask: silent, and that next request asks the same kind, target and daemon deadline as the
 one before it. Zero-advance: its grant equals B's previous grant. Local steps are the grants B answered itself below a
 ceiling and reported with its next request; silent steps are those no send followed. On the path, a hop is silent
-when the grant it started from is.
+when the grant it started from answered an NER (an idle point or a timer) and the call was silent: a silent TAR's
+grant ends an event the LP priced, which may change its own state, so its hop counts as work.
 
 **Roles**: engine-P-pp0 the P head, engine-P-pp<k> P stage k, engine-D the D engine, mooncake_store the Store,
 frontend-P / frontend-D, router, traffic the client, CA the authority. A process's CPU (_sample5855's C lines) goes to
@@ -356,7 +357,7 @@ def main(argv):
                         cost[ph]["lp_work"] -= d
             add(b, "transport", gtd, tgot, cost)
             nxt, prev = S[b][k], (S[b][k - 1] if k > 0 else None)
-            silent = nrel == 0 and nxt[4] == 0
+            silent = nrel == 0 and nxt[4] == 0 and prev is not None and prev[1] == "NER"
             reask = silent and prev is not None and nxt[1:4] == prev[1:4]
             pb = PID.get(b)
             ph_of = "profiling" if ts > p0 else "warmup"
@@ -509,9 +510,13 @@ def main(argv):
             if nrel:
                 c["released"] += 1
             silent_call = nxt is not None and nrel == 0 and nxt[4] == 0
-            if silent_call and not in_run:
-                c["silent_runs"] += 1  # a run of silent calls merges into one call
-            in_run = silent_call
+            # idle: a silent call that answered an NER (an idle point or a timer); consecutive ones merge
+            idle_call = silent_call and prev is not None and prev[1] == "NER"
+            if idle_call and not in_run:
+                c["silent_runs"] += 1
+            in_run = idle_call
+            if idle_call:
+                c["idle"] += 1
             if silent_call:
                 c["silent"] += 1
                 if prev is not None and nxt[1:4] == prev[1:4]:
@@ -596,7 +601,7 @@ def main(argv):
             f"\ncalls by role, {ph} ({simph[ph]:.1f} sim s); on the path: silent hops, re-asks, their seconds"
         )
         print(
-            f"{'':14s}{'calls':>9s}{'silent':>9s}{'runs':>9s}{'re-ask':>9s}{'0-adv':>8s}{'rel':>9s}{'steps':>9s}{'s.silent':>9s}"
+            f"{'':14s}{'calls':>9s}{'silent':>9s}{'idle':>9s}{'runs':>9s}{'re-ask':>9s}{'0-adv':>8s}{'rel':>9s}{'steps':>9s}{'s.silent':>9s}"
             f"{'sends':>9s}  requests by kind{'':14s}on path: hops  re-ask  s  s(re-ask)"
         )
         for r, c in sorted(calls[ph].items(), key=lambda x: -x[1]["calls"]):
@@ -605,7 +610,7 @@ def main(argv):
             )
             so = silent_on[ph].get(r, [0, 0, 0.0, 0.0])
             print(
-                f"{r[:14]:14s}{c['calls']:9d}{c['silent']:9d}{c['silent_runs']:9d}{c['re_ask']:9d}{c['zero_advance']:8d}"
+                f"{r[:14]:14s}{c['calls']:9d}{c['silent']:9d}{c['idle']:9d}{c['silent_runs']:9d}{c['re_ask']:9d}{c['zero_advance']:8d}"
                 f"{c['released']:9d}{c['steps']:9d}{c['silent_steps']:9d}{c['sends']:9d}  {kinds[:30]:30s}"
                 f"{so[0]:8d}{so[1]:8d}{so[2]:7.1f}{so[3]:7.1f}"
             )

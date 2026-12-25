@@ -13,9 +13,9 @@ busy samples in on-path LP work):
   kv_project    the KV-transfer projection left after #5813 (bucket kv_projection, every role)
   store_model   the P head's Store master (bucket store_model; #5814)
   logging       log records written on a clock owner's thread (bucket logging; ATOM's own logs)
-  silent        silent hops whole (no message in, no send before the next request), less the four buckets above
-                inside them: an LP woken to raise its clock and nothing else, which wider lookahead or a promise
-                makes unneeded (re-asks are a subset)
+  silent        idle hops whole (a silent call that answered an NER: no message in, no send before the next
+                request), less the four buckets above inside them: an LP woken to raise its clock and nothing else,
+                which skipping a provably empty poll, wider lookahead or a promise makes unneeded
   ca            the authority's serve and queue on the other hops
   transport     the socket hops of the other hops, and settle waits
   clock_lp      the LP side of each other call (bucket clock)
@@ -147,32 +147,35 @@ def savings(J):
 
 
 def calls_table(name, J):
-    """Each role's calls over the window: how many, how many silent and in how many runs (a run of silent calls
-    merges into one call), the grants it answered itself below a ceiling (local steps) and how many no send
-    followed, and its silent hops' seconds on the critical path; then the authority's serving.
+    """Each role's calls over the window: how many; silent (no message in, no send before the next request); idle,
+    the silent ones that answered an NER (an idle point or a timer), and in how many runs (a run of consecutive idle
+    calls merges into one, so the rest are mergeable); the grants it answered itself below a ceiling (local steps)
+    and how many no send followed; and its idle hops' seconds on the critical path. Then the authority's serving.
     """
     print(
         f"\n{name}: calls and grants by role over the window ({J['sim']['window']:.0f} sim s)"
     )
     print(
-        f"{'role':12s}{'calls':>9s}{'silent':>9s}{'share':>7s}{'runs':>9s}{'mergeable':>10s}{'steps':>9s}"
-        f"{'silent':>9s}{'path s':>8s}"
+        f"{'role':12s}{'calls':>9s}{'silent':>9s}{'idle':>9s}{'share':>7s}{'runs':>9s}{'mergeable':>10s}"
+        f"{'steps':>9s}{'silent':>9s}{'path s':>8s}"
     )
+    fields = ("calls", "silent", "idle", "silent_runs", "steps", "silent_steps")
     rows = {}
     for ph in PHASES:
         for r, c in J["calls"][ph].items():
-            row = rows.setdefault(r, [0] * 5)
-            for i, f in enumerate(
-                ("calls", "silent", "silent_runs", "steps", "silent_steps")
-            ):
+            row = rows.setdefault(r, [0] * len(fields))
+            for i, f in enumerate(fields):
                 row[i] += c.get(f, 0)
     on = {
         r: sum(J["silent_on_path"][ph].get(r, [0, 0, 0.0])[2] for ph in PHASES)
         for r in rows
     }
-    for r, (n, sil, runs, st, sst) in sorted(rows.items(), key=lambda x: -x[1][0]):
+    for r, (n, sil, idle, runs, st, sst) in sorted(
+        rows.items(), key=lambda x: -x[1][0]
+    ):
         print(
-            f"{r:12s}{n:9d}{sil:9d}{sil / max(n, 1):7.0%}{runs:9d}{sil - runs:10d}{st:9d}{sst:9d}{on[r]:8.1f}"
+            f"{r:12s}{n:9d}{sil:9d}{idle:9d}{idle / max(n, 1):7.0%}{runs:9d}{idle - runs:10d}{st:9d}{sst:9d}"
+            f"{on[r]:8.1f}"
         )
     ca, ph_wall = J["ca"], J["wall"]
     print(
