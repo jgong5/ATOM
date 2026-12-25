@@ -144,8 +144,9 @@ from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.arg_groups.overrides import resolved_view
 from sglang.srt.server_args import prepare_server_args
-for backend in ([], ["--attention-backend", "triton"]):
-    args = prepare_server_args([*sys.argv[1:], *backend])
+qwen, mla = sys.argv[1:]
+for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
+    args = prepare_server_args(["--mem-fraction-static", "0.75", "--model-path", *case])
     args.resolve_once()
     view = resolved_view(args)
     graphs = view.cuda_graph_config.decode.max_bs
@@ -157,9 +158,12 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
     pytest.importorskip("sglang")
     run = {"engine": "sglang", "bound_s": 600.0, "machine": MACHINE}
     (tmp_path / "run.json").write_text(json.dumps(run))
-    model = ["--model-path", os.environ["COMPASS_TEST_QWEN3_8B"]]
+    # MLA over 8 KV heads: SGLang's ROCm default is aiter at 16 and 128 alone.
+    mla = {"architectures": ["MiniCPM3ForCausalLM"], "model_type": "minicpm3"}
+    heads = {"num_attention_heads": 40, "num_key_value_heads": 8}
+    (tmp_path / "config.json").write_text(json.dumps(mla | heads))
     out = subprocess.run(
-        [sys.executable, "-c", RESOLVE, *model, "--mem-fraction-static", "0.75"],
+        [sys.executable, "-c", RESOLVE, os.environ["COMPASS_TEST_QWEN3_8B"], tmp_path],
         env=os.environ | {runfile.ENV: str(tmp_path / "run.json")},
         stdout=subprocess.PIPE,
         text=True,
@@ -167,6 +171,7 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
     )
     assert [x for x in out.stdout.splitlines() if x.startswith("resolved")] == [
         "resolved aiter 0.6375 512 cpu",
+        "resolved triton 0.75 512 cpu",
         "resolved triton 0.75 512 cpu",
     ]
 

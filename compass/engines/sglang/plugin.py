@@ -181,10 +181,18 @@ def _resolve(orig, server_args) -> None:
     """SGLang's arguments, resolved as on the GPU a run models: for the device
     "cpu" it picks a CPU server's attention backend and graph sizes, and from
     them another `mem_fraction_static`. The tensors then stay on the host."""
+    from sglang.srt.arg_groups import model_override_base
+    from sglang.srt.arg_groups.model_overrides import gemma4
     from sglang.srt.arg_groups.overrides import declare_resolution
+    from sglang.srt.platforms.rocm import RocmSRTPlatform
+    from sglang.srt.runtime_context import override_platform
 
+    # An out-of-tree platform answers one backend for every model.
+    model_override_base.current_platform = RocmSRTPlatform()
+    gemma4.current_platform = RocmSRTPlatform()
     declare_resolution(server_args, "compass", device="cuda")
-    orig(server_args)
+    with override_platform(is_hip=True):
+        orig(server_args)
     declare_resolution(server_args, "compass", device="cpu")
 
 
@@ -655,9 +663,6 @@ def _platform() -> type:
 
         def get_device_total_memory(self, device_id: int = 0) -> int:
             return memory
-
-        def get_default_attention_backend(self) -> str:
-            return "aiter"
 
     return Platform
 
