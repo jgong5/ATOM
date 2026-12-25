@@ -948,15 +948,15 @@ def test_sends():
 """
 
 
-def _stopped(tree, kill, report="own.xml", polls=0):
+def _stopped(tree, kill, report="own.xml", polls=0, **env):
     """Run two files at once, and after them one that must not start."""
     names = ["tests/test_a.py", "tests/test_b.py", "tests/compile_only/test_c.py"]
     (tree / "tests" / "compile_only").mkdir()
     for name in names[:2]:
         (tree / name).write_text(SENDS.format(kill=kill, report=report, polls=polls))
     (tree / names[2]).write_text("open('started', 'x').close()\n")
-    lst = _changed(tree, *names)
-    out = _run(tree, "--junitxml=own.xml", session=True, COMPASS_CHANGED_FILES=lst)
+    env["COMPASS_CHANGED_FILES"] = _changed(tree, *names)
+    out = _run(tree, "--junitxml=own.xml", session=True, **env)
     assert out.returncode == 143, out.stdout + out.stderr
     assert "GATE_TARGETED_RC=143 NOT PASSED" in out.stdout.splitlines()[-1]
     assert not (tree / "started").exists(), out.stdout
@@ -974,3 +974,14 @@ def test_a_sigterm_to_the_gate_alone_leaves_the_callers_reports(tree, report, po
 
 def test_a_sigterm_to_the_gates_process_group_prints_the_verdict(tree):
     _stopped(tree, "killpg")
+
+
+def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
+    # A list longer than a pipe holds: `sort` ends only once the gate has read it.
+    find = tree / "find"
+    find.write_text(
+        "#!/bin/sh\nsleep 1\nkill $(ps -o sid= $$)\nprintf '%0100000d\\n' 0\n"
+    )
+    find.chmod(0o755)
+    path = [str(tree), os.path.dirname(sys.executable), os.environ["PATH"]]
+    _stopped(tree, "kill", PATH=os.pathsep.join(path))

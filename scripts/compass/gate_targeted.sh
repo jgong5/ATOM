@@ -70,9 +70,11 @@ finish() {
     fi
     exit "$1"
 }
-# On SIGTERM the running tests end and leave their reports, and no others start.
+# On a SIGTERM to this shell alone the running tests end and leave their reports.
+# On any SIGTERM no others start. The trap must not wait: it also runs while this
+# shell reads a pipe, whose writer ends only once it is read.
 STOP=
-trap 'STOP=1; wait' TERM
+trap STOP=1 TERM
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 for arg in "$@"; do
@@ -311,6 +313,8 @@ print(os.path.expanduser(os.path.expandvars(path)))
         for ((j = 1; j < JOBS; j++)); do
             wait "${PIDS[j]}"
             c=$?
+            # A signal cuts either wait short, so wait again until none does.
+            [ -z "$STOP" ] || until wait; do :; done
             [ "$RC" -ne 0 ] || RC=$c
             printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
             cat "$LOGS/out$j"
