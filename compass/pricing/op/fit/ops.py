@@ -136,6 +136,20 @@ BOUND = (None, "T", "B", "G", "context")
 ROWS = 8
 
 
+#: SPIKE #5384 (e), never for landing: a JSON file of op kind -> factor, each
+#: kind's in-situ time over its alone time at the same leaf in a traced window
+#: (ungraded), applied to every price the list gives the kind: a what-if.
+INSITU = "COMPASS_PRICE_INSITU"
+
+
+@functools.cache
+def _insitu() -> dict:
+    import os
+
+    path = os.environ.get(INSITU)
+    return json.loads(Path(path).read_text()) if path else {}
+
+
 class Declined(ValueError):
     """A query the price list does not answer, and why."""
 
@@ -745,7 +759,8 @@ class PriceList(CostSource):
         got = self._lookup(name, tuple(at[d] for d in dims), top)
         if isinstance(got, str):
             return self.refuse(f"{kind}: {got}")
-        return self._term(kind, *got)
+        ns, *rest = got
+        return self._term(kind, ns * _insitu().get(kind, 1.0), *rest)
 
     def _term(self, kind: str, ns: float, measured: bool, validated: bool):
         """The term of a leaf of `kind` at `ns`, as `_lookup` read it."""
