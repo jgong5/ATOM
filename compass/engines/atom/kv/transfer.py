@@ -855,8 +855,8 @@ class Projection:
     long the stage may keep it. The stage's own passes since (`settle_ps` to its
     clock) decide the calls the projection decided, in its order, so a
     projection after them gives `at` again (`holds`) while nothing it read
-    reads otherwise: no write request started or ended and no Store window
-    joined, no forward launched by `read`, the latest ask whose serial wait it
+    reads otherwise: no write request started and no Store window joined, no
+    forward launched by `read`, the latest ask whose serial wait it
     read, the send pool's waiting as it was (`writes`), and the clock before
     `until`. That is the end that set `at` (once decided, a later projection
     does not see it) and the earliest push of a call it popped after a tied
@@ -873,8 +873,11 @@ class Projection:
     def holds(self, now: float, new: float, writes: bool) -> bool:
         """Whether a projection at `now` gives `at` again: `new` the earliest
         launch of a forward the stage took since (``inf`` for none, ``-inf`` once
-        a write request started or ended or a Store window joined), `writes`
-        whether write requests wait for the send pool now."""
+        a write request started, a Store window joined or the stage forgot what
+        its fluid still reads), `writes` whether write requests wait for the send
+        pool now. A write request that ended needs nothing: its end either set
+        `at`, and the clock is past `until`, or lies past `at`, and nothing reads
+        an ended write."""
         return now < min(self.at, self.until) and self.read < new and writes == self.writes
 
 

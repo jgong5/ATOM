@@ -2390,7 +2390,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if c is None:
                 left.append((job, pair, transfer_id, blocks))
                 continue
-            self._stop_new = -math.inf  # NOTICE_AT_DONE: a projected stop sees no job that ended
             if launch_pool_on() and serial is None:
                 self._tasks_ended.append((job.a, c, job.serve.writes))
             if getattr(self, "_pool_cap", None) is not None and serial is None:  # COMPASS_KV_SEND_POOL
