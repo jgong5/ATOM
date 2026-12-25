@@ -1,0 +1,90 @@
+--- a/compass/engines/vllm/runner.py
++++ b/compass/engines/vllm/runner.py
+@@ -208,6 +208,7 @@
+         if scheduler_output.total_num_scheduled_tokens == 0:
+             return EMPTY_MODEL_RUNNER_OUTPUT
+         view = project.batch_view(scheduler_output, self.lens)
++        print(f"compass step {project.scheduled(scheduler_output)}", flush=True)
+         sampled = [
+             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
+         ]
+--- a/scripts/compass/acceptance/mvp_compare.sh
++++ b/scripts/compass/acceptance/mvp_compare.sh
+@@ -91,9 +91,10 @@
+ sys.exit(r.get("factor", 1) * r.get("original_max_position_embeddings", c["max_position_embeddings"]) < int(sys.argv[2]))' "$model" "$mvp_context" ||
+     { echo "mvp_compare: the rope in $model/config.json covers fewer than $mvp_context positions" >&2; exit 2; }
+ 
+-MVP_CONTAINER=$name OUT=$out/sim "$here/mvp.sh" "$engine" "$config" "$layout"
++[ -d "$out/sim" ] || MVP_CONTAINER=$name OUT=$out/sim "$here/mvp.sh" "$engine" "$config" "$layout"
+ sim=$out/sim/run1/artifacts/profile_export_aiperf.json
+ 
++until ${READY:-true}; do sleep 10; done
+ work=$(run_in mktemp -d /tmp/compass_mvp_real.XXXXXX)
+ # A docker exec stopped leaves its processes running: every one of this run
+ # names its directory.
+@@ -116,6 +117,7 @@
+ IFS=, read -ra gpus <<<"$8"
+ shift 8
+ mkdir "$dir" && cd "$dir"
++date +%s >serve_start
+ port=$(compass_held_port)
+ servers=(server) ports=("$port") ranks=1 workers=()
+ (($# == 1)) || { servers=(prefill decode) ports=("$(compass_held_port)" "$(compass_held_port)"); }
+@@ -224,7 +226,7 @@
+     return $rc
+ }
+ waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
+-if [ "$engine" = sglang ] || (($# == 2)); then
++if true; then
+     for ((i = 0; i < 20; i++)); do
+         warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
+             { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
+@@ -232,6 +234,25 @@
+     done
+     ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
+ fi
++[ -z "$TURNS" ] || curl -sSf -m "$wait_s" -X POST "http://127.0.0.1:$port/start_profile" || exit 1
++# times.txt: requests finished, their prefill and decode seconds in sum, once at the
++# start and then each time they change. The profiler stops at the TURNS-th request.
++poll() {
++    local line last=
++    while [ ! -e over ]; do
++        line=$(curl -sf -m "$wait_s" "http://127.0.0.1:$port/metrics" | awk '
++            /^vllm:request_(prefill|decode)_time_seconds_(sum|count)/ { sub(/\{.*/, "", $1); v[$1] = $NF }
++            END { p = "vllm:request_"; print v[p "prefill_time_seconds_count"], v[p "prefill_time_seconds_sum"], v[p "decode_time_seconds_sum"] }')
++        [[ $line != [0-9]* || $line = "$last" ]] || { echo "$line" >>times.txt; last=$line; }
++        if [ -n "$TURNS" ] && (($(wc -l <times.txt) > TURNS)); then
++            curl -sSf -m "$wait_s" -X POST "http://127.0.0.1:$port/stop_profile" && touch profiled
++            TURNS=
++        fi
++        sleep 0.1
++    done
++}
++poll >poll.log 2>&1 &
++polling=$!
+ # The services aiperf starts must be children of its CLI process, which the
+ # default start method of Python 3.14 (forkserver) breaks; compass-harness sets
+ # fork in a simulated run.
+@@ -241,6 +262,13 @@
+ sys.argv[0] = "aiperf"
+ app()' >aiperf.log 2>&1
+ rc=$?
++date +%s >serve_end
++# vLLM prints an iteration once a later one runs.
++curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
++    -d "{\"model\": \"$model\", \"prompt\": \"last\", \"max_tokens\": 9, \"ignore_eos\": true}" >last.log 2>&1 || rc=1
++touch over
++wait "$polling"
++[ -z "$TURNS" ] || [ -e profiled ] || { echo "mvp_compare: no profile of $TURNS requests, see poll.log in $dir" >&2; rc=1; }
+ stop
+ for s in "${!pid[@]}"; do
+     waited "${pid[$s]}" "$wait_s" || { echo "mvp_compare: $s in $dir is up $wait_s s after it was stopped" >&2; exit 1; }
+@@ -249,7 +277,7 @@
+ EOF
+ )
+ rc=0
+-run_in env MVP_SERVER_ARGS="${MVP_SERVER_ARGS:-}" bash -c "$serve" serve "$root" \
++run_in env TURNS="${TURNS:-}" MVP_SERVER_ARGS="${MVP_SERVER_ARGS:-}" bash -c "$serve" serve "$root" \
+     "$engine" "$work/run" "$model" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" "$GPUS" "${sides[@]}" || rc=$?
+ docker cp -q "$gpu:$work/run" "$out/real"
+ [ $rc = 0 ] || { echo "mvp_compare: the real run exited $rc, see $out/real" >&2; exit $rc; }
