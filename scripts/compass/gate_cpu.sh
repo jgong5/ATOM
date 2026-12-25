@@ -68,6 +68,7 @@ finish() {
     [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
     # A signal cuts a wait short, so wait again until none does.
     [ -z "$STOP" ] || until wait; do :; done
+    compass_gate_ends
     if [ "$1" -eq 0 ]; then
         printf 'GATE_CPU_RC=0 PASSED\n'
     else
@@ -76,9 +77,8 @@ finish() {
     exit "$1"
 }
 # On a SIGTERM to this shell alone the running tests end. On any SIGTERM no others
-# start. The trap only sets a flag, as gate_targeted.sh's does and says why.
-STOP=
-trap STOP=1 TERM
+# start (_lib.sh, compass_gate_stops).
+compass_gate_stops
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 # pytest's -r is store-last-wins, so a caller's -rE silently replaces the -rfE
@@ -323,6 +323,7 @@ for ((r = 1; r < RS; r++)); do
     PIDS+=($!)
 done
 for ((a = 0; a < ${#ALONE[@]}; a++)); do
+    [ -z "$STOP" ] || finish 143
     compass_own ".alone$((a + 1))" "$LOGS/ta$a"
     python -m pytest "${ALONE[a]}" -q --no-header -p no:cacheprovider -rfE "${OWN[@]}" >"$LOGS/a$a" 2>&1 &
     PIDS+=($!)
@@ -337,6 +338,7 @@ for ((k = 0; k < CS; k++)); do
 done
 # tests/gpu: its collection alone, so that its imports are checked.
 GPU_COLLECT=
+[ -z "$STOP" ] || finish 143
 if [ -d "$COMPASS_GPU_SUITE" ]; then
     python -m pytest "$COMPASS_GPU_SUITE" "${GPU_IGN[@]}" --collect-only -q --no-header -p no:cacheprovider \
         >"$LOGS/g" 2>&1 &

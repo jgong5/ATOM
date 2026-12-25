@@ -2,13 +2,15 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's renderer jobs on the frontend station: each encode and decode
-charged its ``tokenizer`` term's price, at ``renderer_num_workers`` servers.
+charged its ``tokenizer`` term's price, at ``renderer_num_workers`` servers,
+and the output tokens its event loop detokenizes.
 
-This module stands in for vLLM's ``vllm.renderers.base`` and
-``vllm.renderers.hf`` as v0.35.0 shapes them: the pool every job is handed,
-the HF renderer's ``_tokenize_prompt`` that calls no ``super()``, and the
-tokenizer pool that hands each call a deep copy. The last test runs vLLM's own
-renderer on Qwen3-8B's tokenizer, where vLLM imports and the files are there.
+This module stands in for vLLM's ``vllm.renderers.base``,
+``vllm.renderers.hf`` and ``vllm.v1.engine.detokenizer`` as v0.35.0 shapes
+them: the pool every job is handed, the HF renderer's ``_tokenize_prompt`` that
+calls no ``super()``, the tokenizer pool that hands each call a deep copy, and
+the detokenizer's ``update``. The last tests run vLLM's own renderer and output
+processor on Qwen3-8B's tokenizer, where vLLM imports and the files are there.
 """
 
 import asyncio
@@ -18,6 +20,7 @@ import os
 import queue
 import selectors
 import sys
+import warnings
 from concurrent.futures import Executor, ThreadPoolExecutor
 from functools import partial
 from types import SimpleNamespace
@@ -29,6 +32,7 @@ from compass.core import loop as compass_loop
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.engines.vllm import plugin
+from compass.pricing.step.tokenizer import stated_term
 
 #: The directory holding Qwen3-8B's ``config.json`` and tokenizer files.
 QWEN3_8B_ENV = "COMPASS_TEST_QWEN3_8B"
@@ -38,6 +42,7 @@ TERM = {
     "fingerprint": "sha256:0",
     "encode": ENCODE,
     "decode": {"fixed_s": 2e-3, "tokens_per_s": 1e4},
+    "decode_stream": {"fixed_s": 1e-3},
 }
 
 
@@ -154,6 +159,26 @@ class HfRenderer(BaseHfRenderer):
         )
 
 
+class IncrementalDetokenizer:
+    """vLLM's detokenizer of a request with ``detokenize=False``."""
+
+    def __init__(self):
+        self.token_ids = []
+
+    def update(self, new_token_ids, stop_terminated):
+        self.token_ids.extend(new_token_ids)
+
+
+class BaseIncrementalDetokenizer(IncrementalDetokenizer):
+    def __init__(self, include_stop_str_in_output=False):
+        super().__init__()
+        self.include_stop_str_in_output = include_stop_str_in_output
+
+    def update(self, new_token_ids, stop_terminated):
+        self.token_ids.extend(new_token_ids)
+        return "matched" if new_token_ids else None
+
+
 # The names vLLM's jobs carry, which the station's registry files them by.
 for _fn, _module in (
     (BaseRenderer._tokenize_text_prompt, "vllm.renderers.base"),
@@ -187,6 +212,7 @@ class _Selector(selectors.DefaultSelector):
 class _Loop(asyncio.SelectorEventLoop):
     def __init__(self, rt):
         self.rt = rt
+        rt.loop = self
         super().__init__(_Selector())
         self._selector.rt = rt
 
@@ -194,10 +220,14 @@ class _Loop(asyncio.SelectorEventLoop):
         return self.rt.read_clock()
 
 
-def _serve(monkeypatch, base, hf, make, requests, term=TERM, workers=2):
+def _term(run):
+    return stated_term(run, plugin.TOKENIZER_KINDS, "vLLM")
+
+
+def _serve(monkeypatch, base, hf, detokenizer, make, requests, term=TERM, workers=2):
     """Each of `requests`, a renderer's coroutine function, run at t=0 on the
     frontend station of the renderer `make` builds after the plugin hooks
-    `base` and `hf`, a run file stating the ``tokenizer`` term `term`, and
+    `base`, `hf` and `detokenizer`, a run file stating the ``tokenizer`` term `term`, and
     ``renderer_num_workers`` `workers`: their completion times, with the
     renderer."""
     for cls, name in (
@@ -205,6 +235,7 @@ def _serve(monkeypatch, base, hf, make, requests, term=TERM, workers=2):
         (base.BaseRenderer, "_tokenize_prompt"),
         (base.BaseRenderer, "_decode"),
         (hf.BaseHfRenderer, "_tokenize_prompt"),
+        (detokenizer.BaseIncrementalDetokenizer, "update"),
     ):
         monkeypatch.setattr(cls, name, cls.__dict__[name])
     monkeypatch.setattr(hf, "safe_apply_chat_template", hf.safe_apply_chat_template)
@@ -214,7 +245,7 @@ def _serve(monkeypatch, base, hf, make, requests, term=TERM, workers=2):
     )
     monkeypatch.setenv(compass_loop.LP_PLACE_ENV, "0")
     run = {"engine": "vllm", "host": {"key": "k", "tokenizer": term}}
-    serving = plugin._renderer(run, plugin._tokenizer_term(run), base, hf)
+    serving = plugin._renderer(run, _term(run), base, hf, detokenizer)
     renderer = make(workers)
     table, _ = compass.engines.topology(run)
     rt = clock.LPRuntime(LpId("frontend"), table, _GrantAll())
@@ -240,6 +271,7 @@ def _serve(monkeypatch, base, hf, make, requests, term=TERM, workers=2):
     async def run_all():
         serving(app)
         ex.start_run()
+        rt.start_run()
         return await asyncio.gather(*map(timed, requests))
 
     try:
@@ -255,6 +287,7 @@ def _fixture(monkeypatch, requests, **kwargs):
     here = sys.modules[__name__]
     return _serve(
         monkeypatch,
+        here,
         here,
         here,
         lambda n: HfRenderer(_Tokenizer(), n),
@@ -307,6 +340,80 @@ def test_a_decode_and_a_tokenized_chat_template_are_charged():
     assert done == pytest.approx([0.003, 0.006, 0.0])
 
 
+def _update(detokenizer, new_token_ids, stop_terminated=False):
+    async def request(renderer):
+        detokenizer.update(new_token_ids, stop_terminated)
+
+    return request
+
+
+def test_an_output_slice_charges_the_tokens_it_decodes():
+    async def output_slice(renderer):
+        detokenizer = BaseIncrementalDetokenizer()
+        # What vLLM's update returns, the stop string it matched, is passed on.
+        assert detokenizer.update([5, 6, 7], False) == "matched"
+        detokenizer.update([8, 9], True)
+
+    with pytest.MonkeyPatch.context() as mp:
+        done, _ = _fixture(mp, [output_slice])
+    # 3 tokens, and 2 of which the stop token is left out of the text.
+    assert done == pytest.approx([4e-3])
+
+
+@pytest.mark.parametrize(
+    "detokenizer, ids, stopped, tokens",
+    [
+        (BaseIncrementalDetokenizer(True), [8, 9], True, 2),
+        (BaseIncrementalDetokenizer(), [9], True, 0),
+        (BaseIncrementalDetokenizer(), [], True, 0),
+        (BaseIncrementalDetokenizer(), [], False, 0),
+        (IncrementalDetokenizer(), [5, 6, 7], False, 0),
+    ],
+    ids=["stop kept", "stop alone", "empty stop", "empty", "detokenize=False"],
+)
+def test_an_update_charges_only_the_tokens_it_decodes(
+    detokenizer, ids, stopped, tokens
+):
+    with pytest.MonkeyPatch.context() as mp:
+        done, _ = _fixture(mp, [_update(detokenizer, ids, stopped)])
+    assert done == pytest.approx([tokens * 1e-3])
+    assert detokenizer.token_ids == ids
+
+
+@pytest.mark.parametrize("lacks", ["encode", "decode", "decode_stream"])
+def test_a_kind_the_term_lacks_is_named_in_one_warning_and_not_charged(lacks):
+    async def decode(renderer):
+        await renderer._async_tokenizer_decode(list(range(10)))
+
+    kinds = {
+        "encode": _prompt("1000"),
+        "decode": decode,
+        "decode_stream": _update(BaseIncrementalDetokenizer(), [5, 6, 7]),
+    }
+    term = {k: v for k, v in TERM.items() if k != lacks}
+    with (
+        pytest.MonkeyPatch.context() as mp,
+        pytest.warns(UserWarning, match=rf"states no tokenizer\.{lacks}:") as caught,
+    ):
+        done, _ = _fixture(mp, [kinds[lacks]], term=term)
+    assert done == [0.0]
+    assert len(caught) == 1
+
+
+def test_a_term_of_every_kind_warns_of_none():
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run = {"host": {"key": "k", "tokenizer": TERM}}
+        assert _term(run) == TERM
+
+
+def test_without_a_term_no_update_is_hooked():
+    update = BaseIncrementalDetokenizer.update
+    with pytest.MonkeyPatch.context() as mp:
+        _fixture(mp, [_prompt("1")], term=None)
+        assert BaseIncrementalDetokenizer.update is update
+
+
 def test_without_a_tokenizer_term_the_jobs_run_uncharged():
     with pytest.MonkeyPatch.context() as mp:
         done, _ = _fixture(mp, [_prompt("1000")] * 3, term=None)
@@ -323,11 +430,26 @@ def test_without_a_tokenizer_term_the_jobs_run_uncharged():
             "tokenizer term states encode_batch",
         ),
         ({"key": "k", "tokenizer": {**TERM, "segment": ENCODE}}, "states segment"),
+        *(
+            (
+                {"key": "k", "tokenizer": {**TERM, "decode_stream": rate}},
+                "tokenizer.decode_stream is",
+            )
+            for rate in (
+                ENCODE,
+                {},
+                None,
+                {"tokens_per_s": 1e5},
+                1e-6,
+                {"fixed_s": -1e-6},
+                {"fixed_s": float("nan")},
+            )
+        ),
     ],
 )
 def test_a_host_entry_the_renderer_does_not_charge_is_refused(host, match):
     with pytest.raises((TypeError, ValueError), match=match):
-        plugin._tokenizer_term({"engine": "vllm", "host": host})
+        _term({"engine": "vllm", "host": host})
 
 
 def test_a_term_fitted_on_the_slow_backend_is_refused_as_serving_starts():
@@ -349,14 +471,15 @@ def test_the_width_cannot_change_once_the_run_started():
         loop.close()
 
 
-def test_vllm_renderer_on_qwen3_8b():
+def _serve_qwen3_8b(monkeypatch, requests):
+    """`_serve` on vLLM's own modules and Qwen3-8B's tokenizer."""
     base = pytest.importorskip("vllm.renderers.base")
     hf = pytest.importorskip("vllm.renderers.hf")
+    detokenizer = pytest.importorskip("vllm.v1.engine.detokenizer")
     model = os.environ.get(QWEN3_8B_ENV)
     if not (model and os.path.isfile(os.path.join(model, "tokenizer.json"))):
         pytest.skip(f"{QWEN3_8B_ENV} names no directory with Qwen3-8B's tokenizer")
     from vllm.config import ModelConfig, ParallelConfig
-    from vllm.renderers.params import TokenizeParams
     from vllm.tokenizers import get_tokenizer
 
     from compass.pricing.step.tokenizer import fingerprint
@@ -369,14 +492,69 @@ def test_vllm_renderer_on_qwen3_8b():
         )
         return hf.HfRenderer(config, get_tokenizer(model))
 
-    params = TokenizeParams(max_total_tokens=None, max_output_tokens=0)
+    term = {**TERM, "fingerprint": fingerprint(get_tokenizer(model))}
+    return _serve(monkeypatch, base, hf, detokenizer, make, requests, term=term)
+
+
+def test_vllm_renderer_on_qwen3_8b():
     text = " a" * 1000
 
     async def request(renderer):
+        from vllm.renderers.params import TokenizeParams
+
+        params = TokenizeParams(max_total_tokens=None, max_output_tokens=0)
         return await renderer._tokenize_text_prompt_async({"prompt": text}, params)
 
-    term = {**TERM, "fingerprint": fingerprint(get_tokenizer(model))}
     with pytest.MonkeyPatch.context() as mp:
-        done, renderer = _serve(mp, base, hf, make, [request] * 3, term=term)
+        done, renderer = _serve_qwen3_8b(mp, [request] * 3)
     assert len(renderer.tokenizer(text)["input_ids"]) == 1000
     assert done == pytest.approx([0.011, 0.011, 0.022])
+
+
+def test_vllm_output_processor_on_qwen3_8b():
+    texts = {}
+
+    async def output_slice(renderer):
+        from vllm import SamplingParams
+        from vllm.v1.engine import EngineCoreOutput, EngineCoreRequest, FinishReason
+        from vllm.v1.engine.output_processor import OutputProcessor
+
+        tokenizer = renderer.tokenizer
+        ids = tokenizer(" one two three", add_special_tokens=False)["input_ids"]
+        assert len(ids) == 3
+        eos = tokenizer.eos_token_id
+        stopped = {"new_token_ids": [ids[0], eos], "finish_reason": FinishReason.STOP}
+        cases = {
+            "whole": ({}, {"new_token_ids": ids}),
+            "stopped": ({}, stopped),
+            "stop kept": ({"include_stop_str_in_output": True}, stopped),
+            "empty": ({}, {"new_token_ids": []}),
+            "ids only": ({"detokenize": False}, {"new_token_ids": ids}),
+        }
+        processor = OutputProcessor(tokenizer, collect_stats=False)
+        for name, (params, _) in cases.items():
+            request = EngineCoreRequest(
+                request_id=name,
+                external_req_id=name,
+                prompt_token_ids=ids,
+                mm_features=None,
+                sampling_params=SamplingParams(skip_special_tokens=False, **params),
+                pooling_params=None,
+                arrival_time=0.0,
+                lora_request=None,
+                cache_salt=None,
+                data_parallel_rank=None,
+            )
+            processor.add_request(request, None)
+        outputs = [EngineCoreOutput(request_id=n, **o) for n, (_, o) in cases.items()]
+        made = processor.process_outputs(outputs).request_outputs
+        texts.update({o.request_id: o.outputs[0].text for o in made})
+
+    with pytest.MonkeyPatch.context() as mp:
+        done, _ = _serve_qwen3_8b(mp, [output_slice])
+    assert texts["whole"] == " one two three"
+    assert texts["stopped"] == " one"
+    assert texts["stop kept"] == " one<|im_end|>"
+    assert texts["ids only"] == ""
+    # 3 tokens, 1 of 2, 2 of 2, none, and none of the request that takes ids.
+    assert done == pytest.approx([6e-3])

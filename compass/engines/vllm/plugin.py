@@ -62,9 +62,9 @@ RENDERER_JOBS = frozenset(
         "vllm.renderers.base.BaseRenderer._decode",
     }
 )
-#: The ``tokenizer`` term's kinds the renderer's jobs charge, with the term's
-#: checks.
-TOKENIZER_TERMS = frozenset({"backend", "fingerprint", "encode", "decode"})
+#: The ``tokenizer`` term's kinds the API server charges: the renderer's jobs'
+#: encodes and decodes, and the output tokens its event loop detokenizes.
+TOKENIZER_KINDS = ("encode", "decode", "decode_stream")
 
 
 def general() -> None:
@@ -120,9 +120,11 @@ def _serve(run: dict) -> None:
 
 
 def _frontend(run: dict) -> None:
+    from compass.pricing.step.tokenizer import stated_term
+
     side = kv.side(run)
     dp = width(run, side)
-    term = _tokenizer_term(run)
+    term = stated_term(run, TOKENIZER_KINDS, "vLLM")
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -161,7 +163,7 @@ def _frontend(run: dict) -> None:
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
     from vllm.renderers import hf
-    from vllm.v1.engine import coordinator, core_client
+    from vllm.v1.engine import coordinator, core_client, detokenizer
 
     bind = core_client.get_engine_zmq_bind_addresses
 
@@ -195,7 +197,7 @@ def _frontend(run: dict) -> None:
         middleware(args, app, *rest)
         app.add_middleware(loop.HttpChannel, stamp=stamp)
 
-    serving = _renderer(run, term, renderers, hf)
+    serving = _renderer(run, term, renderers, hf, detokenizer)
     serve = entry.serve_http
 
     # The server's startup asks its engine cores outside the run: the traffic
@@ -238,40 +240,14 @@ def _answered(call):
     return answered
 
 
-def _tokenizer_term(run: dict) -> dict | None:
-    """The ``tokenizer`` term of the run file `run`'s ``host`` entry, None when
-    it states none. A run file stating what the renderer's jobs would not
-    charge is refused: a ``host`` entry per engine config, a ``host`` key other
-    than ``key`` and ``tokenizer``, and a term kind other than `TOKENIZER_TERMS`."""
-    host = run.get("host")
-    if host is None:
-        return None
-    if isinstance(host, list):
-        raise TypeError(
-            "the run file holds a host entry per engine config; the vLLM adapter's "
-            "API server serves one, so state one host entry"
-        )
-    if extra := sorted(set(host) - {"key", "tokenizer"}):
-        raise ValueError(
-            f"the run file's host entry states {', '.join(extra)}, which the vLLM "
-            "adapter does not charge: state only key and tokenizer"
-        )
-    term = host.get("tokenizer")
-    if term is not None and (extra := sorted(set(term) - TOKENIZER_TERMS)):
-        raise ValueError(
-            f"the run file's host tokenizer term states {', '.join(extra)}, which "
-            "the vLLM renderer's jobs do not charge: state only "
-            f"{', '.join(sorted(TOKENIZER_TERMS))}"
-        )
-    return term
-
-
-def _renderer(run: dict, term: dict | None, base, hf):
+def _renderer(run: dict, term: dict | None, base, hf, detokenizer):
     """Hook vLLM's renderer, `base` and `hf` its ``vllm.renderers.base`` and
     ``vllm.renderers.hf`` modules: its pool's jobs go to the loop's executor,
     which times them on the frontend LP's clock, and under the stated
     ``tokenizer`` term `term` its encodes and decodes are charged the term's
-    price, as its pool and the pool's tokenizer copies run them. Returns the
+    price, as its pool and the pool's tokenizer copies run them. Each output
+    token `detokenizer`, its ``vllm.v1.engine.detokenizer``, decodes on the
+    event loop is charged there the term's ``decode_stream``. Returns the
     API server's call as it starts serving, given its app: it checks `term`
     against the renderer's tokenizer and sets the station's width to the
     renderer's ``renderer_num_workers``."""
@@ -319,6 +295,17 @@ def _renderer(run: dict, term: dict | None, base, hf):
             encoded(len(out))
         return out
 
+    update = detokenizer.BaseIncrementalDetokenizer.update
+
+    @functools.wraps(update)
+    def _update(self, new_token_ids, stop_terminated):
+        stop = update(self, new_token_ids, stop_terminated)
+        # A stop token left out of the text is not decoded.
+        left_out = stop_terminated and not self.include_stop_str_in_output
+        if (tokens := len(new_token_ids) - left_out) > 0:
+            loop.charge(tokens * term["decode_stream"]["fixed_s"])
+        return stop
+
     base._SwappableExecutor.submit = submit
     if term is not None:
         # HfRenderer's override calls no super(): each class's is wrapped.
@@ -326,6 +313,8 @@ def _renderer(run: dict, term: dict | None, base, hf):
             cls._tokenize_prompt = tokenize_prompt(cls._tokenize_prompt)
         base.BaseRenderer._decode = _decode
         hf.safe_apply_chat_template = safe_apply_chat_template
+        if "decode_stream" in term:
+            detokenizer.BaseIncrementalDetokenizer.update = _update
     return serving
 
 

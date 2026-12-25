@@ -27,8 +27,7 @@ The authority starts first, over this adapter's topology:
 
 Then vLLM serves in the same environment, on the simulated worker:
 
-    vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker \
-        --no-enable-extensible-kv-cache
+    vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker
 
 A trace longer than the model's context, 40960 tokens for Qwen3-8B, also
 takes `--max-model-len` with `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`.
@@ -49,7 +48,10 @@ on the frontend LP's clock, at `renderer_num_workers` servers. Under the run
 file's `host` entry `tokenizer` term, each encode a job runs is charged the
 term's `encode` price over its ids and each decode its `decode` price, after
 the term's backend and `tokenizer.json` fingerprint are checked against the
-renderer's tokenizer as the server starts serving. An empty input queue is an engine LP's idle point.
+renderer's tokenizer as the server starts serving. The tokens an engine core
+returns are detokenized on the event loop itself, each charged the term's
+`decode_stream` ([Output detokenization](#output-detokenization)). An empty
+input queue is an engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -57,7 +59,10 @@ sizes the KV cache from its rank's member of the run file's `memory_readings` en
 whose key is this deployment's ([Memory readings](#memory-readings)), by vLLM's own
 arithmetic: `gpu_memory_utilization` of the device's
 memory, less the readings' `peak_torch`, `non_torch` and graph pool, or
-`--kv-cache-memory-bytes` where set. Each step is priced by the step roofline
+`--kv-cache-memory-bytes` where set. That is the capacity an extensible KV cache
+(vLLM's default on ROCm) reserves; it is then sized by vLLM's own
+`measure_kv_cache_bytes` over the memory the readings hold as free after warmup, and
+each rank reports its blocks as a real worker does. Each step is priced by the step roofline
 (`walk.py` reads the model's modules, `project.py` the scheduler output's rows);
 its sampled tokens are all 0. The engine core charges the step on its LP's
 clock once, at the price the output rank's reply carries, whatever the TP
@@ -71,13 +76,13 @@ its container's `/dev/shm` holds more than docker's 64 MiB default
 The worker captures no graph. Without `--enforce-eager` it prices each step at the
 size of the graph vLLM would replay: `project.batch_view` pads it as
 `CudaGraphManager.dispatch` does, over vLLM's resolved capture sizes, and a step no
-graph holds runs at its own. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
+graph holds runs at its own. vLLM runs the LM head outside the graph, so it is priced
+on the sampled rows alone. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 
 The worker serves one pipeline stage with no drafter,
 priced by the step roofline alone, one instance or a prefill and a decode one, and
-refuses any other: PP above 1, `cudagraph_mode` `FULL`, speculative decoding, the extensible KV cache
-(vLLM's default on ROCm, turned off by `--no-enable-extensible-kv-cache`), readings
+refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
 measured on another deployment, named by the fields that differ, a run file whose
 backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
@@ -85,37 +90,72 @@ where it asks for a GPU, named by its architectures with vLLM's message, and a m
 with a layer the step roofline does not match, named by its class. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
-offload is priced), the send floor, and a `host` entry the renderer's jobs would not
-charge: a list of them, a key other than `key` and `tokenizer`, or an `encode_batch` or
-`segment` term.
+offload is priced), the send floor, and a `host` entry it would not charge: a
+list of them, a key other than `key` and `tokenizer`, an `encode_batch` or `segment`
+term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
+finite and at least 0.
+
+## Output detokenization
+
+    tokenizer: {..., decode_stream: {fixed_s: 2.0e-6}}  # a placeholder, not a measurement
+
+`decode_stream` is the seconds per output token vLLM's incremental detokenizer
+decodes. Each of its updates charges the frontend LP's clock `fixed_s` times the
+tokens it decodes. A stop token left out of the text, an update with no token and
+a request with `detokenize=False` charge nothing.
+
+No recorder fits `fixed_s`: time it on the host the entry's `key` names, with the
+model's tokenizer, and state it by hand. Time a loop over the ids of an output that
+calls `update([id], False)` on one detokenizer, and divide by the number of ids.
+`IncrementalDetokenizer.from_new_request(tokenizer, request)` of
+`vllm.v1.engine.detokenizer` makes it, fast or slow by the tokenizer, as in a serve,
+from an `EngineCoreRequest`.
+
+The `decode` price is of a whole decode call and never prices an output token. A
+kind a stated `tokenizer` term lacks, of `encode`, `decode` and `decode_stream`, is
+charged 0 s, and one warning before the server starts serving names it as
+`tokenizer.<kind>`.
+
+Not charged: the few tokens of the prompt's end a new request's detokenizer decodes
+once, and the token ids `LogprobsProcessor` decodes for a request that asks for
+`logprobs`.
 
 ## Memory readings
 
-    python -m compass.engines.vllm.measure --gpu 0 --out DIR -- MODEL \
-        --no-enable-extensible-kv-cache
+    python -m compass.engines.vllm.measure --gpu 0 --out DIR -- MODEL
 
 starts `vllm serve` with the arguments after `--` on the rocm-smi GPUs `--gpu` lists,
 one a rank, stops it once it serves, and writes `DIR/readings.json`: the `key` and
 the `members`, one a rank, that a run file's `memory_readings` entry holds. A member
 splits the memory profile vLLM sized its KV cache from; its terms, with the model's
 weights and buffers, sum to what vLLM took off its request before the graph pool, its
-own `cudagraph_pool_bytes`. The command refuses a GPU
+own `cudagraph_pool_bytes`. Under the extensible KV cache a member also holds, as
+`after_warmup`, the terms `measure_kv_cache_bytes` took once the start had warmed up
+and captured its graphs, less the memory requested, and the `granularity` the cache
+grows by. The command refuses a GPU
 another process holds memory of, before the start or after it, a KV cache size vLLM did
-not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback), and the
-extensible KV cache.
+not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback).
 
 The command and the simulated worker also refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
-`memory.py` does not list as leaving the profile alone: `--enable-prompt-embeds`,
+`memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. Of the `VLLM_*` environment variables only
-`VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS` is checked, in the key.
+until it is listed.
+
+The key also states each environment variable of vLLM's `envs.compile_factors()` that is
+off its default, so a start that sets one, `VLLM_BATCH_INVARIANT=1` for example, is
+refused by that name against readings taken without it, and the other way round.
+`IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
+A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
+run serves with. No other variable is checked, `PYTORCH_CUDA_ALLOC_CONF` for one.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
 aiter, RCCL and torch versions, and without `--enforce-eager` vLLM's compilation mode,
 its compile settings off their defaults, the sizes of its graphs and whether it takes
-its estimate of their pool off the KV cache. A run takes the entry whose key equals its own, so its
+its estimate of their pool off the KV cache. Under the extensible KV cache it also holds
+`max_logprobs` and whether vLLM warms its kernels up, which the warmup follows, so
+readings of a start with that cache and one without never stand for each other. A run takes the entry whose key equals its own, so its
 `machine` names that stack too. Under a KV connector vLLM picks another attention
 backend: readings for a prefill or decode server are measured with
 `--attention-backend ROCM_AITER_UNIFIED_ATTN`.
@@ -124,7 +164,8 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank. Their `config.json`, sha256
+Qwen3-8B at 262144 tokens on one MI308X a rank, `default.json` of a start with no
+other flag. Their `config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 

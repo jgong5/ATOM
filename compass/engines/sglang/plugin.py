@@ -28,9 +28,11 @@ Without a run file (`compass.core.runfile.ENV`) both return at once and SGLang
 runs as it would.
 """
 
+import contextlib
 import functools
 import inspect
 import math
+import os
 import threading
 import traceback
 
@@ -53,6 +55,12 @@ REQUEST_JOBS = frozenset(
         + "serving_completions.OpenAIServingCompletion._convert_to_internal_request",
     }
 )
+#: The ``tokenizer`` term's kinds a run charges: the prompt encodes and the
+#: decodes of the API server, and the detokenizer's decodes of the output.
+TOKENIZER_KINDS = ("encode", "encode_batch", "decode", "decode_batch")
+#: The values of ``TOKENIZERS_PARALLELISM`` the tokenizers library reads as off,
+#: in any case.
+PARALLELISM_OFF = frozenset({"", "off", "false", "f", "no", "n", "0"})
 #: The tokenizer manager's wait for a shutdown signal, which wakes every 5 s:
 #: a timer that does not keep the run alive.
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
@@ -137,7 +145,7 @@ def _install() -> None:
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
         MANAGERS + "detokenizer_manager.DetokenizerManager.__init__",
-        _lp(run, _detokenizer, _detokenizer_wired),
+        _lp(run, _detokenizer, functools.partial(_detokenizer_wired, run)),
     )
     around(CONTROLLER_INIT, _lp(run, _controller, _controller_wired))
     replace(
@@ -235,6 +243,7 @@ def check_server(run: dict) -> None:
     from compass.core import loop
     from compass.cost.registry import priced_key
     from compass.engines.sglang.memory import rank_readings
+    from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
     if (mode in SIDES) != (ROUTER_S in run):
@@ -274,6 +283,8 @@ def check_server(run: dict) -> None:
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
+    if stated_term(run, TOKENIZER_KINDS, "SGLang") is not None:
+        _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
     if run.get("on_refusal", "mark") != "abort":
@@ -296,12 +307,94 @@ def check_server(run: dict) -> None:
         kv.check(run)
 
 
+def _tokenizer_term(run: dict) -> dict | None:
+    """The run file's ``tokenizer`` term, which `check_server` has checked."""
+    return (run.get("host") or {}).get("tokenizer")
+
+
+def _check_tokenizer(run: dict, serving) -> None:
+    """Refuse a stated ``tokenizer`` term, or a setting of `serving`, under
+    which a run would not charge the server's tokenizer by the term."""
+    if (backend := _tokenizer_term(run).get("backend")) != "fast":
+        raise ValueError(
+            f"the run file's host tokenizer.backend is {backend!r}: the SGLang "
+            "adapter charges the calls of a fast tokenizer alone"
+        )
+    for on, setting, why in (
+        (
+            serving.skip_tokenizer_init,
+            "--skip-tokenizer-init",
+            "the server loads no tokenizer to charge",
+        ),
+        (
+            serving.enable_dynamic_batch_tokenizer,
+            "--enable-dynamic-batch-tokenizer",
+            "it encodes on a thread of its own, which holds no LP's clock",
+        ),
+        (
+            serving.tokenizer_backend != "huggingface",
+            f"--tokenizer-backend {serving.tokenizer_backend}",
+            "the term's fast backend is the tokenizers library",
+        ),
+    ):
+        if on:
+            raise ValueError(
+                f"{setting}: {why}, so run without it or state no host tokenizer"
+            )
+
+
+def _price_tokenizer(run: dict, tok) -> None:
+    """Charge the calls SGLang makes from now on of `tok`, a tokenizer this
+    process loaded, by the run file's ``tokenizer`` term; none stated, nothing.
+    Its ``encode`` stays its own: SGLang splits no long prompt of a tokenizer
+    whose ``encode`` is replaced."""
+    from compass.core import loop
+    from compass.pricing.step.tokenizer import served
+
+    term = served(run, _tokenizer_term(run), tok)
+    if term is None:
+        return
+    rust = tok._tokenizer
+    rust.encode_batch = loop.wrap_encode_batch(
+        rust.encode_batch, term.get("encode"), term.get("encode_batch")
+    )
+    tok.decode = loop.wrap_batch_decode(
+        tok.decode, term.get("decode"), term.get("decode_batch")
+    )
+
+
+def _price_from_startup(run: dict, manager, router) -> None:
+    """`_price_tokenizer` of the tokenizer manager `manager`'s tokenizer as the
+    startup of `router`'s app ends: SGLang encodes probes in it, inside the run.
+    There too SGLang's split of long prompts is set on, or off where
+    ``TOKENIZERS_PARALLELISM`` is, in place of its timing of the first one."""
+    startup = router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        async with startup(app) as state:
+            from sglang.srt.entrypoints.openai import parallel_prompt_encode
+
+            if not hasattr(parallel_prompt_encode, "_parallel_ok"):
+                raise RuntimeError(
+                    f"{parallel_prompt_encode.__name__} has no _parallel_ok: a run "
+                    "sets it, or this host's speed decides whether long prompts split"
+                )
+            _price_tokenizer(run, manager.tokenizer)
+            on = os.environ.get("TOKENIZERS_PARALLELISM", "true").lower()
+            parallel_prompt_encode._parallel_ok = on not in PARALLELISM_OFF
+            yield state
+
+    router.lifespan_context = lifespan
+
+
 def _lp(run: dict, wiring, wired=lambda manager, rt: None):
     """A manager's constructor that installs its LP's runtime before it opens
     its sockets, and starts the run once they are open. `wiring(run,
     port_args)` is the LP and the channel kind of each address its sockets
     open, or None where the process holds no clock; `wired(manager, rt)` wraps
-    the sockets whose channels no address names."""
+    the sockets whose channels no address names, and the detokenizer's
+    tokenizer."""
 
     def init(orig, self, server_args, port_args, *args, **kwargs):
         named = wiring(run, port_args)
@@ -349,9 +442,10 @@ def _detokenizer(run: dict, port_args):
     return LpId(lp), {port_args.tokenizer_ipc_name: "output"}
 
 
-def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
+def _detokenizer_wired(run: dict, manager, rt: clock.LPRuntime) -> None:
     # Every DP rank's scheduler sends its outputs to the one socket it binds.
     manager.recv_from_scheduler.wrap(rt, _into(rt))
+    _price_tokenizer(run, manager.tokenizer)
 
 
 def _controller(run: dict, port_args):
@@ -618,6 +712,8 @@ def _frontend(run: dict):
         http = clock.channel_of(rt, "http")
         self.recv_from_detokenizer.wrap(rt, tuple(c for c in _into(rt) if c != http))
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
+        if _tokenizer_term(run) is not None:
+            _price_from_startup(run, self, http_server.app.router)
         rt.start_run()
 
     return init

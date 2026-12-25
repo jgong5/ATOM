@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""One real vLLM start's memory readings, each rank's as vLLM profiled it:
+"""One real vLLM start's memory readings, each rank's as vLLM took them:
 
     python -m compass.engines.vllm.measure --gpu G --out D -- <vllm serve args>
 
@@ -22,14 +22,13 @@ from importlib.metadata import version
 from pathlib import Path
 
 import torch
-from vllm.v1.worker import gpu_worker
+from vllm.v1.worker import extensible_kv_cache, gpu_worker
 
 from compass.core import runfile
 from compass.core.recording import write_whole
 from compass.cost import node
 from compass.cost.artifacts import platform_of
 from compass.cost.artifacts.naming import member_name
-from compass.cost.memory.readings import MemoryReadings
 from compass.cost.spec import across_ranks
 from compass.engines.vllm import memory
 
@@ -43,15 +42,11 @@ SERVES = "Application startup complete"
 
 class Worker(gpu_worker.Worker):
     """vLLM's GPU worker, writing its rank's readings once it has sized its KV
-    cache from a memory profile taken by the device's free memory."""
+    cache: from a memory profile taken by the device's free memory, or, where
+    the cache is extensible, from what is free after warmup."""
 
     def determine_available_memory(self) -> int:
         cache = self.cache_config
-        if cache.enable_extensible_kv_cache:
-            raise ValueError(
-                "the extensible KV cache is sized after warmup, from no memory "
-                "profile; start with --no-enable-extensible-kv-cache"
-            )
         fallback, took = gpu_worker.maybe_rocm_profiling_fallback, []
 
         def profiled(profile):
@@ -80,10 +75,31 @@ class Worker(gpu_worker.Worker):
         key = memory.key(
             self.vllm_config, told["platform"], coords.topology, self.get_model()
         )
-        held = {"key": key.values, "member": memory.split(self, profile)}
-        name = member_name("readings", coords, "json")
-        write_whole(Path(told["out"], name), json.dumps(held))
+        self.held = {"key": key.values, "member": memory.split(self, profile)}
+        self.file = Path(told["out"], member_name("readings", coords, "json"))
+        if not cache.enable_extensible_kv_cache:
+            write_whole(self.file, json.dumps(self.held))
         return available
+
+    def compile_or_warm_up_model(self):
+        if not self.cache_config.enable_extensible_kv_cache:
+            return super().compile_or_warm_up_model()
+        size, terms = extensible_kv_cache.measure_kv_cache_bytes, {}
+
+        def sized(**taken):
+            terms.update(taken)
+            return size(**taken)
+
+        extensible_kv_cache.measure_kv_cache_bytes = sized
+        try:
+            times = super().compile_or_warm_up_model()
+        finally:
+            extensible_kv_cache.measure_kv_cache_bytes = size
+        terms.pop("requested_memory")
+        terms["granularity"] = self.model_runner.extensible_kv_cache.buffer.granularity
+        self.held["member"][memory.AFTER_WARMUP] = terms
+        write_whole(self.file, json.dumps(self.held))
+        return times
 
 
 def _platform(gpus: tuple[int, ...]) -> dict:
@@ -134,8 +150,9 @@ def entry(ranks: dict[str, dict], cards: int, log: Path) -> dict:
     members = {
         name: held["member"] | {"record": record} for name, held in ranks.items()
     }
+    extensible = memory.EXTENSIBLE in json.loads(first["engine_config"])
     for name, member in members.items():
-        MemoryReadings.from_member(member, name)
+        memory.parts(member, name, extensible)
     reserve = "driver_and_collective_reserve_bytes"
     across_ranks("non_torch", [member[reserve] for member in members.values()])
     return {"key": first, "members": members}

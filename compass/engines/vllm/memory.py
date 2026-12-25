@@ -3,24 +3,39 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """A vLLM rank's memory readings: the key they are matched by, the split of
 vLLM's memory profile into them, and the rank's member off the run file. It
-imports no vLLM module: each function takes vLLM's own objects."""
+imports vLLM only in `environment`: each other function takes vLLM's own objects."""
 
 import dataclasses
 import json
 import os
+from unittest import mock
 
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.memory.carried import match
-from compass.cost.memory.readings import MemoryReadings, ModelTerms
+from compass.cost.memory.readings import MemoryReadings, MemoryRefusal, ModelTerms
 from compass.cost.records import _file_digest
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import project
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
+#: What a member adds where vLLM sized its extensible KV cache after warmup: the
+#: terms `measure_kv_cache_bytes` took, less its request, and the bytes the
+#: cache grows by.
+AFTER_WARMUP = "after_warmup"
+AFTER_WARMUP_TERMS = (
+    "init_free_memory",
+    "free_memory",
+    "committed_bytes",
+    "transient_peak_bytes",
+    "torch_reserve_growth_bytes",
+    "granularity",
+)
+#: The key's field of a start with that cache alone.
+EXTENSIBLE = "extensible_kv_cache"
 #: vLLM's settings that may leave its default, or that it resolves off it: `key`
-#: states them, or no memory vLLM allocates up to the end of its profile follows them.
+#: states them, or no memory vLLM sizes the KV cache from follows them.
 READ_OR_IDLE = {
     f"{config}{name}"
     for config, names in {
@@ -31,9 +46,9 @@ READ_OR_IDLE = {
         "max_logprobs max_model_len model override_generation_config "
         "renderer_num_workers seed served_model_name skip_tokenizer_init tokenizer "
         "tokenizer_mode tokenizer_revision trust_remote_code",
-        "cache_config.": "block_size cache_dtype enable_extensible_kv_cache "
-        "enable_prefix_caching gpu_memory_utilization kv_cache_memory_bytes "
-        "num_gpu_blocks_override prefix_caching_hash_algo",
+        "cache_config.": "block_size cache_dtype enable_prefix_caching "
+        "gpu_memory_utilization kv_cache_memory_bytes num_gpu_blocks_override "
+        "prefix_caching_hash_algo",
         "parallel_config.": "_api_process_count _api_process_rank _coord_store_port "
         # Set with `numa_bind` where vLLM binds itself; it places host memory alone.
         "_numa_bind_auto "
@@ -74,6 +89,18 @@ EAGER_IDLE = {
 }
 #: Whether vLLM takes the graph pool it estimates off the KV cache.
 ESTIMATE = "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS"
+#: The variables of vLLM's `compile_factors` that leave its memory profile alone,
+#: each with why.
+IDLE_ENV = {
+    ESTIMATE: "of graphs alone; `key` states it of a start that has them",
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "lets a max_model_len pass, which `key` states",
+    "VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT": "the API server's wait for a prompt",
+    "VLLM_CONFIGURE_LOGGING": "whether vLLM sets its loggers up",
+    "VLLM_DISABLE_LOG_LOGO": "what the API server logs as it starts",
+    "VLLM_ENGINE_READY_TIMEOUT_S": "how long processes wait for each other to start",
+    "VLLM_PROCESS_NAME_PREFIX": "the title of vLLM's processes",
+    "VLLM_USAGE_SOURCE": "a label of the usage report",
+}
 #: Read off the checkpoint, where vLLM fills every other field a start cannot set
 #: from the settings and the model's config.
 UNTIED = "model_config.word_embeddings_untied_by_checkpoint"
@@ -126,6 +153,17 @@ def _moved(config, listed, path=""):
             yield name, value
 
 
+def environment(idle) -> dict:
+    """The variables of vLLM's `compile_factors` that this process's environment
+    takes off the value vLLM reads without them, by name, less those of `idle`."""
+    from vllm.envs import compile_factors
+
+    now = compile_factors()
+    with mock.patch.object(os, "environ", {}):
+        default = compile_factors()
+    return {n: now[n] for n in default if n not in idle and now[n] != default[n]}
+
+
 def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
     """The key of the readings of `model`, built under `vllm_config`, at
     `widths` on `platform`; refused, by name, where the start sets anything that
@@ -134,6 +172,7 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
     pc, sc = vllm_config.parallel_config, vllm_config.scheduler_config
     idle = EAGER_IDLE if mc.enforce_eager else set()
     moved = dict(_moved(vllm_config, READ_OR_IDLE | idle))
+    extensible = moved.pop("cache_config.enable_extensible_kv_cache", False)
     compiled = {}
     if not mc.enforce_eager:
         compiled = {n: moved.pop(n) for n in list(moved) if n.startswith(COMPILED)}
@@ -159,13 +198,19 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "kv_cache_dtype": str(cc.cache_dtype),
         "attention_backend": sorted(attention),
         "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
-    }
+    } | environment(IDLE_ENV)
     if not mc.enforce_eager:
         # What a compiled forward holds, and the graph pool, move with these.
         engine["compilation_mode"] = vllm_config.compilation_config.mode.name
         engine["compilation_settings"] = compiled
         engine["cudagraph_sizes"] = project.graph_sizes(vllm_config)
         engine["cudagraph_estimate"] = bool(int(os.environ.get(ESTIMATE, "1")))
+    if extensible:
+        # The warmup this cache is sized after follows these, the profile neither.
+        engine[EXTENSIBLE] = {
+            "enable_jit_warmup": vllm_config.kernel_config.enable_jit_warmup,
+            "max_logprobs": mc.max_logprobs,
+        }
     return Key.of(
         Kind.MEMORY_READINGS,
         model=_file_digest(mc.model, "config.json"),
@@ -200,10 +245,32 @@ def split(worker, profile) -> dict:
     }
 
 
-def readings(run: dict, vllm_config, coords: RankCoords, model) -> MemoryReadings:
-    """The member of the rank at `coords` in the entry of the run file `run`
-    whose key is this deployment's; refused, naming the fields that differ,
-    where no entry's is."""
+def parts(member, source: str, extensible: bool) -> tuple[MemoryReadings, dict | None]:
+    """The readings of `member` and, of a start with the `extensible` KV cache,
+    its terms after warmup; refused where it does not hold just those."""
+    terms = None
+    if extensible and isinstance(member, dict):
+        terms = member.get(AFTER_WARMUP)
+        member = {k: v for k, v in member.items() if k != AFTER_WARMUP}
+    held = MemoryReadings.from_member(member, source)
+    if extensible and not (
+        isinstance(terms, dict)
+        and terms.keys() == set(AFTER_WARMUP_TERMS)
+        and all(type(v) is int and v >= (k == "granularity") for k, v in terms.items())
+    ):
+        raise MemoryRefusal(
+            f"{source} holds {AFTER_WARMUP} {terms!r}, not the memory vLLM sized its "
+            "extensible KV cache from",
+            f"it states {', '.join(AFTER_WARMUP_TERMS)}, each a whole number of "
+            "bytes; measure it with python -m compass.engines.vllm.measure",
+        )
+    return held, terms
+
+
+def _member(run: dict, vllm_config, coords: RankCoords, model):
+    """The `parts` of the member of the rank at `coords` in the entry of the run
+    file `run` whose key is this deployment's; refused, naming the fields that
+    differ, where no entry's is."""
     platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
     entry = match(
         run.get(READINGS) or [],
@@ -213,4 +280,18 @@ def readings(run: dict, vllm_config, coords: RankCoords, model) -> MemoryReading
         "deployment, and carry them in the run file's memory_readings",
     )
     name = member_name("readings", coords, "json")
-    return MemoryReadings.from_member(entry["members"].get(name), f"{READINGS} {name}")
+    return parts(
+        entry["members"].get(name),
+        f"{READINGS} {name}",
+        bool(vllm_config.cache_config.enable_extensible_kv_cache),
+    )
+
+
+def readings(run: dict, vllm_config, coords: RankCoords, model) -> MemoryReadings:
+    """The readings of the rank at `coords` in this deployment's entry of `run`."""
+    return _member(run, vllm_config, coords, model)[0]
+
+
+def after_warmup(run: dict, vllm_config, coords: RankCoords, model) -> dict | None:
+    """That rank's `AFTER_WARMUP_TERMS`, or None without the extensible KV cache."""
+    return _member(run, vllm_config, coords, model)[1]

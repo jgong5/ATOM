@@ -64,7 +64,7 @@ The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json` with
 since neither adapter writes a run summary to mark a refused step in. Those
 readings are ATOM's at TP1: each rank of an SGLang TP2 or DP2 serve takes a copy.
 vLLM's run file carries readings measured on vLLM instead, `mvp_vllm/`, one file
-a width and one more a width of a `pd` server, stated at the run's machine; readings
+a width, one more a width of a `pd` server and `default.json`, stated at the run's machine; readings
 measured on another device are refused. A server
 takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
 is refused.
@@ -78,6 +78,12 @@ container. vLLM's readings are of one `config.json`, which
 `DURATION_S`, and each process has to leave once aiperf has. `OUT` (default a new temporary directory) gets
 `clock_scan.txt` and each run's directory, `run1` and `run2`, with its run
 file, logs, aiperf's artifacts and step table.
+
+vLLM serves `tp1`, `tp2` and `dp2` with `--enforce-eager
+--no-enable-extensible-kv-cache`. `mvp.sh vllm default` serves at TP1 with neither,
+as vLLM starts by default: it captures graphs, and sizes its extensible KV cache after
+warmup. Both runs' `server.log` states the KV cache size vLLM settles on.
+`mvp_compare.sh` takes `default` too.
 
 ### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -136,11 +142,14 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 `compass_harness` are uninstalled from it, so neither the engine nor aiperf
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker, the clock and SGLang's warm-up. The metrics are the ones
+sides differ only in the worker, the clock and the real server's warm-up. Both send the
+same prompts and session ids (`_lib.sh`'s `COMPASS_REAL_AIPERF`). The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
 
-Before aiperf starts, the real SGLang server is warmed; the real vLLM server is not.
+Before aiperf starts, the real server is warmed. vLLM's takes its pair's prompts and
+check, below; past 131072 tokens of context its decode still builds a kernel in a
+measured request. SGLang's is warmed in passes.
 A pass sends three short prompts, two of them the same, and one of over 8192 tokens,
 each once per DP rank. They build SGLang's attention kernels (about two minutes in a
 new container) and the Triton kernels that copy KV slot indices, and load the kernel

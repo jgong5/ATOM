@@ -153,10 +153,12 @@ server's tokenizer calls (`fit_tokenizer`), and its ``http_intake`` term on its
 HTTP intake stamps (`fit_intake`): ``per_byte_s`` and ``idle_s`` on the lone
 requests, ``fixed_s`` from the bursts or else ``idle_s``, and ``bytes`` over every
 request's body; given spans to read them in, ``fixed_s`` from the loop's busy
-periods there instead (`_busy`). On a prefill-decode deployment's two sides'
-stamps it fits the prefill host entry's ``relay`` term (`fit_relay`): what
-carrying a prefill's response through the router to decode's app call costs per
-request and per byte. On a streaming server's stamps it fits the ``http_stream`` term
+periods there instead (`_busy`). On a server that streams, none of these
+spans holds an SSE event the loop sent (`_sse`), which ``http_stream`` prices
+apart. On a prefill-decode deployment's two sides' stamps it fits the
+prefill host entry's ``relay`` term (`fit_relay`): what carrying a prefill's
+response through the router to decode's app call costs per request and per
+byte. On a streaming server's stamps it fits the ``http_stream`` term
 (`fit_stream`): its API loop's CPU per SSE event its streamed responses send,
 from the loop thread's CPU clock over windows of the record.
 
@@ -1905,6 +1907,21 @@ def _stamps(path) -> list[tuple]:
     )
 
 
+def _sse(ev) -> np.ndarray:
+    """The end ns of each SSE event the loop sent among the stamps `ev`,
+    sorted: on a server that streamed (a ``head`` stamped), each output row
+    its output thread took in (``out``), one event each as `_loop_windows`
+    counts them; none on a server that streamed nothing."""
+    if not any(e[2] == "head" for e in ev):
+        return np.array([], dtype=np.int64)
+    return np.array(sorted(e[1] for e in ev if e[2] == "out"), dtype=np.int64)
+
+
+def _streamed(sse: np.ndarray, start: int, end: int) -> bool:
+    """Whether one of the SSE events `sse` (`_sse`) left from `start` to `end`."""
+    return bool(np.searchsorted(sse, end, "right") > np.searchsorted(sse, start))
+
+
 def _requests(ev) -> tuple[list, np.ndarray]:
     """Each request's app call (`records.app_call`) among the stamps `ev`, in
     order, and every engine send's end, sorted."""
@@ -1956,21 +1973,7 @@ def _own_work(
     ]
 
 
-def _tokenizing(calls) -> dict:
-    """Each thread's tokenizer calls other than a decode, as sorted start and
-    end ns arrays, from the tokenizer record at `calls`; none when it names no
-    file."""
-    if calls is None or not Path(calls).is_file():
-        return {}
-    spans: dict = {}
-    _, *lines = Path(calls).read_text().splitlines()
-    for c in map(json.loads, lines):
-        if c["call"] != "decode":
-            spans.setdefault(c["thread"], []).append((c["t_start_ns"], c["t_end_ns"]))
-    return {t: np.array(sorted(v), dtype=np.int64).T for t, v in spans.items()}
-
-
-def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
+def _intakes(path, windows=None) -> tuple[list, list, list]:
     """The HTTP intake stamps `path` holds as each lone request's ``(body
     bytes, CPU seconds)``, each burst's ``(body bytes, mark ns, mark CPU
     ns)`` per request, and every request's body bytes.
@@ -1984,20 +1987,21 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     submit to its resume (``wait``), the job's and other requests' work; and,
     where its template was rendered on another thread, that render's wall
     time, which the loop awaits and the template job, charging only its encode
-    calls, does not price. The pool job of a request given its token ids,
-    during which its thread made no tokenizer call other than a decode by the
-    tokenizer record at `calls` (none where there is none), is priced by no
-    tokenizer law: its wall time, which the loop awaits, joins the request's
-    seconds. A request's mark is its template's start or, on a server that
-    renders none, its pool job's submit: either follows its body's parse. A
-    burst is a run of requests each of whose app call came before the mark of
-    the one ahead of it, the loop taking them in one after another, its marks
-    on the loop's thread, the only one whose CPU clock their gaps read.
+    calls, does not price. The pool job of a request given its token ids runs
+    on a pool thread while the loop takes other work: its wall time stays out
+    of the request's seconds, which the run charges on the loop. On a server that streams, a request is lone only if the loop sent
+    no SSE event (`_sse`) from its app call to its send's end: the event's
+    work, which ``http_stream`` prices, would join its seconds. A request's
+    mark is its template's start or, on a server that renders none, its pool
+    job's submit: either follows its body's parse. A burst is a run of
+    requests each of whose app call came before the mark of the one ahead of
+    it, the loop taking them in one after another, its marks on the loop's
+    thread, the only one whose CPU clock their gaps read, and no SSE event
+    sent between two of them, which ends the run there.
     With `windows`, host-clock spans (`within`), only the lone requests whose
     app call, the bursts whose first mark and the bodies whose read starts
     within one are given: each is still read among all of the record's stamps."""
     ev = _stamps(path)
-    tokenized = _tokenizing(calls)
     # Arrays, searched once per request: np.searchsorted converts a list on
     # every call, which over a c=128 agentic record's two million stamps (an
     # `out` per streamed row) made this loop O(requests x stamps).
@@ -2009,6 +2013,7 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     # either's body share one in `calls`, so a count of `calls` falls behind
     # the sends for the rest of the record and no later request is lone.
     read = np.array(sorted(e[0] for e in ev if e[2] == "body"), dtype=np.int64)
+    sse = _sse(ev)
     lone = []
     for call, after in zip(calls, calls[1:] + [math.inf]):
         span = ev[np.searchsorted(at, call, "right") : np.searchsorted(at, after)]
@@ -2022,14 +2027,13 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
             ["body", "prep", "send"],
         ):
             continue
-        body, *rendered, prep, send = between
+        body, *rendered, _, send = between
+        if _streamed(sse, call, send[1]):
+            continue
         start, loop = cpu[call]
         seconds = send[5] - start - waits
         for tmpl in rendered:
             seconds += (tmpl[1] - tmpl[0]) * (tmpl[6] != loop)
-        starts = np.asarray(tokenized.get(prep[6], ((), ()))[0])
-        if not rendered and not np.any((prep[0] <= starts) & (starts <= prep[1])):
-            seconds += prep[1] - prep[0]
         if within(call, windows):
             lone.append((body[3], seconds * 1e-9))
     # The loop parses each request's body as soon as it is read, then renders
@@ -2044,6 +2048,10 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     queued = [np.searchsorted(called, m[0]) > k + 1 for k, m in enumerate(marks)]
     bursts, run = [], []
     for k, m in enumerate(marks):
+        if run and _streamed(sse, run[-1][1], m[0]):
+            if len(run) > 1 and within(run[0][1], windows):
+                bursts.append(run)
+            run = []
         run.append((sizes[k], m[0], m[4]))
         if not queued[k]:
             if len(run) > 1 and within(run[0][1], windows):
@@ -2053,10 +2061,9 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     return lone, bursts, sizes
 
 
-def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
+def fit_intake(paths, windows=None, busy=None) -> tuple[dict, dict]:
     """The ``http_intake`` term over the intake stamps each record in `paths`
-    holds (`_intakes`), each beside the tokenizer record `calls` names in the
-    same order (none where `calls` is None), and its report: ``idle_s`` and ``per_byte_s`` by the
+    holds (`_intakes`), and its report: ``idle_s`` and ``per_byte_s`` by the
     host-law solver on the lone requests' CPU seconds over their body bytes;
     ``bytes`` spans every request's body; ``fixed_s`` the mean, over every
     burst's later requests, of the loop's CPU time from the mark before each
@@ -2081,8 +2088,8 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     ``idle_s``, ``per_byte_s`` and ``bytes`` are as without it."""
     lone, bursts, bodies = [], [], []
     spans = windows or [None] * len(paths)
-    for path, made, span in zip(paths, calls or [None] * len(paths), spans):
-        got = _intakes(path, made, span)
+    for path, span in zip(paths, spans):
+        got = _intakes(path, span)
         lone += got[0]
         bursts += got[1]
         bodies += got[2]
@@ -2091,7 +2098,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     (idle, per_byte), report = _host_law(x, seconds, INTAKE_FEATURES)
     term = {"per_byte_s": per_byte, "idle_s": idle, "bytes": [min(bodies), max(bodies)]}
     if busy is not None:
-        return _busy_fixed(paths, calls, busy, term, report)
+        return _busy_fixed(paths, busy, term, report)
     if not bursts:
         report["fixed_s_is_idle_s"] = f"no burst among {len(lone)} lone requests"
         return {"fixed_s": idle, **term}, report
@@ -2119,7 +2126,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     return {"fixed_s": fixed, **term}, report
 
 
-def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
+def _busy(path, windows=None) -> list[tuple[int, int, float]]:
     """The loop's busy periods among the HTTP intake stamps `path` holds
     (`records.INTAKE_RECORD`) that took in two requests or more, each
     as ``(requests, body bytes, seconds)``, in order.
@@ -2131,13 +2138,12 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     call to that send, every request's work on the loop with whatever else
     the loop did meanwhile, plus what a lone request's seconds take in beside
     the loop's (`_intakes`): the CPU of each template render another thread
-    started in the period, and of each pool job started there whose thread
-    made no tokenizer call other than a decode by the tokenizer record at
-    `calls`, which no tokenizer law prices. A period still open at the
-    record's end is not given. With `windows`, host-clock spans (`within`),
-    only the periods whose app call is within one are given."""
+    started in the period. A period still open at the
+    record's end is not given, nor, on a server that streams, one in which
+    the loop sent an SSE event (`_sse`), which ``http_stream`` prices. With
+    `windows`, host-clock spans (`within`), only the periods whose app call
+    is within one are given."""
     ev = _stamps(path)
-    tokenized = _tokenizing(calls)
     loops = {e[6] for e in ev if e[2] == "app"}
     apps = [e[0] for e in ev if e[2] == "app"]
     cpu = {e[0]: e[4] for e in ev if e[2] == "app"}
@@ -2148,21 +2154,12 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
         elif e[2] == "send":
             marks.append((e[1], -1, 0, e[5]))
     # Work another thread does that a lone request's seconds hold (`_intakes`).
-    aside = []
-    for e in ev:
-        if e[6] in loops:
-            continue
-        if e[2] == "prep":
-            starts = np.asarray(tokenized.get(e[6], ((), ()))[0])
-            if np.any((e[0] <= starts) & (starts <= e[1])):
-                continue
-        elif e[2] != "tmpl":
-            continue
-        aside.append((e[0], e[5] - e[4]))
-    aside.sort()
+    aside = sorted(
+        (e[0], e[5] - e[4]) for e in ev if e[2] == "tmpl" and e[6] not in loops
+    )
     at = np.array([a for a, _ in aside], dtype=np.int64)
     spent = np.concatenate([[0], np.cumsum([c for _, c in aside])])
-    out, held, start = [], 0, None
+    out, held, start, sse = [], 0, None, _sse(ev)
     for t, step, size, x in sorted(marks):
         if step > 0:
             if held == 0:
@@ -2170,20 +2167,22 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
             held, n, nbytes = held + 1, n + 1, nbytes + size
         elif held > 0:
             held -= 1
-            if held == 0 and n > 1 and within(start, windows):
+            if held or n < 2 or not within(start, windows):
+                continue
+            if not _streamed(sse, start, t):
                 a, b = np.searchsorted(at, start), np.searchsorted(at, t)
                 out.append((n, nbytes, (x - cpu[start] + spent[b] - spent[a]) * 1e-9))
     return out
 
 
-def _busy_fixed(paths, calls, busy, term: dict, report: dict) -> tuple[dict, dict]:
+def _busy_fixed(paths, busy, term: dict, report: dict) -> tuple[dict, dict]:
     """`fit_intake`'s term `term` and report `report`, its ``fixed_s`` fitted on
     the loop's busy periods (`_busy`) of each record in `paths` within its
     spans in `busy` (None: all of it; an empty list: none)."""
     periods = []
-    for path, made, span in zip(paths, calls or [None] * len(paths), busy):
+    for path, span in zip(paths, busy):
         if span is None or span:
-            periods += _busy(path, made, span)
+            periods += _busy(path, span)
     idle, per_byte = term["idle_s"], term["per_byte_s"]
     if not periods:
         report["fixed_s_is_idle_s"] = "no busy period of two requests or more"

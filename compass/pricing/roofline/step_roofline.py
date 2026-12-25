@@ -20,7 +20,8 @@ Attention and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
 them) and on every row of a decode, a graph's pad rows too, which the runner
-hands it (`running_tokens`); on none of a step that produces no output. A
+hands it (`running_tokens`), unless the step runs its head outside the graph
+(`BatchView.lm_head_unpadded`); on none of a step that produces no output. A
 target LM head at TP 1 that its data-parallel group shards (`lm_head`'s group
 width) does so on a decode every rank of the group runs, none prefilling
 (`ParallelLMHead._can_use_dp_sharded_head`): it gathers every rank's rows,
@@ -439,11 +440,11 @@ class StepRooflineBackend(CostBackend):
         if self.padded and batch_view.graph_tokens:
             tokens = batch_view.graph_tokens
         # The rows the LM head runs on: a prefill's last ones, or a decode's
-        # every row, its graph's pad rows too.
+        # every row, its graph's pad rows too unless the head runs outside it.
         sampled = 0
         if batch_view.produces_output is not False:
             sampled = tokens
-            if batch_view.prefill:
+            if batch_view.prefill or batch_view.lm_head_unpadded:
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None

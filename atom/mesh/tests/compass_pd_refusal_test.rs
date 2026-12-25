@@ -107,7 +107,7 @@ async fn a_stamped_refusal_goes_on_to_traffic_restamped() {
     );
     compass_router::start();
 
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Atom,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
@@ -119,6 +119,7 @@ async fn a_stamped_refusal_goes_on_to_traffic_restamped() {
         disable_retries: true,
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();

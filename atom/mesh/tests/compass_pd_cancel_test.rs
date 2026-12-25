@@ -130,7 +130,7 @@ async fn a_cancel_goes_to_prefill_before_the_relay_and_to_decode_after() {
     );
     compass_router::start();
 
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Atom,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
@@ -141,6 +141,7 @@ async fn a_cancel_goes_to_prefill_before_the_relay_and_to_decode_after() {
         },
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();
