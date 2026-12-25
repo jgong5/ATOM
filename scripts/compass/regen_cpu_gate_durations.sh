@@ -5,8 +5,8 @@
 # its pytest processes: run this tree's CPU gate with --durations=0 and sum,
 # per test file, the setup, call and teardown pytest reports for its tests
 # (pytest leaves out a phase under 5 ms), or per group of its tests for a
-# tests/compass file over its share of DEFAULT_SHARDS processes, or tests/compile_only
-# file over its share of DEFAULT_COMPILE_SHARDS (gate_units.py, also loaded into
+# tests/compass file over a quarter of its share of DEFAULT_SHARDS processes, or
+# tests/compile_only file over its share of DEFAULT_COMPILE_SHARDS (gate_units.py, also loaded into
 # the run as a plugin, so the groups follow pytest's fixtures).
 # Run it as the gate runs, in the CPU container on a snapshot with no other gate
 # beside it, so the seconds are read under the gate's own load, and again when a

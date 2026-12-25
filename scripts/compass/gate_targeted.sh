@@ -19,9 +19,10 @@
 #                      in the GPU container only where COMPASS_GATE_INPUTS is set
 #   the smoke's model  ATOM_COMPASS_CCTRACES_MODEL (GPU)
 #   the harness wheel  COMPASS_AGENTX_HARNESS, as in gate_cpu.sh
-#   the processes      COMPASS_GATE_JOBS, the pytest processes the selection
-#                      runs in, in the CPU container (default as many as
-#                      gate_cpu.sh runs)
+#   the processes      COMPASS_GATE_JOBS, the most pytest processes the
+#                      selection runs in, in the CPU container (default as many
+#                      as gate_cpu.sh runs its suites but tests/compile_only in),
+#                      one per unit of gate_units.py when there are fewer
 #
 # A changed atom/mesh/tests/<name>.rs runs as `cargo test --test <name>`, any
 # other path under atom/mesh as `cargo test --tests`, offline, in either
@@ -276,21 +277,22 @@ print(os.path.expanduser(os.path.expandvars(path)))
             MAIN+=("$f")
         fi
     done
-    # The other selected files run as JOBS processes, never more than they are
-    # files, dealt by cpu_gate_durations.txt as gate_cpu.sh deals its own
-    # (_lib.sh, compass_pack). Process 1 prints as it runs, the others' output
-    # follows. A caller's --junitxml or --basetemp path is process 1's; process k
-    # writes <path>.shard<k>, the k-th file run alone, the smoke included,
-    # <path>.alone<k>, and the tests/compile_only process <path>.compile. More
-    # than one of the JOBS processes can run cargo in atom/mesh (_lib.sh,
-    # compass_cargo_serial).
+    # The other selected files run as JOBS processes, never more than the units
+    # gate_units.py prices them as, dealt by cpu_gate_durations.txt as
+    # gate_cpu.sh deals its own (_lib.sh, compass_pack). Process 1 prints as it
+    # runs, the others' output follows. A caller's --junitxml or --basetemp path
+    # is process 1's; process k writes <path>.shard<k>, the k-th file run alone,
+    # the smoke included, <path>.alone<k>, and the tests/compile_only process
+    # <path>.compile. More than one of the JOBS processes can run cargo in
+    # atom/mesh (_lib.sh, compass_cargo_serial).
     if [ "${#MAIN[@]}" -gt 0 ]; then
-        [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
-        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
-            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
             finish 94 "gate_units.py could not price the selected files by cpu_gate_durations.txt; the files outside cpu_gate_alone.txt were not run"
         mapfile -t PACK <<<"$PACKED"
+        # A unit goes to an empty process while there is one, so those used are 0..JOBS-1.
+        JOBS=$(cut -d' ' -f1 <<<"$PACKED" | sort -u | wc -l)
+        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
+            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         PIDS=()
         for ((j = JOBS - 1; j >= 0; j--)); do
             mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
