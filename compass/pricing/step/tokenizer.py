@@ -16,7 +16,14 @@ PROMPT_ENCODE_TERMS = ("encode", "encode_batch", "segment")
 
 
 #: The kinds that state exactly these fields, each with what it is.
-KIND_FIELDS = {"decode_stream": {"fixed_s": "the seconds per output token decoded"}}
+KIND_FIELDS = {
+    "decode_stream": {"fixed_s": "the seconds per output token decoded"},
+    "decode_batch": {
+        "fixed_s": "the seconds per call",
+        "row_s": "the seconds per row",
+        "tokens_per_s": "the ids decoded per second",
+    },
+}
 
 
 def stated_term(run: dict, kinds: tuple[str, ...], engine: str) -> dict | None:

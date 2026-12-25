@@ -194,6 +194,7 @@ import signal
 import sys
 import threading
 import time
+import warnings
 import weakref
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -1116,27 +1117,72 @@ MEMO_IDS = 64
 MEMO_DECODES = 1 << 14
 
 
+def _decode_charge(rate):
+    """What charges the current job a decode of one row, given its token count:
+    `_price` of `rate`, a ``host`` entry's ``tokenizer.decode``. A count outside
+    the term's ``tokens`` is charged nothing and is a run-summary reason
+    ``tokenizer:decode ...`` naming them; the first one also warns."""
+    lo, hi = (rate or {}).get("tokens", (0, math.inf))
+    warned = False
+
+    def one_row(tokens: int) -> None:
+        nonlocal warned
+        if lo <= tokens <= hi:
+            charge(_price(rate, tokens))
+        elif (rt := clock.installed()) is not None:
+            reason = (
+                f"tokenizer:decode of {tokens} tokens, outside the {lo} to "
+                f"{hi} tokens its decode was fitted on"
+            )
+            rt.refusals.append(reason)
+            if not warned:
+                warned = True
+                warnings.warn(
+                    f"{reason}: charged 0 s, as every later one is", stacklevel=3
+                )
+
+    return one_row
+
+
+def wrap_batch_decode(decode, one, several):
+    """A transformers tokenizer's ``decode``, which its ``batch_decode`` calls
+    once with all its rows, charging the current job: for several rows
+    ``fixed_s + rows x row_s + ids / tokens_per_s`` of `several`, a ``host``
+    entry's ``tokenizer.decode_batch``, 0 with none; for one row, bare or in a
+    list, what `wrap_decode` charges it of `one`, the ``tokenizer.decode``."""
+    one_row = _decode_charge(one)
+
+    def charged(token_ids, *args, **kwargs):
+        if isinstance(token_ids, int):
+            rows = [1]
+        elif isinstance(token_ids, (list, tuple)) and isinstance(
+            next(iter(token_ids), None), (list, tuple)
+        ):
+            rows = [len(row) for row in token_ids]
+        else:
+            rows = [len(token_ids)]
+        if len(rows) == 1:
+            one_row(rows[0])
+        elif several is not None:
+            charge(_price(several, sum(rows)) + len(rows) * several["row_s"])
+        return decode(token_ids, *args, **kwargs)
+
+    return charged
+
+
 def wrap_decode(decode, rate):
-    """`decode`, charging the current job `_price` of `rate`, a ``host`` entry's
-    ``tokenizer.decode``. A decode of a token count outside the term's
-    ``tokens`` is charged nothing and is a run-summary reason
-    ``tokenizer:decode ...`` naming them.
+    """`decode`, charging the current job as `_decode_charge` of `rate`, a
+    ``host`` entry's ``tokenizer.decode``, does.
 
     A decode is a pure function of its ids and arguments, so a call with at
     most `MEMO_IDS` ids, in a list or an int array, takes the text an equal
     call to this wrapper decoded before, if it is among the last
     `MEMO_DECODES` it remembers; it is charged as any call is."""
-    lo, hi = (rate or {}).get("tokens", (0, math.inf))
+    one_row = _decode_charge(rate)
     memo = {}
 
     def charged(ids, *args, **kwargs):
-        if lo <= len(ids) <= hi:
-            charge(_price(rate, len(ids)))
-        elif (rt := clock.installed()) is not None:
-            rt.refusals.append(
-                f"tokenizer:decode of {len(ids)} tokens, outside the {lo} to "
-                f"{hi} tokens its decode was fitted on"
-            )
+        one_row(len(ids))
         key = _decode_key(ids, args, kwargs)
         if key is None:
             return decode(ids, *args, **kwargs)

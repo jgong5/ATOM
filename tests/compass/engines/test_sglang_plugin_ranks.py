@@ -11,6 +11,7 @@ SGLang is in no gate image, so the modules the hooks read are stand-ins:
 memory reader. The HTTP server's module is SGLang's own where it is installed.
 """
 
+import functools
 import importlib.util
 import sys
 import types
@@ -140,8 +141,10 @@ def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
 
 
 def test_the_detokenizer_takes_every_rank_s_outputs(sglang, runtimes):
-    detokenizer = types.SimpleNamespace(recv_from_scheduler=Socket())
-    hook = plugin._lp(_run(2), plugin._detokenizer, plugin._detokenizer_wired)
+    run = _run(2)
+    detokenizer = types.SimpleNamespace(recv_from_scheduler=Socket(), tokenizer=None)
+    wired = functools.partial(plugin._detokenizer_wired, run)
+    hook = plugin._lp(run, plugin._detokenizer, wired)
     opened = _construct(hook, detokenizer, runtimes)
     assert opened == {"ipc://reply": ("detokenizer->frontend:output",)}
     assert detokenizer.recv_from_scheduler.channels == {
