@@ -658,21 +658,25 @@ class OffloadSchedulerMixin(ABC):
         self.total_truncated_late_saves = 0  # final save lost evicted prefix blocks
 
     def process_completions(self, output: KVConnectorOutput) -> KVConnectorOutput:
-        """Apply offload-specific completions and expose plain request IDs."""
+        """Apply offload-specific completions and expose plain request IDs.
+
+        Read sorted: the order frees blocks, refreshes state images and ends
+        LMCache sessions, and a completion's string hash differs per process.
+        """
 
         loaded = {
             raw_req_id(value)
-            for value in output.finished_loading
+            for value in sorted(output.finished_loading, key=str)
             if self.load_finished(value) is not False
         }
         failed = {
             raw_req_id(value)
-            for value in output.failed_loading
+            for value in sorted(output.failed_loading, key=str)
             if self.load_failed(value) is not False
         }
         terminal_saves = set()
         callback = getattr(self, "connector_completion", None)
-        for completion in output.connector_completions:
+        for completion in sorted(output.connector_completions, key=str):
             handled = callback(completion) if callback is not None else False
             if handled is False:
                 logger.warning(
@@ -686,7 +690,7 @@ class OffloadSchedulerMixin(ABC):
             if handled is True:
                 value = completion.operation_id
                 terminal_saves.add(raw_req_id(value))
-        for value in output.finished_saving:
+        for value in sorted(output.finished_saving, key=str):
             self.save_finished(value)
             terminal_saves.add(raw_req_id(value))
 
