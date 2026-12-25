@@ -64,7 +64,8 @@ The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json` with
 since neither adapter writes a run summary to mark a refused step in. Those
 readings are ATOM's at TP1: each rank of an SGLang TP2 or DP2 serve takes a copy.
 vLLM's run file carries readings measured on vLLM instead, `mvp_vllm/`, one file
-a width and one more a width of a `pd` server, stated at the run's machine. A server
+a width and one more a width of a `pd` server, stated at the run's machine; readings
+measured on another device are refused. A server
 takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
 is refused.
 

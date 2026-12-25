@@ -97,6 +97,13 @@ another process holds memory of, before the start or after it, a KV cache size v
 not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback), and the
 extensible KV cache.
 
+The command and the simulated worker also refuse, by name, a start with any vLLM
+setting off its default that the key does not hold and that `READ_OR_IDLE` of
+`memory.py` does not list as leaving the profile alone: `--enable-prompt-embeds`,
+`--enable-lora`, a quantization or a compiled model without graphs, for example. A
+setting a later vLLM adds is refused until it is listed. The `VLLM_*` environment
+variables are not checked.
+
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
 aiter, RCCL and torch versions. A run takes the entry whose key equals its own, so its

@@ -5,6 +5,7 @@
 vLLM's memory profile into them, and the rank's member off the run file. It
 imports no vLLM module: each function takes vLLM's own objects."""
 
+import dataclasses
 import json
 
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
@@ -16,6 +17,51 @@ from compass.cost.spec.machine import MachineSpec
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
+#: vLLM's settings that may leave its default, or that it resolves off it: `key`
+#: states them, or no memory vLLM allocates up to the end of its profile follows them.
+READ_OR_IDLE = {
+    f"{config}{name}"
+    for config, names in {
+        "": "device_config instance_id kv_events_config kv_transfer_config "
+        "logging_config observability_config optimization_level performance_mode "
+        "scheduler_config shutdown_timeout structured_outputs_config watchdog_config",
+        "model_config.": "dtype enforce_eager generation_config hf_config "
+        "hf_text_config hf_token max_logprobs max_model_len model "
+        "override_generation_config renderer_num_workers seed served_model_name "
+        "skip_tokenizer_init tokenizer tokenizer_mode tokenizer_revision "
+        "trust_remote_code",
+        "cache_config.": "_block_size_resolved _extensible_kv_cache_resolved "
+        "block_size cache_dtype enable_extensible_kv_cache enable_prefix_caching "
+        "gpu_memory_utilization kv_cache_memory_bytes num_gpu_blocks_override "
+        "prefix_caching_hash_algo user_specified_block_size",
+        "parallel_config.": "_api_process_count _api_process_rank _coord_store_port "
+        "_data_parallel_master_port_list all2all_backend assigned_physical_gpu_ids "
+        "data_parallel_backend data_parallel_index data_parallel_master_ip "
+        "data_parallel_master_port data_parallel_rank data_parallel_rank_local "
+        "data_parallel_rpc_port data_parallel_size data_parallel_size_local "
+        "dbo_schedule dcp_comm_backend dcp_q_replicate decode_context_parallel_size "
+        "disable_nccl_for_dp_synchronization distributed_executor_backend "
+        "distributed_timeout_seconds elastic_ep_max_dp_size enable_expert_parallel "
+        "is_moe_model master_addr master_port numa_bind numa_bind_cpus numa_bind_nodes "
+        "pipeline_parallel_size prefill_context_parallel_size rank "
+        "tensor_parallel_size worker_cls world_size",
+        "attention_config.": "backend sparse_mla_prefill_workspace_factor",
+        "kernel_config.": "enable_flashinfer_autotune enable_jit_warmup",
+        "compilation_config.": "backend compile_ranges_endpoints cudagraph_mode "
+        "custom_ops inductor_compile_config pass_config",
+    }.items()
+    for name in names.split()
+}
+#: The kernels vLLM's ROCm platform runs an eager start's ops on.
+EAGER_OPS = {
+    f"kernel_config.ir_op_priority.{op}": ["vllm_c", "native"]
+    for op in (
+        "rms_norm",
+        "fused_add_rms_norm",
+        "rotary_embedding",
+        "rotary_embedding_query_only",
+    )
+} | {"kernel_config.ir_op_priority.gelu_and_mul_sparse": ["native"]}
 
 
 def rank_coords(vllm_config, dp: int, rank: int) -> RankCoords:
@@ -37,11 +83,41 @@ def rank_coords(vllm_config, dp: int, rank: int) -> RankCoords:
     )
 
 
+def _moved(config, path=""):
+    """The settings of vLLM's config object `config` that are not at their
+    default and not of `READ_OR_IDLE`, by dotted name; None, zero, false and
+    empty are one value, as vLLM resolves an unset one."""
+    for field in dataclasses.fields(config):
+        name, value = path + field.name, getattr(config, field.name)
+        if name in READ_OR_IDLE:
+            continue
+        declared = type(config).__pydantic_fields__[field.name]
+        default = declared.get_default(call_default_factory=True)
+        # Every start has a model_config, though vLLM declares its default None.
+        nested = name == "model_config" or dataclasses.is_dataclass(default)
+        if nested and dataclasses.is_dataclass(value):
+            yield from _moved(value, f"{name}.")
+        elif (value or None) != (EAGER_OPS.get(name, default) or None):
+            yield name
+
+
 def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
     """The key of the readings of `model`, built under `vllm_config`, at
-    `widths` on `platform`."""
+    `widths` on `platform`; refused, by name, where the start sets anything that
+    may change what vLLM profiles and that the key does not state."""
     mc, cc = vllm_config.model_config, vllm_config.cache_config
     pc, sc = vllm_config.parallel_config, vllm_config.scheduler_config
+    graphs = vllm_config.compilation_config.cudagraph_mode.name
+    moved = list(_moved(vllm_config))
+    if graphs != "NONE":  # the key's cudagraph_mode is then one no run simulates
+        compiled = ("compilation_config.", "kernel_config.ir_op_priority.")
+        moved = [name for name in moved if not name.startswith(compiled)]
+    if moved:
+        raise ValueError(
+            f"{', '.join(moved)}: not at vLLM's default, which may change the "
+            "memory vLLM profiles, and no field of the memory readings' key states "
+            "it; start vLLM without it"
+        )
     attention = {
         m.get_attn_backend().get_name()
         for m in model.modules()
@@ -56,7 +132,7 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "block_size": cc.block_size,
         "kv_cache_dtype": str(cc.cache_dtype),
         "attention_backend": sorted(attention),
-        "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
+        "cudagraph_mode": graphs,
     }
     return Key.of(
         Kind.MEMORY_READINGS,
