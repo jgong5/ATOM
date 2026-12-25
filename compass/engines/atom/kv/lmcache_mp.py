@@ -414,9 +414,14 @@ def clocked_adapter(cls, config, **kwargs):
         _socket_class = Socket
 
     class Future(MessagingFuture):
+        def query(self):
+            if rt._lost is not None:  # the caller before this one may have swallowed it
+                raise rt._lost
+            return super().query()
+
         def wait(self, timeout=None):
             # After a stop the clock is at +inf, past every bound: no wait is left.
-            on_clock = rt.in_run or rt.stop_ended
+            on_clock = rt.in_run or rt.stop_ended or rt._lost is not None
             if not on_clock or threading.current_thread() is not rt.owner:
                 return super().wait(timeout)
             end = rt.now + (math.inf if timeout is None else timeout)
