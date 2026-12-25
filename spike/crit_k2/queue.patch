@@ -1,38 +1,25 @@
 --- a/spike/send_floor/queue.sh	2026-12-25 06:51:10.183728747 +0000
 +++ b/spike/send_floor/queue.sh	2026-12-25 07:51:11.923884440 +0000
-@@ -14,6 +14,9 @@
+@@ -14,6 +14,8 @@
  #               run goes to the log: what the run encoded cold (jgong5/ATOM#5758)
  #   timing-cold the same with a store of the run's own, emptied at the start of every try (RUNS/TAG.tok)
  #   no-rare-gc  cell M31PD without serve's --rare-full-gc (M31PD_RARE_FULL_GC=0), the tree's defaults else
 +#   trace       timing, and jgong5/ATOM#5855's critical-path trace and stack sampler (spike/crit_k2/) into RUNS/TAG/frames
 +#               (COMPASS_TRACE_DIR, COMPASS_TRACE_HZ=TRACE_HZ, default 20)
-+#   trace-lead  trace, with serve's --decode-lead (cell K2P's K2_SERVE_EXTRA)
  # TOKSTORE is the lane's store when lanes run side by side (chain_lane.sh copies the node's one a lane), so the
  # counts logged are this lane's alone.
  # Each run is pinned to CPUS (rootless podman has no cpuset controller here: everything `podman exec` starts inherits
-@@ -35,10 +38,12 @@
+@@ -35,10 +37,11 @@
      pp-quiet) env=(-e COMPASS_PP_QUIET=1 -e COMPASS_CA_TAR_CUT=1) ;;
      tar-cut) env=(-e COMPASS_CA_TAR_CUT=1) ;;
      no-rare-gc) env=(-e M31PD_RARE_FULL_GC=0) ;;
 -    timing|timing-cold)
-+    timing|timing-cold|trace|trace-lead)
++    timing|timing-cold|trace)
        tok=${TOKSTORE:-${IN%/*}/tok5758/cc.token_ids}; [ "$setting" = timing-cold ] && tok=$RUNS/$tag.tok
        mkdir -p "$tok"
 -      env=(-e ATOM_COMPASS_TOKEN_IDS="$tok" -e ATOM_GC_THRESHOLD=10000,10,1000000 -e K2_RARE_FULL_GC=1) ;;
 +      env=(-e ATOM_COMPASS_TOKEN_IDS="$tok" -e ATOM_GC_THRESHOLD=10000,10,1000000 -e K2_RARE_FULL_GC=1)
-+      [ "${setting#trace}" != "$setting" ] && env+=(-e COMPASS_TRACE_DIR="$RUNS/$tag/frames" -e COMPASS_TRACE_HZ="${TRACE_HZ:-20}")
-+      [ "$setting" = trace-lead ] && env+=(-e K2_SERVE_EXTRA=--decode-lead) ;;
++      [ "$setting" = trace ] && env+=(-e COMPASS_TRACE_DIR="$RUNS/$tag/frames" -e COMPASS_TRACE_HZ="${TRACE_HZ:-20}") ;;
      *) log "skip $tag: unknown setting $setting"; continue ;;
    esac
    for try in 1 2 3; do
---- a/spike/cells/K2P.sh	2026-12-25 07:50:55.094180509 +0000
-+++ b/spike/cells/K2P.sh	2026-12-25 07:52:08.996300914 +0000
-@@ -34,6 +34,8 @@
-   local s=("${DEPLOY[@]}"); s[1]=$1
-   # K2_RARE_FULL_GC=1 (queue.sh's timing settings, jgong5/ATOM#5758): serve's --rare-full-gc (#5260), as _pd_m3.sh (#5535).
-   [ -n "${K2_RARE_FULL_GC:-}" ] && s=("${s[@]:0:3}" --rare-full-gc "${s[@]:3}")
-+  # K2_SERVE_EXTRA (queue.sh's trace-lead, jgong5/ATOM#5855): more serve flags, as words, beside the launcher's.
-+  [ -n "${K2_SERVE_EXTRA:-}" ] && s=("${s[@]:0:3}" ${K2_SERVE_EXTRA} "${s[@]:3}")
-   printf '%q ' "${s[@]}" > "$1.server_cmd.txt"
-   echo $BASHPID > "$1.serve_pid"
-   exec "${s[@]}"

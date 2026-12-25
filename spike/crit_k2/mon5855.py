@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """mon5855.py OUT LANES [PERIOD_S]: every PERIOD_S (default 5) seconds one JSON line to OUT: the busy cores on each
 socket of a 2 x 64-core node (socket 0: CPUs 0-63 and 128-191, socket 1: 64-127 and 192-255), those outside LANES
-(a CPU list, the traced lanes' CPUs and siblings) on socket 0, and the node's NVMe read and write MB/s
+(a CPU list, the traced lanes' CPUs and siblings) on the lanes' socket, and the node's NVMe read and write MB/s
 (/proc/diskstats). jgong5/ATOM#5855: a neighbour's load beside the traces, stdlib only.
 """
 

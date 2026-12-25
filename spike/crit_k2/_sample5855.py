@@ -14,16 +14,8 @@ thread's Python stack at COMPASS_TRACE_HZ and appends to ``<dir>/<pid>.stk``:
   C <t> <cpu_s>                  the process's CPU seconds so far (time.process_time), once a second
 
 Times are the real ``time.time()``. A forked child starts its own sampler and file.
-
-With COMPASS_TRACE_WRAP set (comma-separated ``module:Qual.name``), each named sync callable is
-wrapped, once its module is imported, to count its calls and their wall time by thread, written
-once a second, cumulative (the sampler's GIL-bound samples over-weight a call that releases the
-GIL often, such as a socket write; these are exact):
-
-  W <t> <ident> <name> <calls> <seconds>
 """
 
-import functools
 import os
 import sys
 import threading
@@ -31,55 +23,7 @@ import time
 
 _DIR = os.environ.get("COMPASS_TRACE_DIR")
 _HZ = float(os.environ.get("COMPASS_TRACE_HZ", "0") or 0)
-_WRAP = [w for w in os.environ.get("COMPASS_TRACE_WRAP", "").split(",") if ":" in w]
 _now = time.time
-_pc = time.perf_counter
-# (name, ident) -> [calls, seconds]
-_ACC = {}
-_wrapped = set()
-
-
-def _wrap_one(spec: str) -> bool:
-    mod_name, qual = spec.split(":", 1)
-    mod = sys.modules.get(mod_name)
-    if mod is None:
-        return False
-    *path, attr = qual.split(".")
-    owner = mod
-    for p in path:
-        owner = getattr(owner, p, None)
-        if owner is None:
-            return False
-    fn = getattr(owner, attr, None)
-    if fn is None:
-        return False
-    name = qual
-
-    @functools.wraps(fn)
-    def timed(*a, **k):
-        t0 = _pc()
-        try:
-            return fn(*a, **k)
-        finally:
-            key = (name, threading.get_ident())
-            acc = _ACC.get(key)
-            if acc is None:
-                acc = _ACC[key] = [0, 0.0]
-            acc[0] += 1
-            acc[1] += _pc() - t0
-
-    setattr(owner, attr, timed)
-    return True
-
-
-def _install_wraps() -> None:
-    for spec in _WRAP:
-        if spec not in _wrapped:
-            try:
-                if _wrap_one(spec):
-                    _wrapped.add(spec)
-            except Exception:  # noqa: BLE001 - a wrap never ends a run
-                _wrapped.add(spec)  # unwrappable: never retried
 
 
 def _sample() -> None:
@@ -95,10 +39,6 @@ def _sample() -> None:
         if t - cpu_at >= 1.0:  # the process's own CPU seconds, all threads
             out.append(f"C {t:.6f} {time.process_time():.6f}\n")
             cpu_at = t
-            if len(_wrapped) < len(_WRAP):
-                _install_wraps()
-            for (name, ident), (calls, secs) in list(_ACC.items()):
-                out.append(f"W {t:.6f} {ident} {name} {calls} {secs:.6f}\n")
         for ident, frame in sys._current_frames().items():
             if ident == me:
                 continue

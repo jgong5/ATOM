@@ -3,8 +3,7 @@
 # OUT; then `onaac.sh put OUT <AAC dir>`. OUT/tree.tar: ATOM/, a depth-1 clone of SHA (default cbc774a235, the integration
 # tip 9527c3c3b0 with #5813, the tree #5758's c160 profile ran), with three spike/ layers laid over it, untracked: #4921's
 # (task-4921 at 91d6f339bd: cells, timed.sh), #5758's (task-5758 at db79f292a1: K2P, send_floor/, sim_speed_k2/) and this
-# branch's (its HEAD, named in OUT/spike_head). Then queue.patch gives #5758's queue.sh the `trace` and `trace-lead`
-# settings (cell K2P takes the latter's --decode-lead through K2_SERVE_EXTRA), and the
+# branch's (its HEAD, named in OUT/spike_head). Then queue.patch gives #5758's queue.sh the `trace` setting, and the
 # trace is hooked in: _sample5855.py imported from compass/core/__init__.py, _trace5855.py installed from the end of
 # compass/core/clock_transport/service.py. Both are under compass/core, outside atom_digest's files.
 set -euo pipefail
