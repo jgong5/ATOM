@@ -45,13 +45,28 @@ MODEL = Model()
 LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
 
 
-def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384):
+def config(
+    directory,
+    *,
+    layers=36,
+    tp=1,
+    dp=1,
+    dp_rank=0,
+    tokens=16384,
+    mode=None,
+    sizes=(1, 2),
+):
     """The vLLM config of a dense model of `layers` layers in `directory`; vLLM
-    states no DP width there."""
+    states no DP width there. Eager without a graph `mode`."""
     directory.mkdir(exist_ok=True)
     (directory / "config.json").write_text(json.dumps({"num_hidden_layers": layers}))
     return NS(
-        model_config=NS(model=str(directory), dtype=torch.bfloat16, max_model_len=4096),
+        model_config=NS(
+            model=str(directory),
+            dtype=torch.bfloat16,
+            max_model_len=4096,
+            enforce_eager=mode is None,
+        ),
         cache_config=NS(
             block_size=16,
             cache_dtype="auto",
@@ -69,7 +84,14 @@ def config(directory, *, layers=36, tp=1, dp=1, dp_rank=0, tokens=16384):
             world_size=tp,
         ),
         scheduler_config=NS(max_num_batched_tokens=tokens, max_num_seqs=128),
-        compilation_config=NS(cudagraph_mode=NS(name="NONE")),
+        compilation_config=NS(
+            mode=NS(name="NONE" if mode is None else "O2"),
+            cudagraph_mode=NS(name=mode or "NONE"),
+            max_cudagraph_capture_size=max(sizes),
+            max_decode_cudagraph_capture_tokens=None,
+            decode_cudagraph_capture_request_sizes=list(sizes),
+            prefill_cudagraph_capture_token_sizes=list(sizes),
+        ),
     )
 
 
@@ -195,14 +217,38 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp
         ({"layers": 8}, "model"),
         ({"tokens": 8192}, "engine_config.max_num_batched_tokens"),
         ({"tp": 2}, "tp"),
+        ({"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
     ],
 )
 def test_readings_of_another_start_are_refused_by_field(
     measuring, tmp_path, start, fields
 ):
-    entry = measured(measuring, tmp_path, **start)
+    mode = {"mode": "FULL_AND_PIECEWISE"} if "sizes" in start else {}
+    entry = measured(measuring, tmp_path, **start, **mode)
     with pytest.raises(ArtifactRefusal, match=rf"differ in {re.escape(fields)}\b(?!,)"):
-        taken([entry], config(tmp_path / "model"))
+        taken([entry], config(tmp_path / "model", **mode))
+
+
+@pytest.mark.parametrize(
+    "mode, graphs", [(None, 0), ("FULL_AND_PIECEWISE", 700_000_000)]
+)
+def test_the_simulated_worker_sizes_the_cache_vllm_sized(
+    measuring, runner, monkeypatch, tmp_path, mode, graphs  # noqa: F811
+):
+    monkeypatch.setattr(Sized, "graphs", graphs)
+    vllm_config = config(tmp_path / "model", mode=mode)
+    real = measuring.Worker(vllm_config)
+    available = real.determine_available_memory()
+    worker = runner.Worker()
+    worker.run = {
+        "machine": MACHINE,
+        "memory_readings": [measured(measuring, tmp_path, mode=mode)],
+    }
+    worker.machine, worker.model, worker.rank = SPEC, MODEL, 0
+    worker.vllm_config = vllm_config
+    worker.cache_config = vllm_config.cache_config
+    worker.parallel_config = vllm_config.parallel_config
+    assert worker.determine_available_memory() == available
 
 
 def test_readings_measured_on_atom_are_refused_by_field(tmp_path):

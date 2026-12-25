@@ -13,6 +13,7 @@ from compass.cost.memory.carried import match
 from compass.cost.memory.readings import MemoryReadings, ModelTerms
 from compass.cost.records import _file_digest
 from compass.cost.spec.machine import MachineSpec
+from compass.engines.vllm import project
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
@@ -58,6 +59,10 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "attention_backend": sorted(attention),
         "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
     }
+    if not mc.enforce_eager:
+        # What a compiled forward holds, and the graph pool, move with these.
+        engine["compilation_mode"] = vllm_config.compilation_config.mode.name
+        engine["cudagraph_sizes"] = project.graph_sizes(vllm_config)
     return Key.of(
         Kind.MEMORY_READINGS,
         model=_file_digest(mc.model, "config.json"),

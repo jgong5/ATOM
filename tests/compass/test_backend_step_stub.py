@@ -166,7 +166,7 @@ class TestPerRequestSums:
         not of any row; so is `recurrent_state`, a KDA model's state work, which the rows
         do not carry: the rows holding a state, the checkpoints saved, the
         forks and the state moves; and `skips_attention`, a forward that runs
-        no attention.
+        no attention, and `graph_tokens`, the tokens of a prefill's graph.
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
@@ -193,6 +193,7 @@ class TestPerRequestSums:
             "prefill_duty",
             "recurrent_state",
             "skips_attention",
+            "graph_tokens",
         ]
         assert [f.name for f in fields(RequestShape)] == [
             "query_tokens",
