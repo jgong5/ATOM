@@ -1,0 +1,320 @@
+{
+ "host": {
+  "key": {
+   "atom": "60f13bf5c876e4e4c5ededb621b65a3c3208bf7fc5d8547f1a42d6ca21187d9a",
+   "engine": {
+    "data_parallel_size": 2,
+    "enable_dp_attention": true,
+    "enable_expert_parallel": true,
+    "enable_tbo": false,
+    "enable_tbo_decode": false,
+    "env": {
+     "AITER_LOG_LEVEL": "WARNING",
+     "ATOM_MONO_ENABLE": "0"
+    },
+    "kv_cache_block_size": 128,
+    "kv_cache_dtype": "fp8",
+    "ladder": [
+     1,
+     2,
+     4,
+     8,
+     16,
+     24,
+     32,
+     40,
+     48,
+     64
+    ],
+    "launch_graphs": {
+     "architecture": "DeepseekV41ForCausalLM",
+     "decoder": [],
+     "request": [
+      [
+       [
+        1,
+        5
+       ],
+       [
+        2,
+        5
+       ],
+       [
+        4,
+        5
+       ],
+       [
+        8,
+        5
+       ],
+       [
+        16,
+        5
+       ],
+       [
+        24,
+        5
+       ],
+       [
+        32,
+        5
+       ],
+       [
+        40,
+        5
+       ],
+       [
+        48,
+        5
+       ],
+       [
+        64,
+        5
+       ]
+      ]
+     ],
+     "token": {
+      "decode": [],
+      "prefill": [
+       256,
+       512,
+       1024,
+       2048,
+       3072,
+       4096,
+       5120,
+       6144,
+       7168
+      ]
+     }
+    },
+    "moe_all2all_backend": "mori",
+    "quantization": "d89e67037127d3a0bb80fc8e45f0528342f3c42515936f34ed407384d4d90c14",
+    "speculative": [
+     "dspark",
+     5
+    ],
+    "tensor_parallel_size": 1
+   },
+   "host_cpu": "AMD EPYC 9575F 64-Core Processor",
+   "model": "sha256:8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+   "device": "MI355X gfx950",
+   "software_stack": "rocm 7.2.4 / aiter 22d5c7a45 / rccl 2.27.7",
+   "torch": "2.10.0+rocm7.2.4.git3d3aa833",
+   "fit_src": "69984004afc9dab093a72190f151e2a9219580ec7aa6c16b0b3c9fae689e0e5f"
+  },
+  "laws": {
+   "prefill": {
+    "E": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "W_pre": [
+     0.0019801613093596237,
+     6.840411314555885e-08,
+     4.84004199396808e-05
+    ],
+    "W_launch": [
+     0.05338953056237408,
+     5.127276203918208e-08,
+     0.00020595033531494922
+    ],
+    "W_post": [
+     8.987298259225217e-05,
+     9.395516509481602e-09,
+     9.183542991366432e-06
+    ],
+    "E_out": [
+     0.0006774132337327553,
+     8.10454626382695e-09,
+     0.0
+    ],
+    "L_mtp": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "W_inputs": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   "middle": {
+    "E": [
+     0.0013304804801029624,
+     3.711849931905327e-08,
+     0.0
+    ],
+    "W_pre": [
+     0.000988526315764803,
+     2.5301694831220376e-08,
+     0.000969054624557945
+    ],
+    "W_launch": [
+     9.086172672636315e-05,
+     0.0,
+     0.009899642905397512
+    ],
+    "E_out": [
+     0.0002709714673064808,
+     2.9270956774675304e-08,
+     0.0
+    ]
+   },
+   "dummy": {
+    "W_pre": [
+     0.0016549709791888942,
+     0.0,
+     0.0
+    ],
+    "W_inputs": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "W_launch": [
+     0.0018549063581157718,
+     0.0,
+     0.0
+    ],
+    "W_post": [
+     3.5327194609804396e-05,
+     0.0,
+     0.0
+    ],
+    "E": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "E_out": [
+     0.00024075869672316393,
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "columns": {
+   "prefill": {
+    "E": {
+     "eager_body": 0.0,
+     "queue_sat8": 0.0019214598729332157
+    },
+    "W_pre": {
+     "eager_body": 0.00010932140692907056,
+     "queue_sat8": 4.256357524344599e-05
+    },
+    "W_launch": {
+     "eager_body": 0.0378004654532992,
+     "queue_sat16": 0.0
+    },
+    "W_post": {
+     "queue_sat16": 6.8244959743874876e-06
+    },
+    "E_out": {
+     "eager_body": 0.00040943188365876577,
+     "queue_sat8": 0.0002812335568501965,
+     "save_q12": 5.6394394556147807e-05
+    }
+   },
+   "middle": {
+    "E": {
+     "eager_tail": 0.010639835195708153
+    },
+    "W_pre": {
+     "eager_tail": 0.0001831801562265889
+    },
+    "W_launch": {
+     "eager_tail": 0.027276454766205608,
+     "eager_body": 0.03794725769627313
+    },
+    "E_out": {
+     "eager_tail": 0.001018776120953071,
+     "eager_body": 0.0
+    }
+   },
+   "dummy": {
+    "W_pre": {
+     "eager_body": 0.00024484333217976136,
+     "eager_tail": 5.8292208838133266e-05
+    },
+    "W_inputs": {
+     "eager_body": 0.0,
+     "eager_tail": 0.0
+    },
+    "W_launch": {
+     "eager_body": 0.025005576226800996,
+     "eager_tail": 0.027473503863773226
+    },
+    "W_post": {
+     "eager_body": 2.4975942255712874e-06,
+     "eager_tail": 3.865509946828615e-06
+    },
+    "E": {
+     "queue_sat4": 0.0011856067706185569
+    }
+   }
+  },
+  "admit": [
+   0.0,
+   1.246069324005038e-07,
+   0.0,
+   6.040483518636169e-08
+  ],
+  "tokenizer": {
+   "backend": "fast",
+   "fingerprint": "sha256:c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+   "encode": {
+    "fixed_s": 0.0008185211645299377,
+    "tokens_per_s": 883684.4980080519
+   },
+   "encode_batch": {
+    "fixed_s": 0.0006025785640895849,
+    "tokens_per_s": 940448.0859032057
+   },
+   "segment": {
+    "fixed_s": 0.00045736303353149796,
+    "tokens_per_s": 4987490.132228316,
+    "chars_per_s": 1999641972.792149
+   }
+  },
+  "http_intake": {
+   "fixed_s": 0.0005786598535988222,
+   "per_byte_s": 6.6452956034721295e-09,
+   "idle_s": 0.002917440501165522,
+   "bytes": [
+    668,
+    3210126
+   ]
+  },
+  "hops": {
+   "ipc_s": 7.664000000000001e-06,
+   "router_s": 0.0015,
+   "kv_write_req_s": 0.000106
+  },
+  "relay": {
+   "fixed_s": 0.0047,
+   "per_byte_s": 0.0,
+   "bytes": [
+    20798,
+    7123992
+   ]
+  },
+  "idle_group_period_s": 0.050617827500000004,
+  "dp_wake_s": 0.0028896445
+ },
+ "provenance": {
+  "from": "host_laws dd0cf8e8577e params, relay replaced",
+  "relay_was": {
+   "fixed_s": 0.10304960164485978,
+   "per_byte_s": 0.0,
+   "bytes": [
+    20798,
+    7123992
+   ]
+  },
+  "relay_fit": "#5384 lever (d): P seq first step entry -> D app call of the same transfer (transfer ids joined), less the sim own answer build (pair params loop.json: 1.0404 ms + 46.74 ns a prompt token); p50 over requests lone on D API loop (no other app call within 20 ms): cal/real 4.62 ms (720), hi/real 4.81 ms (739); per byte 0 (no dependence left past the answer build); ungraded records only"
+ }
+}
