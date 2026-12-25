@@ -1428,6 +1428,14 @@ def _passed(stub, shape, context, units, points, part) -> dict:
         "part": part,
         "units": len(timed),
         "pass_ns": whole,
+        # each unit's kind, a `Par` as none, its ns alone and each round's in
+        # sequence: what follows a join, and the pass's head and tail
+        "sequence": [
+            [alone[u[0]][0] if isinstance(u, tuple) else None]
+            + [alone[u[0]][1] if isinstance(u, tuple) else None]
+            + [r[i] for r in rounds]
+            for i, u in enumerate(timed)
+        ],
         "kinds": _kinds(timed, alone, rounds),
         "regions": _kinds(timed, alone, rounds, regions=True),
         "protocol": PROTOCOL,
