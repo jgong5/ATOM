@@ -427,7 +427,7 @@ from compass.core.clock import (
     RunSummary,
 )
 from compass.core.clock.channels import EARLY_ANSWER, FRONTEND, TRAFFIC
-from compass.core.clock_transport import MalformedMessage, connect, connect_here, serve
+from compass.core.clock_transport import MalformedMessage, serve
 from compass.core.recording import (  # noqa: F401  (STEP_TABLE_FILE re-exported)
     AUTHORITY_FILE,
     STEP_TABLE_FILE,
@@ -1979,7 +1979,7 @@ def lmcache(block_tokens: int) -> None:
 
     _outlive_the_group_stop()
     run = spec()
-    rt = _runtime(LMCACHE, run)
+    rt = compass.engines.runtime(LMCACHE, run)
     rt.client_run_ended = lambda k: _hand_in(run, LMCACHE.name, rt.refusals, k)
     stations = _lmcache_stations(run)
     link = stations.pop("link")
@@ -2144,7 +2144,7 @@ def fabric_lp() -> None:
     _outlive_the_group_stop()
     run = spec()
     entry = fabric.check_entry(run)
-    rt = _runtime(FABRIC, run)
+    rt = compass.engines.runtime(FABRIC, run)
     store_entry = run.get(ENTRY_STORE) if entry.gets else None
     model = fabric.Model(
         entry.topology,
@@ -2195,7 +2195,7 @@ def mooncake_store(block_tokens: int) -> None:
     _outlive_the_group_stop()
     run = spec()
     entry = run[store.ENTRY]
-    rt = _runtime(MOONCAKE_STORE, run)
+    rt = compass.engines.runtime(MOONCAKE_STORE, run)
     served = {c.source.name for c in rt.table.channels_into(MOONCAKE_STORE)}
     # A pipeline's head stage is served; every stage's members plan a chunk.
     heads = {re.sub(r"-pp0$", "", n) for n in sorted(served)}
@@ -2426,17 +2426,6 @@ class _StoppingClock(clock.LPRuntime):
         super().end_run()
 
 
-def _runtime(
-    lp: LpId, run: dict, member=None, cls=clock.LPRuntime, here=False
-) -> clock.LPRuntime:
-    """`lp`'s runtime on the run's clock; `here` when this process serves it."""
-    reach = connect_here if here else connect
-    table, _ = compass.engines.topology(run)
-    rt = cls(lp, table, reach(lp, run["clock_endpoint"], member))
-    clock.install(rt)
-    return rt
-
-
 @contextlib.contextmanager
 def _start_on_leaving(rt: clock.LPRuntime):
     yield
@@ -2568,7 +2557,9 @@ def frontend(config):
     _launch_mooncake_store(config, run, side)
     _launch_fabric(config, run, side)
     # A co-hosting frontend reaches the authority in-process, with no socket.
-    rt = _runtime(lp, run, cls=_StoppingClock, here=authority is not None)
+    rt = compass.engines.runtime(
+        lp, run, cls=_StoppingClock, here=authority is not None
+    )
     rt.client_run_ended = lambda k: _frontend_hand_in(run, rt, k)
     from compass.engines.atom.run import metrics
 
@@ -2841,12 +2832,12 @@ def engine(config):
     if side == "P" and _member is not None and (pw := p_wake()) is not None:
         _p_wake_needs(wake, _offloads(config.kv_transfer_config, ENTRY_STORE))
         _p_wake_tick(pw)
-    # Set past the refusals above; a refusal in `_runtime` unsets it again, as
-    # `_named` does when the construction ends.
+    # Set past the refusals above; a refusal in `compass.engines.runtime`
+    # unsets it again, as `_named` does when the construction ends.
     name = lp.name if _member is None else f"{lp.name}.{_member}"
     os.environ[NOW_ENV] = str(Path(run["out_dir"]) / NOW_FILE.format(name))
     try:
-        rt = _runtime(lp, run, _member, _PublishedClock)
+        rt = compass.engines.runtime(lp, run, _member, _PublishedClock)
     except BaseException:
         del os.environ[NOW_ENV]
         raise

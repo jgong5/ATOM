@@ -69,7 +69,8 @@ def _run(root, *args, **env):
     clean = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("COMPASS_", "ATOM_COMPASS_")) and k != "ATOMESH"
+        if not k.startswith(("COMPASS_", "ATOM_COMPASS_"))
+        and k not in ("ATOMESH", "PYTEST_ADDOPTS")
     }
     clean["PATH"] = os.path.dirname(sys.executable) + os.pathsep + clean["PATH"]
     # A checkout above the temp dir must not make the bare tree look like git.
@@ -379,6 +380,7 @@ def test_only_a_selected_files_driver_run_skip_counts(tree, selected, gpu):
         ("fixture", 98, []),
         ("fixture", 98, ["--junitxml=own.xml"]),
         ("module", 98, []),
+        ("two_lines", 98, []),
         ("one_ran", 0, []),
         ("xfail", 0, []),
         ("package", 0, []),
@@ -397,6 +399,7 @@ def test_a_file_whose_every_test_skipped_for_a_gpu_is_not_run_here(
     for stem, text in {
         "fixture": head + asks.format("GPU: aiter probes one") + test,
         "module": head + "need('needs a GPU: aiter probes one')\n",
+        "two_lines": SKIP.format("jq,\\nand a GPU"),
         "one_ran": head + asks.format("GPU") + test + FILES["tests/test_ok.py"],
         "xfail": head + asks.format("GPU") + test + xfail,
         "package": head + asks.format("package") + test,
@@ -406,6 +409,69 @@ def test_a_file_whose_every_test_skipped_for_a_gpu_is_not_run_here(
     out = _run(tree, *args, COMPASS_CHANGED_FILES=_changed(tree, path))
     assert out.returncode == rc, out.stdout + out.stderr
     assert (f"not run here: {path};" in out.stdout) == (rc == 98), out.stdout
+
+
+@pytest.mark.parametrize("skip", ["test", "module"])
+def test_a_checkout_under_a_directory_named_gpu_gives_no_gpu_skip(tmp_path, skip):
+    tree = _tree(tmp_path / "GPU" / "ATOM")
+    module = "import pytest\n\npytest.skip('needs jq', allow_module_level=True)\n"
+    text = SKIP.format("jq") if skip == "test" else module
+    (tree / "tests" / "test_jq.py").write_text(text)
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, "tests/test_jq.py"))
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "1 skipped" in out.stdout, out.stdout
+
+
+def test_each_skipped_file_is_named_from_its_own_processs_report(tree):
+    """`test_a.py` and `test_b.py` skip in two processes; `test_a2.py`, whose
+    name starts as `test_a.py`'s does, runs in a third."""
+    files = ["tests/test_a.py", "tests/test_a2.py", "tests/test_b.py"]
+    for name in files:
+        (tree / name).write_text(SKIP.format("a GPU"))
+    (tree / files[1]).write_text(FILES["tests/test_ok.py"])
+    out = _run(tree, COMPASS_CHANGED_FILES=_changed(tree, *files))
+    assert out.returncode == 98 and "== process 3 of 3" in out.stdout, out.stdout
+    assert f"not run here: {files[0]} {files[2]};" in out.stdout, out.stdout
+
+
+EXIT = "import os\n\n\ndef test_exit():\n    os._exit(0)\n"
+
+
+@pytest.mark.parametrize(
+    "args, addopts",
+    [
+        ([], ""),
+        (["--junitxml=own.xml"], ""),
+        (["--junitxml=~/own.xml"], ""),
+        ([], "--junitxml=own.xml"),
+    ],
+    ids=["none", "argument", "tilde", "addopts"],
+)
+def test_an_old_report_is_not_read_for_a_process_that_wrote_none(tree, args, addopts):
+    (tree / "tests" / "test_exit.py").write_text(EXIT)
+    (tree / "own.xml").write_text("<testsuites />")
+    lst = _changed(tree, "tests/test_exit.py")
+    env = {"HOME": str(tree), "PYTEST_ADDOPTS": addopts}
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 94, out.stdout + out.stderr
+    assert (tree / "own.xml").read_text() == "<testsuites />"
+
+
+def test_another_processs_report_is_not_read_for_one_that_wrote_none(tree):
+    """The file run alone writes the caller's path just before the other process."""
+    (tree / "tests" / "test_exit.py").write_text(EXIT)
+    alone = tree / "scripts" / "compass" / "cpu_gate_alone.txt"
+    alone.write_text("tests/test_ok.py\n")
+    lst = _changed(tree, "tests/test_ok.py", "tests/test_exit.py")
+    out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst)
+    assert "1 passed" in out.stdout and (tree / "own.xml").exists(), out.stdout
+    assert out.returncode == 94, out.stdout + out.stderr
+
+
+def test_a_callers_report_that_cannot_be_written_fails_the_gate(tree):
+    lst = _changed(tree, "tests/test_ok.py")
+    out = _run(tree, "--junitxml=changed.txt/own.xml", COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 1, out.stdout + out.stderr
 
 
 @pytest.mark.parametrize("gpu", [False, True])
@@ -665,6 +731,35 @@ def test_each_process_writes_its_own_junit_and_basetemp(tree, tmp_path):
     assert len(temps) == 2 and len(set(temps.values())) == 2, temps
 
 
+@pytest.mark.parametrize(
+    "args, addopts, where",
+    [
+        (["--junitxml=~/own.xml"], "", "."),
+        (["--junit-xml", "$HOME/own.xml"], "", "."),
+        (["--junitxml", "own.xml"], "", "."),
+        ([], "--junitxml=own.xml", "."),
+        ([], "-q --junit-xml '~/own.xml'", "."),
+        (["--junitxml=own.xml"], "--junitxml=unused.xml", "."),
+        (["--junitxml=$DIR/own.xml"], "", "$HOME"),
+    ],
+    ids=["tilde", "variable", "space", "addopts", "addopts-tilde", "both", "nested"],
+)
+def test_a_callers_report_is_written_where_pytest_would_write_it(
+    tree, args, addopts, where
+):
+    """`$DIR` holds the text `$HOME`, which pytest does not expand again."""
+    lst, _ = _recording(tree)
+    env = {"HOME": str(tree), "DIR": "$HOME", "PYTEST_ADDOPTS": addopts}
+    env["COMPASS_GATE_JOBS"] = "2"
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    files = sorted(tree.rglob("*.xml*"))
+    own = tree / where / "own.xml"
+    assert files == [own, own.with_suffix(".xml.shard2")], files
+    cases = [c.get("name") for f in files for c in ET.parse(f).iter("testcase")]
+    assert sorted(cases) == ["test_a", "test_b", "test_c"], cases
+
+
 @pytest.mark.parametrize("jobs", ["0", "four"])
 def test_a_job_count_that_is_not_a_count_is_refused(tree, jobs):
     lst, ran = _recording(tree)
@@ -743,7 +838,10 @@ def _mesh(tree, *changed, metadata=0, test=0):
         ([ROUTING, LOADS], "--test compass_loads_test --test routing_tests"),
         ([f"{MESH_DIR}/src/lib.rs", LOADS], "--tests"),
         ([f"{MESH_DIR}/tests/routing/cache.rs"], "--tests"),
-        ([f"{MESH_DIR}/tests/gone_test.rs", f"{MESH_DIR}/tests/ext_proc_gone.rs"], None),
+        (
+            [f"{MESH_DIR}/tests/gone_test.rs", f"{MESH_DIR}/tests/ext_proc_gone.rs"],
+            None,
+        ),
         (["atom/x.py"], None),
     ],
     ids=["test", "two-tests", "source-and-test", "test-module", "deleted", "no-mesh"],

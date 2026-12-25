@@ -205,14 +205,20 @@ pub fn create_local_worker_workflow(
 ///
 /// DAG structure:
 /// ```text
-///               find_workers_to_remove
-///                 │                │
-///     remove_from_policy_registry  stop_following_kv_events
+///     find_workers_to_remove
+///                 │
+///     remove_from_policy_registry
+///                 │
+///     stop_following_kv_events
 ///                 │
 ///     remove_from_worker_registry
 ///                 │
 ///     update_remaining_policies
 /// ```
+///
+/// A chain, with no step beside another: a step that ends just after one running beside it
+/// can go unseen by wfaas before 1.1.0, which then fails the run as deadlocked and leaves
+/// the worker registered.
 pub fn create_worker_removal_workflow() -> WorkflowDefinition<WorkerRemovalWorkflowData> {
     WorkflowDefinition::new("worker_removal", "Remove worker from router")
         .add_step(
@@ -242,6 +248,15 @@ pub fn create_worker_removal_workflow() -> WorkflowDefinition<WorkerRemovalWorkf
         )
         .add_step(
             StepDefinition::new(
+                "stop_following_kv_events",
+                "Stop following the workers' KV events",
+                Arc::new(StopFollowingKvEventsStep),
+            )
+            .with_timeout(Duration::from_secs(10))
+            .depends_on(&["remove_from_policy_registry"]),
+        )
+        .add_step(
+            StepDefinition::new(
                 "remove_from_worker_registry",
                 "Remove workers from worker registry",
                 Arc::new(RemoveFromWorkerRegistryStep),
@@ -251,7 +266,7 @@ pub fn create_worker_removal_workflow() -> WorkflowDefinition<WorkerRemovalWorkf
                 max_attempts: 1,
                 backoff: BackoffStrategy::Fixed(Duration::from_secs(0)),
             })
-            .depends_on(&["remove_from_policy_registry"]),
+            .depends_on(&["stop_following_kv_events"]),
         )
         .add_step(
             StepDefinition::new(
@@ -265,15 +280,6 @@ pub fn create_worker_removal_workflow() -> WorkflowDefinition<WorkerRemovalWorkf
                 backoff: BackoffStrategy::Fixed(Duration::from_secs(0)),
             })
             .depends_on(&["remove_from_worker_registry"]),
-        )
-        .add_step(
-            StepDefinition::new(
-                "stop_following_kv_events",
-                "Stop following the workers' KV events",
-                Arc::new(StopFollowingKvEventsStep),
-            )
-            .with_timeout(Duration::from_secs(10))
-            .depends_on(&["find_workers_to_remove"]),
         )
 }
 

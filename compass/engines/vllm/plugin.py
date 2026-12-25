@@ -42,7 +42,6 @@ from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock.channels import FRONTEND
 from compass.core.clock.identity import LpId
-from compass.core.clock_transport import connect
 from compass.engines.vllm import kv
 from compass.engines.vllm.clock_modules import CLOCK_MODULES
 from compass.engines.vllm.topology import COORDINATOR, engines, lp_name, width
@@ -120,13 +119,6 @@ def _serve(run: dict) -> None:
     serve_module.run_multi_api_server = run_multi_api_server
 
 
-def _runtime(lp: LpId, run: dict) -> clock.LPRuntime:
-    table, _ = compass.engines.topology(run)
-    rt = clock.LPRuntime(lp, table, connect(lp, run["clock_endpoint"]))
-    clock.install(rt)
-    return rt
-
-
 def _frontend(run: dict) -> None:
     side = kv.side(run)
     dp = width(run, side)
@@ -164,7 +156,7 @@ def _frontend(run: dict) -> None:
         server_keep_alive=lambda: float(envs.VLLM_HTTP_TIMEOUT_KEEP_ALIVE),
         early_handoff_header=None,
     )
-    rt = _runtime(LpId(lp_name(FRONTEND.name, side)), run)
+    rt = compass.engines.runtime(LpId(lp_name(FRONTEND.name, side)), run)
     from vllm.entrypoints.launchers import app as app_module
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
@@ -351,7 +343,7 @@ def _coordinator(**kwargs) -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     side = kv.side(run)
-    rt = _runtime(LpId(lp_name(COORDINATOR, side)), run)
+    rt = compass.engines.runtime(LpId(lp_name(COORDINATOR, side)), run)
     rt.endpoints |= {
         kwargs["front_publish_address"]: ("subscribe", "stats"),
         kwargs["back_output_address"]: _ranks("stats", width(run, side)),
@@ -402,7 +394,7 @@ def _no_send_floor() -> None:
 
 
 def _engine(run: dict, lp: LpId) -> None:
-    rt = _runtime(lp, run)
+    rt = compass.engines.runtime(lp, run)
     from vllm.v1.engine import core
     from vllm.v1.executor.uniproc_executor import UniProcExecutor
 

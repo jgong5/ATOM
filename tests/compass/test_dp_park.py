@@ -178,13 +178,13 @@ def _enter(rank, kv=LMCACHE_MP):
 )
 def test_only_a_member_that_offloads_to_lmcache_mp_parks(monkeypatch, dp2, kv, parks):
     call = AsyncIOProcManager.call_func
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     _enter(1, kv)
     assert (AsyncIOProcManager.call_func is not call) == parks
 
 
 def test_the_check_refuses_a_tar_after_the_dp_state_sync(monkeypatch, dp2):
-    monkeypatch.setattr(compass_run, "connect", lambda *_: None)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
     rt = _enter(0)
     _IdleRank(None, None)._sync_dp_state(False, False, False)
     with pytest.raises(RuntimeError, match="between the DP state sync and the forward"):

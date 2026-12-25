@@ -58,15 +58,15 @@ FORMS = {
 LEVELS = {0: (CONSTANT, DP_MACHINE), 1: (ROOFLINE, ROOFLINE_MACHINE)}
 
 
-@pytest.fixture(
-    scope="module",
-    params=[
+def _cases(forms):
+    return [
         pytest.param((form, level), marks=capability(form, level), id=f"{form}-{level}")
-        for form in FORMS
+        for form in forms
         for level in LEVELS
-    ],
-)
-def runs(request, tmp_path_factory):
+    ]
+
+
+def _runs(request, tmp_path_factory):
     """The form, the level and the form's two runs at that level."""
     form, level = request.param
     name, flags, dp, env = FORMS[form]
@@ -88,6 +88,18 @@ def runs(request, tmp_path_factory):
     return form, level, done
 
 
+# Each half of FORMS has its own fixture and tests: the CPU gate keeps the tests
+# of one fixture in one process, and all the forms take as long as a whole one.
+@pytest.fixture(scope="module", params=_cases(list(FORMS)[:2]))
+def first_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=_cases(list(FORMS)[2:]))
+def last_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
 def _terms(run) -> set[str]:
     """The names of the terms every rank's cost lines price in `run`."""
     names = set()
@@ -97,7 +109,7 @@ def _terms(run) -> set[str]:
     return names
 
 
-def test_each_form_meets_every_scenario_check(runs):
+def _meets_every_scenario_check(runs):
     """At level 1, the level-0 case's checks but one: the engine's
     hand-computed timeline, `check_run`'s records, which it computes only for a
     constant step stub, from that stub's prefill and decode costs."""
@@ -117,7 +129,7 @@ def test_each_form_meets_every_scenario_check(runs):
     assert not failed, "\n".join(failed)
 
 
-def test_each_form_runs_as_its_flags_say(runs):
+def _runs_as_its_flags_say(runs):
     """Each DP rank keeps a record, and under TBO each rank runs a split step:
     ATOM splits a step for the whole DP group or not at all
     (`sync_dp_metadata`), so no step cost moves that. At level 0 every rank
@@ -137,6 +149,22 @@ def test_each_form_runs_as_its_flags_say(runs):
     assert terms and all(t.startswith("roofline.") for t in terms), sorted(terms)
     assert ("roofline.moe" in terms) == (form != "pure_dp"), sorted(terms)
     assert ("roofline.tbo" in terms) == (form == "tbo"), sorted(terms)
+
+
+def test_each_first_form_meets_every_scenario_check(first_runs):
+    _meets_every_scenario_check(first_runs)
+
+
+def test_each_first_form_runs_as_its_flags_say(first_runs):
+    _runs_as_its_flags_say(first_runs)
+
+
+def test_each_last_form_meets_every_scenario_check(last_runs):
+    _meets_every_scenario_check(last_runs)
+
+
+def test_each_last_form_runs_as_its_flags_say(last_runs):
+    _runs_as_its_flags_say(last_runs)
 
 
 # --- without a run ------------------------------------------------------------
