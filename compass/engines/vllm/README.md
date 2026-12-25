@@ -73,7 +73,8 @@ its container's `/dev/shm` holds more than docker's 64 MiB default
 The worker captures no graph. Without `--enforce-eager` it prices each step at the
 size of the graph vLLM would replay: `project.batch_view` pads it as
 `CudaGraphManager.dispatch` does, over vLLM's resolved capture sizes, and a step no
-graph holds runs at its own. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
+graph holds runs at its own. vLLM runs the LM head outside the graph, so it is priced
+on the sampled rows alone. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 
 The worker serves one pipeline stage with no drafter,
