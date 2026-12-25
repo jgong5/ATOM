@@ -2178,6 +2178,15 @@ def _label(
                         "rebuild it"
                     )
                 split = split_rule(group)
+        # ATOM's DP dummy forwards are empty batches where the line's stated
+        # `moe_tokens` fall below the group's scheduled tokens, a dummy rank's
+        # rows among them, as `validate.bound` and a simulated run's views read
+        empty = False
+        if dp and dummy_ranks.get(s["step"], 0) and s.get("moe_tokens") is not None:
+            if ranks is None:
+                ranks = [{t["step"]: t for t in read_jsonl(p)} for p in _peers(path)]
+            scheduled = group_tokens([r.get(s["step"]) for r in ranks])
+            empty = scheduled is not None and tokens < scheduled
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
             graph_rows=s["rung"],
@@ -2191,9 +2200,7 @@ def _label(
             moe_tokens=tokens,
             dp_rank=s["dp_rank"] if dp else None,
             group_dummies=dummy_ranks.get(s["step"], 0) if dp else 0,
-            # ATOM's DP dummy forwards are empty batches, outside `moe_tokens`,
-            # as a simulated run's views state them (`runner.projection`)
-            empty_dummies=bool(dp),
+            empty_dummies=empty,
             group_max_tokens=peaks.get(s["step"]) if dp else None,
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
