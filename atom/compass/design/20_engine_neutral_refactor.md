@@ -952,7 +952,8 @@ and one of two labels. Every rank takes the same kind of step, chosen by step in
   between a device event after that kernel and one after the step's last. At TP2 a
   one-element all-reduce follows the long kernel, so that the ranks leave it together. A
   step whose first event completed before its launch returned is cut: ATOM's
-  launch-exposed cut (`09`). Without holding, that cut would take every decode step.
+  launch-exposed cut (`09`), which without holding would take every decode step of #5874's
+  serve.
 - **Free steps give the host time.** `E` runs from the start of `Scheduler.schedule` to the
   worker's `execute_model`; `W_launch` from there to `sample_tokens`' return; `W_post` from
   the output's arrival to its hand-over to the frontend. The wait for the output is in none
