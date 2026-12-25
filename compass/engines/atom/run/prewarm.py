@@ -33,6 +33,9 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+#: What each entry a pre-warm publishes states as its command.
+COMMAND = "compass trace prewarm: a trace of {}"
+
 
 def _run_file(dirs: list[str]) -> dict:
     """The run file every directory of `dirs` names its store, ATOM arguments
@@ -80,13 +83,20 @@ def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, in
     from compass.cost.artifacts import ArtifactStore
     from compass.engines.atom.capture.forward import structure
     from compass.engines.atom.drive.run import _config
+    from compass.engines.atom.run import traced_source
     from compass.pricing.op.capture import lookup, population_shapes
 
     config = _config(list(atom_args), arch)
     spec = getattr(config, "speculative_config", None)
     drafts = spec.num_speculative_tokens if spec else 0
+    if config.parallel_config.data_parallel_size > 1 and not drafts:
+        raise ValueError(
+            "a DP run with no drafter reads its prefills from graphs that hold "
+            "G, which a pre-warm does not trace: `compass trace ops --population "
+            "--symbolic` traces them"
+        )
     shapes = list(dict.fromkeys(population_shapes(dirs, config.enable_tbo, drafts)))
-    held = ArtifactStore(store)
+    held, source = ArtifactStore(store), traced_source()
 
     def key(shape, draft: bool) -> str:
         return structure(
@@ -94,10 +104,12 @@ def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, in
         )
 
     def holds(shape) -> bool:
-        # a drafter's shape is asked under its drafter's key, any other under
-        # its target's: a trace of the shape publishes the one it is asked at
+        # held under either key: one trace of a shape publishes its target's
+        # graph and its drafter's, and a run asks a drafter's shape under the
+        # drafter's key
         text = str(shape)
-        return any(lookup(held, key(shape, d), text) is not None for d in (False, True))
+        keys = (key(shape, draft) for draft in (False, True))
+        return any(lookup(held, at, text, source) is not None for at in keys)
 
     return [s for s in shapes if not holds(s)], len(shapes)
 
@@ -109,7 +121,7 @@ def _traced(job: tuple) -> str | None:
 
     store, atom_args, arch, shape = job
     try:
-        _trace(store, list(atom_args), arch, shape)
+        _trace(store, list(atom_args), arch, shape, command=COMMAND.format(shape))
     except Exception as failed:  # noqa: BLE001 -- each failure is named
         return f"{shape}: {type(failed).__name__}: {failed}"
     return None
@@ -123,10 +135,17 @@ def main(argv: list[str]) -> None:
     args = p.parse_args(argv)
     if args.jobs < 1:
         p.error("--jobs: at least 1")
+    from compass.engines.atom.run import uncommitted
+
     run = _run_file(args.runs)
     run["store"] = args.store or run["store"]
     if why := _env_refusal(args.runs):
         raise ValueError(why)
+    if uncommitted():
+        raise ValueError(
+            "this tree holds uncommitted files, so its traces would publish "
+            "nothing: commit them, or pre-warm from a snapshot"
+        )
     began = time.monotonic()
     shapes, total = missing(args.runs, **run)
     print(

@@ -3,14 +3,19 @@
 graph at, each traced once as a run's lookup traces it, the rest held."""
 
 import json
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
+from test_artifact_store import AITER_ROOT, ATOM_ROOT, clean_checkout  # noqa: F401
 from test_drive_run import IDENTITY
 from test_memory_readings import DOCUMENT
 from test_run_step_grid import deployment
 from test_step_grid_plan import ENGINE
 
+from compass.cost import artifacts
+from compass.cost.artifacts import ArtifactStore
 from compass.cost.records import RUN_FILE, RUN_JSON, STEPS
 from compass.cost.spec import MachineSpec
 from compass.engines.atom import run as compass_run
@@ -59,30 +64,28 @@ def _run_dir(path, store, env=None):
     return path
 
 
+def _hold(store, config, shape, draft=False):
+    """Put an entry in `store` at the key a run's lookup reads for `shape`,
+    under its target's or, with `draft`, its drafter's structure."""
+    at = forward.structure(
+        config, shape.phase, True, ARCH, True, draft, None, shape.micro_batch
+    )
+    key = capture.graph_key(at, str(shape), compass_run.traced_source())
+    ArtifactStore(str(store)).directory_for(key).mkdir(parents=True)
+
+
 @pytest.fixture
 def stood_in(tmp_path, monkeypatch):
-    """The server's config, the store's lookup and the run's lazy trace stood
-    in: the store holds the graph of the run's first shape; each trace and
-    each lookup is recorded."""
+    """The server's config and the run's lazy trace stood in, each trace
+    recorded; the store and its lookup are the real ones."""
     config = deployment(tmp_path, max_num_seqs=8, max_num_batched_tokens=64).config
     monkeypatch.setattr(drive_run, "_config", lambda atom_args, arch=None: config)
-    keys = []
-
-    def at(config, phase, eager, device, output, draft, env, micro_batch):
-        return (phase, eager, device, output, draft, env, micro_batch)
-
-    monkeypatch.setattr(forward, "structure", at)
-    first = {}
-
-    def lookup(store, at, shape):
-        keys.append((str(store.root), at, shape))
-        return "held" if shape == first.get("shape") else None
-
     traced = []
-    monkeypatch.setattr(capture, "lookup", lookup)
-    monkeypatch.setattr(compass_run, "_trace", lambda *job: traced.append(job))
+    monkeypatch.setattr(
+        compass_run, "_trace", lambda *job, **kw: traced.append((*job, kw))
+    )
     monkeypatch.setattr(prewarm, "ProcessPoolExecutor", _Here)
-    return first, keys, traced
+    return config, traced
 
 
 class _Here:
@@ -109,38 +112,38 @@ class _Here:
 def test_a_prewarm_traces_each_shape_the_store_lacks_once_and_holds_the_rest(
     tmp_path, stood_in, capsys
 ):
-    first, keys, traced = stood_in
-    run = _run_dir(tmp_path / "run", tmp_path / "store")
+    config, traced = stood_in
+    store = tmp_path / "store"
+    run = _run_dir(tmp_path / "run", store)
     shapes = list(dict.fromkeys(population_shapes([str(run)])))
-    first["shape"] = str(shapes[0])
+    # the first held under its target's key, the second under its drafter's
+    _hold(store, config, shapes[0])
+    _hold(store, config, shapes[1], draft=True)
 
     prewarm.main([str(run)])
 
     args = ["--model", str(run), "--max-num-seqs", "8"]
-    assert traced == [(str(tmp_path / "store"), args, ARCH, s) for s in shapes[1:]]
-    # each asked as a run's lookup asks for a step's target, at the declared
-    # arch, and one the store lacks also as for a step's drafter
-    asked = [
-        (s.phase, True, ARCH, True, draft, None, s.micro_batch)
-        for s in shapes
-        for draft in ((False,) if s == shapes[0] else (False, True))
+    assert traced == [
+        (str(store), args, ARCH, s, {"command": prewarm.COMMAND.format(s)})
+        for s in shapes[2:]
     ]
-    assert [k[1] for k in keys] == asked
     out = capsys.readouterr().out
-    assert f"{len(shapes)} shapes, 1 held, {len(shapes) - 1} to trace" in out
-    assert f"traced {len(shapes) - 1} in" in out
+    assert f"{len(shapes)} shapes, 2 held, {len(shapes) - 2} to trace" in out
+    assert f"traced {len(shapes) - 2} in" in out
     # one spawned process, which declares the run's device before aiter loads
     assert _Here.started[-1] == (1, "spawn", declare, (ARCH,))
 
 
 def test_a_prewarm_fills_the_store_it_is_named_and_asks_that_one(tmp_path, stood_in):
-    _, keys, traced = stood_in
+    config, traced = stood_in
     run = _run_dir(tmp_path / "run", tmp_path / "store")
+    shapes = list(dict.fromkeys(population_shapes([str(run)])))
+    _hold(tmp_path / "store", config, shapes[0])  # held in the run's own store
 
     prewarm.main([str(run), "--store", str(tmp_path / "cold")])
 
+    assert [job[3] for job in traced] == shapes
     assert {job[0] for job in traced} == {str(tmp_path / "cold")}
-    assert {k[0] for k in keys} == {str(tmp_path / "cold")}
 
 
 def test_a_prewarm_refuses_runs_that_name_two_stores(tmp_path, stood_in):
@@ -154,10 +157,38 @@ def test_a_prewarm_refuses_runs_that_name_two_stores(tmp_path, stood_in):
 def test_a_prewarm_refuses_a_run_traced_under_another_performance_environment(
     tmp_path, stood_in
 ):
-    _, _, traced = stood_in
+    _, traced = stood_in
     env = keyed_env() | {"AITER_LOG_LEVEL": "NOT THIS PROCESS'S"}
     run = _run_dir(tmp_path / "run", tmp_path / "store", env)
 
     with pytest.raises(ValueError, match="AITER_LOG_LEVEL"):
+        prewarm.main([str(run)])
+    assert traced == []
+
+
+def test_a_prewarm_refuses_a_tree_whose_traces_would_publish_nothing(
+    tmp_path, stood_in, monkeypatch
+):
+    _, traced = stood_in
+    run = _run_dir(tmp_path / "run", tmp_path / "store")
+    dirty = (replace(ATOM_ROOT, dirty=3), AITER_ROOT)
+    monkeypatch.setattr(artifacts, "roots_for", lambda modules: dirty)
+
+    with pytest.raises(ValueError, match="uncommitted files"):
+        prewarm.main([str(run)])
+    assert traced == []
+
+
+def test_a_prewarm_refuses_a_dp_run_with_no_drafter(tmp_path, monkeypatch, stood_in):
+    _, traced = stood_in
+    dp = SimpleNamespace(
+        data_parallel_size=2, data_parallel_rank=0, pipeline_parallel_rank=0
+    )
+    (tmp_path / "dp").mkdir()
+    config = deployment(tmp_path / "dp", parallel_config=dp).config
+    monkeypatch.setattr(drive_run, "_config", lambda atom_args, arch=None: config)
+    run = _run_dir(tmp_path / "run", tmp_path / "store")
+
+    with pytest.raises(ValueError, match="--symbolic"):
         prewarm.main([str(run)])
     assert traced == []
