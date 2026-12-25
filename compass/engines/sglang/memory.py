@@ -34,6 +34,7 @@ IDLE = frozenset(
         # The scheduler's limits, on a pool already sized.
         "chunked_prefill_size",
         "max_prefill_tokens",
+        # The rotary table's rows, which the model's own buffers count.
         "context_length",
         # The text and HTTP side, which holds no device memory.
         "tokenizer_path",

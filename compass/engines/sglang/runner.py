@@ -32,6 +32,7 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
 )
 from sglang.srt.model_loader.loader import _get_quantization_config, _initialize_model
@@ -183,6 +184,8 @@ class Runner(model_runner.ModelRunner):
             self.model = _initialize_model(
                 config, LoadConfig(), _get_quantization_config(config, LoadConfig())
             )
+            # As SGLang's own load ends: the table grown past the context.
+            reserve_rope_cache_for_long_sequences(self.model, config)
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype

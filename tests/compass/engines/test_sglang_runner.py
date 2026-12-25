@@ -383,18 +383,23 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
         model.register_buffer("table", table if fp32[-1] else table.to(config.dtype))
         return model
 
+    def reserve(model, config):
+        model.table = torch.cat((model.table, model.table[:2]))
+
     switch = NS(SGLANG_ROPE_CACHE_FP32=NS(override=override))
     monkeypatch.setattr(runner, "envs", switch)
     monkeypatch.setattr(
         runner, "set_default_torch_dtype", lambda dtype: contextlib.nullcontext()
     )
     monkeypatch.setattr(runner, "_initialize_model", build)
+    monkeypatch.setattr(runner, "reserve_rope_cache_for_long_sequences", reserve)
     for name in ("_get_quantization_config", "resolve_sliding_window_size"):
         monkeypatch.setattr(runner, name, lambda *_: None)
     r = runner.Runner()
     r.model_config = NS(dtype=torch.bfloat16)
     r.load_model()
-    assert (r.model.table.dtype, r.model.table.device.type) == (torch.float32, "meta")
+    table = r.model.table
+    assert (table.dtype, len(table), table.device.type) == (torch.float32, 10, "meta")
     assert fp32 == [False]
 
 
