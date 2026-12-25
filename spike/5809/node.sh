@@ -16,7 +16,7 @@
 #                    logs the load per CCD; the comparison in out/pair.summary
 #   clean            CT removed; out/ less the token stores and cell trees copied to ~/agent_team/k768/out
 set -u
-NV=/media/NVME/var/tmp/$USER/k768 CT=xingjche_5809_w IMG=docker.io/rocm/atom-dev:nightly_202612151512
+NV=/media/NVME/var/tmp/${USER:-}/k768 CT=xingjche_5809_w IMG=docker.io/rocm/atom-dev:nightly_202612151512
 TRACES=/share_nfs/models/datasets--semianalysisai--cc-traces-weka-062126/snapshots/23f152f6f0f9399a85901b89a6458def0ef16729/traces.jsonl
 TRACES_SHA=29b6a19e751ff5230771519aab755f80a0f43a4ba9cf96b72d3a6a437ec99276
 T=/k768/tree/ATOM D=/share_nfs/xingjche/c512opt O=/k768/out B=/share_nfs/xingjche/x8p16d/b5/dsv41speed/bin
