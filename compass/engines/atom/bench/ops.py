@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
-    compass measure ops (--width W | --prefill T B)... [--context C] [--drafter]
+    compass measure ops (--width W | --prefill T B [G])... [--context C] [--drafter]
         [--in-sequence] [--reach FILE] --llc-mib M --gpu G --store S --out DIR
         -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
@@ -980,6 +980,8 @@ def main(argv: list[str]) -> None:
     if "--coverage" in argv[:cut]:
         return print(json.dumps(_coverage_main(argv[:cut], argv[cut + 1 :]), indent=1))
     args = _parser().parse_args(argv[:cut])
+    if any(len(s) not in (2, 3) for s in args.prefill):
+        raise ValueError("--prefill takes T B, or T B G")
     shapes = [decode(w) for w in args.width] + [prefill(*s) for s in args.prefill]
     if not shapes and not args.plan:
         raise ValueError("name a shape: --width or --prefill, or --plan")
@@ -1076,11 +1078,12 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--prefill",
         type=int,
-        nargs=2,
+        nargs="+",
         action="append",
         default=[],
-        metavar=("T", "B"),
-        help="a prefill of T tokens over B sequences",
+        metavar="T B [G]",
+        help="a prefill of T tokens over B sequences, its DP group's MoE "
+        "gathering G rows when given",
     )
     p.add_argument(
         "--context",
