@@ -92,8 +92,6 @@ tests/test_atomesh_spur_dispatch.py::SpurDispatchTest::test_flydsl_aot_cache_is_
 tests/test_atomesh_spur_dispatch.py::SpurDispatchTest::test_large_container_output_stays_in_shared_log
 tests/test_atomesh_spur_dispatch.py::SpurDispatchTest::test_large_failure_output_is_bounded_and_preserves_exit_code
 tests/test_atomesh_spur_dispatch.py::SpurDispatchTest::test_runaway_container_log_is_capped_and_container_killed
-tests/test_benchmark_catalog.py::test_agentic_dispatch_replay_preserves_profile[test]
-tests/test_benchmark_catalog.py::test_agentic_dispatch_replay_preserves_profile[nightly]
 tests/test_dcp_topk.py::test_candidate_exchange_reproduces_global_topk[long ctx-8-131072-8-0.0-1]
 tests/test_dcp_topk.py::test_candidate_exchange_reproduces_global_topk[ctx = W*topk-8-16384-8-0.0-2]
 tests/test_dcp_topk.py::test_candidate_exchange_reproduces_global_topk[ctx not div by W-8-131071-8-0.0-3]
