@@ -1,0 +1,140 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""One real start of an engine's server, for the memory readings its ranks write.
+
+`run` is an engine's measuring command: it starts the engine's server on the
+GPUs `--gpu` names, one a rank, and stops it once it serves. No process holds
+memory of those GPUs before the start or after it. The engine's own hook writes
+each rank's file, ``{key, member}``, at the platform it is told: the cards',
+this process's ROCm, aiter, RCCL and torch. The ranks agree on their key. The
+directory `--out` names, a new one, gets the server's log, each rank's file and
+``readings.json``, the ``{key, members}`` a run file's ``memory_readings`` entry
+holds.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+from importlib.metadata import version
+from pathlib import Path
+
+import torch
+
+from compass.core import runfile
+from compass.core.recording import write_whole
+from compass.cost import node
+from compass.cost.artifacts import platform_of
+from compass.cost.spec import across_ranks
+
+START_TIMEOUT_S = 3600
+SERVES = "Application startup complete"
+
+
+def _platform(gpus: tuple[int, ...]) -> dict:
+    """The platform of the rocm-smi GPUs `gpus` and this process's stack; aiter
+    is the engine image's own wheel, which has a version and no commit."""
+    devices = sorted({f"{gpu['name']} {gpu['arch']}" for gpu in node._device(gpus)})
+    if len(devices) != 1:
+        raise ValueError(f"the cards are {devices}; start on one device")
+    root = os.environ.get("ROCM_PATH", "/opt/rocm")
+    stack = {
+        "rocm": Path(root, ".info", "version").read_text().strip(),
+        "aiter": version("amd-aiter"),
+        "rccl": ".".join(map(str, torch.cuda.nccl.version())),
+        "torch": torch.__version__,
+    }
+    return platform_of(devices[0], stack, node._ptl(gpus))
+
+
+def _quiet(gpus: tuple[int, ...], when: str) -> None:
+    """Refuse where KFD charges a process, this one aside, memory of a GPU of
+    `gpus`."""
+    nodes, me = node._nodes(gpus), node.kfd_pid()
+    for gpu in gpus:
+        at = node.KFD / f"topology/nodes/{nodes[gpu]}/gpu_id"
+        vram = f"vram_{at.read_text().strip()}"
+        for pid in sorted(node._kfd() - {me}):
+            try:
+                held = int((node.KFD / "proc" / pid / vram).read_text())
+            except FileNotFoundError:  # it has exited
+                continue
+            if held:
+                raise node.GpuRefusal(
+                    f"GPU {gpu} has PID {pid} on it, holding {held} bytes, {when}"
+                )
+
+
+def entry(ranks: dict[str, dict], cards: int, log: Path, check) -> dict:
+    """The ``memory_readings`` entry of the files `ranks` of a start on `cards`
+    cards, by member name, each member's ``record`` the digest of `log`;
+    `check(member, name, key)` refuses a member the engine cannot read back."""
+    if len(ranks) != cards:
+        raise ValueError(
+            f"{len(ranks)} ranks wrote readings on {cards} cards; see {log}"
+        )
+    first = next(iter(ranks.values()))["key"]
+    if any(held["key"] != first for held in ranks.values()):
+        raise ValueError(f"the ranks disagree on the key: {ranks}")
+    record = "sha256:" + hashlib.sha256(log.read_bytes()).hexdigest()
+    members = {
+        name: held["member"] | {"record": record} for name, held in ranks.items()
+    }
+    for name, member in members.items():
+        check(member, name, first)
+    reserve = "driver_and_collective_reserve_bytes"
+    across_ranks("non_torch", [member[reserve] for member in members.values()])
+    return {"key": first, "members": members}
+
+
+def run(argv, *, doc: str, serve: str, env: str, command, check) -> None:
+    """The measuring command of the engine `doc` describes, whose server is
+    `serve`. `command` gives the server's command line from the arguments after
+    ``--``. `env` names the variable that tells each rank ``out``, where it
+    writes its file, the ``cards`` of the start and their ``platform``, as JSON;
+    `check` is `entry`'s."""
+    p = argparse.ArgumentParser(description=doc.split("\n\n")[0])
+    node.add_gpu_flag(p)
+    p.add_argument("--out", required=True, type=Path, help="a new directory")
+    p.add_argument("serve", nargs="+", help=f"after --, the arguments of {serve}")
+    args = p.parse_args(argv)
+    platform, log = _platform(args.gpu), args.out / "server.log"
+    _quiet(args.gpu, "before the start")
+    ranks = (args.out / "ranks").absolute()
+    ranks.mkdir(parents=True)
+    told = {"out": str(ranks), "cards": len(args.gpu), "platform": platform}
+    told = {env: json.dumps(told), "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu)}
+    drop = (runfile.ENV, runfile.CLOCK_ENV)
+    environ = {k: v for k, v in os.environ.items() if k not in drop} | told
+    with node._stop_signals() as stopped, log.open("w") as sink:
+        kfd = node._kfd()
+        server = subprocess.Popen(
+            command(args.serve),
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            env=environ,
+            start_new_session=True,
+        )
+        try:
+            for _ in range(int(START_TIMEOUT_S / node.POLL_S)):
+                if stopped or SERVES in log.read_text(errors="replace"):
+                    break
+                try:
+                    server.wait(node.POLL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            serves = SERVES in log.read_text(errors="replace")
+        finally:
+            node._stop(server.pid, kfd)
+            server.wait()
+    _quiet(args.gpu, "after the start")
+    if stopped or not serves:
+        raise ValueError(f"the server did not start, so nothing is read; see {log}")
+    held = {f.name: json.loads(f.read_text()) for f in ranks.glob("*.json")}
+    entry_file = args.out / "readings.json"
+    taken = entry(held, len(args.gpu), log, check)
+    write_whole(entry_file, json.dumps(taken, indent=1, sort_keys=True) + "\n")
+    print(entry_file)
