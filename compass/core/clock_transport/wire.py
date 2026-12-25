@@ -33,7 +33,11 @@ A message is a tuple, one of these shapes:
   run `k`;
 * ``("REFUSED", error, reason, table)`` -- the request was refused; `error` names
   the exception the requester raises, and `table` is the LP table a `ClockAbort`
-  carries, or ``None``.
+  carries, or ``None``;
+* ``("LOST", lp, seq, why)`` -- the only frame of a connection bound to no LP:
+  `lp`'s request with seq `seq` on its ``http`` channels cannot reach its
+  receiver, its send having failed with no response, `why`. It ends the run and
+  is answered with the refusal that ends it (`service`).
 
 A frame is JSON with sorted keys and no spacing, so one message is one JSON
 byte string in every process. ``+inf`` and ``-inf`` travel as those two
@@ -71,7 +75,7 @@ from compass.core.clock import (
     Released,
 )
 
-BIND, JOINED, GRANT, REFUSED = "BIND", "JOINED", "GRANT", "REFUSED"
+BIND, JOINED, GRANT, REFUSED, LOST = "BIND", "JOINED", "GRANT", "REFUSED", "LOST"
 REQUESTS = (TAR, NER, PARK, REPORT, PROMISE)
 UNBOUNDED = {math.inf: "+inf", -math.inf: "-inf"}
 BOUNDS = {name: value for value, name in UNBOUNDED.items()}
@@ -266,6 +270,20 @@ def _bind_in(body) -> tuple:
     return (*bind, _member(body["member"])) if "member" in body else bind
 
 
+def _seq(seq) -> int:
+    if type(seq) is not int:
+        raise TypeError(f"a seq is an int, got {seq!r}")
+    return seq
+
+
+def _lost_out(_, lp, seq, why) -> dict:
+    return {"kind": LOST, "lp": lp.name, "seq": _seq(seq), "why": str(why)}
+
+
+def _lost_in(body) -> tuple:
+    return LOST, LpId(body["lp"]), _seq(body["seq"]), str(body["why"])
+
+
 def _grant_out(_, g, released, *ended) -> dict:
     body = {
         "kind": GRANT,
@@ -309,6 +327,7 @@ _ENCODE = {
     JOINED: lambda _, now, seqs: {"kind": JOINED, "now": _out(now), "seqs": seqs},
     GRANT: _grant_out,
     REFUSED: _refused_out,
+    LOST: _lost_out,
     **dict.fromkeys(REQUESTS, _request_out),
 }
 
@@ -317,6 +336,7 @@ _DECODE = {
     JOINED: lambda body: (JOINED, _in(body["now"]), dict(body["seqs"])),
     GRANT: _grant_in,
     REFUSED: _refused_in,
+    LOST: _lost_in,
     **dict.fromkeys(REQUESTS, _request_in),
 }
 

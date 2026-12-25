@@ -11,10 +11,16 @@ by name as ``test_harness_pacing.py`` does.
 
 import asyncio
 import json
+import math
 import os
+import queue
+import select
 import shutil
+import socket
+import struct
 import subprocess
 import sys
+import threading
 import time
 from importlib import metadata
 from pathlib import Path
@@ -76,7 +82,16 @@ from compass.core.carriers import (
     tracestate_jitter,
     tracestate_stamp,
 )
-from compass.core.clock import LpId
+from compass.core.clock import (
+    NER,
+    ChannelTable,
+    ClockAbort,
+    ClockAuthority,
+    LpId,
+    LpRegistry,
+)
+from compass.core.clock_transport import connect, serve
+from compass.core.runfile import CLOCK_ENV
 from compass.engines.atom.topology import single_engine_table
 from compass.pricing.step.ingress import RUN_ENV
 from compass_harness import fingerprint
@@ -110,11 +125,14 @@ class _Frontend:
 class Harness:
     """A stub ATOM server, a stand-in traffic LP and aiperf's inference client."""
 
-    def __init__(self, tmp_path, monkeypatch, timeout: float = 30.0) -> None:
+    def __init__(
+        self, tmp_path, monkeypatch, timeout: float = 30.0, url: str | None = None
+    ) -> None:
         self.prefix = str(tmp_path / "lp")
         monkeypatch.setenv(ADDRESS_ENV, self.prefix)
         self.frontend = _Frontend()
         self.timeout = timeout
+        self.url = url  # where requests go, if not to the stub
         self.tracestate: dict[int, str] = {}
         self.body_bytes: dict[int, int] = {}
         self.unstamped: set[int] = set()
@@ -175,7 +193,7 @@ class Harness:
             ),
             endpoint=EndpointInfo(
                 type="chat",
-                base_urls=[f"http://127.0.0.1:{port}"],
+                base_urls=[self.url or f"http://127.0.0.1:{port}"],
                 streaming=True,
                 timeout=self.timeout,
             ),
@@ -536,3 +554,126 @@ def test_a_cancel_naming_a_url_is_posted_there_on_its_request_s_path(
         ("/v1/chat/completions", "compass=a:11.0;s:3"),
         cancel_body(SENDS[0][1]),
     ]
+
+
+def _listener(answer) -> str:
+    """The URL of a listener that hands each connection it accepts to `answer`,
+    on a thread of its own."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def accept():
+        while True:
+            conn, _ = listener.accept()
+            threading.Thread(target=answer, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    return f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+
+def _reset(conn: socket.socket) -> None:
+    """End `conn` with a reset once its request is in, unread, as Linux resets a
+    connection its listener's full backlog dropped."""
+    conn.recv(1, socket.MSG_PEEK)
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    conn.close()
+
+
+def _run_file(tmp_path, monkeypatch, endpoint: str) -> None:
+    run = tmp_path / "run.json"
+    run.write_text(json.dumps({"bound_s": 60.0, "clock_endpoint": endpoint}))
+    monkeypatch.setenv(RUN_ENV, str(run))
+    monkeypatch.delenv(CLOCK_ENV, raising=False)
+
+
+def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeypatch):
+    """The router LP was released request 0, whose connection is reset before a
+    byte of it is read, as atomesh's full listen backlog reset 45 of 768 at
+    c768: it would wait for it for ever. Its worker tells the clock, which
+    refuses every LP, the router's wait included, naming the request's channel,
+    its seq and the reset."""
+    request, stream = "traffic->router:http", "router->traffic:stream"
+    registry = LpRegistry()
+    for lp in ("traffic", "router"):
+        registry.register(LpId(lp))
+    table = ChannelTable(registry)
+    table.declare(request, LpId("traffic"), LpId("router"), 0.5, "inline")
+    table.declare(stream, LpId("router"), LpId("traffic"), 0.25, "inline")
+    server = serve(ClockAuthority(table), "tcp://127.0.0.1:0")
+    _run_file(tmp_path, monkeypatch, server.endpoint)
+    traffic, router = connect(LpId("traffic"), server.endpoint), connect(
+        LpId("router"), server.endpoint
+    )
+    waited = queue.Queue()
+
+    def wait(lp):
+        try:
+            waited.put(lp.recv())
+        except ClockAbort as ended:
+            waited.put(ended)
+
+    async def run():
+        async with Harness(tmp_path, monkeypatch, url=_listener(_reset)) as h:
+            await h.stamp(0)
+            return await h.send(0)
+
+    try:
+        traffic.send((NER, math.inf, [(request, 0, 2.0)], math.inf))  # SENDS[0]
+        router.send((NER, math.inf, [], math.inf))
+        assert router.recv() == (2.0, {request: [(0, 2.0)]})
+        for lp in (router, traffic):
+            threading.Thread(target=wait, args=(lp,), daemon=True).start()
+        record = _run(run())
+        try:
+            ended = [waited.get(timeout=10) for _ in range(2)]
+        except queue.Empty:
+            pytest.fail("no LP was told that request 0 cannot reach the router")
+    finally:
+        traffic.close()
+        router.close()
+        server.close()
+    assert record.status is None and record.error is not None
+    why = record.error.message
+    assert "Connection reset" in why or "Disconnected" in why, why
+    reason = f"{request} seq 0 cannot arrive: traffic's send of it failed with no response: {why}"
+    assert [type(e) for e in ended] == [ClockAbort, ClockAbort], ended
+    assert [e.reason for e in ended] == [reason, reason]
+
+
+def test_a_request_its_own_cancel_hangs_up_tells_the_clock_nothing(
+    tmp_path, monkeypatch
+):
+    """A frontend hangs request 0 up at its cancel's arrival, before it has
+    answered: its send failed with no response, but its worker sent that cancel,
+    so nothing was lost and the clock hears nothing."""
+    clock = socket.create_server(("127.0.0.1", 0))
+    _run_file(tmp_path, monkeypatch, f"tcp://127.0.0.1:{clock.getsockname()[1]}")
+    held = queue.Queue()
+
+    def answer(conn: socket.socket) -> None:
+        stream, head = conn.makefile("rb"), b""
+        while (line := stream.readline()) not in (b"\r\n", b""):
+            head += line.lower()
+        size = int(head.split(b"content-length:")[1].split(b"\r\n")[0])
+        if b"compass_cancel" not in stream.read(size):
+            return held.put(conn)  # request 0, answered nothing
+        _reset(held.get(timeout=10))
+        conn.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+        conn.close()
+
+    async def run():
+        async with Harness(tmp_path, monkeypatch, url=_listener(answer)) as h:
+            await h.stamp(0)
+            sending = asyncio.ensure_future(h.send(0))
+            while held.empty():
+                await asyncio.sleep(0.01)
+            await h.pub.send_pyobj((_key(0), 11.0, 3, "cancel"))
+            return await sending, await h.pull.recv_pyobj()
+
+    try:
+        record, written = _run(run())
+        told = select.select([clock], [], [], 0)[0]
+    finally:
+        clock.close()
+    assert written == (_key(0),)
+    assert record.status is None and record.error is not None
+    assert told == []

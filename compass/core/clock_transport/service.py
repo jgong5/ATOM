@@ -31,6 +31,14 @@ table cannot be read or framed. So does the end of a bound socket connection,
 as a `ClockAbort` naming its address: no finish can come without it. A resigned
 client's connection is no longer bound, and its end ends nothing.
 
+A request whose send failed with no response may never reach its receiver, which
+would then wait for it for ever: its sender says so in a notice (`wire.LOST`),
+the only frame of a connection bound to no LP (`_Server.lost`). It ends the run
+the same way, as a `ClockAbort` naming the request's channels, its seq and the
+failure, and is answered with that refusal, or with the one an earlier end sent.
+A notice after the finish ends nothing and is refused as a `ValueError`; one
+naming no participant, as a `KeyError`.
+
 Frames and closes reach the serve side as bytes: a carrier hands it encoded
 frames and it decodes them, so the in-process carrier here moves the same bytes
 a socket would; a socket's end reaches it as a ``None`` request. The one
@@ -58,12 +66,14 @@ import queue
 import threading
 
 from compass.core.clock import ClockAbort, LpId, Released, lp_table_dump
+from compass.core.clock.channels import kind_of
 from compass.core.runtime import DIAG_S
 
 from .wire import (
     _GRANT_EXTRAS,
     BIND,
     GRANT,
+    LOST,
     PROMISE,
     REFUSALS,
     REFUSED,
@@ -144,6 +154,35 @@ class _Server:
                 )
             self._framing[address] = encode if frame[:1] == b"{" else pack
             return address, slot, self._authority.on_bind(lp)
+
+    def lost(self, frame: bytes) -> bytes | None:
+        """The answer to `frame`, a connection's first, when it is a notice of a
+        lost request (`wire.LOST`): the refusal that ends the run on it, or that
+        ended it before; None for any other frame."""
+        kind, *notice = decode(frame)
+        if kind != LOST:
+            return None
+        lp, seq, why = notice
+        with self._lock:
+            if lp not in self._lps:
+                refused = KeyError(f"{lp} is not a participant at {self.endpoint}")
+                return encode(_refusal(refused))
+            if self._ended is None and self._authority.final_clocks is not None:
+                refused = ValueError(
+                    f"the run has finished: {lp}'s request {seq} ends nothing"
+                )
+                return encode(_refusal(refused))
+            if self._ended is None:
+                outs = self._authority.channels.channels_from(lp)
+                sent = " and ".join(c.name for c in outs if kind_of(c.name) == "http")
+                self._ended = self._ending(
+                    f"{sent} seq {seq} cannot arrive: {lp}'s send of it failed "
+                    f"with no response: {why}"
+                )
+                for slot in self._slots.values():
+                    slot.put(self._ended)
+                self._authority.refusal = self._ended
+            return self._ended
 
     def submit(self, address, frame: bytes) -> None:
         """Serve one request frame from the connection bound to `address`."""
