@@ -47,7 +47,7 @@ use tokio::{
 use tower::ServiceExt;
 
 mod compass_frames;
-use compass_frames::{read_frame, refuse_bind, write_frame};
+use compass_frames::{read_frame, write_frame};
 
 const TEST: &str = "a_request_failed_after_its_relay_ends_the_run_naming_it";
 const CHILD: &str = "COMPASS_RELAY_FAILURE_CHILD";
@@ -102,7 +102,6 @@ async fn request_on_a_prefill_registered_late() {
         }
         // Nothing more is released: the router's next ask waits here.
         read_frame(&mut sock).await;
-        refuse_bind(&mut listener.accept().await.unwrap().0).await;
         std::future::pending::<()>().await
     });
     std::env::set_var(ENDPOINT_ENV, &endpoint);
@@ -190,7 +189,7 @@ fn a_request_failed_after_its_relay_ends_the_run_naming_it() {
 /// handled too, each under a chunked transfer; `relayed` is on the relay.
 /// `aborted` is `late`, once the clock has refused the run while the router
 /// waits for an event decode never sent, and `aborting` is with that refusal
-/// not at the router until it asks. For how, see [`failure`].
+/// at the router after the leg has failed. For how, see [`failure`].
 const FAILURE: &str = "COMPASS_LEG_FAILURE";
 /// Why the clock refuses the run.
 const ABORT: &str = "frontend-P closed its connection, so the run ends here";
@@ -309,11 +308,10 @@ async fn request_whose_leg_fails(case: &str) {
             read_frame(&mut sock).await;
         }
         handled.add_permits(1);
-        let (mut probe, _) = listener.accept().await.unwrap();
         if aborting {
+            tokio::time::sleep(Duration::from_millis(200)).await;
             write_frame(&mut sock, abort).await;
         }
-        refuse_bind(&mut probe).await;
         std::future::pending::<()>().await
     });
     let mut lookaheads = json!({"router->traffic:stream": 0.25, "router->traffic:answer": 0.25,

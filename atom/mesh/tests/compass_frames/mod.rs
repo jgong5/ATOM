@@ -17,13 +17,3 @@ pub async fn write_frame(sock: &mut TcpStream, message: Value) {
     sock.write_u32(body.len() as u32).await.unwrap();
     sock.write_all(body.as_bytes()).await.unwrap();
 }
-
-/// Refuse the bind on `probe`, the router's second connection, as the clock
-/// does while the first is bound.
-#[allow(dead_code)]
-pub async fn refuse_bind(probe: &mut TcpStream) {
-    read_frame(probe).await;
-    let refused = serde_json::json!({"kind": "REFUSED", "error": "KeyError",
-        "reason": "router is already bound", "table": null});
-    write_frame(probe, refused).await;
-}

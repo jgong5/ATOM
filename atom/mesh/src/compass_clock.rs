@@ -9,14 +9,11 @@
 //! carries a `ceiling`, each request asks for its messages `ahead`, and carries
 //! the `steps` the LP took on its own since the previous one ([`ClockClient::step`]).
 
-use std::{
-    collections::HashMap,
-    io::{ErrorKind, Read},
-};
+use std::collections::HashMap;
 
 use serde_json::{json, Value};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
 
@@ -61,8 +58,8 @@ pub struct ClockClient {
     steps: Vec<(f64, f64, usize)>,
     /// A grant has carried a ceiling: ask for messages ahead.
     ahead: bool,
-    /// A second handle on the connection, for [`refusal_held`]: a turn owns the client.
-    pub handle: std::net::TcpStream,
+    /// The `+inf` grant, once one has come: the authority may be gone after it.
+    end: Option<Value>,
 }
 
 impl ClockClient {
@@ -71,17 +68,16 @@ impl ClockClient {
         let address = endpoint.strip_prefix("tcp://").ok_or_else(|| {
             ClockError::Malformed(format!("{endpoint:?} is not tcp://<host>:<port>"))
         })?;
-        let stream = TcpStream::connect(address).await?.into_std()?;
         let mut client = Self {
-            handle: stream.try_clone()?,
-            stream: TcpStream::from_std(stream)?,
+            stream: TcpStream::connect(address).await?,
             next_seq: HashMap::new(),
             log: Vec::new(),
             steps: Vec::new(),
             ahead: false,
+            end: None,
         };
         client.write(&json!({"kind": "BIND", "lp": lp})).await?;
-        let joined = Self::reply(&mut client.stream, "JOINED").await?;
+        let joined = client.reply("JOINED").await?;
         let seqs = joined["seqs"].as_object().into_iter().flatten();
         client.next_seq = seqs
             .map(|(ch, seq)| Ok((ch.clone(), seq_in(seq)?)))
@@ -130,7 +126,10 @@ impl ClockClient {
         frame.insert("t".into(), t);
         frame.insert("t_daemon".into(), t_daemon);
         self.write(&Value::Object(frame)).await?;
-        let grant = Self::reply(&mut self.stream, "GRANT").await?;
+        let grant = match self.end.take() {
+            Some(end) => end,
+            None => self.reply("GRANT").await?,
+        };
         self.ahead |= grant.get("ceiling").is_some();
         let mut released = Vec::new();
         for (channel, pairs) in grant["released"].as_object().into_iter().flatten() {
@@ -147,10 +146,28 @@ impl ClockClient {
                 .then_with(|| a.channel.cmp(&b.channel))
                 .then(a.seq.cmp(&b.seq))
         });
-        Ok(Grant {
-            time: time_in(&grant["G"])?,
-            released,
-        })
+        let time = time_in(&grant["G"])?;
+        self.end = (time == f64::INFINITY).then_some(grant);
+        Ok(Grant { time, released })
+    }
+
+    /// What `wait` comes to, unless the clock refuses the run or its connection
+    /// ends first, frames no request asks for. A stop's `+inf` grant is another:
+    /// it is kept for the next request, and `wait` goes on.
+    pub async fn unless_refused<T>(
+        &mut self,
+        wait: impl std::future::Future<Output = T>,
+    ) -> Result<T, ClockError> {
+        let mut wait = std::pin::pin!(wait);
+        let mut first = [0];
+        tokio::select! {
+            biased;
+            // It takes no byte, so `wait` may end it at any point.
+            _ = self.stream.peek(&mut first), if self.end.is_none() => {}
+            got = &mut wait => return Ok(got),
+        }
+        self.end = Some(self.reply("GRANT").await?);
+        Ok(wait.await)
     }
 
     async fn write(&mut self, message: &Value) -> Result<(), ClockError> {
@@ -160,14 +177,14 @@ impl ClockClient {
         Ok(self.stream.write_all(&frame).await?)
     }
 
-    /// The next frame on `stream`, which must be `kind`; a refusal is an error.
-    async fn reply(stream: &mut (impl AsyncRead + Unpin), kind: &str) -> Result<Value, ClockError> {
-        let size = stream.read_u32().await?;
+    /// The next frame, which must be `kind`; a refusal is an error.
+    async fn reply(&mut self, kind: &str) -> Result<Value, ClockError> {
+        let size = self.stream.read_u32().await?;
         if size > LARGEST_FRAME {
             return Err(ClockError::Malformed(format!("a {size}-byte frame")));
         }
         let mut body = vec![0; size as usize];
-        stream.read_exact(&mut body).await?;
+        self.stream.read_exact(&mut body).await?;
         // serde_json may read a 17-digit number as a neighbouring f64, and a time
         // must come back exactly, so numbers are read as text.
         let message: Value = serde_json::from_slice(&quote_numbers(&body)).map_err(|e| {
@@ -184,25 +201,6 @@ impl ClockClient {
             ))),
         }
     }
-}
-
-/// The refusal among the replies that have reached `clock`, a handle on a
-/// connection no longer read elsewhere, or why it ended; None where it holds
-/// neither.
-pub async fn refusal_held(mut clock: std::net::TcpStream) -> Option<ClockError> {
-    let mut held = Vec::new();
-    // The handle shares the connection's non-blocking mode.
-    let open = (clock.read_to_end(&mut held)).is_err_and(|e| e.kind() == ErrorKind::WouldBlock);
-    let mut held = &held[..];
-    while !(open && held.is_empty()) {
-        match ClockClient::reply(&mut held, "GRANT").await {
-            // The run had ended already, with no refusal.
-            Ok(grant) if grant["G"] == "+inf" => return None,
-            Ok(_) => {}
-            Err(error) => return Some(error),
-        }
-    }
-    None
 }
 
 fn time_out(t: f64) -> Result<Value, ClockError> {

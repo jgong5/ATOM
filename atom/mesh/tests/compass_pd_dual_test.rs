@@ -52,7 +52,7 @@ use tokio::{
 use tower::ServiceExt;
 
 mod compass_frames;
-use compass_frames::{read_frame, refuse_bind, write_frame};
+use compass_frames::{read_frame, write_frame};
 
 const TEST: &str = "a_dual_request_is_held_leg_by_leg_and_every_load_drops_in_a_turn";
 const LOST_TEST: &str = "a_dual_leg_failed_unstamped_ends_the_run_naming_it";
@@ -249,7 +249,6 @@ async fn run(which: String, clock_loop: &Handle) {
     }
     if which != "all" {
         // The failed leg ends the process first.
-        tokio::spawn(async move { refuse_bind(&mut clock.accept().await.unwrap().0).await });
         tokio::time::sleep(Duration::from_secs(10)).await;
         std::process::exit(0);
     }

@@ -105,7 +105,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 use tracing::{error, warn};
 
 use crate::{
-    compass_clock::{refusal_held, ClockClient, ClockError, ENDPOINT_ENV},
+    compass_clock::{ClockClient, ClockError, ENDPOINT_ENV},
     core::WorkerLoadGuard,
     determinism,
 };
@@ -293,8 +293,6 @@ struct Lp {
     client: reqwest::Client,
     /// The router's servers, under `QUEUE_ENV`.
     queue: Option<parking_lot::Mutex<Queue>>,
-    /// To the clock loop, why the run ends ([`blame`]).
-    failed: mpsc::UnboundedSender<String>,
 }
 
 /// Where a request is: the outbound channel it last went on, the worker's
@@ -387,14 +385,11 @@ pub(crate) fn fail(why: impl std::fmt::Display) -> ! {
     std::process::exit(1)
 }
 
-/// End the run on `why`, a failure that a frontend stamped on no message,
-/// unless the clock has refused the run: that refusal stops the frontends, and
-/// their requests fail before the router reads its own. The clock loop looks
-/// for it ([`start`]); once the clock has ended the run, `why` it is.
+/// End the run on `why`, a failure that a frontend stamped on no message, after
+/// a second in which the clock loop ends it first on a refusal: one that stops
+/// the frontends fails their requests too, maybe before it reaches the router.
 async fn blame(why: String) -> ! {
-    let failed = &LP.get().expect("a request fails under the clock").failed;
-    let _ = failed.send(why.clone());
-    failed.closed().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
     fail(why)
 }
 
@@ -428,24 +423,11 @@ pub fn start() {
                 .unwrap_or_else(|e| fail(format!("{QUEUE_ENV} is not a queue spec: {e}")));
             parking_lot::Mutex::new(Queue::new(spec))
         });
-    let (failed, mut failures) = mpsc::unbounded_channel();
-    let lp = LP.get_or_init(|| Lp::new(lookaheads, workers, queue, failed));
+    let lp = LP.get_or_init(|| Lp::new(lookaheads, workers, queue));
     tokio::spawn(async move {
         let result = async {
             let client = ClockClient::bind(&endpoint, "router").await?;
-            let clock = client.handle.try_clone()?;
-            tokio::select! {
-                biased;
-                ended = lp.serve(client) => ended,
-                Some(why) = failures.recv() => {
-                    // The clock refuses a second bind under the lock it writes a
-                    // run's refusal to every LP under. So one that stopped a
-                    // frontend has reached `clock` by this answer, or by the
-                    // error of a clock that has gone.
-                    let _ = ClockClient::bind(&endpoint, "router").await;
-                    refusal_held(clock).await.map_or_else(|| fail(why), Err)
-                }
-            }
+            lp.serve(client).await
         };
         if let Err(error) = result.await {
             fail(error);
@@ -487,11 +469,9 @@ impl Lp {
         lookaheads: HashMap<String, f64>,
         workers: BTreeMap<String, String>,
         queue: Option<parking_lot::Mutex<Queue>>,
-        failed: mpsc::UnboundedSender<String>,
     ) -> Self {
         Self {
             queue,
-            failed,
             lookaheads,
             workers,
             waiting: Default::default(),
@@ -542,7 +522,9 @@ impl Lp {
                     at = message.arrival;
                 }
                 determinism::set_now(message.arrival);
-                let take = self.taken(&message.channel, message.seq).await;
+                // A refusal stops the frontend it was to come from.
+                let taken = self.taken(&message.channel, message.seq);
+                let take = client.unless_refused(taken).await?;
                 let (back, done) = oneshot::channel();
                 let _ = take.send(Turn {
                     arrival: message.arrival,
@@ -1553,8 +1535,7 @@ mod tests {
             }
             read
         });
-        let (failed, _) = tokio::sync::mpsc::unbounded_channel();
-        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new(), None, failed));
+        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new(), None));
         lp.timers.lock().push(Timer {
             due: 1.5,
             every: 10.0,
@@ -1576,6 +1557,51 @@ mod tests {
                 r#"["NER","+inf",1.5,0],["NER","+inf",2.0,0]],"t":"+inf","t_daemon":11.5}"#,
             )
         );
+    }
+
+    /// A stop's `+inf` grant answers no request: it can come while a released
+    /// message is on its way, and the connection end behind it. The router
+    /// handles that message and those the stop releases, and its run ends.
+    #[tokio::test]
+    async fn a_stop_while_a_message_is_awaited_ends_the_run_after_it() {
+        use super::{ClockClient, Lp};
+        use serde_json::json;
+        use std::collections::{BTreeMap, HashMap};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
+        let http = "traffic->router:http";
+        let lp = Lp::new(HashMap::new(), BTreeMap::new(), None);
+        let clock = async {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            for (asked, reply) in [
+                (true, json!({"kind": "JOINED", "now": 0.0, "seqs": {}})),
+                (true, json!({"kind": "GRANT", "G": 0.5, "released": {http: [[0, 0.5]]}})),
+                (false, json!({"kind": "GRANT", "G": "+inf", "released": {http: [[1, 1.0]]}})),
+            ] {
+                if asked {
+                    let mut body = vec![0; sock.read_u32().await.unwrap() as usize];
+                    sock.read_exact(&mut body).await.unwrap();
+                }
+                let body = reply.to_string();
+                sock.write_u32(body.len() as u32).await.unwrap();
+                sock.write_all(body.as_bytes()).await.unwrap();
+            }
+            sock.shutdown().await.unwrap();
+            // Both are at the router by then.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            for seq in 0..2 {
+                assert_eq!(lp.hold(http, seq).await.arrival, 0.5 * (seq + 1) as f64);
+            }
+            sock
+        };
+        let served = async {
+            let client = ClockClient::bind(&endpoint, "router").await.unwrap();
+            lp.serve(client).await
+        };
+        let (_sock, served) = tokio::join!(clock, served);
+        served.unwrap();
     }
 
     #[test]
