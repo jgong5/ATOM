@@ -56,6 +56,7 @@ def main(argv):
     period = float(argv[3]) if len(argv) > 3 else 5.0
     s0 = cpus("0-63,128-191")
     s1 = cpus("64-127,192-255")
+    own = s0 if len(lanes & s0) >= len(lanes & s1) else s1  # the lanes' socket
     a, da, ta = stat(), disk(), time.time()
     with open(out, "a", buffering=1) as fh:
         while True:
@@ -69,7 +70,7 @@ def main(argv):
                         "t": round(tb, 1),
                         "socket0": round(busy(a, b, s0), 2),
                         "socket1": round(busy(a, b, s1), 2),
-                        "outside_lanes": round(busy(a, b, s0 - lanes), 2),
+                        "outside_lanes": round(busy(a, b, own - lanes), 2),
                         "read_MBps": round((db[0] - da[0]) / dt / 1e6, 1),
                         "write_MBps": round((db[1] - da[1]) / dt / 1e6, 1),
                     }

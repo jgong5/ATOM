@@ -6,7 +6,8 @@
 # one of the lane's own (TOKSTORE): STORE_FROM's cc.token_ids (a store already warm for the lane's point, read only),
 # else the node's tok5758 when present; and spike/crit_k2/PLAN run by #5758's lane.sh in
 # container xingjche_5855_LANE on CPUS, its siblings SIBS idle, detached. Runs go to RUNS = B/runs_5855.
-# ROUTER_FROM names a router binary built from this tree elsewhere (setup.sh's build is then skipped).
+# ROUTER_FROM names a router binary built from this tree elsewhere (setup.sh's build is then skipped). MEMBIND binds
+# each lane's memory to that NUMA node (numactl --membind; everything it starts inherits the policy).
 # MESH_JOBS sets the router build's cargo jobs and SETUP_CPUS the CPUs setup runs on (both inherit them: rootless podman
 # has no cpuset controller here, so a `podman exec` keeps its caller's CPU list).
 # The store copy is hardlinks (`cp -al`): the store renames each file it writes into place, so the source's files are
@@ -45,8 +46,8 @@ for spec in "$@"; do
   [ -d $src ] && cp -al $src/. $tok/cc.token_ids/
   grep -v '^#' $T/spike/crit_k2/$plan > $B/runs_5855/plan_$ln.txt
   log "lane $ln on $c (siblings $s idle): $(tr '\n' ';' < $B/runs_5855/plan_$ln.txt); store $(find $tok -type f | wc -l) files from $src"
-  TOKSTORE=$S/4921/tok5855_$ln/cc.token_ids setsid nohup bash $T/spike/send_floor/lane.sh xingjche_5855_$ln $c $s \
-    $S/4921/runs_5855/plan_$ln.txt > $L/lane_$ln.out 2>&1 < /dev/null &
+  TOKSTORE=$S/4921/tok5855_$ln/cc.token_ids setsid nohup ${MEMBIND:+numactl --membind=$MEMBIND} bash \
+    $T/spike/send_floor/lane.sh xingjche_5855_$ln $c $s $S/4921/runs_5855/plan_$ln.txt > $L/lane_$ln.out 2>&1 < /dev/null &
 done
 # MON_CPU: mon5855.py beside the lanes on that CPU (a lane's idle sibling), each socket's busy cores, the busy cores
 # on socket 0 outside the lanes and the NVMe's MB/s every 5 s, to B/runs_5855/mon.jsonl
