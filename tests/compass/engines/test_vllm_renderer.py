@@ -344,8 +344,10 @@ def _update(detokenizer, new_token_ids, stop_terminated=False):
 
 def test_an_output_slice_charges_the_tokens_it_decodes():
     async def output_slice(renderer):
-        BaseIncrementalDetokenizer().update([5, 6, 7], False)
-        BaseIncrementalDetokenizer().update([8, 9], True)
+        detokenizer = BaseIncrementalDetokenizer()
+        # What vLLM's update returns, the stop string it matched, is passed on.
+        assert detokenizer.update([5, 6, 7], False) == "matched"
+        detokenizer.update([8, 9], True)
 
     with pytest.MonkeyPatch.context() as mp:
         done, _ = _fixture(mp, [output_slice])
@@ -371,14 +373,6 @@ def test_an_update_charges_only_the_tokens_it_decodes(
         done, _ = _fixture(mp, [_update(detokenizer, ids, stopped)])
     assert done == pytest.approx([tokens * 1e-3])
     assert detokenizer.token_ids == ids
-
-
-def test_an_update_returns_the_stop_string_vllm_matched():
-    async def request(renderer):
-        assert BaseIncrementalDetokenizer().update([5], False) == "matched"
-
-    with pytest.MonkeyPatch.context() as mp:
-        _fixture(mp, [request])
 
 
 @pytest.mark.parametrize("lacks", ["encode", "decode", "decode_stream"])
@@ -436,7 +430,15 @@ def test_without_a_tokenizer_term_the_jobs_run_uncharged():
                 {"key": "k", "tokenizer": {**TERM, "decode_stream": rate}},
                 "tokenizer.decode_stream is",
             )
-            for rate in (ENCODE, {}, None, {"tokens_per_s": 1e5}, 1e-6)
+            for rate in (
+                ENCODE,
+                {},
+                None,
+                {"tokens_per_s": 1e5},
+                1e-6,
+                {"fixed_s": -1e-6},
+                {"fixed_s": float("nan")},
+            )
         ),
     ],
 )

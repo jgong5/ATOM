@@ -247,7 +247,10 @@ def _tokenizer_term(run: dict) -> dict | None:
     refused: a ``host`` entry per engine config, a ``host`` key other than
     ``key`` and ``tokenizer``, a term kind other than `TOKENIZER_TERMS`, and a
     ``decode_stream`` of any field but ``fixed_s``, its seconds per output
-    token. A kind a stated term lacks is charged nothing, and warned of."""
+    token, a finite number of at least 0. A kind a stated term lacks is charged
+    nothing, and warned of."""
+    from compass.pricing.step.ingress import _number
+
     host = run.get("host")
     if host is None:
         return None
@@ -267,15 +270,20 @@ def _tokenizer_term(run: dict) -> dict | None:
     if extra := sorted(set(term) - TOKENIZER_TERMS):
         raise ValueError(
             f"the run file's host tokenizer term states {', '.join(extra)}, which "
-            "the vLLM renderer's jobs do not charge: state only "
+            "the vLLM API server does not charge: state only "
             f"{', '.join(sorted(TOKENIZER_TERMS))}"
         )
     if "decode_stream" in term:
         rate = term["decode_stream"]
-        if not isinstance(rate, dict) or set(rate) != {"fixed_s"}:
+        if not (
+            isinstance(rate, dict)
+            and set(rate) == {"fixed_s"}
+            and _number(rate["fixed_s"])
+        ):
             raise ValueError(
                 f"the run file's host tokenizer.decode_stream is {rate!r}: state "
-                "exactly fixed_s, the seconds per output token decoded"
+                "exactly fixed_s, the seconds per output token decoded, a finite "
+                "number of at least 0"
             )
     if absent := [f"tokenizer.{k}" for k in TOKENIZER_KINDS if k not in term]:
         warnings.warn(
