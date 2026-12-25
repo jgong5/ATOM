@@ -70,8 +70,8 @@
 //! with no stamped `[DONE]`, before its request ends does too, on every dispatch
 //! ([`stream`]). A failure after its request ended or was cancelled ends no run.
 //! A frontend that a clock refusal stops fails its requests too: each of these
-//! but an unstamped `[DONE]` ends the run on that refusal instead, where there
-//! is one, and one that follows a stop's grant ends no run ([`blame`]).
+//! ends the run on that refusal instead, where there is one, and one that
+//! follows a stop's grant ends no run ([`blame`]).
 //!
 //! A dual dispatch sends both legs in the placing turn too, and a failure of
 //! either with no stamp ends the run as a chunked leg's does. Its streamed
@@ -391,14 +391,9 @@ pub(crate) fn fail(why: impl std::fmt::Display) -> ! {
 /// End the run on `why`, a failure that a frontend stamped on no message, after
 /// a second in which the clock loop ends it first on a refusal: one that stops
 /// the frontends fails their requests too, maybe before it reaches the router.
+/// A stop cuts them off too and is no failure: after its grant this returns.
 async fn blame(why: String) {
     tokio::time::sleep(Duration::from_secs(1)).await;
-    blame_now(why)
-}
-
-/// End the run on `why` at once. A stop cuts the frontends' requests off too and
-/// is no failure: after its grant this returns.
-fn blame_now(why: String) {
     if matches!(LP.get(), Some(lp) if lp.stopped.load(Ordering::Relaxed)) {
         return warn!("router LP: {why}, after a stop");
     }
@@ -1204,9 +1199,9 @@ fn event_stamp(event: &[u8], from: &str) -> Option<(usize, String)> {
 /// traffic. The terminal event drops `guard`, the decode load, before it
 /// counts as handled. A task of its own reads it to its end, so a client
 /// that hangs up loses only the forwarding. A stream cut off, or ended with no
-/// stamped `[DONE]`, before its request ends ends the run, naming it: at once on
-/// an unstamped `[DONE]`, which no refusal cut and which would end the client's
-/// reply. Without the clock: the stream as is, and the guard.
+/// stamped `[DONE]`, before its request ends ends the run, naming it: an
+/// unstamped `[DONE]`, which would end the client's reply, does before it goes
+/// on. Without the clock: the stream as is, and the guard.
 pub fn stream<S, G>(
     upstream: S,
     guard: G,
@@ -1245,7 +1240,7 @@ where
                     if terminal(&event) && event_stamp(&event, &from).is_none() {
                         let placed = request.filter(|r| lp.requests.lock().contains_key(r));
                         if let Some(request) = placed {
-                            blame_now(unended(request));
+                            blame(unended(request)).await;
                         }
                     }
                     done |= terminal(&event);

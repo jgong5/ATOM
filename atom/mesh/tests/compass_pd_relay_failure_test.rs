@@ -413,7 +413,7 @@ async fn request_whose_leg_fails(case: &str) {
     let whole = answer.into_body().collect().await.is_ok();
     eprintln!("answered {status}, whole: {whole}");
     replied.add_permits(1);
-    if how == "unstamped" && !over {
+    if how == "unstamped" && !over && !stopping {
         // Its client has the whole reply; only the router ends the run.
         std::future::pending::<()>().await
     }
@@ -526,6 +526,7 @@ fn a_decode_failed_by_the_runs_end_is_not_named() {
         "decode aborted cut",
         "decode aborting cut",
         "decode aborting closed",
+        "decode aborting unstamped",
     ];
     for child in ended(test, cases).into_iter().flatten() {
         let said = String::from_utf8_lossy(&child.stderr);
@@ -562,6 +563,7 @@ fn a_decode_failed_by_a_stop_ends_no_run() {
     let cases = [
         ("decode stopped cut", cut),
         ("decode stopping cut", cut),
+        ("decode stopping unstamped", ended_early),
         ("decode stopped error", failed),
         ("decode stopped ended", ended_early),
         ("decode over unstamped", ended_early),
