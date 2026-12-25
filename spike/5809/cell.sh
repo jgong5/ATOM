@@ -45,10 +45,10 @@ STACK=${STACK:-"rocm 7.2.4 / aiter 977531f13 / rccl 2.27.7 / torch 2.10.0+rocm7.
 LAWF=(--step-linear "$STEP_P" --step-linear "$STEP_D" --host-laws "$HOST_P" --host-laws "$HOST_D"
   $P_DEV --store "$LAWS" --mooncake-store "$L/mooncake_store_entry.json" --stack "$STACK")
 R_ARGS=() drop=0
-for w in $ROUTER_ARGS; do  # the recipe's router args less what a simulated router refuses
+for w in $ROUTER_ARGS; do  # the recipe's router args less the bounds and queue deploy.sh sets for a simulated router
   if ((drop)); then drop=0; continue; fi
   case "$w" in
-    --request-timeout-secs | --prepare-queue-timeout-ms | --prepare-timeout-ms) drop=1 ;;
+    --request-timeout-secs | --prepare-queue-timeout-ms | --prepare-timeout-ms | --prepare-queue-capacity) drop=1 ;;
     --disable-circuit-breaker) ;;
     *) R_ARGS+=("$w") ;;
   esac
