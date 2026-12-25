@@ -90,7 +90,7 @@ from compass.core.clock import (
     LpId,
     LpRegistry,
 )
-from compass.core.clock_transport import connect, serve
+from compass.core.clock_transport import MalformedMessage, connect, serve
 from compass.core.runfile import CLOCK_ENV
 from compass.engines.atom.topology import single_engine_table
 from compass.pricing.step.ingress import RUN_ENV
@@ -613,7 +613,7 @@ def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeyp
     def wait(lp):
         try:
             waited.put(lp.recv())
-        except ClockAbort as ended:
+        except (ClockAbort, MalformedMessage, OSError) as ended:  # or the close
             waited.put(ended)
 
     async def run():
@@ -633,9 +633,9 @@ def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeyp
         except queue.Empty:
             pytest.fail("no LP was told that request 0 cannot reach the router")
     finally:
+        server.close()  # first: it ends each wait still reading a connection
         traffic.close()
         router.close()
-        server.close()
     assert record.status is None and record.error is not None
     why = record.error.message
     assert "Connection reset" in why or "Disconnected" in why, why
