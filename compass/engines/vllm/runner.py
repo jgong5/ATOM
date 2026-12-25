@@ -21,7 +21,7 @@ import logging
 import math
 import sys
 from dataclasses import dataclass
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import torch
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
@@ -30,6 +30,7 @@ from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, ModelRunnerOutput
+from vllm.v1.worker import extensible_kv_cache
 from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
 from vllm.v1.worker.gpu.cudagraph_utils import has_compiled_submodule
 from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
@@ -160,17 +161,13 @@ class Worker(WorkerBase):
         return get_kv_cache_layer_configs(self.vllm_config)
 
     def extensible_kv_cache_unsupported_reason(self) -> None:
-        """Refuse the extensible KV cache, which vLLM asks a worker about only
-        where it is on, and which it turns off itself where a reason is given."""
-        raise ValueError(
-            "the extensible KV cache is sized after warmup, which the vLLM worker "
-            "does not simulate; serve with --no-enable-extensible-kv-cache"
-        )
+        """None: a reason would have vLLM turn that cache off."""
 
     def determine_available_memory(self) -> int:
         """`kv_cache_memory_bytes` where it is set, else vLLM's request less the
         readings' ``peak_torch``, ``non_torch`` and graph pool, which vLLM
-        measured and an eager start has none of."""
+        measured and an eager start has none of. It is the capacity an
+        extensible KV cache reserves, sized in `compile_or_warm_up_model`."""
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
         dp = width(self.run, kv.side(self.run))
@@ -187,7 +184,10 @@ class Worker(WorkerBase):
         pool = graph_pool.predicts(held)
         logger.info("%s\n%s", readings, pool)
         util = self.cache_config.resolved_gpu_memory_utilization
-        requested = math.ceil(readings.total.total * util)
+        self.requested = requested = math.ceil(readings.total.total * util)
+        self.after_warmup = memory.after_warmup(
+            self.run, self.vllm_config, coords, self.model
+        )
         taken = readings.peak_torch.total + readings.non_torch.total
         return requested - taken - (pool.total if pool else 0)
 
@@ -200,12 +200,39 @@ class Worker(WorkerBase):
         kv_transfer_state.ensure_kv_transfer_initialized(
             self.vllm_config, kv_cache_config
         )
+        self.kv_cache_config = kv_cache_config
 
     def get_kv_connector_handshake_metadata(self) -> None:
         return None  # no KV moves, so a peer has nothing to connect to
 
     def compile_or_warm_up_model(self) -> CompilationTimes:
-        return CompilationTimes(0.0, 0.0)
+        """Nothing is warmed up: an extensible KV cache gets the blocks vLLM fits in
+        the memory the readings hold as free after warmup."""
+        if not self.cache_config.enable_extensible_kv_cache:
+            return CompilationTimes(0.0, 0.0)
+        terms = dict(self.after_warmup)
+        # The cache's buffer is device memory, of which its sizing reads this alone.
+        buffer = SimpleNamespace(granularity=terms.pop("granularity"))
+        extensible_kv_cache.ExtensibleTensor = lambda *_, **__: buffer
+        cache = extensible_kv_cache.ExtensibleKVCache(
+            self.kv_cache_config,
+            torch.device("cpu"),
+            self.cache_config.get_resolved_kv_cache_layout(),
+        )
+        blocks = cache.blocks_within(
+            extensible_kv_cache.measure_kv_cache_bytes(
+                requested_memory=self.requested, **terms
+            )
+        )
+        logger.info(
+            "%d KV cache blocks fit in the memory the readings hold after warmup, %s",
+            blocks,
+            self.after_warmup,
+        )
+        return CompilationTimes(0.0, 0.0, num_kv_blocks=blocks)
+
+    def extend_kv_cache(self, num_blocks: int) -> None:
+        """No cache is allocated, so none grows."""
 
     def get_supported_tasks(self):
         return ("generate",)

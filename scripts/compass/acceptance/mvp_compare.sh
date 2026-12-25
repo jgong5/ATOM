@@ -112,7 +112,7 @@ serve=$(
 set -u
 . "$1/scripts/compass/_lib.sh"
 . "$1/scripts/compass/acceptance/mvp_serve.sh"
-engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
+root=$1 engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
 IFS=, read -ra gpus <<<"$8"
 shift 8
 mkdir "$dir" && cd "$dir"
@@ -181,10 +181,11 @@ fi
 # max, bitwise and scatter kernels: these are the values of Qwen3-8B, the one model
 # served here.
 # SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
-# vLLM's attention builds one kernel for prompts of 256 tokens or more, and past 512
+# A vLLM pair's attention builds one kernel for prompts of 256 tokens or more, and past 512
 # tokens of context one for each count of segments, 8 to 128, it splits the context
 # into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
-# fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176.
+# fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176. A
+# single vLLM server runs another attention, whose one prefill kernel any of these builds.
 warm() {
     local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
     if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
@@ -195,7 +196,7 @@ warm() {
 }
 # warmed: whether every rank took the prompts of warm: each rank of the one SGLang
 # server or its prefill, by its log, the long one, one again, and new tokens from an
-# even and from an odd place of its free list; and each of both vLLM servers, by its
+# even and from an odd place of its free list; and each vLLM server, by its
 # count of prompt tokens, in one pass: warm's come to 47506 at the first and to 3 more
 # at each later one. A sum over passes could hide a prompt a rank never took. An SGLang
 # prefill takes them at random, not in turn: its rank comes from the bootstrap room,
@@ -224,22 +225,14 @@ warmed() {
     return $rc
 }
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
-if [ "$engine" = sglang ] || (($# == 2)); then
-    for ((i = 0; i < 20; i++)); do
-        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
-            { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
-        ! warmed "$@" || break
-    done
-    ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
-fi
-# The services aiperf starts must be children of its CLI process, which the
-# default start method of Python 3.14 (forkserver) breaks; compass-harness sets
-# fork in a simulated run.
-mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys
-multiprocessing.set_start_method("fork")
-from aiperf.cli import app
-sys.argv[0] = "aiperf"
-app()' >aiperf.log 2>&1
+for ((i = 0; i < 20; i++)); do
+    warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
+        { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
+    ! warmed "$@" || break
+done
+((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
+mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c "$COMPASS_REAL_AIPERF" \
+    "$root/compass_harness/compass_harness/session_ids.py" >aiperf.log 2>&1
 rc=$?
 stop
 for s in "${!pid[@]}"; do

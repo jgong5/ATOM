@@ -27,8 +27,7 @@ The authority starts first, over this adapter's topology:
 
 Then vLLM serves in the same environment, on the simulated worker:
 
-    vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker \
-        --no-enable-extensible-kv-cache
+    vllm serve Qwen/Qwen3-8B --worker-cls compass.engines.vllm.runner.Worker
 
 A trace longer than the model's context, 40960 tokens for Qwen3-8B, also
 takes `--max-model-len` with `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1`.
@@ -57,7 +56,10 @@ sizes the KV cache from its rank's member of the run file's `memory_readings` en
 whose key is this deployment's ([Memory readings](#memory-readings)), by vLLM's own
 arithmetic: `gpu_memory_utilization` of the device's
 memory, less the readings' `peak_torch`, `non_torch` and graph pool, or
-`--kv-cache-memory-bytes` where set. Each step is priced by the step roofline
+`--kv-cache-memory-bytes` where set. That is the capacity an extensible KV cache
+(vLLM's default on ROCm) reserves; it is then sized by vLLM's own
+`measure_kv_cache_bytes` over the memory the readings hold as free after warmup, and
+each rank reports its blocks as a real worker does. Each step is priced by the step roofline
 (`walk.py` reads the model's modules, `project.py` the scheduler output's rows);
 its sampled tokens are all 0. The engine core charges the step on its LP's
 clock once, at the price the output rank's reply carries, whatever the TP
@@ -76,8 +78,7 @@ graph holds runs at its own. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEW
 
 The worker serves one pipeline stage with no context parallelism and no drafter,
 priced by the step roofline alone, one instance or a prefill and a decode one, and
-refuses any other: PP above 1, `cudagraph_mode` `FULL`, speculative decoding, the extensible KV cache
-(vLLM's default on ROCm, turned off by `--no-enable-extensible-kv-cache`), readings
+refuses any other: PP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
 measured on another deployment, named by the fields that differ, a run file whose
 backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
@@ -91,22 +92,23 @@ charge: a list of them, a key other than `key` and `tokenizer`, or an `encode_ba
 
 ## Memory readings
 
-    python -m compass.engines.vllm.measure --gpu 0 --out DIR -- MODEL \
-        --no-enable-extensible-kv-cache
+    python -m compass.engines.vllm.measure --gpu 0 --out DIR -- MODEL
 
 starts `vllm serve` with the arguments after `--` on the rocm-smi GPUs `--gpu` lists,
 one a rank, stops it once it serves, and writes `DIR/readings.json`: the `key` and
 the `members`, one a rank, that a run file's `memory_readings` entry holds. A member
 splits the memory profile vLLM sized its KV cache from; its terms, with the model's
 weights and buffers, sum to what vLLM took off its request before the graph pool, its
-own `cudagraph_pool_bytes`. The command refuses a GPU
+own `cudagraph_pool_bytes`. Under the extensible KV cache a member also holds, as
+`after_warmup`, the terms `measure_kv_cache_bytes` took once the start had warmed up
+and captured its graphs, less the memory requested, and the `granularity` the cache
+grows by. The command refuses a GPU
 another process holds memory of, before the start or after it, a KV cache size vLLM did
-not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback), and the
-extensible KV cache.
+not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback).
 
 The command and the simulated worker also refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
-`memory.py` does not list as leaving the profile alone: `--enable-prompt-embeds`,
+`memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
 until it is listed. Of the `VLLM_*` environment variables only
 `VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS` is checked, in the key.
@@ -115,7 +117,9 @@ The key holds the digest of the model's `config.json`, the widths, vLLM's dtype,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
 aiter, RCCL and torch versions, and without `--enforce-eager` vLLM's compilation mode,
 its compile settings off their defaults, the sizes of its graphs and whether it takes
-its estimate of their pool off the KV cache. A run takes the entry whose key equals its own, so its
+its estimate of their pool off the KV cache. Under the extensible KV cache it also holds
+`max_logprobs` and whether vLLM warms its kernels up, which the warmup follows, so
+readings of a start with that cache and one without never stand for each other. A run takes the entry whose key equals its own, so its
 `machine` names that stack too. Under a KV connector vLLM picks another attention
 backend: readings for a prefill or decode server are measured with
 `--attention-backend ROCM_AITER_UNIFIED_ATTN`.
@@ -124,7 +128,8 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank. Their `config.json`, sha256
+Qwen3-8B at 262144 tokens on one MI308X a rank, `default.json` of a start with no
+other flag. Their `config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 
