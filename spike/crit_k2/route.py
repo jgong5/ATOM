@@ -146,6 +146,42 @@ def savings(J):
     return out
 
 
+def calls_table(name, J):
+    """Each role's calls over the window: how many, how many silent and in how many runs (a run of silent calls
+    merges into one call), the grants it answered itself below a ceiling (local steps) and how many no send
+    followed, and its silent hops' seconds on the critical path; then the authority's serving.
+    """
+    print(
+        f"\n{name}: calls and grants by role over the window ({J['sim']['window']:.0f} sim s)"
+    )
+    print(
+        f"{'role':12s}{'calls':>9s}{'silent':>9s}{'share':>7s}{'runs':>9s}{'mergeable':>10s}{'steps':>9s}"
+        f"{'silent':>9s}{'path s':>8s}"
+    )
+    rows = {}
+    for ph in PHASES:
+        for r, c in J["calls"][ph].items():
+            row = rows.setdefault(r, [0] * 5)
+            for i, f in enumerate(
+                ("calls", "silent", "silent_runs", "steps", "silent_steps")
+            ):
+                row[i] += c.get(f, 0)
+    on = {
+        r: sum(J["silent_on_path"][ph].get(r, [0, 0, 0.0])[2] for ph in PHASES)
+        for r in rows
+    }
+    for r, (n, sil, runs, st, sst) in sorted(rows.items(), key=lambda x: -x[1][0]):
+        print(
+            f"{r:12s}{n:9d}{sil:9d}{sil / max(n, 1):7.0%}{runs:9d}{sil - runs:10d}{st:9d}{sst:9d}{on[r]:8.1f}"
+        )
+    ca, ph_wall = J["ca"], J["wall"]
+    print(
+        f"{'authority':12s} serves {sum(ca['served'].values())} requests, busy "
+        f"{sum(ca['busy'].values()):.1f} s of {ph_wall['window']:.1f} s; on the path "
+        f"{sum(J['path']['window'].get('authority', {}).get(x, 0.0) for x in ('ca_serve', 'ca_queue')):.1f} s"
+    )
+
+
 def main(argv):
     runs = {}
     for a in argv[1:]:
@@ -153,6 +189,8 @@ def main(argv):
         with open(path) as fh:
             runs[name] = json.load(fh)
     S = {k: savings(J) for k, J in runs.items()}
+    for k, J in runs.items():
+        calls_table(k, J)
     print(
         "Measures: on-path seconds taken out (upper bound) and share of the phase's wall, per traced run"
     )
