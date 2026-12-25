@@ -38,15 +38,22 @@ def main(argv):
     )
     ops._spike_measure = ops.measure
     ops.measure = measured  # `ranks.measure` hands it to the spawned child by name
+    if queues := os.environ.get("SPIKE_HW_QUEUES"):
+        timed = ops._measured
+
+        def spawned(*args, **kwargs):
+            # past the graph lookup, which keys the environment, and before the child
+            # that times starts HIP: a child that sets it itself is too late
+            os.environ["GPU_MAX_HW_QUEUES"] = queues
+            return timed(*args, **kwargs)
+
+        ops._measured = spawned
     ops.main(["--in-sequence", *argv[2:]])
 
 
 def measured(*args, **kwargs):
     """`ops.measure` in the child, its graph-order step replaced (`passed`); the spike's records left out of
     what it publishes."""
-    if queues := os.environ.get("SPIKE_HW_QUEUES"):
-        # before HIP starts in this child; the parent keyed the graphs without it
-        os.environ["GPU_MAX_HW_QUEUES"] = queues
     from compass.engines.atom.bench import ops
 
     original = getattr(ops, "_spike_measure", ops.measure)
