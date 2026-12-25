@@ -22,9 +22,10 @@ end or request's timeout. `check_server` refuses the settings a run does not
 simulate, in SGLang's main process before it starts another. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
 answering the run's device from its machine spec, so a simulated run needs no
-driver. An error in `general`, or a registered hook SGLang does not apply, stops
-the process it happens in. Without a run file (`compass.core.runfile.ENV`) both
-return at once and SGLang runs as it would.
+driver; the server's arguments resolve as on that GPU. An error in `general`, or
+a registered hook SGLang does not apply, stops the process it happens in.
+Without a run file (`compass.core.runfile.ENV`) both return at once and SGLang
+runs as it would.
 """
 
 import functools
@@ -96,6 +97,7 @@ def _install() -> None:
     HookRegistry.apply_hooks = _apply_hooks(HookRegistry, targets)
     around = functools.partial(register, HookType.AROUND)
     replace = functools.partial(register, HookType.REPLACE)
+    around("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", _resolve)
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -173,6 +175,17 @@ def _side(run: dict) -> str:
     from sglang.srt.runtime_context import get_disagg
 
     return SIDES[get_disagg().disaggregation_mode]
+
+
+def _resolve(orig, server_args) -> None:
+    """SGLang's arguments, resolved as on the GPU a run models: for the device
+    "cpu" it picks a CPU server's attention backend and graph sizes, and from
+    them another `mem_fraction_static`. The tensors then stay on the host."""
+    from sglang.srt.arg_groups.overrides import declare_resolution
+
+    declare_resolution(server_args, "compass", device="cuda")
+    orig(server_args)
+    declare_resolution(server_args, "compass", device="cpu")
 
 
 def _publish(run: dict):
@@ -644,7 +657,7 @@ def _platform() -> type:
             return memory
 
         def get_default_attention_backend(self) -> str:
-            return "torch_native"
+            return "aiter"
 
     return Platform
 

@@ -9,14 +9,16 @@ KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. One test takes SGLang's own
-`PrefillDelayer`, and skips where SGLang is absent.
+over them as a module no other test sees. Two tests take SGLang's own code, its
+`PrefillDelayer` and its argument resolution, and skip where SGLang is absent.
 """
 
 import dataclasses
 import importlib.util
 import json
 import math
+import os
+import subprocess
 import sys
 import time
 import types
@@ -44,6 +46,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup", "replace"),
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
+    ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
@@ -61,6 +64,7 @@ NAMED = {
         "replace",
     ): "_init_tp_model_worker",
     (M + "prefill_delayer._State.__init__", "around"): "_delay_start",
+    ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"): "_resolve",
     (M + "scheduler.Scheduler.on_idle", "around"): "_on_idle",
     (
         "sglang.srt.entrypoints.http_server._setup_and_run_http_server",
@@ -130,6 +134,41 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+#: Resolves a server's arguments, with an operator's backend and without, as
+#: `launch_server.py` does.
+RESOLVE = """
+import sys
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.arg_groups.overrides import resolved_view
+from sglang.srt.server_args import prepare_server_args
+for backend in ([], ["--attention-backend", "triton"]):
+    args = prepare_server_args([*sys.argv[1:], *backend])
+    args.resolve_once()
+    view = resolved_view(args)
+    graphs = view.cuda_graph_config.decode.max_bs
+    print("resolved", view.attention_backend, view.mem_fraction_static, graphs, view.device)
+"""
+
+
+def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
+    pytest.importorskip("sglang")
+    run = {"engine": "sglang", "bound_s": 600.0, "machine": MACHINE}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    model = ["--model-path", os.environ["COMPASS_TEST_QWEN3_8B"]]
+    out = subprocess.run(
+        [sys.executable, "-c", RESOLVE, *model, "--mem-fraction-static", "0.75"],
+        env=os.environ | {runfile.ENV: str(tmp_path / "run.json")},
+        stdout=subprocess.PIPE,
+        text=True,
+        check=True,
+    )
+    assert [x for x in out.stdout.splitlines() if x.startswith("resolved")] == [
+        "resolved aiter 0.6375 512 cpu",
+        "resolved triton 0.75 512 cpu",
+    ]
 
 
 @pytest.fixture
