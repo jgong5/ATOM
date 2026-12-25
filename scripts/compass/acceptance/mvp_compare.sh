@@ -195,7 +195,7 @@ warm() {
 }
 # warmed: whether every rank took the prompts of warm: each rank of the one SGLang
 # server or its prefill, by its log, the long one, one again, and new tokens from an
-# even and from an odd place of its free list; and each of both vLLM servers, by its
+# even and from an odd place of its free list; and each vLLM server, by its
 # count of prompt tokens, in one pass: warm's come to 47506 at the first and to 3 more
 # at each later one. A sum over passes could hide a prompt a rank never took. An SGLang
 # prefill takes them at random, not in turn: its rank comes from the bootstrap room,
@@ -224,20 +224,22 @@ warmed() {
     return $rc
 }
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
-if [ "$engine" = sglang ] || (($# == 2)); then
-    for ((i = 0; i < 20; i++)); do
-        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
-            { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
-        ! warmed "$@" || break
-    done
-    ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
-fi
+for ((i = 0; i < 20; i++)); do
+    warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
+        { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
+    ! warmed "$@" || break
+done
+((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
 # The services aiperf starts must be children of its CLI process, which the
 # default start method of Python 3.14 (forkserver) breaks; compass-harness sets
-# fork in a simulated run.
-mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys
+# fork in a simulated run. aiperf marks each session's first turn with a digest of
+# its benchmark id: this one is compass_harness.timesource.fixed_uuid4's, so that both
+# sides send the same prompts.
+mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys, uuid
 multiprocessing.set_start_method("fork")
+import aiperf.cli_runner
 from aiperf.cli import app
+aiperf.cli_runner.uuid4 = lambda: uuid.UUID(int=0)
 sys.argv[0] = "aiperf"
 app()' >aiperf.log 2>&1
 rc=$?
