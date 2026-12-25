@@ -182,10 +182,12 @@ warm() {
 # warmed: whether every rank took the prompts of warm: each rank of the one SGLang
 # server or its prefill, by its log, the long one, one again, and new tokens from an
 # even and from an odd place of its free list; and each of both vLLM servers, by its
-# count of prompt tokens, 47506 for all of warm's. An SGLang prefill takes them at random,
-# not in turn: its rank comes from the bootstrap room, which atomesh draws.
+# count of prompt tokens, in one pass: warm's come to 47506 at the first and to 3 more
+# at each later one. A sum over passes could hide a prompt a rank never took. An SGLang
+# prefill takes them at random, not in turn: its rank comes from the bootstrap room,
+# which atomesh draws.
 warmed() {
-    local i
+    local i rc=0
     if [ "$engine" = sglang ]; then
         awk -v ranks="${dps[${servers[0]}]}" -v decoded=$(($# == 1 ? 8 : 0)) '/Prefill batch/ {
             rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : ""
@@ -199,9 +201,13 @@ warmed() {
         return
     fi
     for i in "${!servers[@]}"; do
-        curl -sf -m 10 "http://127.0.0.1:${ports[i]}/metrics" |
-            awk -v ranks="${dps[${servers[i]}]}" '/^vllm:prompt_tokens_total/ { n += $2 >= 47506 } END { exit n < ranks }' || return
+        # Every server is read after every pass, so that a rank's last two lines are one pass apart.
+        curl -sf -m 10 --retry 5 "http://127.0.0.1:${ports[i]}/metrics" | grep '^vllm:prompt_tokens_total' >>"${servers[i]}.tokens" ||
+            { echo "mvp_compare: ${servers[i]} gave no count of prompt tokens, see its log in $dir" >&2; exit 1; }
+        awk -v ranks="${dps[${servers[i]}]}" '{ gain[$1] = $2 - last[$1]; last[$1] = $2; pass[$1]++ }
+            END { for (rank in gain) n += gain[rank] >= 47503 + 3 * pass[rank]; exit n < ranks }' "${servers[i]}.tokens" || rc=1
     done
+    return $rc
 }
 waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
 if [ "$engine" = sglang ] || (($# == 2)); then
