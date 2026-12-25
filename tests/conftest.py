@@ -120,6 +120,11 @@ def pytest_sessionstart(session):
         elif not session.shouldstop:
             # Stops the session even where the test catches the exit.
             session.shouldstop = "SIGTERM"
+            # The gate's slot kills it 60 s after this signal, and the session's end can
+            # take 10 s (below): end a teardown that hangs at 40 s, whatever SIGALRM
+            # handler the test has set.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(40)
             if not os.environ.get("PYTEST_CURRENT_TEST", "").endswith("(teardown)"):
                 # Not a KeyboardInterrupt: unittest runs no cleanup past one.
                 raise SystemExit("SIGTERM")
