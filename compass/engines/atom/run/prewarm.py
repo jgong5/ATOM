@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: MIT
+"""`compass trace prewarm`: earlier simulated runs' step shapes that their store
+holds no op graph at, traced ahead of the next run.
+
+    compass trace prewarm RUN_DIR... [--jobs N]
+
+Each RUN_DIR is the `--out` of an op-graph `compass run` that ended, so it
+holds its run file, its `run.json` and its step records; every RUN_DIR names
+one store, one set of ATOM arguments and one device, and anything else
+refuses. Its shapes are its steps', as the op-level backend prices them
+(`capture.population_shapes`). A shape the store holds a graph at, by the key
+a run's lookup reads (`forward.structure`, `capture.lookup`), is held; each
+other is traced as a run's lookup traces it lazily (`run._trace`): alone, in
+a tracer kept for the process's later shapes, its graphs published in the
+store. With `--jobs N`, N spawned processes trace at once, each its own
+tracer. A graph is keyed by the performance environment it was traced under,
+so this process's must be the one the runs' engine files state. A run after
+the pre-warm still traces lazily each shape the store does not hold.
+
+Prints the shapes, how many the store held and how many were traced, and the
+wall seconds; exits 1, naming each, when a trace failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+
+def _run_file(dirs: list[str]) -> dict:
+    """The run file every directory of `dirs` names its store, ATOM arguments
+    and device by, refusing directories that name two."""
+    from compass.cost.records import RUN_FILE
+    from compass.cost.spec import MachineSpec
+    from compass.engines.atom.run import ATOM_ARGS
+
+    named = {}
+    for d in dirs:
+        run = json.loads((Path(d) / RUN_FILE).read_text())
+        if ATOM_ARGS not in run:
+            raise ValueError(f"{d}'s run file states no ATOM arguments to trace by")
+        arch = MachineSpec.from_mapping(run["machine"]).value("device.arch")
+        named[d] = run["store"], tuple(run[ATOM_ARGS]), arch
+    if len(set(named.values())) > 1:
+        raise ValueError(
+            "the runs name more than one store, ATOM arguments or device: "
+            + "; ".join(f"{d}: {v[0]} on {v[2]}" for d, v in named.items())
+        )
+    return dict(zip(("store", "atom_args", "arch"), named[dirs[0]]))
+
+
+def _env_refusal(dirs: list[str]) -> str | None:
+    """Why this process's performance environment is not the one each run's
+    engine file states (`step_grid.keyed_env`), or None."""
+    from compass.cost.records import stated_engine
+    from compass.engines.atom.run.step_grid import keyed_env
+
+    here = keyed_env()
+    for d in dirs:
+        stated = stated_engine(min((Path(d) / "steps").glob("dp*[0-9].jsonl")))
+        if (env := stated.get("env")) is not None and env != here:
+            moved = sorted(k for k in {*env, *here} if env.get(k) != here.get(k))
+            return f"{d}'s engine ran under another performance environment: {moved}"
+    return None
+
+
+def missing(dirs: list[str], store: str, atom_args, arch: str) -> tuple[list, int]:
+    """The shapes the runs `dirs` stepped at that `store` holds no graph at, in
+    their first step's order, and how many shapes they stepped at; held by the
+    key a run's lookup reads for a step's target, under the config the
+    server resolves on `arch` (`drive.run._config`)."""
+    from compass.cost.artifacts import ArtifactStore
+    from compass.engines.atom.capture.forward import structure
+    from compass.engines.atom.drive.run import _config
+    from compass.pricing.op.capture import lookup, population_shapes
+
+    config = _config(list(atom_args), arch)
+    spec = config.speculative_config
+    drafts = spec.num_speculative_tokens if spec else 0
+    shapes = list(dict.fromkeys(population_shapes(dirs, config.enable_tbo, drafts)))
+    held = ArtifactStore(store)
+
+    def at(shape):
+        return structure(
+            config, shape.phase, True, arch, True, False, None, shape.micro_batch
+        )
+
+    return [s for s in shapes if lookup(held, at(s), str(s)) is None], len(shapes)
+
+
+def _traced(job: tuple) -> str | None:
+    """Trace one shape as a run's lookup does (`run._trace`); why it failed, or
+    None."""
+    from compass.engines.atom.run import _trace
+
+    store, atom_args, arch, shape = job
+    try:
+        _trace(store, list(atom_args), arch, shape)
+    except Exception as failed:  # noqa: BLE001 -- each failure is named
+        return f"{shape}: {type(failed).__name__}: {failed}"
+    return None
+
+
+def main(argv: list[str]) -> None:
+    p = argparse.ArgumentParser(prog="compass trace prewarm", description=__doc__)
+    p.add_argument("runs", nargs="+", help="an ended op-graph `compass run --out`")
+    p.add_argument("--jobs", type=int, default=1, help="processes tracing at once")
+    args = p.parse_args(argv)
+    if args.jobs < 1:
+        p.error("--jobs: at least 1")
+    run = _run_file(args.runs)
+    if why := _env_refusal(args.runs):
+        raise ValueError(why)
+    began = time.monotonic()
+    shapes, total = missing(args.runs, **run)
+    print(
+        f"{total} shapes, {total - len(shapes)} held, {len(shapes)} to trace",
+        flush=True,
+    )
+    jobs = [(run["store"], run["atom_args"], run["arch"], s) for s in shapes]
+    if args.jobs == 1:
+        failed = [why for why in map(_traced, jobs) if why]
+    else:
+        from compass.engines.atom.drive.on_arch import declare
+
+        declare(run["arch"])  # every process spawned below declares it first
+        spawn = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(args.jobs, mp_context=spawn) as pool:
+            failed = [why for why in pool.map(_traced, jobs) if why]
+    print(
+        f"traced {len(shapes) - len(failed)} in {time.monotonic() - began:.0f} s, "
+        f"{len(failed)} failed",
+        flush=True,
+    )
+    for why in failed:
+        print(f"failed: {why}", file=sys.stderr)
+    if failed:
+        raise SystemExit(1)
