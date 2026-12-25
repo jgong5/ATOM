@@ -11,6 +11,11 @@ into the pages.
 **A data change edits the JSON files, never the page.** `build.py` then writes
 them in; a row edited in the page is overwritten by the next build.
 
+`index.EN.json` is data too: it maps each Chinese text of `index.html`'s rows to
+its English. It keeps its entries, and a new or reworded Chinese text gets one of
+its own. `cmp_lang_1225.js` finds a missing one: its English-mode lines count the
+outputs `with Chinese left`, and a `Chinese left in` line names each text.
+
 Every path is an argument. The Python scripts need only the standard library; the
 checks ending in `.js` need node 20.
 
@@ -36,10 +41,15 @@ python3 $H/diff_rows.py /tmp/rows_before dashboard/data/compass --allow index.DA
 python3 $H/build.py dashboard/data/compass dashboard/compass
 node $H/hubv2_harness_1225.js user dashboard/compass/index.html
 node $H/hubv2_harness_1225.js internal dashboard/compass/internal.html
+mkdir -p /tmp/lang && node $H/cmp_lang_1225.js zh/index.html dashboard/compass/index.html /tmp/lang
 ```
 
 Run each check on the page before the update too: a FAIL line the page before
-the update does not print is the update's.
+the update does not print is the update's. `zh/index.html` is the last
+`index.html` before the page took English (LLM-Booster `5862046d97`), the
+Chinese-only page `cmp_lang_1225.js` takes first. After an update its Chinese-mode
+lines differ from that page by the update's own changes; its English-mode lines
+are the ones that find a text missing from `EN`.
 
 ## The switch to the files
 
@@ -58,8 +68,7 @@ stays.
 Each check then prints the same on the built pages (`built/`) as on the pages
 before the switch (`live/`). The one line that differs is `check_v2_equal.py`'s
 byte comparison of `internal.html`'s `DATA`, the row rewritten above; its
-deep-equal line still passes. `cmp_lang_1225.js` compares a page with the last
-`index.html` before the page took English (LLM-Booster `5862046d97`, in `zh/`):
+deep-equal line still passes:
 
 ```bash
 for d in live built; do
