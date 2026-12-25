@@ -35,7 +35,7 @@ def _missing() -> str | None:
 
 if _why := _missing():
     pytest.skip(
-        f"needs agentx-harness 56a0cf70 and compass-harness: {_why}",
+        f"needs agentx-harness 7e1332c4 and compass-harness: {_why}",
         allow_module_level=True,
     )
 
@@ -120,6 +120,7 @@ class Harness:
         self.unstamped: set[int] = set()
         self.undone: set[int] = set()
         self.refused: set[int] = set()
+        self.started: list[int] = []
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         num = int(request.headers["X-Request-ID"])
@@ -206,7 +207,9 @@ class Harness:
             credit_issued_ns=time.time_ns(),
             payload_bytes=b'{"model": "m", "messages": [], "stream": true}',
         )
-        record = await self.client.send_request(info)
+        record = await self.client.send_request(
+            info, transport_start_callback=self.started.append
+        )
         # The hop to the record processor re-validates the record.
         wire = InferenceResultsMessage(service_id="worker_0", record=record)
         return InferenceResultsMessage.model_validate_json(
@@ -252,6 +255,7 @@ def test_aiperf_ttft_and_latency_are_the_stamped_differences(tmp_path, monkeypat
             return h, records, reports
 
     h, records, reports = _run(run())
+    assert len(h.started) == len(SENDS)  # aiperf's other callbacks reach its send
     rows = []
     for num, record in zip(SENDS, records):
         sent, seq = SENDS[num]
@@ -266,6 +270,7 @@ def test_aiperf_ttft_and_latency_are_the_stamped_differences(tmp_path, monkeypat
         assert record.credit_drop_latency is None
         assert record.request_info.credit_issued_ns is None
         assert record.trace_data is None  # no wall timing of the real socket
+        assert record.response_body_eof_perf_ns is None
         assert record.timestamp_ns == _ns(sent)  # the run duration's anchor
     print("\ncredit  sent  first  finish  aiperf TTFT  aiperf latency")
     for row in rows:

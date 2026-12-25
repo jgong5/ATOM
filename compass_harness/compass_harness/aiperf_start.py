@@ -3,19 +3,20 @@
 
 Opt-in by ``ENV`` (``COMPASS_HARNESS_AIPERF_START=<params.json>``); unset, nothing here runs.
 
-aiperf 0.12 issues one instant's credits serially from its timing manager, in
+aiperf issues one instant's credits serially from its timing manager, in
 the order its timers fire: a per-trace idle cap's watchdogs fire in the order
 they were armed, each releasing its trace's pending timers in their order
 (``ReplayBarrierCoordinator._enforce_root_idle_cap``,
 ``LoopScheduler.cap_pending_delay_for_group``), so a capped burst leaves in one
 fixed order, the same in every run of the same inputs. Its sticky router hands
-each credit to a worker: a session's own (or, for a DAG child, its parent's)
-while that entry lives, else the least loaded by credits in flight, then
-sessions, credits sent and last send (``StickyCreditRouter.send_credit``). Each
-worker runs one event loop and serves its credits one after the other before
-their HTTP sends start: a session lookup, and on a miss the retrieval of the
-whole conversation from the dataset's memory map and the session it builds,
-then the payload and its JSON (``Worker._process_credit_with_session``,
+each credit to a worker: a session's own (or its parent's, for a forked child
+and for a spawned one's first turn) while that entry lives, else the least
+loaded by credits in flight, then sessions, credits sent and last send
+(``StickyCreditRouter.send_credit``). Each worker runs one event loop and
+serves its credits one after the other before their HTTP sends start: a session
+lookup, and on a miss the retrieval of the whole conversation from the
+dataset's memory map and the session it builds, then the payload and its JSON
+(``Worker._process_credit_with_session``,
 ``InferenceClient._send_request_to_transport``). ``request_start_ns``, where
 TTFT starts, is stamped just before the send (``AioHttpClient._request``),
 and the body's write keeps the loop busy a while after it.
@@ -31,7 +32,7 @@ router moves nothing), and each worker serves its credits in order:
     cost  = a + b * body MB  (+ c * conversation MB on a session miss), never below 0
 
 With ``miss_yield`` in the parameters (default off), a session miss splits as
-aiperf 0.12 runs it: the worker's session lookup finds none
+aiperf runs it: the worker's session lookup finds none
 (``Worker._process_credit_with_session``) and awaits the conversation from the
 memory-map client, which decodes it in the loop's default executor
 (``MemoryMapClientStore.get_conversation``: ``run_in_executor`` of
@@ -229,6 +230,8 @@ class Sent:
     forks: bool
     #: workers registered in aiperf's router at the send
     workers: int
+    #: a child whose context starts fresh: the router pins it under its own id
+    spawn: bool = False
 
 
 def sent_of(credit, workers: int) -> Sent:
@@ -240,6 +243,7 @@ def sent_of(credit, workers: int) -> Sent:
         bool(credit.is_final_turn),
         bool(credit.has_forks),
         workers,
+        credit.parent_correlation_id is not None and credit.branch_mode == "spawn",
     )
 
 
@@ -258,7 +262,8 @@ class StickyMirror:
         self.sent: list[int] = []
         self.last: list[int] = []
         self._tick = 0
-        #: routing key -> [worker, refcount, parent final seen]
+        #: routing key -> [worker, refcount, parent final seen], one list for a
+        #: session and each forked child registered on it
         self.sticky: dict[str, list] = {}
 
     def _grow(self, workers: int) -> None:
@@ -275,8 +280,8 @@ class StickyMirror:
 
     def route(self, s: Sent) -> int:
         self._grow(max(1, s.workers))
-        key = s.parent or s.correlation
-        entry = self.sticky.get(key)
+        own = self.sticky.get(s.correlation) if s.spawn else None
+        entry = own or self.sticky.get(s.parent or s.correlation)
         if entry is not None:
             w = entry[0]
         else:
@@ -290,28 +295,41 @@ class StickyMirror:
                 ),
             )
             if (not s.final or s.forks) and s.parent is None:
-                entry = self.sticky[key] = [w, 1, False]
-                self.sessions[w] += 1
-        if s.final and s.parent is None:
-            entry = entry or self.sticky.get(key)
+                entry = self._pin(s, w)
+        if s.spawn and own is None and (not s.final or s.forks):
+            own = self._pin(s, w)
+        if s.final and (s.parent is None or s.spawn):
+            entry = own if s.spawn else entry
             if entry is not None:
                 entry[2] = True
                 entry[1] -= 1
                 if entry[1] <= 0 and not s.forks:
-                    self.sticky.pop(key, None)
-                    self.sessions[w] -= 1
+                    self._drop(entry)
         self.in_flight[w] += 1
         self.sent[w] += 1
         self.last[w] = self._next()
         return w
 
+    def _pin(self, s: Sent, w: int) -> list:
+        entry = self.sticky[s.correlation] = [w, 1, False]
+        self.sessions[w] += 1
+        return entry
+
+    def _drop(self, entry: list) -> None:
+        """Forget `entry` under every key it has."""
+        for key in [k for k, e in self.sticky.items() if e is entry]:
+            del self.sticky[key]
+        self.sessions[entry[0]] -= 1
+
     def returned(self, w: int) -> None:
         if self.in_flight[w] > 0:
             self.in_flight[w] -= 1
 
-    def register_child(self, parent: str) -> None:
+    def register_child(self, parent: str, child: str | None = None) -> None:
         if (entry := self.sticky.get(parent)) is not None:
             entry[1] += 1
+            if child:  # so that its own children find the entry
+                self.sticky.setdefault(child, entry)
 
     def release_child(self, parent: str) -> None:
         entry = self.sticky.get(parent)
@@ -319,15 +337,13 @@ class StickyMirror:
             return
         entry[1] -= 1
         if entry[1] <= 0 and entry[2]:
-            self.sticky.pop(parent, None)
-            self.sessions[entry[0]] -= 1
+            self._drop(entry)
 
     def evict_unclaimed(self, parent: str) -> None:
         entry = self.sticky.get(parent)
         if entry is None or not entry[2] or entry[1] > 0:
             return
-        self.sticky.pop(parent, None)
-        self.sessions[entry[0]] -= 1
+        self._drop(entry)
 
 
 class ConversationSizes:

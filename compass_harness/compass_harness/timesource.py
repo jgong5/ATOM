@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MIT
 """Simulated stand-ins for the wall-clock reads aiperf's results depend on.
 
-The package's import hook rebinds ``time`` in the phase lifecycle, the credit
-issuer and the agentic replay strategy to ``SimTime``, and ``uuid4`` in the CLI
-runner to ``fixed_uuid4``. Nothing here imports aiperf: the hook loads this
-module while ``aiperf.timing.phase.runner`` is still importing.
+The package's import hook rebinds ``time`` in the phase lifecycle and the
+agentic replay strategy to ``SimTime``, and ``uuid4`` in the CLI runner to
+``fixed_uuid4``. ``SimTime`` is also the ``MonotonicClock`` of the router and
+of the worker's content stamps. Nothing here imports aiperf: the hook loads
+this module while ``aiperf.timing.phase.runner`` is still importing.
 """
 
 import asyncio
@@ -30,13 +31,18 @@ def sim_ns(seconds: float) -> int:
 
 
 class SimTime:
-    """``time`` for the modules the hook rebinds: only the calls they make."""
+    """``time`` for the modules the hook rebinds, and the clock the credit router
+    hands each phase's lifecycle and issuer: only the calls they make."""
 
     @staticmethod
     def time_ns() -> int:
         return sim_ns(clock().now())
 
-    perf_counter_ns = time_ns
+    perf_counter_ns = now_ns = time_ns
+
+    @staticmethod
+    def wall_ns_at(perf_ns: int) -> int:
+        return perf_ns  # `perf_counter_ns` is on the wall axis already
 
     @staticmethod
     def monotonic() -> float:
