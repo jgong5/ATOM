@@ -21,7 +21,7 @@ card=/sys/bus/pci/devices/$bus
 hwmon=$(echo "$card"/hwmon/hwmon*)
 state() {
     echo "$1 $(hostname -s | tail -c 3) $bus ptl=$(cat "$card/ptl/ptl_enable") format=$(cat "$card/ptl/ptl_format")" \
-        "hbm=$(cat "$card/mem_info_vram_vendor") $(amd-smi metric -g "$GPU" --throttle | grep _ACCUMULATED: | grep -v N/A | tr -d '\n ')"
+        "hbm=$(cat "$card/mem_info_vram_vendor") $(amd-smi metric -g "$GPU" --throttle | grep -oE '[A-Z_]+_ACCUMULATED: [0-9]+' | tr '\n' ' ')"
 }
 state before >"$out/state.txt"
 
