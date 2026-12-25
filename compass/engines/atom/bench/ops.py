@@ -5270,13 +5270,18 @@ def exchange_at(op: dict, ex: list, gathered, largest=None) -> list:
     about what its largest sender sends, not G. Its bytes are those of EP
     times that sender's rows: `largest` where the caller states them, a
     run's step its DP group's most tokens, but never under this rank's; else
-    the most `peers.split` gives a rank of G, as the capture splits it. `ex`
-    for any other leaf or shape."""
+    the most `peers.split` gives a rank of G, as the capture splits it. A
+    leaf that receives fewer rows than G runs a pass on fewer rows than the
+    step's, as the decoder layers a finishing prefill runs on its last
+    window's rows: every rank sends that pass's rows, so a stated `largest`
+    gives way to its own. `ex` for any other leaf or shape."""
     if gathered is None or not op["op"].startswith(MORI):
         return ex
     from compass.pricing.op.capture.peers import split
 
     rows, ep, most = _mori_counts(op)
+    if largest is not None and most < gathered:
+        largest = rows
     if largest is None:  # the peers split the rest evenly
         # a DP group of one, or a capture whose every EP rank sends rank 0's
         # rows (`_mori_rows`): this rank's rows are the most any rank sends

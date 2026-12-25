@@ -189,3 +189,31 @@ def test_measure_ops_coverage_asks_each_rank_at_its_group_s_largest_rank(
     report = bench.coverage(None, None, config, [_record(tmp_path)], POINTS, "gfx950")
 
     assert (report["steps"], report["covered"]) == (DP, DP)
+
+
+def test_a_g_step_s_decoder_tail_exchange_is_priced_at_its_own_rows():
+    # A finishing prefill runs its decoder layers on its last window's 128
+    # rows, every rank alike: the tail's dispatch receives EP x 128 rows, not
+    # the step's G, so its group's largest rank's 4608 tokens do not price it.
+    tail = _point(_dispatch(128), "prefill T=128 B=1 G=1024", 50e3)
+    params = fit.fit(POINTS + [tail])
+    fit.held_out(params)
+    backend = OpGraphBackend(
+        SPEC,
+        lambda *_, **__: _dispatch(128),
+        kv="bf16",
+        dp=DP,
+        ep=EP,
+        price_list=fit.PriceList(params),
+    )
+    step = BatchView(
+        (RequestShape(4608, 4608, False),),
+        moe_routed_rows=4615,
+        group_max_tokens=4608,
+        produces_output=True,
+        dp_rank=1,
+    )
+
+    assert by_name(backend.price(step)) == {
+        f"op.{DISPATCH}.price_list": pytest.approx(50e-6)
+    }
