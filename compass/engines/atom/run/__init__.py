@@ -625,6 +625,7 @@ COMPASS_ONLY = {
         *("read_time", "read_perf_counter", "READERS", "_now_ns"),
         *("read_time_ns", "read_monotonic_ns", "read_perf_counter_ns"),
         *("_ns", "_clock_gettime", "_LP_CLOCKS", "_CPU_CLOCKS"),
+        *("_calendar", "_hook_calendar", "CALENDAR_READS"),
     },
     "../compass/core/zmq_shim.py": {
         *("_Socket", "_ChannelSocket", "_Context", "_AsyncSocket"),

@@ -26,7 +26,7 @@ import functools
 import time
 import time as wall
 from datetime import datetime as wall_datetime
-from time import monotonic, perf_counter
+from time import ctime, monotonic, perf_counter
 
 STARTED = time.time()
 now = time.perf_counter
@@ -95,6 +95,22 @@ def ns_clock():
 
 def cpu_clock():
     return time.process_time()
+
+
+def calendar():
+    return time.ctime()
+
+
+def calendar_import():
+    return ctime(None)
+
+
+def calendar_given():
+    return time.strftime("%Y", time.localtime(0))
+
+
+def calendar_day():
+    return datetime.date.today()
 
 
 def second_import():
@@ -194,7 +210,7 @@ def two_lambdas():
 LISTED = {"scanned.hooked": ("time", "monotonic", "now", "datetime", "wall_datetime")}
 HOOKED = {
     *("mono", "module_attribute", "from_import", "listed_alias", "ns_clock"),
-    *("nested_datetime", "class_datetime"),
+    *("nested_datetime", "class_datetime", "calendar"),
 }
 
 #: An unlisted module: one read the adapter keeps by site, the others not.
@@ -272,6 +288,13 @@ UNHOOKED = [
     ("hooked", "    return perf_counter()", "time.perf_counter", "unlisted_name"),
     ("hooked", "    return later()", "time.monotonic", "alias_at_import"),
     ("hooked", "    return time.process_time()", "time.process_time", "cpu_clock"),
+    ("hooked", "    return ctime(None)", "time.ctime", "calendar_import"),
+    (
+        "hooked",
+        "    return datetime.date.today()",
+        "datetime.date.today",
+        "calendar_day",
+    ),
     ("hooked", "    return wall.monotonic()", "time.monotonic", "second_import"),
     ("hooked", "    return time.monotonic()", "time.monotonic", "local_import"),
     ("hooked", "        t0 = time.monotonic()", "time.monotonic", "A"),
@@ -409,6 +432,18 @@ READS = {
     "started": ("STARTED = time.time()", lambda m, w: m.STARTED),
     "ns_clock": ("    return time.time_ns()", lambda m, w: m.ns_clock() / 10**9),
     "cpu_clock": ("    return time.process_time()", lambda m, w: m.cpu_clock()),
+    "calendar": (
+        "    return time.ctime()",
+        lambda m, w: time.mktime(time.strptime(m.calendar())),
+    ),
+    "calendar_import": (
+        "    return ctime(None)",
+        lambda m, w: time.mktime(time.strptime(m.calendar_import())),
+    ),
+    "calendar_day": (
+        "    return datetime.date.today()",
+        lambda m, w: time.mktime(m.calendar_day().timetuple()),
+    ),
     "class_default": (
         "        def m(self, c=monotonic):",
         lambda m, w: m.class_default(),
@@ -489,6 +524,23 @@ def test_the_installer_hooks_the_reads_the_scan_passes_and_no_other(tree, monkey
         sys.modules.pop("scanned.hooked", None)
         sys.modules.pop("scanned", None)
     assert on_lp_clock == passed == HOOKED
+
+
+@pytest.mark.parametrize(
+    "read, counts",
+    [
+        ("time.strftime('%Y')", True),
+        ("time.strftime('%Y', given)", False),
+        ("time.strftime('%Y', *given)", True),
+        ("time.asctime(given)", False),
+        ("time.gmtime(None)", True),
+        ("time.localtime(given)", False),
+        ("functools.partial(time.strftime, '%Y')", True),
+    ],
+)
+def test_a_calendar_read_counts_unless_it_is_given_a_time(read, counts):
+    source = f"import functools\nimport time\n\n\ndef f(given):\n    return {read}\n"
+    assert bool(clock_scan.ClockScan().scan_source(source, "engine.py")) is counts
 
 
 def test_a_tree_with_only_hooked_reads_prints_zero(tmp_path, adapter, capsys):
