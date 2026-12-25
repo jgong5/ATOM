@@ -35,8 +35,14 @@ from compass.pricing.op.fit import ops as fit_ops
 
 
 def target(width, **kw):
-    """`passed`'s point of the target's decode pass at `width`."""
-    return passed(width, **kw) | {"part": "target"}
+    """`passed`'s point of the target's decode pass at `width`, each kind one
+    unit outside the pass's regions."""
+    point = passed(width, **kw)
+    units = [
+        [kind.removeprefix("op."), k["alone_ns"], *k["sequence_ns"]]
+        for kind, k in point["kinds"].items()
+    ]
+    return point | {"part": "target", "sequence": units, "regions": {}}
 
 
 def test_a_target_decode_prices_its_listed_terms_at_their_ratio_in_sequence():
@@ -88,6 +94,30 @@ def test_fit_ops_keeps_a_target_s_ratios_apart_from_its_drafter_s():
     # A prefill's pass is no decode rung's.
     assert params["in_sequence"] == {str(RUNG): {f"op.{GEMM}": 1.2}}
     assert params["target_in_sequence"] == {str(RUNG): {f"op.{GEMM}": 1.5}}
+
+
+def test_a_target_s_ratios_leave_out_its_regions_and_the_unit_after_each_join():
+    # A GEMM, a region whose longest branch runs the MoE, the add the join
+    # holds up, the MoE once outside the region, and an add of its own.
+    units = [
+        [GEMM, 10.0, 12.0, 12.0],
+        [None, None, 90.0, 84.0],
+        ["aten.add.Tensor", 2.0, 9.0, 9.0],
+        [MOE["op"], 50.0, 60.0, 60.0],
+        ["aten.add.Tensor", 2.0, 3.0, 3.0],
+    ]
+    regions = {f"op.{MOE['op']}": {"alone_ns": 50.0, "sequence_ns": [90.0, 84.0]}}
+    point = target(RUNG) | {"sequence": units, "regions": regions}
+
+    params = fit_ops.fit(points(point))
+
+    # The add after the join holds its wait, which the list's par.sync prices;
+    # the MoE keeps its price, region or not.
+    assert params["target_in_sequence"] == {
+        str(RUNG): {f"op.{GEMM}": 1.2, "op.aten.add.Tensor": 1.5}
+    }
+    # Over the whole pass, as `passed` states its GEMMs.
+    assert params["target_in_sequence_whole"] == {str(RUNG): {f"op.{GEMM}": 1.2}}
 
 
 @pytest.mark.parametrize("shape", [decode(2), prefill(512, 1)])

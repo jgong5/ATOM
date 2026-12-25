@@ -96,8 +96,11 @@ points), a drafter's or its target's, is no family: the params hold, by a
 decode pass's width, each kind's in-sequence over alone ratio
 (`in_sequence`), the drafter's under ``in_sequence`` and the target's under
 ``target_in_sequence``, which a run prices that part's listed decode terms at
-(`op_graph.OpGraphBackend`). A prefill's pass is kept in the store alone: no
-run prices a prefill at a ratio.
+(`op_graph.OpGraphBackend`). The target's are read outside its two-stream
+regions, whose forks and joins the list prices apart (``par.sync``), and
+over its whole pass under ``target_in_sequence_whole``, which no run reads.
+A prefill's pass is kept in the store alone: no run prices a prefill at a
+ratio.
 
 `PriceList` is that reader: a run's first source for each leaf of an
 `op_graph` (`backends.op_graph`).
@@ -577,8 +580,12 @@ def fit(points) -> dict:
         "families": families,
         "left_out": left_out,
     } | {
-        name: in_sequence(held)
-        for name, part in (("in_sequence", "draft"), ("target_in_sequence", "target"))
+        name: in_sequence(held, outside)
+        for name, part, outside in (
+            ("in_sequence", "draft", False),
+            ("target_in_sequence", "target", True),
+            ("target_in_sequence_whole", "target", False),
+        )
         if (
             held := [
                 p
@@ -589,11 +596,15 @@ def fit(points) -> dict:
     }
 
 
-def in_sequence(passes) -> dict[str, dict[str, float]]:
+def in_sequence(passes, outside=False) -> dict[str, dict[str, float]]:
     """By the width of a decode pass, a drafter's or its target's, each kind's
     in-sequence over alone ratio: of its ns in sequence, the median over the
     rounds, over its ns alone, in the pass's `IN_SEQUENCE` point of `passes`,
-    one a width; a kind of no time alone has none."""
+    one a width; a kind of no time alone has none. With `outside`, over its
+    units outside the pass's two-stream regions alone, less the unit right
+    after each join, which in graph order holds the join's wait, and none for
+    a kind a region's longest branch runs: the ratios a list that prices the
+    regions' forks and joins itself scales by, so no term carries both."""
     got: dict[str, dict[str, float]] = {}
     for p in passes:
         width = str(shape_counts(p["shape"])["B"])
@@ -602,11 +613,30 @@ def in_sequence(passes) -> dict[str, dict[str, float]]:
                 f"two in-sequence points of a {p.get('part', 'draft')} decode pass "
                 f"at {p['shape']}"
             )
+        kinds = _outside(p) if outside else p["kinds"]
         got[width] = {
             kind: statistics.median(k["sequence_ns"]) / k["alone_ns"]
-            for kind, k in p["kinds"].items()
+            for kind, k in kinds.items()
             if k["alone_ns"]
         }
+    return got
+
+
+def _outside(point) -> dict[str, dict]:
+    """An `IN_SEQUENCE` point's kinds as `in_sequence` reads them, over its
+    units (``sequence``: kind, ns alone, each round's ns; a `Par` of no kind)
+    outside its regions and not right after a join, less every kind of its
+    regions (``regions``)."""
+    got: dict[str, dict] = {}
+    units = point["sequence"]
+    for i, (kind, alone, *rounds) in enumerate(units):
+        if kind is None or i and units[i - 1][0] is None:
+            continue
+        if (name := f"op.{kind}") in point["regions"]:
+            continue
+        at = got.setdefault(name, {"alone_ns": 0.0, "sequence_ns": [0.0] * len(rounds)})
+        at["alone_ns"] += alone
+        at["sequence_ns"] = [a + b for a, b in zip(at["sequence_ns"], rounds)]
     return got
 
 
