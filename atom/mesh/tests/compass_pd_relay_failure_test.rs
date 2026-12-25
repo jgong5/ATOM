@@ -117,7 +117,7 @@ async fn request_on_a_prefill_registered_late() {
     );
     compass_router::start();
 
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Atom,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
@@ -131,6 +131,7 @@ async fn request_on_a_prefill_registered_late() {
         disable_retries: true,
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();
@@ -374,7 +375,7 @@ async fn request_whose_leg_fails(case: &str) {
     std::env::set_var(LOOKAHEADS_ENV, lookaheads.to_string());
     compass_router::start();
 
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Atom,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
@@ -386,6 +387,7 @@ async fn request_whose_leg_fails(case: &str) {
         disable_retries: true,
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();

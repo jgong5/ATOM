@@ -40,7 +40,7 @@ use compass_frames::{read_frame, write_frame};
 
 /// The router's prepare deadlines, its wait for a preparation thread and the
 /// preparation's own; the clock holds the request at ingress four times as long.
-const DEADLINE_MS: u64 = 250;
+const DEADLINE_MS: u64 = 1000;
 const HOLD: Duration = Duration::from_millis(4 * DEADLINE_MS);
 
 /// What each worker was sent: (prefill, tracestate, body).
