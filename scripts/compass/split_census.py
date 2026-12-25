@@ -65,7 +65,6 @@ BELOW = {
     "drive/aiter_jit": NODE,
     "drive/aiter_jit:builds_since": "compass/pricing/step/step_labels.py",
     "drive/bundle": RECORDS,
-    "drive/clock_pair": RECORDS,
     "drive/gpu": NODE,
     "drive/identity": NODE,
     "drive/jit_cache": NODE,

@@ -26,9 +26,8 @@ from test_parity_record import _config, _Runner
 from test_runner_step_semantics import _drive
 
 from compass.core.carriers import EPOCH_NS
-from compass.cost.records import NAME
+from compass.cost.records import CLOCK_PAIRS, NAME
 from compass.engines.atom import parity
-from compass.engines.atom.drive.clock_pair import FILE
 from compass.engines.atom.report import split
 from compass.engines.atom.runner import overrides
 from compass.engines.atom.runner.overrides import HostDeviceRecurrence
@@ -439,7 +438,7 @@ def _pairs(run, offsets, node="10.0.0.2", error_ns=20_000) -> None:
         | {"error_ns": error_ns}
         for t, o in offsets
     ]
-    (run / FILE).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    (run / CLOCK_PAIRS).write_text("".join(json.dumps(r) + "\n" for r in rows))
 
 
 def test_a_two_node_deployment_joins_each_instance_by_its_nodes_offset(tmp_path):

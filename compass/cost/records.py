@@ -45,6 +45,9 @@ from compass.cost.json_file import read_json, read_jsonl
 #: serves gRPC, each stage of its Session calls (`run.grpc_stamps`).
 TOKENIZER_RECORD, INTAKE_RECORD = "tokenizer.jsonl", "intake.stamps"
 GRPC_RECORD = "grpc.stamps"
+#: The file a gRPC deployment's router writes its stamps to, in the
+#: deployment's directory (atomesh under ``ATOM_COMPASS_ROUTER_STAMPS``).
+ROUTER_RECORD = "router.stamps"
 #: Beside one of those, ``<name>.local`` names the file its lines are in until
 #: the server's stop moves them there (`run._LineFile`).
 LOCAL = ".local"
@@ -545,6 +548,64 @@ def node(url: str) -> str | None:
     except ValueError:  # a name
         return None if host == "localhost" else host
     return None if address.is_loopback or address.is_unspecified else host
+
+
+#: Where a deployment keeps its clock pairs (`deploy.sh` record), as
+#: `compass.tools.drive.clock_pair` writes them.
+CLOCK_PAIRS = "clock_pairs.jsonl"
+
+
+class Offsets:
+    """A node's pairs, as CLOCK_PAIRS holds them: its offset, that node's
+    clock less this one's, at an instant of that node's clock, in seconds;
+    piecewise linear between its pairs and the nearest pair's outside them."""
+
+    def __init__(self, rows: list):
+        """`rows`, each ``(mono_ns, offset_ns, error_ns)``. Each pair is an
+        instant of that node's clock, its `mono_ns` plus its `offset_ns`; of
+        two at or out of that order, as only an exchange's error can put them,
+        the one of smaller error is kept."""
+        kept = []
+        for row in sorted(rows):
+            if kept and row[0] + row[1] <= kept[-1][0] + kept[-1][1]:
+                if row[2] < kept[-1][2]:
+                    kept[-1] = row
+                continue
+            kept.append(row)
+        self.rows = kept
+        self._there = [(m + o) * 1e-9 for m, o, _ in kept]
+
+    def at(self, there_s: float) -> tuple[float, float]:
+        """The offset at `there_s` on that node's clock and its error, in
+        seconds: linear between the pairs either side, whose larger error it
+        takes, and the nearest pair's outside them. Its offset is linear in
+        this node's clock between two pairs, as c2verify's c2split.py takes
+        it, and so in that node's too, between the same two instants."""
+        k = bisect.bisect_right(self._there, there_s)
+        if k in (0, len(self.rows)):
+            _, offset, error = self.rows[min(k, len(self.rows) - 1)]
+            return offset * 1e-9, error * 1e-9
+        (_, a, ea), (_, b, eb) = self.rows[k - 1], self.rows[k]
+        x0, x1 = self._there[k - 1], self._there[k]
+        offset = a * 1e-9 + (there_s - x0) / (x1 - x0) * (b - a) * 1e-9
+        return offset, max(ea, eb) * 1e-9
+
+
+def read_clock_pairs(path) -> dict:
+    """The pairs in the CLOCK_PAIRS file at `path`, an `Offsets` a node."""
+    rows = {}
+    with open(path, "rb") as lines:
+        for n, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                held = json.loads(line)
+                row = (held["mono_ns"], held["offset_ns"], held["error_ns"])
+                name = held["node"]
+            except (ValueError, KeyError, TypeError) as error:
+                raise ValueError(f"{path} line {n} is no clock pair: {error}")
+            rows.setdefault(name, []).append(row)
+    return {name: Offsets(held) for name, held in rows.items()}
 
 
 READY_FILE, LOG_FILE, RUN_JSON, STEPS = "server.json", "server.log", "run.json", "steps"
