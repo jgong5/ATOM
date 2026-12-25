@@ -536,6 +536,7 @@ RUN_SWITCHES = (
     "COMPASS_NIC_MODEL",
     "COMPASS_STORE_OWNER_MODEL",
     "COMPASS_STORE_OWNER_MODEL_FORCE",
+    "COMPASS_STORE_LOAD_FENCE",
 )
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member
@@ -3025,8 +3026,21 @@ def _park_before_dispatch() -> None:
     park stands in for each of them."""
     from atom.model_engine.async_proc import AsyncIOProcManager
     from atom.model_engine.engine_core import DPEngineCoreProc
+    from atom.model_engine.prefill_delayer import PrefillDelayer
 
     call, sync = AsyncIOProcManager.call_func, DPEngineCoreProc._sync_dp_state
+    allow = PrefillDelayer.should_allow_prefill
+
+    @functools.wraps(allow)
+    def paired(self, *args, **kwargs):
+        rt = clock.installed()
+        if self.cpu_group is not None and rt and rt.in_run:
+            # The delayer's all_reduce returns once every member is in it: a
+            # member already there stands parked while a peer's load wait asks
+            # for time alone, and all leave at the latest member's clock.
+            rt.park()
+            rt.parking = True  # until the park before the dispatch
+        return allow(self, *args, **kwargs)
 
     @functools.wraps(call)
     def parking(self, func_name, *args, **kwargs):
@@ -3048,6 +3062,7 @@ def _park_before_dispatch() -> None:
 
     AsyncIOProcManager.call_func = parking
     DPEngineCoreProc._sync_dp_state = synced
+    PrefillDelayer.should_allow_prefill = paired
 
 
 #: The host laws' term (`fit.host.dp_wake`) for the seconds each DP member of

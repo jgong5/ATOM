@@ -1,0 +1,18 @@
+{
+ "window": 630,
+ "load_s": [
+  0.000991,
+  2.2979e-05
+ ],
+ "kernel_s": 0.00049,
+ "fit": {
+  "logs": [
+   "~/agent_team/5384/pair/cal/real/prefill/server.log [OFFLOAD-LOAD-PROF]",
+   "~/agent_team/5384/pair/hi/real/prefill/server.log [OFFLOAD-LOAD-PROF]"
+  ],
+  "loads": 4343,
+  "kept_for_kernel": 4022,
+  "rule": "ungraded #5384 records only: load_s = LAD (IRLS) of total_ms - unpack_ms on chunks; kernel_s = p50 of unpack_ms a window (630 chunks) over the loads under 8 ms a window",
+  "load_rel_err_p50": 0.1
+ }
+}

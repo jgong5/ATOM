@@ -164,13 +164,6 @@ def substitute() -> None:
             )
         # ATOM's DP engine builds the delayer under this switch, after its
         # hooks. Before ATOM's hook is built, which installs the doorbell.
-        if (
-            config.parallel_config.data_parallel_size > 1
-            and envs.ATOM_ENABLE_PREFILL_DELAYER
-        ):
-            store.load_wait = DELAYER_NOTE
-            logger.warning("%s: compass: %s", engine.label, DELAYER_NOTE)
-            return None
         hook = made(engine, config)
         return _clocked_load_wait()(engine, hook.state.dp_size, hold=hook.hold)
 

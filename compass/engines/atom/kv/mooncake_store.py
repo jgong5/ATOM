@@ -130,6 +130,7 @@ import dataclasses
 import functools
 import heapq
 import itertools
+import json
 import logging
 import math
 import os
@@ -785,6 +786,13 @@ class StoreShell:
         self._getfab = None
         self._copying: dict = {}  # job -> its copy on the Board, till answered
         self._fabric_setup(run, me, dp, terms)
+        law = load_fence_law()
+        if law is not None:
+            from compass.engines.atom.kv import connector
+
+            self._lanes = self._fence = FencedLanes(rt, self._ranks, terms, ENTRY, law)
+            connector.DEVICE_WATCHERS.add(self)
+            logger.warning("compass: %s loads on the device stream: %s", ENTRY, law)
         if self._getfab is not None and stage_stream.enabled():
             from compass.engines.atom.kv import fabric
 
@@ -1191,6 +1199,9 @@ class StoreShell:
         `window` (`HostDeviceRecurrence.window`), join the head stage's
         timeline (`stage_stream.StageTimeline`), unless it joined at its
         price."""
+        fence = self.__dict__.get("_fence")
+        if window is not None and fence is not None:
+            fence.timeline.add(*window)
         if window is not None and getattr(self, "_stage", None) is not None:
             if not stage_stream.priced_here():  # else added at its price
                 self._timelines[0].add(*window)
@@ -1761,12 +1772,17 @@ class StoreShell:
                     # F2': the load's bytes over its lane's start and priced
                     # end, as `Lanes` gives them, stretched at the answer.
                     nbytes = (end - first) * self._ranks[k]._chunk_bytes
+                    lease["copy"] = (nbytes, k)  # for a load a worker takes later
                     for job, start, _, _ in started:
                         stop = self._lanes.priced_end(job, start)
                         self._board.add("load", start, stop, nbytes, rank=k)
                         if job is not None:
                             self._copying[job] = ("load", start, stop, nbytes, k)
                 self._post_gets(started)
+                return
+            if self.__dict__.get("_fence") is not None:
+                lease["copy"] = ((end - first) * self._ranks[k]._chunk_bytes, k)
+                self._started_later(self._fence.queue_load(k, req, end - first, lease, []))
                 return
         start, stop = self._lanes.queue(k, kind, req, end - first, lease)
         if lease is not None:
@@ -1792,6 +1808,8 @@ class StoreShell:
             self._stage_run_due()
             return
         self._take_fabric()
+        if self.__dict__.get("_fence") is not None:
+            self._started_later(self._fence.settle())
         for k, kind, req, lease in self._lanes.due():
             rank = self._ranks[k]
             if kind == "save":
@@ -1853,6 +1871,25 @@ class StoreShell:
             at = max(start, rt.now + self._get_s)
             self._getfab.send(("get", (job, self._me, self._dp, counts)), at=at)
 
+    def _started_later(self, started) -> None:
+        """The loads a worker took (`FencedLanes`), or `DeferredLanes` none:
+        each on the engine's `copy_contention.Board` from its start, its
+        window posted to LP fabric, or with none to ask answered at once."""
+        started = collections.deque(started)
+        while started:
+            job, start, keys, lease = started.popleft()
+            lease["start"] = start
+            if job is not None and self._board is not None:
+                nbytes, k = lease["copy"]
+                stop = self._lanes.priced_end(job, start)
+                self._board.add("load", start, stop, nbytes, rank=k)
+                self._copying[job] = ("load", start, stop, nbytes, k)
+            if self._getfab is not None:
+                self._post_gets([(job, start, keys, lease)])
+            elif job is not None:
+                self._copying.pop(job, None)
+                started.extend(self._fence.resolve(job, 0.0))
+
     def _take_fabric(self) -> None:
         """On the step loop: each window LP fabric answered so far holds its
         load ``W - W_cf`` past its priced end, and under F2' its copy on the
@@ -1860,7 +1897,7 @@ class StoreShell:
         if self._getfab is None or threading.current_thread() is not self._rt.owner:
             return
         for _, (job, w, w_cf) in self._getfab.take():
-            self._post_gets(self._lanes.resolve(job, w - w_cf))
+            self._started_later(self._lanes.resolve(job, w - w_cf))
             copy = self._copying.pop(job, None)
             if copy is not None:
                 _, start, stop, _, _ = copy
@@ -2041,7 +2078,9 @@ class StoreShell:
             "connector": self._inner.get_statistics(),
             "copies": self._lanes.copies(),
             "store": dict(self.counts) | {"offers_late_max_s": self.offered_late_s},
-        } | ({"load_wait": self.load_wait} if self.load_wait else {})
+        } | ({"load_wait": self.load_wait} if self.load_wait else {}) | (
+            {"load_fence": dict(self._fence.fences)} if self.__dict__.get("_fence") is not None else {}
+        )
 
     def close(self) -> None:
         if self.__dict__.get("_inert"):
@@ -2144,3 +2183,150 @@ class DeferredLanes:
         heapq.heappush(base._due, (done, order, k, "load", req, lease))
         base._copied[k]["load"]["seconds"] += done - end
         return []
+
+
+#: ``COMPASS_STORE_LOAD_FENCE=<law json>`` (opt-in, under the Store owner model): the loads on `FencedLanes`.
+LOAD_FENCE = "COMPASS_STORE_LOAD_FENCE"
+
+
+def load_fence_law():
+    """`LOAD_FENCE`'s law, checked; None when unset."""
+    path = os.environ.get(LOAD_FENCE)
+    if not path:
+        return None
+    law = json.loads(Path(path).read_text())
+    window, load_s, kernel_s = law["window"], law["load_s"], law["kernel_s"]
+    if not (
+        isinstance(window, int)
+        and window > 0
+        and len(load_s) == 2
+        and all(0.0 <= v < math.inf for v in (*load_s, kernel_s))
+    ):
+        raise ValueError(f"{LOAD_FENCE}={path}: {law!r}")
+    return {"window": window, "load_s": list(load_s), "kernel_s": float(kernel_s)}
+
+
+@dataclasses.dataclass
+class _Fenced:
+    """One load a worker holds (`FencedLanes`): its next window `w`, the
+    seconds `shift` it waited on the stream, `extra` LP fabric's answer."""
+
+    k: int
+    slot: int
+    req: object
+    chunks: int
+    start: float
+    lease: object
+    order: int
+    extra: float | None = None
+    w: int = 0
+    shift: float = 0.0
+
+
+class FencedLanes(DeferredLanes):
+    """`DeferredLanes` whose loads run as ATOM's Store worker runs them: a
+    worker takes a load (``load_workers`` a rank, first come first served) and
+    for each window gets its chunks, then unpacks them with a kernel on the
+    engine's one device stream and waits for it (`STAGES_ON_FORWARD_STREAM`,
+    `fence_submitted_work`): the kernel runs once every forward queued there
+    before it has (`stage_stream.StageTimeline.launched`) and every unpack
+    kernel before it. LP fabric's extra lengthens the load's gets, before its
+    first kernel. Decided on the step loop up to the clock (`settle`): each
+    forward launched by then has joined the timeline (`forward_returned`)."""
+
+    def __init__(self, rt, ranks, terms: dict, name: str, law: dict) -> None:
+        super().__init__(rt, ranks, terms | {"load_s": law["load_s"]}, name)
+        self._window, self._kernel = law["window"], law["kernel_s"]
+        self.timeline = stage_stream.StageTimeline()
+        self._tail = [-math.inf] * len(ranks)
+        self._free = [[0.0] * r.load_workers for r in ranks]
+        self._busy = [[False] * r.load_workers for r in ranks]
+        self._wait = [collections.deque() for _ in ranks]
+        self._run: dict = {}  # job -> _Fenced
+        self.fences = {"kernels": 0, "waited": 0, "waited_s": 0.0, "queued": 0}
+
+    def __bool__(self) -> bool:
+        return bool(self._base) or bool(self._run) or any(self._wait)
+
+    def _windows(self, s: _Fenced) -> int:
+        return -(-s.chunks // self._window)
+
+    def _enqueue(self, s: _Fenced) -> float:
+        """When window `s.w`'s kernel joins the stream."""
+        gets = self._load[s.k][1] * min((s.w + 1) * self._window, s.chunks)
+        return s.start + (s.extra or 0.0) + s.shift + gets + s.w * self._kernel
+
+    def _ends(self, s: _Fenced) -> float:
+        """Its end, were nothing more on the stream ahead of its kernels."""
+        fixed, per_chunk = self._load[s.k]
+        busy = fixed + per_chunk * s.chunks + self._kernel * self._windows(s)
+        return s.start + (s.extra or 0.0) + s.shift + busy
+
+    def queue_load(self, k: int, req, chunks: int, lease, keys) -> list:
+        base, now = self._base, self._rt.read_clock()
+        order = next(base._order)
+        base._copied[k]["load"].update(copies=1, chunks=chunks)
+        if not chunks:
+            heapq.heappush(base._due, (now, order, k, "load", req, lease))
+            return [(None, now, keys, lease)]
+        self._wait[k].append((now, req, chunks, lease, keys, order))
+        started = self._take(k)
+        self.fences["queued"] += not started
+        return started
+
+    def _take(self, k: int) -> list:
+        """Rank `k`'s idle workers take the loads waiting."""
+        started, free, busy = [], self._free[k], self._busy[k]
+        while self._wait[k] and not all(busy):
+            slot = min((i for i, b in enumerate(busy) if not b), key=lambda i: free[i])
+            handoff, req, chunks, lease, keys, order = self._wait[k].popleft()
+            start = max(handoff, free[slot])
+            busy[slot] = True
+            self._base._copied[k]["load"]["waited"] += start - handoff
+            job = next(self._jobs)
+            self._run[job] = _Fenced(k, slot, req, chunks, start, lease, order)
+            started.append((job, start, keys, lease))
+        return started
+
+    def priced_end(self, job, start: float) -> float:
+        return start if job is None else self._ends(self._run[job])
+
+    def resolve(self, job, extra: float) -> list:
+        self._run[job].extra = extra
+        return self.settle()
+
+    def settle(self) -> list:
+        """Decide each answered load's kernels that joined the stream by now,
+        in that order; hand each decided load to `due` at its end; the loads
+        the freed workers take: ``[(job, start, keys, lease)]``."""
+        now, started = self._rt.read_clock(), []
+        while True:
+            ready = [(self._enqueue(s), s.order, job) for job, s in self._run.items() if s.extra is not None]
+            t, _, job = min(ready, default=(math.inf, 0, None))
+            if t > now:
+                break
+            s = self._run[job]
+            at = max(self.timeline.launched(t), self._tail[s.k], t)
+            self._tail[s.k] = at + self._kernel
+            s.shift += at - t
+            s.w += 1
+            self.fences["kernels"] += 1
+            self.fences["waited"] += at > t
+            self.fences["waited_s"] += at - t
+            if s.w < self._windows(s):
+                continue
+            del self._run[job]
+            end = self._ends(s)
+            self._free[s.k][s.slot], self._busy[s.k][s.slot] = end, False
+            self._base._copied[s.k]["load"]["seconds"] += end - s.start
+            heapq.heappush(self._base._due, (end, s.order, s.k, "load", s.req, s.lease))
+            started += self._take(s.k)
+        self.timeline.forget_before(now - 600.0)
+        return started
+
+    def next_end(self, kind: str) -> float:
+        """As `DeferredLanes`: a lower bound for a load not decided yet."""
+        end = self._base.next_end(kind)
+        if kind == "load" and self._run:
+            end = min(end, min(self._ends(s) for s in self._run.values()))
+        return end
