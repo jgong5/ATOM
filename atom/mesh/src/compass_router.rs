@@ -1559,51 +1559,6 @@ mod tests {
         );
     }
 
-    /// A stop's `+inf` grant answers no request: it can come while a released
-    /// message is on its way, and the connection end behind it. The router
-    /// handles that message and those the stop releases, and its run ends.
-    #[tokio::test]
-    async fn a_stop_while_a_message_is_awaited_ends_the_run_after_it() {
-        use super::{ClockClient, Lp};
-        use serde_json::json;
-        use std::collections::{BTreeMap, HashMap};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
-        let http = "traffic->router:http";
-        let lp = Lp::new(HashMap::new(), BTreeMap::new(), None);
-        let clock = async {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            for (asked, reply) in [
-                (true, json!({"kind": "JOINED", "now": 0.0, "seqs": {}})),
-                (true, json!({"kind": "GRANT", "G": 0.5, "released": {http: [[0, 0.5]]}})),
-                (false, json!({"kind": "GRANT", "G": "+inf", "released": {http: [[1, 1.0]]}})),
-            ] {
-                if asked {
-                    let mut body = vec![0; sock.read_u32().await.unwrap() as usize];
-                    sock.read_exact(&mut body).await.unwrap();
-                }
-                let body = reply.to_string();
-                sock.write_u32(body.len() as u32).await.unwrap();
-                sock.write_all(body.as_bytes()).await.unwrap();
-            }
-            sock.shutdown().await.unwrap();
-            // Both are at the router by then.
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            for seq in 0..2 {
-                assert_eq!(lp.hold(http, seq).await.arrival, 0.5 * (seq + 1) as f64);
-            }
-            sock
-        };
-        let served = async {
-            let client = ClockClient::bind(&endpoint, "router").await.unwrap();
-            lp.serve(client).await
-        };
-        let (_sock, served) = tokio::join!(clock, served);
-        served.unwrap();
-    }
-
     #[test]
     fn a_cancel_s_stamp_names_its_channel_after_its_seq() {
         use super::stamp_channel;

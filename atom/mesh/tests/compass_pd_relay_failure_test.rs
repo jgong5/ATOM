@@ -189,7 +189,8 @@ fn a_request_failed_after_its_relay_ends_the_run_naming_it() {
 /// handled too, each under a chunked transfer; `relayed` is on the relay.
 /// `aborted` is `late`, once the clock has refused the run while the router
 /// waits for an event decode never sent, and `aborting` is with that refusal
-/// at the router after the leg has failed. For how, see [`failure`].
+/// at the router after the leg has failed. `stopped` is `aborted` with a stop's
+/// `+inf` grant, and the clock gone after it. For how, see [`failure`].
 const FAILURE: &str = "COMPASS_LEG_FAILURE";
 /// Why the clock refuses the run.
 const ABORT: &str = "frontend-P closed its connection, so the run ends here";
@@ -197,7 +198,7 @@ const ABORT: &str = "frontend-P closed its connection, so the run ends here";
 /// The bytes a frontend fails its request with before it closes the
 /// connection: none (`closed`), a 200 reply cut off mid-body (`cut`), a 500
 /// with no stamp (`error`), or a whole stream with no `[DONE]` (`ended`) or
-/// with one that carries no stamp (`unstamped`).
+/// with one that carries no stamp (`unstamped`); or one that ends well (`whole`).
 fn failure(how: &str) -> String {
     let stream = |events: &str| {
         let length = events.len();
@@ -206,6 +207,10 @@ fn failure(how: &str) -> String {
     match how {
         "ended" => return stream(": compass a=2.0 s=-\ndata: x\n\n"),
         "unstamped" => return stream("data: [DONE]\n\n"),
+        "whole" => {
+            let events = ": compass a=2.0 s=0\ndata: x\n\n: compass a=2.5 s=1\ndata: [DONE]\n\n";
+            return stream(events);
+        }
         "closed" => "",
         "cut" => "HTTP/1.1 200 OK\r\ncontent-length: 64\r\n\r\n{\"kv_",
         "error" => "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 4\r\n\r\nboom",
@@ -281,7 +286,7 @@ async fn request_whose_leg_fails(case: &str) {
     if when != "early" {
         released["frontend-P->router:relay"] = json!([[0, 1.5]]);
     }
-    if when == "aborted" {
+    if when == "aborted" || when == "stopped" {
         released["frontend-D->router:stream"] = json!([[0, 2.0]]);
     }
     if when == "cancelled" {
@@ -291,7 +296,7 @@ async fn request_whose_leg_fails(case: &str) {
     let endpoint = format!("tcp://{}", listener.local_addr().unwrap());
     let [open, handled, never] = [1, 0, 0].map(|n| Arc::new(Semaphore::new(n)));
     let fails = handled.clone();
-    let [aborted, aborting] = ["aborted", "aborting"].map(|w| w == when);
+    let [aborted, aborting, stopped] = ["aborted", "aborting", "stopped"].map(|w| w == when);
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
         let grant = json!({"kind": "GRANT", "G": 3.0, "released": released});
@@ -302,6 +307,13 @@ async fn request_whose_leg_fails(case: &str) {
         let abort = json!({"kind": "REFUSED", "error": "ClockAbort", "reason": ABORT, "table": []});
         if aborted {
             write_frame(&mut sock, abort.clone()).await;
+        } else if stopped {
+            let released = json!({"frontend-D->router:stream": [[1, 2.5]]});
+            let stop = json!({"kind": "GRANT", "G": "+inf", "released": released});
+            write_frame(&mut sock, stop).await;
+            drop(sock);
+            handled.add_permits(1);
+            return;
         } else {
             // The router asks again once all that is released is handled. Nothing
             // more is: the ask waits, and the leg fails.
@@ -506,6 +518,16 @@ fn a_decode_failed_by_the_runs_end_is_not_named() {
             "router LP: the clock refused the request with ClockAbort: {ABORT}; ending the run"
         );
         assert_eq!(why, [abort], "{said}");
+    }
+}
+
+#[test]
+fn a_stop_while_a_decode_event_is_awaited_leaves_its_stream_whole() {
+    let test = "a_stop_while_a_decode_event_is_awaited_leaves_its_stream_whole";
+    if let Some([child]) = ended(test, ["decode stopped whole"]) {
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{said}");
+        assert!(said.contains("answered 200 OK, whole: true"), "{said}");
     }
 }
 
