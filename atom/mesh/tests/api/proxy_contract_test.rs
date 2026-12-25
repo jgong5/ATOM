@@ -28,7 +28,7 @@ async fn a_worker_with_an_unusable_key_fails_over_and_counts_against_that_worker
     use mesh::{
         app_context::AppContext,
         config::{PolicyConfig, RouterConfig},
-        core::{prepare_pool::PreparePoolRuntime, BasicWorkerBuilder, Worker},
+        core::{BasicWorkerBuilder, Worker},
     };
     use std::sync::Arc;
 
@@ -39,7 +39,7 @@ async fn a_worker_with_an_unusable_key_fails_over_and_counts_against_that_worker
     };
     config.retry.initial_backoff_ms = 1;
     config.retry.max_backoff_ms = 1;
-    let _runtime = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
+    let _runtime = multi_api::prepare_runtime(&mut config);
     let context = Arc::new(
         AppContext::from_config(config, 5, _runtime.handle())
             .await
@@ -283,14 +283,12 @@ async fn response_resources_preserve_methods_queries_credentials_and_streaming()
             .await
             .unwrap();
     });
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         dp_aware: true,
         disable_retries: true,
         ..Default::default()
     };
-    let prepare_runtime =
-        mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
-            .unwrap();
+    let prepare_runtime = multi_api::prepare_runtime(&mut config);
     let context = Arc::new(
         AppContext::from_config(config, 5, prepare_runtime.handle())
             .await
@@ -472,10 +470,7 @@ async fn response_resources_preserve_methods_queries_credentials_and_streaming()
 #[tokio::test]
 async fn response_resource_errors_prefer_possible_owners_over_unsupported_routes() {
     use axum::{http::Method, Router};
-    use mesh::{
-        app_context::AppContext, config::RouterConfig, core::prepare_pool::PreparePoolRuntime,
-        core::BasicWorkerBuilder,
-    };
+    use mesh::{app_context::AppContext, config::RouterConfig, core::BasicWorkerBuilder};
     use std::sync::Arc;
 
     async fn serve(status: StatusCode) -> String {
@@ -508,12 +503,11 @@ async fn response_resource_errors_prefer_possible_owners_over_unsupported_routes
             Some("backend_unreachable"),
         ),
     ] {
-        let config = RouterConfig {
+        let mut config = RouterConfig {
             disable_retries: true,
             ..Default::default()
         };
-        let prepare_runtime =
-            PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
+        let prepare_runtime = multi_api::prepare_runtime(&mut config);
         let context = Arc::new(
             AppContext::from_config(config, 5, prepare_runtime.handle())
                 .await
