@@ -595,8 +595,8 @@ class Operators:
     `attention_s` states `COSTS`: a launch's own seconds, a work group's, one's for
     each of its own tiles and each cached tile it reads, one's past its prompt's end,
     in place of the group's and its own tiles', and one's that returns at once.
-    `products_s` lists a layer's products' seconds at each row count from 1. `layers`, `heads` and the card's `dies`, `engines` and `units` are counts.
-    """
+    `products_s` lists a layer's products' seconds at each row count from 1. `layers`,
+    `heads` and the card's `dies`, `engines` and `units` are counts."""
 
     COUNTS = ("layers", "heads", "dies", "engines", "units")
     COSTS = (
@@ -852,9 +852,7 @@ def kda_columns(view: BatchView) -> tuple | None:
     if view.recurrent_state is None:
         return None
     padded = (
-        sum(-r.query_tokens % KDA_CHUNK for r in view.prefill)
-        if view.recurrent_state[0]
-        else 0
+        sum(-r.query_tokens % KDA_CHUNK for r in view.prefill) if view.recurrent_state[0] else 0
     )
     return (*view.recurrent_state, padded / KDA_CHUNK)
 
@@ -893,11 +891,7 @@ def token_bucket(view: BatchView, buckets: tuple[int, ...]) -> int | None:
     `group_needs_eager`. None for a data-parallel view stating no
     `group_max_tokens` at a step it does not run eagerly."""
     split, refused = bool(view.micro_batch_tokens), view.group_needs_eager
-    peak = (
-        sum_tokens(view.requests)
-        if view.moe_routed_rows is None
-        else view.group_max_tokens
-    )
+    peak = sum_tokens(view.requests) if view.moe_routed_rows is None else view.group_max_tokens
     if peak is None and not (split or refused):
         return None
     return token_graph_bucket(buckets, peak or 0, split, refused)
@@ -1103,9 +1097,7 @@ def dummy_view(view: BatchView) -> BatchView:
         draft_bs=None,
         target_bs=None,
         image_tokens=0,
-        recurrent_state=(
-            None if view.recurrent_state is None else (0,) * len(view.recurrent_state)
-        ),
+        recurrent_state=None if view.recurrent_state is None else (0,) * len(view.recurrent_state),
     )
 
 
@@ -1271,9 +1263,7 @@ class StepLinearLaw:
         # (`draft_stage`, fit steps --stage-draft); any other stage runs no drafter (`no_drafter`, `at_stage`).
         self.draft_stage = law.get("draft_stage")
         if self.draft_stage is not None and (
-            type(self.draft_stage) is not int
-            or self.draft_stage < 1
-            or self.draft is None
+            type(self.draft_stage) is not int or self.draft_stage < 1 or self.draft is None
         ):
             raise ValueError(
                 f"the law states draft_stage {self.draft_stage!r}; a pipeline stage past 0 "
@@ -1490,9 +1480,7 @@ class StepLinearBackend(CostBackend):
                     raise self._refuse(batch_view, "no MoE gather rows on this step")
                 counts += (batch_view.moe_routed_rows,)
             if "serial_moe_rows" in vector.features:
-                counts += (
-                    0 if batch_view.micro_batch_tokens else batch_view.moe_routed_rows,
-                )
+                counts += (0 if batch_view.micro_batch_tokens else batch_view.moe_routed_rows,)
             if "cold_peer_rows" in vector.features:
                 cold = cold_peer_rows(batch_view)
                 if cold is None:
