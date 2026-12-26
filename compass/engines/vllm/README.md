@@ -94,7 +94,8 @@ vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot pars
 switch kernels.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
-API server refuses several API servers, a MoE model's DP (its ranks step in
+API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
+HTTP server the adapter hooks), several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
 list of them, a key other than `key` and `tokenizer`, an `encode_batch` or `segment`
@@ -147,7 +148,8 @@ refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass.
+until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass,
+but for a format vLLM has no loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
 off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are

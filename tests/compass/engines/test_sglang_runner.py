@@ -5,14 +5,17 @@
 targets `plugin.general` registers, each with its hook type, its refusal of one
 SGLang does not apply, and the exit an error in it becomes; the refusals of
 `runner.Runner.initialize`; the free memory `Runner.alloc_memory_pool` sizes the
-KV pool from; and the step `runner.Worker` charges on its LP's clock.
+KV pool from; and the step `runner.Worker` charges on its LP's clock, under the
+overlap schedule and without it.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. Two tests take SGLang's own code, its
-`PrefillDelayer` and its argument resolution, and skip where SGLang is absent.
+over them as a module no other test sees. The tests over SGLang's own code, its
+`PrefillDelayer`, its arguments and its overlap loops, skip where SGLang is
+absent.
 """
 
+import contextlib
 import dataclasses
 import importlib.util
 import json
@@ -24,15 +27,16 @@ import time
 import types
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import pytest
 import torch
-from test_sglang_memory import MEMBER, _readings
+from test_sglang_memory import _readings, entry, server_args
 from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
-from compass.engines.sglang import plugin, project
+from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
 
@@ -47,6 +51,11 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
+    ("sglang.srt.utils.device.get_device_capability", "replace"),
+    (
+        "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        "around",
+    ),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -75,6 +84,7 @@ NAMED = {
 #: The SGLang modules `runner` imports.
 SGLANG = (
     "sglang.srt.configs.load_config",
+    "sglang.srt.environ",
     "sglang.srt.layers.logits_processor",
     "sglang.srt.managers.tp_worker",
     "sglang.srt.managers.utils",
@@ -92,6 +102,8 @@ SGLANG = (
 MACHINE = json.loads(
     (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
+#: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
+TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
 
 
 class Registry:
@@ -138,6 +150,28 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
     assert io_struct._USE_PICKLE_IPC is False
 
 
+#: Prints the settings the key of a server started with each set of flags states, and
+#: the names in `memory.IDLE` that are none of SGLang's arguments.
+KEYS = """
+import sys
+import msgspec
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.server_args import ServerArgs, prepare_server_args
+from compass.core import runfile
+from compass.cost.artifacts import machine_platform
+from compass.cost.spec.machine import MachineSpec
+from compass.engines.sglang import memory
+platform = machine_platform(MachineSpec.from_mapping(runfile.spec()["machine"]))
+for flags in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    args.resolve_once()
+    print("key", memory.key(args, platform).values["engine_config"])
+fields = {field.name for field in msgspec.structs.fields(ServerArgs)}
+print("unknown", *memory.IDLE - fields)
+"""
+
+
 #: Resolves a server's arguments, with an operator's backend and without, as
 #: `launch_server.py` does.
 RESOLVE = """
@@ -156,11 +190,16 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
-def _under_a_run(tmp_path, script: str, *args, machine=MACHINE) -> list[str]:
+def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
-    directory and `args`, in a process under a run on `machine`."""
+    directory and `args`, in a process under a run on the committed `machine`."""
     pytest.importorskip("sglang")
-    run = {"engine": "sglang", "bound_s": 600.0, "machine": machine}
+    path = Path(__file__).parents[1] / "machines" / f"{machine}.json"
+    run = {
+        "engine": "sglang",
+        "bound_s": 600.0,
+        "machine": json.loads(path.read_text()),
+    }
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -183,6 +222,32 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
         "resolved triton 0.75 512 cpu",
         "resolved triton 0.75 512 cpu",
     ]
+
+
+def test_a_start_with_flags_that_move_no_reading_takes_the_plain_entry(tmp_path):
+    idle = [
+        "",
+        "--reasoning-parser qwen3 --tool-call-parser qwen --chat-template chatml",
+        "--served-model-name qwen --log-level warning --schedule-policy lpm",
+        "--disable-decode-cuda-graph",
+        "--radix-eviction-policy lfu --base-gpu-id 1 --enable-metrics --random-seed 7",
+    ]
+    stated = {
+        "--dtype float16": {"dtype": "float16"},
+        "--load-format dummy": {"load_format": "dummy"},
+        "--revision main": {"revision": "main"},
+        "--attention-backend triton": {"attention_backend": "triton"},
+        "--trust-remote-code": {"trust_remote_code": True},
+    }
+    out = _under_a_run(tmp_path, KEYS, *idle, *stated)
+
+    plain = json.loads(TP1.read_text())["key"]["engine_config"]
+    keys = [x.removeprefix("key ") for x in out if x.startswith("key ")]
+    assert keys[: len(idle)] == [plain] * len(idle)
+    assert [json.loads(k) for k in keys[len(idle) :]] == [
+        {"engine": "sglang"} | setting for setting in stated.values()
+    ]
+    assert "unknown" in out  # each name `IDLE` holds is one of SGLang's
 
 
 #: Prints the decode graphs the runner prices at on a server with each set of
@@ -262,10 +327,84 @@ print("start fills chunks exactly:", _use_exact_chunk_fill())
 def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     tmp_path, machine, starts
 ):
-    machines = Path(__file__).parents[1] / "machines"
-    machine = json.loads((machines / f"{machine}.json").read_text())
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
+
+
+#: Prints what SGLang runs a linear layer by in the model each set of flags makes
+#: the runner build, or why it makes none, in a process that imports its modules
+#: before the plugins, as a scheduler's does.
+QUANTIZATION = """
+import sys
+from unittest import mock
+import sglang.srt.model_loader.loader
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.server_args import prepare_server_args
+from compass.engines.sglang import runner
+def build(config, load, quant):
+    raise ValueError(type(quant.get_quant_method(ReplicatedLinear(8, 8), "q")).__name__)
+runner._initialize_model = build
+for flags in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    try:
+        args.resolve_once()
+        config = ModelConfig.from_server_args(args)
+        runner.Runner.load_model(mock.Mock(model_config=config))
+    except (NotImplementedError, ValueError) as e:
+        print("start", e)
+"""
+ON_ROCM = " quantization is currently not supported in ROCm."
+
+
+@pytest.mark.parametrize(
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
+    [
+        (
+            "mi355x-node1",
+            # It resolves: the loader then misses the file of a serialized checkpoint.
+            "Cannot find the config file for modelopt_fp8",
+            "UnquantizedLinearMethod",
+            "QuarkLinearMethod",
+        ),
+        (
+            "mi308x-node1",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+        ),
+    ],
+)
+def test_a_quantization_starts_or_is_refused_by_name(
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+):
+    pytest.importorskip("sglang")
+    config = json.loads(
+        Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
+    )
+    for method in ("fp8", "mxfp8"):
+        quant = {"quant_method": method, "activation_scheme": "dynamic"}
+        (tmp_path / method).mkdir()
+        (tmp_path / method / "config.json").write_text(
+            json.dumps(config | {"quantization_config": quant})
+        )
+    starts = {
+        "--quantization w4afp8": "w4afp8" + ON_ROCM,
+        "--quantization modelopt_fp4": "modelopt_fp4" + ON_ROCM,
+        "--quantization modelopt_fp8": modelopt_fp8,
+        "--quantization fp8": "--quantization fp8: SGLang converts the weights to fp8",
+        "--quantization mxfp8": "--quantization mxfp8: SGLang converts the weights to fp8",
+        f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
+        f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
+        "--quantization mxfp4": mxfp4,
+        "--quantization quark_mxfp4": quark_mxfp4,
+    }
+    out = _under_a_run(tmp_path, QUANTIZATION, *starts, machine=machine)
+    out = [x.removeprefix("start ") for x in out if x.startswith("start")]
+    wants = list(starts.values())
+    assert [x[: len(want)] for x, want in zip(out, wants, strict=True)] == wants
 
 
 @pytest.fixture
@@ -405,6 +544,20 @@ def test_a_target_only_another_plugin_registered_is_not_refused(monkeypatch, tmp
     assert registry._patched == {t for t, _ in REGISTERED}
 
 
+def test_a_measuring_start_hooks_the_pool_alone_and_refuses_it_dropped(monkeypatch):
+    target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
+    registry = Registry([target])
+    modules = NS(HookRegistry=registry, HookType=NS(AROUND="around"))
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", modules)
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    monkeypatch.delenv(runfile.ENV, raising=False)
+    monkeypatch.setenv(plugin.MEASURE_ENV, "{}")
+    plugin.general()
+    assert registry.registered == [(target, measure.record, "around")]
+    with pytest.raises(SystemExit, match="alloc_memory_pool"):
+        registry.apply_hooks()
+
+
 def test_without_a_run_apply_hooks_is_sglangs_own(monkeypatch):
     registry = Registry([])
     monkeypatch.setitem(
@@ -486,6 +639,43 @@ def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
         _initialize(runner, monkeypatch, rt=False, tp_rank=1)
 
 
+def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
+    runner, monkeypatch
+):
+    fp32 = [False]
+
+    @contextlib.contextmanager
+    def override(value):
+        fp32.append(value)
+        yield
+        fp32.pop()
+
+    def build(config, *_):
+        # As SGLang's rotary embedding registers its table where it sees no GPU.
+        model, table = nn.Linear(2, 2), torch.empty(8, dtype=torch.float32)
+        model.register_buffer("table", table if fp32[-1] else table.to(config.dtype))
+        return model
+
+    def reserve(model, config):
+        model.table = torch.cat((model.table, model.table[:2]))
+
+    switch = NS(SGLANG_ROPE_CACHE_FP32=NS(override=override))
+    monkeypatch.setattr(runner, "envs", switch)
+    monkeypatch.setattr(
+        runner, "set_default_torch_dtype", lambda dtype: contextlib.nullcontext()
+    )
+    monkeypatch.setattr(runner, "_initialize_model", build)
+    monkeypatch.setattr(runner, "reserve_rope_cache_for_long_sequences", reserve)
+    for name in ("_get_quantization_config", "resolve_sliding_window_size"):
+        monkeypatch.setattr(runner, name, lambda *_: None)
+    r = runner.Runner()
+    r.model_config = NS(dtype=torch.bfloat16)
+    r.load_model()
+    table = r.model.table
+    assert (table.dtype, len(table), table.device.type) == (torch.float32, 10, "meta")
+    assert fp32 == [False]
+
+
 @pytest.mark.parametrize("tp", [1, 2])
 def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     runner, monkeypatch, tp
@@ -511,9 +701,10 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
         received.extend([before, after])
         return NS(max_total_num_tokens=100, max_running_requests=4)
 
-    name = MEMBER.replace("tp0of1", f"tp0of{tp}")
     r = runner.Runner()
-    r.run = {"memory_readings": [{"members": {name: member}}]}
+    r.server_args = server_args(tp_size=tp)
+    carried = [entry(r.server_args, member)]
+    r.run = {"machine": MACHINE, "memory_readings": carried}
     r.machine = runner.MachineSpec.from_mapping(MACHINE)
     # The tree `_readings` takes its weights and buffers from.
     r.model = nn.Linear(4096, 4096, device="meta")
@@ -534,7 +725,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     advanced, viewed = [], []
     rt = NS(now=2.0, advance_to=advanced.append) if on_lp else None
     backend = NS(price=lambda view: viewed.append(view) or NS(seconds=0.25))
-    worker = runner.Worker()
+    worker = runner.Worker(enable_overlap=False)
     worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
     batch = NS(
         forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5, 9], reqs=[1, 2]
@@ -549,15 +740,109 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
         assert advanced == viewed == []
 
 
+def _lp(now: float):
+    """An LP's runtime that grants every time it is asked for."""
+    rt = NS(now=now)
+    rt.advance_to = lambda t: setattr(rt, "now", t)
+    return rt
+
+
+def _launch(worker):
+    """A step of `worker`'s, its result copied as the overlap schedule does."""
+    result = worker.forward_batch_generation(
+        NS(forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5], reqs=[1])
+    )
+    result.copy_done = NS(record=lambda: None, synchronize=lambda: None)
+    result.copy_to_cpu(return_logprob=False)
+    return result.copy_done
+
+
+def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
+    runner, monkeypatch
+):
+    def copy_to_cpu(self, return_logprob):
+        self.copy_done.record()
+
+    result = runner.GenerationBatchResult
+    monkeypatch.setattr(result, "copy_to_cpu", copy_to_cpu, raising=False)
+    rt, seconds = _lp(2.0), iter([0.25, 0.5, 0.0, 1.0])
+    worker = runner.Worker(enable_overlap=True)
+    backend = NS(price=lambda view: NS(seconds=next(seconds)))
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=())
+    first = _launch(worker)
+    assert rt.now == 2.0
+    rt.now = 2.125  # host work the first step outlasts
+    second = _launch(worker)
+    first.synchronize()
+    assert rt.now == 2.25
+    second.synchronize()
+    assert rt.now == 2.75
+    _launch(worker).synchronize()  # a step with no price: nothing to wait for
+    assert rt.now == 2.75
+    rt.now = 4.0  # host work that outlasts the last step
+    last = _launch(worker)
+    last.synchronize()
+    assert rt.now == 5.0
+    rt.now = 6.0
+    last.synchronize()  # a result read after its end
+    assert rt.now == 6.0
+    worker.model_runner.rt = None  # past TP rank 0: SGLang's own event stays
+    _launch(worker).synchronize()
+    assert rt.now == 6.0
+
+
+@pytest.mark.parametrize("loop", ["", "_disagg_prefill", "_disagg_decode"])
+def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
+    scheduler = pytest.importorskip(M + "scheduler").Scheduler
+    from compass.engines.sglang import runner
+
+    rt, host, log = _lp(0.0), iter([0.0, 0.25, 2.0]), []
+    worker = runner.Worker.__new__(runner.Worker)
+    worker.enable_overlap = True
+    backend = NS(price=lambda view: NS(seconds=1.0))
+    worker._model_runner = NS(rt=rt, backend=backend, graphs=())
+    s = mock.MagicMock(gracefully_exit=False, last_batch=None)
+    s.pause_state.paused = False
+    s.should_process_last_batch_early.return_value = False
+    for polls in ("continuous_input", "transfer_wait", "hicache_wait"):
+        getattr(s, f"_is_{polls}_polling_enabled").return_value = False
+    s.ngram_embedding_manager.prepare_for_forward = lambda batch, chunked_req: batch
+    batches = iter([["a"], ["b"], ["c"], None])
+
+    def plan(**kwargs):
+        return NS(running_batch=None, batch_to_run=next(batches))
+
+    s.get_next_batch_to_run = s.get_next_disagg_prefill_batch_to_run = plan
+    s.get_next_disagg_decode_batch_to_run = plan
+
+    def run_batch(batch):
+        rt.now += next(host)
+        log.append(("launch", *batch, rt.now))
+        return _launch(worker)
+
+    def process_batch_result(batch, copy_done):
+        copy_done.synchronize()
+        log.append(("read", *batch, rt.now))
+        s.gracefully_exit = batch == ["c"]
+
+    s.run_batch, s.process_batch_result = run_batch, process_batch_result
+    getattr(scheduler, "event_loop_overlap" + loop)(s)
+    assert log == [
+        ("launch", "a", 0.0),
+        ("launch", "b", 0.25),
+        ("read", "a", 1.0),
+        ("launch", "c", 3.0),  # host work past b's end, at 2.0
+        ("read", "b", 3.0),
+        ("read", "c", 4.0),
+    ]
+
+
 @pytest.mark.parametrize(
     "setup, graphs",
     [
         ({}, [4, 8]),
         ({"backend": "disabled"}, ()),
-        ({"backend": "disabled", "tbo": True}, None),
         ({"unpadded": True}, ()),
-        ({"unpadded": True, "tbo": True}, None),
-        ({"tbo": True}, None),
     ],
 )
 def test_the_runner_keeps_the_graphs_a_decode_pads_to(
@@ -568,13 +853,8 @@ def test_the_runner_keeps_the_graphs_a_decode_pads_to(
         cuda_graph_config=NS(decode=decode),
         disable_cuda_graph_padding=setup.get("unpadded", False),
     )
-    overlap = NS(enable_two_batch_overlap=setup.get("tbo", False))
-    monkeypatch.setattr(runner, "get_exec", lambda: NS(graph=graph, overlap=overlap))
+    monkeypatch.setattr(runner, "get_exec", lambda: NS(graph=graph))
     monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: ([4, 8], []))
     r = runner.Runner()
-    if graphs is None:
-        with pytest.raises(ValueError, match="--enable-two-batch-overlap"):
-            r.init_cuda_graphs()
-        return
     r.init_cuda_graphs()
     assert r.graphs == graphs

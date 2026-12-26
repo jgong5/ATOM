@@ -1,43 +1,95 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The free device memory SGLang's KV pool is sized from, off the memory
-readings member a simulated Qwen3-8B serve runs with: after the load the
-device holds the load residue beside the weights and buffers."""
+"""The free device memory SGLang's KV pool is sized from, off a memory readings
+member: after the load the device holds the load residue beside the weights and
+buffers. The key of an SGLang server's readings, and the member a real start's
+hook writes, over stand-ins for SGLang and its device."""
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace as NS
 
+import msgspec
+import pytest
 import torch
 from torch import nn
 
+from compass.cost.artifacts import Topology, machine_platform, member_name
+from compass.cost.measure import entry as entry_of
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
 from compass.cost.memory.terms import Reading
 from compass.cost.spec.machine import MachineSpec
+from compass.engines.sglang import measure, memory
 from compass.engines.sglang.memory import free_bytes
 
 ROOT = Path(__file__).resolve().parents[3]
 READINGS = ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json"
 MEMBER = "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json"
 MACHINE = ROOT / "tests/compass/machines/mi355x-node1.json"
+SPEC = MachineSpec.from_mapping(json.loads(MACHINE.read_text()))
+#: A directory with a config.json, for a key to digest.
+MODEL = ROOT / "tests/models/deepseek_v41/fixtures"
+
+
+class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
+    """SGLang's own, of a few of its settings, with SGLang's defaults."""
+
+    model_path: str = msgspec.field()
+    dtype: str = "auto"
+    lora_target_modules: list = msgspec.field(default_factory=list)
+    context_length: int | None = None
+    mem_fraction_static: float | None = None
+    max_running_requests: int | None = None
+    reasoning_parser: str | None = None
+    log_level: str = "info"
+    schedule_policy: str = "fcfs"
+    disable_decode_cuda_graph: bool = False
+    tp_size: int = 1
+    dp_size: int = 1
+
+
+def server_args(**given):
+    """SGLang's arguments of a server started with `given`, once resolved."""
+    args = ServerArgs(model_path=str(MODEL), **given)
+    args._raw_input = msgspec.structs.asdict(args)
+    args.dtype, args.mem_fraction_static = "bfloat16", 0.5
+    return args
+
+
+def entry(args, member):
+    """A run file's entry that holds `member` for each rank of `args`'s server."""
+    ranks = Topology(dp=args.dp_size, tp=args.tp_size).ranks()
+    return {
+        "key": memory.key(args, machine_platform(SPEC)).values,
+        "members": {member_name("readings", r, "json"): member for r in ranks},
+    }
 
 
 def _readings():
     member = json.loads(READINGS.read_text())["members"][MEMBER]
-    memory = MemoryReadings.from_member(member, MEMBER)
+    return (member, *_of(MemoryReadings.from_member(member, MEMBER)))
+
+
+def _tree():
     tree = nn.Linear(4096, 4096, device="meta")
     tree.register_buffer("table", torch.empty(1024, device="meta"))
-    model = ModelTerms.from_tree(tree, activations=memory.activations())
+    return tree
+
+
+def _of(memory):
+    model = ModelTerms.from_tree(_tree(), activations=memory.activations())
     readings = device_readings(
-        MachineSpec.from_mapping(json.loads(MACHINE.read_text())),
+        SPEC,
         memory=memory,
         tp_width=1,
         model=model,
         cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
     )
-    return member, model, readings
+    return model, readings
 
 
 def test_the_after_load_free_memory_leaves_out_the_load_residue():
@@ -61,3 +113,70 @@ def test_a_peak_torch_without_a_loaded_term_leaves_out_those_it_carries():
     before, after = free_bytes(readings)
 
     assert after == before - model.weights.nbytes - model.buffers.nbytes
+
+
+def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
+    platform = machine_platform(SPEC)
+    plain = memory.key(server_args(), platform)
+    idle = server_args(
+        context_length=8192,
+        mem_fraction_static=0.75,
+        max_running_requests=4,
+        reasoning_parser="qwen3",
+        log_level="warning",
+        schedule_policy="lpm",
+        disable_decode_cuda_graph=True,
+    )
+    stated = memory.key(server_args(dtype="float16"), platform).values
+
+    assert json.loads(plain.values["engine_config"]) == {"engine": "sglang"}
+    assert memory.key(idle, platform) == plain
+    assert json.loads(stated["engine_config"]) == {
+        "engine": "sglang",
+        "dtype": "float16",
+    }
+
+
+@pytest.mark.parametrize("tp", [1, 2])
+def test_a_measured_member_gives_back_the_two_readings_it_was_taken_from(
+    monkeypatch, tmp_path, tp
+):
+    args, group = server_args(tp_size=tp, mem_fraction_static=0.75), object()
+    capacity, before = int(SPEC.value("device.memory.capacity_bytes")), 191 << 30
+    model = ModelTerms.from_tree(_tree(), activations=None)
+    after = before - model.weights.nbytes - model.buffers.nbytes - (3 << 20)
+
+    def free(device, gpu_id, distributed=False, cpu_group=None):
+        assert (device, gpu_id, distributed, cpu_group) == ("cuda", 0, tp > 1, group)
+        return after / (1 << 30)
+
+    parallel = NS(dp_rank=None, launch_world_size=tp, world_group=NS(cpu_group=group))
+    context = NS(get_parallel=lambda: parallel)
+    monkeypatch.setitem(sys.modules, "sglang.srt.runtime_context", context)
+    device = NS(get_available_gpu_memory=free)
+    monkeypatch.setitem(sys.modules, "sglang.srt.utils.device", device)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda gpu: (0, capacity))
+    told = {"out": str(tmp_path), "platform": machine_platform(SPEC)}
+    monkeypatch.setenv(measure.MEASURE_ENV, json.dumps(told))
+    runner = NS(
+        device="cuda",
+        gpu_id=0,
+        pre_model_load_memory=before / (1 << 30),
+        model=_tree(),
+        server_args=args,
+    )
+    for parallel.tp_rank in range(tp):
+        assert measure.record(lambda *a, **k: (a, k), runner, 1, b=2) == (
+            (runner, 1),
+            {"b": 2},
+        )
+
+    ranks = {f.name: json.loads(f.read_text()) for f in tmp_path.iterdir()}
+    log = tmp_path / "server.log"
+    log.write_text("a start's log")
+    taken = entry_of(ranks, tp, log, lambda *member: None)
+    run = {"machine": json.loads(MACHINE.read_text()), "memory_readings": [taken]}
+    for rank in range(tp):
+        held = memory.rank_readings(run, args, dp_rank=0, tp_rank=rank)
+        assert held.values["capacity_bytes"] == capacity
+        assert free_bytes(_of(held)[1]) == (before, after)
