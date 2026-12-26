@@ -146,6 +146,25 @@ last step's end, and the scheduler reads its result at its own end, so host time
 delays a step only where it outlasts the one before. With
 `--disable-overlap-schedule` each launch returns at its step's end.
 
+A run leaves out the host time of SGLang's own work beyond the tokenizer's calls: each
+scheduler's intake, scheduling, launch and result processing, its passes that run
+nothing or hold a prefill, and the work of the API server, tokenizer manager and
+detokenizer. [Measured](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8098131490)
+on a real TP1 serve of Qwen3-8B on one MI308X card, at 1, 8 and 32 streams of 1000-token
+prompts, each a 221 ms prefill:
+
+- The scheduler spends 2.2 to 2.8 ms a decode and 43 to 56 ms a prefill, nearly all of
+  it while the GPU runs. A run misses the rest: 2.7 ms before an idle server's first
+  token, and 0.2 to 0.3 ms a decode on average.
+- The other processes add about 3.5 ms before that first token, by subtraction. A run
+  charges part of it: the run file's hops and, by the `host` entry's `tokenizer` term,
+  the detokenizer's decodes. No encode is in it, since the prompts were token ids.
+
+A shorter prefill may hide less. A held prefill was not measured, nor was
+`--disable-overlap-schedule`, where no step hides the scheduler's time. With
+`--sleep-on-idle` a real idle server also wakes about 15 us later than one that spins, by a
+[ZMQ loopback probe](https://github.com/jgong5/ATOM/pull/6040#issuecomment-8091871559).
+
 The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
 carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
