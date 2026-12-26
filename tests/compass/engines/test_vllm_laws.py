@@ -177,8 +177,14 @@ def test_the_worker_refuses_laws_it_would_not_charge(
 
 
 @pytest.fixture
-def load(start, runner, monkeypatch):  # noqa: F811 - the fixtures
-    """A worker of `start`'s engine with its model built, on laws of its own key but
+def started(start):  # noqa: F811 - the fixture
+    """The engine's config, made before `runner` stands in for modules it reads."""
+    return start()
+
+
+@pytest.fixture
+def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
+    """A worker of `started`'s engine with its model built, on laws of its own key but
     for the host CPU, changed by `change`."""
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
@@ -188,7 +194,7 @@ def load(start, runner, monkeypatch):  # noqa: F811 - the fixtures
 
     def load(change=lambda run: None):
         worker = runner.Worker()
-        worker.vllm_config, worker.rank = start(), 0
+        worker.vllm_config, worker.rank = started, 0
         worker.model_config = worker.vllm_config.model_config
         worker.model_config.__dict__["hf_text_config"] = NS(hidden_size=8)
         cc = worker.vllm_config.compilation_config
