@@ -169,6 +169,9 @@ def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
     with monkeypatch.context() as env:
         env.setenv(name, value)
         held["key"] = memory.key(args, platform).values
+        one = memory.key(server_args(dp_size=2), platform)
+    alike = one == memory.key(server_args(dp_size=2), platform)
+    assert alike == (not name.startswith("PYTORCH_"))
     run = {"machine": json.loads(MACHINE.read_text()), "memory_readings": [held]}
     with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name}\b(?!,)"):
         memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
@@ -200,11 +203,12 @@ def test_a_start_whose_rccl_settings_a_library_gives_is_refused(monkeypatch, nam
 def test_the_key_states_what_a_configuration_file_sets_past_the_environment(
     monkeypatch, tmp_path
 ):
-    lines = "NCCL_SHM_DISABLE=1\nNCCL_BUFFSIZE=8388608\nNCCL_BUFFSIZE=1\nNCCL_RINGS\n"
-    (tmp_path / ".rccl.conf").write_text(lines)
+    lines = b"NCCL_SHM_DISABLE=1\nNCCL_BUFFSIZE=8388608\nNCCL_BUFFSIZE=1\nNCCL_RINGS\n"
+    (tmp_path / ".rccl.conf").write_bytes(b"# \xff\n" + lines)
     monkeypatch.setattr(pwd, "getpwuid", lambda uid: NS(pw_dir=str(tmp_path)))
     monkeypatch.setenv("NCCL_SHM_DISABLE", "0")
-    held = memory.key(server_args(), machine_platform(SPEC)).values["engine_config"]
+    args = server_args(tp_size=2)
+    held = memory.key(args, machine_platform(SPEC)).values["engine_config"]
     assert json.loads(held) == {"engine": "sglang", "NCCL_BUFFSIZE": "8388608"}
 
 

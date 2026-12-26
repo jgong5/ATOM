@@ -70,17 +70,21 @@ def _content(path: str) -> list[str] | str:
         return "unreadable"
 
 
-def sizing_env(home: str | None, **image: str) -> dict:
+def sizing_env(ranks: int, home: str | None, **image: str) -> dict:
     """The variables of `SIZING` this process's environment, or a configuration
     file of RCCL's, takes off the value they have unset, or off the one the engine
     or its `image` sets, by name; one that names a file, by what the file holds.
-    RCCL looks for the user's configuration file in `home`."""
+    RCCL looks for the user's configuration file in `home`, and its variables size
+    nothing in an engine of one of `ranks`, which connects to none."""
     env = dict(os.environ)
+    if ranks == 1:
+        env = {n: v for n, v in env.items() if n.startswith("PYTORCH_")}
+        return {n: v for n, v in env.items() if v and v != SIZING.get(n, v)}
     # As `initEnvFunc` of RCCL's misc/param.cc: a line sets what nothing before it did.
     user = env.get("NCCL_CONF_FILE") or ("" if home is None else f"{home}/.rccl.conf")
     for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
-        lines = [x for x in Path(file).read_text().splitlines() if "=" in x]
-        env = dict(line.split("=", 1) for line in reversed(lines)) | env
+        lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
+        env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
     if loaded := [n for n in ("NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER") if env.get(n)]:
         raise ValueError(
             f"{', '.join(loaded)}: a library that gives RCCL settings or algorithms, "

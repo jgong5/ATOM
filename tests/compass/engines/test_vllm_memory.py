@@ -90,6 +90,7 @@ def config(
             decode_context_parallel_size=1,
             enable_expert_parallel=False,
             world_size=tp,
+            world_size_across_dp=tp,
         ),
         scheduler_config=settings(max_num_batched_tokens=tokens, max_num_seqs=128),
         compilation_config=settings(
@@ -335,8 +336,6 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(
             {"env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}},
             "engine_config.PYTORCH_CUDA_ALLOC_CONF",
         ),
-        (None, {"env": {"NCCL_BUFFSIZE": "8388608"}}, "engine_config.NCCL_BUFFSIZE"),
-        (None, {"env": {"NCCL_P2P_DISABLE": "1"}}, "engine_config.NCCL_P2P_DISABLE"),
         (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
         (GRAPHS, {"env": {memory.ESTIMATE: "0"}}, "engine_config.cudagraph_estimate"),
         (
@@ -373,7 +372,7 @@ def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
 ):
     topology = tmp_path / "topo.xml"
     topology.write_text("<system/>")
-    (tmp_path / ".rccl.conf").write_text(f"NCCL_TOPO_FILE={topology}\n")
+    (tmp_path / ".rccl.conf").write_bytes(b"# \xff\nNCCL_TOPO_FILE=" + bytes(topology))
     monkeypatch.setenv("HOME", str(tmp_path))
     entry, start = measured(measuring, tmp_path, tp=2), config(tmp_path / "model", tp=2)
     assert taken([entry], start)
@@ -384,7 +383,7 @@ def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
 
 
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
-    entry = measured(measuring, tmp_path)
+    entry = measured(measuring, tmp_path, tp=2)
     engine = json.loads(entry["key"]["engine_config"])
     prefixes = ("comp", "cudagraph", "VLLM_")
     stated = {n: v for n, v in engine.items() if n.startswith(prefixes)}
@@ -393,7 +392,21 @@ def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default
     monkeypatch.setenv("NCCL_BUFFSIZE", "4194304")  # its default
     monkeypatch.setenv("NCCL_P2P_DISABLE", "")  # RCCL reads it as unset
-    assert taken([entry], config(tmp_path / "model"))
+    assert taken([entry], config(tmp_path / "model", tp=2))
+
+
+def test_rccls_variables_refuse_readings_where_the_engine_connects_ranks(
+    measuring, monkeypatch, tmp_path
+):
+    one, two = (measured(measuring, tmp_path, tp=tp) for tp in (1, 2))
+    experts = {"parallel_config.world_size_across_dp": 2}  # of data-parallel ranks
+    monkeypatch.setenv("NCCL_P2P_DISABLE", "1")
+    assert taken([one], config(tmp_path / "model"))
+    for entry, start in ((two, {"tp": 2}), (one, {"changed": experts})):
+        with pytest.raises(
+            ArtifactRefusal, match=r"in engine_config\.NCCL_P2P_DISABLE\."
+        ):
+            taken([entry], config(tmp_path / "model", **start))
 
 
 def simulated(runner, vllm_config, entry):  # noqa: F811

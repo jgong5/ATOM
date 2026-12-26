@@ -78,6 +78,7 @@ FILLED = {
     "resolved_gpu_memory_utilization",
     "static_forward_context",
     "word_embeddings_untied_by_checkpoint",
+    "world_size_across_dp",
 }
 
 

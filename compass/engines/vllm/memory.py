@@ -244,7 +244,9 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "attention_backend": sorted(attention),
         "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
     }
-    engine |= environment(IDLE_ENV) | measure.sizing_env(os.environ.get("HOME"))
+    # Across the DP ranks where vLLM connects them, a mixture of experts'.
+    ranks, home = pc.world_size_across_dp, os.environ.get("HOME")
+    engine |= environment(IDLE_ENV) | measure.sizing_env(ranks, home)
     if not mc.enforce_eager:
         # What a compiled forward holds, and the graph pool, move with these.
         engine["compilation_mode"] = vllm_config.compilation_config.mode.name

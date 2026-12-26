@@ -165,7 +165,7 @@ def key(server_args, platform: dict) -> Key:
     except KeyError:
         home = None
     engine = {"engine": "sglang"} | measure.sizing_env(
-        home, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
+        server_args.tp_size, home, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
     )
     for field in msgspec.structs.fields(type(server_args)):
         default = field.default

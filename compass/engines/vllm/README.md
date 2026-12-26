@@ -165,7 +165,11 @@ A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the valu
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
 holds on the device, or chooses RCCL's connections, set in the environment or in a
 configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
-is checked.
+is checked. RCCL's are stated only of an engine that connects ranks: not at TP1, `--dp 2`
+of a dense model included. One that names a file is stated by what the file holds, and a
+library RCCL would load, `NCCL_ENV_PLUGIN` or `MSCCL_SCHEDULER`, is refused. Take again
+any readings taken with one of `SIZING` set that their key does not name, as keys did not
+at first, and those of one rank whose key names one of RCCL's.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
