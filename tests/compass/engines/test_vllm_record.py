@@ -303,7 +303,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
         step({}),  # with nothing to run, which is no step of the record
         step({"b": 1}, cached=[("b", 6)], finished=["a"]),
         step({"b": 1}, cached=[("b", 7)]),
-        step({"c": 1}, new=[_new("c", 8, computed=7)], reads=True),
+        step({"c": 1}, new=[_new("c", 8, computed=7, num_logprobs=1)], reads=True),
         step({"c": 1}, cached=[("c", 8)]),
         step({"c": 1}, cached=[("c", 9)]),
         # Its launch outlasts the long kernel.
@@ -324,6 +324,8 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     assert device == pytest.approx({0: 0.010, 3: 0.010})
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
     assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8, 11)}
+    # From c's first step on, a request asked for logprobs.
+    assert [s["logprobs"] for s in steps] == [False] * 6 + [True] * 8
     assert steps[6]["read_s"] == pytest.approx(0.05)
     assert steps[12]["evicted_s"] == pytest.approx(0.04)
     assert steps[12]["elapsed_s"] == pytest.approx(0.05)

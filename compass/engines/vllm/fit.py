@@ -115,6 +115,12 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
                     f"{name} DP rank {dp} step {step['step']}: its {', '.join(bad)} is "
                     "not above 0 s, so the record's clocks do not add up"
                 )
+            if step["logprobs"]:
+                raise ValueError(
+                    f"{name} DP rank {dp} step {step['step']}: a request asked for "
+                    "output logprobs, whose work the step law has no term for; record "
+                    "without them"
+                )
             view = BatchView(step["requests"])
             told = {"source": name, "run": run, "requests": []}
             device = step.get("device_s")

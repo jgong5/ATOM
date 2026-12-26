@@ -19,7 +19,7 @@ from torch import nn
 
 import compass.engines
 from compass.cost.resolver import CostRefused
-from compass.cost.shape import BatchView, RequestShape
+from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED, Module, _work
 from compass.engines.sglang import project, walk
@@ -188,11 +188,26 @@ def _extend(reqs, prefix, extend, decoding=(), chunked=None) -> NS:
         extend_lens=list(extend),
         decoding_reqs=list(decoding) or None,
         chunked_req=chunked,
+        return_logprob=False,
     )
 
 
 def _decode(*seq_lens: int) -> NS:
-    return NS(forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=list(seq_lens))
+    return NS(
+        forward_mode=NS(is_decode=lambda: True),
+        seq_lens_cpu=list(seq_lens),
+        return_logprob=False,
+    )
+
+
+def test_a_batch_with_one_asking_request_states_every_rows_logprobs():
+    a, b = _req("a"), _req("b")
+    for batch in (_extend([a, b], [0, 1], [6, 2]), _decode(7, 4)):
+        assert project.batch_view(batch).logprobs is None
+        # SGLang keeps a 0 for the request that does not ask.
+        batch.return_logprob, batch.top_logprobs_nums = True, [0, 5]
+        asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
+        assert project.batch_view(batch).logprobs == asked
 
 
 def test_projection_reads_each_requests_prefix_and_extension():

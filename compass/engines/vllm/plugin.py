@@ -239,6 +239,10 @@ def _frontend(run: dict) -> None:
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
     online.BeamSearchOnlineMixin.beam_search = _no_beam_search
+    if "step_linear" in run:
+        from vllm.v1.engine.async_llm import AsyncLLM
+
+        AsyncLLM.generate = _no_logprobs(AsyncLLM.generate)
 
 
 def _answered(call):
@@ -409,6 +413,22 @@ def _no_beam_search(self, *args, **kwargs) -> None:
         "use_beam_search: the simulated worker returns one token a row and no "
         "other to search over, so send the request without it"
     )
+
+
+def _no_logprobs(generate):
+    """vLLM's `generate`, refusing a request that asks for output logprobs."""
+
+    @functools.wraps(generate)
+    def checked(self, prompt, sampling_params, *args, **kwargs):
+        if sampling_params.num_logprobs is not None:
+            raise ValueError(
+                "logprobs: the run's step_linear law has no term for the GPU work of "
+                "output logprobs, so send the request without them, or price the run "
+                "by the step roofline"
+            )
+        return generate(self, prompt, sampling_params, *args, **kwargs)
+
+    return checked
 
 
 def _engine(run: dict, lp: LpId) -> None:
