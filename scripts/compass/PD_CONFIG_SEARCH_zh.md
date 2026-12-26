@@ -220,7 +220,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |
-| 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
+| 并发 768 及以上的仿真点在最初的发送处结束；aiperf 预热遇到连接被重置，路由日志有 `router LP: the clock refused the request with ClockAbort: traffic->router:http seq ... cannot arrive: traffic's send of it failed with no response: ClientOSError(104, 'Connection reset by peer')` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
 | 运行拒绝，报 `... state 2 stacks, and one run reads one platform` | 两侧的 laws 跑在两个 aiter 构建上，而没有用 `--stack` 指定平台（`compass/engines/atom/drive/runfile.py::spec`） | 指定 `--stack`：每一侧就按自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)） |
 | 真实运行的 prefill 日志在 Store 读取上出现 `error: -800` | Mooncake Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较故障之前的窗口（[第 5 步](#5-相信排序之前)） |
 

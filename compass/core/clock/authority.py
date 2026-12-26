@@ -1140,6 +1140,11 @@ class ClockAuthority:
             self._grant_due()
         )
 
+    @property
+    def channels(self) -> ChannelTable:
+        """The channel table it was built on."""
+        return self._channels
+
     def lp_table(self) -> tuple[LpRow, ...]:
         """Every LP's row, in name order."""
         self._starts.clear()

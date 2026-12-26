@@ -72,6 +72,9 @@
 //! A frontend that a clock refusal stops fails its requests too: each of these
 //! ends the run on that refusal instead, where there is one, and one that
 //! follows a stop's grant ends no run ([`blame`]).
+//! A request whose client's send failed before the router read it never comes:
+//! its client tells the clock, whose refusal, naming its channel and seq, ends
+//! the wait for it ([`Lp::taken`]).
 //!
 //! A dual dispatch sends both legs in the placing turn too, and a failure of
 //! either with no stamp ends the run as a chunked leg's does. Its streamed
@@ -583,7 +586,10 @@ impl Lp {
             .any(|ch| ch.starts_with("router->frontend-D") && kind(ch) == "http")
     }
 
-    /// The hold point that read (`channel`, `seq`), once it has.
+    /// The hold point that read (`channel`, `seq`), once it has. It warns every
+    /// 30 wall seconds and waits on, however slow its send: one its client lost
+    /// ends the run through the clock's refusal, which [`Lp::serve`] waits on
+    /// beside it.
     async fn taken(&self, channel: &str, seq: u64) -> oneshot::Sender<Turn> {
         let key = (channel.to_owned(), seq);
         loop {
@@ -1501,6 +1507,36 @@ mod tests {
         assert!(matches!(plain, Ok(Err(_))));
         assert!(lp.is_err());
         held.abort();
+    }
+
+    /// A request that reaches the router ten minutes after its release, past
+    /// twenty of its 30 s warnings, is still taken: no wall time ends the wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_ten_minutes_late_is_still_taken() {
+        use super::{Lp, Turn};
+        use std::{
+            collections::{BTreeMap, HashMap},
+            sync::Arc,
+            time::Duration,
+        };
+
+        let http = "traffic->router:http";
+        let lp = Arc::new(Lp::new(HashMap::new(), BTreeMap::new(), None));
+        let taken = tokio::spawn({
+            let lp = lp.clone();
+            async move { lp.taken(http, 0).await }
+        });
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        assert!(!taken.is_finished());
+        let held = tokio::spawn(async move { lp.hold(http, 0).await.arrival });
+        let turn = Turn {
+            arrival: 0.5,
+            client: None,
+            back: None,
+            cancelled: false,
+        };
+        assert!(taken.await.unwrap().send(turn).is_ok());
+        assert_eq!(held.await.unwrap(), 0.5);
     }
 
     #[test]
