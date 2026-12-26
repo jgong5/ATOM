@@ -251,8 +251,9 @@ context, each a cost whatever its history's length.
 mixed form, for the steps of an engine that runs eagerly and batches prefill and
 decode rows in one. Its prefill vector is fitted on prefill and mixed steps
 together, its decode steps in two vectors by their row count (`decode_key`), and
-each vector on steps one side of `LONG_CONTEXT`. It takes no other option and no
-drafted sample.
+each vector on steps one side of `LONG_CONTEXT`. No step is dropped as an outlier,
+nor so called warm: where nearly every step has one row, those of more are the
+outliers. It takes no other option and no drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
@@ -3852,11 +3853,16 @@ def _phase(blend, names) -> tuple | None:
 
 
 def _fit_steps(
-    steps: list[list[tuple]], names: list[str], design, protect=None, phase=None
+    steps: list[list[tuple]],
+    names: list[str],
+    design,
+    protect=None,
+    phase=None,
+    drops: bool = True,
 ) -> dict:
     """`_fit_form` of `steps`, each its ranks' `fit` rows, on `design(row)`, the
-    form's features of a row, with `protect`, a step's mark, as `_fit_form`
-    takes it; with `rows`, each step's row at the rank picked.
+    form's features of a row, with `protect`, a step's mark, and `drops` as
+    `_fit_form` takes them; with `rows`, each step's row at the rank picked.
     A rank that ran the step as a dummy forward holds its dummy's row, or none
     (`_groups`)."""
     width = max(map(len, steps))
@@ -3867,7 +3873,7 @@ def _fit_steps(
             x[i, r], real[i, r] = design(row), True
     marks = None if protect is None else np.array([protect(s) for s in steps])
     y = np.array([s[0][3] for s in steps])
-    solved = _fit_form(x, real, y, names, protect=marks, phase=phase)
+    solved = _fit_form(x, real, y, names, drops=drops, protect=marks, phase=phase)
     solved["rows"] = [s[p] for s, p in zip(steps, solved["pick"])]
     return solved
 
@@ -4260,10 +4266,14 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             )
         elif key == "prefill":
             solved = _fit_steps(
-                steps, names, lambda r: r[2], phase=_phase(blend, names)
+                steps,
+                names,
+                lambda r: r[2],
+                phase=_phase(blend, names),
+                drops=form != MIXED_FORM,
             )
         else:
-            solved = _fit_steps(steps, names, lambda r: r[2])
+            solved = _fit_steps(steps, names, lambda r: r[2], drops=form != MIXED_FORM)
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
         if key and _key_rung(key) is not None:
@@ -4841,7 +4851,10 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
                 price = [float(np.dot(c, _counts(vector, routing, *m))) for m in mine]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
-            yield run, name, _band(key, top[0]), top, error
+            band = _band(key, top[0])
+            if form == MIXED_FORM and key == "prefill" and top[1]:
+                band += ", with decode rows"  # else a mixed step's error hides here
+            yield run, name, band, top, error
 
 
 def _row_rungs(rungs, groups=None) -> list:

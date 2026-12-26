@@ -1,0 +1,340 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""vLLM's two laws, fitted from a record the recorder wrote over stand-ins that
+take known times: the fit finds them again, and refuses records that no one law
+holds for."""
+
+import json
+import shutil
+
+import numpy as np
+import pytest
+from test_vllm_record import (  # noqa: F401  # its fixtures among them
+    GpuWorker,
+    recorded,
+    recording,
+    start,
+    step,
+)
+from test_vllm_walk import _new
+
+import compass.engines.vllm
+from compass.cost.artifacts import Kind
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.vllm import fit
+from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_labels import Sample
+
+#: Device seconds per unit of each feature, by vector.
+PREFILL = {
+    "step": 9e-3,
+    "tokens": 4e-6,
+    "query_square": 3e-10,
+    "query_cached": 2e-10,
+    "decode_rows": 5e-5,
+    "decode_context": 6e-8,
+}
+NARROW = {"step": 6e-3, "rows": 1.2e-3, "context": 5e-8}
+WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8}
+#: Host seconds per step, token and row, by kind and segment. A decode's rows are its
+#: tokens, so its fit gives the rows nothing.
+HOST = {
+    "decode": {
+        "E": (3e-3, 2e-5, 0),
+        "W_launch": (2e-2, 4e-5, 0),
+        "W_post": (1e-3, 0, 0),
+    },
+    "prefill": {
+        "E": (4e-3, 1e-7, 3e-5),
+        "W_launch": (5e-3, 1e-7, 2e-5),
+        "W_post": (1e-3, 0, 0),
+    },
+}
+LONG = {41, 42, 43}  # steps past the bound of vLLM's paged attention kernel
+
+
+def _device_s(rows):
+    """The price of a step of `rows`, (tokens, context), worked apart from the
+    law's own counts."""
+    prompts = [(q, c) for q, c in rows if q > 1]
+    held = [c for q, c in rows if q == 1]
+    x, law = (1, len(held), sum(held)), NARROW if len(held) <= 5 else WIDE
+    if prompts:
+        squares = sum(q * q for q, _ in prompts), sum(q * (c - q) for q, c in prompts)
+        x, law = (1, sum(q for q, _ in rows), *squares, *x[1:]), PREFILL
+    return float(np.dot(x, list(law.values())))
+
+
+class Serve(list):
+    """Steps scheduled after their own `E`, of which `recorded` takes 2 ms."""
+
+    def __iter__(self):
+        for so in super().__iter__():
+            self.device.now += so.schedule_s - 0.002
+            yield so
+
+
+@pytest.fixture
+def serve(monkeypatch, start, request):  # noqa: F811
+    """The directory of a record of `n` steps: a prefill, a mixed step, a decode of
+    up to 5 rows and one of more, in turn, or `lone`: decodes of one row but every
+    fifth, of 2 to 5. `off` is what a step takes over its price, by step."""
+    config = start()  # vLLM's own modules load before `recording` stands in for some
+    recorder = request.getfixturevalue("recording")
+
+    def execute_model(self, so):
+        self.device.run(getattr(so, "device_s", 0.01))
+        self.device.now += so.launch_s
+        self.device.blocked += 0.003
+
+    monkeypatch.setattr(GpuWorker, "execute_model", execute_model)
+    monkeypatch.setattr(compass.engines.vllm, "record", recorder.module, raising=False)
+
+    def write(n, lone=False, off=()):
+        rng, steps = np.random.default_rng(1), Serve()
+        steps.device = recorder.device
+        for i in range(n):
+            rows = rng.integers(*[(0, 1), (1, 13), (1, 6), (6, 13)][i % 4])
+            contexts = rng.integers(100, 30000, rows).tolist()
+            chunks = rng.integers(16, 4096, (rng.integers(1, 4) * (i % 4 < 2), 2))
+            chunks, slow = chunks.tolist(), dict(off).get(i, 1)
+            if lone:
+                rows = 1 if i % 5 else 2 + i // 15 % 4
+                chunks, contexts = [], rng.integers(100, 30000, rows).tolist()
+            if i in LONG:
+                contexts, slow = [140000, *contexts], 3
+            took = [(q, q + h) for q, h in chunks] + [(1, c) for c in contexts]
+            new = [_new(f"r{i}_{j}", c, c - q) for j, (q, c) in enumerate(took)]
+            so = step({r.req_id: q for r, (q, _) in zip(new, took)}, new=new)
+            host = HOST["prefill" if chunks else "decode"]
+            x = (1, sum(q for q, _ in took), len(took))
+            so.schedule_s = float(np.dot(host["E"], x))
+            so.launch_s = float(np.dot(host["W_launch"], x)) + 0.003  # 3 ms blocked
+            so.device_s = slow * _device_s(took)
+            steps.append(so)
+        recorded(recorder, config, steps)
+        return recorder.out
+
+    return write
+
+
+def _fit(record, capsys):
+    """Both laws of `record`, what the fit prints, and the rows of its tables."""
+    fit.main([str(record), "--out", str(record / "laws")])
+    law = json.loads((record / "laws/step_linear.json").read_text())
+    host = json.loads((record / "laws/host.json").read_text())
+    printed = capsys.readouterr().out
+    rows = [line.split(" | ") for line in printed.splitlines() if " | " in line]
+    return law, host, printed, rows
+
+
+def _steps(rows, furthest=False):
+    """(why, step, tokens, recorded ms, price in ms) of each step printed as left out,
+    or as `furthest` from its vector."""
+    named = [(r, r[1].rpartition(", step ")) for r in rows if ", step " in r[1]]
+    told = [(r[0], int(at[2]), int(r[2]), *map(float, r[3:])) for r, at in named]
+    return [t for t in told if t[0].startswith("  furthest") == furthest]
+
+
+def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys):
+    record = serve(243)
+    law, host, _, rows = _fit(record, capsys)
+
+    assert law["prefill"]["coefficients"] == pytest.approx(PREFILL, rel=1e-5)
+    for key, known in (("eager", NARROW), ("eager_wide", WIDE)):
+        assert law["decode"][key]["coefficients"] == pytest.approx(known, rel=1e-5)
+    mixed = [(3000, 5000), (1000, 3000), *[(1, 14000)] * 6]
+    view = BatchView(tuple(RequestShape(q, c, decode=q == 1) for q, c in mixed))
+    price = StepLinearBackend(StepLinearLaw(law)).price(view)
+    assert price.seconds == pytest.approx(_device_s(mixed), rel=1e-5)
+    assert all(t.provenance.validated for t in price.terms)
+
+    assert set(host) == {"key", "node", "laws"}
+    for kind, segments in HOST.items():
+        assert host["laws"][kind] == {
+            k: pytest.approx(c, rel=1e-5, abs=1e-10) for k, c in segments.items()
+        }
+    head = json.loads((record / "worker-dp0-0.jsonl").read_text().splitlines()[0])
+    assert law["vllm_key"] == head["keys"][Kind.STEP_LINEAR_LAW.value]
+    assert host["key"] == head["keys"][Kind.HOST_LAWS.value]
+    assert law["node"] == host["node"] == {"host": "n", "cards": [{"bus": "0"}]}
+    assert head["settings"].items() <= law["settings"][str(record)].items()
+    assert law["host_fit"]["prefill"]["E"]["samples"] == 40
+
+    # Steps 42 (held) and 41, 43 ran the other attention kernel.
+    past = "decode eager, past 131072 tokens of context"
+    assert law["cut"][past] == 1 and not law["decode"]["eager"]["long_context"]
+    ((why, at, tokens, recorded, price),) = _steps(rows)
+    assert (why, at) == (past, 42) and 2 <= tokens <= 5
+    assert price > 0 and recorded == pytest.approx(3 * price, abs=0.02)
+    assert [past, "1", *["-66.7%"] * 3] in rows
+    errors = {
+        r[0]: r[2:] for r in rows if r[0].startswith(("prefill t", "decode r", "host "))
+    }
+    assert {f"host {k} {s}" for k in HOST for s in HOST[k]} < set(errors)
+    assert any(b.endswith(", with decode rows") for b in errors)
+    assert {abs(float(e.rstrip("%"))) for r in errors.values() for e in r} == {0.0}
+    # A decode ends with its launch, whose 3 blocked ms are in no law.
+    checked = {r[0]: (int(r[2]), r[4:]) for r in rows if r[0] in HOST}
+    assert checked["decode"] == (0, ["+3.00"] * 3)
+    assert checked["prefill"][0] == 2
+    assert {abs(float(ms)) for ms in checked["prefill"][1]} == {0.0}
+
+
+def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
+    # A few percent off the line, as the rows of a real serve are.
+    off = {0: 1.04, 15: 0.96, 30: 0.96, 45: 1.04}
+    law, host, printed, rows = _fit(serve(60, lone=True, off=off), capsys)
+    eager = law["decode"]["eager"]
+    assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (19, 0)
+    assert eager["coefficients"]["rows"] == pytest.approx(NARROW["rows"], rel=0.2)
+    assert "eager, 19 steps for 3 coefficients:" in printed
+    # The other spans' law, not the one written, gives the cut step's held-out error.
+    ((why, _, _, ms, price),) = _steps(rows)
+    (error,) = [float(r[2].rstrip("%")) for r in rows if r[:2] == [why, "1"]]
+    assert error == pytest.approx(100 * (price / ms - 1), abs=5)
+    assert error != pytest.approx(100 * (price / ms - 1), abs=0.1)
+    # A serve of decodes alone states no host law of prefills.
+    assert set(host["laws"]) == {"decode"}
+
+
+def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
+    # Step 105 is the first held one with a prefill row in its span.
+    law, _, _, rows = _fit(serve(243, off={105: 2}), capsys)
+    assert not any(law["warm_steps"]) and "figures" not in law
+    held = [i for i in range(0, 243, 3) if i % 4 < 2]
+    assert law["prefill"]["fit"]["samples"] == len(held)
+    (_, at, _, ms, price), *others = _steps(rows, furthest=True)
+    assert at == 105 and ms > 1.5 * price
+    # Step 42 is cut, and 105 is of the prefill vector alone.
+    assert not {42, 105} & {step for _, step, *_ in others}
+
+
+def test_a_free_step_near_a_queue_stop_is_out_of_the_host_law_and_named(serve, capsys):
+    record = serve(243)
+    file = record / "worker-dp0-0.jsonl"
+    head, *lines = map(json.loads, file.read_text().splitlines())
+    lines[104]["evicted_s"] = 0.032
+    lines[104]["blocked_s"] -= 1  # so its launch is 1 s longer
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    law, host, _, rows = _fit(record, capsys)
+    assert law["host_fit"]["prefill"]["W_launch"]["samples"] == 39
+    known = pytest.approx(HOST["prefill"]["W_launch"], rel=1e-5, abs=1e-10)
+    assert host["laws"]["prefill"]["W_launch"] == known
+    _, (why, at, _, launch, price) = _steps(rows)
+    assert (why, at) == ("host W_launch, queues stopped 32 ms", 104)
+    assert launch == pytest.approx(price + 1000, abs=0.02)
+
+
+def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):
+    law, _, printed, rows = _fit(serve(40), capsys)
+    assert f"unfitted: {json.dumps(law['unfitted'])}\n" in printed
+    left = _steps(rows)
+    assert [(why, at) for why, at, *_ in left] == [
+        (f"{v}, {law['unfitted'][v]}", at)
+        for at in range(3, 31, 3)
+        if (v := {2: "eager", 3: "eager_wide"}.get(at % 4))
+    ]
+    assert all(np.isnan(price) for *_, price in left)
+
+
+@pytest.mark.parametrize(
+    "file, change, message",
+    [
+        ("worker-dp0-0.jsonl", ("sha256:a", "sha256:b"), "keys differ in image,"),
+        ("node.json", ('"n"', '"m"'), "nodes differ in host,"),
+        ("node.json", ('"bus": "0"', '"bus": "1"'), "nodes differ in cards,"),
+    ],
+)
+def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
+    record = serve(4)
+    other = record / "other"
+    other.mkdir()
+    for name in fit.FILES:
+        shutil.copy(record / name, other)
+    (other / file).write_text((other / file).read_text().replace(*change))
+    with pytest.raises(ValueError, match=message):
+        fit.main([str(record), str(other), "--out", str(record / "laws")])
+    assert not (record / "laws").exists()
+
+
+def test_serves_of_one_card_state_each_ones_clock():
+    def record(mhz):
+        node = {"host": "n", "cards": [{"bus": "0", "core_mhz": mhz}]}
+        return {"keys": {}, "node": node}
+
+    node = fit._one_node({"a": record(1400.0), "b": record(1800.0)})
+    assert node["cards"] == [{"bus": "0", "core_mhz": [1400.0, 1800.0]}]
+
+
+def test_an_input_that_gives_no_law_is_refused_by_name(serve, capsys):
+    record = serve(2)
+    out = str(record / "laws")
+    for argv, message in (
+        ([str(record), "--out", str(record)], "exists; name a new directory"),
+        ([str(record / "none"), "--out", out], "holds no node.json, engine-dp0.jsonl"),
+        ([str(record), str(record), "--out", out], "a RECORD is named twice"),
+        ([str(record), "--out", out], "no free step's E"),
+    ):
+        with pytest.raises(SystemExit):
+            fit.main(argv)
+        assert message in capsys.readouterr().err
+
+
+def test_a_serve_too_short_for_any_vector_is_refused(serve, capsys):
+    record = serve(24)
+    with pytest.raises(SystemExit):
+        fit.main([str(record), "--out", str(record / "laws")])
+    assert "no vector of the step law is fitted" in capsys.readouterr().err
+
+
+def test_a_host_time_not_above_zero_is_refused():
+    step = {"dp": 0, "step": 7, "requests": (), "E": 1e-3, "W_launch": 0.0}
+    with pytest.raises(ValueError, match="step 7: its W_launch is not above 0 s"):
+        list(fit._ranks("r", {"steps": [step]}))
+
+
+def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival():
+    hull = {"equal": {"rows": 1, "context": 9}, "facets": []}
+    vector = {"coefficients": {"step": 6.0, "rows": 0.0, "context": 0.0}, "hull": hull}
+    law = {"provenance": "by hand", "form": "mixed"}
+    law["decode"] = {"eager": {**vector, "long_context": False}}
+    host = {"decode": {"E": (3, 0, 0), "W_launch": (20, 0, 0), "W_post": (1, 0, 0)}}
+    host["prefill"], sides = {}, {"decode eager": False}
+    requests = (RequestShape(1, 9, decode=True),)
+
+    def check(arrived, read_s=0, evicted_s=0, sides=sides):
+        steps = [{"now": now, "read_s": 0, "evicted_s": 0} for now in (0, 1, 2)]
+        for i, s in enumerate(steps):
+            s |= {"dp": 0, "step": i, "requests": requests}
+        steps[0] |= {"device_s": 6, "launch_end": 20, "arrived": arrived}
+        steps[2] |= {"read_s": read_s, "evicted_s": evicted_s, "elapsed_s": 7}
+        ranks = fit._ranks("r", {"steps": steps})
+        return fit.elapsed(ranks, law, host, sides)["decode"]
+
+    # Launches end at 20, 40 and 60. A device free at 21 waits for each.
+    assert check(arrived=21) == [(7, 20)]
+    # One free at 100 runs both behind their launches, back to back.
+    assert check(arrived=100) == [(7, 6)]
+    # The free step's KV reads, from 40 to 90, come before its launch.
+    assert check(arrived=21, read_s=50) == [(7, 70)]
+    assert check(arrived=21, evicted_s=0.01) == [None]
+    assert check(arrived=21, sides={}) == [None]
+    host["decode"] = {}
+    assert check(arrived=21) == [None]
+
+
+def test_a_held_out_spans_host_errors_are_under_the_law_of_the_others():
+    samples = []
+    for run, slow in (("a", 1), ("b", 2)):
+        for i in range(20):
+            rows = i % 7 + 1
+            view = BatchView((RequestShape(1, 9, decode=True),) * rows)
+            host = {k: slow * (1e-3 + 1e-4 * rows) for k in fit.SEGMENTS}
+            told = {"source": "r", "run": run, "requests": []}
+            samples.append(Sample(i, 0, view, None, None, host, False, told))
+    errors = fit.fit_host(samples)[2]
+    assert set(errors) == {f"host decode {k}" for k in fit.SEGMENTS}
+    for e in errors.values():
+        assert e == pytest.approx([1.0] * 20 + [-0.5] * 20)
