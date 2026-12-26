@@ -129,7 +129,9 @@ def test_a_wider_stability_margin_reruns_its_cell_simulating_nothing_again(
 
     assert before["levels"] == [] and len(before["simulated"]) == 2
     assert after["levels"] == [3] and ran == []
-    assert after["rounds"] == [[["TP1-TP1-2p1d-c8", "level 3, N*"]]]
+    assert after["rounds"] == [
+        [["TP1-TP1-2p1d-c8", "level 3, N*, the estimate's three"]]
+    ]
     assert {o["why"] for o in after["not_simulated"]} == {
         "past 1 + s, 2.00: prefill working set 3.70"
     }
