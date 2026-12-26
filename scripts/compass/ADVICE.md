@@ -777,12 +777,16 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   open there may still meet it: the walk tried each level's untried sides
   first, not every deployment.
 - **No GPU limit.** `gpus` and `nodes` are required, so a search with no limit
-  takes a budget of whole nodes and widens it until no larger one can win: once
-  the cell's largest level reads `skipped` by the closed-loop bound, which falls
-  as G grows, no larger G can beat B\*. Until it does, double both and search into
-  a new OUT, as another budget is another space. Where neither bound holds (*The
-  bounds*, above), or the walk stops at its ceiling with a deployment open, the
-  best found is not proven.
+  takes a budget of whole nodes and widens it until no larger one can win. The
+  closed-loop bound falls as G grows, so once the step linear cell's largest
+  level reads `skipped` with no `, unproven` after it, no larger G can beat B\*.
+  A skip ending `, unproven` proves nothing, nor does the step roofline cell's,
+  whose B\* is not the laws'. Until such a skip, double both and search the wider
+  space into a new OUT, after its own step roofline search into a new ROOF_OUT,
+  as another budget is another space. Below c = 64, or under another client than
+  the margins' (*The bounds*, above), no level is ever skipped, so widening never
+  ends: the user names the largest budget, and its best found is not proven.
+  Nor is it where the walk stops at its ceiling with a deployment open.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
   metric: each pair's inputs and judged rows, the levels, each round's
   points and why, each simulated deployment's layouts, counts, GPUs of the
@@ -859,8 +863,10 @@ which takes it through these steps in order, and keeps these rules:
 5. Report the result table as printed, each point with its SLO mark, with no
    judgement of its own. Of listed configurations it picks none: the user
    chooses. Of a budget search it recommends the cell's last line under step
-   linear laws, the best found, and says which layouts stayed open. A step
-   roofline result is an ideal-case reference, never the recommendation.
+   linear laws, the best found, and says which layouts stayed open; where none
+   meets the SLO, that line names the lowest TTFT p90, which is no
+   recommendation. A step roofline result is an ideal-case reference, never the
+   recommendation.
 
 ## Traps
 

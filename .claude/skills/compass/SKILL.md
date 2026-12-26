@@ -1,14 +1,14 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
+description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and, but for a search, asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
 ---
 
 # compass
 
 This skill is where an agent enters Compass. It takes the user's ask to one route, asks
-which backend prices the steps, and hands over to the route's guide or skill, which owns
-every command. Where this skill and a guide or the code disagree, the guide and the code
-win: say so to the user.
+which backend prices the steps (a search aside), and hands over to the route's guide or
+skill, which owns every command. Where this skill and a guide or the code disagree, the
+guide and the code win: say so to the user.
 
 ## What Compass is
 
@@ -23,10 +23,10 @@ win: say so to the user.
 
 ## The backend: asked, never picked
 
-Ask the user which backend prices the steps, with this table, and start nothing before the
-answer; when the user names one, confirm it. In the same reply, show the GPU work each
-backend takes for this ask: each command in its guide's form, the values still open as
-placeholders, with the cards it takes and its time (Rule 2).
+Ask the user which backend prices the steps, but for a search (below), with this table,
+and start nothing before the answer; when the user names one, confirm it. In the same
+reply, show the GPU work each backend takes for this ask: each command in its guide's
+form, the values still open as placeholders, with the cards it takes and its time (Rule 2).
 
 | Backend | Prices each step from | GPU before the first simulation | What its result may claim |
 |---|---|---|---|

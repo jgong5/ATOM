@@ -33,7 +33,7 @@ disagree, the guide and the code win: say so to the user.
    and every departure from the recipe are the user's; in scenario 1 so are the shapes and each
    side's parallel layout. A value the user has not given stays a question, even where a
    template holds one. In scenarios 2 and 3 the layouts and the counts are the search's: do not
-   ask for them, and never narrow the search without the user.
+   ask for them, and never narrow the search without the user's yes.
 2. **No GPU work without the user's yes.** Show each command with the cards it takes and its
    time: as printed, `unknown` where it prints so, or the complete case's, said to be that
    case's. On a yes, start it in the background and do not wait; on pit2 it holds a gpool
@@ -48,6 +48,8 @@ disagree, the guide and the code win: say so to the user.
    names the best found
    ([A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)): give it, say
    whether every other deployment was bounded out or some stayed open, and add no pick of your own.
+   Where no simulated point meets the SLO, that line names the lowest TTFT p90 instead: there is
+   no recommendation, so say that none met.
 5. **The recommendation rests on step linear laws.** A law is fitted on real records, so its
    points err less against a real run than the step roofline's, an ideal case with no host time.
    A roofline result is never the recommendation: give it as the ideal-case reference beside the
@@ -61,7 +63,7 @@ you took, and why.
 
 | | The user gives | `compass advice` | Space file |
 |---|---|---|---|
-| **1. Listed configurations** | each configuration whole: how many P and how many D instances, and each side's parallel layout (TP, attention TP or DP, MoE TP or EP, PP on P, DCP) | simulates exactly those | `dimensions`, each value a whole configuration with its `deployment` `<x>p<y>d` |
+| **1. Listed configurations** | each configuration whole: how many P and how many D instances, and each side's parallel layout (TP, attention TP or DP, MoE TP or EP, PP, PCP on P, DCP) | simulates exactly those | `dimensions`, each value a whole configuration with its `deployment` `<x>p<y>d` |
 | **2. A GPU count** | the most GPUs, and nodes where they limit them | generates layouts and counts, and names the best found within that many GPUs | `budget`: `gpus` as given, `nodes` as given, else the fewest nodes that hold them |
 | **3. No limit** | nothing of layouts, counts or GPUs | searches layouts, counts and GPU count freely, and names the best found | `budget`, wide enough that a larger one cannot win (below) |
 
@@ -71,21 +73,24 @@ Then ask only what the scenario leaves open and the user has not said:
 
 - **Every scenario**: the concurrencies, the workload, the recipe and the SLO. The backend is not
   a question here: [The two backends](#the-two-backends) says which one does what.
-  Say what an SLO left out means: a space with a `budget` or a `pd` shape then reads TTFT p90
-  at most 5 s. No latency limit is `"slo": {}`, written out.
+  Say what an SLO left out means, as `slo` in
+  [ADVICE.md step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) says.
 - **Scenario 1**: whatever a listed configuration does not state. Never fill in a count or a
-  layout. Where the user gives layouts and no counts, offer the
+  layout. Where the user gives layouts and no counts, on an AgentX workload, offer the
   [sized search](../../../scripts/compass/ADVICE.md#a-sized-search-pd) (`"deployment": "pd"`):
   it estimates N\*, the fewest GPUs that stay stable at the concurrency, and searches the
   counts near it.
-- **Scenario 2**: whether G is a ceiling or an exact count. The search takes G as a ceiling and
-  may name fewer; for an exact count, compare only the points of G GPUs.
+- **Scenario 2**: tell the user the search takes G as a ceiling only: it names the best within
+  G GPUs, which may use fewer. Its points of exactly G GPUs are not the best at G: the walk skips
+  a deployment whose bound is at most the best found on fewer GPUs, and once a level meets the
+  SLO it walks only down. A user who needs all G GPUs lists configurations of G GPUs (scenario 1).
 - **Scenarios 2 and 3**: do not ask for layouts or counts; they are the search's.
 
-**A search with no limit** is a `budget` wide enough that a larger one cannot win: how to pick it,
-and when nothing can prove it, is in
-[A budget search, No GPU limit](../../../scripts/compass/ADVICE.md#a-budget-search-budget). Report
-the largest GPU count tried.
+**A search with no limit** widens a `budget` until a larger one cannot win: how, and when nothing
+can prove it, is in
+[A budget search, No GPU limit](../../../scripts/compass/ADVICE.md#a-budget-search-budget). Where
+nothing can, ask the user for the largest budget to search, and report its best found as not
+proven. Report the largest GPU count tried.
 
 ### The two backends
 
@@ -111,10 +116,13 @@ the default too; a user who asks for the roofline alone gets it, marked as the i
 
 **The scope, said before the search starts**, in a few lines: the scenario, the concurrencies,
 the SLO, the backend, and each limit with who set it (the user, the recipe, or Compass). Add no
-limit of your own. Compass's own, in scenarios 2 and 3: TP and PP take 1, 2, 4 or 8, so a width
-such as PP 3 needs scenario 1; one instance stays within one node; a cell simulates at most 12
-points; a layout without memory readings, or under step linear laws without a law, is not
-simulated until the user agrees to measure it.
+limit of your own. Compass's own: scenarios 2 and 3, like the sized search, run on an AgentX
+workload only (`"select": "agentx"`), so on another workload only listed configurations are
+searched; in scenarios 2 and 3, the layouts' widths and the points a cell simulates, as *The
+layouts* and *The ceiling* in
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them, so a
+width the search does not generate needs scenario 1; and a layout without memory readings, or
+under step linear laws without a law, is not simulated until the user agrees to measure it.
 
 ## Step 0. Read
 
@@ -247,8 +255,7 @@ SLO alone marks the rows again in seconds.
   complete case checked two real 900 s runs this way, by per-request pairing, before its grid.
 - **Under the step roofline**, each point reads `ungraded` and 0% extrapolated, and no
   comparison with a real run applies: the roofline prices a lower bound with no host time,
-  so report the points' order, not their levels, as an ideal-case reference, never as the
-  recommendation (Rule 5).
+  so report the points' order, not their levels, as an ideal-case reference (Rule 5).
 
 ## Step 6. The report
 

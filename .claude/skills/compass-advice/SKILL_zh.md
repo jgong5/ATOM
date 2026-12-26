@@ -23,7 +23,7 @@
 
 1. **先问场景；其余只问，不替用户选。** 场景、并发、SLO，以及每一处偏离 recipe 的地方，都由用户定；场景 1 里，形状和每一侧
    的并行方式也由用户定。用户没给的值就是要问的问题，模板里有值也一样。场景 2 和 3 里，布局和实例数由搜索决定：不要
-   问，也不要在用户不知情时缩小搜索范围。
+   问，没有用户同意也不要缩小搜索范围。
 2. **用户不点头，不动 GPU。** 每条命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，或者写完整
    案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
@@ -32,7 +32,8 @@
    选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
    场景 2 和 3 的推荐就是用 step linear law 搜索时 cell 的最后一行，它写明找到的最佳配置
    （[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)）：给出它，说明其他部署是都被界排除了，
-   还是有的仍 open，不另外加自己的选择。
+   还是有的仍 open，不另外加自己的选择。没有仿真点满足 SLO 时，这一行写的是 TTFT p90 最低的点：这时没有推荐，要说明
+   没有点满足。
 5. **推荐以 step linear 的结果为准。** law 由真实录制拟合，它的点和真跑的误差比 step roofline 的小；step roofline 是不含
    host 时间的理想情况。roofline 的结果不能作为推荐，只作为理想值参考，和 step linear 的结果并列给出
    （见[两种后端](#两种后端)）。
@@ -44,7 +45,7 @@
 
 | | 用户给什么 | `compass advice` 做什么 | 空间文件 |
 |---|---|---|---|
-| **1. 指定配置** | 每个配置都写全：几个 P、几个 D 实例，每一侧的并行方式（TP、attention 用 TP 还是 DP、MoE 用 TP 还是 EP、P 侧的 PP、DCP） | 只仿真这些配置 | `dimensions`，每个值是一个完整配置，带 `deployment` `<x>p<y>d` |
+| **1. 指定配置** | 每个配置都写全：几个 P、几个 D 实例，每一侧的并行方式（TP、attention 用 TP 还是 DP、MoE 用 TP 还是 EP、PP、P 侧的 PCP、DCP） | 只仿真这些配置 | `dimensions`，每个值是一个完整配置，带 `deployment` `<x>p<y>d` |
 | **2. 指定 GPU 数** | 最多几张 GPU；要限制机器数时再给机器数 | 自动生成布局和实例数，给出这么多 GPU 以内找到的最佳配置 | `budget`：`gpus` 按用户给的写；`nodes` 按用户给的写，没给就写放得下的最少机器数 |
 | **3. 不做限制** | 布局、实例数、GPU 数都不给 | 自由搜索布局、实例数和 GPU 数，给出找到的最佳配置 | `budget`，大到再加大也不可能更好（见下） |
 
@@ -53,15 +54,18 @@
 然后只问该场景还缺、用户又没说的：
 
 - **每种场景都要**：并发、负载、recipe 和 SLO。后端不用问，两种后端各做什么见[两种后端](#两种后端)。要说明不写 SLO
-  意味着什么：带 `budget` 或 `pd` 形状的空间会按 TTFT p90 不超过 5 s 判断。不限延迟就明确写 `"slo": {}`。
-- **场景 1**：列出的配置里没写清的部分。不要自己补实例数或并行方式。用户给了布局、没给实例数时，建议用
-  [定规模搜索](../../../scripts/compass/ADVICE.md#a-sized-search-pd)（`"deployment": "pd"`）：它先估出 N\*，即该并发下
-  能稳定运行的最少 GPU 数，再在附近搜实例数。
-- **场景 2**：G 是上限还是必须正好用满。搜索把 G 当上限，结果可能用得更少；必须正好 G 张时，只比较用 G 张的点。
+  意味着什么，按 [ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) 里 `slo` 的说明。
+- **场景 1**：列出的配置里没写清的部分。不要自己补实例数或并行方式。用户给了布局、没给实例数，且负载是 AgentX 时，
+  建议用 [定规模搜索](../../../scripts/compass/ADVICE.md#a-sized-search-pd)（`"deployment": "pd"`）：它先估出 N\*，即
+  该并发下能稳定运行的最少 GPU 数，再在附近搜实例数。
+- **场景 2**：告诉用户，搜索只把 G 当上限：它给出 G 张 GPU 以内的最佳配置，可能用得更少。其中正好用 G 张的点并不是 G 张
+  时的最佳：搜索会跳过界不超过更少 GPU 上已找到的最佳值的部署，而且一旦某个 level 满足了 SLO，就只往下走。用户必须
+  用满 G 张时，就列出用 G 张的配置（场景 1）。
 - **场景 2 和 3**：不要问布局和实例数，它们由搜索决定。
 
-**不做限制的搜索**，就是用一个大到再加大也不可能更好的 `budget`：怎么选、什么时候无法证明，见
-[A budget search 的 No GPU limit](../../../scripts/compass/ADVICE.md#a-budget-search-budget)。报告时写明试过的最大 GPU 数。
+**不做限制的搜索**会逐步放大 `budget`，直到再加大也不可能更好：怎么做、什么时候无法证明，见
+[A budget search 的 No GPU limit](../../../scripts/compass/ADVICE.md#a-budget-search-budget)。无法证明时，请用户给出要搜的
+最大预算，并说明在它里面找到的最佳配置没有得到证明。报告时写明试过的最大 GPU 数。
 
 ### 两种后端
 
@@ -84,8 +88,10 @@
 说明校准需要什么。场景 1 也默认用 step linear；用户明确只要 roofline 时照做，并注明是理想情况。
 
 **开始前先说明范围**，用几行写清：哪种场景、哪些并发、SLO、后端，以及每个限制是谁定的（用户、recipe 还是 Compass）。
-不要自己加限制。场景 2 和 3 里 Compass 自身的限制有：TP 和 PP 只取 1、2、4、8，PP 3 这样的宽度要用场景 1；单个实例不跨
-机器；每个 cell 最多仿真 12 个点；没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。
+不要自己加限制。Compass 自身的限制有：场景 2 和 3 和定规模搜索一样，只能用 AgentX 负载（`"select": "agentx"`），
+所以别的负载只能搜指定配置；场景 2 和 3 里，布局的宽度和每个 cell 仿真的点数，按
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 的 *The layouts* 和 *The ceiling* 所写，
+搜索不生成的宽度要用场景 1；没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。
 
 ## 第 0 步：先读
 
@@ -189,7 +195,7 @@ SPACE 重跑，再放宽 margin。
   `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM` 对比它的仿真点，报告每项误差。完整案例在开网格
   之前，用这种方法逐请求配对检查了两次 900 s 真跑。
 - **用 step roofline 时**，每个点都是 `ungraded`、外推 0%，也不和真跑对比：roofline 给的是不含 host 时间的下界，
-  所以报告点之间的顺序，不报告它们的绝对水平；它只是理想值参考，不能作为推荐（规则 5）。
+  所以报告点之间的顺序，不报告它们的绝对水平，作为理想值参考（规则 5）。
 
 ## 第 6 步：报告
 
