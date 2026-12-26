@@ -61,6 +61,7 @@ REGISTERED = [
     (M + "prefill_delayer._State.__init__", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
+    (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
     (M + "detokenizer_manager.DetokenizerManager.__init__", "around"),
     (M + "tokenizer_manager.TokenizerManager.__init__", "around"),
