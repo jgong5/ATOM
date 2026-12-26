@@ -156,11 +156,16 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
-def _under_a_run(tmp_path, script: str, *args, machine=MACHINE) -> list[str]:
+def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
-    directory and `args`, in a process under a run on `machine`."""
+    directory and `args`, in a process under a run on the committed `machine`."""
     pytest.importorskip("sglang")
-    run = {"engine": "sglang", "bound_s": 600.0, "machine": machine}
+    path = Path(__file__).parents[1] / "machines" / f"{machine}.json"
+    run = {
+        "engine": "sglang",
+        "bound_s": 600.0,
+        "machine": json.loads(path.read_text()),
+    }
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -262,10 +267,51 @@ print("start fills chunks exactly:", _use_exact_chunk_fill())
 def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     tmp_path, machine, starts
 ):
-    machines = Path(__file__).parents[1] / "machines"
-    machine = json.loads((machines / f"{machine}.json").read_text())
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
+
+
+#: Prints what SGLang runs a linear layer by at each `--quantization`, or why not,
+#: in a process that imports its modules before the plugins, as a scheduler's does.
+QUANTIZATION = """
+import sys
+from sglang.srt.model_loader.loader import LoadConfig, _get_quantization_config
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.server_args import prepare_server_args
+for method in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], "--quantization", method])
+    try:
+        args.resolve_once()
+        quant = _get_quantization_config(ModelConfig.from_server_args(args), LoadConfig())
+        print("start", type(quant.get_quant_method(ReplicatedLinear(8, 8), "q")).__name__)
+    except (NotImplementedError, ValueError) as e:
+        print("start", e)
+"""
+ON_ROCM = " quantization is currently not supported in ROCm."
+
+
+@pytest.mark.parametrize(
+    ("machine", "modelopt_fp8"),
+    [
+        # It resolves: the loader then misses the file of a serialized checkpoint.
+        ("mi355x-node1", "Cannot find the config file for modelopt_fp8"),
+        ("mi308x-node1", "modelopt_fp8" + ON_ROCM),
+    ],
+)
+def test_a_quantization_starts_as_on_the_machines_card(tmp_path, machine, modelopt_fp8):
+    starts = {
+        "w4afp8": "w4afp8" + ON_ROCM,
+        "modelopt_fp4": "modelopt_fp4" + ON_ROCM,
+        "modelopt_fp8": modelopt_fp8,
+        "fp8": "Fp8LinearMethod",
+    }
+    out = _under_a_run(tmp_path, QUANTIZATION, *starts, machine=machine)
+    assert [x for x in out if x.startswith("start")] == [
+        f"start {x}" for x in starts.values()
+    ]
 
 
 @pytest.fixture

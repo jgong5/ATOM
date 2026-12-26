@@ -201,12 +201,15 @@ def _resolve(orig, server_args) -> None:
     from sglang.srt.arg_groups import model_override_base
     from sglang.srt.arg_groups.model_overrides import gemma4
     from sglang.srt.arg_groups.overrides import declare_resolution
+    from sglang.srt.configs import model_config
     from sglang.srt.platforms.rocm import RocmSRTPlatform
     from sglang.srt.runtime_context import override_platform
 
     # An out-of-tree platform answers one backend for every model.
     model_override_base.current_platform = RocmSRTPlatform()
     gemma4.current_platform = RocmSRTPlatform()
+    # It imports `is_hip`, which asks torch, by name: no platform reaches it.
+    model_config.is_hip = lambda: True
     declare_resolution(server_args, "compass", device="cuda")
     with override_platform(is_hip=True):
         orig(server_args)
