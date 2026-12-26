@@ -2,10 +2,10 @@
 
 Every hook Compass holds in vLLM v0.35.0. Each reaches vLLM through vLLM's own
 plugin groups, its arguments and environment, a module global or a class
-attribute; none edits vLLM's source. The two `measure` rows hold in a measuring
-start on real devices, with no run. The last row is the one change on the fork
-`jgong5/vllm` branch `compass`: it is for a run on real devices, and no hook
-needs it.
+attribute; none edits vLLM's source. The `measure` rows hold in a measuring
+start and the `record` rows in a recorded serve, both on real devices, with no
+run. The last row is the one change on the fork `jgong5/vllm` branch `compass`:
+it is for a run on real devices, and no hook needs it.
 
 | Hook | vLLM site | What it carries |
 |---|---|---|
@@ -42,6 +42,9 @@ needs it.
 | `--worker-cls compass.engines.vllm.measure.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | vLLM's GPU worker, writing its rank's memory readings once `determine_available_memory` returns, or `compile_or_warm_up_model` under the extensible KV cache |
 | `gpu_worker.maybe_rocm_profiling_fallback` | `vllm/v1/worker/gpu_worker.py`, a module global `determine_available_memory` calls, wrapped by `measure.Worker` for that call | the memory profile vLLM sized the KV cache from, and whether its ROCm fallback replaced it |
 | `extensible_kv_cache.measure_kv_cache_bytes` | `vllm/v1/worker/extensible_kv_cache.py`, a module global `measure_kv_cache_blocks` calls, wrapped by `measure.Worker` for the warmup | the memory vLLM sized the extensible KV cache from |
+| `--worker-cls compass.engines.vllm.record.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | vLLM's GPU worker, its `execute_model` and `sample_tokens` timed once `compile_or_warm_up_model` returns, a long kernel queued ahead of every third step |
+| `start_load_kv` on that worker's KV connector | `vllm/v1/worker/gpu/kv_connector.py`, the connector `model_runner.kv_connector` holds, wrapped by `record.Worker` | the seconds a step waits for its KV reads |
+| `EngineCoreProc.run_busy_loop` in a recorded serve | `vllm/v1/engine/core.py`, where `record.stamp` wraps that engine core's `scheduler.schedule`, `scheduler.update_from_output` and `post_step` | when each step's schedule started, and its output arrived and was handed over |
 | `serve.run_multi_api_server` | `vllm/entrypoints/cli/serve.py`, a module global `ServeSubcommand.cmd` calls at `--api-server-count` above 1 | refused: the topology declares one API server |
 | `DPCoordinator.__init__` | `vllm/v1/engine/coordinator.py`, built by the API server at `data_parallel_size` 2 and above | a MoE model's wave coordination refused, and the coordinator's publish endpoint named as the `stats` and `subscribe` channels |
 | `DPCoordinatorProc.run_coordinator` | `vllm/v1/engine/coordinator.py`, the static method the coordinator process runs | `plugin._coordinator`: the clock hooks and the `coordinator` LP runtime, its endpoints named, then vLLM's coordinator |

@@ -15,12 +15,14 @@ outside the run; as it starts serving (`entry.serve_http`), each engine core
 starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it. On a prefill-decode run each
 server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
-takes MoRI-IO's connector from `kv.standin`.
+takes MoRI-IO's connector from `kv.standin`. In a recorded real serve, which has
+no run, each engine core stamps its steps (`record.stamp`).
 
 `platform`, a ``vllm.platform_plugins`` entry, names `Platform`, vLLM's ROCm
 platform answering the run's device from its machine spec, and reports Triton's
 AMD driver active, so a simulated run needs no driver. Without a run file
-(`compass.core.runfile.ENV`) both return at once and vLLM runs as it would.
+(`compass.core.runfile.ENV`) or a recording both return at once and vLLM runs as it
+would.
 """
 
 import asyncio
@@ -49,6 +51,9 @@ from compass.engines.vllm.topology import COORDINATOR, engines, lp_name, width
 #: The engine core's utility the API server calls as it starts serving: the
 #: engine LP's run starts at the next get of its input queue.
 START_RUN = "compass_start_run"
+#: What the recording command tells each process of its serve, as JSON: ``out``,
+#: the ``cards`` of the start, their ``platform`` and the ``image``.
+RECORD = "COMPASS_VLLM_RECORD"
 #: The API server's timers that do not keep the run alive: its engine-error
 #: watchdog and its periodic stats log.
 DAEMON_TIMERS = frozenset({"watchdog_loop", "lifespan.<locals>._force_log"})
@@ -71,6 +76,13 @@ def general() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
+        engine_core = multiprocessing.current_process().name.startswith("EngineCore")
+        if RECORD in os.environ and engine_core:
+            from vllm.v1.engine import core
+
+            from compass.engines.vllm import record
+
+            record.stamp(core)
         return
     if "router_s" in run:
         kv.install()
