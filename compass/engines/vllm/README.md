@@ -147,7 +147,8 @@ refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass.
+until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass,
+but for a format vLLM has no loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
 off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
