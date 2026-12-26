@@ -734,7 +734,19 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     r.model_config = NS(context_len=64, head_dim=8, get_num_kv_heads=lambda tp: 1)
     r.kv_cache_configurator = mock.Mock(_resolve_memory_pool_config=resolve)
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", mock.Mock())
+    # As SGLang's paged allocator warms up the GPU on ROCm.
+    build = r.kv_cache_configurator._build_token_to_kv_pool_allocator
+    build.side_effect = (
+        lambda **_: torch.cuda.is_available() and torch.cuda.synchronize()
+    )
     r.alloc_memory_pool()
+    torch.cuda.synchronize.assert_not_called()
+    assert torch.cuda.is_available()
+    assert build.call_args.kwargs["req_to_token_pool"] is r.req_to_token_pool
+    sizes = r.kv_cache_configurator._derive_pool_sizes.return_value
+    assert build.call_args.kwargs["sizes"] is sizes
 
     least = [free / (1 << 30) - (tp - 1) for free in free_bytes(readings)]
     # Only ranks that reduce do it in float32, off by less than 1e-7 of a value.

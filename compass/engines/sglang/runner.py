@@ -314,13 +314,15 @@ class Runner(model_runner.ModelRunner):
             latent,
         )
         pools = self.kv_cache_configurator
-        self.token_to_kv_pool_allocator = pools._build_token_to_kv_pool_allocator(
-            sizes=pools._derive_pool_sizes(config=config),
-            token_to_kv_pool=self.token_to_kv_pool,
-            is_compressed_kv_model=False,
-            req_to_token_pool=self.req_to_token_pool,
-            token_to_kv_pool_allocator=None,
-        )
+        # SGLang's paged allocator warms up any GPU it sees, which this run must not.
+        with mock.patch.object(torch.cuda, "is_available", lambda: False):
+            self.token_to_kv_pool_allocator = pools._build_token_to_kv_pool_allocator(
+                sizes=pools._derive_pool_sizes(config=config),
+                token_to_kv_pool=self.token_to_kv_pool,
+                is_compressed_kv_model=False,
+                req_to_token_pool=self.req_to_token_pool,
+                token_to_kv_pool_allocator=None,
+            )
         self.init_ngram_embedding_manager()
 
     def init_attention_backends(self):
