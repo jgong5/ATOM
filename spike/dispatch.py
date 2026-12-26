@@ -2,8 +2,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Spike #6048: when and where vLLM's prompt attention runs each workgroup, on one MI308X.
-dispatch.py turns|order|table OUT.jsonl measures; `show DIR` prints the tables, on a CPU. KFD_GPU is the card's KFD id."""
-import collections, glob, heapq, importlib.util, json, os, random, statistics, sys, time
+dispatch.py turns|order|table|spread OUT.jsonl measures; `show DIR` prints the tables, on a CPU. KFD_GPU is the card's KFD id."""
+import collections, glob, heapq, importlib.util, json, math, os, random, statistics, sys, time
 
 import numpy as np
 
@@ -124,7 +124,7 @@ ALONE = [(BLOCK * q, BLOCK * c) for q in (1, 2, 4, 8, 16, 28, 40, 55, 70) for c 
 def ones(n, *prompts): return [(1, 0)] * (n - len(prompts)) + list(prompts)
 
 
-def turns(emit, passes=3):
+def turns(emit, passes=15):
     """One prompt after n - 1 one-token rows: vLLM's kernel and the copy, and what the copy's groups did."""
     from vllm.v1.attention.ops import prefix_prefill
     import torch
@@ -135,11 +135,18 @@ def turns(emit, passes=3):
     fwds = {"vllm": prefix_prefill.context_attention_fwd, "copy": m.context_attention_fwd}
     m.REC = torch.zeros(4 * int(np.prod(shape(ones(max(COUNTS), PROMPTS[0])))), device="cuda", dtype=torch.int64)
     for (k, p, n), t in timed({(k, p, n): call(f, ones(n, p)) for k, f in fwds.items() for p in PROMPTS for n in COUNTS}, passes).items(): emit(k, p, n, *t)
-    for _ in range(passes):
+    for _ in range(3):
         for p, n in ((p, n) for p in PROMPTS for n in COUNTS):
             _, g = record(m, call, ones(n, p))
             emit("units", p, n, *busiest(g))
             if n in (1, 2, 5, 16): emit("groups", p, n, np.median((g[..., -1, 1] - g[..., -1, 0]) / 100, 1).tolist(), gap(g), places(g))
+
+
+def spread(emit, passes=151):
+    """vLLM's own kernel on the 9000-token prompt, in enough passes to see how far a few of them can be off."""
+    from vllm.v1.attention.ops.prefix_prefill import context_attention_fwd as fwd
+    call, _ = setup()
+    for n, t in timed({n: call(fwd, ones(n, PROMPTS[0])) for n in COUNTS}, passes).items(): emit(n, *t)
 
 
 def gap(g):
@@ -226,7 +233,6 @@ def fitted(launches, returning):
 
 
 def show(d):
-    from scipy.interpolate import griddata
     rows = {k: [json.loads(l) for l in open(f"{d}/{k}.jsonl")] for k in ("turns", "order", "table")}
     def three(e): return "{:.1f}, {:.1f}, {:.1f}%".format(*np.percentile(100 * np.abs(e), (50, 90, 100)))
     timed = collections.defaultdict(list)
@@ -255,14 +261,16 @@ def show(d):
         w = work(r); h = np.where(w[:, 0] == 1, w @ held[1:4], 0)[o]
         print(f"{name:36}", *(f"{q[3]:.2f}" for q in rows["order"] if q[1] == name), "|", *(f"{predicted(w, held, i, o) / 1e3:.2f}" for i in (True, False)), f"| {max(h[e::16].sum() for e in range(16)) / h.sum() * 16:.2f}")
 
-    grid = {n: [(-(-r[-1][0] // BLOCK), r[-1][1] / BLOCK, t) for r, t in timed["table"] if len(r) == n] for n in range(1, 46)}
-    def at(n, q, ctx):
-        g = np.array(grid[n]); v = griddata(g[:, :2], g[:, 2], (q, ctx))
-        return float(v if np.isfinite(v) else griddata(g[:, :2], g[:, 2], (q, ctx), "nearest"))
-    def table(r):
-        """The prompts' own launches summed; a context by the longest query, whose tiles all read it."""
-        p = [(-(-q // BLOCK), ctx / BLOCK) for q, ctx in r if q > 1]; long = max(q for q, _ in p)
-        return c[0] + sum(at(len(r), q, 0) - c[0] + (at(len(r), long, ctx) - at(len(r), long, 0) if ctx else 0) for q, ctx in p)
+    def tiles(q, ctx): q = -(-q // BLOCK); return np.array([q, q * q, q * ctx / BLOCK, ctx / BLOCK, 1])
+    at = {n: [(tiles(*r[-1]), t) for r, t in timed["table"] if len(r) == n] for n in range(1, 46)}
+    fits = {n: np.linalg.lstsq(*map(np.array, zip(*g)), rcond=None)[0] for n, g in at.items()}
+    def together(r, alone):
+        """us of prompts from each alone: summed where they run on the same engines, then the longest sum; a context by the longest query, whose tiles all read it."""
+        sums, n, long = collections.Counter(), len(r), max(q for q, _ in r)
+        for i, (q, ctx) in enumerate(r):
+            if q > 1: sums[i % math.gcd(n, DIES * ENGINES)] += alone(n, q, 0) + (alone(n, long, ctx) - alone(n, long, 0) if ctx else 0)
+        return max(sums.values())
+    def table(r): return fits[len(r)][4] + together(r, lambda n, q, ctx: fits[n][:4] @ tiles(q, ctx)[:4])
     print("\nerror on random launches: p50, p90, most")
     unseen = timed["random 6016"] + timed["random 6048"]
     copied = np.array([c[0], *k, c[4]])
@@ -270,13 +278,25 @@ def show(d):
                          ("engines free of each other", lambda r: predicted(work(r), c, False)), ("the table", table)):
         e = np.array([price(r) / t - 1 for r, t in unseen]); one = np.array([sum(q > 1 for q, _ in r) == 1 for r, _ in unseen])
         print(f"{label:52} all {len(e)}: {three(e)} | one prompt, {one.sum()}: {three(e[one])} | more: {three(e[~one])} | mean {e.mean():+.1%}")
+    e = np.array([(table(r) / t - 1, (c[0] + together(r, lambda n, q, ctx: predicted(work(ones(n, (q, ctx))), c) - c[0])) / predicted(work(r), c) - 1) for r, t in unseen])
+    kinds = np.array([sum(q > 1 for q, _ in r) > 1 and 1 + len(r) % 2 for r, _ in unseen])
+    print("\nwhat the table misses because prompts hold each other back: the table | its way to add prompts, on the queue's prices of each alone, over the queue's price of all | the first less the second")
+    for i, label in enumerate(("one prompt", "more, even requests", "more, odd requests")): print(f"{label:20} {(kinds == i).sum():3}", *(f"| {three(x[kinds == i])}, mean {x[kinds == i].mean():+.1%}" for x in (e[:, 0], e[:, 1], e[:, 0] - e[:, 1])))
     print("\nrandom launches at 16 requests and above it where #6037 missed: requests, prompts, ms | error | in index order over engines free")
     for r, t in sorted(unseen, key=lambda u: len(u[0])):
         if len(r) in (16, 31, 32, 40): w = work(r); f = predicted(w, c); print(f"{len(r)} {[p for p in r if p[0] > 1]!s:90} {t / 1e3:6.1f} | {f / t - 1:+.1%} | {f / predicted(w, c, False):.2f}")
+
+    if not os.path.exists(f"{d}/spread.jsonl"): return
+    t = {n: np.array(x) for n, *x in map(json.loads, open(f"{d}/spread.jsonl"))}
+    print(f"\nthe kernel's slowdowns of a 9000-token prompt from a few passes in a row, against all {len(t[1])}: the most any count is off | runs of passes with a count off by over 0.02")
+    print("launches over 2% slower than their median:", {n: int((x > 1.02 * np.median(x)).sum()) for n, x in t.items()})
+    for k in (3, 5, 7, 9, 15, 21):
+        def off(f): return np.max([np.abs([f(x[i:i + k]) / f(t[math.gcd(n, 16)][i:i + k]) - f(x) / f(t[math.gcd(n, 16)]) for i in range(len(x) - k + 1)]) for n, x in t.items()], 0)
+        print(f"{k:3} passes", *(f"| {name} {off(f).max():.3f}, {(off(f) > 0.02).sum()} of {len(off(f))}" for name, f in (("median", np.median), ("fastest", np.min))))
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "show": show(sys.argv[2])
     else:
         out = open(sys.argv[2], "w", buffering=1)
-        {"turns": turns, "order": order, "table": table}[sys.argv[1]](lambda *row: out.write(json.dumps(row) + "\n"))
+        {"turns": turns, "order": order, "table": table, "spread": spread}[sys.argv[1]](lambda *row: out.write(json.dumps(row) + "\n"))
