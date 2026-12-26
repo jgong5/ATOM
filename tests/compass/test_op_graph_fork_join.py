@@ -71,7 +71,7 @@ def test_validate_accuracy_tallies_the_fork_and_join_apart_from_the_roofline(
     count = int(0.02 / price(gemm(4096, 4096, 4096), SPEC))
     body = {"repeat": big, "count": count, "index": "l0", "start": 0, "step": 1}
     region = {"seq": [*REGION["seq"], body]}
-    graph = lambda phase, *_: region if phase == "decode" else None  # noqa: E731
+    graph = lambda phase, *_: region if phase == "decode" else None
     record = _record(tmp_path / "steps", _steps())
 
     plain = cost_accuracy(record, OpGraphBackend(SPEC, graph, kv="bf16"))
