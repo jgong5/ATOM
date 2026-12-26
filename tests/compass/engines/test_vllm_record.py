@@ -31,9 +31,14 @@ WIDTHS = {
 }
 #: What a key also reads, which the stand-in config does not have.
 READ = {
+    "parallel_config._numa_bind_auto",
+    "parallel_config.numa_bind",
+    "parallel_config.numa_bind_cpus",
+    "parallel_config.numa_bind_nodes",
     "parallel_config.distributed_executor_backend",
     "scheduler_config.async_scheduling_depth",
 }
+BOUND = {"parallel_config.numa_bind": True, "parallel_config.numa_bind_nodes": [0, 1]}
 INSTALLED = importlib.util.find_spec("vllm") is not None
 
 
@@ -111,6 +116,10 @@ def moved(kind, before, after):
         ({"widths": "dp2"}, [], ["data_parallel_size"]),
         ({"scheduler_config.async_scheduling": False}, [], ["async_scheduling"]),
         ({"cache_config.block_size": 32}, ["block_size"], ["block_size"]),
+        (BOUND, [], ["numa_bind", "numa_bind_nodes"]),
+        ({"parallel_config.numa_bind_cpus": ["0-3"]}, [], ["numa_bind_cpus"]),
+        # As vLLM leaves a start that asked for no binding, on a host it could bind.
+        (BOUND | {"parallel_config._numa_bind_auto": True}, [], ["numa_bind_auto"]),
         # Which steps are made, or a label: neither moves a step's time.
         ({"scheduler_config.max_num_seqs": 7, "instance_id": "b"}, [], []),
         (

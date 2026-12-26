@@ -49,6 +49,7 @@ from compass.cost.artifacts.keys import differ
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
 from compass.engines.vllm import laws
+from compass.engines.vllm.laws import KINDS, SEGMENTS
 from compass.pricing.step import step_linear_fit as fitting
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
@@ -59,8 +60,6 @@ from compass.pricing.step.step_linear import (
 )
 
 FORM = {"form": fitting.MIXED_FORM}
-KINDS = ("decode", "prefill")
-SEGMENTS = ("E", "W_launch", "W_post")
 #: The errors of the steps with a prompt of so many seconds or less are told apart.
 SHORT_S = 0.3
 #: What every record holds, by its first DP rank.
@@ -73,7 +72,7 @@ HELD_OUT = (
 
 
 def _kind(view: BatchView) -> str:
-    return "prefill" if view.prefill else "decode"
+    return laws.step_kind([r.query_tokens for r in view.requests])
 
 
 def _fixed(node: dict) -> dict:
