@@ -88,6 +88,7 @@ REGISTRY = {
         "SGLANG_USE_AITER": False,
         "SGLANG_USE_AITER_UNIFIED_ATTN": False,
         "SGLANG_ROPE_CACHE_ALIGN": 128,
+        "SGLANG_DISAGGREGATION_QUEUE_SIZE": 4,
         "SGLANG_INT4_WEIGHT": False,
         "SGLANG_ROCM_DISABLE_LINEARQUANT": False,
     }.items()
@@ -995,9 +996,12 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
         ("SGLANG_USE_AITER_UNIFIED_ATTN", "1"),
         ("SGLANG_ROPE_CACHE_ALIGN", "4096"),
         ("HSA_NO_SCRATCH_RECLAIM", None),
+        ("SGLANG_DISAGGREGATION_QUEUE_SIZE", "1"),
+        ("HIP_FORCE_DEV_KERNARG", None),
         # Outside SGLang's registry.
         ("SGLANG_USE_AITER_AR", "false"),
         ("AITER_ENABLE_FMHA_OPUS", "1"),
+        ("ROCM_QUICK_REDUCE_DTYPE", "1"),
     ],
 )
 def test_a_variable_off_the_image_s_is_refused_by_name(
@@ -1009,6 +1013,7 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
         "AITER_FORCE_A8W4": "1",
         "AITER_GPU_ARCHS": "gfx950",
         "AITER_LOG_LEVEL": "WARNING",
+        "SGLANG_DISAGGREGATION_WAITING_TIMEOUT": "60",
     }.items():
         monkeypatch.setenv(*allowed)
     _publish(registered)

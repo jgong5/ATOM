@@ -3,8 +3,8 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """The memory readings' key of an SGLang server, a rank's readings off the run
 file's entry at that key, and the free device memory SGLang reads before and
-after its model load, off the rank's device readings, and the environment
-a run stands for. It imports no SGLang module."""
+after its model load, off the rank's device readings. It imports no SGLang
+module. `environment` names the variables a run does not stand for."""
 
 import json
 import os
@@ -121,7 +121,9 @@ IDLE_ENV = """
     # The adapter sets them, simulates them or refuses them itself.
     SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION SGLANG_TIMEOUT_KEEP_ALIVE SGLANG_PLUGINS
     SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING SGLANG_LOAD_SNAPSHOT_USE_ZMQ
-    SGLANG_DISAGG_PREFILL_POLL_* SGLANG_DISAGGREGATION_* SGLANG_RUST_SERVER
+    SGLANG_DISAGG_PREFILL_POLL_* SGLANG_RUST_SERVER
+    SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT SGLANG_DISAGGREGATION_WAITING_TIMEOUT
+    SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE
     # The settings of SGLang's scheduler, which a run runs.
     SGLANG_INIT_NEW_TOKEN_RATIO SGLANG_MIN_NEW_TOKEN_RATIO_FACTOR SGLANG_REQ_*
     SGLANG_NEW_TOKEN_RATIO_DECAY_STEPS SGLANG_CLIP_MAX_NEW_TOKENS_ESTIMATION
