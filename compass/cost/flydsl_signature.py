@@ -86,7 +86,7 @@ class Selector:
         return {**dataclasses.asdict(self), "router": list(self.router)}
 
     @classmethod
-    def of_entry(cls, value: dict) -> Selector:
+    def of_entry(cls, value: dict) -> "Selector":
         """A host entry's ``selector``; anything but exactly its fields refuses."""
         names = {f.name for f in dataclasses.fields(cls)}
         if not isinstance(value, dict) or set(value) != names:
@@ -218,7 +218,7 @@ def _stated(selector: Selector):
             setattr(m, n, v)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None)
 def router_signature(selector: Selector, m: int) -> str | None:
     """The router GEMM's compile key at `m` tokens, or None where aiter picks no FlyDSL kernel."""
     from aiter.ops.flydsl.gemm_kernels import get_flydsl_hgemm_kernel_params
@@ -259,7 +259,7 @@ def router_signature(selector: Selector, m: int) -> str | None:
     return str(param.__cache_signature__())
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None)
 def index_signature(selector: Selector, max_query_len: int, rows: int, max_seq_len: int) -> str:
     """The NVFP4 index scorer's launcher name for a prefill of these bounds."""
     with _stated(selector) as (_, _, isp):

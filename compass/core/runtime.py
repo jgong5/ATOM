@@ -478,7 +478,8 @@ class LPRuntime:
             # A float: a numpy one would reach the authority's frame as bytes.
             self.send_log.append((ch, seq, float(arrival)))
             reach = arrival + self._back[ch]
-            self.sent_reach = min(self.sent_reach, reach)
+            if reach < self.sent_reach:
+                self.sent_reach = reach
         return arrival, seq
 
     def stamp_unsent(self, ch: str) -> float:

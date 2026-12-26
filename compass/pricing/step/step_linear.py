@@ -1142,7 +1142,7 @@ class StepLinearLaw:
         return route and (view.graph_rows, route[part])
 
 
-def _at_stage(self, stage: int) -> StepLinearLaw:
+def _at_stage(self, stage: int) -> "StepLinearLaw":
     """This law at pipeline stage `stage`: that stage's prefill vector where the
     law states one (`stage_prefill`), else this law's; under a `draft_stage`,
     any other stage with no draft law and `no_drafter` set: it runs no drafter."""

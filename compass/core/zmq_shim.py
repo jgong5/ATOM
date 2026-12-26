@@ -12,7 +12,7 @@ makes exactly the objects it did. With a runtime installed, a socket made by
 """
 
 import zmq as _zmq
-from zmq import asyncio
+from zmq import asyncio  # noqa: F401 - imported so `zmq.asyncio` is bound below
 
 from compass.core import runtime as clock
 

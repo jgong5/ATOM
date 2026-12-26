@@ -286,7 +286,7 @@ def fit(segments: dict, how: str, cap: int = CAP) -> tuple[dict, dict]:
         p = design(seg) @ b
         e = p - seg["label"]
         report["segments"][name] = {
-            "labels": len(e),
+            "labels": int(len(e)),
             "label_mean_s": float(np.mean(seg["label"])),
             "priced_mean_s": float(np.mean(p)),
             "mae_s": float(np.mean(np.abs(e))),
