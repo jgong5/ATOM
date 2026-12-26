@@ -500,6 +500,7 @@ def test_an_extensible_start_writes_no_readings_before_its_warmup(measuring, tmp
         ("free_memory", -1),
         ("free_memory", 1.5),
         ("free_memory", None),
+        pytest.param("transient_peak_bytes", 10**400, id="too large for a float"),
     ],
 )
 def test_a_member_without_the_terms_after_warmup_is_refused(
