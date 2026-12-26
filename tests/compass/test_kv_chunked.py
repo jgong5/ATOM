@@ -361,6 +361,17 @@ def test_prefill_aborts_a_request_decode_never_admits_at_its_timeout(chunked):
     assert x.kv_transfer_params_output is None, "nothing is relayed"
 
 
+def test_a_timeout_past_the_largest_float_is_refused_by_name(
+    geometry, monkeypatch  # noqa: F811
+):
+    model = model_for(geometry, PEAKS[0])
+    with pytest.raises(ValueError, match="chunked_admission_timeout_s is 1000"):
+        _half(
+            _rt("engine-P"), monkeypatch, model, kv_role="kv_producer", k=next(_PAIRS),
+            chunked_admission_timeout_s=10**400,
+        )  # fmt: skip
+
+
 def test_a_write_request_after_prefill_s_timeout_fails_decode_s_receive(
     chunked, seq_factory, monkeypatch
 ):

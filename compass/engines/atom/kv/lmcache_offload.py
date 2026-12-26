@@ -206,13 +206,17 @@ def check_entry(entry) -> None:
         raise ValueError(f"the run file's {ENTRY} entry lacks {', '.join(missing)}")
     if extra := sorted(entry.keys() - need - {*STATE_FIELDS, "fit"}):
         raise ValueError(f"the run file's {ENTRY} entry has unknown {', '.join(extra)}")
+
+    def positive(value) -> bool:
+        return isinstance(value, int) and value > 0 and finite(value)
+
     if held := [f for f in STATE_FIELDS if f in entry]:
         if lacked := [f for f in STATE_FIELDS if f not in entry]:
             raise ValueError(
                 f"the run file's {ENTRY} entry states {', '.join(held)} and not "
                 f"{', '.join(lacked)}: a state tier is priced by all of them"
             )
-        if not (isinstance(entry["state_bytes"], int) and entry["state_bytes"] > 0):
+        if not positive(entry["state_bytes"]):
             raise ValueError(
                 f"{ENTRY}.state_bytes is {entry['state_bytes']!r}, not a positive int"
             )
@@ -228,9 +232,6 @@ def check_entry(entry) -> None:
                     f"{ENTRY}.{name} is {term!r}, not seconds per image, finite "
                     "and non-negative"
                 )
-
-    def positive(value) -> bool:
-        return isinstance(value, int) and value > 0
 
     def law(term) -> bool:
         return (
