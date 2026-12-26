@@ -73,6 +73,7 @@ SETTLE_S = 60
 SAMPLED = {
     "device.kernel_floor_s": "floor",
     "device.profiler_floor_s": "profiler_floor",
+    "device.fork_join_s": "fork_join",
     "interconnect.intra_node.link_latency_s": "one_hop",
     "interconnect.intra_node.attainable_bandwidth_bytes_per_s": "link",
     "interconnect.host_link.latency_s": "host_latency",

@@ -30,6 +30,16 @@ kernel, so no host time is in it.
   ``bandwidth_curve``, so noise on the plateau keeps it monotone.
 - Kernel floor: `GRAPH` empty kernels captured in one graph, replayed `REPS`
   times; ``kernel_floor_s`` is the median per kernel, with its p10 and p90.
+- Fork and join: `BUILDS` graphs of `REGIONS` two-stream regions, each
+  `BEFORE` adds over `ADD_BYTES` on the launch stream, a fork, `MAIN` more
+  there beside `SIDE` sleeps of `SIDE_S` on another stream, and a join, the
+  graph ending with one more add, the kernel after the last join; less the
+  one-stream twin holding the same adds, over `REGIONS`. ``fork_join_s`` is
+  the median, with its p10 and p90, of the replays of the build whose median
+  is least: HIP gives each build's side stream the least-used hardware queue,
+  which may be the launch stream's, and there a build runs its branches one
+  after the other. At about 9 kernels a segment HIP replays the graph by
+  segment, as it does a DeepSeek-V4.1 decode graph.
 - Profiler floor: `GRAPH` empty kernels launched one after another behind a
   spin under ATOM's kineto profiler as `compass record --trace` runs it, CPU
   and CUDA activities with no shapes, stacks or memory; ``profiler_floor_s`` is
@@ -75,6 +85,11 @@ KINDS = {"read": (True, False), "write": (False, True), "copy": (True, True)}
 GRAPH, ROUNDS, LINK_BYTES = 1000, 1000, 2**30
 REPS = 20
 SPIN = 10**7  # device cycles a sample waits behind, well past its host calls
+#: The fork-and-join probe's graph: its regions, the adds before each fork and
+#: after it on the launch stream, the side stream's sleeps and their seconds,
+#: the bytes an add writes, and the forked builds.
+REGIONS, BEFORE, MAIN, SIDE, SIDE_S = 40, 14, 8, 4, 3e-6
+ADD_BYTES, BUILDS = 2**23, 4
 IDLE_BYTES = 2**30
 DRM, KFD = "/sys/class/drm", "/sys/class/kfd/kfd"
 #: The MXFP4 GEMMs timed, each as a failure names it.
@@ -91,6 +106,7 @@ FORMATS = ("bf16", "fp8", "fp4")
 #: The fields read with a band, and each one's sample list in the record.
 BANDED = {
     "device.kernel_floor_s": "floor",
+    "device.fork_join_s": "fork_join",
     "device.profiler_floor_s": "profiler_floor",
     "interconnect.intra_node.link_latency_s": "one_hop",
 }
@@ -384,6 +400,7 @@ def probe(torch, formats) -> dict:
         for _ in range(GRAPH):
             torch.cuda._sleep(0)
     floor = [t / GRAPH for t in _timed(torch, graph.replay)]
+    joined = _fork_join(torch)
     profiled = _profiled(torch)
 
     near = torch.empty(LINK_BYTES, dtype=torch.uint8, device="cuda:0")
@@ -413,10 +430,54 @@ def probe(torch, formats) -> dict:
         "capacity_bytes": capacity,
         **streams,
         "floor": floor,
+        "fork_join": joined,
         "profiler_floor": profiled,
         "link": link,
         "one_hop": [t / ROUNDS / 2 for t in trips[1:]],
     }
+
+
+def _fork_join(torch) -> list[float]:
+    """The seconds of one fork and join, a replay of the fastest forked build
+    less its twin's median, over `REGIONS` (module docstring)."""
+    add = torch.zeros(ADD_BYTES // 2, device="cuda", dtype=torch.bfloat16)
+    side = torch.cuda.Stream()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        torch.cuda._sleep(SPIN)
+    cycles = SPIN / statistics.median(_timed(torch, graph.replay, reps=5))
+    sleep = partial(torch.cuda._sleep, int(SIDE_S * cycles))
+
+    def build(forked: bool):
+        add.add_(1)  # each kernel run once on its stream before the capture
+        with torch.cuda.stream(side):
+            sleep()
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            launch = torch.cuda.current_stream()
+            for _ in range(REGIONS):
+                for _ in range(BEFORE):
+                    add.add_(1)
+                if forked:
+                    side.wait_stream(launch)
+                for _ in range(MAIN):
+                    add.add_(1)
+                if forked:
+                    with torch.cuda.stream(side):
+                        for _ in range(SIDE):
+                            sleep()
+                    launch.wait_stream(side)
+            add.add_(1)
+        return graph
+
+    # every build alive at once, so each holds its own side queue
+    builds, twin = [build(True) for _ in range(BUILDS)], build(False)
+    base = statistics.median(_timed(torch, twin.replay, reps=5 * REPS))
+    forked = min(
+        (_timed(torch, g.replay, reps=5 * REPS) for g in builds), key=statistics.median
+    )
+    return [(t - base) / REGIONS for t in forked]
 
 
 def _profiled(torch) -> list[float]:
