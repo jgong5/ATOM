@@ -81,13 +81,15 @@ class Field(NS):
         return self.default
 
 
-#: Three of the registry's variables, at SGLang's defaults.
+#: Five of the registry's variables, at SGLang's defaults; the image sets the last two so.
 REGISTRY = {
     name: Field(name=name, default=default)
     for name, default in {
         "SGLANG_USE_AITER": False,
         "SGLANG_USE_AITER_UNIFIED_ATTN": False,
         "SGLANG_ROPE_CACHE_ALIGN": 128,
+        "SGLANG_INT4_WEIGHT": False,
+        "SGLANG_ROCM_DISABLE_LINEARQUANT": False,
     }.items()
 }
 #: SGLang's settings under which its prefill loop polls for a step's result.
