@@ -130,7 +130,8 @@ prefill reads the LM head over more than one of its output's rows.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob
 0.0, and the lists of top tokens and of chosen token ids are empty, whatever the
-request asks for.
+request asks for. Behind P/D the first token's list of top tokens is not empty: the
+decode server fills it from its transfer buffer, with token 0 at logprob 0.0.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the
