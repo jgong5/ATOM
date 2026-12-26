@@ -80,15 +80,16 @@ graph holds runs at its own. vLLM runs the LM head outside the graph, so it is p
 on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 
-The worker serves one pipeline stage with no drafter,
-priced by the step roofline alone, one instance or a prefill and a decode one, and
-refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
-measured on another deployment, named by the fields that differ, a run file whose
-backend is priced from a profile, a run file that marks refused steps
+The worker serves one pipeline stage with no drafter, priced by the step roofline
+or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
+decode one, and refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
+measured on another deployment, named by the fields that differ, a run file priced
+by any other backend, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
 with a layer the step roofline does not match, named by its class. It also refuses
-each setting the memory readings' key does and, by name, each environment variable of
+each setting the memory readings' key does and, on a run priced by the step roofline, by
+name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
 switch kernels.
@@ -97,9 +98,37 @@ with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. T
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
-list of them, a key other than `key` and `tokenizer`, an `encode_batch` or `segment`
+list of them, a key other than `key`, `tokenizer` and, with `laws`, `node`, an `encode_batch` or `segment`
 term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
 finite and at least 0.
+
+## Step law and host law
+
+    step_linear: {..., vllm_key: {...}, node: {host: ..., cards: [...]}}
+    host: {key: {...}, node: {...}, laws: {decode: {E: [...], W_launch: [...], W_post: [...]}, prefill: {...}}}
+    vllm_image: sha256:...
+
+With both laws the run takes no step roofline. `step_linear` is a step law of the
+mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device seconds.
+`host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
+requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A
+step with a request of more than one token is a `prefill`, any other a `decode`. The
+engine core adds the two up by `laws.launch` and `laws.charge`: a step launches once
+the one before has launched, starts its KV reads there, and ends no earlier than its
+last kernel is launched. A TP1 engine core, which runs its worker itself, is held until
+that launch ends.
+
+`vllm_image` is the digest of the image the simulated serve runs in. Once the model is
+built the worker compares it, and the rest of the start, with each law's key
+(`laws.key`), and refuses the run naming each field that differs. The host CPU is the
+host law's own and refuses nothing. The start is eager. Refused too: one law without the
+other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
+of none, and a host law of another kind, segment or number of coefficients. A step of a
+kind a law has no vector for ends the run.
+
+The worker logs `compass laws predict node and cards:` and that `node` once, and on every
+run, laws or not, `compass step batch:` and each request's id, tokens and tokens computed
+before, as JSON, once a step.
 
 ## Output detokenization
 
