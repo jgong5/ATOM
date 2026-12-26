@@ -825,6 +825,14 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
+class Vocabulary(list):
+    """A tokenizer of these texts, one an id, as SGLang's detokenizer reads it."""
+
+    def decode(self, ids, skip_special_tokens):
+        assert skip_special_tokens
+        return self[ids[0]]
+
+
 def _req(asked=False, start=-1):
     """A 3-token prompt's request, for logprobs from `start` on if `asked`."""
     return NS(
@@ -834,7 +842,7 @@ def _req(asked=False, start=-1):
 
 @pytest.mark.parametrize("start", [0, 2])
 def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start):
-    worker, backend = runner.Worker(enable_overlap=False), mock.Mock()
+    worker, backend = runner.Worker(enable_overlap=False, tokenizer=None), mock.Mock()
     worker.model_runner = NS(rt=None, backend=backend, graphs=())
     batch = NS(
         forward_mode=NS(is_decode=lambda: False),
@@ -849,7 +857,7 @@ def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start):
 
 
 def test_the_worker_refuses_a_retracted_request_that_reads_more_head_rows(runner):
-    worker = runner.Worker(enable_overlap=False)
+    worker = runner.Worker(enable_overlap=False, tokenizer=None)
     worker.model_runner = NS(rt=None)
     batch = NS(
         forward_mode=NS(is_decode=lambda: False),
@@ -868,7 +876,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     advanced, viewed = [], []
     rt = NS(now=2.0, advance_to=advanced.append) if on_lp else None
     backend = NS(price=lambda view: viewed.append(view) or NS(seconds=0.25))
-    worker = runner.Worker(enable_overlap=False)
+    worker = runner.Worker(enable_overlap=False, tokenizer=Vocabulary(["", "\n", "a"]))
     worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
@@ -879,7 +887,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
         top_logprobs_nums=[0, 2],
     )
     out = worker.forward_batch_generation(batch)
-    assert out.next_token_ids.tolist() == [0, 0]
+    assert out.next_token_ids.tolist() == [2, 2]  # the first with text
     assert out.logits_output.next_token_logprobs.tolist() == [0.0, 0.0]
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
@@ -921,7 +929,7 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     result = runner.GenerationBatchResult
     monkeypatch.setattr(result, "copy_to_cpu", copy_to_cpu, raising=False)
     rt, seconds = _lp(2.0), iter([0.25, 0.5, 0.0, 1.0])
-    worker = runner.Worker(enable_overlap=True)
+    worker = runner.Worker(enable_overlap=True, tokenizer=None)
     backend = NS(price=lambda view: NS(seconds=next(seconds)))
     worker.model_runner = NS(rt=rt, backend=backend, graphs=())
     first = _launch(worker)
