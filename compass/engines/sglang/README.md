@@ -125,7 +125,12 @@ output's length, which the scheduler and the client set, is simulated.
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
 first step, and every other request with it: no LM head over a prompt's rows is
-priced.
+priced. So does a request for output logprobs that SGLang retracts, where its new
+prefill reads the LM head over more than one of its output's rows.
+
+The logprobs of an output are stand-ins, as its tokens are: each token has logprob
+0.0, and the lists of top tokens and of chosen token ids are empty, whatever the
+request asks for.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the

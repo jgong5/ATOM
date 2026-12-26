@@ -18,8 +18,9 @@ its result is ready when the clock reaches its end; until then the clock is the
 scheduler's. Without that schedule the clock is at the step's end when its
 launch returns.
 
-A step's tokens are all 0: the output SGLang detokenizes is not the model's,
-and only its length, which the scheduler and the client set, is simulated.
+A step's tokens are all 0, each of logprob 0.0: the output SGLang detokenizes is
+not the model's, and only its length, which the scheduler and the client set, is
+simulated.
 """
 
 import logging
@@ -129,9 +130,24 @@ class Worker(tp_worker.TpModelWorker):
                     "its prompt's logprobs, and the SGLang runner prices no LM head "
                     "over a prompt's rows"
                 )
+        if not batch.forward_mode.is_decode():
+            starts = batch.extend_logprob_start_lens
+            for r, length, start in zip(batch.reqs, batch.extend_lens, starts):
+                if r.return_logprob and length - start > 1:
+                    raise ValueError(
+                        f"return_logprob: request {r.rid} was retracted, and its new "
+                        f"prefill reads the LM head over {length - start} rows, of which "
+                        "the SGLang runner prices one"
+                    )
+        n = len(batch.reqs)
         result = Priced(
-            logits_output=LogitsProcessorOutput(next_token_logits=None),
-            next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
+            logits_output=LogitsProcessorOutput(
+                next_token_logits=None,
+                next_token_logprobs=torch.zeros(n),
+                # A request that decodes in an extend batch has SGLang check for this.
+                input_token_logprobs=torch.zeros(0),
+            ),
+            next_token_ids=torch.zeros(n, dtype=torch.int64),
             can_run_cuda_graph=False,
         )
         if rt is not None:

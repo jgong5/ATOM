@@ -743,6 +743,21 @@ def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start):
     backend.price.assert_not_called()
 
 
+def test_the_worker_refuses_a_retracted_request_that_reads_more_head_rows(runner):
+    worker = runner.Worker(enable_overlap=False)
+    worker.model_runner = NS(rt=None)
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False),
+        reqs=[_req(), _req(True, 3)],
+        extend_lens=[5, 5],
+        extend_logprob_start_lens=[3, 3],
+    )
+    with pytest.raises(ValueError, match="request r was retracted, .* over 2 rows"):
+        worker.forward_batch_generation(batch)
+    batch.extend_logprob_start_lens = [3, 4]  # the last row, which any prefill reads
+    worker.forward_batch_generation(batch)
+
+
 @pytest.mark.parametrize("on_lp", [True, False])
 def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     advanced, viewed = [], []
@@ -758,6 +773,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     )
     out = worker.forward_batch_generation(batch)
     assert out.next_token_ids.tolist() == [0, 0]
+    assert out.logits_output.next_token_logprobs.tolist() == [0.0, 0.0]
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
         assert advanced == [2.25]
@@ -815,6 +831,34 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     worker.model_runner.rt = None  # past TP rank 0: SGLang's own event stays
     _launch(worker).synchronize()
     assert rt.now == 6.0
+
+
+@pytest.mark.parametrize("top", [0, 5])
+def test_sglang_stores_the_stand_in_logprob_of_a_request_decoding_in_a_prefill(top):
+    results = pytest.importorskip(M + "scheduler_components.batch_result_processor")
+    stored = pytest.importorskip(M + "scheduler_components.logprob_result_processor")
+    from compass.engines.sglang import runner
+
+    worker = runner.Worker.__new__(runner.Worker)
+    worker._model_runner = NS(rt=None)
+    req = mock.MagicMock(
+        return_logprob=True, logprob_start_len=3, is_prefill_only=False
+    )
+    req.origin_input_ids = [7] * 3
+    req.logprob = NS(top_logprobs_num=top, token_ids_logprob=None)
+    vars(req.logprob).update(input_token_logprobs_val=[], output_token_logprobs_val=[])
+    req.logprob.output_token_logprobs_idx = []
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False), reqs=[req], return_logprob=True
+    )
+    batch.extend_lens, batch.extend_logprob_start_lens = [1], [0]
+    out = worker.forward_batch_generation(batch).logits_output
+    cpu = results.SchedulerBatchResultProcessor.move_logprobs_to_cpu
+    cpu(None, batch=batch, logits_output=out)
+    processor = stored.SchedulerLogprobResultProcessor(model_config=None)
+    processor.add_logprob_return_values(0, req, 0, [0], 1, out)
+    assert req.logprob.output_token_logprobs_val == [0.0]
+    assert req.logprob.output_token_logprobs_idx == [0]
 
 
 @pytest.mark.parametrize("loop", ["", "_disagg_prefill", "_disagg_decode"])

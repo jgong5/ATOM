@@ -106,7 +106,11 @@ finite and at least 0.
 
 A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
 or `echo` with `logprobs`, stops the run at its first step, and every other request with
-it: no LM head over a prompt's rows is priced.
+it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
+refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
+
+The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
+rank 1, and a list of top tokens holds no other, however many the request asks for.
 
 ## Output detokenization
 
