@@ -21,6 +21,7 @@ Records under two keys, or of two nodes or cards, are refused. A kind or segment
 with too few steps is named under `unfitted` and gets no price. No step is dropped
 for its time. One the step law leaves out is printed with its tokens, seconds and
 price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
+So is each fitted vector's step furthest from the law, where a bad reading shows.
 
 It prints both laws, their held-out errors, and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
@@ -145,23 +146,37 @@ def _priced(law: dict, sample: Sample) -> float:
         return np.nan
 
 
+def _vector(sample: Sample) -> str:
+    return fitting._vector_of(sample, FORM).removeprefix("decode ")
+
+
+def _told(sample: Sample, law: dict) -> str:
+    tokens = sum(r.query_tokens for r in sample.view.requests)
+    ms = f"{1e3 * sample.device_s:.2f} | {1e3 * _priced(law, sample):.2f}"
+    return f"{sample.provenance['run']}, step {sample.step} | {tokens} | {ms}"
+
+
+def furthest(held: list[Sample], law: dict, name: str) -> str:
+    """The step the vector `name` is fitted on whose price misses it by most."""
+    fitted = [s for s in held if s.cut is None and _vector(s) == name]
+    step = max(fitted, key=lambda s: abs(_priced(law, s) / s.device_s - 1))
+    return f"furthest step, its tokens, recorded and priced ms | {_told(step, law)}"
+
+
 def left_out(held: list[Sample], law: dict) -> tuple[list[str], dict]:
     """A table of the steps of `held` that `law` is not fitted on, and the cut ones'
     relative errors under the law of the other spans (`fitting.held_out` has the
     rest), by why they were cut."""
     lines, errors = ["left out | step | tokens | recorded | priced, ms"], {}
     folds = {run: fold for run, _, fold in fitting._fold_laws(held, FORM, 0)}
-    fitted = {name for name, _ in fitting._vectors(law)}
     for s in held:
-        name, run = fitting._vector_of(s, FORM).removeprefix("decode "), s.provenance
-        if s.cut is None and name in fitted:
+        name = _vector(s)
+        if s.cut is None and name not in law["unfitted"]:
             continue
         why = s.cut or f"{name}, {law['unfitted'][name]}"
-        tokens = sum(r.query_tokens for r in s.view.requests)
-        ms = f"{1e3 * s.device_s:.2f} | {1e3 * _priced(law, s):.2f}"
-        lines.append(f"{why} | {run['run']}, step {s.step} | {tokens} | {ms}")
+        lines.append(f"{why} | {_told(s, law)}")
         if s.cut:
-            error = _priced(folds[run["run"]], s) / s.device_s - 1
+            error = _priced(folds[s.provenance["run"]], s) / s.device_s - 1
             errors.setdefault(why, []).append(error)
     return lines, errors
 
@@ -223,11 +238,8 @@ def elapsed(ranks, law: dict, host: dict, sides: dict[str, bool]) -> dict:
         for (held, _), *behind in zip(rank, rank[1:], rank[2:]):
             if "device_s" not in held:
                 continue
-            (free, sample), launch_end, end = (
-                behind[1],
-                held["launch_end"],
-                held["arrived"],
-            )
+            free, sample = behind[1]
+            launch_end, end = held["launch_end"], held["arrived"]
             priced = [seconds(s) for _, s in behind]
             if None in priced or any(s["evicted_s"] for s, _ in behind):
                 out[_kind(sample.view)].append(None)
@@ -307,6 +319,7 @@ def main(argv=None) -> None:
         fitted, told = vector["coefficients"], vector["fit"]
         print(f"{name}, {told['samples']} steps for {len(fitted)} coefficients:")
         print(f"  {json.dumps(fitted)} {json.dumps(told)}")
+        print(f"  {furthest(held, law, name)}")
     for kind in KINDS:
         for segment, told in law["host_fit"][kind].items():
             fitted = dict(zip(fitting.HOST_FEATURES, host[kind].get(segment, ())))

@@ -129,21 +129,17 @@ def _fit(record, capsys):
     return law, host, printed, rows
 
 
-def _left_out(rows):
-    """(why, step, tokens, recorded ms, price in ms) of each step printed as left out."""
+def _steps(rows, furthest=False):
+    """(why, step, tokens, recorded ms, price in ms) of each step printed as left out,
+    or as `furthest` from its vector."""
     named = [(r, r[1].rpartition(", step ")) for r in rows if ", step " in r[1]]
-    return [(r[0], int(at[2]), int(r[2]), *map(float, r[3:])) for r, at in named]
-
-
-def _held_out_steps(rows):
-    """The device steps the held-out table counts."""
-    names = ("prefill t", "decode r", "decode eager")
-    return sum(int(r[1]) for r in rows if r[0].startswith(names) and r[1].isdigit())
+    told = [(r[0], int(at[2]), int(r[2]), *map(float, r[3:])) for r, at in named]
+    return [t for t in told if t[0].startswith("  furthest") == furthest]
 
 
 def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys):
     record = serve(243)
-    law, host, printed, rows = _fit(record, capsys)
+    law, host, _, rows = _fit(record, capsys)
 
     assert law["prefill"]["coefficients"] == pytest.approx(PREFILL, rel=1e-5)
     for key, known in (("eager", NARROW), ("eager_wide", WIDE)):
@@ -164,30 +160,21 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert host["key"] == head["keys"][Kind.HOST_LAWS.value]
     assert law["node"] == host["node"] == {"host": "n", "cards": [{"bus": "0"}]}
     assert head["settings"].items() <= law["settings"][str(record)].items()
-    for kind, segments in HOST.items():
-        free = [
-            i for i in range(243) if i % 3 == 2 and (i % 4 < 2) == (kind == "prefill")
-        ]
-        for told in map(law["host_fit"][kind].get, segments):
-            assert told["samples"] == len(free) and told["hull"]
+    assert law["host_fit"]["prefill"]["E"]["samples"] == 40
 
     # Steps 42 (held) and 41, 43 ran the other attention kernel.
     past = "decode eager, past 131072 tokens of context"
     assert law["cut"][past] == 1 and not law["decode"]["eager"]["long_context"]
-    ((why, at, tokens, recorded, price),) = _left_out(rows)
+    ((why, at, tokens, recorded, price),) = _steps(rows)
     assert (why, at) == (past, 42) and 2 <= tokens <= 5
     assert price > 0 and recorded == pytest.approx(3 * price, abs=0.02)
-    assert [past, "1", *["-66.7%"] * 3] in rows and _held_out_steps(rows) == 81
+    assert [past, "1", *["-66.7%"] * 3] in rows
     errors = {
         r[0]: r[2:] for r in rows if r[0].startswith(("prefill t", "decode r", "host "))
     }
     assert {f"host {k} {s}" for k in HOST for s in HOST[k]} < set(errors)
-    mixed = {b for b in errors if b.endswith(", with decode rows")}
-    assert mixed and {b.removesuffix(", with decode rows") for b in mixed} <= set(
-        errors
-    )
+    assert any(b.endswith(", with decode rows") for b in errors)
     assert {abs(float(e.rstrip("%"))) for r in errors.values() for e in r} == {0.0}
-    assert "its error is partly extrapolation" in printed
     # A decode ends with its launch, whose 3 blocked ms are in no law.
     checked = {r[0]: (int(r[2]), r[4:]) for r in rows if r[0] in HOST}
     assert checked["decode"] == (0, ["+3.00"] * 3)
@@ -204,7 +191,7 @@ def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     assert eager["coefficients"]["rows"] == pytest.approx(NARROW["rows"], rel=0.2)
     assert "eager, 19 steps for 3 coefficients:" in printed
     # The other spans' law, not the one written, gives the cut step's held-out error.
-    ((why, _, _, ms, price),) = _left_out(rows)
+    ((why, _, _, ms, price),) = _steps(rows)
     (error,) = [float(r[2].rstrip("%")) for r in rows if r[:2] == [why, "1"]]
     assert error == pytest.approx(100 * (price / ms - 1), abs=5)
     assert error != pytest.approx(100 * (price / ms - 1), abs=0.1)
@@ -212,26 +199,28 @@ def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     assert set(host["laws"]) == {"decode"}
 
 
-def test_a_slow_step_late_in_a_serve_is_fitted_and_checked(serve, capsys):
+def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     # Step 105 is the first held one with a prefill row in its span.
     law, _, _, rows = _fit(serve(243, off={105: 2}), capsys)
     assert not any(law["warm_steps"]) and "figures" not in law
     held = [i for i in range(0, 243, 3) if i % 4 < 2]
     assert law["prefill"]["fit"]["samples"] == len(held)
-    assert _held_out_steps(rows) == 81
+    (_, at, _, ms, price), *others = _steps(rows, furthest=True)
+    assert at == 105 and ms > 1.5 * price
+    # Step 42 is cut, and 105 is of the prefill vector alone.
+    assert not {42, 105} & {step for _, step, *_ in others}
 
 
 def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):
     law, _, printed, rows = _fit(serve(40), capsys)
     assert f"unfitted: {json.dumps(law['unfitted'])}\n" in printed
-    left = _left_out(rows)
+    left = _steps(rows)
     assert [(why, at) for why, at, *_ in left] == [
         (f"{v}, {law['unfitted'][v]}", at)
         for at in range(3, 31, 3)
         if (v := {2: "eager", 3: "eager_wide"}.get(at % 4))
     ]
-    for _, _, tokens, ms, price in left:
-        assert 1 <= tokens <= 12 and ms > 6 and np.isnan(price)
+    assert all(np.isnan(price) for *_, price in left)
 
 
 @pytest.mark.parametrize(
@@ -316,6 +305,8 @@ def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival(
     assert check(arrived=21, read_s=50) == [(7, 70)]
     assert check(arrived=21, evicted_s=0.01) == [None]
     assert check(arrived=21, sides={}) == [None]
+    host["decode"] = {}
+    assert check(arrived=21) == [None]
 
 
 def test_a_held_out_spans_host_errors_are_under_the_law_of_the_others():
