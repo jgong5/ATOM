@@ -116,7 +116,7 @@ def operators(rows=16400):
     return att, {name: lambda n, m=m: F.linear(x[m.shape[1]][:n], m) for name, m in w.items()}, one
 
 
-# TP1 steps of #5984's records (median ms), as (requests, prompts in their order after the decode rows, each a length or (query, context))
+# TP1 steps of #5984's records (median ms), as (requests, prompts in the scheduler's order after the decode rows, each a length or (query, context))
 RECORDED = [(233, 1, [2000]), (1604, 1, [(7000, 2000)]), (317, 3, [700, 2000]), (2730, 4, [9000]), (1330, 5, [9000]), (1330, 7, [9000]), (265, 7, [2000, 130]), (4689, 8, [9000]),
             (2279, 13, [9000, 5000, 2000, 130]), (1360, 17, [5000, 2000, 17]), (1696, 21, [700, 130, 130, 9000]), (2495, 25, [130, 9000, 17, 7216]), (2307, 26, [(1784, 7216), 5000]),
             (1306, 28, [17, 5000]), (2509, 30, [9000, 2000]), (936, 30, [5000, 700]), (4524, 30, [5000, 9000, 2000]), (1833, 34, [700, 5000, 2000, 5000]), (3636, 34, [5000, 700, 700, 5000, 2000, 2956]),
@@ -135,9 +135,12 @@ def busiest(requests):
 
 
 def mix():
-    """["steps", recorded ms, requests, prompts, busiest, share, attention ms, products ms], both 36 layers; ["random", 0, ..., ms a launch, 0]."""
+    """["steps", recorded ms, requests, prompts, busiest, share, attention ms, products ms], both 36 layers; ["random", 0, ..., ms a launch, 0].
+    vLLM's runner sorts a batch, one-token rows first, then by query length (`sort_batch_req_ids`): "steps" are in that order."""
     (att, product, _), (ours, _), r, cases = operators(), swapped(), random.Random(6016), {}
-    for ms, n, p in RECORDED: cases["steps", ms, n, str(p)] = [1] * (n - len(p)) + p
+    for ms, n, p in RECORDED:
+        cases["scheduler order", ms, n, str(p)] = [1] * (n - len(p)) + p
+        cases["steps", ms, n, str(p)] = [1] * (n - len(p)) + sorted(p, key=lambda q: q[0] if isinstance(q, tuple) else q)
     for _ in range(40):
         p = [r.choice((300, 700, 2000, 3500, 5000, 9000)) for _ in range(r.randint(1, 5))]
         while sum(p) > 16000: p.pop()
@@ -145,8 +148,8 @@ def mix():
         r.shuffle(lens)
         cases["random", 0, len(lens), str([(i, x) for i, x in enumerate(lens) if x > 1])] = lens
     rows = {k: sum(q[0] if isinstance(q, tuple) else q for q in c) for k, c in cases.items()}
-    ms = timed({k: att(ours, c) for k, c in cases.items()} | {(n, w): lambda f=f, n=n: f(n) for n in {n for k, n in rows.items() if k[0] == "steps"} for w, f in product.items()})
-    return [[*k, *busiest(c), *((LAYERS * ms[k], LAYERS * sum(ms[rows[k], w] for w in product)) if k[0] == "steps" else (ms[k], 0))] for k, c in cases.items()]
+    ms = timed({k: att(ours, c) for k, c in cases.items()} | {(n, w): lambda f=f, n=n: f(n) for n in {n for k, n in rows.items() if k[0] != "random"} for w, f in product.items()})
+    return [[*k, *busiest(c), *((LAYERS * ms[k], LAYERS * sum(ms[rows[k], w] for w in product)) if k[0] != "random" else (ms[k], 0))] for k, c in cases.items()]
 
 
 def alone():
@@ -182,7 +185,8 @@ def step():
         i = next(ids)
         e.add_request(str(i), {"prompt_token_ids": [1000 + 37 * i + j % 5000 for j in range(length)]}, SamplingParams(max_tokens=400, ignore_eos=True, temperature=0))
         return str(i)
-    cases = [(f, p, d) for f in fwds for p, ds in (([9000], range(3, 9)), ([9001], [6]), ([8999], [7]), ([700], (36, 39)), ([2000, 7000], (5, 6, 7))) for d in ds]
+    cases = [(f, p, d) for f in fwds for p, ds in (([9000], range(3, 9)), ([9001], [6]), ([8999], [7]), ([700], (36, 39)), ([2000, 7000], (5, 6, 7)), ([5000, 9000, 2000], [27]),
+                                                    ([700, 5000, 2000, 5000], [30]), ([5000, 700, 700, 5000, 2000, 2956], [28])) for d in ds]
     for r in range(3):
         random.Random(r).shuffle(cases)
         for f, prompts, decodes in cases:
