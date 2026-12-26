@@ -59,20 +59,40 @@ SIZING = dict(
 )
 
 
-def sizing_env(**image: str) -> dict[str, str]:
+def _content(path: str) -> list[str] | str:
+    """The digest of the file at `path`, or of each MSCCL loads from the directory
+    there, as it sorts them; ``unreadable`` where RCCL cannot read one."""
+    at = Path(path)
+    try:
+        files = [f for f in at.iterdir() if not f.is_dir()] if at.is_dir() else [at]
+        return [hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(files)]
+    except OSError:
+        return "unreadable"
+
+
+def sizing_env(home: str | None, **image: str) -> dict:
     """The variables of `SIZING` this process's environment, or a configuration
     file of RCCL's, takes off the value they have unset, or off the one the engine
-    or its `image` sets, by name."""
+    or its `image` sets, by name; one that names a file, by what the file holds.
+    RCCL looks for the user's configuration file in `home`."""
     env = dict(os.environ)
     # As `initEnvFunc` of RCCL's misc/param.cc: a line sets what nothing before it did.
-    # shortcut: RCCL 2.27 takes the home of the passwd entry, not HOME; set
-    # NCCL_CONF_FILE where the two differ.
-    user = env.get("NCCL_CONF_FILE") or os.path.expanduser("~/.rccl.conf")
+    user = env.get("NCCL_CONF_FILE") or ("" if home is None else f"{home}/.rccl.conf")
     for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
         lines = [x for x in Path(file).read_text().splitlines() if "=" in x]
         env = dict(line.split("=", 1) for line in reversed(lines)) | env
+    if loaded := [n for n in ("NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER") if env.get(n)]:
+        raise ValueError(
+            f"{', '.join(loaded)}: a library that gives RCCL settings or algorithms, "
+            "which the memory readings' key cannot state; start without it"
+        )
     now = {name: env.get(name) or unset for name, unset in SIZING.items()}
-    return {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
+    stated = {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
+    # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
+    stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
+    for name in stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE", "MSCCL_ALGO_DIR"}:
+        stated[f"{name} content"] = _content(stated.pop(name))
+    return stated
 
 
 def _platform(gpus: tuple[int, ...]) -> dict:

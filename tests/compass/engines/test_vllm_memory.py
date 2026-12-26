@@ -368,6 +368,21 @@ def test_readings_of_another_start_are_refused_by_field(
         taken([entry], config(tmp_path / "model", mode=mode))
 
 
+def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
+    measuring, monkeypatch, tmp_path
+):
+    topology = tmp_path / "topo.xml"
+    topology.write_text("<system/>")
+    (tmp_path / ".rccl.conf").write_text(f"NCCL_TOPO_FILE={topology}\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    entry, start = measured(measuring, tmp_path, tp=2), config(tmp_path / "model", tp=2)
+    assert taken([entry], start)
+    topology.write_text("<graphs/>")
+    edited = r"in engine_config\.NCCL_TOPO_FILE content\."
+    with pytest.raises(ArtifactRefusal, match=edited):
+        taken([entry], start)
+
+
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     entry = measured(measuring, tmp_path)
     engine = json.loads(entry["key"]["engine_config"])

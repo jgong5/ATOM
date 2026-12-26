@@ -8,6 +8,7 @@ module. `environment` names the variables a run does not stand for."""
 
 import json
 import os
+import pwd
 import re
 from fnmatch import fnmatchcase
 
@@ -158,8 +159,13 @@ def key(server_args, platform: dict) -> Key:
     arguments, on `platform`. The settings are the operator's, off SGLang's
     defaults: what SGLang resolves follows them, the model and the platform. The
     environment's are those off what SGLang's ROCm image or launch sets."""
+    try:
+        # `userHomeDir` of RCCL 2.27's misc/param.cc, which does not read HOME.
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        home = None
     engine = {"engine": "sglang"} | measure.sizing_env(
-        NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
+        home, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
     )
     for field in msgspec.structs.fields(type(server_args)):
         default = field.default
