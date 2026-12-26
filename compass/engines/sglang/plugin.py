@@ -148,6 +148,8 @@ def _install() -> None:
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
+    # The idle pass waits on the LP's clock, not in --sleep-on-idle's poll.
+    replace(MANAGERS + "scheduler.Scheduler.maybe_sleep_on_idle", lambda self: None)
     around(MANAGERS + "prefill_delayer._State.__init__", _delay_start)
     if ROUTER_S in run:
         from sglang.srt.environ import envs
@@ -295,6 +297,7 @@ def check_server(run: dict, server_args) -> None:
         get_disagg,
         get_exec,
         get_parallel,
+        get_schedule,
         get_serving,
         get_spec,
     )
@@ -319,18 +322,24 @@ def check_server(run: dict, server_args) -> None:
     drafter = get_spec().speculative_algorithm
     tokenizers = get_serving().tokenizer_worker_num
     detokenizers = get_serving().detokenizer_worker_num
+    receives = get_schedule().scheduler_recv_interval
+    polls = get_disagg().disaggregation_decode_polling_interval
+    # The last two count passes, and an idle scheduler makes none until an event.
     for flag, value, on in (
         ("--pp-size", p.pp_size, p.pp_size != 1),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
         ("--tokenizer-worker-num", tokenizers, tokenizers != 1),
         ("--detokenizer-worker-num", detokenizers, detokenizers != 1),
+        ("--scheduler-recv-interval", receives, receives > 1),
+        ("--disaggregation-decode-polling-interval", polls, polls != 1),
     ):
         if on:
             raise ValueError(
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
-                "pipeline stage, with no attention DP and no drafter, behind one "
-                "tokenizer and one detokenizer process"
+                "pipeline stage, with no attention DP and no drafter, a scheduler "
+                "that receives and polls on every pass, and one tokenizer and one "
+                "detokenizer process"
             )
     if moved := environment(envs):
         raise ValueError(

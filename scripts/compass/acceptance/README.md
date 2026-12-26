@@ -240,6 +240,9 @@ export MVP_RUN_ARGS="-v <driver file>:<driver file>:ro -v <driver library>:<its 
 export MVP_SERVER_ARGS="--kv-cache-memory-bytes 17179869184 --max-model-len 114688"
 ```
 
+The simulated pair refuses `mvp.sh`'s readings under that `PYTORCH_ALLOC_CONF`, so make
+its container by `mvp_env.sh vllm` before the exports.
+
 The simulated pair keeps `mvp.sh`'s KV pool and context whatever
 `MVP_SERVER_ARGS` says. That is a fair comparison only while the load fits both
 pools: at the default `SESSIONS` and `DURATION_S` the requests take about 89

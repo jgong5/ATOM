@@ -18,6 +18,7 @@ import torch
 from torch import nn
 
 from compass.cost.artifacts import Topology, machine_platform, member_name
+from compass.cost.artifacts.rules import ArtifactRefusal
 from compass.cost.measure import entry as entry_of
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
@@ -35,6 +36,13 @@ SPEC = MachineSpec.from_mapping(json.loads(MACHINE.read_text()))
 MODEL = ROOT / "tests/models/deepseek_v41/fixtures"
 
 
+@pytest.fixture(autouse=True)
+def image(monkeypatch):
+    """The variables of `SIZING` that SGLang's ROCm image and its launch set."""
+    monkeypatch.setenv("NCCL_MIN_NCHANNELS", "112")
+    monkeypatch.setenv("NCCL_CUMEM_ENABLE", "0")
+
+
 class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
     """SGLang's own, of a few of its settings, with SGLang's defaults."""
 
@@ -48,6 +56,7 @@ class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
     log_level: str = "info"
     schedule_policy: str = "fcfs"
     disable_decode_cuda_graph: bool = False
+    page_size: int | None = None
     tp_size: int = 1
     dp_size: int = 1
 
@@ -126,6 +135,7 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
         log_level="warning",
         schedule_policy="lpm",
         disable_decode_cuda_graph=True,
+        page_size=128,
     )
     stated = memory.key(server_args(dtype="float16"), platform).values
 
@@ -135,6 +145,40 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
         "engine": "sglang",
         "dtype": "float16",
     }
+
+
+@pytest.mark.parametrize(
+    "tp, name, value",
+    [
+        (1, "PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True"),
+        (2, "NCCL_BUFFSIZE", "8388608"),
+        (2, "NCCL_P2P_DISABLE", "1"),
+    ],
+)
+def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
+    monkeypatch, tp, name, value
+):
+    args, platform = server_args(tp_size=tp), machine_platform(SPEC)
+    held = json.loads((READINGS.parents[1] / f"mvp_sglang/tp{tp}.json").read_text())
+    plain = memory.key(args, platform).values["engine_config"]
+    assert plain == held["key"]["engine_config"]
+    with monkeypatch.context() as env:
+        env.setenv(name, value)
+        held["key"] = memory.key(args, platform).values
+    run = {"machine": json.loads(MACHINE.read_text()), "memory_readings": [held]}
+    with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name}\b(?!,)"):
+        memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
+
+
+def test_the_key_states_what_a_configuration_file_sets_past_the_environment(
+    monkeypatch, tmp_path
+):
+    lines = "NCCL_SHM_DISABLE=1\nNCCL_BUFFSIZE=8388608\nNCCL_BUFFSIZE=1\nNCCL_RINGS\n"
+    (tmp_path / ".rccl.conf").write_text(lines)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NCCL_SHM_DISABLE", "0")
+    held = memory.key(server_args(), machine_platform(SPEC)).values["engine_config"]
+    assert json.loads(held) == {"engine": "sglang", "NCCL_BUFFSIZE": "8388608"}
 
 
 @pytest.mark.parametrize("tp", [1, 2])

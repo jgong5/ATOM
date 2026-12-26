@@ -13,6 +13,7 @@ from fnmatch import fnmatchcase
 
 import msgspec
 
+from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.memory.carried import match
@@ -30,7 +31,7 @@ IDLE = frozenset(
         # The key's other fields state them: config.json's digest and the widths.
         "model_path tp_size dp_size",
         # SGLang's arithmetic over the readings takes them.
-        "mem_fraction_static max_total_tokens max_running_requests",
+        "mem_fraction_static max_total_tokens max_running_requests page_size",
         # The rotary table's rows, which the model's own buffers count.
         "context_length",
         # The scheduler and its prefix cache, which start once the pool is sized.
@@ -155,8 +156,11 @@ def environment(envs) -> list[str]:
 def key(server_args, platform: dict) -> Key:
     """The key of the memory readings of `server_args`, SGLang's resolved
     arguments, on `platform`. The settings are the operator's, off SGLang's
-    defaults: what SGLang resolves follows them, the model and the platform."""
-    engine = {"engine": "sglang"}
+    defaults: what SGLang resolves follows them, the model and the platform. The
+    environment's are those off what SGLang's ROCm image or launch sets."""
+    engine = {"engine": "sglang"} | measure.sizing_env(
+        NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
+    )
     for field in msgspec.structs.fields(type(server_args)):
         default = field.default
         if field.default_factory is not msgspec.NODEFAULT:

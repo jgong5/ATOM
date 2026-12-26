@@ -24,6 +24,7 @@ import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import pytest
 import torch
@@ -159,7 +160,9 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_transfer_backend="mooncake",
             disaggregation_enable_kv_checksum=False,
             disaggregation_decode_allocation_policy="early",
+            disaggregation_decode_polling_interval=1,
         ),
+        schedule=NS(scheduler_recv_interval=1),
         serving=NS(
             skip_server_warmup=True, tokenizer_worker_num=1, detokenizer_worker_num=1
         ),
@@ -212,6 +215,7 @@ def sgl(monkeypatch, tmp_path):
             "get_disagg": lambda: ctx.disagg,
             "get_exec": lambda: NS(overlap=ctx.overlap),
             "get_parallel": lambda: ctx.parallel,
+            "get_schedule": lambda: ctx.schedule,
             "get_serving": lambda: ctx.serving,
             "get_spec": lambda: ctx.spec,
         },
@@ -793,7 +797,14 @@ def _serve(sgl, run, server):
     for name, value in server.items():
         (context,) = [
             c
-            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec, sgl.overlap)
+            for c in (
+                sgl.parallel,
+                sgl.disagg,
+                sgl.schedule,
+                sgl.serving,
+                sgl.spec,
+                sgl.overlap,
+            )
             if hasattr(c, name)
         ]
         setattr(context, name, value)
@@ -864,6 +875,12 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
             {"memory_readings": []},
             {"detokenizer_worker_num": 2},
             "--detokenizer-worker-num 2:",
+        ),
+        ({}, {"scheduler_recv_interval": 2}, "--scheduler-recv-interval 2:"),
+        (
+            {},
+            {"disaggregation_decode_polling_interval": 2},
+            "--disaggregation-decode-polling-interval 2:",
         ),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
@@ -1129,6 +1146,14 @@ def test_general_hands_sglang_the_stand_ins(sgl, registered):
     assert sgl.health == [False]
 
 
+def test_an_idle_pass_does_not_call_the_idle_sleeper(registered):
+    slept = []
+    scheduler = NS(idle_sleeper=NS(maybe_sleep=lambda: slept.append(True)))
+    target = "sglang.srt.managers.scheduler.Scheduler.maybe_sleep_on_idle"
+    sleep, kind = registered[target]
+    assert (kind, sleep(scheduler), slept) == ("replace", None, [])
+
+
 def test_each_server_takes_the_lps_of_its_side(sgl):
     ports = NS(
         scheduler_input_ipc_name="request",
@@ -1225,9 +1250,12 @@ def test_the_table_refuses(more, match):
         topology.channel_table(run)
 
 
+@pytest.mark.parametrize("page, pages", [(1, 101), (8, 13)])
 def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
-    runner, monkeypatch  # noqa: F811 - the fixture
+    runner, monkeypatch, page, pages  # noqa: F811 - the fixture
 ):
+    schedule = NS(page_size=page)
+    monkeypatch.setattr(runner, "get_schedule", lambda: schedule, raising=False)
     single = NS(world_size=1, cpu_group=None)
     parallel = NS(dp_size=1, dp_rank=None, tp_size=1, tp_rank=0, world_group=single)
     monkeypatch.setattr(runner, "get_parallel", lambda: parallel)
@@ -1241,11 +1269,15 @@ def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
     )
     r.layer_info = NS(end_layer=36)
     config = NS(max_total_num_tokens=100, max_running_requests=4)
-    r.kv_cache_configurator = NS(_resolve_memory_pool_config=lambda before: config)
+    pools = mock.Mock(_resolve_memory_pool_config=lambda before: config)
+    r.kv_cache_configurator = pools
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
     r.alloc_memory_pool()
     pointers, lens, page_bytes = r.token_to_kv_pool.get_contiguous_buf_infos()
     assert r.token_to_kv_pool.head_num == 8
     # K and V of 36 layers: 8 heads of 128 two-byte values a token.
-    assert page_bytes == [2048] * 72 and len(pointers) == 72
-    assert lens == [101 * 2048] * 72
+    assert page_bytes == [page * 2048] * 72 and len(pointers) == 72
+    assert lens == [pages * page * 2048] * 72
+    built = pools._build_token_to_kv_pool_allocator
+    assert r.token_to_kv_pool_allocator is built.return_value
+    assert built.call_args.kwargs["token_to_kv_pool"] is r.token_to_kv_pool

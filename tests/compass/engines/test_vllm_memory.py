@@ -330,6 +330,13 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(
             {"env": {"VLLM_BATCH_INVARIANT": "1"}},
             "engine_config.VLLM_BATCH_INVARIANT",
         ),
+        (
+            None,
+            {"env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}},
+            "engine_config.PYTORCH_CUDA_ALLOC_CONF",
+        ),
+        (None, {"env": {"NCCL_BUFFSIZE": "8388608"}}, "engine_config.NCCL_BUFFSIZE"),
+        (None, {"env": {"NCCL_P2P_DISABLE": "1"}}, "engine_config.NCCL_P2P_DISABLE"),
         (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
         (GRAPHS, {"env": {memory.ESTIMATE: "0"}}, "engine_config.cudagraph_estimate"),
         (
@@ -369,6 +376,8 @@ def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
     monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default
+    monkeypatch.setenv("NCCL_BUFFSIZE", "4194304")  # its default
+    monkeypatch.setenv("NCCL_P2P_DISABLE", "")  # RCCL reads it as unset
     assert taken([entry], config(tmp_path / "model"))
 
 
