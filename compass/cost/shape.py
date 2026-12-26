@@ -333,12 +333,12 @@ class BatchView:
     whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
     A backend that reads it counts the attention features zero and notes the
     price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
-    `graph_tokens` is the tokens of the graph a step with prefill rows replays,
+    `graph_tokens` is the tokens of the graph a step holding a prompt replays,
     which it pads its own to; None for a step that replays none, or when the
     caller did not say. The step roofline alone reads it.
-    `lm_head_unpadded` says the LM head of a decode that replays `graph_rows`
-    runs outside the graph, on the rows it samples and on no pad row; False
-    where the graph holds the head. The step roofline alone reads it.
+    `lm_head_unpadded` says the LM head of a step that replays a graph runs
+    outside it, on the rows it samples and on no pad row; False where the graph
+    holds the head. The step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -410,8 +410,10 @@ class BatchView:
                 f"{sum_tokens(rows)} it replays"
             )
         if self.graph_rows is None:
-            if self.lm_head_unpadded:
-                raise ValueError("an unpadded LM head on a step with no graph rows")
+            if self.lm_head_unpadded and self.graph_tokens is None:
+                raise ValueError(
+                    "an unpadded LM head on a step with no graph rows or tokens"
+                )
             return
         decode = self.decode
         if not decode:

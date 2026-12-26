@@ -176,6 +176,10 @@ ALLOW_FILES: dict[str, str] = {
         "both its ranks share; it times two real devices and never runs inside "
         "a simulated run"
     ),
+    "compass/engines/vllm/record.py": (
+        "a recorded real serve's step stamps, on the clock its processes share; "
+        "a simulated run never imports the module"
+    ),
     "compass/tools/validate/project.py": (
         "when compass project published its projection, for the entry's "
         "provenance; it prices recorded steps offline and never runs inside a "

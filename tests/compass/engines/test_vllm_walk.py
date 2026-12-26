@@ -182,13 +182,14 @@ def _so(new=(), cached=(), finished=(), **scheduled):
 
 def test_projection_keeps_prefill_lengths_across_steps():
     lens = {}
-    # a: a chunked prefill of 10; b: a 3-token prompt with 1 cached.
-    first = _so(new=[_new("a", 10), _new("b", 3, computed=1)], a=6, b=2)
+    # a: a chunked prefill of 10; b: a 3-token prompt with 2 cached,
+    # whose one token costs what a decode's does.
+    first = _so(new=[_new("a", 10), _new("b", 3, computed=2)], a=6, b=1)
     assert project.batch_view(first, lens) == BatchView(
-        (RequestShape(6, 6, decode=False), RequestShape(2, 3, decode=False)),
+        (RequestShape(6, 6, decode=False), RequestShape(1, 3, decode=True)),
         produces_output=True,
     )
-    assert project.scheduled(first) == [("a", 6, 0), ("b", 2, 1)]
+    assert project.scheduled(first) == [("a", 6, 0), ("b", 1, 2)]
     second = _so(cached=[("a", 6), ("b", 3)], a=4, b=1)
     assert project.batch_view(second, lens).requests == (
         RequestShape(4, 10, decode=False),
@@ -307,6 +308,8 @@ def test_the_step_roofline_prices_a_step_at_its_graph():
     for real, full in [
         (_step(33), _step(64)),
         (_step(0, new=200), _step(0, new=512)),
+        # Every row one token, one of them a prompt's last.
+        (_step(130, new=1, computed=16), _step(512)),
     ]:
         padded, all_padded = terms(real, graphs)
         eager, all_eager = terms(real)

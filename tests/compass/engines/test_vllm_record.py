@@ -1,0 +1,427 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A recorded vLLM serve: the laws' keys, of vLLM's own config where vLLM is
+installed; the record two stand-in processes write, on a clock and a device
+stepped by hand; and the recurrence, on steps worked by hand."""
+
+import importlib.util
+import json
+import os
+import re
+import sys
+from operator import attrgetter
+from types import SimpleNamespace as NS
+
+import pytest
+from test_vllm_memory import MODEL, SPEC, config
+from test_vllm_walk import _new, _so
+
+from compass.cost import node
+from compass.cost.artifacts import Kind
+from compass.cost.artifacts.keys import differ, machine_platform
+from compass.cost.shape import RequestShape
+from compass.engines.vllm import laws, memory
+
+STEP, HOST = Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS
+WIDTHS = {
+    "one": memory.Topology(tp=1, dp=1),
+    "tp2": memory.Topology(tp=2, dp=1),
+    "dp2": memory.Topology(tp=1, dp=2),
+}
+#: What a key also reads, which the stand-in config does not have.
+READ = {
+    "parallel_config.distributed_executor_backend",
+    "scheduler_config.async_scheduling_depth",
+}
+INSTALLED = importlib.util.find_spec("vllm") is not None
+
+
+@pytest.fixture
+def start(monkeypatch, tmp_path):
+    """An eager start's config, with the settings `changed` names moved: vLLM's
+    own on its ROCm platform's kernels, or a stand-in without vLLM."""
+    if INSTALLED:
+        from vllm import config as vllm
+        from vllm import platforms
+
+        class Platform(type(platforms.current_platform)):
+            device_type = "cuda"  # vLLM's own reads a device as it is imported
+
+        monkeypatch.setattr(platforms, "_current_platform", Platform())
+    else:
+        switch = "VLLM_BATCH_INVARIANT"
+        factors = lambda: {switch: os.environ.get(switch) == "1"}
+        monkeypatch.setitem(sys.modules, "vllm.envs", NS(compile_factors=factors))
+    model = {
+        "architectures": ["Qwen3ForCausalLM"],
+        "model_type": "qwen3",
+        "num_hidden_layers": 2,
+        "vocab_size": 512,
+        "max_position_embeddings": 4096,
+        "dtype": "bfloat16",
+    }
+
+    def make(**changed):
+        made = config(tmp_path / "model")
+        (tmp_path / "model" / "config.json").write_text(json.dumps(model))
+        if INSTALLED:
+            ops = {n.rpartition(".")[2]: v for n, v in memory.EAGER_OPS.items()}
+            made = vllm.VllmConfig(
+                model_config=vllm.ModelConfig(
+                    model=str(tmp_path / "model"), enforce_eager=True
+                ),
+                kernel_config=vllm.KernelConfig(ir_op_priority=ops),
+                device_config=vllm.DeviceConfig(device="cpu"),
+            )
+            # The base platform resolves these off the ROCm one's.
+            made.parallel_config.disable_custom_all_reduce = False
+            made.scheduler_config.disable_hybrid_kv_cache_manager = None
+        else:
+            made.scheduler_config.async_scheduling = True
+            made.parallel_config.data_parallel_size = 1
+            changed = dict.fromkeys(laws.RECORDED | READ) | changed
+        for name, value in changed.items():
+            path, _, last = name.rpartition(".")
+            holder = attrgetter(path)(made) if path else made
+            if value is not None or not hasattr(holder, last):
+                setattr(holder, last, value)
+        return made
+
+    return make
+
+
+def key(kind, vllm_config, *, widths="one", image="sha256:a", ptl="disabled"):
+    platform = machine_platform(SPEC) | {"ptl": ptl}
+    return laws.key(kind, vllm_config, platform, WIDTHS[widths], image, MODEL)
+
+
+def moved(kind, before, after):
+    return sorted(differ(before[kind], after[kind]))
+
+
+@pytest.mark.parametrize(
+    "case, step, host",
+    [
+        ({}, [], []),
+        ({"env": True}, ["VLLM_BATCH_INVARIANT"], ["VLLM_BATCH_INVARIANT"]),
+        ({"image": "sha256:b"}, ["image"], ["image"]),
+        ({"ptl": "enabled"}, ["ptl"], []),
+        ({"widths": "tp2"}, ["tensor_parallel_size"], ["tensor_parallel_size"]),
+        ({"widths": "dp2"}, [], ["data_parallel_size"]),
+        ({"scheduler_config.async_scheduling": False}, [], ["async_scheduling"]),
+        ({"cache_config.block_size": 32}, ["block_size"], ["block_size"]),
+        # Which steps are made, or a label: neither moves a step's time.
+        ({"scheduler_config.max_num_seqs": 7, "instance_id": "b"}, [], []),
+        (
+            {"kv_transfer_config": NS(kv_connector="C", kv_role="kv_producer")},
+            ["kv_connector", "kv_role"],
+            ["kv_connector", "kv_role"],
+        ),
+    ],
+)
+def test_a_law_is_keyed_by_what_moves_its_time(monkeypatch, start, case, step, host):
+    before = {kind: key(kind, start()) for kind in (STEP, HOST)}
+    assert before[STEP]["attention_backend"] == ["ROCM_ATTN"]
+    case = dict(case)
+    if case.pop("env", None):
+        monkeypatch.setenv("VLLM_BATCH_INVARIANT", "1")
+    given = {n: case.pop(n) for n in ("image", "ptl", "widths") if n in case}
+    after = {kind: key(kind, start(**case), **given) for kind in (STEP, HOST)}
+    assert (moved(STEP, before, after), moved(HOST, before, after)) == (step, host)
+
+
+@pytest.mark.parametrize(
+    "name, value, message",
+    [
+        ("model_config.quantization", "fp8", "model_config.quantization: "),
+        ("model_config.enforce_eager", False, "vLLM's laws are an eager start's"),
+    ],
+)
+def test_a_start_the_key_cannot_state_is_refused(start, name, value, message):
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}"):
+        key(STEP, start(**{name: value}))
+
+
+class Device:
+    """A clock and one device's queue, `now` and `free` its seconds: a kernel
+    starts once it is launched and those before it have ended."""
+
+    now, free, blocked = 100.0, 0.0, 0.0
+
+    def __init__(self, evicted):
+        self.evicted = evicted  # KFD's count of the ms it stopped the queue for
+
+    def run(self, seconds, evicted_ms=0):
+        self.free = max(self.now, self.free) + seconds + evicted_ms / 1e3
+        was = int(self.evicted.read_text())
+        self.evicted.write_text(f"{was + evicted_ms}\n")
+
+    def event(self, enable_timing):
+        event = NS(record=lambda: setattr(event, "at", max(self.now, self.free)))
+        event.query = lambda: event.at <= self.now
+        event.synchronize = lambda: setattr(self, "now", max(self.now, event.at))
+        event.elapsed_time = lambda end: (end.at - event.at) * 1e3
+        return event
+
+    def torch(self):
+        """The calls the recorder makes: a product takes 40 ms at its first
+        width, where KFD stops its third run for 60 ms more."""
+        stops = iter([0, 0, 60])
+        return NS(
+            cuda=NS(Event=self.event),
+            ones=lambda n, *_, device: float(n * n),
+            empty_like=lambda a: None,
+            mm=lambda a, b, out: self.run(0.04 * (a / 8192) ** 3, next(stops, 0)),
+        )
+
+
+class GpuWorker:
+    """vLLM's GPU worker, whose launch takes its step's `launch_s`, 3 ms of it
+    in a blocking call, and its kernels 10 ms once they start."""
+
+    def __init__(self, vllm_config, device):
+        self.vllm_config, self.rank, self.device = vllm_config, 0, device
+        self.parallel_config = vllm_config.parallel_config
+        # A KV read of 50 ms, 10 of them in a blocking call.
+
+        def load(metadata):
+            device.now += 0.05
+            device.blocked += 0.01
+
+        self.connector = NS(start_load_kv=load)
+        self.model_runner = NS(kv_connector=NS(kv_connector=self.connector))
+
+    def init_device(self):
+        pass
+
+    def get_model(self):
+        return MODEL
+
+    def compile_or_warm_up_model(self):
+        self.execute_model(NS(total_num_scheduled_tokens=1, launch_s=1.0))
+        self.sample_tokens(None)
+        return "times"
+
+    def execute_model(self, so):
+        if getattr(so, "has_sync_kv_loads", False):
+            self.connector.start_load_kv(None)
+        self.device.run(0.010, getattr(so, "evicted_ms", 0))
+        self.device.now += so.launch_s
+        self.device.blocked += 0.003
+
+    def sample_tokens(self, grammar_output):
+        self.device.free = max(self.device.free, self.device.now)
+        return "output"
+
+
+@pytest.fixture
+def recording(monkeypatch, tmp_path):
+    """The recorder over stand-ins for vLLM's modules, on `device`."""
+    modules = {
+        "vllm.distributed": NS(get_tp_group=None),
+        "vllm.v1.worker": NS(gpu_worker=NS(Worker=GpuWorker), extensible_kv_cache=None),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    # Its own copy, over these stand-ins alone.
+    monkeypatch.delitem(sys.modules, "compass.engines.vllm.measure", raising=False)
+    spec = importlib.util.find_spec("compass.engines.vllm.record")
+    record = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(record)
+    evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
+    evicted.parent.mkdir(parents=True)
+    evicted.write_text("0\n")
+    monkeypatch.setattr(node, "KFD", tmp_path / "kfd")
+    monkeypatch.setattr(node, "kfd_pid", lambda: "7")
+    device = Device(evicted)
+    monkeypatch.setattr(record, "torch", device.torch())
+    monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
+    tool = lambda: (int(device.blocked * 1e9), 0)
+    monkeypatch.setattr(node, "loaded", lambda: tool)
+    told = {"out": str(tmp_path), "cards": 1, "image": "sha256:a"}
+    told["platform"] = machine_platform(SPEC)
+    monkeypatch.setenv(record.RECORD, json.dumps(told))
+    return NS(module=record, device=device, out=tmp_path)
+
+
+def recorded(recording, vllm_config, outputs):
+    """The record of a serve of `outputs`, each step ending before the next one is
+    scheduled: a schedule takes 2 ms and a hand-over 1 ms."""
+    device = recording.device
+    worker = recording.module.Worker(vllm_config, device)
+    worker.init_device()
+    assert worker.compile_or_warm_up_model() == "times"
+
+    def tick(seconds, value=None):
+        device.now += seconds
+        return value
+
+    class EngineCoreProc:
+        def __init__(self):
+            self.vllm_config, left = vllm_config, iter(outputs)
+            self.scheduler = NS(
+                schedule=lambda: tick(0.002, next(left)),
+                update_from_output=lambda so, output: tick(0.001),
+            )
+
+        def post_step(self, model_executed):
+            pass
+
+        def run_busy_loop(self):
+            for _ in outputs:
+                so = self.scheduler.schedule()
+                worker.execute_model(so)
+                if so.total_num_scheduled_tokens:
+                    assert worker.sample_tokens(None) == "output"
+                device.now = max(device.now, device.free)
+                self.scheduler.update_from_output(so, "output")
+                self.post_step(True)
+
+    recording.module.stamp(NS(EngineCoreProc=EngineCoreProc))
+    EngineCoreProc().run_busy_loop()
+    ended = {"host": "n", "cards": [{"bus": "0"}], "serve": ["m"]}
+    (recording.out / "node.json").write_text(json.dumps(ended))
+    return recording.module.read(recording.out)
+
+
+def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
+    so = _so(**kwargs, **rows)
+    so.total_num_scheduled_tokens = sum(rows.values())
+    so.launch_s, so.has_sync_kv_loads = launch_s, reads
+    so.evicted_ms = evicted_ms
+    return so
+
+
+def test_a_recorded_serve_reads_back_step_by_step(recording, start):
+    vllm_config = start()
+    outputs = [
+        step({"a": 4}, new=[_new("a", 4)]),
+        step({"a": 1}, cached=[("a", 4)]),
+        step({"a": 1, "b": 5}, cached=[("a", 5)], new=[_new("b", 5)]),
+        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)], launch_s=0.060),
+        step({}),  # with nothing to run, which is no step of the record
+        step({"b": 1}, cached=[("b", 6)], finished=["a"]),
+        step({"b": 1}, cached=[("b", 7)]),
+        step({"c": 1}, new=[_new("c", 8, computed=7)], reads=True),
+        step({"c": 1}, cached=[("c", 8)]),
+        step({"c": 1}, cached=[("c", 9)]),
+        # Its launch outlasts the long kernel.
+        step({"c": 1}, cached=[("c", 10)], launch_s=0.150),
+        step({"c": 1}, cached=[("c", 11)]),
+        step({"c": 1}, cached=[("c", 12)]),
+        step({"c": 1}, cached=[("c", 13)], evicted_ms=40),
+        step({"c": 1}, cached=[("c", 14)]),
+    ]
+    record = recorded(recording, vllm_config, outputs)
+
+    steps = record["steps"]
+    assert [s["step"] for s in steps] == list(range(len(outputs) - 1))
+    mixed = (RequestShape(1, 6, decode=True), RequestShape(5, 5, decode=False))
+    assert steps[2]["requests"] == mixed
+    assert steps[6]["requests"] == (RequestShape(1, 8, decode=True),)
+    device = {s["step"]: s["device_s"] for s in steps if "device_s" in s}
+    assert device == pytest.approx({0: 0.010, 3: 0.010})
+    host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
+    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8, 11)}
+    assert steps[6]["read_s"] == pytest.approx(0.05)
+    assert steps[12]["evicted_s"] == pytest.approx(0.04)
+    assert steps[12]["elapsed_s"] == pytest.approx(0.05)
+    for s in steps:
+        assert s["now"] < s["launch_end"] <= s["arrived"]
+    assert record["node"] == {"host": "n", "cards": [{"bus": "0"}]}
+    assert record["settings"]["hold_s"] == pytest.approx(0.1, rel=0.05)
+    assert record["settings"]["model_config.max_model_len"] == 4096
+    platform = json.loads(os.environ[recording.module.RECORD])["platform"]
+    for kind in (STEP, HOST):
+        ours = laws.key(kind, vllm_config, platform, WIDTHS["one"], "sha256:a", MODEL)
+        assert not differ(record["keys"][kind.value], ours)
+
+    # A step scheduled while the worker still launched the one before.
+    file = recording.out / "worker-dp0-0.jsonl"
+    head, *lines = map(json.loads, file.read_text().splitlines())
+    lines[1]["launch_end"] = steps[2]["now"] + 1e-4
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    late = recording.module.read(recording.out)["steps"]
+    assert "E" not in late[2] and "E" in late[5]
+
+
+def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
+    rows = [step({"a": 4}, new=[_new("a", 4)])]
+    rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7)]
+    recorded(recording, start(), rows)
+    out, read = recording.out, lambda: recording.module.read(recording.out)
+    text = (out / "worker-dp0-0.jsonl").read_text()
+    head, *lines = map(json.loads, text.splitlines())
+    width = head["keys"][HOST.value]
+
+    def write(name, lines=lines):
+        text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
+        (out / name).write_text(text)
+
+    width["tensor_parallel_size"] = 2
+    write("worker-dp0-0.jsonl")
+    with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
+        read()
+    # The second rank's launch outlasts its long kernel, then KFD stops its queues.
+    other = [dict(line) for line in lines]
+    for n, name, value, held in [(3, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
+        other[n][name] = value
+        write("worker-dp0-1.jsonl", other)
+        assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
+
+    width["data_parallel_size"] = 2
+    write("worker-dp0-0.jsonl")
+    with pytest.raises(ValueError, match="holds 1 DP ranks' files"):
+        read()
+    engine = (out / "engine-dp0.jsonl").read_text()
+    (out / "engine-dp1.jsonl").write_text(engine)
+    for rank in (0, 1):
+        write(f"worker-dp1-{rank}.jsonl")
+    ran = [(s["dp"], s["step"]) for s in read()["steps"] if "device_s" in s]
+    assert ran == [(1, 0), (1, 3)]
+    width["image"] = "sha256:b"
+    write("worker-dp1-0.jsonl")
+    with pytest.raises(ValueError, match=r"host_laws keys differ in \['image'\]"):
+        read()
+
+
+def test_a_data_parallel_moe_start_is_refused(recording, start):
+    # The width vLLM leaves such a rank, whose engine core runs another loop.
+    vllm_config = start(**{"parallel_config.data_parallel_size": 2})
+    worker = recording.module.Worker(vllm_config, recording.device)
+    with pytest.raises(ValueError, match="^a data-parallel MoE start"):
+        worker.init_device()
+
+
+def test_a_worker_without_the_blocking_call_tool_is_refused(
+    recording, monkeypatch, start
+):
+    monkeypatch.setattr(node, "loaded", lambda: None)
+    worker = recording.module.Worker(start(), recording.device)
+    with pytest.raises(ValueError, match="^the blocking-call tool is not loaded"):
+        worker.init_device()
+
+
+@pytest.mark.parametrize("host", [[], ["--host", ""]])
+def test_a_recording_that_does_not_name_its_node_is_refused(recording, host):
+    argv = ["--gpu", "0", "--out", str(recording.out / "new"), "--image", "sha256:a"]
+    with pytest.raises(SystemExit):
+        recording.module.main([*argv, *host, "--", "m"])
+    assert not (recording.out / "new").exists()
+
+
+def test_a_step_ends_by_its_device_or_by_its_launch():
+    W = {"W_launch": 20, "W_post": 1}
+    # A prefill, which the device runs past its launch.
+    assert laws.launch(0, 2, 0) == 2
+    assert laws.charge(2, D=50, end_before=0, **W) == (22, 52, 53)
+    # A decode scheduled as it launches: it launches next, and runs behind it.
+    assert laws.launch(10, 2, 22) == 22
+    assert laws.charge(22, D=6, end_before=52, **W) == (42, 58, 59)
+    # A decode on an idle device ends with its launch.
+    assert laws.launch(60, 2, 42) == 62
+    assert laws.charge(62, D=6, end_before=58, **W) == (82, 82, 83)
+    # One whose KV reads, started as it launches at 92, end at 122.
+    assert laws.launch(90, 2, 82) == 92
+    assert laws.charge(122, D=30, end_before=82, **W) == (142, 152, 153)
