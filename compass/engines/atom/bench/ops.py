@@ -5,8 +5,20 @@
         [--reach FILE] --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
+    compass measure ops --only FILE --llc-mib M --gpu G --store S --out DIR
+        -- <ATOM args>
     compass measure ops --coverage RECORD [--coverage RECORD]... --store S
         --out DIR -- <ATOM args>
+
+Every form but `--coverage` takes `--code hot` (the default) or `--code cold`.
+Hot times a leaf's calls back to back, its code held in L2. Cold puts a block
+before each call that evicts the leaf's code from L2 (`_evicting`) and takes
+off the same graph of the block alone (`_code_cold`); a code-cold point states
+``code`` and is keyed apart (`point_key`). `--only FILE` measures the points
+FILE's lines name (shape, context and leaf, as ops.jsonl lists them), each at
+its shape and context (`_listed`), a line whose leaf no graph at its shape
+holds refused; with `--plan` and `--code cold`, the plan measures its points
+FILE names and reads every other at its code-hot point where S holds it.
 
 Each shape names the `op_graph` `compass trace ops` published in S for the
 model and TP width ATOM's arguments resolve, and under a speculative drafter
@@ -1018,14 +1030,20 @@ def main(argv: list[str]) -> None:
         return print(json.dumps(_coverage_main(argv[:cut], argv[cut + 1 :]), indent=1))
     args = _parser().parse_args(argv[:cut])
     shapes = [decode(w) for w in args.width] + [prefill(*s) for s in args.prefill]
-    if not shapes and not args.plan:
-        raise ValueError("name a shape: --width or --prefill, or --plan")
+    if not shapes and not args.plan and not args.only:
+        raise ValueError("name a shape: --width or --prefill, --plan or --only")
+    if shapes and args.only:
+        raise ValueError(
+            "--only names its points' shapes; name no --width or --prefill"
+        )
     if shapes and args.plan:
         raise ValueError("--plan places every point; name no --width or --prefill")
     if args.drafter and args.plan:
         raise ValueError("--drafter times a named shape's drafter graphs; name one")
-    if args.only and not (args.plan and args.code == "cold"):
-        raise ValueError("--only picks a code-cold --plan run's points; name both")
+    if args.only and args.plan and args.code != "cold":
+        raise ValueError(
+            "--only with --plan picks a code-cold run's points: --code cold"
+        )
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser(prog=f"{PROG} --"))
@@ -1054,6 +1072,9 @@ def main(argv: list[str]) -> None:
         (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
         for s in shapes
     ]
+    listed = []  # --only alone: its points, and the lines no graph holds
+    if args.only and not args.plan:
+        todo, listed = _listed(store, config, args.only)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "engine.json").write_text(json.dumps(keyed(config)))
@@ -1064,7 +1085,9 @@ def main(argv: list[str]) -> None:
         reach = _reach_table()
         run = identity(out / "engine.json", config.model, command, args.gpu)
         (out / "run.json").write_text(json.dumps(run))
-        key, held = keys(config, run, args.code), []
+        key, held = keys(config, run), []
+        if args.code != "hot":
+            key = functools.partial(key, code=args.code)
         if args.plan:
             command, atom_args = " ".join(command), argv[cut + 1 :]
             return plan(store, key, config, run, args, command, out, atom_args)
@@ -1078,6 +1101,7 @@ def main(argv: list[str]) -> None:
         print(f"{len(held)} points already in the store", flush=True)
         todo = [point for point in todo if point[2]]
         results = _measured(config, todo, args.llc_mib << 20, len(args.gpu))
+        results += listed
     publish(store, key, config, run, " ".join(command), results, out, held)
     refused = [
         f"{r['op']} at {r['shape']}: {r['refused']}" for r in results if "refused" in r
@@ -1134,9 +1158,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--only",
         metavar="FILE",
-        help="with --plan and --code cold, the points to measure, FILE's lines "
-        "as ops.jsonl names them; the plan reads every other point at its "
-        "code-hot one, where the store holds it",
+        help="the points to measure, FILE's lines as ops.jsonl names them "
+        "(shape, context, leaf), each at its shape and context; with --plan "
+        "and --code cold, the plan's points among them, every other point "
+        "read at its code-hot one where the store holds it",
     )
     p.add_argument(
         "--llc-mib",
@@ -4520,6 +4545,32 @@ def _fields(held):
             yield name, value
 
 
+def _listed(store, config, path) -> tuple[list, list]:
+    """`--only` alone: the points FILE's lines name, by shape and context, each
+    the leaf of its line among those the shape's graphs hold (`leaves_at`);
+    and each line whose leaf no graph at its shape holds, refused."""
+    want: dict = {}
+    for text in Path(path).read_text().splitlines():
+        if text.strip():
+            x = json.loads(text)
+            c = tuple(x["context"]) if isinstance(x["context"], list) else x["context"]
+            point = x["shape"], bool(x.get("micro_batch")), c
+            want.setdefault(point, {})[x["leaf"]] = None
+    todo, refused = [], []
+    for (text, micro, context), sigs in want.items():
+        shape = _shape(text)._replace(micro_batch=micro)
+        found = leaves_at(store, config, shape)
+        got = {sig: found[sig] for sig in sigs if sig in found}
+        todo += [(shape, context, got)] if got else []
+        refused += [
+            {"shape": text, "context": context, "op": json.loads(sig)["op"]}
+            | {"leaf": sig, "refused": "no graph at its shape holds its leaf"}
+            for sig in sigs
+            if sig not in found
+        ]
+    return todo, refused
+
+
 def _ctx(context) -> str:
     """A point's context as one text, a ragged one's pair as a list's."""
     return json.dumps(list(context) if isinstance(context, tuple) else context)
@@ -4623,7 +4674,8 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
             point = record["shape"], record["context"], record["leaf"]
             # a point held or measured in its own mode; a refused one, the run's
             code = record.get("code", "hot")
-            code = key.keywords.get("code", code) if "refused" in record else code
+            ran = getattr(key, "keywords", {}).get("code", "hot")
+            code = ran if "refused" in record else code
             at = key(*point, "exchange" in record, record.get("reach"), code=code)
             if n >= len(held) and "refused" not in record:
                 body, every = json.dumps(record).encode(), ranks(at)
