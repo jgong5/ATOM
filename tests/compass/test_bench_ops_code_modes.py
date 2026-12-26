@@ -137,6 +137,8 @@ def _main(tmp_path, monkeypatch, config, leaves):
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(step_grid, "keyed", lambda c: {})
     monkeypatch.setattr(bench, "keys", lambda c, r: lambda *a, **k: None)
+    # the store holds none of them
+    monkeypatch.setattr(ArtifactStore, "directory_for", lambda s, at: tmp_path / "none")
     monkeypatch.setattr(bench, "leaves_at", leaves_at)
     monkeypatch.setattr(bench, "_measured", measured)
     monkeypatch.setattr(bench, "publish", lambda *a, **k: wrote.extend(a[5]))
