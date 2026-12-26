@@ -85,8 +85,8 @@ class _End:
     """A step's end at `t` on `rt`, in place of the device event that SGLang waits
     for before it reads the step's result."""
 
-    rt: clock.LPRuntime | None = None
-    t: float = -math.inf
+    rt: clock.LPRuntime
+    t: float
 
     def synchronize(self) -> None:
         if self.t > self.rt.now:
@@ -109,7 +109,7 @@ class Priced(GenerationBatchResult):
 class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
 
-    last = _End()  # the end of the last step launched
+    last = -math.inf  # the end of the last step launched
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
@@ -130,7 +130,8 @@ class Worker(tp_worker.TpModelWorker):
             seconds = runner.backend.price(
                 project.batch_view(batch, runner.graphs)
             ).seconds
-            result.end = self.last = _End(rt, max(rt.now, self.last.t) + seconds)
+            self.last = max(rt.now, self.last) + seconds
+            result.end = _End(rt, self.last)
             if not self.enable_overlap:
                 result.end.synchronize()
         return result
