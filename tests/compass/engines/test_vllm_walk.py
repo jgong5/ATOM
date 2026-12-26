@@ -20,7 +20,7 @@ from torch import nn
 
 import compass.engines
 from compass.cost.resolver import CostRefused
-from compass.cost.shape import BatchView, RequestShape
+from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED, Module
 from compass.engines.vllm import project, walk
@@ -163,9 +163,13 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
-def _new(req_id, prompt, computed=0):
+def _new(req_id, prompt, computed=0, **asked):
+    params = NS(**{"logprobs": None, "num_logprobs": None} | asked)
     return NS(
-        req_id=req_id, prefill_token_ids=[0] * prompt, num_computed_tokens=computed
+        req_id=req_id,
+        prefill_token_ids=[0] * prompt,
+        num_computed_tokens=computed,
+        sampling_params=params,
     )
 
 
@@ -185,21 +189,45 @@ def test_projection_keeps_prefill_lengths_across_steps():
     # a: a chunked prefill of 10; b: a 3-token prompt with 2 cached,
     # whose one token costs what a decode's does.
     first = _so(new=[_new("a", 10), _new("b", 3, computed=2)], a=6, b=1)
-    assert project.batch_view(first, lens) == BatchView(
+    assert project.batch_view(first, lens, {}) == BatchView(
         (RequestShape(6, 6, decode=False), RequestShape(1, 3, decode=True)),
         produces_output=True,
     )
     assert project.scheduled(first) == [("a", 6, 0), ("b", 1, 2)]
     second = _so(cached=[("a", 6), ("b", 3)], a=4, b=1)
-    assert project.batch_view(second, lens).requests == (
+    assert project.batch_view(second, lens, {}).requests == (
         RequestShape(4, 10, decode=False),
         RequestShape(1, 4, decode=True),
     )
     third = _so(cached=[("a", 10)], finished=["b"], a=1)
-    assert project.batch_view(third, lens).requests == (
+    assert project.batch_view(third, lens, {}).requests == (
         RequestShape(1, 11, decode=True),
     )
     assert lens == {"a": 10}
+
+
+def test_a_step_with_one_asking_request_states_every_rows_logprobs():
+    lens, asks = {}, {}
+
+    def logprobs(*new, cached=(), finished=(), **rows):
+        so = _so(new=new, cached=cached, finished=finished, **rows)
+        return project.batch_view(so, lens, asks).logprobs
+
+    assert logprobs(_new("a", 4), a=4) is None
+    # b asks for its top 5, c for chosen token ids alone.
+    b = _new("b", 4, logprobs=5, num_logprobs=5)
+    asked = logprobs(b, cached=[("a", 4)], a=1, b=4)
+    assert asked == Logprobs(2, project.LOGPROB_PASSES, top=5)
+    c = _new("c", 4, num_logprobs=2)
+    # b is not of this step, though it still runs.
+    asked = logprobs(c, cached=[("a", 5)], a=1, c=4)
+    assert asked == Logprobs(2, project.LOGPROB_PASSES)
+    assert logprobs(cached=[("a", 6)], finished=["b", "c"], a=1) is None
+    assert asks == {}
+    # d asks for the whole vocabulary, more than e's 5.
+    every = _new("d", 4, logprobs=-1, num_logprobs=VOCAB)
+    five = _new("e", 4, logprobs=5, num_logprobs=5)
+    assert logprobs(every, five, d=4, e=4).top == -1
 
 
 def _terms(roofline, view) -> dict[str, float]:
@@ -212,7 +240,7 @@ def test_a_step_of_middle_chunks_runs_the_lm_head_on_one_row_a_chunk():
     def step(prompt, **scheduled):
         lens = {}
         so = _so(new=[_new(r, prompt) for r in scheduled], **scheduled)
-        view = project.batch_view(so, lens)
+        view = project.batch_view(so, lens, {})
         return _terms(roofline, view), project.sampled(so, lens)
 
     # The same rows cost the same, whether or not they reach their prompt's end.
@@ -227,14 +255,14 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
     lens = {}
     prefill = _terms(
-        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens)
+        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens, {})
     )
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
     assert prefill.keys() == {f"roofline.{k}" for k in kinds}
     assert all(s > 0 for s in prefill.values())
     # A decode's attention reads the context the projection carried over.
-    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens))
-    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens)
+    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens, {}))
+    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens, {})
     assert near["roofline.attention"] < _terms(roofline, far)["roofline.attention"]
     tree = _qwen3_8b(layers=1)
     tree.model.extra = _cls("vllm.model_executor.layers.mystery.Mystery")()
@@ -287,13 +315,13 @@ def _step(rows, new=0, computed=0):
     ],
 )
 def test_a_step_states_the_graph_it_replays(mode, step, graph_rows, graph_tokens):
-    view = project.batch_view(*step, project.graph_sizes(_engine(mode)))
+    view = project.batch_view(*step, {}, project.graph_sizes(_engine(mode)))
     assert (view.graph_rows, view.graph_tokens) == (graph_rows, graph_tokens)
 
 
 def test_the_widest_decode_graph_is_of_max_num_seqs():
     graphs = project.graph_sizes(_engine("FULL_DECODE_ONLY", seqs=6))
-    assert project.batch_view(*_step(5), graphs).graph_rows == 6
+    assert project.batch_view(*_step(5), {}, graphs).graph_rows == 6
 
 
 def test_the_step_roofline_prices_a_step_at_its_graph():
@@ -302,7 +330,7 @@ def test_the_step_roofline_prices_a_step_at_its_graph():
     per_token = ("embedding", "gemm", "norm", "act")
 
     def terms(step, graphs=((), ())):
-        priced = _terms(roofline, project.batch_view(*step, graphs))
+        priced = _terms(roofline, project.batch_view(*step, {}, graphs))
         return [priced[f"roofline.{k}"] for k in per_token], priced
 
     for real, full in [
@@ -346,7 +374,7 @@ def test_the_graphs_are_those_vllm_dispatches(mode, monkeypatch):
         for c in (0, 16)
     ]
     for (so, lens), reqs, longest in decodes + mixed:
-        view = project.batch_view(so, lens, graphs)
+        view = project.batch_view(so, lens, {}, graphs)
         tokens = sum(so.num_scheduled_tokens.values())
         # `GPUModelRunner.gather_batch_req_state`: one new token over a context.
         eligible = longest == 1 and all(c for _, _, c in project.scheduled(so))

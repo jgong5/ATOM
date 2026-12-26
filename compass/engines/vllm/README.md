@@ -112,6 +112,15 @@ refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults 
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
+
+Their GPU work is priced: where one request of a step asks, vLLM's sampler computes them
+for every row of the step. `roofline.logprobs` is a kernel that reads a row's logits for
+its score, one that reads them for its rank and, where a request asks for top tokens, a
+top-k of the most any asks for, all over the whole vocabulary. No card has measured it.
+Under the default `--logprobs-mode` it is a lower bound: the score kernel's second pass over
+the logits and the few bytes each row writes are left out, and so is the host work on the
+lists. Under `raw_logits` or `processed_logits` vLLM runs no score kernel, and it is too high.
+
 A request with `use_beam_search`, which would search over those lists, is refused with
 HTTP 400, and the server keeps serving.
 
@@ -142,7 +151,12 @@ kind a law has no vector for ends the run.
 
 The worker logs `compass laws predict node and cards:` and that `node` once, and on every
 run, laws or not, `compass step batch:` and each request's id, tokens and tokens computed
-before, as JSON, once a step.
+before, as JSON, once a step. A request that asks for output logprobs has a fourth value,
+the top tokens it asks for, -1 for the whole vocabulary.
+
+A step law has no term for the GPU work of output logprobs. A run with one refuses a
+request that asks for them with HTTP 400, and the server keeps serving. `fit` refuses a
+record with such a step.
 
 ## Output detokenization
 
