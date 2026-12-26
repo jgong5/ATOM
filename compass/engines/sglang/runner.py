@@ -148,14 +148,20 @@ class _NoKV(KVCache):
     """The KV cache the allocator is built over: its size, and no buffer."""
 
     def __init__(
-        self, size: int, dtype: torch.dtype, layers: int, heads: int, head_dim: int
+        self,
+        size: int,
+        dtype: torch.dtype,
+        layers: int,
+        heads: int,
+        head_dim: int,
+        latent: int = 0,
     ) -> None:
         # KVCache.__init__ is not called: it sets up device memory pools.
         self.size, self.page_size = size, get_schedule().page_size
         self.dtype = self.store_dtype = dtype
         self.device = "cpu"
         self.layer_num, self.start_layer, self.end_layer = layers, 0, layers
-        self.head_num, self.head_dim = heads, head_dim
+        self.head_num, self.head_dim, self.latent = heads, head_dim, latent
         self.mem_usage = 0
         self.cpu_offloading_chunk_size = 8192
         self.layer_transfer_counter = None
@@ -170,10 +176,13 @@ class _NoKV(KVCache):
         return 0, 0
 
     def get_contiguous_buf_infos(self):
-        """SGLang's K, then V, buffer of each layer, at no address: its size, and
-        its bytes a page, which a prefill-decode transfer is priced on."""
-        page = self.page_size * self.head_num * self.head_dim * self.dtype.itemsize
-        pages, buffers = self.size // self.page_size + 1, 2 * self.layer_num
+        """SGLang's K, then V, buffer of each layer, or under MLA its one buffer of
+        latent and rope, at no address: its size, and its bytes a page, which a
+        prefill-decode transfer is priced on."""
+        width = self.latent or self.head_num * self.head_dim
+        page = self.page_size * width * self.dtype.itemsize
+        pages = self.size // self.page_size + 1
+        buffers = self.layer_num if self.latent else 2 * self.layer_num
         return [0] * buffers, [pages * page] * buffers, [page] * buffers
 
 
@@ -207,7 +216,7 @@ class Runner(model_runner.ModelRunner):
             start_layer=0, end_layer=n, num_effective_layers=n
         )
         self.configure_kv_cache_dtype()
-        modules = walk.walk(self.model, self.kv_cache_dtype)
+        modules = walk.walk(self.model, self.kv_cache_dtype, self.use_mla_backend)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -293,21 +302,27 @@ class Runner(model_runner.ModelRunner):
             device="cpu",
             enable_memory_saver=False,
         )
+        model_config, latent = self.model_config, 0
+        if self.use_mla_backend:
+            latent = model_config.kv_lora_rank + model_config.qk_rope_head_dim
         self.token_to_kv_pool = _NoKV(
             self.max_total_num_tokens,
             self.kv_cache_dtype,
             self.layer_info.end_layer,
-            self.model_config.get_num_kv_heads(p.tp_size),
-            self.model_config.head_dim,
+            model_config.get_num_kv_heads(p.tp_size),
+            model_config.head_dim,
+            latent,
         )
         pools = self.kv_cache_configurator
-        self.token_to_kv_pool_allocator = pools._build_token_to_kv_pool_allocator(
-            sizes=pools._derive_pool_sizes(config=config),
-            token_to_kv_pool=self.token_to_kv_pool,
-            is_compressed_kv_model=False,
-            req_to_token_pool=self.req_to_token_pool,
-            token_to_kv_pool_allocator=None,
-        )
+        # SGLang's paged allocator warms up any GPU it sees, which this run must not.
+        with mock.patch.object(torch.cuda, "is_available", lambda: False):
+            self.token_to_kv_pool_allocator = pools._build_token_to_kv_pool_allocator(
+                sizes=pools._derive_pool_sizes(config=config),
+                token_to_kv_pool=self.token_to_kv_pool,
+                is_compressed_kv_model=False,
+                req_to_token_pool=self.req_to_token_pool,
+                token_to_kv_pool_allocator=None,
+            )
         self.init_ngram_embedding_manager()
 
     def init_attention_backends(self):

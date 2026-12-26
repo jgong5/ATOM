@@ -21,7 +21,7 @@ import compass.engines
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module
+from compass.cost.work import UNCLASSIFIED, Module, _work
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -88,6 +88,7 @@ def _layer() -> nn.Module:
         tp_q_head_num=HEADS,
         tp_k_head_num=KV_HEADS,
         head_dim=HEAD_DIM,
+        v_head_dim=HEAD_DIM,
         sliding_window_size=-1,
     )
     mlp = Qwen2MLP()
@@ -241,6 +242,32 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     tree.model.extra = _cls(L + "mystery.Mystery")()
     with pytest.raises(CostRefused, match="Mystery at model.extra"):
         StepRooflineBackend(MACHINE, walk.walk(tree, torch.bfloat16)).price(far)
+
+
+def test_sglangs_mla_attention_is_the_latent_kernel_on_prefill_and_decode_rows():
+    # MiniCPM3-4B's: 40 heads, a KV latent of 256 and a rope of 32.
+    heads = {"tp_q_head_num": 40, "tp_k_head_num": 1}
+    attn = _with(
+        Attention, head_dim=288, v_head_dim=256, sliding_window_size=-1, **heads
+    )
+    [m] = walk.walk(attn, torch.bfloat16, mla=True)
+    assert m == Module("", "latent_attention", (40, 1, 256, 32), "bf16")
+    steps = {
+        # Causal pairs, query tokens and KV entries read, of each batch.
+        (2048 * 6144 + 2048 * 2049 // 2, 2048, 8192): _extend(
+            [_req("a")], [6144], [2048]
+        ),
+        (32 * 8192, 32, 32 * 8192): _decode(*[8192] * 32),
+    }
+    for (pairs, q, kv), batch in steps.items():
+        work = _work(m, project.batch_view(batch), q, 0)
+        assert work.flops_by_format == {"bf16": 2 * 40 * (2 * 256 + 32) * pairs}
+        # Q and each entry are read at both widths, the latent output written.
+        assert work.bytes == 2 * ((40 * q + kv) * 288 + 40 * q * 256)
+    # On another backend its two widths are no attention a kind prices.
+    roofline = StepRooflineBackend(MACHINE, walk.walk(attn, torch.bfloat16))
+    with pytest.raises(CostRefused, match="RadixAttention at the root"):
+        roofline.price(project.batch_view(_decode(513)))
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():

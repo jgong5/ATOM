@@ -602,19 +602,23 @@ def runner(monkeypatch):
 
 
 Mystery = type("Mystery", (nn.Module,), {"__module__": "fixture.layers"})
+RADIX = {"__module__": "sglang.srt.layers.radix_attention"}
 
 
-def _initialize(runner, monkeypatch, *, run=True, rt=True, tp_rank=0):
+def _initialize(
+    runner, monkeypatch, *, run=True, rt=True, tp_rank=0, layer=Mystery, mla=False
+):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer matches none."""
+    on a model whose one layer is a `layer`."""
     spec = {"step_roofline": True, "machine": MACHINE} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
     monkeypatch.setattr(runner, "get_parallel", lambda: NS(tp_rank=tp_rank))
     r = runner.Runner()
     r.init_memory_saver_adapter = lambda: None
-    r.load_model = lambda: setattr(r, "model", nn.Sequential(Mystery()))
-    r.model_config = NS(num_hidden_layers=1, num_attention_layers=1)
+    r.load_model = lambda: setattr(r, "model", nn.Sequential(layer()))
+    r.use_mla_backend = mla
+    r.model_config = NS(num_hidden_layers=1, num_attention_layers=1, hidden_size=8)
     r.configure_kv_cache_dtype = lambda: setattr(r, "kv_cache_dtype", torch.bfloat16)
     r.initialize()
 
@@ -633,6 +637,21 @@ def test_the_runner_refuses_what_it_does_not_simulate(
 ):
     with pytest.raises(error, match=match):
         _initialize(runner, monkeypatch, **case)
+
+
+def test_the_runner_takes_two_attention_widths_under_sglangs_mla_backend_alone(
+    runner, monkeypatch
+):
+    widths = {"head_dim": 288, "v_head_dim": 256, "sliding_window_size": -1}
+    heads = {"tp_q_head_num": 40, "tp_k_head_num": 1}
+    layer = type("RadixAttention", (nn.Module,), RADIX | widths | heads)
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    _initialize(runner, monkeypatch, layer=layer, mla=True)
+    [m] = built.call_args.args[1].modules
+    assert (m.kind, m.dims) == ("latent_attention", (40, 1, 256, 32))
+    with pytest.raises(ValueError, match="no layer of class RadixAttention at 0"):
+        _initialize(runner, monkeypatch, layer=layer)
 
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
@@ -711,10 +730,23 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     r.model = nn.Linear(4096, 4096, device="meta")
     r.model.register_buffer("table", torch.empty(1024, device="meta"))
     r.kv_cache_dtype, r.layer_info = torch.bfloat16, NS(end_layer=1)
+    r.use_mla_backend = False
     r.model_config = NS(context_len=64, head_dim=8, get_num_kv_heads=lambda tp: 1)
     r.kv_cache_configurator = mock.Mock(_resolve_memory_pool_config=resolve)
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", mock.Mock())
+    # As SGLang's paged allocator warms up the GPU on ROCm.
+    build = r.kv_cache_configurator._build_token_to_kv_pool_allocator
+    build.side_effect = (
+        lambda **_: torch.cuda.is_available() and torch.cuda.synchronize()
+    )
     r.alloc_memory_pool()
+    torch.cuda.synchronize.assert_not_called()
+    assert torch.cuda.is_available()
+    assert build.call_args.kwargs["req_to_token_pool"] is r.req_to_token_pool
+    sizes = r.kv_cache_configurator._derive_pool_sizes.return_value
+    assert build.call_args.kwargs["sizes"] is sizes
 
     least = [free / (1 << 30) - (tp - 1) for free in free_bytes(readings)]
     # Only ranks that reduce do it in float32, off by less than 1e-7 of a value.

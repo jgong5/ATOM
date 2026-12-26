@@ -1227,8 +1227,11 @@ def test_the_table_refuses(more, match):
 
 
 @pytest.mark.parametrize("page, pages", [(1, 101), (8, 13)])
+# K and V of 36 layers, 8 heads of 128 two-byte values a token; under MLA one
+# buffer a layer, a latent of 256 and a rope of 32.
+@pytest.mark.parametrize("mla, buffers, token", [(False, 72, 2048), (True, 36, 576)])
 def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
-    runner, monkeypatch, page, pages  # noqa: F811 - the fixture
+    runner, monkeypatch, page, pages, mla, buffers, token  # noqa: F811 - the fixture
 ):
     schedule = NS(page_size=page)
     monkeypatch.setattr(runner, "get_schedule", lambda: schedule, raising=False)
@@ -1243,6 +1246,9 @@ def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
     r.model_config = NS(
         context_len=64, head_dim=128, get_num_kv_heads=lambda tp_size: 8 // tp_size
     )
+    r.use_mla_backend = mla
+    if mla:
+        r.model_config.kv_lora_rank, r.model_config.qk_rope_head_dim = 256, 32
     r.layer_info = NS(end_layer=36)
     config = NS(max_total_num_tokens=100, max_running_requests=4)
     pools = mock.Mock(_resolve_memory_pool_config=lambda before: config)
@@ -1251,9 +1257,8 @@ def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
     r.alloc_memory_pool()
     pointers, lens, page_bytes = r.token_to_kv_pool.get_contiguous_buf_infos()
     assert r.token_to_kv_pool.head_num == 8
-    # K and V of 36 layers: 8 heads of 128 two-byte values a token.
-    assert page_bytes == [page * 2048] * 72 and len(pointers) == 72
-    assert lens == [pages * page * 2048] * 72
+    assert page_bytes == [page * token] * buffers and len(pointers) == buffers
+    assert lens == [pages * page * token] * buffers
     built = pools._build_token_to_kv_pool_allocator
     assert r.token_to_kv_pool_allocator is built.return_value
     assert built.call_args.kwargs["token_to_kv_pool"] is r.token_to_kv_pool
