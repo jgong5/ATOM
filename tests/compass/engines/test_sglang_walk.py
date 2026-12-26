@@ -305,20 +305,22 @@ def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
 
 #: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.
 UP, LATENT = 192 + 128, 2 * 512 + 64
+BOTH = {"fp8", "bf16"}
 
 
 @pytest.mark.parametrize(
-    ("backend", "gfx95", "fresh", "cached", "decode"),
+    ("backends", "gfx95", "fresh", "cached", "decode"),
     [
         # At an fp8 cache, a latent batch multiplies in both formats on Triton.
-        ("triton", True, (UP, {"bf16"}), (LATENT, {"fp8", "bf16"}), {"fp8", "bf16"}),
-        ("unified", True, (LATENT, {"fp8"}), (LATENT, {"fp8"}), {"fp8", "bf16"}),
-        ("aiter", True, (UP, {"fp8"}), (UP, {"fp8"}), {"bf16"}),
-        ("aiter", False, (UP, {"bf16"}), (UP, {"bf16"}), {"bf16"}),
+        (("triton", "triton"), True, (UP, {"bf16"}), (LATENT, BOTH), BOTH),
+        (("unified", "triton"), True, (LATENT, {"fp8"}), (LATENT, {"fp8"}), BOTH),
+        (("aiter", "aiter"), True, (UP, {"fp8"}), (UP, {"fp8"}), {"bf16"}),
+        (("aiter", "aiter"), False, (UP, {"bf16"}), (UP, {"bf16"}), {"bf16"}),
+        (("aiter", "triton"), True, (UP, {"fp8"}), (UP, {"fp8"}), BOTH),
     ],
 )
 def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
-    backend, gfx95, fresh, cached, decode
+    backends, gfx95, fresh, cached, decode
 ):
     layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
     q = {"tp_q_head_num": 128, "sliding_window_size": -1}
@@ -326,7 +328,6 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
     mha = {"tp_k_head_num": 128, "head_dim": 192, "v_head_dim": 128}
     layer.attn_mqa = _with(Attention, **q, **mqa)
     layer.attn_mha = _with(Attention, **q, **mha)
-    backends = backend, backend.replace("unified", "triton")
     [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
     a, b = _req("a"), _req("b")
     for batch, pairs, (width, formats) in (
@@ -341,7 +342,11 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
     # aiter's latent kernel runs a rank's 8 heads as 16.
     eight = dataclasses.replace(m, dims=(8, *m.dims[1:]))
     flops = _work(eight, project.batch_view(_decode(8192)), 0, 0).flops_by_format
-    assert sum(flops.values()) == (32 if backend == "aiter" else 16) * LATENT * 8192
+    assert sum(flops.values()) == (32 if backends[1] == "aiter" else 16) * LATENT * 8192
+    # aiter's reduction takes a value width of 128 alone.
+    layer.attn_mha.v_head_dim = 256
+    [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
+    assert m.act == "bf16"
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():

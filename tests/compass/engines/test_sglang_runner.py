@@ -100,8 +100,9 @@ SGLANG = (
     "sglang.srt.model_loader.utils",
     "sglang.srt.runtime_context",
 )
-MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
+MACHINE, MI308X = (
+    json.loads((Path(__file__).parents[1] / "machines" / name).read_text())
+    for name in ("mi355x-node1.json", "mi308x-node1.json")
 )
 #: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
 TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
@@ -619,6 +620,8 @@ MLA = type(
         "tp_k_head_num": 1,
     },
 )
+#: DeepSeek-V3's, of the rows aiter's latent kernel takes.
+WIDE = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
 
 
 def _initialize(
@@ -630,15 +633,16 @@ def _initialize(
     tp_rank=0,
     layer=Mystery,
     mla=False,
-    backend="triton",
+    backends=("triton", "triton"),
     deterministic=False,
+    machine=MACHINE,
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`, served on the attention `backend`."""
+    on a model whose one layer is a `layer`, served on the attention `backends`."""
     flags = NS(deterministic=NS(enable_deterministic_inference=deterministic))
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
-    monkeypatch.setattr(runner, "attention_backends", lambda: (backend, backend))
-    spec = {"step_roofline": True, "machine": MACHINE} if run else None
+    monkeypatch.setattr(runner, "attention_backends", lambda: backends)
+    spec = {"step_roofline": True, "machine": machine} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
     monkeypatch.setattr(runner, "get_parallel", lambda: NS(tp_rank=tp_rank))
@@ -687,8 +691,27 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
 
 
+@pytest.mark.parametrize(
+    ("machine", "act"), [(MACHINE, "fp8"), (MI308X, "bf16")], ids=["gfx950", "gfx942"]
+)
+def test_the_runner_prices_aiters_prefill_in_fp8_on_a_gfx95_card_alone(
+    runner, monkeypatch, machine, act
+):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    layer = nn.Module()
+    layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
+    layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
+    on = {"mla": True, "backends": ("aiter", "aiter"), "machine": machine}
+    _initialize(runner, monkeypatch, layer=lambda: layer, **on)
+    assert [m.act for m in built.call_args.args[1].modules] == [act]
+
+
+@pytest.mark.parametrize(
+    "backends", [("aiter", "aiter"), ("aiter", "triton"), ("triton", "aiter")]
+)
 def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
-    runner, monkeypatch
+    runner, monkeypatch, backends
 ):
     built = mock.Mock()
     monkeypatch.setattr(runner, "build_backend", built)
@@ -696,12 +719,11 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
     model = lambda: nn.Sequential(MLA(), Mystery())
     refused = "attention backend aiter: .* only 576-element rows, .* are 288"
     with pytest.raises(ValueError, match=refused):
-        _initialize(runner, monkeypatch, layer=model, mla=True, backend="aiter")
+        _initialize(runner, monkeypatch, layer=model, mla=True, backends=backends)
     built.assert_not_called()
-    wide = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
-    _initialize(runner, monkeypatch, layer=wide, mla=True, backend="aiter")
+    _initialize(runner, monkeypatch, layer=WIDE, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
-    assert m.backends == ("aiter", "aiter")
+    assert m.backends == backends
 
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
