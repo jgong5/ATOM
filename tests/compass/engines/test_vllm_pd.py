@@ -418,15 +418,30 @@ def test_a_server_of_no_side_is_refused(run, args, match):
 
 
 @pytest.mark.parametrize(
-    "grpc, rust, match",
-    [(True, False, "^--grpc: "), (False, True, "^VLLM_USE_RUST_FRONTEND is on: ")],
+    "flag, rust, match",
+    [
+        ({"grpc": True}, False, "^--grpc: "),
+        ({}, True, "^VLLM_USE_RUST_FRONTEND is on: "),
+        ({"headless": True}, False, "^--headless: "),
+        (
+            {"data_parallel_multi_port_external_lb": True},
+            False,
+            "^--data-parallel-multi-port-external-lb: ",
+        ),
+        ({"api_server_count": 0}, False, "^--api-server-count 0 "),
+        ({"api_server_count": -1}, False, "^--api-server-count -1 "),
+        (
+            {"data_parallel_size": 2, "data_parallel_size_local": 1},
+            False,
+            "^--data-parallel-size-local 1 is below 2: ",
+        ),
+        ({"data_parallel_size_local": -1}, False, "^--data-parallel-size-local -1 "),
+    ],
 )
-def test_a_server_the_adapter_does_not_hook_is_refused(monkeypatch, grpc, rust, match):
+def test_a_server_the_adapter_does_not_hook_is_refused(monkeypatch, flag, rust, match):
     monkeypatch.setattr(sys.modules["vllm.envs"], "VLLM_USE_RUST_FRONTEND", rust)
     with pytest.raises(ValueError, match=match):
-        kv.serve_side(
-            {}, NS(grpc=grpc, kv_transfer_config=None, kv_offloading_size=None)
-        )
+        kv.serve_side({}, NS(**flag, kv_transfer_config=None, kv_offloading_size=None))
 
 
 def test_a_server_with_no_notice_address_is_refused():
