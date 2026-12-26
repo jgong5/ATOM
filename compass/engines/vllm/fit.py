@@ -14,10 +14,13 @@ directory, given two files, each the run file's entry of its name:
                      law's own report
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
-                     on the free steps; a step with a prefill row is `prefill`
+                     on the free steps; a step with a prefill row is `prefill`,
+                     and a kind lacking a segment is left out
 
 Records under two keys, or of two nodes or cards, are refused. A kind or segment
-with too few steps is named under `unfitted` and gets no price.
+with too few steps is named under `unfitted` and gets no price. No step is dropped
+for its time. One the step law leaves out is printed with its tokens, seconds and
+price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
 
 It prints both laws, their held-out errors, and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
@@ -129,9 +132,38 @@ def _one_side(samples: list[Sample]) -> tuple[list[Sample], dict[str, bool]]:
         if long_context(s.view) != sides[name]:
             where = "up to" if sides[name] else "past"
             cut = f"{name}, {where} {LONG_CONTEXT} tokens of context"
-            s = dataclasses.replace(s, device_s=None, cut=cut)
+            s = dataclasses.replace(s, cut=cut)
         out.append(s)
     return out, sides
+
+
+def _priced(law: dict, sample: Sample) -> float:
+    """The seconds `law` gives the step, on either side of `LONG_CONTEXT`, or nan."""
+    try:
+        return StepLinearBackend(StepLinearLaw(law)).price(sample.view).seconds
+    except CostRefused:
+        return np.nan
+
+
+def left_out(held: list[Sample], law: dict) -> tuple[list[str], dict]:
+    """A table of the steps of `held` that `law` is not fitted on, and the cut ones'
+    relative errors under the law of the other spans (`fitting.held_out` has the
+    rest), by why they were cut."""
+    lines, errors = ["left out | step | tokens | recorded | priced, ms"], {}
+    folds = {run: fold for run, _, fold in fitting._fold_laws(held, FORM, 0)}
+    fitted = {name for name, _ in fitting._vectors(law)}
+    for s in held:
+        name, run = fitting._vector_of(s, FORM).removeprefix("decode "), s.provenance
+        if s.cut is None and name in fitted:
+            continue
+        why = s.cut or f"{name}, {law['unfitted'][name]}"
+        tokens = sum(r.query_tokens for r in s.view.requests)
+        ms = f"{1e3 * s.device_s:.2f} | {1e3 * _priced(law, s):.2f}"
+        lines.append(f"{why} | {run['run']}, step {s.step} | {tokens} | {ms}")
+        if s.cut:
+            error = _priced(folds[run["run"]], s) / s.device_s - 1
+            errors.setdefault(why, []).append(error)
+    return lines, errors
 
 
 def _solved(rows: list[tuple]) -> tuple[list | None, dict]:
@@ -253,12 +285,15 @@ def main(argv=None) -> None:
     if not (law.get("prefill") or law["decode"]):
         p.error(f"no vector of the step law is fitted: {json.dumps(law['unfitted'])}")
     fitting.mark_held_out(law, report, held, FORM)
+    del law["figures"]  # they set a span's first slow steps aside as warm
+    left, cut = left_out(held, law)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free)
     keys = next(iter(records.values()))["keys"]
     law |= {"vllm_key": keys[Kind.STEP_LINEAR_LAW.value], "node": node}
     law["settings"] = {name: r["settings"] for name, r in records.items()}
-    entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": host}
+    whole = {k: c for k, c in host.items() if len(c) == len(SEGMENTS)}
+    entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
     checked = elapsed(ranks, law, host, sides)
     args.out.mkdir(parents=True)
     json_file.write_json(law, args.out / "step_linear.json")
@@ -266,18 +301,19 @@ def main(argv=None) -> None:
 
     print(f"node: {json.dumps(node)}")
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
-    print(f"cut: {json.dumps(law['cut'])}")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
+    print("\n".join(left) if left[1:] else "left out: none")
     for name, vector in fitting._vectors(law):
-        fitted = json.dumps(vector["coefficients"])
-        print(f"{name}: {fitted} {json.dumps(vector['fit'])}")
+        fitted, told = vector["coefficients"], vector["fit"]
+        print(f"{name}, {told['samples']} steps for {len(fitted)} coefficients:")
+        print(f"  {json.dumps(fitted)} {json.dumps(told)}")
     for kind in KINDS:
         for segment, told in law["host_fit"][kind].items():
             fitted = dict(zip(fitting.HOST_FEATURES, host[kind].get(segment, ())))
             told = {k: v for k, v in told.items() if k != "hull"}  # `host_fit` has it
             print(f"host {kind} {segment}: {json.dumps(fitted)} {json.dumps(told)}")
     print(f"\nheld out: {HELD_OUT}")
-    print(fitting._table(fitting.held_out(held, FORM) | errors))
+    print(fitting._table(fitting.held_out(held, FORM) | cut | errors))
     print("\nfree steps' elapsed time less the recurrence's")
     print(_elapsed_table(checked))
 
