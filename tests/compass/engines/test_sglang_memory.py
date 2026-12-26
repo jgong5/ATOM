@@ -28,8 +28,7 @@ from compass.engines.sglang import measure, memory
 from compass.engines.sglang.memory import free_bytes
 
 ROOT = Path(__file__).resolve().parents[3]
-ACCEPTANCE = ROOT / "scripts/compass/acceptance"
-READINGS = ACCEPTANCE / "roofline_nogpu/readings.json"
+READINGS = ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json"
 MEMBER = "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json"
 MACHINE = ROOT / "tests/compass/machines/mi355x-node1.json"
 SPEC = MachineSpec.from_mapping(json.loads(MACHINE.read_text()))
@@ -156,7 +155,7 @@ def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
     monkeypatch, tp, name, value
 ):
     args, platform = server_args(tp_size=tp), machine_platform(SPEC)
-    held = json.loads((ACCEPTANCE / f"mvp_sglang/tp{tp}.json").read_text())
+    held = json.loads((READINGS.parents[1] / f"mvp_sglang/tp{tp}.json").read_text())
     plain = memory.key(args, platform).values["engine_config"]
     assert plain == held["key"]["engine_config"]
     with monkeypatch.context() as env:
