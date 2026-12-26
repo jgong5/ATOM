@@ -28,6 +28,7 @@ import collections
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import time
@@ -53,6 +54,7 @@ KINDS = ("held", "behind", "free")
 HOLD_S, HOLD_MOST_S = 0.1, 0.13
 #: The busy percentage a card's core clock is read at.
 BUSY = 50
+PROC = Path("/proc/self")
 
 
 def _event():
@@ -61,11 +63,44 @@ def _event():
     return event
 
 
+def _cpu_quota() -> float | str:
+    """The CPUs' worth of time this process may use: the least its cgroup and the
+    mounted parents of it state, "none" where each states no limit, else "unknown"."""
+    quotas, levels = [], [None]
+    with suppress(OSError, ValueError, LookupError, StopIteration):
+        lines = (PROC / "cgroup").read_text().splitlines()
+        groups = [line.split(":", 2) for line in lines]
+        paths = {name: at for _, names, at in groups for name in names.split(",")}
+        v1 = ("cgroup", "cpu", ("cpu.cfs_quota_us", "cpu.cfs_period_us"))
+        kind, name, files = v1 if "cpu" in paths else ("cgroup2", "", ("cpu.max",))
+        lines = (PROC / "mountinfo").read_text().splitlines()
+        mounts = [m for m in map(str.split, lines) if m[-3] == kind]
+        root, top = next(m[3:5] for m in mounts if name in ("", *m[-1].split(",")))
+        own = Path(paths[name]).relative_to(root)
+        levels = [own, *own.parents]
+        for level in levels:
+            with suppress(OSError):
+                told = " ".join(Path(top, level, file).read_text() for file in files)
+                quota, period = told.split()
+                limited = quota not in ("max", "-1")
+                quotas.append(int(quota) / int(period) if limited else math.inf)
+    if (least := min(quotas, default=math.inf)) < math.inf:
+        return least
+    return "none" if len(quotas) == len(levels) else "unknown"
+
+
 def _allowed() -> dict:
-    """The CPUs and memory nodes this process may run on and allocate from."""
-    lines = Path("/proc/self/status").read_text().splitlines()
+    """The CPUs and memory nodes this process may run on and allocate from, its
+    `_cpu_quota`, and its main thread's memory policy, as Linux writes it."""
+    lines = (PROC / "status").read_text().splitlines()
     status = dict(line.split(":\t", 1) for line in lines)
-    return {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
+    told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
+    policy = None
+    with suppress(OSError, ValueError):
+        # A range `mbind` was called on shows its own policy; the stack, the thread's.
+        policy = re.search(r" (.*) stack\b", (PROC / "numa_maps").read_text())
+    told["mem_policy"] = policy[1] if policy else "unknown"
+    return told | {"cpu_quota": _cpu_quota()}
 
 
 class Worker(gpu_worker.Worker):
