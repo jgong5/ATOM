@@ -317,6 +317,7 @@ BOTH = {"fp8", "bf16"}
         (("aiter", "aiter"), True, (UP, {"fp8"}), (UP, {"fp8"}), {"bf16"}),
         (("aiter", "aiter"), False, (UP, {"bf16"}), (UP, {"bf16"}), {"bf16"}),
         (("aiter", "triton"), True, (UP, {"fp8"}), (UP, {"fp8"}), BOTH),
+        (("triton", "aiter"), True, (UP, {"bf16"}), (LATENT, BOTH), {"bf16"}),
     ],
 )
 def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
@@ -343,10 +344,47 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
     eight = dataclasses.replace(m, dims=(8, *m.dims[1:]))
     flops = _work(eight, project.batch_view(_decode(8192)), 0, 0).flops_by_format
     assert sum(flops.values()) == (32 if backends[1] == "aiter" else 16) * LATENT * 8192
-    # aiter's reduction takes a value width of 128 alone.
+    # aiter's reduction has no value width of 256.
     layer.attn_mha.v_head_dim = 256
     [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
     assert m.act == "bf16"
+
+
+@pytest.mark.parametrize(
+    ("heads", "value", "padded"),
+    [(12, 128, 16), (20, 128, 32), (12, 64, 64), (129, 128, None)],
+)
+def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
+    heads, value, padded
+):
+    layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    q = {"tp_q_head_num": heads, "sliding_window_size": -1}
+    layer.attn_mqa = _with(
+        Attention, **q, tp_k_head_num=1, head_dim=576, v_head_dim=512
+    )
+    layer.attn_mha = _with(
+        Attention, **q, tp_k_head_num=heads, head_dim=192, v_head_dim=value
+    )
+    width = heads * (128 + value)
+    layer.kv_b_proj = _with(LinearBase, width, 512)
+    a, b = _req("a"), _req("b")
+    prefill = project.batch_view(_extend([a, b], [6144, 99], [2048, 1], decoding=[b]))
+    decode = project.batch_view(_decode(8192))
+    for backends, tokens in ((("aiter", "aiter"), 8292), (("triton", "aiter"), 2049)):
+        up = walk.walk(layer, torch.float8_e4m3fn, True, backends, True)[-1]
+        # The whole context of every request in the batch; a decode batch its token.
+        work = _work(up, prefill, 2049, 0)
+        assert work.flops_by_format == {"bf16": 2 * tokens * width * 512}
+        assert _work(up, decode, 1, 0).flops_by_format == {"bf16": 2 * width * 512}
+    # The kernel's Q, K, V and output are all at the padded heads.
+    kernel = walk.walk(layer, torch.float8_e4m3fn, True, ("aiter",) * 2, True)[0]
+    pairs = 2048 * 6144 + 2048 * 2049 // 2 + 100
+    work, ran = _work(kernel, prefill, 2049, 0), padded or heads
+    fmt = "fp8" if padded else "bf16"
+    assert work.flops_by_format == {fmt: 2 * ran * (192 + value) * pairs}
+    q, kv = 2049 * 192, 8292 * (192 + value)
+    # In fp8 Q, K and V are read in bf16, written and read at a byte.
+    assert work.bytes == ran * ((4 if padded else 2) * (q + kv) + 2 * 2049 * value)
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
