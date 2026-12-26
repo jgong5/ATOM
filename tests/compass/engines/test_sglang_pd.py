@@ -1005,6 +1005,7 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
     for allowed in {
         "SGLANG_ROPE_CACHE_ALIGN": "128",
         "AITER_FORCE_A8W4": "1",
+        "AITER_GPU_ARCHS": "gfx950",
         "AITER_LOG_LEVEL": "WARNING",
     }.items():
         monkeypatch.setenv(*allowed)
