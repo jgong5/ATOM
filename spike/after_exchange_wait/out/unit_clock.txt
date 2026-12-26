@@ -1,0 +1,61 @@
+E17d +   2s prefill T=32412 B=1 G=32412 units 4403 layers with a wait 20 marks a pass 87 leaves over 1000.0 us: 45
+E17d +   4s none         kernels   279.81 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   6s idle/2500    kernels   291.25 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   9s cores/2500   kernels   286.47 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  11s l2/2500      kernels   284.47 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  14s hbm/2500     kernels   284.94 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  16s idle/5200    kernels   297.21 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  19s cores/5200   kernels   290.64 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  22s l2/5200      kernels   286.38 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  25s hbm/5200     kernels   283.33 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  70s no wait: 283.57 ms of kernels at 2057 MHz
+E17d +  70s idle/2500    kernels  +8.03 ms a pass (+2.8%): +12.21 from the core clock,  -4.18 from the cycles;   1972 MHz in kernels,   2404 in waits
+E17d +  70s              since the wait: <0.5ms +1.35 (+2.1%, 2110-77 MHz)  <4ms +3.87 (+6.8%, 2074-144 MHz)  <8ms +2.57 (+2.2%, 2051-85 MHz)  <16ms +0.23 (+0.7%, 2051-31 MHz)
+E17d +  70s cores/2500   kernels  +3.84 ms a pass (+1.4%):  +6.10 from the core clock,  -2.26 from the cycles;   2014 MHz in kernels,   2267 in waits
+E17d +  70s              since the wait: <0.5ms +0.27 (+0.4%, 2110-22 MHz)  <4ms +1.90 (+3.3%, 2074-76 MHz)  <8ms +1.61 (+1.4%, 2051-54 MHz)  <16ms +0.04 (+0.1%, 2051-8 MHz)
+E17d +  70s l2/2500      kernels  +1.38 ms a pass (+0.5%):  +2.93 from the core clock,  -1.55 from the cycles;   2036 MHz in kernels,   2149 in waits
+E17d +  70s              since the wait: <0.5ms +0.04 (+0.1%, 2110-10 MHz)  <4ms +0.73 (+1.3%, 2074-34 MHz)  <8ms +0.66 (+0.6%, 2051-28 MHz)  <16ms -0.04 (-0.1%, 2051-6 MHz)
+E17d +  70s hbm/2500     kernels  +1.08 ms a pass (+0.4%):  +2.13 from the core clock,  -1.05 from the cycles;   2042 MHz in kernels,   2315 in waits
+E17d +  70s              since the wait: <0.5ms -0.22 (-0.3%, 2110+2 MHz)  <4ms +0.59 (+1.0%, 2074-28 MHz)  <8ms +0.73 (+0.6%, 2051-25 MHz)  <16ms -0.04 (-0.1%, 2051+3 MHz)
+E17d +  70s idle/5200    kernels +13.92 ms a pass (+4.9%): +20.91 from the core clock,  -6.99 from the cycles;   1916 MHz in kernels,   2400 in waits
+E17d +  70s              since the wait: <0.5ms +2.40 (+3.7%, 2110-140 MHz)  <4ms +6.92 (+12.1%, 2074-249 MHz)  <8ms +4.07 (+3.4%, 2051-124 MHz)  <16ms +0.57 (+1.8%, 2051-63 MHz)
+E17d +  70s cores/5200   kernels  +6.88 ms a pass (+2.4%): +10.01 from the core clock,  -3.13 from the cycles;   1988 MHz in kernels,   2274 in waits
+E17d +  70s              since the wait: <0.5ms +0.37 (+0.6%, 2110-23 MHz)  <4ms +3.81 (+6.7%, 2074-140 MHz)  <8ms +2.46 (+2.1%, 2051-78 MHz)  <16ms +0.20 (+0.6%, 2051-25 MHz)
+E17d +  70s l2/5200      kernels  +2.47 ms a pass (+0.9%):  +4.54 from the core clock,  -2.08 from the cycles;   2025 MHz in kernels,   2142 in waits
+E17d +  70s              since the wait: <0.5ms -0.20 (-0.3%, 2110+4 MHz)  <4ms +1.56 (+2.7%, 2074-65 MHz)  <8ms +1.27 (+1.1%, 2051-49 MHz)  <16ms -0.14 (-0.4%, 2051+5 MHz)
+E17d +  70s hbm/5200     kernels  -1.16 ms a pass (-0.4%):  -0.88 from the core clock,  -0.28 from the cycles;   2064 MHz in kernels,   2323 in waits
+E17d +  70s              since the wait: <0.5ms -0.83 (-1.3%, 2110+26 MHz)  <4ms -0.02 (-0.0%, 2074-4 MHz)  <8ms -0.12 (-0.1%, 2051+0 MHz)  <16ms -0.21 (-0.6%, 2051+15 MHz)
+E17d +  70s ends at aiter.fused_moe_.default                     x 19   123.8 ms at 2048; idle/2500 +1.6% -70  cores/2500 +1.0% -42  l2/2500 +0.3% -20  hbm/2500 +0.5% -21
+E17d +  70s ends at ._fused_norm_rope_attn_rope_cast_fwd.default x 19    69.8 ms at 2079; idle/2500 +6.1% -132  cores/2500 +3.1% -69  l2/2500 +1.1% -34  hbm/2500 +0.9% -23
+E17d +  70s ends at aiter_routed.gemm_a8w8_blockscale.default    x 21    52.9 ms at 2054; idle/2500 +2.3% -81  cores/2500 +0.6% -31  l2/2500 +0.2% -16  hbm/2500 -0.2% -5
+E17d +  70s ends at .pa_mqa_logits:deepgemm_fp8_paged_mqa_logits x  3    13.9 ms at 2047; idle/2500 +3.7% -127  cores/2500 +1.2% -52  l2/2500 +0.4% -33  hbm/2500 -0.2% -11
+E17d +  70s ends at end                                          x  1    11.7 ms at 2338; idle/2500 +0.2% -27  cores/2500 -0.1% +4  l2/2500 -0.0% +7  hbm/2500 -0.2% +18
+E17d +   1s prefill T=8184 B=1 G=8184 units 4405 layers with a wait 20 marks a pass 42 leaves over 1000.0 us: 0
+E17d +   1s none         kernels    83.21 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   2s idle/2500    kernels    86.47 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   4s cores/2500   kernels    83.79 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   5s l2/2500      kernels    82.69 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   6s hbm/2500     kernels    83.65 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   7s idle/5200    kernels    87.77 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +   9s cores/5200   kernels    84.31 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  10s l2/5200      kernels    82.94 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  11s hbm/5200     kernels    83.72 ms; 256 units on 8 XCDs, 256 at both ends of an interval
+E17d +  32s no wait: 83.22 ms of kernels at 2216 MHz
+E17d +  32s idle/2500    kernels  +3.03 ms a pass (+3.6%):  +6.56 from the core clock,  -3.53 from the cycles;   2053 MHz in kernels,   2302 in waits
+E17d +  32s              since the wait: <0.5ms +3.00 (+3.8%, 2224-169 MHz)
+E17d +  32s cores/2500   kernels  +0.83 ms a pass (+1.0%):  +2.34 from the core clock,  -1.51 from the cycles;   2155 MHz in kernels,   2294 in waits
+E17d +  32s              since the wait: <0.5ms +0.82 (+1.0%, 2224-62 MHz)
+E17d +  32s l2/2500      kernels  -0.50 ms a pass (-0.6%):  -0.36 from the core clock,  -0.14 from the cycles;   2225 MHz in kernels,   2332 in waits
+E17d +  32s              since the wait: <0.5ms -0.51 (-0.6%, 2224+10 MHz)
+E17d +  32s hbm/2500     kernels  +0.41 ms a pass (+0.5%):  +1.01 from the core clock,  -0.60 from the cycles;   2189 MHz in kernels,   2384 in waits
+E17d +  32s              since the wait: <0.5ms +0.40 (+0.5%, 2224-27 MHz)
+E17d +  32s idle/5200    kernels  +4.46 ms a pass (+5.4%):  +9.94 from the core clock,  -5.47 from the cycles;   1979 MHz in kernels,   2303 in waits
+E17d +  32s              since the wait: <0.5ms +4.44 (+5.5%, 2224-245 MHz)
+E17d +  32s cores/5200   kernels  +1.31 ms a pass (+1.6%):  +3.48 from the core clock,  -2.17 from the cycles;   2127 MHz in kernels,   2310 in waits
+E17d +  32s              since the wait: <0.5ms +1.29 (+1.6%, 2224-91 MHz)
+E17d +  32s l2/5200      kernels  -0.59 ms a pass (-0.7%):  -0.29 from the core clock,  -0.30 from the cycles;   2223 MHz in kernels,   2342 in waits
+E17d +  32s              since the wait: <0.5ms -0.63 (-0.8%, 2224+10 MHz)
+E17d +  32s hbm/5200     kernels  +0.48 ms a pass (+0.6%):  +0.98 from the core clock,  -0.50 from the cycles;   2189 MHz in kernels,   2387 in waits
+E17d +  32s              since the wait: <0.5ms +0.45 (+0.6%, 2224-26 MHz)
+E17d +  32s ends at aiter.fused_moe_.default                     x 19    69.5 ms at 2195; idle/2500 +4.2% -170  cores/2500 +1.1% -67  l2/2500 -0.8% +14  hbm/2500 +0.5% -27
+E17d +  32s ends at end                                          x  1    10.6 ms at 2415; idle/2500 +0.7% -160  cores/2500 +0.3% -29  l2/2500 +0.1% -14  hbm/2500 +0.2% -28

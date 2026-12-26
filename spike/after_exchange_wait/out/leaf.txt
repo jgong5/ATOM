@@ -1,0 +1,86 @@
+E15 +   2s prefill T=8184 B=1 G=8184 compute units 256 a wait of 1000.0 us alone: {'idle': 1002.0, 'cores': 1005.6, 'l2': 1002.2, 'hbm': 1003.6}
+E15 +   5s A: sed_norm_rope_attn_rope_cast_fwd.default x 18    885.3 us; idle +12.3%  cores +3.3%  l2 -0.2%  hbm +3.7%
+E15 +   6s A: sed_norm_rope_attn_rope_cast_fwd.default x  2    462.2 us; idle +4.2%  cores +0.3%  l2 -1.7%  hbm +1.0%
+E15 +   9s A: sed_norm_rope_attn_rope_cast_fwd.default x 19     29.9 us; idle +2.4%  cores +0.4%  l2 +1.2%  hbm +3.5%
+E15 +  10s A: mqa_logits:deepgemm_fp8_paged_mqa_logits x  3    183.1 us; idle +3.8%  cores -2.3%  l2 -5.1%  hbm -2.3%
+E15 +  11s A: iter_routed.top_k_per_row_decode.default x  3     67.3 us; idle +1.7%  cores -1.6%  l2 -3.5%  hbm -1.2%
+E15 +  14s A: iter_routed.gemm_a8w8_blockscale.default x 20    310.1 us; idle -3.3%  cores -4.9%  l2 -5.4%  hbm -4.5%
+E15 +  17s A: iter_routed.gemm_a8w8_blockscale.default x 20    248.9 us; idle -4.1%  cores -4.3%  l2 -4.5%  hbm -3.5%
+E15 +  20s A: iter_routed.gemm_a8w8_blockscale.default x 20    151.7 us; idle -2.1%  cores -2.7%  l2 -2.8%  hbm -1.0%
+E15 +  23s A: aiter.fused_moe_.default                 x 20    967.9 us; idle +0.1%  cores -0.4%  l2 -1.5%  hbm -0.8%
+E15 +  32s B: none   the k-th copy, us: [955.9, 837.8, 867.0, 906.7, 893.9, 868.8, 892.0, 866.4]
+E15 +  32s B: idle   the k-th copy, us: [999.6, 989.1, 1009.2, 899.8, 917.4, 843.3, 955.8, 831.5]
+E15 +  32s B: cores  the k-th copy, us: [942.7, 951.0, 922.7, 908.2, 871.8, 878.5, 829.8, 912.7]
+E15 +  32s B: l2     the k-th copy, us: [902.6, 902.2, 893.9, 883.0, 883.5, 852.3, 910.9, 853.2]
+E15 +  32s B: hbm    the k-th copy, us: [954.7, 942.1, 945.3, 890.5, 847.9, 846.3, 913.0, 806.3]
+E15 +  43s C: idle wait of us: {100: '-1.7%', 200: '-1.5%', 300: '-0.9%', 400: '-0.6%', 500: '-0.1%', 600: '+1.1%', 800: '+6.9%', 1000: '+10.2%', 1500: '+13.4%', 2500: '+14.6%', 5000: '+14.5%'}
+E15 +  43s clocks norm_rope_attn|again                     sclk  2346.4 MHz,  793.0 W, mclk 2000.0, fclk    nan, socclk   92.5
+E15 +  43s clocks norm_rope_attn|idle                      sclk  2337.9 MHz,  681.1 W, mclk 2000.0, fclk    nan, socclk   82.7
+E15 +  43s clocks norm_rope_attn|cores                     sclk  2353.1 MHz,  575.1 W, mclk 2000.0, fclk    nan, socclk   74.1
+E15 +  43s clocks norm_rope_attn|l2                        sclk  2360.6 MHz,  753.7 W, mclk 2000.0, fclk    nan, socclk   73.4
+E15 +  43s clocks norm_rope_attn|hbm                       sclk  2366.8 MHz,  852.4 W, mclk 2000.0, fclk    nan, socclk   73.6
+E15 +  43s clocks pa_mqa_logits|again                      sclk  2378.6 MHz,  766.8 W, mclk 2000.0, fclk    nan, socclk   79.4
+E15 +  43s clocks pa_mqa_logits|idle                       sclk  2372.1 MHz,  684.6 W, mclk 2000.0, fclk    nan, socclk   84.3
+E15 +  43s clocks pa_mqa_logits|cores                      sclk  2369.5 MHz,  551.4 W, mclk 2000.0, fclk    nan, socclk   82.8
+E15 +  43s clocks pa_mqa_logits|l2                         sclk  2357.8 MHz,  636.2 W, mclk 2000.0, fclk    nan, socclk   80.3
+E15 +  43s clocks pa_mqa_logits|hbm                        sclk  2369.6 MHz,  757.2 W, mclk 2000.0, fclk    nan, socclk   79.6
+E15 +  43s clocks top_k_per_row|again                      sclk  2378.6 MHz,  738.6 W, mclk 2000.0, fclk    nan, socclk   81.8
+E15 +  43s clocks top_k_per_row|idle                       sclk  2382.7 MHz,  645.6 W, mclk 2000.0, fclk    nan, socclk   86.8
+E15 +  43s clocks top_k_per_row|cores                      sclk  2380.3 MHz,  516.5 W, mclk 2000.0, fclk    nan, socclk   82.2
+E15 +  43s clocks top_k_per_row|l2                         sclk  2370.2 MHz,  605.0 W, mclk 2000.0, fclk    nan, socclk   80.6
+E15 +  43s clocks top_k_per_row|hbm                        sclk  2373.7 MHz,  724.9 W, mclk 2000.0, fclk    nan, socclk   80.1
+E15 +  43s clocks gemm_a8w8_blockscale|again               sclk  2329.8 MHz,  829.8 W, mclk 2000.0, fclk    nan, socclk   77.8
+E15 +  43s clocks gemm_a8w8_blockscale|idle                sclk  2314.2 MHz,  685.4 W, mclk 2000.0, fclk    nan, socclk   80.6
+E15 +  43s clocks gemm_a8w8_blockscale|cores               sclk  2355.6 MHz,  562.2 W, mclk 2000.0, fclk    nan, socclk   86.5
+E15 +  43s clocks gemm_a8w8_blockscale|l2                  sclk  2343.7 MHz,  773.9 W, mclk 2000.0, fclk    nan, socclk   86.9
+E15 +  43s clocks gemm_a8w8_blockscale|hbm                 sclk  2363.8 MHz,  888.0 W, mclk 2000.0, fclk    nan, socclk   87.8
+E15 +  43s clocks fused_moe_|again                         sclk  2306.8 MHz,  864.3 W, mclk 2000.0, fclk    nan, socclk   96.7
+E15 +  43s clocks fused_moe_|idle                          sclk  2290.1 MHz,  755.5 W, mclk 2000.0, fclk    nan, socclk  132.2
+E15 +  43s clocks fused_moe_|cores                         sclk  2326.0 MHz,  650.0 W, mclk 2000.0, fclk    nan, socclk   92.7
+E15 +  43s clocks fused_moe_|l2                            sclk  2314.6 MHz,  795.2 W, mclk 2000.0, fclk    nan, socclk   97.5
+E15 +  43s clocks fused_moe_|hbm                           sclk  2332.8 MHz,  882.7 W, mclk 2000.0, fclk    nan, socclk   89.4
+E15 +   1s prefill T=32412 B=1 G=32412 compute units 256 a wait of 1000.0 us alone: {'idle': 1001.7, 'cores': 1005.4, 'l2': 1002.2, 'hbm': 1003.5}
+E15 +   3s A: sed_norm_rope_attn_rope_cast_fwd.default x 18   3623.7 us; idle +8.1%  cores +4.4%  l2 +1.0%  hbm +1.8%
+E15 +   4s A: sed_norm_rope_attn_rope_cast_fwd.default x  2   1236.7 us; idle +5.8%  cores +2.6%  l2 -2.3%  hbm +0.4%
+E15 +   7s A: sed_norm_rope_attn_rope_cast_fwd.default x 19     29.6 us; idle +1.9%  cores -0.4%  l2 +0.4%  hbm +4.0%
+E15 +   9s A: mqa_logits:deepgemm_fp8_paged_mqa_logits x  3   2537.3 us; idle +5.0%  cores +3.7%  l2 +2.4%  hbm +1.8%
+E15 +  10s A: mqa_logits:deepgemm_fp8_paged_mqa_logits x  4     25.1 us; idle +3.8%  cores -1.2%  l2 -3.6%  hbm -0.1%
+E15 +  11s A: mqa_logits:deepgemm_fp8_paged_mqa_logits x  1     45.8 us; idle +1.1%  cores -1.7%  l2 -3.7%  hbm -1.5%
+E15 +  12s A: iter_routed.top_k_per_row_decode.default x  3    933.6 us; idle +1.6%  cores -0.2%  l2 -1.6%  hbm +0.2%
+E15 +  14s A: iter_routed.top_k_per_row_decode.default x  4     19.9 us; idle +1.7%  cores -1.1%  l2 -1.4%  hbm -2.0%
+E15 +  14s A: iter_routed.top_k_per_row_decode.default x  1     31.6 us; idle -0.0%  cores -1.0%  l2 -2.3%  hbm -1.8%
+E15 +  18s A: iter_routed.gemm_a8w8_blockscale.default x 20   1243.3 us; idle -2.2%  cores -3.1%  l2 -3.0%  hbm -2.2%
+E15 +  21s A: iter_routed.gemm_a8w8_blockscale.default x 20    963.4 us; idle -5.3%  cores -6.5%  l2 -6.9%  hbm -6.4%
+E15 +  25s A: iter_routed.gemm_a8w8_blockscale.default x 20    554.4 us; idle -6.2%  cores -6.4%  l2 -6.3%  hbm -6.4%
+E15 +  27s A: aiter.fused_moe_.default                 x 20   2954.4 us; idle +1.1%  cores +0.6%  l2 +0.6%  hbm +0.4%
+E15 +  54s B: none   the k-th copy, us: [3653.0, 3643.0, 3575.4, 3571.6, 3477.6, 3563.9, 3337.1, 3591.4]
+E15 +  54s B: idle   the k-th copy, us: [3915.5, 3802.7, 3774.0, 3679.8, 3517.2, 3545.2, 3580.2, 3484.5]
+E15 +  54s B: cores  the k-th copy, us: [3804.3, 3734.8, 3693.6, 3487.2, 3479.8, 3568.9, 3774.4, 3371.0]
+E15 +  54s B: l2     the k-th copy, us: [3671.6, 3621.7, 3573.0, 3499.4, 3615.3, 3554.5, 3528.0, 3665.0]
+E15 +  54s B: hbm    the k-th copy, us: [3721.5, 3645.5, 3689.3, 3639.8, 3530.9, 3506.1, 3549.6, 3573.9]
+E15 +  74s C: idle wait of us: {100: '-1.6%', 200: '-1.1%', 300: '-0.9%', 400: '+0.3%', 500: '+0.8%', 600: '+1.9%', 800: '+4.2%', 1000: '+5.5%', 1500: '+8.4%', 2500: '+11.8%', 5000: '+14.0%'}
+E15 +  76s clocks norm_rope_attn|again                     sclk  2275.4 MHz,  859.6 W, mclk 2000.0, fclk    nan, socclk   81.2
+E15 +  76s clocks norm_rope_attn|idle                      sclk  2283.5 MHz,  768.7 W, mclk 2000.0, fclk    nan, socclk   80.3
+E15 +  76s clocks norm_rope_attn|cores                     sclk  2280.5 MHz,  661.0 W, mclk 2000.0, fclk    nan, socclk   75.6
+E15 +  76s clocks norm_rope_attn|l2                        sclk  2284.1 MHz,  782.2 W, mclk 2000.0, fclk    nan, socclk   76.1
+E15 +  76s clocks norm_rope_attn|hbm                       sclk  2303.6 MHz,  878.2 W, mclk 2000.0, fclk    nan, socclk   74.7
+E15 +  76s clocks pa_mqa_logits|again                      sclk  2255.7 MHz,  861.0 W, mclk 2000.0, fclk    nan, socclk   77.5
+E15 +  76s clocks pa_mqa_logits|idle                       sclk  2256.9 MHz,  783.0 W, mclk 2000.0, fclk    nan, socclk   81.9
+E15 +  76s clocks pa_mqa_logits|cores                      sclk  2261.7 MHz,  664.5 W, mclk 2000.0, fclk    nan, socclk   79.6
+E15 +  76s clocks pa_mqa_logits|l2                         sclk  2261.5 MHz,  733.8 W, mclk 2000.0, fclk    nan, socclk   79.1
+E15 +  76s clocks pa_mqa_logits|hbm                        sclk  2272.3 MHz,  823.8 W, mclk 2000.0, fclk    nan, socclk   78.6
+E15 +  76s clocks top_k_per_row|again                      sclk  2380.5 MHz,  731.0 W, mclk 2000.0, fclk    nan, socclk   88.6
+E15 +  76s clocks top_k_per_row|idle                       sclk  2383.3 MHz,  655.8 W, mclk 2000.0, fclk    nan, socclk   87.5
+E15 +  76s clocks top_k_per_row|cores                      sclk  2379.9 MHz,  542.4 W, mclk 2000.0, fclk    nan, socclk   81.6
+E15 +  76s clocks top_k_per_row|l2                         sclk  2371.5 MHz,  639.2 W, mclk 2000.0, fclk    nan, socclk   80.0
+E15 +  76s clocks top_k_per_row|hbm                        sclk  2377.2 MHz,  748.9 W, mclk 2000.0, fclk    nan, socclk   82.5
+E15 +  76s clocks gemm_a8w8_blockscale|again               sclk  2179.2 MHz,  864.4 W, mclk 2000.0, fclk    nan, socclk   77.7
+E15 +  76s clocks gemm_a8w8_blockscale|idle                sclk  2150.9 MHz,  773.2 W, mclk 2000.0, fclk    nan, socclk  188.4
+E15 +  76s clocks gemm_a8w8_blockscale|cores               sclk  2223.4 MHz,  670.5 W, mclk 2000.0, fclk    nan, socclk  136.9
+E15 +  76s clocks gemm_a8w8_blockscale|l2                  sclk  2199.5 MHz,  818.3 W, mclk 2000.0, fclk    nan, socclk  133.2
+E15 +  76s clocks gemm_a8w8_blockscale|hbm                 sclk  2226.7 MHz,  916.9 W, mclk 2000.0, fclk    nan, socclk   76.5
+E15 +  76s clocks fused_moe_|again                         sclk  2250.3 MHz,  795.0 W, mclk 2000.0, fclk    nan, socclk  171.8
+E15 +  76s clocks fused_moe_|idle                          sclk  2223.3 MHz,  701.0 W, mclk 2000.0, fclk    nan, socclk  203.1
+E15 +  76s clocks fused_moe_|cores                         sclk  2225.3 MHz,  653.9 W, mclk 2000.0, fclk    nan, socclk  169.9
+E15 +  76s clocks fused_moe_|l2                            sclk  2218.0 MHz,  714.0 W, mclk 2000.0, fclk    nan, socclk  166.6
+E15 +  76s clocks fused_moe_|hbm                           sclk  2223.6 MHz,  763.8 W, mclk 2000.0, fclk    nan, socclk  172.5
