@@ -16,19 +16,76 @@
   （[D123](../../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
   某一侧换了 TP、DP 或 EP，就是另一个 key，要另做校准。
 - 用 step roofline 时（`"backend": "step_roofline"`），不查 law：每个点用每一侧的显存读数，不做校准，只和同一次
-  寻优的其他点比较，不打分（[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md)）。后端由用户定：
-  [`compass`](../compass/SKILL_zh.md) skill 负责问。
+  寻优的其他点比较，不打分（[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md)）。一次寻优两种后端都用，各做
+  各的（见[两种后端](#两种后端)）。
 
 ## 规则
 
-1. **只问，不替用户选。** 形状、每一侧的并行方式、并发、SLO，以及每一处偏离 recipe 的地方，都由用户定。用户没给的值
-   就是要问的问题，模板里有值也一样。
+1. **先问场景；其余只问，不替用户选。** 场景、并发、SLO，以及每一处偏离 recipe 的地方，都由用户定；场景 1 里，形状和每一侧
+   的并行方式也由用户定。用户没给的值就是要问的问题，模板里有值也一样。场景 2 和 3 里，布局和实例数由搜索决定：不要
+   问，也不要在用户不知情时缩小搜索范围。
 2. **用户不点头，不动 GPU。** 每条命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，或者写完整
    案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
 3. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
-4. **按打印的报告**，不加自己的判断：每个点都带上它的 SLO 标记、评分状态和外推 step 占比，不挑任何一个，由用户选择
-   （[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
+4. **按打印的报告**，不加自己的判断：每个点都带上它的 SLO 标记、评分状态和外推 step 占比。场景 1 不挑任何一个，由用户
+   选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
+   场景 2 和 3 的推荐就是用 step linear law 搜索时 cell 的最后一行，它写明找到的最佳配置
+   （[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)）：给出它，说明其他部署是都被界排除了，
+   还是有的仍 open，不另外加自己的选择。
+5. **推荐以 step linear 的结果为准。** law 由真实录制拟合，它的点和真跑的误差比 step roofline 的小；step roofline 是不含
+   host 时间的理想情况。roofline 的结果不能作为推荐，只作为理想值参考，和 step linear 的结果并列给出
+   （见[两种后端](#两种后端)）。
+
+## 首先：选场景
+
+读文档、写空间文件、运行命令之前，先用一个问题让用户从下面三种场景里选一种。用户的话已经说明是哪一种时，不用再问，
+但要告诉用户你按哪一种做、为什么。
+
+| | 用户给什么 | `compass advice` 做什么 | 空间文件 |
+|---|---|---|---|
+| **1. 指定配置** | 每个配置都写全：几个 P、几个 D 实例，每一侧的并行方式（TP、attention 用 TP 还是 DP、MoE 用 TP 还是 EP、P 侧的 PP、DCP） | 只仿真这些配置 | `dimensions`，每个值是一个完整配置，带 `deployment` `<x>p<y>d` |
+| **2. 指定 GPU 数** | 最多几张 GPU；要限制机器数时再给机器数 | 自动生成布局和实例数，给出这么多 GPU 以内找到的最佳配置 | `budget`：`gpus` 按用户给的写；`nodes` 按用户给的写，没给就写放得下的最少机器数 |
+| **3. 不做限制** | 布局、实例数、GPU 数都不给 | 自由搜索布局、实例数和 GPU 数，给出找到的最佳配置 | `budget`，大到再加大也不可能更好（见下） |
+
+“最佳”指满足 SLO、没有拒绝的点里，每 GPU 吞吐最高的那个。
+
+然后只问该场景还缺、用户又没说的：
+
+- **每种场景都要**：并发、负载、recipe 和 SLO。后端不用问，两种后端各做什么见[两种后端](#两种后端)。要说明不写 SLO
+  意味着什么：带 `budget` 或 `pd` 形状的空间会按 TTFT p90 不超过 5 s 判断。不限延迟就明确写 `"slo": {}`。
+- **场景 1**：列出的配置里没写清的部分。不要自己补实例数或并行方式。用户给了布局、没给实例数时，建议用
+  [定规模搜索](../../../scripts/compass/ADVICE.md#a-sized-search-pd)（`"deployment": "pd"`）：它先估出 N\*，即该并发下
+  能稳定运行的最少 GPU 数，再在附近搜实例数。
+- **场景 2**：G 是上限还是必须正好用满。搜索把 G 当上限，结果可能用得更少；必须正好 G 张时，只比较用 G 张的点。
+- **场景 2 和 3**：不要问布局和实例数，它们由搜索决定。
+
+**不做限制的搜索**，就是用一个大到再加大也不可能更好的 `budget`：怎么选、什么时候无法证明，见
+[A budget search 的 No GPU limit](../../../scripts/compass/ADVICE.md#a-budget-search-budget)。报告时写明试过的最大 GPU 数。
+
+### 两种后端
+
+| | step roofline | step linear law |
+|---|---|---|
+| 给出什么 | 理想情况：不含 host 时间，每一步按 roofline 计价 | 预测值：用真实录制拟合的 law 计价 |
+| 需要什么 | 显存读数 | 显存读数，以及每种布局的校准 |
+| 在场景 2 和 3 里的作用 | 先跑：哪些布局被界排除，哪些值得校准 | 后跑：排名和推荐 |
+
+场景 2 和 3 按这个顺序做：
+
+1. 用 `"backend": "step_roofline"` 搜这个空间，写到 ROOF_OUT。
+2. 用 step linear law 搜同一个空间，加 `--roofline ROOF_OUT`。有 law 的布局直接仿真；缺 law 的布局会标为
+   `bounded out`、`past 1 + s`、`no bound` 或 `open`。
+3. 用户同意后，按界从高到低校准 `open` 的布局（第 3 步），再搜一次。
+4. 把 step linear 那次搜索的最后一行作为推荐。
+
+排除一个布局只能依据它的界，不能依据它在 roofline 里的名次：roofline 可能把布局的先后排错。还有布局 `open` 时，推荐只是
+已有 law 的布局里最好的，要同时列出仍 `open` 的布局。一个 law 都没有时，不给推荐：只把 roofline 的排序作为参考报告，并
+说明校准需要什么。场景 1 也默认用 step linear；用户明确只要 roofline 时照做，并注明是理想情况。
+
+**开始前先说明范围**，用几行写清：哪种场景、哪些并发、SLO、后端，以及每个限制是谁定的（用户、recipe 还是 Compass）。
+不要自己加限制。场景 2 和 3 里 Compass 自身的限制有：TP 和 PP 只取 1、2、4、8，PP 3 这样的宽度要用场景 1；单个实例不跨
+机器；每个 cell 最多仿真 12 个点；没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。
 
 ## 第 0 步：先读
 
@@ -64,11 +121,12 @@
 - PD 配比写成一个形状维度，每个值是 `{"deployment": "<x>p<y>d"}`，两侧只在 `common` 里写一次；并行策略写成
   设置某一侧 TP、DP 或 EP 参数的取值；
 - recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝；
-- 给定 GPU 和节点预算、不列形状和实例数时：用 `*-budget-*.json` 模板，按
+- 场景 2 和 3，给 GPU 和节点预算、不列形状和实例数：用 `*-budget-*.json` 模板，按
   [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 填写，`mooncake_store` 每个 prefill
   world 一个 entry，chunk 与其 world 的 entry 不符的 prefill layout 按名字另给一个 entry，
   `margins` 只在用户要放宽某个 margin 时写；
-- `backend` 按用户的选择写：用 step linear law 就不写，用 roofline 写 `step_roofline`。
+- `backend` 不写，即用 step linear law，推荐以它为准；场景 2 和 3 里先跑的那次搜索，或用户明确只要 roofline 时，写
+  `step_roofline`。
 
 ## 第 2 步：检查
 
@@ -127,11 +185,11 @@ SPACE 重跑，再放宽 margin。
 
 - **外推占比**：看每个点由 law 外推的 step 占比，以及每个实例的负载份额和它的已覆盖负载。超出校准覆盖范围的点，指标
   依据的是没有测量过的 step：在它旁边注明。
-- **基准候选和它的真跑对比**：用户有 recipe 原配置的真跑时，用
+- **基准候选和它的真跑对比**，在给出推荐之前做：用户有 recipe 原配置的真跑时，用
   `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM` 对比它的仿真点，报告每项误差。完整案例在开网格
   之前，用这种方法逐请求配对检查了两次 900 s 真跑。
 - **用 step roofline 时**，每个点都是 `ungraded`、外推 0%，也不和真跑对比：roofline 给的是不含 host 时间的下界，
-  所以报告点之间的顺序，不报告它们的绝对水平。
+  所以报告点之间的顺序，不报告它们的绝对水平；它只是理想值参考，不能作为推荐（规则 5）。
 
 ## 第 6 步：报告
 

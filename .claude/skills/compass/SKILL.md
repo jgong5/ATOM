@@ -34,15 +34,19 @@ placeholders, with the cards it takes and its time (Rule 2).
 | **step roofline** | the card's datasheet and probed peaks, and the modules of the model ATOM builds; no host time, each hop at its floor | each side configuration's memory readings, minutes: [ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings) gives the cards and the times | ungraded: a lower bound on device time with no host time, so throughput and interactivity read high; it ranks shapes against each other, never against a real run, and sizes no deployment ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md#what-it-rests-on-and-what-it-leaves-uncharged)) |
 
 A side's other TP, DP or EP is another key: under laws, another calibration; under the
-roofline, other readings. Routes 3 and 5 run under laws alone: say so in place of asking.
+roofline, other readings. Routes 3 and 5 run under laws alone: say so in place of asking. Nor
+does route 2 ask: a search recommends from step linear results, and takes the step roofline
+before them to prune and as the ideal case; only a user who wants the roofline alone changes
+that.
 
 ## Rules
 
-1. **Ask; never pick.** The backend, the model and the recipe or real-run arguments, each
-   side's parallel layout, the shapes, the concurrencies, the workload and its duration,
-   the SLO and every departure from the recipe are the user's. A value the user has not
-   given stays a question, even where a template or a guide's case holds one; offer that
-   value as the case's, never as the answer.
+1. **Ask; never pick.** The backend (route 2 aside), the model and the recipe or real-run
+   arguments, each side's parallel layout, the shapes, the concurrencies, the workload and its
+   duration, the SLO and every departure from the recipe are the user's; in a search, what the
+   user's scenario leaves to the search is not asked. A value the user has not given stays a
+   question, even where a template or a guide's case holds one; offer that value as the case's,
+   never as the answer.
 2. **No GPU work without the user's yes.** Show each GPU command with the cards it takes
    and its time: as printed, `unknown` where it prints so, or a guide's case's, said to
    be that case's. On a yes, start it in the background and do not wait; on pit2 it
@@ -66,7 +70,7 @@ skill.
 | The user asks | Route | Reads first |
 |---|---|---|
 | how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
-| how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
+| the best configuration at a concurrency, within a GPU count or with no limit; how many prefill and decode instances (a P/D ratio, xPyD); or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
 | fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) |
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
@@ -86,8 +90,9 @@ turn; ask which comes first.
 
 ### 2. A search
 
-`compass-advice` takes it from the space file to the report. The space file's `backend`
-field carries the user's answer ([ADVICE.md, step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)).
+`compass-advice` takes it from the user's scenario to the report. The space file's `backend`
+field says which pass it is, the step roofline's or the step linear one
+([ADVICE.md, step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)).
 Under laws, each side configuration a search names is a calibration the store lacks; under
 the roofline, readings.
 
