@@ -156,7 +156,10 @@ off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example
 refused by that name for a start without it.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
-run serves with. No other variable is checked, `PYTORCH_CUDA_ALLOC_CONF` for one.
+run serves with. So is one that sizes what torch's allocator or RCCL holds on the
+device, `PYTORCH_CUDA_ALLOC_CONF` or `NCCL_BUFFSIZE` for example, off its default:
+`SIZING` of `compass/cost/measure.py` lists them. No other variable is checked, nor a
+`~/.rccl.conf` or `/etc/rccl.conf`.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
