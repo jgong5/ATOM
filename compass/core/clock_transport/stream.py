@@ -336,16 +336,17 @@ def connect(lp, endpoint: str, member: str | None = None) -> _StreamConnection:
     return _StreamConnection(_Remote(*_address(endpoint)), lp, member)
 
 
-def lost(endpoint: str, lp, seq: int, why: str) -> str:
-    """Tell the authority served at ``tcp://host:port`` that `lp`'s request
-    `seq` cannot reach its receiver, its send having failed with no response,
-    `why` (`wire.LOST`): the run ends on it. The reason it ended on, this
-    notice's or an earlier end's; a notice it refuses raises."""
+def lost(endpoint: str, lp, seq: int, why: str, channel: str | None = None) -> str:
+    """Tell the authority served at ``tcp://host:port`` that `lp`'s send `seq`
+    on `channel`, by default its ``http`` channels, cannot reach its receiver,
+    the send having failed with no response, `why` (`wire.LOST`): the run ends
+    on it. The reason it ended on, this notice's or an earlier end's; a notice it
+    refuses raises."""
     with (
         socket.create_connection(_address(endpoint)) as sock,
         sock.makefile("rwb") as stream,
     ):
-        _send(stream, encode((LOST, lp, seq, why)))
+        _send(stream, encode((LOST, lp, seq, why, channel)))
         frame = _receive(stream)
     if frame is None:
         raise MalformedMessage("the clock closed the connection with no reply")

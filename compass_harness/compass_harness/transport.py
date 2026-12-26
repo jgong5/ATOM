@@ -26,13 +26,14 @@ request's own seq in its body and, under a decode lead, the channel it was
 stamped on in its ``tracestate`` entry (`compass.core.carriers`), reports it
 written, and reads the frontend's answer before it stops.
 
-A request whose send fails with no response, its cancel not sent by this
-worker, may never have reached its receiver, which then waits on the clock for
-it for ever, as atomesh's router did for connections its full listen backlog
-reset; nor is its stream read if it did. The traffic LP cannot say so, its
-thread blocked in a clock call that waits on that receiver, so the worker tells
-the Clock Authority at the run file's ``clock_endpoint`` (`clock_transport.lost`),
-which ends the run naming the request's channel, its seq and the error.
+A request whose send fails with no answer, its cancel not sent by this worker,
+may never have reached its receiver, which then waits on the clock for it for
+ever, as atomesh's router did for connections its full listen backlog reset;
+nor is its stream read if it did. So may a cancel answered with no byte. The
+traffic LP cannot say so, its thread blocked in a clock call that waits on that
+receiver, so the worker tells the Clock Authority at the run file's
+``clock_endpoint`` (`clock_transport.lost`), which ends the run naming the
+send's channel, its seq and the error.
 
 The two sockets live under the path prefix in ``COMPASS_HARNESS_IPC``.
 """
@@ -141,37 +142,52 @@ class CompassTransport(AioHttpTransport):
     ) -> None:
         """Write `key`'s stamped cancel, to its request's URL or on that URL's
         path to `to`, its stamp naming `channel` when given, report it, and
-        read the answer."""
+        read the answer. A cancel answered with no byte, its connection reset or
+        closed, is lost: the clock is told, and it is reported written all the
+        same, so the traffic LP's cancel goes on to the clock's refusal."""
         url, cancelled = self._sent[key]
         u, body = urlsplit(url), cancel_body(cancelled)
         at = urlsplit(to or url)
-        reader, writer = await asyncio.open_connection(at.hostname, at.port or 80)
-        writer.write(
-            f"POST {u.path} HTTP/1.1\r\nHost: {at.netloc}\r\n"
-            f"tracestate: {tracestate_with(None, arrival, seq, channel=channel)}\r\n"
-            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
-            "Connection: close\r\n\r\n".encode() + body
-        )
-        await writer.drain()
-        await self._push.send_pyobj((key,))
-        # Closing first would let the frontend read a hang-up instead of the body.
-        await asyncio.wait_for(reader.read(), self.model_endpoint.endpoint.timeout)
-        writer.close()
+        written, answer, why = False, b"", "the connection closed with no answer"
+        try:
+            reader, writer = await asyncio.open_connection(at.hostname, at.port or 80)
+            writer.write(
+                f"POST {u.path} HTTP/1.1\r\nHost: {at.netloc}\r\n"
+                f"tracestate: {tracestate_with(None, arrival, seq, channel=channel)}\r\n"
+                f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+                "Connection: close\r\n\r\n".encode() + body
+            )
+            await writer.drain()
+            await self._push.send_pyobj((key,))
+            written = True
+            # Closing first would let the frontend read a hang-up instead of the body.
+            timeout = self.model_endpoint.endpoint.timeout
+            answer = await asyncio.wait_for(reader.read(), timeout)
+            writer.close()
+        except TimeoutError:  # aiperf's own bound on the answer, which ends no run
+            raise
+        except OSError as error:  # a reset or refused connection, a broken pipe
+            why = repr(error)
+        if not answer:
+            await self._lost(key, seq, why, channel)
+            if not written:
+                await self._push.send_pyobj((key,))
 
-    async def _lost(self, key: tuple, seq: int, why: str) -> None:
-        """Tell the run's clock that request `seq` (credit `key`) failed with no
-        response, `why`: the run ends on it. With no run file, no clock."""
+    async def _lost(self, key: tuple, seq: int, why: str, channel=None) -> None:
+        """Tell the run's clock that send `seq` of credit `key`, on `channel`
+        (by default the request's), failed with no response, `why`: the run
+        ends on it. With no run file, no clock."""
         run = runfile.spec()
         if run is None:
             return
         endpoint = run["clock_endpoint"]
         try:
             ended = await asyncio.to_thread(
-                clock_transport.lost, endpoint, TRAFFIC, seq, why
+                clock_transport.lost, endpoint, TRAFFIC, seq, why, channel
             )
         except (OSError, KeyError, ValueError) as refused:
             ended = f"the clock at {endpoint} took no notice of it: {refused!r}"
-        self.error(f"credit {key}: its send failed with no response; {ended}")
+        self.error(f"credit {key}: send {seq} failed with no response; {ended}")
 
     def _stamp(self, key: tuple) -> asyncio.Future:
         if key not in self._stamps:
@@ -257,12 +273,12 @@ class CompassTransport(AioHttpTransport):
             )
         finally:
             del self._sending[key], self._stamps[key]
-        # No response, and no cancel of its own to hang it up.
-        lost = record.error is not None and record.status is None
-        if lost and key not in self._cancelled:
-            await self._lost(key, seq, record.error.message)
         # A response that is not streamed, a refusal, ends in its header stamp.
         answer = answer_stamp(getattr(record.trace_data, "response_headers", None))
+        # No answer, and no cancel of its own to hang it up: lost.
+        lost = record.error is not None and answer is None and record.status is None
+        if lost and key not in self._cancelled:
+            await self._lost(key, seq, record.error.message)
         if answer is not None:
             await self._push.send_pyobj((key, answer[1], answer[0], True, answer[2]))
         if record.error is None and not done and answer is None:

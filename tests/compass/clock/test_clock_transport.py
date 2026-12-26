@@ -521,10 +521,12 @@ def test_a_reply_is_not_something_a_participant_may_send(served):
 
 def test_a_carriage_can_reach_the_rule_only_through_a_frame(served):
     public = sorted(name for name in vars(service._Server) if not name.startswith("_"))
-    assert public == ["bind", "close", "submit"]
+    assert public == ["bind", "close", "lost", "submit"]
     server = served(ClockAuthority(_table()))
     with pytest.raises(MalformedMessage, match="never message objects"):
         server.bind(("BIND", A))
+    with pytest.raises(MalformedMessage, match="never message objects"):
+        server.lost(("LOST", A, 0, "reset"))
     with pytest.raises(MalformedMessage, match="never message objects"):
         server.submit(A, (TAR, 1.0, [], INF))
 

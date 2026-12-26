@@ -590,24 +590,27 @@ def _run_file(tmp_path, monkeypatch, endpoint: str) -> None:
     monkeypatch.delenv(CLOCK_ENV, raising=False)
 
 
-def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeypatch):
-    """The router LP was released request 0, whose connection is reset before a
-    byte of it is read, as atomesh's full listen backlog reset 45 of 768 at
-    c768: it would wait for it for ever. Its worker tells the clock, which
-    refuses every LP, the router's wait included, naming the request's channel,
-    its seq and the reset."""
-    request, stream = "traffic->router:http", "router->traffic:stream"
+REQUEST, CANCEL = "traffic->router:http", "traffic->router:cancel"
+
+
+def _clock(tmp_path, monkeypatch):
+    """A clock served over TCP for LPs traffic and router, a decode lead's
+    channels between them, which the run file names; and the two connected."""
+    traffic, router = LpId("traffic"), LpId("router")
     registry = LpRegistry()
-    for lp in ("traffic", "router"):
-        registry.register(LpId(lp))
+    for lp in (traffic, router):
+        registry.register(lp)
     table = ChannelTable(registry)
-    table.declare(request, LpId("traffic"), LpId("router"), 0.5, "inline")
-    table.declare(stream, LpId("router"), LpId("traffic"), 0.25, "inline")
+    for name in (REQUEST, CANCEL):
+        table.declare(name, traffic, router, 0.5, "inline")
+    table.declare("router->traffic:stream", router, traffic, 0.25, "inline")
     server = serve(ClockAuthority(table), "tcp://127.0.0.1:0")
     _run_file(tmp_path, monkeypatch, server.endpoint)
-    traffic, router = connect(LpId("traffic"), server.endpoint), connect(
-        LpId("router"), server.endpoint
-    )
+    return server, connect(traffic, server.endpoint), connect(router, server.endpoint)
+
+
+def _waits(*lps) -> queue.Queue:
+    """A queue each of `lps`'s next reply goes to, or what its wait raised."""
     waited = queue.Queue()
 
     def wait(lp):
@@ -616,17 +619,29 @@ def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeyp
         except (ClockAbort, MalformedMessage, OSError) as ended:  # or the close
             waited.put(ended)
 
+    for lp in lps:
+        threading.Thread(target=wait, args=(lp,), daemon=True).start()
+    return waited
+
+
+def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeypatch):
+    """The router LP was released request 0, whose connection is reset before a
+    byte of it is read, as a full listen backlog resets one: it would wait for
+    it for ever. Its worker tells the clock, which refuses every LP, the
+    router's wait included, naming the request's channel, its seq and the
+    reset."""
+    server, traffic, router = _clock(tmp_path, monkeypatch)
+
     async def run():
         async with Harness(tmp_path, monkeypatch, url=_listener(_reset_unread)) as h:
             await h.stamp(0)
             return await h.send(0)
 
     try:
-        traffic.send((NER, math.inf, [(request, 0, 2.0)], math.inf))  # SENDS[0]
+        traffic.send((NER, math.inf, [(REQUEST, 0, 2.0)], math.inf))  # SENDS[0]
         router.send((NER, math.inf, [], math.inf))
-        assert router.recv() == (2.0, {request: [(0, 2.0)]})
-        for lp in (router, traffic):
-            threading.Thread(target=wait, args=(lp,), daemon=True).start()
+        assert router.recv() == (2.0, {REQUEST: [(0, 2.0)]})
+        waited = _waits(router, traffic)
         record = _run(run())
         try:
             ended = [waited.get(timeout=10) for _ in range(2)]
@@ -639,7 +654,7 @@ def test_a_send_reset_before_it_is_read_ends_the_run_naming_it(tmp_path, monkeyp
     assert record.status is None and record.error is not None
     why = record.error.message
     assert "Connection reset" in why or "Disconnected" in why, why
-    reason = f"{request} seq 0 cannot arrive: traffic's send of it failed with no response: {why}"
+    reason = f"{REQUEST} seq 0 cannot arrive: traffic's send of it failed with no response: {why}"
     assert [type(e) for e in ended] == [ClockAbort, ClockAbort], ended
     assert [e.reason for e in ended] == [reason, reason]
 
@@ -682,3 +697,48 @@ def test_a_request_its_own_cancel_hangs_up_tells_the_clock_nothing(
     assert written == (_key(0),)
     assert record.status is None and record.error is not None
     assert told == []
+
+
+def test_a_cancel_reset_before_it_is_read_ends_the_run_naming_its_channel(
+    tmp_path, monkeypatch
+):
+    """Request 0 is answered; at a grace deadline the traffic LP stamps its
+    cancel, seq 3 on a decode lead's cancel channel, and the worker's post of
+    it is reset before a byte is read. The router would wait for that cancel
+    for ever: the worker tells the clock, which refuses every LP naming the
+    cancel's channel, and still reports the cancel written."""
+    server, traffic, router = _clock(tmp_path, monkeypatch)
+
+    async def run():
+        async with Harness(tmp_path, monkeypatch) as h:
+            await h.stamp(0)
+            await h.send(0)
+            for _ in range(len(TOKENS[0]) + 1):
+                await h.pull.recv_pyobj()
+            url = _listener(_reset_unread)
+            await h.pub.send_pyobj((_key(0), 11.0, 3, "cancel", url, CANCEL))
+            return await h.pull.recv_pyobj()
+
+    try:
+        waited = _waits(router)
+        written = _run(run())
+        try:
+            ended = waited.get(timeout=10)
+        except queue.Empty:
+            pytest.fail("no LP was told that cancel 3 cannot reach the router")
+    finally:
+        server.close()  # first: it ends a wait still reading a connection
+        traffic.close()
+        router.close()
+    assert written == (_key(0),)
+    assert isinstance(ended, ClockAbort), ended
+    lost = (
+        f"{CANCEL} seq 3 cannot arrive: traffic's send of it failed with no response: "
+    )
+    assert ended.reason.startswith(lost), ended.reason
+    assert ended.reason.endswith(
+        (
+            "ConnectionResetError(104, 'Connection reset by peer')",
+            "BrokenPipeError(32, 'Broken pipe')",
+        )
+    ), ended.reason
