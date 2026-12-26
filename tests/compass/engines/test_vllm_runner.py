@@ -26,10 +26,20 @@ from compass.engines.vllm import project
 MACHINE = json.loads(
     (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
+
+
+def get_model_loader_cls(load_config):
+    """vLLM's, over some of the formats it has a loader for."""
+    known = ("auto", "dummy", "safetensors", "sharded_state")
+    if (load_format := load_config.load_format) not in known:
+        raise ValueError(f"Load format `{load_format}` is not supported")
+
+
 #: The vLLM modules `runner` imports; a class it derives from is a plain one.
 VLLM = {
     "vllm.compilation.breakable_cudagraph": MagicMock(),
     "vllm.config": MagicMock(),
+    "vllm.model_executor.model_loader": NS(get_model_loader_cls=get_model_loader_cls),
     "vllm.model_executor.model_loader.utils": MagicMock(),
     "vllm.utils.torch_utils": MagicMock(),
     "vllm.v1.attention.backend": MagicMock(),
@@ -192,6 +202,11 @@ def init_device(runner, monkeypatch):
         ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
         ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
         ({"revision": NS(initial="b")}, ValueError, r"^model_config\.revision: "),
+        (  # before a variable is
+            {"load_format": "gguf", "env": {"VLLM_ROCM_USE_AITER": "1"}},
+            ValueError,
+            "^Load format `gguf` is not supported$",
+        ),
         (  # vLLM sets the variable itself for the checkpoint
             {"quantization": "awq", "env": {"VLLM_USE_TRITON_AWQ": "1"}},
             ValueError,
@@ -226,6 +241,8 @@ def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     [
         {"reasoning": NS()},
         {"load_format": "dummy"},
+        {"load_format": "safetensors"},
+        {"load_format": "sharded_state"},
         {"revision": NS(initial=None)},  # a Hub model's, as vLLM resolves it
         {"env": {"VLLM_PLUGINS": "compass", "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"}},
         {"env": {"VLLM_LOOPBACK_IP": "127.0.0.1"}},

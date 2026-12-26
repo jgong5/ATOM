@@ -26,6 +26,7 @@ from types import ModuleType, SimpleNamespace
 import torch
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import set_current_vllm_config
+from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
@@ -91,6 +92,8 @@ def refuse_unsimulated(vllm_config, run) -> None:
             f"the run file prices its steps from {priced_key(run)}; the "
             "vLLM worker prices them by the step roofline alone"
         )
+    # vLLM raises on a format it has no loader for as it loads; no weight loads here.
+    get_model_loader_cls(vllm_config.load_config)
     # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
     if switched := memory.environment(memory.STEP_IDLE_ENV):
