@@ -2554,13 +2554,18 @@ class Stub:
             n = len(calls)
             cycle = [calls[i % n] for i in range(k)]
             block = None
-            if coded:  # its first calls, past its occurrences as many of each
+            # a leaf whose call launched no kernel times 0 in either mode: behind
+            # the block its graph is not empty, and its difference is the noise
+            if coded and kernels:  # its first calls, past its occurrences as many of each
                 c = min(k, COLD_CALLS)
                 cycle = cycle[: c - c % o if c > o else c]
                 if self.evict is None:
                     self.evict = _evicting(self.runner.device)
                 cold, block = _code_cold(fn, cycle, self.evict, self.flush)
                 parts = warm = None
+            elif coded:
+                cold, parts = _timed(fn, cycle, self.flush)
+                warm = None
             else:
                 cold, parts = _timed(fn, cycle, self.flush)
                 # warm: call i on its cold call's occurrence's first copy
