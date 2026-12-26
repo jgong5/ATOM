@@ -257,6 +257,7 @@ def measured(measuring, tmp_path, **kwargs):
         for rank in range(tp):
             vllm_config = config(tmp_path / "model", dp_rank=r, **kwargs)
             worker = measuring.Worker(vllm_config, rank)
+            worker.model_runner.model_memory_usage += r * tp + rank  # no two alike
             worker.determine_available_memory()
             worker.compile_or_warm_up_model()
     log = tmp_path / "server.log"
