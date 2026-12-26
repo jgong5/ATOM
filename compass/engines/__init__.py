@@ -93,7 +93,7 @@ class LayerTypes:
     linear: str
     row: str
     norms: tuple[str, ...]
-    rotary: str
+    rotary: tuple[str, ...]
     attention: str
     acts: tuple[str, ...]
     silent: tuple[str, ...]
@@ -173,7 +173,7 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         elif module is getattr(parent, "k_norm", None):
             width *= parent.num_kv_heads
         return Module(name, "norm", (width,))
-    if _is(module, types.rotary):
+    if _is(module, *types.rotary):
         return Module(name, "rotary", (module.rotary_dim,))
     if _is(module, types.attention):
         dims, dtype, *kind = attention(module) or ((), None)
