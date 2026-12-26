@@ -46,6 +46,7 @@ INSTALLED = importlib.util.find_spec("vllm") is not None
 def start(monkeypatch, tmp_path):
     """An eager start's config, with the settings `changed` names moved: vLLM's
     own on its ROCm platform's kernels, or a stand-in without vLLM."""
+    monkeypatch.setenv(laws.ASKED, '{"disable_log_stats": false, "numa_bind": null}')
     if INSTALLED:
         from vllm import config as vllm
         from vllm import platforms

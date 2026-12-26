@@ -6,6 +6,7 @@ by its laws are matched by, and how a step's device and host seconds add up. It
 imports vLLM only through `memory.environment`."""
 
 import json
+import os
 from operator import attrgetter
 
 from compass.cost.artifacts import Kind, keyed_platform
@@ -17,6 +18,9 @@ from compass.engines.vllm import memory
 KINDS = ("decode", "prefill")
 #: A step's host time before its launch, over it and after its end (`charge`).
 SEGMENTS = ("E", "W_launch", "W_post")
+#: The variable that holds, as JSON, what ``vllm serve`` was asked and a worker's
+#: config does not tell (`asked`); `plugin._serve` sets it.
+ASKED = "COMPASS_VLLM_ASKED"
 
 
 def _names(listed: dict[str, str]) -> frozenset[str]:
@@ -109,6 +113,12 @@ def settings(vllm_config) -> dict:
     return json.loads(json.dumps(read, default=str))
 
 
+def asked() -> dict:
+    """What ``vllm serve`` was asked: ``disable_log_stats``, which its config leaves
+    out, and ``numa_bind``, which vLLM overwrites with what it did, None unasked."""
+    return json.loads(os.environ[ASKED])
+
+
 def step_kind(tokens: list[int]) -> str:
     """The one of `KINDS` a step of requests of `tokens` tokens each is."""
     return "prefill" if max(tokens) > 1 else "decode"
@@ -158,6 +168,7 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
             "async_scheduling": sc.async_scheduling,
             "async_scheduling_depth": sc.async_scheduling_depth,
             "data_parallel_size": widths.dp,
+            "disable_log_stats": asked()["disable_log_stats"],
         }
     return json.loads(json.dumps(stated, sort_keys=True, default=str))
 

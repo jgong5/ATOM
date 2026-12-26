@@ -16,7 +16,9 @@ starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it. On a prefill-decode run each
 server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
 takes MoRI-IO's connector from `kv.standin`. In a recorded real serve, which has
-no run, each engine core stamps its steps (`record.stamp`).
+no run, each engine core stamps its steps (`record.stamp`), and a NUMA binding
+vLLM would drop ends the start. A run's and a recording's API server tells its
+workers what it was asked (`laws.ASKED`).
 
 `platform`, a ``vllm.platform_plugins`` entry, names `Platform`, vLLM's ROCm
 platform answering the run's device from its machine spec, and reports Triton's
@@ -29,6 +31,7 @@ import asyncio
 import collections
 import dataclasses
 import functools
+import json
 import math
 import multiprocessing
 import os
@@ -76,13 +79,8 @@ def general() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
-        engine_core = multiprocessing.current_process().name.startswith("EngineCore")
-        if RECORD in os.environ and engine_core:
-            from vllm.v1.engine import core
-
-            from compass.engines.vllm import record
-
-            record.stamp(core)
+        if RECORD in os.environ:
+            _recording()
         return
     if "router_s" in run:
         kv.install()
@@ -91,6 +89,39 @@ def general() -> None:
         _serve(run)
     elif name.startswith("EngineCore"):
         _engine(run, _engine_lp(run, name))
+
+
+def _recording() -> None:
+    from vllm.utils import numa_utils
+
+    numa_utils._resolve_numactl_args = _whole(numa_utils._resolve_numactl_args)
+    if multiprocessing.parent_process() is None:
+        _serve(None)
+    elif multiprocessing.current_process().name.startswith("EngineCore"):
+        from vllm.v1.engine import core
+
+        from compass.engines.vllm import record
+
+        record.stamp(core)
+
+
+def _whole(resolve):
+    """vLLM's `resolve`, which drops what ``numactl`` rejects of a binding, raising
+    where that binding was asked for: vLLM asks ``--membind`` for no other."""
+
+    @functools.wraps(resolve)
+    def resolved(numactl_args):
+        left = resolve(numactl_args)
+        if left != numactl_args and "--membind=" in numactl_args:
+            raise ValueError(
+                f"numactl rejects the asked NUMA binding {numactl_args!r} here, and "
+                f"vLLM would start with {left or 'no binding'!r}, which the host law's "
+                "key does not state; record without --numa-bind, or where numactl "
+                "accepts it"
+            )
+        return left
+
+    return resolved
 
 
 def _engine_lp(run: dict, name: str) -> LpId:
@@ -109,7 +140,8 @@ def _engine_lp(run: dict, name: str) -> LpId:
     )
 
 
-def _serve(run: dict) -> None:
+def _serve(run: dict | None) -> None:
+    """Hook ``vllm serve`` under `run`, or in a recording, which has none."""
     # Not at plugin load: vLLM runs its model inspection in a subprocess that
     # loads the plugins too, and is no API server.
     from vllm.entrypoints.cli import serve as serve_module
@@ -117,6 +149,10 @@ def _serve(run: dict) -> None:
     cmd = serve_module.ServeSubcommand.cmd
 
     def serve(args):
+        asked = {n: getattr(args, n) for n in ("disable_log_stats", "numa_bind")}
+        os.environ[laws.ASKED] = json.dumps(asked)
+        if run is None:
+            return cmd(args)
         kv.serve_side(run, args)
         _frontend(run)
         return cmd(args)
@@ -128,7 +164,8 @@ def _serve(run: dict) -> None:
         )
 
     serve_module.ServeSubcommand.cmd = staticmethod(serve)
-    serve_module.run_multi_api_server = run_multi_api_server
+    if run is not None:
+        serve_module.run_multi_api_server = run_multi_api_server
 
 
 def _frontend(run: dict) -> None:

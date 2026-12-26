@@ -132,8 +132,9 @@ def refuse_unsimulated(vllm_config, run) -> None:
 def refuse_unfitted(run, vllm_config, widths, model) -> None:
     """Raise unless the run file `run`'s two laws were fitted on the engine
     `vllm_config` describes at `widths`, with the built `model`, on one node, and
-    its host laws are what `plugin._charge` reads. The host CPU and a NUMA binding
-    vLLM took unasked are the laws' own: they predict the host they timed, from any."""
+    its host laws are what `plugin._charge` reads. The host CPU and, but for a run
+    that asks for none, a NUMA binding vLLM took unasked are the laws' own: they
+    predict the host they timed, from any."""
     platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
     step, host = run[STEP_LAW], run["host"]
     for name, kind, theirs in (
@@ -142,7 +143,9 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
     ):
         ours = laws.key(kind, vllm_config, platform, widths, run["vllm_image"], model)
         if kind is Kind.HOST_LAWS:
-            ours |= {f: theirs.get(f) for f in ("host_cpu", "numa_bind_auto")}
+            ours["host_cpu"] = theirs.get("host_cpu")
+            if laws.asked()["numa_bind"] is not False:
+                ours["numa_bind_auto"] = theirs.get("numa_bind_auto")
         if fields := differ(ours, theirs):
             raise ValueError(
                 f"{name} is another engine's: "

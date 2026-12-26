@@ -135,7 +135,9 @@ that launch ends.
 built the worker compares it, and the rest of the start, with each law's key
 (`laws.key`), and refuses the run naming each field that differs. The host CPU is the
 host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, which a
-run without cards never takes. The start is eager. Refused too: one law without the
+run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
+law's key also states `--disable-log-stats`, without which each step counts its
+statistics. The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run.

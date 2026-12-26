@@ -4,7 +4,8 @@ Every hook Compass holds in vLLM v0.35.0. Each reaches vLLM through vLLM's own
 plugin groups, its arguments and environment, a module global or a class
 attribute; none edits vLLM's source. The `measure` rows hold in a measuring
 start and the `record` rows in a recorded serve, both on real devices, with no
-run. The last row is the one change on the fork `jgong5/vllm` branch `compass`:
+run; the `ServeSubcommand.cmd` and `COMPASS_VLLM_ASKED` rows hold in a recorded serve
+too. The last row is the one change on the fork `jgong5/vllm` branch `compass`:
 it is for a run on real devices, and no hook needs it.
 
 | Hook | vLLM site | What it carries |
@@ -36,6 +37,7 @@ it is for a run on real devices, and no hook needs it.
 | `KVConnectorFactory._registry["MoRIIOConnector"]` | `vllm/distributed/kv_transfer/kv_connector/factory.py` | on a prefill-decode run, `kv.standin`: vLLM's own connector and scheduler half, with no worker half; it adds the prefill's DP rank to `kv_transfer_params` and frees sent blocks in the order their requests finished |
 | `time` global | `vllm/v1/engine/core.py`, on a prefill-decode run | `plugin._CoreTime`: the clock hooks' `time`, with a `sleep` that runs on the engine LP's clock; an engine core that holds only sent blocks sleeps between its looks for a notice |
 | `COMPASS_VLLM_PD_SIDE` | set in the API server's environment as `vllm serve` dispatches, from `--kv-transfer-config`'s `kv_role` | the server's side, `P` or `D`, read by every process it starts to name its LPs; what the side cannot serve is refused there, before the model loads |
+| `COMPASS_VLLM_ASKED` | set in the API server's environment as `vllm serve` dispatches, from `--disable-log-stats` and `--numa-bind` | what a worker's config does not tell: `laws.key` states the first, and `runner.refuse_unfitted` reads whether no binding was asked for |
 | `sys.modules["aiter.ops.triton.unified_attention"]` | `vllm/v1/attention/backends/rocm_aiter_unified_attn.py`, the attention backend vLLM picks where a KV connector is set | an empty module where none is imported yet: the kernel's import reads the device, and no step runs it |
 | `--worker-cls compass.engines.vllm.runner.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | the meta build, the KV cache size from the readings, each step priced and charged on the engine LP's clock |
 | `extensible_kv_cache_unsupported_reason` on that worker | `vllm/v1/engine/core.py`, asked of every worker where the extensible KV cache is on | None: the simulated worker backs that cache; a reason returned would have vLLM turn it off |
@@ -47,6 +49,7 @@ it is for a run on real devices, and no hook needs it.
 | `--worker-cls compass.engines.vllm.record.Worker` | vLLM's own argument, `ParallelConfig.worker_cls` | vLLM's GPU worker, its `execute_model` and `sample_tokens` timed once `compile_or_warm_up_model` returns, a long kernel queued ahead of every third step |
 | `start_load_kv` on that worker's KV connector | `vllm/v1/worker/gpu/kv_connector.py`, the connector `model_runner.kv_connector` holds, wrapped by `record.Worker` | the seconds a step waits for its KV reads |
 | `EngineCoreProc.run_busy_loop` in a recorded serve | `vllm/v1/engine/core.py`, where `record.stamp` wraps that engine core's `scheduler.schedule`, `scheduler.update_from_output` and `post_step` | when each step's schedule started, and its output arrived and was handed over |
+| `numa_utils._resolve_numactl_args` in a recorded serve | `vllm/utils/numa_utils.py`, a module global `configure_subprocess` calls as it launches an engine core or a TP worker | refused: an asked NUMA binding of which `numactl` rejects a part, which vLLM would drop with a warning |
 | `serve.run_multi_api_server` | `vllm/entrypoints/cli/serve.py`, a module global `ServeSubcommand.cmd` calls at `--api-server-count` above 1 | refused: the topology declares one API server |
 | `DPCoordinator.__init__` | `vllm/v1/engine/coordinator.py`, built by the API server at `data_parallel_size` 2 and above | a MoE model's wave coordination refused, and the coordinator's publish endpoint named as the `stats` and `subscribe` channels |
 | `DPCoordinatorProc.run_coordinator` | `vllm/v1/engine/coordinator.py`, the static method the coordinator process runs | `plugin._coordinator`: the clock hooks and the `coordinator` LP runtime, its endpoints named, then vLLM's coordinator |
