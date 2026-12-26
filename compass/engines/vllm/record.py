@@ -40,11 +40,11 @@ from vllm.v1.worker import gpu_worker
 
 from compass.core import runfile
 from compass.core.recording import write_whole
-from compass.cost import node
+from compass.cost import measure, node
 from compass.cost.artifacts import Kind
 from compass.cost.artifacts.keys import differ
 from compass.cost.shape import RequestShape
-from compass.engines.vllm import laws, measure, memory, project
+from compass.engines.vllm import laws, memory, project
 from compass.engines.vllm.plugin import RECORD
 
 WORKER = "compass.engines.vllm.record.Worker"

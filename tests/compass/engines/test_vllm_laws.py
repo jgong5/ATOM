@@ -26,10 +26,11 @@ from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.step_linear import Operators, hull_axes
 
 
 def _vector(**coefficients):
-    everywhere = [[0.0] * (len(coefficients) - 1) + [-1.0]]
+    everywhere = [[0.0] * len(hull_axes(coefficients)) + [-1.0]]
     return {
         "coefficients": coefficients,
         "hull": {"equal": {}, "facets": everywhere},
@@ -37,14 +38,20 @@ def _vector(**coefficients):
     }
 
 
-_NONE = dict.fromkeys(("query_square", "query_cached"), 0.0)
-#: A prefill or mixed step takes 1 s, 10 ms a token and 100 ms a decode row; a
+#: A prefill or mixed step takes 1 s, 10 ms a token, 5 ms of them the products', and
+#: 100 ms for each request of one token, which attention's one unit takes in turn; a
 #: decode step 0.5 s and 100 ms a row.
 DEVICE = {
     "provenance": "by hand",
-    "prefill": _vector(
-        step=1.0, tokens=0.01, **_NONE, decode_rows=0.1, decode_context=0.0
-    ),
+    "prefill": _vector(step=1.0, rows=0.005, attention=1, products=1)
+    | {
+        "operators": {
+            **dict.fromkeys(Operators.COUNTS, 1),
+            "attention_s": dict.fromkeys(Operators.COSTS, 0.0)
+            | {"returning_group": 0.1},
+            "products_s": [0.005 * rows for rows in range(1, 101)],
+        }
+    },
     "decode": {"eager": _vector(step=0.5, rows=0.1, context=0.0)},
 }
 #: Seconds on the step, its tokens and its rows.

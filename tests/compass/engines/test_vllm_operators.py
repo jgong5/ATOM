@@ -1,0 +1,130 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""vLLM's prefill attention and matrix products timed alone: the queue that prices
+an attention launch, against what an MI308X's registers and clock showed of it, the
+costs fitted for it, and the launches a stop of the queues drops."""
+
+import math
+import sys
+from types import SimpleNamespace as NS
+
+import pytest
+
+from compass.cost import node
+from compass.cost.shape import RequestShape
+from compass.engines.vllm import operators
+from compass.pricing.step.step_linear import Operators, attention_s
+
+MI308X = (4, 4, 5)
+#: Near what one MI308X card's launches were fitted with, in `Operators.COSTS` order.
+COSTS = (115e-6, 13.4e-6, 12.6e-6, 13.6e-6, 0.178e-6)
+
+
+def _among(requests, query=9000):
+    """A launch of one prompt of `query` tokens after rows of one token."""
+    return ((1, 0),) * (requests - 1) + ((query, 0),)
+
+
+@pytest.mark.parametrize("requests", range(1, 17))
+def test_a_requests_groups_run_on_the_engines_the_registers_named(requests):
+    # The prompt's groups take 1 s each and nothing else does: none waits while each
+    # engine that runs them has one of its five units free, and one does past five
+    # for each.
+    engines = 16 // math.gcd(requests, 16)
+    few, many = (_among(requests, n * 128) for n in (4 * engines, 5 * engines + 1))
+    assert attention_s(few, 1, MI308X, (0, 1, 0, 0, 0)) == 1
+    assert attention_s(many, 1, MI308X, (0, 1, 0, 0, 0)) > 1
+
+
+@pytest.mark.parametrize(
+    "requests, slowdown",
+    [
+        *((n, 1.00) for n in (1, 2, 4, 8, 16, 32)),
+        *((n, 1.11) for n in (3, 6, 12, 24, 40)),
+        *((n, 1.17) for n in (5, 7, 9, 11, 13, 15)),
+        *((n, 1.18) for n in (10, 14, 47)),
+    ],
+)
+def test_the_queue_gives_the_kernels_slowdown_at_uneven_request_counts(
+    requests, slowdown
+):
+    even = math.gcd(requests, 32)
+    took, alone = (attention_s(_among(n), 32, MI308X, COSTS) for n in (requests, even))
+    assert took / alone == pytest.approx(slowdown, abs=0.02)
+
+
+def test_the_costs_come_back_from_launches_priced_at_them():
+    launches = [(prompt,) for prompt in operators.PROMPTS]
+    launches += [((1, 0),) * n for n in operators.RETURNING]
+    took = {r: attention_s(r, 32, MI308X, COSTS) for r in launches}
+    fitted = operators.attention_costs(took, 32, MI308X)
+    assert list(fitted) == list(Operators.COSTS)
+    assert tuple(fitted.values()) == pytest.approx(COSTS, rel=0.01)
+
+
+def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
+    held = {"layers": 36, "heads": 32, "dies": 4, "engines": 4, "units": 5}
+    held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
+    held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
+    # (query, context): a cached prompt, a longer one and three rows of one token.
+    rows = [(700, 5000), (1, 9000), (9000, 9000), (1, 30), (1, 1)]
+    launch = ((1, 8999), (1, 29), (1, 0), (700, 4300), (9000, 0))
+    step = [RequestShape(q, context, decode=q == 1) for q, context in rows]
+    assert Operators(held).seconds(step) == (
+        36 * attention_s(launch, 32, MI308X, COSTS),
+        pytest.approx(36 * 9703e-6),
+    )
+    for change in ({"units": 0}, {"products_s": []}, {"products_s": [-1.0]}):
+        with pytest.raises(ValueError, match="the operators"):
+            Operators(held | change)
+
+
+def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_path):
+    stops = tmp_path / "proc/7/stats_1/evicted_ms"
+    stops.parent.mkdir(parents=True)
+    stops.write_text("0\n")
+    monkeypatch.setattr(node, "KFD", tmp_path)
+    monkeypatch.setattr(node, "kfd_pid", lambda: "7")
+    clock, ran = NS(now=0.0), []
+
+    class Event:
+        def __init__(self, enable_timing):
+            pass
+
+        def record(self):
+            self.at = clock.now
+
+        def synchronize(self):
+            pass
+
+        def elapsed_time(self, end):
+            return 1e3 * (end.at - self.at)
+
+    monkeypatch.setitem(sys.modules, "torch", NS(cuda=NS(Event=Event)))
+
+    def call(key):
+        ran.append(key)
+        clock.now += key
+        if len(ran) == 6:  # the second pass's last launch, after a warm-up of each
+            stops.write_text("40\n")
+            clock.now += 0.04
+
+    calls = {key: lambda key=key: call(key) for key in (1, 2)}
+    took = operators.timed(calls, 3)
+    assert took == {key: [pytest.approx(key)] * 3 for key in (1, 2)}
+    assert ran[5] == ran[6]
+    del ran[5]
+    assert ran[:2] == [1, 2]
+    assert [sorted(ran[i : i + 2]) for i in (2, 4, 6)] == [[1, 2]] * 3
+
+
+def test_a_cards_dies_engines_and_units_are_read_from_kfd(monkeypatch, tmp_path):
+    at = tmp_path / "topology/nodes/3"
+    at.mkdir(parents=True)
+    counts = {"simd_count": 320, "simd_per_cu": 4, "simd_arrays_per_engine": 1}
+    counts |= {"array_count": 16, "num_xcc": 4}
+    (at / "properties").write_text("".join(f"{k} {v}\n" for k, v in counts.items()))
+    monkeypatch.setattr(node, "KFD", tmp_path)
+    monkeypatch.setattr(node, "_nodes", lambda gpus: dict.fromkeys(gpus, 3))
+    assert operators.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}

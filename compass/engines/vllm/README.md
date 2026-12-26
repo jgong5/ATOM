@@ -123,6 +123,17 @@ HTTP 400, and the server keeps serving.
 
 With both laws the run takes no step roofline. `step_linear` is a step law of the
 mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device seconds.
+Its prefill vector holds `operators`: the costs of an attention launch's work groups and
+a layer's matrix products' seconds at each row count, each timed alone on the card. The
+law prices a step with a prompt from them, by its requests, and fits the rest of the step
+from recorded ones. A law whose prefill vector states no `operators` is refused, as is a
+step of more rows than they were timed at. The three runs that make the laws, in the
+image they are for:
+
+    python -m compass.engines.vllm.record --gpu G --host H --image DIGEST --out DIR -- MODEL ...
+    python -m compass.engines.vllm.operators --gpu G --host H --image DIGEST --model MODEL --out FILE
+    python -m compass.engines.vllm.fit DIR ... --operators FILE --out LAWS
+
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A
 step with a request of more than one token is a `prefill`, any other a `decode`. The

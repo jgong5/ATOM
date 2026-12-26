@@ -25,18 +25,19 @@ from compass.cost.shape import BatchView, RequestShape
 from compass.engines.vllm import fit
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step.step_labels import Sample
+from compass.pricing.step.step_linear import Operators
 
 #: Device seconds per unit of each feature, by vector.
-PREFILL = {
-    "step": 9e-3,
-    "tokens": 4e-6,
-    "query_square": 3e-10,
-    "query_cached": 2e-10,
-    "decode_rows": 5e-5,
-    "decode_context": 6e-8,
-}
+PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
 NARROW = {"step": 6e-3, "rows": 1.2e-3, "context": 5e-8}
 WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8}
+#: One layer on a card that runs one attention group at a time, each in 10 us.
+OPERATORS = {
+    **dict.fromkeys(Operators.COUNTS, 1),
+    "attention_s": dict.fromkeys(Operators.COSTS, 0)
+    | {"launch": 1e-3, "group": 1e-5, "returning_group": 1e-5},
+    "products_s": [2e-7 * rows for rows in range(1, 16385)],
+}
 #: Host seconds per step, token and row, by kind and segment. A decode's rows are its
 #: tokens, so its fit gives the rows nothing.
 HOST = {
@@ -57,12 +58,11 @@ LONG = {41, 42, 43}  # steps past the bound of vLLM's paged attention kernel
 def _device_s(rows):
     """The price of a step of `rows`, (tokens, context), worked apart from the
     law's own counts."""
-    prompts = [(q, c) for q, c in rows if q > 1]
-    held = [c for q, c in rows if q == 1]
-    x, law = (1, len(held), sum(held)), NARROW if len(held) <= 5 else WIDE
-    if prompts:
-        squares = sum(q * q for q, _ in prompts), sum(q * (c - q) for q, c in prompts)
-        x, law = (1, sum(q for q, _ in rows), *squares, *x[1:]), PREFILL
+    longest, tokens = max(q for q, _ in rows), sum(q for q, _ in rows)
+    x, law = (1, len(rows), sum(c for _, c in rows)), NARROW if len(rows) <= 5 else WIDE
+    if longest > 1:
+        groups = -(-longest // 128) * len(rows)
+        x, law = (1, tokens, 1e-3 + 1e-5 * groups, 2e-7 * tokens), PREFILL
     return float(np.dot(x, list(law.values())))
 
 
@@ -119,9 +119,20 @@ def serve(monkeypatch, start, request):  # noqa: F811
     return write
 
 
-def _fit(record, capsys):
+def _operators(record, key=(), cards=({"bus": "0", "core_mhz": 1400.0},)):
+    """The argument naming a file of `OPERATORS`, timed at `record`'s start but for
+    `key`, on `cards`."""
+    head = json.loads((record / "worker-dp0-0.jsonl").read_text().splitlines()[0])
+    told = {"key": head["keys"][Kind.STEP_LINEAR_LAW.value] | dict(key)}
+    told |= {"node": {"host": "n", "cards": cards}, "operators": OPERATORS}
+    (record / "operators.json").write_text(json.dumps(told))
+    return ["--operators", str(record / "operators.json")]
+
+
+def _fit(record, capsys, operators=True):
     """Both laws of `record`, what the fit prints, and the rows of its tables."""
-    fit.main([str(record), "--out", str(record / "laws")])
+    given = _operators(record) if operators else []
+    fit.main([str(record), "--out", str(record / "laws"), *given])
     law = json.loads((record / "laws/step_linear.json").read_text())
     host = json.loads((record / "laws/host.json").read_text())
     printed = capsys.readouterr().out
@@ -170,7 +181,9 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert price > 0 and recorded == pytest.approx(3 * price, abs=0.02)
     assert [past, "1", *["-66.7%"] * 3] in rows
     errors = {
-        r[0]: r[2:] for r in rows if r[0].startswith(("prefill t", "decode r", "host "))
+        r[0]: r[2:]
+        for r in rows
+        if len(r) == 5 and r[0].startswith(("prefill t", "decode r", "host "))
     }
     assert {f"host {k} {s}" for k in HOST for s in HOST[k]} < set(errors)
     assert any(b.endswith(", with decode rows") for b in errors)
@@ -185,7 +198,8 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
 def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     # A few percent off the line, as the rows of a real serve are.
     off = {0: 1.04, 15: 0.96, 30: 0.96, 45: 1.04}
-    law, host, printed, rows = _fit(serve(60, lone=True, off=off), capsys)
+    record = serve(60, lone=True, off=off)
+    law, host, printed, rows = _fit(record, capsys, operators=False)
     eager = law["decode"]["eager"]
     assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (19, 0)
     assert eager["coefficients"]["rows"] == pytest.approx(NARROW["rows"], rel=0.2)
@@ -201,7 +215,7 @@ def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
 
 def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     # Step 105 is the first held one with a prefill row in its span.
-    law, _, _, rows = _fit(serve(243, off={105: 2}), capsys)
+    law, _, _, rows = _fit(serve(243, off={105: 10}), capsys)
     assert not any(law["warm_steps"]) and "figures" not in law
     held = [i for i in range(0, 243, 3) if i % 4 < 2]
     assert law["prefill"]["fit"]["samples"] == len(held)
@@ -209,22 +223,29 @@ def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     assert at == 105 and ms > 1.5 * price
     # Step 42 is cut, and 105 is of the prefill vector alone.
     assert not {42, 105} & {step for _, step, *_ in others}
+    # The law of the other spans prices it at a tenth, told apart by its requests.
+    (slow,) = [r for r in rows if r[0] == "prefill over 0.3 s" and r[1] != "all"]
+    assert slow[2:] == ["1", *["90.0%"] * 3]
+    counts = [int(r[2]) for r in rows if r[0] == "eager" and r[1] != "all"]
+    assert ["eager", "all", str(sum(counts))] in [r[:3] for r in rows]
 
 
-def test_a_free_step_near_a_queue_stop_is_out_of_the_host_law_and_named(serve, capsys):
+def test_a_step_near_a_queue_stop_is_out_of_the_laws_and_named(serve, capsys):
     record = serve(243)
     file = record / "worker-dp0-0.jsonl"
     head, *lines = map(json.loads, file.read_text().splitlines())
-    lines[104]["evicted_s"] = 0.032
+    lines[104]["evicted_s"], lines[108]["evicted_s"] = 0.032, 0.5  # free, held
     lines[104]["blocked_s"] -= 1  # so its launch is 1 s longer
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
     law, host, _, rows = _fit(record, capsys)
     assert law["host_fit"]["prefill"]["W_launch"]["samples"] == 39
     known = pytest.approx(HOST["prefill"]["W_launch"], rel=1e-5, abs=1e-10)
     assert host["laws"]["prefill"]["W_launch"] == known
-    _, (why, at, _, launch, price) = _steps(rows)
+    _, (why, at, _, launch, price), (stopped, *step) = _steps(rows)
     assert (why, at) == ("host W_launch, queues stopped 32 ms", 104)
     assert launch == pytest.approx(price + 1000, abs=0.02)
+    assert (stopped, step[0]) == ("queues stopped 500 ms", 108)
+    assert law["prefill"]["fit"]["samples"] == 40
 
 
 def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):
@@ -259,6 +280,20 @@ def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
     assert not (record / "laws").exists()
 
 
+@pytest.mark.parametrize(
+    "moved, message",
+    [
+        ({"key": {"attention_backend": ["FLASH_ATTN"]}}, "differ in attention_backend"),
+        ({"cards": [{"bus": "1"}]}, "differ in cards"),
+    ],
+)
+def test_operators_timed_at_another_start_are_refused(serve, moved, message):
+    record = serve(4)
+    argv = [str(record), "--out", str(record / "laws"), *_operators(record, **moved)]
+    with pytest.raises(ValueError, match=message):
+        fit.main(argv)
+
+
 def test_serves_of_one_card_state_each_ones_clock():
     def record(mhz):
         node = {"host": "n", "cards": [{"bus": "0", "core_mhz": mhz}]}
@@ -285,7 +320,7 @@ def test_an_input_that_gives_no_law_is_refused_by_name(serve, capsys):
 def test_a_serve_too_short_for_any_vector_is_refused(serve, capsys):
     record = serve(24)
     with pytest.raises(SystemExit):
-        fit.main([str(record), "--out", str(record / "laws")])
+        fit.main([str(record), "--out", str(record / "laws"), *_operators(record)])
     assert "no vector of the step law is fitted" in capsys.readouterr().err
 
 
