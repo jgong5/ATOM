@@ -83,6 +83,13 @@ def test_the_get_law_file_and_the_refusal(clean, tmp_path):
     p.write_text(json.dumps({"law": {"store_get_solo_bytes_per_s": [5, 4], "store_get_chunk_bytes": [2, 1],
                                      "store_get_floor_s_per_chunk": [0.5, 0.5]}}))
     assert GetNicLaw.load(str(p)) == GetNicLaw(LAW.store_get_solo_bytes_per_s, LAW.store_get_chunk_bytes, (0.5, 0.5))
+    held = json.loads(p.read_text())["law"]
+    for name, row in held.items():
+        p.write_text(json.dumps({"law": held | {name: [row[0], 10**400]}}))
+        with pytest.raises(ValueError, match=f"{name} is an integer too large"):
+            GetNicLaw.load(str(p))
+        p.write_text(json.dumps({"law": held | {name: [row[0], math.inf]}}))
+        assert getattr(GetNicLaw.load(str(p)), name)[1] == math.inf  # as stated
     with pytest.raises(ValueError, match="same stages"):
         GetNicLaw((5.0,), (2.0, 1.0))
     with pytest.raises(ValueError, match="positive"):

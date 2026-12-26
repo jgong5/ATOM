@@ -107,7 +107,13 @@ finite and at least 0.
 
 A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
 or `echo` with `logprobs`, stops the run at its first step, and every other request with
-it: no LM head over a prompt's rows is priced.
+it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
+refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
+
+The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
+rank 1, and a list of top tokens holds no other, however many the request asks for.
+A request with `use_beam_search`, which would search over those lists, is refused with
+HTTP 400, and the server keeps serving.
 
 ## Step law and host law
 
@@ -192,8 +198,9 @@ refused by that name for a start without it.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
-holds on the device: `SIZING` of `compass/cost/measure.py`. No other variable is
-checked, nor RCCL's `rccl.conf`.
+holds on the device, or chooses RCCL's connections, set in the environment or in a
+configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
+is checked.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
