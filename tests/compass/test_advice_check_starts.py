@@ -3,7 +3,8 @@
 as this process's CPUs hold their ranks, each rank one CPU, a start wider
 than them alone; the states those of a check on one CPU; and a signal
 stopping every running start. A SIGTERM ends the start of a space with no
-budget too, and either advice command; a second signal does not leave its server.
+budget too, and either advice command; neither a second signal nor one at any
+moment of its start or stop leaves its server.
 
 The configuration and the start stub are `test_advice_check`'s, the walk of
 the model's modules `test_advice_roofline`'s. ATOM's resolution is a
@@ -270,3 +271,51 @@ def test_a_second_signal_does_not_leave_the_start_the_first_ends(
     # A process the stop starts does not inherit the ignoring.
     assert not ignored[0] & (1 << signal.SIGTERM - 1 | 1 << signal.SIGINT - 1)
     assert "a second signal is ignored" in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("during", ["start", "stop"])
+def test_a_signal_during_a_start_or_its_stop_leaves_no_server(
+    tmp_path, monkeypatch, sigint, during, sent
+):
+    """In the start, once the process runs and before `launched` has it; in the
+    stop, sent by the server, which does not leave on SIGTERM."""
+    sigint(signal.default_int_handler)
+    monkeypatch.setattr(node, "START_S", 1)
+    log, popen = tmp_path / "start.log", subprocess.Popen
+
+    def up():
+        return len(log.read_text().split()) == 3
+
+    def started(*args, **kwargs):
+        process = popen(*args, **kwargs)
+        while not up():
+            time.sleep(0.01)
+        if during == "start":
+            os.kill(os.getpid(), sent)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", started)
+    masks = r"sed -n 's/^Sig\(Blk\|Ign\):\t//p' /proc/$$/status"
+    server = f"trap 'kill -{int(sent)} $PPID' TERM; echo $$; {masks}; while :; do sleep 0.1; done"
+    with (
+        pytest.raises((KeyboardInterrupt, SystemExit)) as stopped,
+        node.sigterm_raises("advice"),
+    ):
+        node.launched(["bash", "-c", server], {}, tmp_path / "start", up).end()
+
+    group, *masks = log.read_text().split()
+    if left := node._live(int(group)):
+        os.killpg(int(group), signal.SIGKILL)
+    assert not left
+    assert stopped.type is (KeyboardInterrupt if sent == signal.SIGINT else SystemExit)
+    # The server started with neither signal blocked or ignored.
+    both = 1 << signal.SIGTERM - 1 | 1 << signal.SIGINT - 1
+    assert not any(int(mask, 16) & both for mask in masks)
+
+
+def test_a_start_that_cannot_run_holds_no_signal_back(tmp_path):
+    with pytest.raises(SystemExit), node.sigterm_raises("advice"):
+        with pytest.raises(FileNotFoundError):
+            node.launched([tmp_path / "none"], {}, tmp_path / "start", lambda: False)
+        os.kill(os.getpid(), signal.SIGTERM)

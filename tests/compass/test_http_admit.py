@@ -217,7 +217,9 @@ def test_the_switch_refuses_what_it_cannot_act_on(monkeypatch, kw, match):
         http_admit()
 
 
-@pytest.mark.parametrize("head", [-1e-9, "x", None, float("nan")])
+@pytest.mark.parametrize(
+    "head", [-1e-9, "x", None, float("nan"), pytest.param(10**400, id="past-a-float")]
+)
 def test_a_bad_head_lag_is_refused(monkeypatch, tmp_path, head):
     path = tmp_path / "p.json"
     path.write_text(json.dumps({} if head is None else {"head_s_per_byte": head}))
@@ -265,7 +267,13 @@ def test_the_shipped_cal2_parameters_add_the_loop_terms_and_keep_cal1(monkeypatc
 
 
 @pytest.mark.parametrize(
-    "loop", [{"response_s": -1.0, "response_token_s": 0.0}, {"response_s": 0.0}, "x"]
+    "loop",
+    [
+        {"response_s": -1.0, "response_token_s": 0.0},
+        {"response_s": 10**400, "response_token_s": 0.0},
+        {"response_s": 0.0},
+        "x",
+    ],
 )
 def test_bad_loop_terms_are_refused(monkeypatch, tmp_path, loop):
     path = tmp_path / "p.json"

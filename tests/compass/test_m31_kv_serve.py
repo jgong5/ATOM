@@ -818,6 +818,14 @@ def test_the_helper_host_law_and_its_refusals(clean, tmp_path):
         HelperHost(doc(m_bins=[[1, 2], [4, 5]]), BASE)
     with pytest.raises(ValueError, match="must not be negative"):
         HelperHost(doc(b=-0.1), BASE)
+    for over, name in (({"head": 10**400}, "head_excess_s"), ({"g0": 10**400}, "gap_m_g0_s"),
+                       ({"g1": 10**400}, "gap_m_g1_s"),
+                       ({"m_fixed": {"gap": 10**400, "head": 1, "tail": 1}}, "m_fixed")):
+        with pytest.raises(ValueError, match=f"helper_host: {name}"):
+            HelperHost(doc(**over), BASE)
+    for name in BASE:
+        with pytest.raises(ValueError, match=f"base law's {name} is an integer too large"):
+            HelperHost(doc(), BASE | {name: 10**400})
     placebo = HelperHost(doc(m_fixed={"gap": 3.75, "head": 5.23, "tail": 3.74}, g1=0.01), BASE)
     assert placebo.gap(1) == placebo.gap(16) == pytest.approx(0.1 + 0.0375)  # every lookup at its fixed m
     st = SimpleNamespace(is_producer=True, _serve=ONE, _pool_cap=16, _serial=SendWorkers(16), _call_law=FLAT,

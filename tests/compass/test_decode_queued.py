@@ -86,3 +86,24 @@ def test_check_host_takes_and_refuses_decode_queued():
     for bad in ({"1": -1.0}, {"r1": 1e-4}, [1e-4]):
         with pytest.raises(ValueError):
             _check_host("x", {"laws": {}, step_labels.DECODE_QUEUED: bad})
+
+
+POOL = {"W_launch": {"prefill": 0.0}, "c1_s": 0.0, "c2_s": 0.0}
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("launch_pool", POOL | {"c1_s": 10**400}),
+        ("launch_pool", POOL | {"W_launch": {"prefill": 10**400}}),
+        ("laws", {"decode": {"W_pre": [0.0, -(10**400), 0.0]}}),
+        ("admit", [0.0, 0.0, 10**400]),
+        (step_labels.DECODE_QUEUED, {"1": 10**400}),
+    ],
+)
+def test_check_host_names_the_field_of_an_integer_too_large(field, value):
+    from compass.engines.atom.run import _check_host
+
+    for host in ({field: value}, {"stages": [{field: value}]}):
+        with pytest.raises(ValueError, match=f"x: host's {field} is .* too large"):
+            _check_host("x", host)

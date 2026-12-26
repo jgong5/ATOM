@@ -230,6 +230,11 @@ def test_a_step_mixing_prefill_and_decode_rows_is_refused_by_name():
             ),
             "context coefficient is -1e-09",
         ),
+        (
+            lambda m: m["prefill"]["coefficients"].update(tokens=10**400),
+            "tokens coefficient is 10+;",
+        ),
+        (lambda m: m.update(idle_group_s=10**400), "idle_group_s is 10+;"),
         (lambda m: m["decode"]["2"].update(hull={"facets": []}), "no facets"),
         (
             lambda m: m["decode"]["2"].update(
@@ -248,6 +253,8 @@ def test_a_step_mixing_prefill_and_decode_rows_is_refused_by_name():
         "provenance",
         "missing-feature",
         "negative",
+        "past-a-float",
+        "idle-past-a-float",
         "unbounded",
         "intercept",
         "facet-width",

@@ -4,10 +4,11 @@
 A file whose name ends in `XZ` holds its text xz-compressed, as `write_json`
 writes it; the checked-in law files are stored so. `copy_token` reads the
 token a command's readable copy of a store entry states. `finite` checks a
-number a document states."""
+number a document states, and `as_float` converts one."""
 
 import json
 import lzma
+import math
 import sys
 from pathlib import Path
 
@@ -19,6 +20,14 @@ def finite(v: float) -> bool:
     """Whether `v` is a number a float can hold, neither infinite nor nan.
     `math.isfinite` raises on an int too large for one, which JSON can state."""
     return abs(v) <= sys.float_info.max
+
+
+def as_float(v) -> float:
+    """`float(v)`, or an infinity for an int too large for one, on which `float`
+    raises, so that a caller's check for a finite value refuses it."""
+    if isinstance(v, int) and not finite(v):
+        return math.inf if v > 0 else -math.inf
+    return float(v)
 
 
 def read_json(path):

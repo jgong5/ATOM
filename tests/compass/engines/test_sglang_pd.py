@@ -39,6 +39,7 @@ from compass.core.loop import SEND_FLOOR_ENV
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.kv_transfer import SERVE_FIELDS
 from compass.engines.sglang import plugin, topology
+from compass.engines.sglang.memory import IMAGE_ON
 
 ROOT = Path(__file__).resolve().parents[3]
 MACHINE = json.loads((ROOT / "tests/compass/machines/mi355x-node1.json").read_text())
@@ -70,6 +71,28 @@ WRITE_S = LINK["link_latency_s"] + sum(ITEM_LENS) * PAGES / (
 )
 
 
+class Field(NS):
+    """A stand-in for a variable of SGLang's registry."""
+
+    def get(self):
+        return type(self.default)(int(os.environ.get(self.name, self.default)))
+
+    def _resolve_default(self):
+        return self.default
+
+
+#: Five of the registry's variables, at SGLang's defaults; the image sets the last two so.
+REGISTRY = {
+    name: Field(name=name, default=default)
+    for name, default in {
+        "SGLANG_USE_AITER": False,
+        "SGLANG_USE_AITER_UNIFIED_ATTN": False,
+        "SGLANG_ROPE_CACHE_ALIGN": 128,
+        "SGLANG_DISAGGREGATION_QUEUE_SIZE": 4,
+        "SGLANG_INT4_WEIGHT": False,
+        "SGLANG_ROCM_DISABLE_LINEARQUANT": False,
+    }.items()
+}
 #: SGLang's settings under which its prefill loop polls for a step's result.
 POLLS = (
     "SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING",
@@ -137,7 +160,9 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_enable_kv_checksum=False,
             disaggregation_decode_allocation_policy="early",
         ),
-        serving=NS(skip_server_warmup=True),
+        serving=NS(
+            skip_server_warmup=True, tokenizer_worker_num=1, detokenizer_worker_num=1
+        ),
         spec=NS(speculative_algorithm=None),
         overlap=NS(enable_two_batch_overlap=False),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
@@ -169,7 +194,7 @@ def sgl(monkeypatch, tmp_path):
         },
         srt
         + "environ": {
-            "envs": NS(
+            "envs": type("Envs", (NS,), REGISTRY)(
                 SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release,
                 SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=NS(get=lambda: BOOTSTRAP_S),
                 SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
@@ -202,6 +227,8 @@ def sgl(monkeypatch, tmp_path):
         module = types.ModuleType(name)
         module.__dict__.update(names)
         monkeypatch.setitem(sys.modules, name, module)
+    for name in IMAGE_ON:
+        monkeypatch.setenv(name, "1")
     monkeypatch.setattr(runfile, "spec", lambda: ctx.run)
     monkeypatch.setattr(clock, "_installed", None)
     ctx.kv = importlib.import_module("compass.engines.sglang.kv")
@@ -815,6 +842,13 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"disaggregation_mode": "null"}, "--disaggregation-mode null: .*router_s"),
         (SINGLE, {}, "--disaggregation-mode prefill: the run file states no router_s"),
         ({}, {"pp_size": 2}, "--pp-size 2:"),
+        ({}, {"tokenizer_worker_num": 2}, "--tokenizer-worker-num 2:"),
+        # Refused before the readings, which this run file has none of.
+        (
+            {"memory_readings": []},
+            {"detokenizer_worker_num": 2},
+            "--detokenizer-worker-num 2:",
+        ),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
         ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
@@ -951,6 +985,42 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     _serve(sgl, PD, {})
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("SGLANG_USE_AITER", "0"),
+        ("SGLANG_USE_AITER", None),
+        ("SGLANG_USE_AITER_UNIFIED_ATTN", "1"),
+        ("SGLANG_ROPE_CACHE_ALIGN", "4096"),
+        ("HSA_NO_SCRATCH_RECLAIM", None),
+        ("SGLANG_DISAGGREGATION_QUEUE_SIZE", "1"),
+        ("HIP_FORCE_DEV_KERNARG", None),
+        # Outside SGLang's registry.
+        ("SGLANG_USE_AITER_AR", "false"),
+        ("AITER_ENABLE_FMHA_OPUS", "1"),
+        ("ROCM_QUICK_REDUCE_DTYPE", "1"),
+    ],
+)
+def test_a_variable_off_the_image_s_is_refused_by_name(
+    sgl, registered, monkeypatch, name, value
+):
+    _serve(sgl, PD, {})
+    for allowed in {
+        "SGLANG_ROPE_CACHE_ALIGN": "128",
+        "AITER_FORCE_A8W4": "1",
+        "AITER_GPU_ARCHS": "gfx950",
+        "AITER_LOG_LEVEL": "WARNING",
+        "SGLANG_DISAGGREGATION_WAITING_TIMEOUT": "60",
+    }.items():
+        monkeypatch.setenv(*allowed)
+    _publish(registered)
+    monkeypatch.delenv(name, raising=False)
+    if value is not None:
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=f"^{name}: not as"):
         _publish(registered)
 
 
