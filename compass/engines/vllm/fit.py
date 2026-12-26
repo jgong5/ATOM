@@ -87,7 +87,8 @@ def _form(path: Path, records: Mapping[str, dict]) -> tuple[dict, dict]:
     name, record = next(iter(records.items()))
     key = record["keys"][Kind.STEP_LINEAR_LAW.value]
     moved = differ({k: key.get(k) for k in told["key"]}, told["key"])
-    if moved := moved + differ(_fixed(record["node"]), _fixed(told["node"])):
+    node = {k: record["node"].get(k) for k in told["node"]}
+    if moved := moved + differ(_fixed(node), _fixed(told["node"])):
         raise ValueError(
             f"the operators of {path} and the steps of {name} differ in "
             f"{', '.join(moved)}, so no one law holds for both"
@@ -96,9 +97,9 @@ def _form(path: Path, records: Mapping[str, dict]) -> tuple[dict, dict]:
 
 
 def _one_node(records: Mapping[str, dict]) -> dict:
-    """The node of `records`, refused where a law's key, the host or a card but
-    for its clock differs between two. Of several serves, a card's `core_mhz`
-    lists each one's."""
+    """The node of `records`, refused where a law's key, the host, a card but for
+    its clock, or what a process may use differs between two. Of several serves, a
+    card's `core_mhz` lists each one's."""
     (name, first), *others = records.items()
     for other, record in others:
         told = {

@@ -61,6 +61,13 @@ def _event():
     return event
 
 
+def _allowed() -> dict:
+    """The CPUs and memory nodes this process may run on and allocate from."""
+    lines = Path("/proc/self/status").read_text().splitlines()
+    status = dict(line.split(":\t", 1) for line in lines)
+    return {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
+
+
 class Worker(gpu_worker.Worker):
     """vLLM's GPU worker, holding every third step it is asked for once it has
     warmed up, and timing each."""
@@ -105,6 +112,7 @@ class Worker(gpu_worker.Worker):
             for kind in (Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS)
         }
         head = {"keys": keys, "settings": self.limits, "hold_s": self._size()}
+        head["allowed"] = _allowed()
         file = Path(told["out"], f"worker-dp{coords.dp}-{self.rank}.jsonl")
         self.sink = file.open("w", buffering=1)
         self.sink.write(json.dumps(head) + "\n")
@@ -203,8 +211,9 @@ class Worker(gpu_worker.Worker):
 
 
 def stamp(core) -> None:
-    """Have each engine core of vLLM's module `core` write a line a step: when its
-    schedule started, its output arrived and was handed over, and its requests."""
+    """Have each engine core of vLLM's module `core` write what it is `_allowed`, then
+    a line a step: when its schedule started, its output arrived and was handed over,
+    and its requests."""
     loop = core.EngineCoreProc.run_busy_loop
 
     def run_busy_loop(self):
@@ -212,6 +221,7 @@ def stamp(core) -> None:
         out = json.loads(os.environ[RECORD])["out"]
         file = Path(out, f"engine-dp{rank}.jsonl")
         sink = file.open("w", buffering=1)
+        sink.write(json.dumps(_allowed()) + "\n")
         schedule, post_step = self.scheduler.schedule, self.post_step
         update = self.scheduler.update_from_output
         steps, lens, asks = collections.deque(), {}, {}
@@ -293,27 +303,32 @@ def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dic
 
 def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
-    (``host`` and ``cards``), the stated ``settings``, and the ``steps``, each DP
-    rank's in the order it ran them. Every step has its ``requests``, whether it
-    computed output ``logprobs``, ``now``, ``launch_end``, ``arrived``, ``read_s``
+    (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
+    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
+    each DP rank's in the order it ran them. Every step has its ``requests``, whether
+    it computed output ``logprobs``, ``now``, ``launch_end``, ``arrived``, ``read_s``
     and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped a rank's
     queues for in or near it; a held one has ``device_s``, and a free one that did not
     wait for the launch before it ``E``, ``W_launch`` and ``W_post``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
-    heads, steps = [], []
+    heads, steps, processes = [], [], {}
     for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
         files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
-        (head, *_), *ranks = zip(*map(_lines, files))
+        (head, *others), *ranks = zip(*map(_lines, files))
         tp = head["keys"][Kind.HOST_LAWS.value]["tensor_parallel_size"]
         if len(files) != tp:
             raise ValueError(
                 f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
             )
         heads.append(head)
+        ran = _lines(out / f"engine-dp{dp}.jsonl")
+        core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
+        processes[f"engine-dp{dp}"] = core
+        processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
         free_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
-        for engine, lines in zip(_lines(out / f"engine-dp{dp}.jsonl"), ranks):
+        for engine, lines in zip(ran, ranks):
             steps.append(_step(dp, engine, lines, free_at))
             free_at = lines[0]["launch_end"]
     first = heads[0]
@@ -324,7 +339,7 @@ def read(out) -> dict:
     if len(heads) != first["keys"][Kind.HOST_LAWS.value]["data_parallel_size"]:
         raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
     settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
-    at = {"host": ended["host"], "cards": ended["cards"]}
+    at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
     return {"keys": first["keys"], "node": at, "settings": settings, "steps": steps}
 
 

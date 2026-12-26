@@ -271,15 +271,64 @@ def test_a_bound_start_refuses_a_host_law_recorded_unbound(load, started):
         load(lambda run: run["host"]["key"].update(numa_bind=False))
 
 
+@pytest.fixture
+def recording(monkeypatch):
+    """vLLM's ``serve`` and ``numa_utils`` modules, stand-ins whose `numactl` binds
+    no memory, as a recording's API server hooks them."""
+    serve = NS(ServeSubcommand=NS(cmd=lambda args: None))
+    numa = NS(_resolve_numactl_args=lambda args: args.split()[0])
+    monkeypatch.setitem(sys.modules, "vllm.entrypoints.cli", NS(serve=serve))
+    monkeypatch.setitem(sys.modules, "vllm.utils", NS(numa_utils=numa))
+    plugin._recording()
+    return NS(serve=serve.ServeSubcommand.cmd, resolve=numa._resolve_numactl_args)
+
+
+@pytest.mark.parametrize(
+    "law, asked, message",
+    [
+        ({}, {"disable_log_stats": True}, "disable_log_stats False, this run's True"),
+        ({"disable_log_stats": True}, {}, "disable_log_stats True, this run's False"),
+        (
+            {"numa_bind_auto": True},
+            {"numa_bind": False},
+            "numa_bind_auto True, this run's False",
+        ),
+    ],
+)
+def test_a_start_asked_for_other_flags_refuses_a_host_law(
+    load, recording, law, asked, message
+):
+    def change(run):
+        run["host"]["key"].update(law)
+        recording.serve(NS(**{"disable_log_stats": False, "numa_bind": None} | asked))
+
+    with pytest.raises(ValueError, match=f"^host.key is another engine's: {message}$"):
+        load(change)
+
+
+def test_a_start_with_laws_not_by_vllm_serve_is_refused(load, monkeypatch):
+    with pytest.raises(ValueError, match=f"^{laws.ASKED} is unset: "):
+        load(lambda run: monkeypatch.delenv(laws.ASKED))
+
+
+def test_a_recording_whose_asked_binding_numactl_rejects_is_refused(recording):
+    with pytest.raises(ValueError, match="'--cpunodebind=0 --membind=0'.*'--cpunode"):
+        recording.resolve("--cpunodebind=0 --membind=0")
+    assert recording.resolve("--membind=0") == "--membind=0"  # which it accepts
+    # Its own, which nobody asked for, vLLM may cut.
+    assert recording.resolve("--cpunodebind=0 --preferred=0") == "--cpunodebind=0"
+
+
 def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     caplog.set_level(logging.INFO, "compass")
-    worker = load()
+    worker = load(lambda run: run["host"]["key"].update(numa_bind_auto=True))
     for so in (PREFILL, MIXED):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
     worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
     worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
     node, *batches = [m for m in caplog.messages if m.startswith("compass ")]
-    assert node == "compass laws predict node and cards: " + json.dumps(NODE)
+    told = json.loads(node.removeprefix("compass laws predict node and cards: "))
+    assert told == NODE | {"numa_bind_auto": True}
     rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
     assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
 

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .fields import BAND, BY_PATH, PROPERTIES, SCHEMA, check, field_at
+from .fields import BAND, BY_PATH, PROPERTIES, SCHEMA, Field, Kind, check, field_at
 from .machine import (
     MachineSpec,
     _check_domain,
@@ -189,12 +189,17 @@ def composed(
     an artifact store's `Key`, whose document is `document`, held by
     `source`, ``a store`` or ``a committed copy``, when named, and the network
     file `net`."""
-    stated = document["provenance"]["origins"]
+    # Checked before the arithmetic below, which a wrong shape would end unnamed.
+    where = "provenance.origins"
+    stated = check(BY_PATH[where], document["provenance"]["origins"], where)
     values, origins = dict(sheet.values), dict(sheet.origins)
     for path, value in document.items():
         if path in READINGS_HEADER:
             continue
         origin = stated[path]
+        if path in RATES or path in (CURVE, RATIO_CURVE):
+            kind = Kind.QUANTITY if path in RATES else Kind.CURVE
+            value = check(Field(path, kind), value, path)
         if path in RATES:
             peak, path = RATES[path]
             if peak not in sheet.values:

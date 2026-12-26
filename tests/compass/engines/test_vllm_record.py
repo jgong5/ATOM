@@ -46,6 +46,7 @@ INSTALLED = importlib.util.find_spec("vllm") is not None
 def start(monkeypatch, tmp_path):
     """An eager start's config, with the settings `changed` names moved: vLLM's
     own on its ROCm platform's kernels, or a stand-in without vLLM."""
+    monkeypatch.setenv(laws.ASKED, '{"disable_log_stats": false, "numa_bind": null}')
     if INSTALLED:
         from vllm import config as vllm
         from vllm import platforms
@@ -301,6 +302,15 @@ def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
     return so
 
 
+@pytest.fixture
+def one_cpu():
+    """This process on one of its CPUs, whose number it is."""
+    held = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {max(held)})
+    yield str(max(held))
+    os.sched_setaffinity(0, held)
+
+
 def test_a_serve_is_not_recorded_beside_another_process(recording, monkeypatch):
     def busy(gpus, when):
         raise ValueError(f"GPU {gpus[0]} is held {when}")
@@ -316,7 +326,7 @@ def test_a_serve_is_not_recorded_beside_another_process(recording, monkeypatch):
     assert not out.exists()
 
 
-def test_a_recorded_serve_reads_back_step_by_step(recording, start):
+def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     vllm_config = start()
     outputs = [
         step({"a": 4}, new=[_new("a", 4)]),
@@ -354,7 +364,11 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     assert steps[12]["elapsed_s"] == pytest.approx(0.05)
     for s in steps:
         assert s["now"] < s["launch_end"] <= s["arrived"]
+    processes = record["node"].pop("processes")
     assert record["node"] == {"host": "n", "cards": [{"bus": "0"}]}
+    assert set(processes) == {"engine-dp0", "worker-dp0-0"}
+    for allowed in processes.values():
+        assert allowed["cpus"] == one_cpu and re.match(r"\d", allowed["mems"])
     assert record["settings"]["hold_s"] == pytest.approx(0.1, rel=0.05)
     assert record["settings"]["model_config.max_model_len"] == 4096
     platform = json.loads(os.environ[recording.module.RECORD])["platform"]
@@ -362,9 +376,18 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
         ours = laws.key(kind, vllm_config, platform, WIDTHS["one"], "sha256:a", MODEL)
         assert not differ(record["keys"][kind.value], ours)
 
-    # A step scheduled while the worker still launched the one before.
+    # A record from before it stated what each process may use.
+    engine = recording.out / "engine-dp0.jsonl"
+    engine.write_text(engine.read_text().partition("\n")[2])
     file = recording.out / "worker-dp0-0.jsonl"
     head, *lines = map(json.loads, file.read_text().splitlines())
+    del head["allowed"]
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    older = recording.module.read(recording.out)
+    assert older["steps"] == steps
+    assert older["node"]["processes"] == dict.fromkeys(processes)
+
+    # A step scheduled while the worker still launched the one before.
     lines[1]["launch_end"] = steps[2]["now"] + 1e-4
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
     # An older record's row, which does not say whether a request asked for logprobs.
@@ -387,6 +410,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     width = head["keys"][HOST.value]
 
     def write(name, lines=lines):
+        head["allowed"] = name.removesuffix(".jsonl")
         text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
         (out / name).write_text(text)
 
@@ -411,6 +435,8 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         write(f"worker-dp1-{rank}.jsonl")
     ran = [(s["dp"], s["step"]) for s in read()["steps"] if "device_s" in s]
     assert ran == [(1, 0), (1, 3)]
+    allowed = read()["node"]["processes"]
+    assert all(allowed[name] == name for name in ("worker-dp0-1", "worker-dp1-1"))
     width["image"] = "sha256:b"
     write("worker-dp1-0.jsonl")
     with pytest.raises(ValueError, match=r"host_laws keys differ in \['image'\]"):
