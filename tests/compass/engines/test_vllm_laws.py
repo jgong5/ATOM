@@ -1,0 +1,303 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A simulated vLLM serve priced by a step law and a host law: how the engine
+core adds a step's device and host seconds up, on steps worked by hand, and what
+the worker refuses and logs."""
+
+import copy
+import json
+import logging
+import re
+import sys
+from concurrent.futures import Future
+from types import SimpleNamespace as NS
+from unittest.mock import MagicMock
+
+import pytest
+from test_vllm_memory import MODEL, runner  # noqa: F401  (a fixture)
+from test_vllm_plugin_ranks import _Rt
+from test_vllm_record import HOST, STEP, WIDTHS, start  # noqa: F401  (a fixture)
+from test_vllm_runner import MACHINE, _params, init_device  # noqa: F401  (a fixture)
+from test_vllm_walk import _new, _so
+
+from compass.cost.artifacts import machine_platform
+from compass.cost.resolver import CostRefused
+from compass.cost.spec.machine import MachineSpec
+from compass.engines.vllm import laws, plugin, project
+from compass.pricing import StepLinearBackend, StepLinearLaw
+
+
+def _vector(**coefficients):
+    everywhere = [[0.0] * (len(coefficients) - 1) + [-1.0]]
+    return {
+        "coefficients": coefficients,
+        "hull": {"equal": {}, "facets": everywhere},
+        "long_context": False,
+    }
+
+
+_NONE = dict.fromkeys(("query_square", "query_cached"), 0.0)
+#: A prefill or mixed step takes 1 s, 10 ms a token and 100 ms a decode row; a
+#: decode step 0.5 s and 100 ms a row.
+DEVICE = {
+    "provenance": "by hand",
+    "prefill": _vector(
+        step=1.0, tokens=0.01, **_NONE, decode_rows=0.1, decode_context=0.0
+    ),
+    "decode": {"eager": _vector(step=0.5, rows=0.1, context=0.0)},
+}
+#: Seconds on the step, its tokens and its rows.
+SEGMENTS = {
+    "prefill": {
+        "E": [0.1, 0.001, 0.02],
+        "W_launch": [0.2, 0.002, 0.03],
+        "W_post": [0.05, 0.0, 0.01],
+    },
+    "decode": {
+        "E": [0.01, 0.0, 0.01],
+        "W_launch": [0.6, 0.0, 0.1],
+        "W_post": [0.02, 0.0, 0.01],
+    },
+}
+NODE = {"host": "node-a", "cards": [{"bus": "0000:01:00.0"}]}
+PREFILL = _so(new=[_new("a", 100)], a=100)
+MIXED = _so(new=[_new("b", 50)], cached=[("a", 100)], a=1, b=50)
+DECODE = _so(cached=[("a", 101), ("b", 50)], a=1, b=1)
+for _step in (PREFILL, MIXED):
+    _step.scheduled_new_reqs[0].sampling_params = _params()
+
+
+class _Core:
+    """An engine core whose executor answers each step at its price by `DEVICE`,
+    its clock's moves in `moves`, and what `laws.charge` gives each step."""
+
+    def __init__(self, monkeypatch, inline, transfers=None):
+        backend, lens, steps = StepLinearBackend(StepLinearLaw(DEVICE)), {}, []
+        self.moves, self.charged = [], []
+
+        def execute_model(so, non_block=False):
+            steps.append(backend.price(project.batch_view(so, lens)).seconds)
+
+        def sample_tokens(grammar_output, non_block=False):
+            answer = Future()
+            answer.set_result(NS(seconds=steps.pop(0)))
+            return answer
+
+        self.rt, charge = _Rt(), laws.charge
+        advance = self.rt.advance_to
+        self.rt.advance_to = lambda t: (self.moves.append(t), advance(t))
+        monkeypatch.setattr(
+            laws, "charge", lambda *a: self.charged.append(charge(*a)) or charge(*a)
+        )
+        self.executor = NS(execute_model=execute_model, sample_tokens=sample_tokens)
+        plugin._charge(self.executor, self.rt, transfers, inline, SEGMENTS)
+
+    def step(self, so, **reads):
+        so = NS(**vars(so), total_num_scheduled_tokens=1, kv_connector_metadata=None)
+        so.kv_connector_metadata = NS(**reads)
+        self.executor.execute_model(so, non_block=True)
+        return self.executor.sample_tokens(None, non_block=True)
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_a_step_takes_the_device_and_host_seconds_of_its_laws(monkeypatch, inline):
+    core = _Core(monkeypatch, inline)
+    first = core.step(PREFILL)
+    second = core.step(MIXED)
+    first.result()
+    second.result()
+    core.step(DECODE).result()
+    assert core.charged == [
+        # At 0 s: E 0.22 s, W_launch 0.43 s, D 2 s, W_post 0.06 s.
+        pytest.approx((0.65, 2.22, 2.28)),
+        # E 0.191 s, W_launch 0.362 s, D 1.61 s, W_post 0.07 s, on the device after
+        # the first. Launched as the first's launch ends, or, where that held the
+        # engine core, E later.
+        pytest.approx((1.203 if inline else 1.012, 3.83, 3.90)),
+        # At 3.90 s: E 0.03 s, D 0.7 s, W_post 0.04 s, and a W_launch, 0.8 s, longer
+        # than D.
+        pytest.approx((4.73, 4.73, 4.77)),
+    ]
+    held = [0.65, 1.203] if inline else []
+    assert core.moves == pytest.approx([*held, 2.22, 2.28, 3.83, 3.90, 4.73, 4.77])
+
+
+@pytest.mark.parametrize(
+    "ordered, charged",
+    [
+        # Its launch, 0.65 s, and 0.3 s of reads, then a launch of 0.7 s.
+        (False, (1.65, 2.82, 2.85)),
+        # The reads start as the step before ends, 2.22 s.
+        (True, (3.22, 3.22, 3.25)),
+    ],
+)
+def test_a_step_reads_kv_at_its_launch(monkeypatch, ordered, charged):
+    monkeypatch.setattr(plugin.kv, "reported", lambda output, sent: output)
+    reads = NS(read=lambda reads, at: at + reads.seconds, sent=list)
+    core = _Core(monkeypatch, False, reads)
+    first = core.step(PREFILL, seconds=0.0, order_reads_after_compute_stream=False)
+    decode = _so(cached=[("a", 100)], a=1)
+    second = core.step(decode, seconds=0.3, order_reads_after_compute_stream=ordered)
+    first.result()
+    second.result()
+    assert core.charged[1] == pytest.approx(charged)
+
+
+def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():
+    with pytest.raises(ValueError, match="host laws price no decode step"):
+        plugin._host_seconds({"prefill": SEGMENTS["prefill"]}, DECODE)
+
+
+def test_the_server_refuses_a_host_entry_beside_the_laws():
+    host = {"key": {}, "node": NODE, "laws": SEGMENTS, "other": 1}
+    with pytest.raises(ValueError, match="other") as refused:
+        plugin._frontend({"engine": "vllm", "host": host})
+    assert not re.search("laws|node", str(refused.value))
+
+
+@pytest.mark.parametrize(
+    "run, message",
+    [
+        ({"host": None}, "states one of step_linear and host.laws"),
+        ({"host": {"laws": None}}, "states one of step_linear and host.laws"),
+        (
+            {"step_linear": None, "step_roofline": True},
+            "states one of step_linear and host.laws",
+        ),
+        ({"step_roofline": True}, "states step_roofline beside step_linear"),
+        ({"vllm_image": None}, "states no vllm_image"),
+    ],
+)
+def test_the_worker_refuses_laws_it_would_not_charge(
+    init_device, run, message  # noqa: F811 - the fixture
+):
+    both = {"step_linear": DEVICE, "host": {"laws": SEGMENTS}, "vllm_image": "a"}
+    both["step_roofline"] = None
+    with pytest.raises(ValueError, match=message):
+        init_device(run=both | run)
+    # The laws' keys state the variables a roofline run is refused for.
+    assert init_device(run=both, env={"VLLM_BATCH_INVARIANT": "1"}) == ["gloo"]
+
+
+@pytest.fixture
+def started(start):  # noqa: F811 - the fixture
+    """The engine's config, made before `runner` stands in for modules it reads."""
+    return start()
+
+
+@pytest.fixture
+def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
+    """A worker of `started`'s engine with its model built, on laws of its own key but
+    for the host CPU, changed by `change`."""
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
+    monkeypatch.setattr(runner.walk, "walk", lambda model: [])
+    # The stand-in of the vLLM output it derives from has no fields.
+    monkeypatch.setattr(runner, "Priced", MagicMock())
+    # As the import of ATOM's adapter leaves it.
+    monkeypatch.setattr(runner.logger, "parent", logging.getLogger("atom"))
+
+    def load(change=lambda run: None):
+        worker = runner.Worker()
+        worker.vllm_config, worker.rank = started, 0
+        worker.model_config = worker.vllm_config.model_config
+        worker.model_config.__dict__["hf_text_config"] = NS(hidden_size=8)
+        cc = worker.vllm_config.compilation_config
+        cc.__dict__["resolve_cudagraph_mode_and_sizes"] = lambda *_, **__: None
+        worker.machine = MachineSpec.from_mapping(MACHINE)
+        engine = worker.vllm_config, machine_platform(worker.machine), WIDTHS["one"]
+        step, host = (laws.key(k, *engine, "sha256:a", MODEL) for k in (STEP, HOST))
+        host["host_cpu"] = "another"
+        both = {
+            "step_linear": DEVICE | {"vllm_key": step, "node": NODE},
+            "host": {"key": host, "node": NODE, "laws": SEGMENTS},
+        }
+        worker.run = copy.deepcopy(
+            {"machine": MACHINE, "vllm_image": "sha256:a"} | both
+        )
+        change(worker.run)
+        cache = worker.cache_config = worker.vllm_config.cache_config
+        settled, cache.block_size = cache.block_size, 2 * cache.block_size
+        worker.load_model()
+        # As vLLM's executor does, by the built model's attention backend.
+        cache.block_size, cache.kv_cache_memory_bytes = settled, 1
+        worker.determine_available_memory()
+        worker.lens = {}
+        return worker
+
+    return load
+
+
+@pytest.mark.parametrize(
+    "where, value, message",
+    [
+        (
+            "vllm_image",
+            "b",
+            "step_linear.vllm_key is another engine's: image 'sha256:a'",
+        ),
+        ("host.key.async_scheduling", 7, "host.key is another engine's: async_sch"),
+        ("host.node", {"host": "node-b"}, "both laws state the one node"),
+        ("host.laws.mixed", SEGMENTS["decode"], "host.laws.mixed is"),
+        ("host.laws.decode.E", [1.0, 2.0], "host.laws.decode is"),
+        ("host.laws.decode.E", [1.0, 0.0, -1.0], "host.laws.decode is"),
+    ],
+)
+def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
+    def change(run):
+        *path, last = where.split(".")
+        for name in path:
+            run = run[name]
+        run[last] = value
+
+    with pytest.raises(ValueError, match=message):
+        load(change)
+
+
+def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
+    caplog.set_level(logging.INFO, "compass")
+    worker = load()
+    assert logging.getLogger("compass").parent is logging.getLogger("vllm")
+    for so in (PREFILL, MIXED):
+        worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
+    worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
+    worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
+    node, *batches = [m for m in caplog.messages if m.startswith("compass ")]
+    assert node == "compass laws predict node and cards: " + json.dumps(NODE)
+    rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
+    assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
+
+
+@pytest.mark.parametrize(
+    "law, so, error, message",
+    [
+        ("decode", DECODE, CostRefused, "no decode vector for rung eager"),
+        ("prefill", PREFILL, CostRefused, "no prefill vector"),
+        ("prefill", MIXED, ValueError, "step_linear has no prefill vector over decode"),
+    ],
+)
+def test_a_step_kind_the_step_law_has_no_vector_for_ends_the_run(
+    load, law, so, error, message
+):
+    def change(run):
+        if law == "decode":
+            decode = run["step_linear"]["decode"]
+            decode["eager_wide"] = decode.pop("eager")
+        else:
+            del run["step_linear"][law]
+
+    worker = load(change)
+    worker.lens = {"a": 100, "b": 50}
+    with pytest.raises(error, match=message):
+        worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
+
+
+def test_a_refused_step_leaves_no_earlier_steps_output(load):
+    worker = load(lambda run: run["step_linear"]["decode"].pop("eager"))
+    worker.lens["b"] = 50
+    worker.execute_model(NS(**vars(PREFILL), total_num_scheduled_tokens=1))
+    assert worker.sample_tokens(None) is not None
+    with pytest.raises(CostRefused):
+        worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))
+    assert worker.sample_tokens(None) is None

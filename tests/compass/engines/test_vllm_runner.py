@@ -197,7 +197,11 @@ def init_device(runner, monkeypatch):
         ({"no_run": True}, RuntimeError, "set ATOM_COMPASS_RUN"),
         ({"run": {"on_refusal": "mark"}}, ValueError, "only with on_refusal abort"),
         ({"run": {"on_refusal": None}}, ValueError, "only with on_refusal abort"),
-        ({"run": {"step_linear": {}}}, ValueError, "by the step roofline alone"),
+        (
+            {"run": {"step_grid": {}}},
+            ValueError,
+            "from step_grid; .* roofline, or by step_linear and the host laws",
+        ),
         ({"lora": NS()}, ValueError, "^lora_config: "),
         ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
         ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
@@ -276,7 +280,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
     worker = runner.Worker()
-    worker.run, worker.machine = {}, None
+    worker.run, worker.machine, worker.rank = {}, None, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
     worker.model_config = config.model_config
     worker.model_config.__dict__.update(

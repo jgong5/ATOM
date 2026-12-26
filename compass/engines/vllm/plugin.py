@@ -44,7 +44,7 @@ from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock.channels import FRONTEND
 from compass.core.clock.identity import LpId
-from compass.engines.vllm import kv
+from compass.engines.vllm import kv, laws, project
 from compass.engines.vllm.clock_modules import CLOCK_MODULES
 from compass.engines.vllm.topology import COORDINATOR, engines, lp_name, width
 
@@ -54,6 +54,10 @@ START_RUN = "compass_start_run"
 #: What the recording command tells each process of its serve, as JSON: ``out``,
 #: the ``cards`` of the start, their ``platform`` and the ``image``.
 RECORD = "COMPASS_VLLM_RECORD"
+#: The parts of a step's host time the run file's ``host`` entry prices, by step
+#: kind: before its launch, its launch, and after its end (`laws.launch`,
+#: `laws.charge`).
+HOST_SEGMENTS = ("E", "W_launch", "W_post")
 #: The API server's timers that do not keep the run alive: its engine-error
 #: watchdog and its periodic stats log.
 DAEMON_TIMERS = frozenset({"watchdog_loop", "lifespan.<locals>._force_log"})
@@ -136,7 +140,11 @@ def _frontend(run: dict) -> None:
 
     side = kv.side(run)
     dp = width(run, side)
-    term = stated_term(run, TOKENIZER_KINDS, "vLLM")
+    host = run.get("host")
+    if isinstance(host, dict) and "laws" in host:
+        # The engine cores charge these.
+        host = {k: v for k, v in host.items() if k not in ("laws", "node")}
+    term = stated_term(run | {"host": host}, TOKENIZER_KINDS, "vLLM")
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -434,7 +442,8 @@ def _engine(run: dict, lp: LpId) -> None:
                 rt, run, self.scheduler.connector, self.vllm_config
             )
         inline = isinstance(self.model_executor, UniProcExecutor)
-        _charge(self.model_executor, rt, transfers, inline)
+        host = run["host"]["laws"] if "step_linear" in run else None
+        _charge(self.model_executor, rt, transfers, inline, host)
         return busy_loop(self)
 
     EngineCoreProc.process_input_sockets = process_input_sockets
@@ -459,12 +468,26 @@ class _CoreTime:
         clock.sleep(seconds, self.shim.sleep)
 
 
+def _host_seconds(host: dict, so) -> list[float]:
+    """The `HOST_SEGMENTS` of the step `so` schedules, by the host laws `host`: a
+    step with a row of more than one token is a prefill."""
+    rows = [n for _, n, _ in project.scheduled(so)]
+    kind = "prefill" if max(rows) > 1 else "decode"
+    if kind not in host:
+        raise ValueError(f"the run file's host laws price no {kind} step")
+    x = (1, sum(rows), len(rows))
+    return [sum(c * n for c, n in zip(host[kind][s], x)) for s in HOST_SEGMENTS]
+
+
 @dataclasses.dataclass(slots=True)
 class _Step:
     """A step dispatched to the device, its output not yet taken."""
 
-    start: float  # it starts no earlier: its dispatch, then its reads' last end
+    now: float  # its dispatch
+    host: list[float]  # its `HOST_SEGMENTS`
+    start: float | None = None  # its reads' last end, its launch where it has none
     end: float | None = None
+    handed: float | None = None  # when its output is handed over
     output: Future | None = None
 
 
@@ -473,71 +496,91 @@ def _charge(
     rt: clock.LPRuntime,
     transfers: kv.Transfers | None = None,
     inline: bool = False,
+    host: dict | None = None,
 ) -> None:
     """Charge each step `executor` runs on `rt`, the engine LP's clock, at the
-    price its output carries (`runner.Priced`).
+    price its output carries (`runner.Priced`) and the host time the run file's
+    host laws `host` give it, none without them.
 
-    A step is dispatched with its batch and runs after the step before it on
-    the device; its output is ready when the clock reaches its end.
+    A step is dispatched with its batch, launched once the host has launched the
+    one before (`laws.launch`), and runs after that one on the device; its output
+    is ready when the clock reaches its end, and handed over after `W_post`
+    (`laws.charge`). An `inline` executor, which runs its worker in the engine
+    core, holds the engine core until the step is launched.
 
     With `transfers`, a prefill-decode run's, a step also starts after the KV
-    reads its connector metadata names. They start at its dispatch, or, where
+    reads its connector metadata names. They start at its launch, or, where
     the metadata orders them after the compute stream, at the end of the step
-    before. The worker waits for them before it takes the next step, whose reads
-    start no earlier than theirs end, and an `inline` executor, which runs its
-    worker in the engine core, holds the engine core until then. A step's output
-    carries the KV sends that ended by its end; one with no tokens to run, by its
-    dispatch.
+    before, or when the engine core takes that step's output, if later. The worker
+    waits for them before it launches the step and before it takes the next one,
+    whose reads start no earlier than theirs end. A step's output carries the KV
+    sends that ended by its end; one with no tokens to run, by its dispatch.
     """
     steps: collections.deque[_Step] = collections.deque()
     # Each step whose reads have not started, its metadata, and the step they wait for.
     waiting: collections.deque[tuple[_Step, object, _Step]] = collections.deque()
-    finish = -math.inf
+    finish = launched = -math.inf  # of the last step settled, and of the last started
     execute, sample = executor.execute_model, executor.sample_tokens
+
+    def start(step: _Step, reads, after: float) -> None:
+        nonlocal launched
+        E, W_launch, _ = step.host
+        step.start = laws.launch(step.now, E, launched)
+        if transfers is not None:
+            step.start = transfers.read(reads, max(step.start, after))
+        launched = step.start + W_launch
 
     def settle(step: _Step, seconds: float) -> float:
         nonlocal finish
         if step.end is None:
-            step.end = finish = max(step.start, finish) + seconds
+            _, W_launch, W_post = step.host
+            _, step.end, step.handed = laws.charge(
+                step.start, W_launch, seconds, W_post, finish
+            )
+            finish = step.end
         return step.end
 
     def ready(output):
         seconds = getattr(output, "seconds", None)
         if seconds is None:
             return output
-        end = settle(steps.popleft(), seconds)
+        step = steps.popleft()
+        end = settle(step, seconds)
         if end > rt.now:
             rt.advance_to(end)
-        if transfers is None:
-            return output
-        while waiting and waiting[0][2].end is not None:
-            step, reads, _ = waiting.popleft()
-            step.start = transfers.read(reads, max(step.start, end))
-        return kv.reported(output, transfers.sent())
+        if transfers is not None:
+            while waiting and waiting[0][2].end is not None:
+                behind, reads, _ = waiting.popleft()
+                start(behind, reads, rt.now)
+            output = kv.reported(output, transfers.sent())
+        if step.handed > rt.now:
+            rt.advance_to(step.handed)
+        return output
 
     def whole(out, then):
         return _Whole(out, then) if isinstance(out, Future) else then(out)
 
     def execute_model(scheduler_output, non_block=False):
-        step = _Step(rt.now)
         tokens = scheduler_output.total_num_scheduled_tokens
-        sent = []
+        priced = host is not None and tokens
+        step = _Step(
+            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 3
+        )
+        reads, ordered, after, sent = None, False, -math.inf, []
         if transfers is not None:
             reads = scheduler_output.kv_connector_metadata
             ordered = steps and reads.order_reads_after_compute_stream
-            if inline and ordered:
-                for before in steps:
-                    end = settle(before, before.output.result().seconds)
-                step.start = max(step.start, end)
-            if not inline and (ordered or waiting):
-                after = steps[-1] if ordered else waiting[-1][2]
-                waiting.append((step, reads, after))
-            else:
-                step.start = transfers.read(reads, step.start)
-            if inline and step.start > rt.now:
-                rt.advance_to(step.start)
-            if not tokens and not steps:
-                sent = transfers.sent()
+        if inline and ordered:
+            for before in steps:
+                after = settle(before, before.output.result().seconds)
+        if not inline and (ordered or waiting):
+            waiting.append((step, reads, steps[-1] if ordered else waiting[-1][2]))
+        else:
+            start(step, reads, after)
+        if inline and launched > rt.now:
+            rt.advance_to(launched)
+        if transfers is not None and not tokens and not steps:
+            sent = transfers.sent()
         if tokens:
             steps.append(step)
         out = execute(scheduler_output, non_block)

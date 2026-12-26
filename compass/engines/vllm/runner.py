@@ -17,6 +17,7 @@ full or the step is the last one scheduled, so a step dispatched while the one
 before still runs finishes after it, as on the device.
 """
 
+import json
 import logging
 import math
 import sys
@@ -39,13 +40,17 @@ from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
+from compass.cost.artifacts import Kind, machine_platform
+from compass.cost.artifacts.keys import differ
 from compass.cost.deployment import Deployment
+from compass.cost.json_file import finite
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, memory, project, walk
+from compass.engines.vllm import kv, laws, memory, project, walk
+from compass.engines.vllm.plugin import HOST_SEGMENTS
 from compass.engines.vllm.topology import width
 
 logger = logging.getLogger("compass")
@@ -53,6 +58,8 @@ logger = logging.getLogger("compass")
 #: The kernel module vLLM's attention backend imports where a KV connector is
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
+#: The run-file key of the step law, which prices a run with the host laws.
+STEP_LAW = "step_linear"
 
 
 @dataclass(slots=True)
@@ -87,21 +94,84 @@ def refuse_unsimulated(vllm_config, run) -> None:
             "the run file marks refused steps; the vLLM worker writes no run "
             "summary to mark them in, so it runs only with on_refusal abort"
         )
-    if priced_key(run) is not None:
+    priced = priced_key(run)
+    if priced not in (None, STEP_LAW):
         raise ValueError(
-            f"the run file prices its steps from {priced_key(run)}; the "
-            "vLLM worker prices them by the step roofline alone"
+            f"the run file prices its steps from {priced}; the vLLM worker prices "
+            f"them by the step roofline, or by {STEP_LAW} and the host laws"
+        )
+    if (priced is None) == bool((run.get("host") or {}).get("laws")):
+        raise ValueError(
+            f"the run file states one of {STEP_LAW} and host.laws without the "
+            "other; the vLLM worker prices a step by both"
+        )
+    if priced and run.get("step_roofline"):
+        raise ValueError(
+            f"the run file states step_roofline beside {STEP_LAW}, and would price "
+            "by it each step the law refuses; state one of them"
+        )
+    if priced and not run.get("vllm_image"):
+        raise ValueError(
+            "the run file states no vllm_image, the digest of this container's "
+            "image, which its laws' keys are compared with"
         )
     # vLLM raises on a format it has no loader for as it loads; no weight loads here.
     get_model_loader_cls(vllm_config.load_config)
     # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
-    if switched := memory.environment(memory.STEP_IDLE_ENV):
+    # The laws' keys state these variables.
+    if not priced and (switched := memory.environment(memory.STEP_IDLE_ENV)):
         raise ValueError(
             f"{', '.join(switched)}: set off vLLM's default, which may change the "
             "kernels a step runs or its time, and the vLLM worker prices vLLM's "
             "default alone; start vLLM without it"
         )
+
+
+def refuse_unfitted(run, vllm_config, widths, model) -> None:
+    """Raise unless the run file `run`'s two laws were fitted on the engine
+    `vllm_config` describes at `widths`, with the built `model`, on one node, and
+    its host laws are what `plugin._charge` reads. The host CPU is the laws' own:
+    they predict the host they timed, from any."""
+    platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
+    step, host = run[STEP_LAW], run["host"]
+    for name, kind, theirs in (
+        (f"{STEP_LAW}.vllm_key", Kind.STEP_LINEAR_LAW, step.get("vllm_key") or {}),
+        ("host.key", Kind.HOST_LAWS, host.get("key") or {}),
+    ):
+        ours = laws.key(kind, vllm_config, platform, widths, run["vllm_image"], model)
+        if kind is Kind.HOST_LAWS:
+            ours["host_cpu"] = theirs.get("host_cpu")
+        if fields := differ(ours, theirs):
+            raise ValueError(
+                f"{name} is another engine's: "
+                + ", ".join(
+                    f"{f} {theirs.get(f)!r}, this run's {ours.get(f)!r}" for f in fields
+                )
+            )
+    node = step.get("node") or {}
+    if not (node.get("host") and node.get("cards")) or node != host.get("node"):
+        raise ValueError(
+            f"{STEP_LAW}.node is {node!r} and host.node {host.get('node')!r}: both "
+            "laws state the one node they were measured on, its host and its cards"
+        )
+    for kind, segments in host["laws"].items():
+        if (
+            kind not in ("decode", "prefill")
+            or not isinstance(segments, dict)
+            or set(segments) != set(HOST_SEGMENTS)
+            or not all(
+                isinstance(law, list)
+                and len(law) == 3
+                and all(finite(c) and c >= 0 for c in law)
+                for law in segments.values()
+            )
+        ):
+            raise ValueError(
+                f"host.laws.{kind} is {segments!r}: state decode and prefill, each "
+                f"{', '.join(HOST_SEGMENTS)} as three finite coefficients of at "
+                "least 0, on the step, its tokens and its rows"
+            )
 
 
 class Worker(WorkerBase):
@@ -154,6 +224,8 @@ class Worker(WorkerBase):
             eager=self.model_config.enforce_eager,
         )
         self.backend = build_backend(self.run, deployment)
+        # A step law's backend imports ATOM's adapter, which takes this logger.
+        logger.parent = logging.getLogger("vllm")
         # vLLM settles the mode as it builds the KV cache: a model it does not
         # compile has no piecewise graph.
         cc = self.vllm_config.compilation_config
@@ -179,10 +251,17 @@ class Worker(WorkerBase):
         readings' ``peak_torch``, ``non_torch`` and graph pool, which vLLM
         measured and an eager start has none of. It is the capacity an
         extensible KV cache reserves, sized in `compile_or_warm_up_model`."""
-        if self.cache_config.kv_cache_memory_bytes:
-            return self.cache_config.kv_cache_memory_bytes
         dp = width(self.run, kv.side(self.run))
         coords = memory.rank_coords(self.vllm_config, dp, self.rank)
+        # Not in `load_model`: vLLM settles the block size, which the laws' keys
+        # state, once that returns.
+        if STEP_LAW in self.run:
+            refuse_unfitted(self.run, self.vllm_config, coords.topology, self.model)
+            if coords.dp == coords.tp == 0:
+                node = json.dumps(self.run[STEP_LAW]["node"])
+                logger.info("compass laws predict node and cards: %s", node)
+        if self.cache_config.kv_cache_memory_bytes:
+            return self.cache_config.kv_cache_memory_bytes
         held, self.after_warmup = memory.readings(
             self.run, self.vllm_config, coords, self.model
         )
@@ -252,6 +331,8 @@ class Worker(WorkerBase):
 
     def execute_model(self, scheduler_output):
         """Price the step; its output is `sample_tokens`'."""
+        # vLLM's multiprocess executor raises a refusal once `sample_tokens` gives None.
+        self.step = None
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
         for new in scheduler_output.scheduled_new_reqs:
@@ -261,7 +342,16 @@ class Worker(WorkerBase):
                         f"{name}: request {new.req_id} asks for its prompt's logprobs, "
                         "and the vLLM worker prices no LM head over a prompt's rows"
                     )
+        if self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0:
+            rows = project.scheduled(scheduler_output)
+            logger.info("compass step batch: %s", json.dumps(rows))
         view = project.batch_view(scheduler_output, self.lens, self.graphs)
+        law = getattr(self.backend, "law", None)
+        if law and not law.mixed and view.prefill and view.decode:
+            raise ValueError(
+                f"{STEP_LAW} has no prefill vector over decode rows, which a step "
+                "mixing prefill and decode rows is priced by"
+            )
         sampled = [
             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
         ]

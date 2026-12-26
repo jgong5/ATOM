@@ -130,6 +130,17 @@ def test_the_coordinator_opens_its_sockets_on_its_lps_channels(vllm, monkeypatch
     assert calls == [(LpId("coordinator"), channels)]
 
 
+def _as_engine_core(monkeypatch, r: int) -> None:
+    """Install the plugin as vLLM does in the process of DP rank `r`'s engine core."""
+    process = NS(name=f"EngineCore_DP{r}")
+    monkeypatch.setattr(
+        plugin,
+        "multiprocessing",
+        NS(current_process=lambda: process, parent_process=lambda: "the API server"),
+    )
+    plugin.general()
+
+
 @pytest.mark.parametrize("r", [0, 1])
 def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatch, r):
     cls = vllm.core.EngineCoreProc
@@ -139,13 +150,7 @@ def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatc
         "process_input_sockets",
         lambda self, *_: ("ipc://in", "ipc://out", self.addresses.coordinator_output),
     )
-    process = NS(name=f"EngineCore_DP{r}")
-    monkeypatch.setattr(
-        plugin,
-        "multiprocessing",
-        NS(current_process=lambda: process, parent_process=lambda: "the API server"),
-    )
-    plugin.general()
+    _as_engine_core(monkeypatch, r)
     core = object.__new__(cls)
     core.engine_index = r
     core.vllm_config = NS(parallel_config=NS(data_parallel_rank=r))
@@ -164,3 +169,16 @@ def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatc
         "ipc://back": (f"{lp}->coordinator:stats#dp{r}",),
     }
     assert calls == [(LpId(lp), channels)]
+
+
+@pytest.mark.parametrize("fitted", [{}, {"step_linear": {}, "host": {"laws": "its"}}])
+def test_an_engine_core_charges_the_run_files_host_laws(vllm, monkeypatch, fitted):
+    cls, charge = vllm.core.EngineCoreProc, mock.create_autospec(plugin._charge)
+    monkeypatch.setattr(cls, "run_busy_loop", lambda self: "ran")
+    monkeypatch.setattr(plugin, "_charge", charge)
+    runfile.spec().update(fitted)
+    _as_engine_core(monkeypatch, 0)
+    core = object.__new__(cls)
+    core.input_queue, core.model_executor = queue.Queue(), None
+    assert core.run_busy_loop() == "ran"
+    assert charge.call_args.args[-1] == ("its" if fitted else None)
