@@ -109,9 +109,9 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     embedding, linears, norms, rotary embedding, attention, gated activation
     and LM head. ``attention(layer)`` reads an attention layer's head counts
     and head size, its KV cache's torch dtype and, where it is not `attention`,
-    its `Module` kind, or None where it runs what no kind prices. A container descends; a leaf of a class it does not match is one
-    ``unclassified`` `Module` a type, which the runner refuses the run by,
-    naming its class."""
+    its `Module` kind, or None where it runs what no kind prices. A container
+    descends; a leaf of a class it does not match is one ``unclassified``
+    `Module` a type, which the runner refuses the run by, naming its class."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
