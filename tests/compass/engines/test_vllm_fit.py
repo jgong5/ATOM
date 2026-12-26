@@ -289,9 +289,16 @@ def test_a_serve_too_short_for_any_vector_is_refused(serve, capsys):
     assert "no vector of the step law is fitted" in capsys.readouterr().err
 
 
-def test_a_host_time_not_above_zero_is_refused():
-    step = {"dp": 0, "step": 7, "requests": (), "E": 1e-3, "W_launch": 0.0}
-    with pytest.raises(ValueError, match="step 7: its W_launch is not above 0 s"):
+@pytest.mark.parametrize(
+    "told, message",
+    [
+        ({"E": 1e-3, "W_launch": 0.0}, "step 7: its W_launch is not above 0 s"),
+        ({"logprobs": True}, "step 7: a request asked for output logprobs"),
+    ],
+)
+def test_a_step_no_law_can_take_is_refused(told, message):
+    step = {"dp": 0, "step": 7, "requests": (), "logprobs": False} | told
+    with pytest.raises(ValueError, match=message):
         list(fit._ranks("r", {"steps": [step]}))
 
 
@@ -307,7 +314,7 @@ def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival(
     def check(arrived, read_s=0, evicted_s=0, sides=sides):
         steps = [{"now": now, "read_s": 0, "evicted_s": 0} for now in (0, 1, 2)]
         for i, s in enumerate(steps):
-            s |= {"dp": 0, "step": i, "requests": requests}
+            s |= {"dp": 0, "step": i, "requests": requests, "logprobs": False}
         steps[0] |= {"device_s": 6, "launch_end": 20, "arrived": arrived}
         steps[2] |= {"read_s": read_s, "evicted_s": evicted_s, "elapsed_s": 7}
         ranks = fit._ranks("r", {"steps": steps})

@@ -31,6 +31,10 @@ on a step some rank prefills it runs the whole vocabulary on its own rows. The
 modules the model's `compute_logits` runs before it (`Module.logits`: V4's
 `hc_head`, which reduces the residual copies, and V4's and V4.1's final
 norm) run on every row of a step whose LM head samples, on none of another.
+Output logprobs (`BatchView.logprobs`) follow a target LM head as kernels of
+their own, one a pass over the whole vocabulary of each row they are computed
+for, and one the top-k; the few elements a row a pass gathers or writes beside
+them are left out, a lower bound.
 Routed experts run on the real rows among those the data-parallel group's
 gather carries (`moe_routed_rows`, `moe_tokens`), on one rank on the step's own
 tokens, and under expert parallelism on the busiest rank's expected share of
@@ -163,6 +167,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import (
     IMAGES,
     BatchView,
+    Logprobs,
     RequestShape,
     sum_tokens,
 )
@@ -283,6 +288,16 @@ def _finishing(view: BatchView) -> tuple[RequestShape, ...]:
         min(r.query_tokens for r in rows), min(r.context_tokens for r in rows), False
     )
     return (least,)
+
+
+def _logprobs(head: Module, logprobs: Logprobs) -> list[Module]:
+    """The kernels of `logprobs`, over the whole vocabulary `head` gathers."""
+    vocab = head.dims[0] * head.ranks
+    kernels = [(fmt, (vocab, *moves, 0)) for fmt, *moves in logprobs.passes]
+    if logprobs.top:
+        top = vocab if logprobs.top < 0 else min(logprobs.top, vocab)
+        kernels.append((logprobs.passes[-1][0], (vocab, 1, 0, top)))
+    return [Module("", "logprobs", dims, fmt) for fmt, dims in kernels]
 
 
 class StepRooflineBackend(CostBackend):
@@ -451,6 +466,11 @@ class StepRooflineBackend(CostBackend):
         for m, count in (self.outside if split else self.shapes).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
+        logprobs = batch_view.logprobs
+        head = next((m for m in self.shapes if m.kind == "lm_head"), None)
+        if logprobs and head:
+            for m in _logprobs(head, logprobs):
+                self._add(m, 1, (batch_view, tokens), logprobs.rows, refuse, target)
         if split:
             split = self._overlapped(batch_view, refuse, target[0], target[2])
         drafts: tuple[dict, dict, dict] = ({}, {}, {})
@@ -477,8 +497,11 @@ class StepRooflineBackend(CostBackend):
         if refuse:
             reasons = dict.fromkeys(refuse)
             raise CostRefused(batch_view, [Refusal(SOURCE, r) for r in reasons])
-        tbo = {"tbo": f"the layers' two micro-batches of {split} tokens overlapped"}
-        terms = self._terms(target, "", f"at {tokens} tokens", tbo)
+        details = {
+            "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
+            "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
+        }
+        terms = self._terms(target, "", f"at {tokens} tokens", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)

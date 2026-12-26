@@ -321,10 +321,10 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `pcp_gather` (bytes a row). `fmt`
-    is its weight, KV or state format, `act` the format its matrix products
-    read activations in;
-    `ranks` the group of the
+    token reads, elements a token writes), `pcp_gather` (bytes a row),
+    `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
+    ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
+    the format its matrix products read activations in; `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send, or its
@@ -494,6 +494,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         if m.passes:  # a serial drafter's argmax: each rank's (value, id) pair
             gathered = sampled * pair * m.ranks
         return gemm(sampled, *d[:2], b=m.fmt) + allgather(m.ranks, gathered)
+    if m.kind == "logprobs":
+        size = ELEMENT_BYTES[m.fmt]
+        # A top-k writes each id it picks as an int64 beside its value.
+        row = d[0] * (d[1] + d[2]) * size + d[3] * (size + 8)
+        return Work({}, sampled * row)
     if m.kind in PASSES:
         # ponytail: one pass over the module's own width; a per-head norm or
         # rotary touches heads times that, left out of this lower bound.

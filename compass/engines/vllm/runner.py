@@ -190,6 +190,7 @@ class Worker(WorkerBase):
             backend="gloo",
         )
         self.lens: dict[str, int] = {}
+        self.asks: dict[str, int] = {}  # as `project.batch_view` keeps both
 
     def load_model(self, *, load_dummy_weights: bool = False) -> None:
         # The layers hold the kernel and no step runs one, so a name stands for it.
@@ -341,10 +342,11 @@ class Worker(WorkerBase):
                         f"{name}: request {new.req_id} asks for its prompt's logprobs, "
                         "and the vLLM worker prices no LM head over a prompt's rows"
                     )
+        view = project.batch_view(scheduler_output, self.lens, self.asks, self.graphs)
         if self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0:
             rows = project.scheduled(scheduler_output)
+            rows = [(*r, self.asks[r[0]]) if r[0] in self.asks else r for r in rows]
             logger.info("compass step batch: %s", json.dumps(rows))
-        view = project.batch_view(scheduler_output, self.lens, self.graphs)
         law = getattr(self.backend, "law", None)
         if law and not law.mixed and view.prefill and view.decode:
             raise ValueError(

@@ -875,6 +875,8 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
         forward_mode=NS(is_decode=lambda: True),
         seq_lens_cpu=[5, 9],
         reqs=[_req(True, 3), _req(True)],
+        return_logprob=True,
+        top_logprobs_nums=[0, 2],
     )
     out = worker.forward_batch_generation(batch)
     assert out.next_token_ids.tolist() == [0, 0]
@@ -883,6 +885,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     if on_lp:
         assert advanced == [2.25]
         assert viewed == [project.batch_view(batch, [4])]
+        assert viewed[0].logprobs.top == 2
     else:
         assert advanced == viewed == []
 
@@ -897,7 +900,12 @@ def _lp(now: float):
 def _launch(worker):
     """A step of `worker`'s, its result copied as the overlap schedule does."""
     result = worker.forward_batch_generation(
-        NS(forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5], reqs=[_req()])
+        NS(
+            forward_mode=NS(is_decode=lambda: True),
+            seq_lens_cpu=[5],
+            reqs=[_req()],
+            return_logprob=False,
+        )
     )
     result.copy_done = NS(record=lambda: None, synchronize=lambda: None)
     result.copy_to_cpu(return_logprob=False)

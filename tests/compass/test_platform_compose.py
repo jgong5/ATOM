@@ -4,9 +4,9 @@
 file: a folded entry's rates over the datasheet's peaks, an assumed entry's
 ratios as they stand; the run file's `machine` block of each committed one-node
 spec, from that spec's readings, equal to the spec; the stack the run's entries
-state picking the readings, and a network file read only across nodes; an integer of
-an entry too large for a float refused by its field; and a fit of step
-measurements alone keyed by the platform their keys state."""
+state picking the readings, and a network file read only across nodes; a value
+of an entry too large for a float, or of the wrong shape, refused by its field;
+and a fit of step measurements alone keyed by the platform their keys state."""
 
 import argparse
 import dataclasses
@@ -232,6 +232,29 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         stated = f"in {where} states, .* of {at[0]}, an integer"
         with pytest.raises(ValueError, match=stated):
             compose("mi355x", ArtifactStore(tmp_path / root), "disabled")
+
+
+@pytest.mark.parametrize(
+    "at, value",
+    [
+        ((FLOOR,), [1, 2]),
+        ((FLOOR,), [10**400]),
+        ((CURVE, 0), None),
+        (("provenance", "origins", FLOOR), None),
+    ],
+    ids=["list", "list too large", "curve point", "origin"],
+)
+def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
+    monkeypatch, tmp_path, at, value
+):
+    (copy,) = device.COPIES.glob("*.json")
+    document = json.loads(copy.read_text())
+    reduce(getitem, at[:-1], document)[at[-1]] = value
+    (tmp_path / copy.name).write_text(json.dumps(document))
+    monkeypatch.setattr(device, "COPIES", tmp_path)
+    field = FLOOR if FLOOR in at else CURVE
+    with pytest.raises((SpecRefusal, ValueError), match=field):
+        compose("mi355x", ArtifactStore(tmp_path / "store"), "disabled")
 
 
 def test_only_a_run_across_nodes_reads_a_network_file(tmp_path):
