@@ -60,6 +60,10 @@ REGISTERED = [
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
     ("sglang.srt.beam_search.coordinator.BeamCoordinator.validate_and_init", "replace"),
+    (
+        "sglang.srt.entrypoints.openai.serving_base.OpenAIServingBase.handle_request",
+        "around",
+    ),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
@@ -115,6 +119,7 @@ class Registry:
     def __init__(self, unresolved):
         self.registered, self.unresolved = [], set(unresolved)
         self._patched = set()
+        self.health = []  # what `/health`'s generation was set to
 
     def register(self, target, hook, hook_type):
         self.registered.append((target, hook, hook_type))
@@ -133,6 +138,8 @@ def _general(monkeypatch, tmp_path, unresolved=(), **more):
     )
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", hook_registry)
     monkeypatch.setitem(sys.modules, "sglang.srt.managers", NS(io_struct=io_struct))
+    health = NS(SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=registry.health.append))
+    monkeypatch.setitem(sys.modules, "sglang.srt.environ", NS(envs=health))
     monkeypatch.setattr(hooks, "install", lambda modules: None)
     run = {"engine": "sglang", "bound_s": 600.0} | more
     (tmp_path / "run.json").write_text(json.dumps(run))
@@ -149,7 +156,7 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
     assert {key: by_key[key] for key in NAMED} == {
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
-    assert io_struct._USE_PICKLE_IPC is False
+    assert io_struct._USE_PICKLE_IPC is False and registry.health == [False]
 
 
 #: Prints the settings the key of a server started with each set of flags states, and

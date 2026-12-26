@@ -122,7 +122,8 @@ the logits and the few bytes each row writes are left out, and so is the host wo
 lists. Under `raw_logits` or `processed_logits` vLLM runs no score kernel, and it is too high.
 
 A request with `use_beam_search`, which would search over those lists, is refused with
-HTTP 400, and the server keeps serving.
+HTTP 400, and the server keeps serving. So is a request to `/generative_scoring`,
+`/v1/decisions` or `/v1/systemone`, which reads the logprobs of label tokens.
 
 ## Step law and host law
 

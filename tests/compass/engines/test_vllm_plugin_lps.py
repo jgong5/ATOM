@@ -103,7 +103,7 @@ def _opened(monkeypatch, cls, name: str, addresses) -> list:
     return calls
 
 
-def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypatch):
+def test_the_api_server_refuses_what_it_cannot_price(monkeypatch):
     if importlib.util.find_spec("vllm") is None:
         online = NS(
             BeamSearchOnlineMixin=type("Mixin", (), {"beam_search": mock.Mock()})
@@ -131,6 +131,7 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
         asks = lambda: responses.to_sampling_params(16)
     mixin = online.BeamSearchOnlineMixin
     monkeypatch.setattr(mixin, "beam_search", mixin.beam_search)  # put back after
+    labels = NS(merge_async_iterators=None)
     verify = SamplingParams._verify_args
     monkeypatch.setattr(SamplingParams, "_verify_args", verify)
     coordinator = NS(DPCoordinator=type("C", (), {}), DPCoordinatorProc=NS())
@@ -142,6 +143,7 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
         "vllm.v1.engine": mock.MagicMock(coordinator=coordinator),
         "vllm.sampling_params": NS(SamplingParams=SamplingParams),
         "vllm": mock.MagicMock(),
+        "vllm.entrypoints.generate": NS(label_reads=labels),
         "vllm.entrypoints.generate.beam_search": NS(online=online),
     }
     for name, module in modules.items():
@@ -163,6 +165,11 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
     with pytest.raises(Exception, match="got -2"):
         SamplingParams(logprobs=-2)
     SamplingParams()
+    # A label read passes it its requests before any is sent.
+    with pytest.raises(
+        ValueError, match="^/generative_scoring, /v1/decisions, /v1/sys"
+    ):
+        labels.merge_async_iterators()
 
 
 def test_the_coordinator_opens_its_sockets_on_its_lps_channels(vllm, monkeypatch):

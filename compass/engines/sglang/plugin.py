@@ -95,12 +95,15 @@ def _install() -> None:
         if MEASURE_ENV in os.environ:
             _measure()
         return
+    from sglang.srt.environ import envs
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
     # A pickled frame goes out on pyzmq's own socket, past its channel's stamp:
     # a run's sockets carry SGLang's msgpack frames, whatever the environment.
     io_struct._USE_PICKLE_IPC = False
+    # A probe has no send time to give the scheduler, so `/health` sends it nothing.
+    envs.SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION.set(False)
 
     targets = set()
 
@@ -155,16 +158,13 @@ def _install() -> None:
         "sglang.srt.beam_search.coordinator.BeamCoordinator.validate_and_init",
         _no_beam_search,
     )
+    around(OPENAI + "serving_base.OpenAIServingBase.handle_request", _handle_request)
     if ROUTER_S in run:
-        from sglang.srt.environ import envs
-
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
-        # The router asks each server's health and shape as it registers it,
-        # before the run's first event: no time can be given to a request to
-        # the scheduler, so neither answer takes one.
-        envs.SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION.set(False)
+        # The router reads each server's shape before the run's first event, when
+        # a request to the scheduler can have no time, so the answer takes none.
         replace(
             MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin"
             ".get_internal_state",
@@ -725,6 +725,16 @@ def _no_beam_search(self, req, recv_req) -> str:
     return (
         "beam_width: the simulated worker returns one token a row and no "
         "other to search over, so send the request without it"
+    )
+
+
+async def _handle_request(orig, self, request, raw_request):
+    job = type(self)._convert_to_internal_request
+    if f"{job.__module__}.{job.__qualname__}" in REQUEST_JOBS:
+        return await orig(self, request, raw_request)
+    return self.create_error_response(
+        f"{raw_request.url.path}: a simulated run prices chat and completion "
+        "requests only, so send one of those"
     )
 
 
