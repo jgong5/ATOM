@@ -340,12 +340,18 @@ def fit(points) -> dict:
     did not; and ``split_rest``, true: the DP group's exchanges on RCCL are
     keyed by their split's rest (`exchange.rest`), which a list without it
     did not. A family with a code-cold point keeps its code-cold points alone
-    and states ``code``, the list fit on the points it keeps alone, so that
-    the other mode's shape none of it."""
-    params, named = _fit(points)
-    cold = {named[id(p)] for p in points if p.get("code") == "cold"}
-    kept = [p for p in points if (p.get("code") == "cold") == (named[id(p)] in cold)]
-    return params if len(kept) == len(points) else _fit(kept)[0]
+    and states ``code``, the list fit again on the points it keeps until it
+    keeps them all: a point dropped can join two families, one's code-cold
+    points and the other's code-hot ones."""
+    while True:
+        params, named = _fit(points)
+        cold = {named[id(p)] for p in points if p.get("code") == "cold"}
+        kept = [
+            p for p in points if (p.get("code") == "cold") == (named[id(p)] in cold)
+        ]
+        if len(kept) == len(points):
+            return params
+        points = kept
 
 
 def _fit(points) -> tuple[dict, dict]:
