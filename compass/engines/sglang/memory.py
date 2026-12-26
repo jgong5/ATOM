@@ -13,6 +13,7 @@ from fnmatch import fnmatchcase
 
 import msgspec
 
+from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.memory.carried import match
@@ -155,8 +156,9 @@ def environment(envs) -> list[str]:
 def key(server_args, platform: dict) -> Key:
     """The key of the memory readings of `server_args`, SGLang's resolved
     arguments, on `platform`. The settings are the operator's, off SGLang's
-    defaults: what SGLang resolves follows them, the model and the platform."""
-    engine = {"engine": "sglang"}
+    defaults: what SGLang resolves follows them, the model and the platform. The
+    environment's are those off what SGLang's ROCm image sets."""
+    engine = {"engine": "sglang"} | measure.sizing_env(NCCL_MIN_NCHANNELS="112")
     for field in msgspec.structs.fields(type(server_args)):
         default = field.default
         if field.default_factory is not msgspec.NODEFAULT:
