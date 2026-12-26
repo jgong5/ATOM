@@ -73,8 +73,9 @@ def _module(work, fused=False):
 
 
 def test_output_logprobs_are_the_samplers_kernels_over_the_whole_vocabulary():
-    head = Module("lm_head", "lm_head", (1000, 64), ranks=2)
+    head = Module("lm_head", "lm_head", (10**7, 64), ranks=2)
     priced = StepRooflineBackend(MACHINE, [*STACK, head])
+    vocab = 2 * 10**7
     rows = (RequestShape(1, 900, True),) * 3
 
     def step(passes, top=0):
@@ -86,13 +87,13 @@ def test_output_logprobs_are_the_samplers_kernels_over_the_whole_vocabulary():
 
     none = priced.price(BatchView(rows))
     assert "roofline.logprobs" not in {t.name for t in none.terms}
-    # 2000 values a row over both ranks' slices: one kernel reads them, one reads
-    # and writes them.
+    # `vocab` values a row over both ranks' slices, enough to pass the kernel floor: one
+    # kernel reads them, one reads and writes them.
     passes = (("bf16", 1, 0), ("fp32", 1, 1))
-    kernels = kernel(2000 * 2) + kernel(2 * 2000 * 4)
+    kernels = kernel(vocab * 2) + kernel(2 * vocab * 4)
     # A top-k reads the last kernel's values, and writes each it takes and its id.
-    for top, taken in ((0, 0), (5, 5), (-1, 2000), (9000, 2000)):
-        topk = kernel(2000 * 4 + taken * (4 + 8)) if taken else 0.0
+    for top, taken in ((0, 0), (5, 5), (-1, vocab), (3 * vocab, vocab)):
+        topk = kernel(vocab * 4 + taken * (4 + 8)) if taken else 0.0
         asked = step(passes, top)
         [term] = [t for t in asked.terms if t.name == "roofline.logprobs"]
         assert term.seconds == pytest.approx(kernels + topk)
