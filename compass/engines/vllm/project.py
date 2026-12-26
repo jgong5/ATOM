@@ -66,7 +66,7 @@ def batch_view(so, lens: dict[str, int], graphs=((), ())) -> BatchView:
         # `sample_tokens` runs the head after the graph, on each request's last
         # row, a chunk short of its prompt's too.
         produces_output=True,
-        lm_head_unpadded=pure and size is not None,
+        lm_head_unpadded=size is not None,
     )
 
 

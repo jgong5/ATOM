@@ -308,6 +308,8 @@ def test_the_step_roofline_prices_a_step_at_its_graph():
     for real, full in [
         (_step(33), _step(64)),
         (_step(0, new=200), _step(0, new=512)),
+        # Every row one token, one of them a prompt's last.
+        (_step(130, new=1, computed=16), _step(512)),
     ]:
         padded, all_padded = terms(real, graphs)
         eager, all_eager = terms(real)

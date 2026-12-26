@@ -79,6 +79,7 @@ def start(monkeypatch, tmp_path):
             made.scheduler_config.disable_hybrid_kv_cache_manager = None
         else:
             made.scheduler_config.async_scheduling = True
+            made.parallel_config.data_parallel_size = 1
             changed = dict.fromkeys(laws.RECORDED | READ) | changed
         for name, value in changed.items():
             path, _, last = name.rpartition(".")
@@ -182,7 +183,12 @@ class GpuWorker:
     def __init__(self, vllm_config, device):
         self.vllm_config, self.rank, self.device = vllm_config, 0, device
         self.parallel_config = vllm_config.parallel_config
-        load = lambda metadata: setattr(device, "now", device.now + 0.05)
+        # A KV read of 50 ms, 10 of them in a blocking call.
+
+        def load(metadata):
+            device.now += 0.05
+            device.blocked += 0.01
+
         self.connector = NS(start_load_kv=load)
         self.model_runner = NS(kv_connector=NS(kv_connector=self.connector))
 
@@ -339,12 +345,53 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     late = recording.module.read(recording.out)["steps"]
     assert "E" not in late[2] and "E" in late[5]
 
-    # Another rank's launch outlasted its long kernel, and this one's waited for it.
-    lines[3]["exposed"] = True
-    text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
-    (recording.out / "worker-dp0-1.jsonl").write_text(text)
-    both = recording.module.read(recording.out)["steps"]
-    assert "device_s" in both[0] and "device_s" not in both[3]
+
+def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
+    rows = [step({"a": 4}, new=[_new("a", 4)])]
+    rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7)]
+    recorded(recording, start(), rows)
+    out, read = recording.out, lambda: recording.module.read(recording.out)
+    text = (out / "worker-dp0-0.jsonl").read_text()
+    head, *lines = map(json.loads, text.splitlines())
+    width = head["keys"][HOST.value]
+
+    def write(name, lines=lines):
+        text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
+        (out / name).write_text(text)
+
+    width["tensor_parallel_size"] = 2
+    write("worker-dp0-0.jsonl")
+    with pytest.raises(ValueError, match="holds 1 of DP rank 0's 2 TP ranks' files"):
+        read()
+    # The second rank's launch outlasts its long kernel, then KFD stops its queues.
+    other = [dict(line) for line in lines]
+    for n, name, value, held in [(3, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
+        other[n][name] = value
+        write("worker-dp0-1.jsonl", other)
+        assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
+
+    width["data_parallel_size"] = 2
+    write("worker-dp0-0.jsonl")
+    with pytest.raises(ValueError, match="holds 1 DP ranks' files"):
+        read()
+    engine = (out / "engine-dp0.jsonl").read_text()
+    (out / "engine-dp1.jsonl").write_text(engine)
+    for rank in (0, 1):
+        write(f"worker-dp1-{rank}.jsonl")
+    ran = [(s["dp"], s["step"]) for s in read()["steps"] if "device_s" in s]
+    assert ran == [(1, 0), (1, 3)]
+    width["image"] = "sha256:b"
+    write("worker-dp1-0.jsonl")
+    with pytest.raises(ValueError, match=r"host_laws keys differ in \['image'\]"):
+        read()
+
+
+def test_a_data_parallel_moe_start_is_refused(recording, start):
+    # The width vLLM leaves such a rank, whose engine core runs another loop.
+    vllm_config = start(**{"parallel_config.data_parallel_size": 2})
+    worker = recording.module.Worker(vllm_config, recording.device)
+    with pytest.raises(ValueError, match="^a data-parallel MoE start"):
+        worker.init_device()
 
 
 def test_a_worker_without_the_blocking_call_tool_is_refused(

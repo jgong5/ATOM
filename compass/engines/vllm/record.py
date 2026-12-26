@@ -70,6 +70,12 @@ class Worker(gpu_worker.Worker):
     reading = False
 
     def init_device(self):
+        # vLLM states the DP width to the ranks of an MoE model alone.
+        if (dp := self.parallel_config.data_parallel_size) > 1:
+            raise ValueError(
+                f"a data-parallel MoE start (DP {dp}): its engine cores run a loop "
+                "of their own, DPEngineCoreProc's, which the recorder does not time"
+            )
         self.kfd = node.KFD / "proc" / node.kfd_pid()
         super().init_device()
         self.limits = laws.settings(self.vllm_config)
@@ -296,6 +302,11 @@ def read(out) -> dict:
     for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
         files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
         (head, *_), *ranks = zip(*map(_lines, files))
+        tp = head["keys"][Kind.HOST_LAWS.value]["tensor_parallel_size"]
+        if len(files) != tp:
+            raise ValueError(
+                f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
+            )
         heads.append(head)
         free_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
