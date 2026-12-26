@@ -52,7 +52,6 @@ from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
 from compass.engines.vllm import kv, laws, memory, project, walk
-from compass.engines.vllm.plugin import HOST_SEGMENTS
 from compass.engines.vllm.topology import width
 
 logger = logging.getLogger("compass")
@@ -133,8 +132,8 @@ def refuse_unsimulated(vllm_config, run) -> None:
 def refuse_unfitted(run, vllm_config, widths, model) -> None:
     """Raise unless the run file `run`'s two laws were fitted on the engine
     `vllm_config` describes at `widths`, with the built `model`, on one node, and
-    its host laws are what `plugin._charge` reads. The host CPU is the laws' own:
-    they predict the host they timed, from any."""
+    its host laws are what `plugin._charge` reads. The host CPU and a NUMA binding
+    vLLM took unasked are the laws' own: they predict the host they timed, from any."""
     platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
     step, host = run[STEP_LAW], run["host"]
     for name, kind, theirs in (
@@ -143,7 +142,7 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
     ):
         ours = laws.key(kind, vllm_config, platform, widths, run["vllm_image"], model)
         if kind is Kind.HOST_LAWS:
-            ours["host_cpu"] = theirs.get("host_cpu")
+            ours |= {f: theirs.get(f) for f in ("host_cpu", "numa_bind_auto")}
         if fields := differ(ours, theirs):
             raise ValueError(
                 f"{name} is another engine's: "
@@ -159,9 +158,9 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
         )
     for kind, segments in host["laws"].items():
         if (
-            kind not in ("decode", "prefill")
+            kind not in laws.KINDS
             or not isinstance(segments, dict)
-            or set(segments) != set(HOST_SEGMENTS)
+            or set(segments) != set(laws.SEGMENTS)
             or not all(
                 isinstance(law, list)
                 and len(law) == 3
@@ -171,7 +170,7 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
         ):
             raise ValueError(
                 f"host.laws.{kind} is {segments!r}: state decode and prefill, each "
-                f"{', '.join(HOST_SEGMENTS)} as three finite coefficients of at "
+                f"{', '.join(laws.SEGMENTS)} as three finite coefficients of at "
                 "least 0, on the step, its tokens and its rows"
             )
 
