@@ -3,11 +3,12 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Spike #6048: when and where vLLM's prompt attention runs each workgroup, on one MI308X.
 dispatch.py turns|order|table|spread OUT.jsonl measures; `show DIR` prints the tables, on a CPU. KFD_GPU is the card's KFD id."""
-import collections, glob, heapq, importlib.util, json, math, os, random, statistics, sys, time
+import collections, glob, heapq, importlib.util, json, math, multiprocessing, os, random, statistics, sys, time
 
 import numpy as np
 
 HEADS, BLOCK, DIES, ENGINES, UNITS = 32, 128, 4, 4, 5
+LONG = 0.3e6 / 36  # us of a launch in a step of 0.3 s
 COUNTS = (*range(1, 17), 24, 32, 40, 47)
 TIME = '''tl.inline_asm_elementwise("s_memrealtime $0\\n\\ts_waitcnt lgkmcnt(0)", "=s", [], tl.int64, is_pure=False, pack=1)'''
 REG = '''tl.inline_asm_elementwise("s_getreg_b32 $0, hwreg({})", "=s", [], tl.int32, is_pure=False, pack=1).to(tl.int64)'''
@@ -64,7 +65,7 @@ def ms(call):
         print("a KFD stop: launch dropped", flush=True)
 
 
-def timed(calls, passes=3):
+def timed(calls, passes=15):
     """{key: [ms of each pass]}: each pass takes the launches in its own order, after an untimed one of each kind."""
     out, keys = collections.defaultdict(list), list(calls)
     for k in keys[:3]: ms(calls[k])
@@ -124,7 +125,11 @@ ALONE = [(BLOCK * q, BLOCK * c) for q in (1, 2, 4, 8, 16, 28, 40, 55, 70) for c 
 def ones(n, *prompts): return [(1, 0)] * (n - len(prompts)) + list(prompts)
 
 
-def turns(emit, passes=15):
+FITTING = [[p] for p in ALONE] + [[(1, 0)] * n for n in (1, 64, 256, 1024, 2048, 4096)]
+def UNSEEN(): return launches(6016, 80) + launches(6048, 160)
+
+
+def turns(emit):
     """One prompt after n - 1 one-token rows: vLLM's kernel and the copy, and what the copy's groups did."""
     from vllm.v1.attention.ops import prefix_prefill
     import torch
@@ -134,7 +139,7 @@ def turns(emit, passes=15):
     emit("same output", bool(torch.equal(o, kept)))
     fwds = {"vllm": prefix_prefill.context_attention_fwd, "copy": m.context_attention_fwd}
     m.REC = torch.zeros(4 * int(np.prod(shape(ones(max(COUNTS), PROMPTS[0])))), device="cuda", dtype=torch.int64)
-    for (k, p, n), t in timed({(k, p, n): call(f, ones(n, p)) for k, f in fwds.items() for p in PROMPTS for n in COUNTS}, passes).items(): emit(k, p, n, *t)
+    for (k, p, n), t in timed({(k, p, n): call(f, ones(n, p)) for k, f in fwds.items() for p in PROMPTS for n in COUNTS}).items(): emit(k, p, n, *t)
     for _ in range(3):
         for p, n in ((p, n) for p in PROMPTS for n in COUNTS):
             _, g = record(m, call, ones(n, p))
@@ -143,10 +148,17 @@ def turns(emit, passes=15):
 
 
 def spread(emit, passes=151):
-    """vLLM's own kernel on the 9000-token prompt, in enough passes to see how far a few of them can be off."""
+    """vLLM's own kernel in enough passes to see how far a few of them can be off: the 9000-token prompt;
+    then three rounds of the launches that give the queue its costs, alone as a calibration takes them, and the random ones."""
     from vllm.v1.attention.ops.prefix_prefill import context_attention_fwd as fwd
     call, _ = setup()
-    for n, t in timed({n: call(fwd, ones(n, PROMPTS[0])) for n in COUNTS}, passes).items(): emit(n, *t)
+    for n, t in timed({n: call(fwd, ones(n, PROMPTS[0])) for n in COUNTS}, passes).items(): emit("slowdown", n, *t)
+    for _ in range(3):
+        for kind, part, passes in (("fitting", FITTING, 150), ("random", UNSEEN(), 15)):
+            start = time.monotonic()
+            t = timed({i: call(fwd, r) for i, r in enumerate(part)}, passes)
+            for i, r in enumerate(part): emit(kind, r, *t[i])
+            emit("seconds", kind, passes, time.monotonic() - start)
 
 
 def gap(g):
@@ -218,6 +230,16 @@ def table(emit):
         for i, x in t.items(): emit(part[i][0], part[i][1], *x)
 
 
+def costs(known):
+    """c from [(requests, us)] of the FITTING launches."""
+    return fitted([(work(r), t) for r, t in known if r[-1][0] > 1], {len(r): t for r, t in known if r[-1][0] == 1})
+
+
+def prices(known):
+    c = costs(known)
+    return [predicted(work(r), c) for r in UNSEEN()]
+
+
 def predicted(w, c, inorder=True, order=slice(None)):
     """us of a launch of these groups by c = (launch, group, own key tile, cached key tile, returning group)."""
     return c[0] + queue(np.where(w[:, 0] == 1, w @ c[1:4], c[4])[order], inorder)
@@ -237,9 +259,9 @@ def show(d):
     def three(e): return "{:.1f}, {:.1f}, {:.1f}%".format(*np.percentile(100 * np.abs(e), (50, 90, 100)))
     timed = collections.defaultdict(list)
     for kind, r, *t in rows["table"]:
-        if kind == "seconds": print(f"{r}, and the kinds measured with it: {t[0]} launches, three passes in {t[1]:.0f} s")
+        if kind == "seconds": print(f"{r}, and the kinds measured with it: {t[0]} launches, 15 passes in {t[1]:.0f} s")
         else: timed[kind].append(([tuple(p) for p in r], 1e3 * statistics.median(t)))
-    c = fitted([(work(r), t) for r, t in timed["table"] if len(r) == 1], {len(r): t for r, t in timed["returning"]})
+    c = costs([x for x in timed["table"] if len(x[0]) == 1] + timed["returning"])
     print("us from the original's launches of one request: launch {:.0f}, group {:.1f}, own key tile {:.2f}, cached key tile {:.2f}; returning group {:.2f}".format(*c))
     groups = [(1, m + 1, -(-r[1][1] // 32) / 4, us + r[4]) for r in rows["turns"] if r[0] == "groups" for m, us in enumerate(r[3])]
     A = np.array(groups); k = np.linalg.lstsq(A[:, :3], A[:, 3], rcond=None)[0]
@@ -271,13 +293,13 @@ def show(d):
             if q > 1: sums[i % math.gcd(n, DIES * ENGINES)] += alone(n, q, 0) + (alone(n, long, ctx) - alone(n, long, 0) if ctx else 0)
         return max(sums.values())
     def table(r): return fits[len(r)][4] + together(r, lambda n, q, ctx: fits[n][:4] @ tiles(q, ctx)[:4])
-    print("\nerror on random launches: p50, p90, most")
+    print("\nerror on random launches: p50, p90, most; long: the most of those over 0.3 s in 36 layers")
     unseen = timed["random 6016"] + timed["random 6048"]
     copied = np.array([c[0], *k, c[4]])
     for label, price in (("in index order, costs from launches of one request", lambda r: predicted(work(r), c)), ("in index order, costs read in the copy's groups", lambda r: predicted(work(r), copied)),
                          ("engines free of each other", lambda r: predicted(work(r), c, False)), ("the table", table)):
-        e = np.array([price(r) / t - 1 for r, t in unseen]); one = np.array([sum(q > 1 for q, _ in r) == 1 for r, _ in unseen])
-        print(f"{label:52} all {len(e)}: {three(e)} | one prompt, {one.sum()}: {three(e[one])} | more: {three(e[~one])} | mean {e.mean():+.1%}")
+        e = np.array([price(r) / t - 1 for r, t in unseen]); one = np.array([sum(q > 1 for q, _ in r) == 1 for r, _ in unseen]); long = np.array([t > LONG for _, t in unseen])
+        print(f"{label:52} all {len(e)}: {three(e)} | long, {long.sum()}: {np.abs(e[long]).max():.1%} | one prompt, {one.sum()}: {three(e[one])} | more: {three(e[~one])} | mean {e.mean():+.1%}")
     e = np.array([(table(r) / t - 1, (c[0] + together(r, lambda n, q, ctx: predicted(work(ones(n, (q, ctx))), c) - c[0])) / predicted(work(r), c) - 1) for r, t in unseen])
     kinds = np.array([sum(q > 1 for q, _ in r) > 1 and 1 + len(r) % 2 for r, _ in unseen])
     print("\nwhat the table misses because prompts hold each other back: the table | its way to add prompts, on the queue's prices of each alone, over the queue's price of all | the first less the second")
@@ -287,12 +309,27 @@ def show(d):
         if len(r) in (16, 31, 32, 40): w = work(r); f = predicted(w, c); print(f"{len(r)} {[p for p in r if p[0] > 1]!s:90} {t / 1e3:6.1f} | {f / t - 1:+.1%} | {f / predicted(w, c, False):.2f}")
 
     if not os.path.exists(f"{d}/spread.jsonl"): return
-    t = {n: np.array(x) for n, *x in map(json.loads, open(f"{d}/spread.jsonl"))}
+    series = [json.loads(l) for l in open(f"{d}/spread.jsonl")]
+    t = {n: np.array(x) for kind, n, *x in series if kind == "slowdown"}
     print(f"\nthe kernel's slowdowns of a 9000-token prompt from a few passes in a row, against all {len(t[1])}: the most any count is off | runs of passes with a count off by over 0.02")
     print("launches over 2% slower than their median:", {n: int((x > 1.02 * np.median(x)).sum()) for n, x in t.items()})
     for k in (3, 5, 7, 9, 15, 21):
         def off(f): return np.max([np.abs([f(x[i:i + k]) / f(t[math.gcd(n, 16)][i:i + k]) - f(x) / f(t[math.gcd(n, 16)]) for i in range(len(x) - k + 1)]) for n, x in t.items()], 0)
         print(f"{k:3} passes", *(f"| {name} {off(f).max():.3f}, {(off(f) > 0.02).sum()} of {len(off(f))}" for name, f in (("median", np.median), ("fastest", np.min))))
+    print("\nthe queue's error on the random launches from a few passes in a row: p90; most of the long launches; how many runs of passes put a long launch over 10%")
+    for _, kind, passes, sec in (r for r in series if r[0] == "seconds"): print(f"{kind}: {passes} passes in {sec:.0f} s", end="; ")
+    print()
+    rounds = {kind: np.array([t for k, _, *t in series if k == kind]).reshape(3, size, -1) * 1e3 for kind, size in (("fitting", len(FITTING)), ("random", len(UNSEEN())))}
+    def runs(kind, k): return [np.median(x[:, i:i + k], 1) for x in rounds[kind] for i in range(0, x.shape[1] - k + 1, k)]
+    whole = {kind: np.median(np.concatenate(list(x), 1), 1) for kind, x in rounds.items()}
+    with multiprocessing.get_context("fork").Pool(32) as pool:
+        def by(kinds): return np.array(pool.map(prices, [list(zip(FITTING, map(float, x))) for x in kinds], 1))
+        sure = by([whole["fitting"]])
+        for k in (3, 5, 9, 15):
+            few, seen = by(runs("fitting", k)), runs("random", k)
+            for label, ps, ts in (("costs", few, [whole["random"]]), ("launches", sure, seen), ("both", few, seen)):
+                e = np.array([np.abs(p / t - 1) for p in ps for t in ts]); p90, most = np.percentile(e, 90, axis=1), e[:, whole["random"] > LONG].max(1)
+                print(f"{k:3} passes, {label:8} | {p90.min():.1%} to {p90.max():.1%} | {most.min():.1%} to {most.max():.1%} | {(most > 0.1).sum()} of {len(most)}")
 
 
 if __name__ == "__main__":
