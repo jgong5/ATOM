@@ -67,6 +67,8 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+from compass.cost.json_file import as_float
+
 #: The copy kinds a law prices.
 KINDS = ("load", "write")
 #: The run's switch: the kinds its engines track and hand their forwards.
@@ -143,7 +145,7 @@ def law_entry(entry) -> dict[str, float] | None:
     for kind, value in rates.items():
         if kind not in KINDS:
             raise ValueError(f"the prefill vector's {LAW_KEY} prices kind {kind!r}")
-        value = float(value)
+        value = as_float(value)
         if not 0.0 <= value < float("inf"):
             raise ValueError(
                 f"the prefill vector's {LAW_KEY} {kind} coefficient is {value}; a "
