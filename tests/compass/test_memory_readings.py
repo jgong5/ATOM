@@ -68,6 +68,7 @@ from compass.cost.memory import (
     predicts,
     reserves,
 )
+from compass.cost.memory.readings import ENTRY_FIELDS, PAGE_BOUND
 from compass.cost.provenance import Method, combine
 from compass.cost.spec import MachineSpec
 from compass.engines.atom.run import memory as entry
@@ -588,6 +589,12 @@ def test_the_entry_measures_the_activations_at_its_own_warmup():
 def test_a_member_that_is_not_one_ranks_readings_is_refused(readings):
     with pytest.raises(MemoryRefusal, match=SOURCE):
         measured(1, **readings)
+
+
+@pytest.mark.parametrize("field", [*ENTRY_FIELDS[:-1], PAGE_BOUND])
+def test_a_reading_too_large_for_a_float_is_refused_by_its_field(field):
+    with pytest.raises(MemoryRefusal, match=f"{SOURCE} holds {field} 1000"):
+        measured(1, **{field: 10**400})
 
 
 #: What a member published outside `compass measure memory` states for a
