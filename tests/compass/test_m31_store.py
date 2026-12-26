@@ -447,6 +447,10 @@ def test_the_presence_switches(monkeypatch, tmp_path):
     assert ms.save_perkernel_law(2) == {f: [0.001, 0.002] for f in ms.PERKERNEL_FIELDS}
     with pytest.raises(ValueError, match="non-negative"):
         ms.save_perkernel_law(3)
+    field = ms.PERKERNEL_FIELDS[0]
+    law.write_text(json.dumps({f: [0.001, 10**400] for f in ms.PERKERNEL_FIELDS}))
+    with pytest.raises(ValueError, match=f"{field} is .* not 2 non-negative seconds"):
+        ms.save_perkernel_law(2)
 
 
 @pytest.mark.parametrize("dp", [1, 2])

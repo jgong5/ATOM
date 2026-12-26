@@ -11,6 +11,8 @@ rows beside its own, each deployment's frontend and engine channels; the
 reactions of LP ``router`` are `ROUTER_REACTIONS`.
 """
 
+import math
+
 #: Run-file keys for each prefill-decode side's DP width.
 DP_WIDTHS = {"P": "prefill_data_parallel_size", "D": "decode_data_parallel_size"}
 
@@ -66,6 +68,11 @@ def prefill_decode_rows(
     pair has a channel at `kv_write_req_s`, tagged ``#dp<sending
     rank>.dp<receiving rank>``, or untagged at one rank a side.
     """
+    hops = {"admission_s": admission_s, "stream_s": stream_s, "router_s": router_s}
+    for name, hop_s in hops.items():
+        # Adding a float to an integer too large for one raises without the name.
+        if isinstance(hop_s, int) and abs(hop_s) > math.nextafter(math.inf, 0.0):
+            raise ValueError(f"{name} is {hop_s!r}, an integer too large for a float")
     into, out = admission_s + router_s, stream_s + router_s
     paths = [("traffic", f"frontend-{p}", "http", into) for p in prefill]
     paths += [(f"frontend-{d}", "traffic", "stream", out) for d in decode]

@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from compass.core import switches
+from compass.cost.json_file import finite
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +228,8 @@ class Params:
                 f"entry states one a writer rank ({chunk_bytes}), a pipelined "
                 "prefill's, which the Store owner model does not price"
             )
+        if not finite(_float("chunk_bytes", m["chunk_bytes"])):
+            raise FabricRefusal(f"Store model {name!r}: chunk_bytes must be finite")
         if int(m["chunk_bytes"]) != int(chunk_bytes):
             raise FabricRefusal(
                 f"Store model {name!r} was benched at {m['chunk_bytes']} B chunks and "

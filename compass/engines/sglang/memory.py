@@ -4,9 +4,12 @@
 """The memory readings' key of an SGLang server, a rank's readings off the run
 file's entry at that key, and the free device memory SGLang reads before and
 after its model load, off the rank's device readings. It imports no SGLang
-module."""
+module. `environment` names the variables a run does not stand for."""
 
 import json
+import os
+import re
+from fnmatch import fnmatchcase
 
 import msgspec
 
@@ -99,6 +102,55 @@ IDLE = frozenset(
     )
     for name in names.split()
 )
+#: The variables SGLang's ROCm image sets to 1 that move a kernel or device memory.
+IMAGE_ON = {
+    "HIP_FORCE_DEV_KERNARG",
+    "HSA_NO_SCRATCH_RECLAIM",
+    "SGLANG_MOE_PADDING",
+    "SGLANG_ROCM_FUSED_DECODE_MLA",
+    "SGLANG_USE_AITER",
+}
+#: The variables that move neither, by why; a `*` ends the name of a whole family.
+IDLE_ENV = """
+    # The image sets them: the host's cores, its build and the longer context's check.
+    SGLANG_SET_CPU_AFFINITY SGLANG_DISABLE_CUDNN_CHECK SGLANG_USE_ROCM700A
+    AITER_COMMIT* AITER_USE_SYSTEM_TRITON SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN
+    # SGLang or AITER sets them off the arguments, which the key states, or off the card.
+    SGLANG_ENABLE_TORCH_COMPILE SGLANG_ENABLE_DETERMINISTIC_INFERENCE AITER_FORCE_A8W4
+    SGLANG_SYMM_MEM_PREALLOC_GB_SIZE SGLANG_MAMBA_SSM_DTYPE SGLANG_VLM_CACHE_SIZE_MB
+    SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND SGLANG_RUN_ID AITER_ASM_DIR AITER_GPU_ARCHS
+    # The adapter sets them, simulates them or refuses them itself.
+    SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION SGLANG_TIMEOUT_KEEP_ALIVE SGLANG_PLUGINS
+    SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING SGLANG_LOAD_SNAPSHOT_USE_ZMQ
+    SGLANG_DISAGG_PREFILL_POLL_* SGLANG_RUST_SERVER
+    SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT SGLANG_DISAGGREGATION_WAITING_TIMEOUT
+    SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE
+    # The settings of SGLang's scheduler, which a run runs.
+    SGLANG_INIT_NEW_TOKEN_RATIO SGLANG_RETRACT_DECODE_STEPS SGLANG_REQ_RUNNING_TIMEOUT
+    SGLANG_MIN_NEW_TOKEN_RATIO_FACTOR SGLANG_NEW_TOKEN_RATIO_DECAY_STEPS
+    SGLANG_CLIP_MAX_NEW_TOKENS_ESTIMATION SGLANG_PREFILL_DELAYER_*
+    # Logs, traces, profiles and the host's addresses.
+    SGLANG_LOG_* SGLANG_LOGGING_CONFIG_PATH SGLANG_TRACE_LEVEL SGLANG_OTLP_* AITER_LOG_*
+    SGLANG_PROFILE_* SGLANG_TORCH_PROFILER_DIR SGLANG_HOST_IP SGLANG_LOCAL_IP_NIC
+"""
+
+
+def environment(envs) -> list[str]:
+    """The variables that may move a step's kernels, or the memory held before the
+    pool is sized, off the image's, by name; `envs` is SGLang's registry."""
+    registry, moved = vars(type(envs)), []
+    idle = re.sub("#.*", "", IDLE_ENV).split()
+    for name in sorted(IMAGE_ON.union(os.environ)):
+        if name in registry:
+            field = registry[name]
+            off = field.get() != (name in IMAGE_ON or field._resolve_default())
+        elif name in IMAGE_ON:
+            off = os.environ.get(name) != "1"
+        else:
+            off = name.startswith(("SGLANG_", "AITER_", "ROCM_QUICK_REDUCE_"))
+        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
+            moved.append(name)
+    return moved
 
 
 def key(server_args, platform: dict) -> Key:

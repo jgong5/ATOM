@@ -740,26 +740,36 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   <b1>, estimate <b3>`. Below c = 64 (`bounds.BOUNDED_FROM`) neither bound
   skips anything: after its margins the cell prints `below c = 64, ...,
   neither the closed-loop nor the estimate's bound skips anything`.
-- **The walk.** Rounds of three open deployments, each within 1 + s, not
-  simulated, its bound above B\* or with no B\* yet, the highest estimated
-  throughput per GPU first, until none is open. After a round in which no
-  simulated point meets the SLO, and while none does, a round takes first
-  the open deployments holding a side no deployment taken holds, one taken
-  earlier in the round counting, each why naming its level and `tries
-  <side>, ...`, then the rest in that order. A side is a role, its layout
-  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A
-  simulated point past a bound of its own prints `<point> passed its
-  <bound> bound: ...`, and each skip resting on that bound reads
-  `, unproven`. With no deployment within 1 + s, the first round takes
-  three of the deployments no other beats, and later ones B\*'s
-  one-smaller deployments.
+- **The walk.** Rounds of up to three open deployments, each within 1 + s,
+  not simulated, its bound above B\* or with no B\* yet, until none is open.
+  Round 1 takes the three with the highest estimated throughput per GPU,
+  each why reading `level <G>, the estimate's three`. Each later round takes
+  one level's: first those holding a side no deployment taken holds, one
+  taken earlier in the round counting, each why ending `tries <side>, ...`,
+  then the rest, each in the estimate's order. A side is a role, its layout
+  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. While no
+  simulated point meets the SLO the level climbs: of the n open levels
+  above the greatest taken, the one at place ceil(n / r) from the lowest, r
+  the rounds the ceiling leaves, so the largest level is tried within the
+  ceiling (`the climb: <n> open levels above level <G>, <r> rounds left`;
+  with none above, the largest open level). Once one meets, rounds go down
+  from the least level holding a meeting point, to the greatest open level
+  below it (`the descent below level <G>, the least meeting`); with none,
+  the open deployments in the estimate's order. A simulated point past a
+  bound of its own prints `<point> passed its <bound> bound: ...`, and each
+  skip resting on that bound reads `, unproven`. With no deployment within
+  1 + s, the first round takes three of the deployments no other beats, and
+  later ones B\*'s one-smaller deployments.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
   at the 12-point ceiling, not proven: its bound <b>`, below c = 64 `no
-  bound below c = 64; estimated <e> a GPU`. Where no simulated
-  point meets the SLO, one left open there may still meet it: the walk took
-  each side it had not tried first, not every deployment.
+  bound below c = 64; estimated <e> a GPU`. Then it lists each open
+  deployment with its bound, highest first (below c = 64, its estimate),
+  and each level's line, `level <G>: <n> simulated, <m> met, <k> open,
+  bounds <low> to <high>`. Where no simulated point meets the SLO, one left
+  open there may still meet it: the walk tried each level's untried sides
+  first, not every deployment.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
   metric: each pair's inputs and judged rows, the levels, each round's
   points and why, each simulated deployment's layouts, counts, GPUs of the

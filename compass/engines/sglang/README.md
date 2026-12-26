@@ -91,7 +91,7 @@ entry serves every fraction. The servers of a prefill-decode run take the entrie
 their widths. The key also states each environment variable that sizes what torch's
 allocator or RCCL holds on the device, off its default or the image's value: `SIZING` of
 `compass/cost/measure.py`. It states no other: measure with the environment and the
-`rccl.conf` the run stands for, SGLang's own variables included.
+`rccl.conf` the run stands for, and SGLang's own variables as its image's.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
@@ -99,7 +99,10 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 
 ## The simulated serve
 
+A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
+has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
+`--tokenizer-worker-num`, `--detokenizer-worker-num` or
 `--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
 and `--enable-two-batch-overlap`, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
