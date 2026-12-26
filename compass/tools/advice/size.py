@@ -51,8 +51,10 @@ ceiling's pace while no point meets the SLO and descending from the least
 level holding one that does, skipping a level or a deployment only by a bound
 or past the stability margin, at most `CELL_POINTS` in all; and what it
 simulated and why each other was not, and where it stopped at the ceiling,
-each open deployment by its bound and each level's counts. It names no
-answer.
+each open deployment by its bound and each level's counts. A cell below
+`bounds.BOUNDED_FROM`, or holding a simulated point whose client is not the
+margins', skips nothing by the closed-loop or the estimate's bound
+(`Cell.unbound`). It names no answer.
 
 `main`, the backtest, holds the estimate to recorded step-roofline grid
 points, importing the ATOM part, `size_inputs`, when it runs:
@@ -508,8 +510,6 @@ class Cell:
         self.margins = bounds.MARGINS if margins is None else margins
         first = next(iter(searches.values()))
         self.concurrency, self.lanes = first.concurrency, first.inputs.lanes.value
-        #: Whether the closed-loop and the estimate's bounds skip anything.
-        self.bounded = self.concurrency >= bounds.BOUNDED_FROM
         self.rounds, self.placed, self._cut = [], {}, []
         gpus, nodes = budget["gpus"], (budget["nodes"], budget["count_per_node"])
         for pair, search in searches.items():
@@ -562,15 +562,16 @@ class Cell:
 
     def plan(self, outcomes=None) -> tuple:
         """The next round, empty once the search ends, from `outcomes`, each
-        simulated deployment's ``(meets, throughput per GPU)`` by ``(pair,
-        (x, y))``, whether it met the SLO with no refusal. With a level, the
-        first round takes the first `AT_LEVEL` open deployments in the walk's
-        order: within the stability margin, not simulated, and bound above B*
-        (`best`'s throughput per GPU) or with no B* yet, any in a cell not
-        `bounded`; each later one up to `AT_LEVEL` of one level
-        (`_level_round`). With none, the first round takes the frontier's
-        nearest to stable, each later one B*'s point's one-smaller
-        deployments in its pair, its bracket."""
+        simulated deployment's ``(meets, throughput per GPU, client)`` by
+        ``(pair, (x, y))``: whether it met the SLO with no refusal, and the
+        aiperf version its client export states, None where it states none.
+        With a level, the first round takes the first `AT_LEVEL` open
+        deployments in the walk's order: within the stability margin, not
+        simulated, and bound above B* (`best`'s throughput per GPU) or with no
+        B* yet, any where neither bound holds (`unbound`); each later one up
+        to `AT_LEVEL` of one level (`_level_round`). With none, the first
+        round takes the frontier's nearest to stable, each later one B*'s
+        point's one-smaller deployments in its pair, its bracket."""
         outcomes, planned = outcomes or {}, self.planned()
         if not set(outcomes) <= set(planned):
             raise ValueError(
@@ -607,7 +608,7 @@ class Cell:
         refusal with the most throughput per GPU in `outcomes`, a tie to the
         one simulated first; None where none met."""
         order = self.planned()
-        meeting = [k for k in order if outcomes.get(k, (False, None))[0]]
+        meeting = [k for k in order if outcomes.get(k, (False, None, None))[0]]
         return max(
             meeting,
             key=lambda k: (outcomes[k][1] or 0.0, -order.index(k)),
@@ -622,11 +623,12 @@ class Cell:
         its closed-loop bound skips, each simulated point passing a bound of
         its own, the ceiling where the walk stopped at it (`_ceiling`), and
         the margins in force, from `outcomes`, each value plain; no point's
-        metric; and
-        `bounded`, a cell not bounded skipping no level and passing no bound."""
+        metric; `bounded`, a cell not bounded skipping no level and passing no
+        bound, and ``unbound``, why not (`unbound`)."""
         planned, budget, lanes = self.planned(), self.budget, self.lanes
         best, star = self.best(outcomes), self._star(outcomes)
-        violations = self._violations(outcomes) if self.bounded else []
+        unbound = self.unbound(outcomes)
+        violations = [] if unbound else self._violations(outcomes)
         passed = {v["bound"] for v in violations}
         margin = self.margins["closed-loop"].value
         skipped = [
@@ -656,7 +658,7 @@ class Cell:
             ],
             "simulated": [self._shown(k) for k in planned],
             "not_simulated": [
-                self._shown(k) | self._passed(k, best, star, passed)
+                self._shown(k) | self._passed(k, best, star, passed, unbound)
                 for k in sorted(self.placed, key=self._order)
                 if k not in planned
             ],
@@ -666,8 +668,27 @@ class Cell:
             "violations": violations,
             "ceiling": self._ceiling(outcomes) if stopped else None,
             "margins": {k: m._asdict() for k, m in self.margins.items()},
-            "bounded": self.bounded,
+            "bounded": unbound is None,
+            "unbound": unbound,
         }
+
+    def unbound(self, outcomes) -> str | None:
+        """Why neither the closed-loop nor the estimate's bound skips anything
+        at `outcomes`, None where both may: the cell is below
+        `bounds.BOUNDED_FROM`, or a simulated point's client, the aiperf
+        version its export states, is none or not the client both margins
+        were measured over, naming the versions those points ran beside the
+        margins', or the first point stating none."""
+        if self.concurrency < bounds.BOUNDED_FROM:
+            return f"below c = {bounds.BOUNDED_FROM}"
+        held = {self.margins[n].client for n in ("closed-loop", "estimate")}
+        other = {k: o[2] for k, o in outcomes.items() if o[2] is None or {o[2]} != held}
+        theirs = f"the margins' {self.margins['closed-loop'].client}"
+        if none := [k for k, ran in other.items() if ran is None]:
+            return f"with {self.named(none[0])} stating no aiperf version, {theirs}"
+        if other:
+            return f"under aiperf {' and '.join(sorted(set(other.values())))}, {theirs}"
+        return None
 
     def _shown(self, key) -> dict:
         r, (x, y) = self.row(key), key[1]
@@ -685,9 +706,11 @@ class Cell:
 
     def _star(self, outcomes) -> float | None:
         """B* as the bounds hold it: the throughput per GPU of `best`'s
-        point, None with none or in a cell not `bounded`."""
+        point, None with none or where neither bound holds (`unbound`)."""
         best = self.best(outcomes)
-        return None if best is None or not self.bounded else outcomes[best][1] or 0.0
+        if best is None or self.unbound(outcomes):
+            return None
+        return outcomes[best][1] or 0.0
 
     def _open(self, outcomes) -> list:
         """The walk's deployments not simulated whose bound is above B*, or
@@ -715,7 +738,7 @@ class Cell:
         if not opened or len(planned) >= CELL_POINTS:
             return []
         levels = sorted({self.row(k).gpus for k in opened})
-        met = [self.row(k).gpus for k, (meets, _) in outcomes.items() if meets]
+        met = [self.row(k).gpus for k, o in outcomes.items() if o[0]]
         if met:
             below = [g for g in levels if g < min(met)]
             if not below:
@@ -756,15 +779,16 @@ class Cell:
     def _ceiling(self, outcomes) -> dict | None:
         """Where the walk stopped at `CELL_POINTS` with a deployment open:
         each open deployment's point, its GPUs and its bound, highest first,
-        or in a cell not `bounded` its estimate; and each level's simulated
-        points, how many met, how many are open and the range of their bounds
-        or estimates. None where none is open."""
+        or where neither bound holds (`unbound`) its estimate; and each
+        level's simulated points, how many met, how many are open and the
+        range of their bounds or estimates. None where none is open."""
         if not (opened := self._open(outcomes)):
             return None
-        each = "bound" if self.bounded else "estimate"
+        unbound = self.unbound(outcomes)
+        each = "estimate" if unbound else "bound"
 
         def value(k):
-            return self.bound(k).least if self.bounded else self.throughput(k)
+            return self.throughput(k) if unbound else self.bound(k).least
 
         held = [
             {"point": self.named(k), "gpus": self.row(k).gpus, each: value(k)}
@@ -778,7 +802,7 @@ class Cell:
                 {
                     "gpus": g,
                     "simulated": len(ran),
-                    "met": sum(outcomes.get(k, (False, None))[0] for k in ran),
+                    "met": sum(outcomes.get(k, (False, None, None))[0] for k in ran),
                     "open": len(at),
                     f"{each}s": [min(at), max(at)] if at else None,
                 }
@@ -798,7 +822,7 @@ class Cell:
         throughput over it."""
         held = []
         for k in self.planned():
-            got = outcomes.get(k, (None, None))[1]
+            got = outcomes.get(k, (None, None, None))[1]
             if got is None:
                 continue
             b = self.bound(k)
@@ -810,12 +834,12 @@ class Cell:
             ]
         return held
 
-    def _passed(self, key, best, star, passed: set) -> dict:
+    def _passed(self, key, best, star, passed: set, unbound) -> dict:
         """Why the deployment at `key` was not simulated and, within the
         stability margin, its bounds, against B* `star`, `best`'s; a skip by
         a bound is unproven where a simulated point passed each of its bounds
-        at most B*, every one in `passed`. In a cell not `bounded`, open with
-        its estimate, no bound."""
+        at most B*, every one in `passed`. Where neither bound holds, why
+        `unbound` says, open with its estimate, no bound."""
         r = self.row(key)
         if not self.levels:
             return {"why": self._off_frontier(key)}
@@ -828,9 +852,11 @@ class Cell:
             at = "open"
             if len(self.planned()) >= CELL_POINTS:
                 at = f"open at the {CELL_POINTS}-point ceiling, not proven"
-            if not self.bounded:
-                why = f"{at}: no bound below c = {bounds.BOUNDED_FROM}"
-                return {"estimate": self.throughput(key), "why": why}
+            if unbound:
+                return {
+                    "estimate": self.throughput(key),
+                    "why": f"{at}: no bound {unbound}",
+                }
             return held | {"why": f"{at}: its bound {b.least:,.0f}"}
         of = f"at most B*, {self.named(best)}'s"
         if b.closed_loop <= star:

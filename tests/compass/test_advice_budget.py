@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 import test_advice_sizing
 from test_advice_calibrating import _config
-from test_advice_cell import BUDGET, _cell, _lanes, _margins
+from test_advice_cell import AIPERF, BUDGET, _cell, _lanes, _margins
 from test_advice_check import starts, stubbed  # noqa: F401  (a fixture)
 from test_advice_check_layouts import (  # noqa: F401  (resolving is a fixture)
     budget_space,
@@ -372,8 +372,8 @@ def test_with_roofline_each_layout_lacking_a_law_is_open_by_bound_or_bounded_out
     prefill's bound passes it, the decode's, at a decode six times as slow,
     does not. At a roofline margin of 0.5 each pair's step prices are half
     the step roofline search's."""
-    roofline = {"roofline": bounds.Margin(0.5, "stated", "a test", "a test")}
-    margins = _margins(closed=10.0, estimate=2.0) | roofline
+    margins = _margins(closed=10.0, estimate=2.0)
+    margins["roofline"] = margins["roofline"]._replace(value=0.5)
     monkeypatch.setattr(bounds, "MARGINS", margins)
     started(monkeypatch, "TP1-TP2")
     if lawful:
@@ -453,7 +453,9 @@ def test_with_roofline_a_layout_past_1_plus_s_or_with_no_start_is_not_bounded_ou
     said = bounded(tmp_path, 2.5, capsys)
 
     assert said[1:6] == ["the margins in force:"] + [
-        f"  {k} 0: worst stated, a test; a test" for k in bounds.MARGINS
+        f"  {k} 0: worst stated, a test; a test; "
+        + (f"client aiperf {AIPERF}" if k != "roofline" else "no client")
+        for k in bounds.MARGINS
     ]
     best = "TP1-TP1-2p1d-c8"
     held = json.loads((tmp_path / "out" / results.RESULTS).read_text())

@@ -19,7 +19,7 @@ import pytest
 import test_advice_sizing
 from test_advice_budget import advise, budgeted, cell_lines  # noqa: F401
 from test_advice_calibrating import _config
-from test_advice_cell import _margins
+from test_advice_cell import AIPERF, _margins
 from test_advice_check import starts, stubbed  # noqa: F401
 from test_advice_check_layouts import budget_space, resolving  # noqa: F401
 from test_advice_roofline import walked  # noqa: F401
@@ -106,9 +106,14 @@ def rerun(tmp_path, budgeted, resolving, capsys, **wider) -> tuple:  # noqa: F81
 
 
 def widened(tmp_path, name: str, value: float) -> str:
-    """The line of margin `name` widened by the space to `value` from 0."""
+    """The line of margin `name` widened by the space to `value` from 0, its
+    client kept."""
     at = (tmp_path / "space.json").resolve()
-    return f"  {name} {value:g}: worst stated, a test; {at} widens it from 0; a test"
+    client = "no client" if name == "roofline" else f"client aiperf {AIPERF}"
+    return (
+        f"  {name} {value:g}: worst stated, a test; {at} widens it from 0; a test;"
+        f" {client}"
+    )
 
 
 def test_a_wider_stability_margin_reruns_its_cell_simulating_nothing_again(
@@ -160,8 +165,8 @@ def test_wider_bounds_rerun_their_cell_simulating_only_what_its_rounds_add(
     assert said[at + 1 : at + 5] == [
         widened(tmp_path, "closed-loop", 10.0),
         widened(tmp_path, "estimate", 2.0),
-        "  stability 0: worst stated, a test; a test",
-        "  roofline 0: worst stated, a test; a test",
+        f"  stability 0: worst stated, a test; a test; client aiperf {AIPERF}",
+        "  roofline 0: worst stated, a test; a test; no client",
     ]
 
 
