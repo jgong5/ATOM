@@ -3,11 +3,13 @@
 within 12 GPUs on 2 nodes, its rows carried as fixture rows (`M31_C64`): at
 B* 59,505 the closed-loop bound skips levels 9 to 12, the estimate's bound
 level 8's 1P2D and its 1P4D at ratio 1.18, and twenty stay open, more than
-the 12-point ceiling; a deployment at ratio 1.20 is past 1 + s; a level-6
+the 12-point ceiling, which lists each by its bound and each level's
+counts; a deployment at ratio 1.20 is past 1 + s; a level-6
 point meeting at 75,000 ends the walk after its first plan; a point above
 its bound marks the skips resting on that bound unproven. One concurrency
 lower, at c = 63, neither bound skips anything: the walk takes the
-estimate's order to the ceiling, and the cell's lines say so.
+estimate's order to the ceiling, and the cell's lines say so, each
+deployment open there with its estimate.
 
 `M31_C64` is #5032's 12-GPU search's output at 589b8cea1, its c = 64 cell
 rebuilt at d6fb8e3c8 as `compass advice` builds it (`__main__._searches`,
@@ -142,17 +144,21 @@ def test_the_closed_loop_bound_and_a_deployment_s_bounds_under_stated_margins():
     assert (mu, itl) == pytest.approx((1.25e5, [0.008, 0.016]))
 
 
-def test_at_b_star_59505_b1_skips_levels_9_to_12_b3_level_8_s_1p2d_and_1p4d():
+def test_at_b_star_59505_b1_skips_levels_9_to_12_b3_level_8_s_1p2d_and_1p4d(
+    tmp_path,
+):
     cell, outcomes, later = _walked(59_505.0)
 
     assert cell.levels == [6, 8, 9, 10, 11, 12]
-    # Twenty open at B*: level 6's eight and level 8's twelve 1P1D. The walk
-    # takes twelve, three a round, then stops at the ceiling.
+    # Twenty open at B*: level 6's eight and level 8's twelve 1P1D. B* meets
+    # at level 6, the least, so the walk takes the estimate's order, twelve,
+    # three a round, then stops at the ceiling.
     assert [len(r) for r in [cell.rounds[0], *later]] == [3, 3, 3, 3]
+    assert {t.why.split(", ")[-1] for r in later for t in r} == {"the estimate's order"}
     assert len(cell.planned()) == 12 and cell.plan(outcomes) == ()
     record = _plain(cell.record(outcomes))
     best = "TP1.PP4-DP2-mtp-1p1d-c64"
-    assert record["best"] == best and record["ceiling"] == 12
+    assert record["best"] == best and record["ceiling"]["points"] == 12
     skipped = {r["gpus"]: r for r in record["skipped_levels"]}
     assert sorted(skipped) == [9, 10, 11, 12]
     assert skipped[9] == {
@@ -188,6 +194,24 @@ def test_at_b_star_59505_b1_skips_levels_9_to_12_b3_level_8_s_1p2d_and_1p4d():
     assert not [r for r in left if r["gpus"] in (5, 7) and r not in past]
     assert record["violations"] == []
     assert record["margins"]["stability"]["value"] == 0.19
+    # The ceiling's lines: level 8's eight 1P1D open, highest bound first,
+    # then each level's counts.
+    said = _said(cell, outcomes, tmp_path)
+    at = said.index(
+        "the walk stopped at the 12-point ceiling: each open deployment is not proven"
+    )
+    assert said[at + 1] == f"  8 open, each bound above B*, {best}'s, highest first:"
+    listed = said[at + 2 : at + 10]
+    assert listed[0] == "    TP1.PP4-TEP4-mtp-1p1d-c64, level 8: 63,621"
+    assert listed[-1] == "    TEP1.PP4-DP4-mtp-1p1d-c64, level 8: 63,125"
+    assert {p.split(",")[0].strip() for p in listed} == {
+        r["point"] for r in opened if r["gpus"] == 8
+    }
+    assert said[at + 10 : at + 16] == [
+        "  level 6: 8 simulated, 1 met, none open",
+        "  level 8: 4 simulated, none met, 8 open, bounds 63,125 to 63,621",
+        *(f"  level {g}: none simulated, none open" for g in (9, 10, 11, 12)),
+    ]
 
 
 def test_a_deployment_at_ratio_1_20_is_skipped_past_1_plus_s():
@@ -291,6 +315,19 @@ def test_at_c_64_both_bounds_skip_and_below_it_neither(tmp_path, concurrency):
     assert "bounds" not in held and held["estimate"] == pytest.approx(52_149.4)
     assert said[6] == cut
     assert any(line.endswith("; estimated 52,149 a GPU") for line in said)
+    at = said.index(
+        "the walk stopped at the 12-point ceiling: each open deployment is not proven"
+    )
+    # Each deployment within 1 + s not simulated is open, by its estimate.
+    assert said[at + 1] == (
+        "  140 open, no bound below c = 64, each with its estimate, highest first:"
+    )
+    assert said[at + 2] == "    TP1.PP4-TEP4-mtp-1p1d-c63, level 8: 52,449"
+    assert said[at + 142 : at + 145] == [
+        "  level 6: 8 simulated, 1 met, none open",
+        "  level 8: 4 simulated, none met, 18 open, estimates 44,395 to 52,449",
+        "  level 9: none simulated, 8 open, estimates 41,255 to 41,255",
+    ]
 
 
 @pytest.mark.parametrize("concurrency, state", [(64, "bounded out"), (63, "open")])

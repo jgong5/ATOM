@@ -178,7 +178,8 @@ SLO alone marks the rows again in seconds.
 The result table as printed, each point with its SLO mark, `OUT/dashboard.html`, each
 point's grading state and extrapolated share, Step 5's errors, and each limit below that the
 search met. For a budget space, each cell's lines too: each skip with its bound, `unproven`
-where it reads so, each deployment left open at the ceiling, and the last line.
+where it reads so, each deployment left open at the ceiling with its bound and each level's
+simulated, met and open counts there, and the last line.
 
 ## Limits
 

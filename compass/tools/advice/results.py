@@ -77,7 +77,9 @@ GPUs of the budget, placement and checks, joined by its point's name with
 its row's metrics and SLO mark, B* with its throughput per GPU read from its
 row, each level its closed-loop bound skipped with its inputs, each bound a
 simulated point passed with both values, each other deployment with why it
-was not simulated, a bounded one with its estimate, and the ceiling. With
+was not simulated, a bounded one with its estimate, and where the walk
+stopped at the ceiling, each open deployment by its bound, highest first,
+then each level's simulated points, how many met and how many are open. With
 the pairs lacking a law bounded (`Lacking`), each layout lacking a law is
 open, its highest bound above B* or its cell below `bounds.BOUNDED_FROM`,
 with its pair's commands, highest bound
@@ -340,7 +342,8 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
     in force; its pairs' inputs and judged deployments; its rounds; each
     simulated deployment; B*; each level its closed-loop bound skips, with
     its inputs; each bound a simulated point passed; each deployment not
-    simulated with why, a bounded one with its estimate; the ceiling."""
+    simulated with why, a bounded one with its estimate; the ceiling
+    (`_stopped`)."""
     budget, levels = record["budget"], ", ".join(map(str, record["levels"]))
     margins = record["margins"]
     s = 1 + margins["stability"]["value"]
@@ -398,11 +401,39 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
         elif "estimate" in one:
             estimate = f"; estimated {one['estimate']:,.0f} a GPU"
         said.append(f"  {_deployed(one, budget)}: {one['why']}{estimate}")
-    if record["ceiling"]:
-        said.append(
-            f"the walk stopped at the {record['ceiling']}-point ceiling: each open"
-            " deployment is not proven"
-        )
+    if ceiling := record["ceiling"]:
+        said += _stopped(ceiling, record["best"], record["bounded"])
+    return said
+
+
+def _stopped(ceiling: dict, best: str | None, bounded: bool) -> list[str]:
+    """The lines of a walk stopped at its `ceiling`: each open deployment
+    with its bound, or its estimate in a cell not `bounded`, highest first,
+    then each level's simulated points, how many met, how many are open and
+    their range; `best`, B*'s point."""
+    each = "bound" if bounded else "estimate"
+    if not bounded:
+        held = f"no bound below c = {bounds.BOUNDED_FROM}, each with its estimate"
+    elif best:
+        held = f"each bound above B*, {best}'s"
+    else:
+        held = "no B* closing any, each with its bound"
+    stop = f"the walk stopped at the {ceiling['points']}-point ceiling"
+    said = [
+        f"{stop}: each open deployment is not proven",
+        f"  {len(ceiling['open'])} open, {held}, highest first:",
+    ]
+    said += [
+        f"    {o['point']}, level {o['gpus']}: {o[each]:,.0f}" for o in ceiling["open"]
+    ]
+    for one in ceiling["levels"]:
+        line = f"  level {one['gpus']}: {one['simulated'] or 'none'} simulated"
+        if one["simulated"]:
+            line += f", {one['met'] or 'none'} met"
+        line += f", {one['open'] or 'none'} open"
+        if spread := one[f"{each}s"]:
+            line += f", {each}s {spread[0]:,.0f} to {spread[1]:,.0f}"
+        said.append(line)
     return said
 
 

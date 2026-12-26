@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: MIT
 """A budget cell on stated inputs: each pair's deployments placed on the
-budget's nodes and judged by `Search.row`, the levels, the walk in the
-estimate's order from stated outcomes, while none meets the sides not yet
-taken first, skipping a level or a deployment only by a bound or past the
-stability margin, the frontier where none is within
-it, at most 12 points, and why each other deployment was not simulated; no
-answer anywhere.
+budget's nodes and judged by `Search.row`, the levels, the walk from stated
+outcomes, the estimate's three, then a level a round, the sides not yet taken
+first, climbing at the ceiling's pace while none meets and descending from
+the least meeting level once one does, skipping a level or a deployment only
+by a bound or past the stability margin, the frontier where none is within
+it, at most 12 points, why each other deployment was not simulated and, at
+the ceiling, each open one by its bound and each level's counts; no answer
+anywhere.
 
 Each pair's rows are stated, as `Search.row` caches them: a row's checks are
 its ratios, and its request rate makes its estimated throughput per GPU the
@@ -118,9 +120,14 @@ def test_walks_the_estimate_s_order_and_skips_only_by_a_bound():
         ("DEP4-DEP4-mtp", (1, 1)),
         ("DEP2-DEP4-mtp", (2, 1)),
     ]
-    assert [t.why for t in first] == ["level 6, N*", "level 8", "level 8"]
+    assert [t.why for t in first] == [
+        "level 6, N*, the estimate's three",
+        "level 8, the estimate's three",
+        "level 8, the estimate's three",
+    ]
     # 2P1D alone meets: B* 204,321. Level 12's B1, 200,000, is below it, and
-    # of level 10 only DEP2-DEP8's 1P1D bounds above it, 189.6K x 1.1.
+    # of level 10 only DEP2-DEP8's 1P1D bounds above it, 189.6K x 1.1. Below
+    # level 8 none is open: the estimate's order takes it.
     outcomes = {
         ("DEP2-DEP4-mtp", (1, 1)): (False, 111111.0),
         ("DEP4-DEP4-mtp", (1, 1)): (False, 222222.0),
@@ -128,13 +135,15 @@ def test_walks_the_estimate_s_order_and_skips_only_by_a_bound():
     }
     second = cell.plan(outcomes)
     assert _keys(second) == [("DEP2-DEP8-mtp", (1, 1))]
-    assert second[0].why == "level 10"
+    assert second[0].why == "level 10, the estimate's order"
     outcomes[("DEP2-DEP8-mtp", (1, 1))] = (False, 150000.0)
     assert cell.plan(outcomes) == ()
 
     record = _plain(cell.record(outcomes))
     assert record["levels"] == [6, 8, 10, 12]
-    assert record["rounds"][1] == [["DEP2-DEP8-mtp-1p1d-c256", "level 10"]]
+    assert record["rounds"][1] == [
+        ["DEP2-DEP8-mtp-1p1d-c256", "level 10, the estimate's order"]
+    ]
     one = record["simulated"][0]
     assert one["point"] == "DEP2-DEP4-mtp-1p1d-c256"
     assert one["layouts"] == {"prefill": "DEP2", "decode": "DEP4"}
@@ -180,41 +189,76 @@ def test_walks_the_estimate_s_order_and_skips_only_by_a_bound():
     )
 
 
-def test_while_none_meets_a_round_takes_the_next_three_across_levels():
+def test_while_none_meets_a_round_climbs_a_level_at_the_ceiling_s_pace():
     cell = _cell(DSV41_C256, _lanes(256), margins=_margins())
     outcomes = {}
     while taken := cell.plan(outcomes):
         outcomes |= {k: (False, 100e3) for k in _keys(taken)}
 
-    # Rounds 2 and 3 take first the deployments holding a side not yet taken,
-    # so the 4P1D and DEP4-DEP4's 2P1D come before level 12's first three.
+    # After the estimate's three, two open levels above level 8 and three
+    # rounds left: level 10, then level 12 with two rounds left, its untried
+    # sides first; then the largest open level, 12 again.
+    climb = "the climb: 2 open levels above level 8, 3 rounds left"
     assert [[t.why for t in r] for r in cell.rounds] == [
-        ["level 6, N*", "level 8", "level 8"],
-        [f"level 10, tries D {d}" for d in ("DEP8 x1", "TP8 x1", "DEP4 x2")],
         [
-            "level 10, tries P DEP2 x3",
-            "level 12, tries P DEP4 x2",
-            "level 12, tries P DEP2 x4",
+            "level 6, N*, the estimate's three",
+            "level 8, the estimate's three",
+            "level 8, the estimate's three",
         ],
-        ["level 12"] * 3,
+        [f"level 10, {climb}, tries D {d}" for d in ("DEP8 x1", "TP8 x1", "DEP4 x2")],
+        [
+            f"level 12, the climb: 1 open level above level 10, 2 rounds left{t}"
+            for t in (", tries P DEP4 x2", ", tries P DEP2 x4", "")
+        ],
+        ["level 12, the climb: none open above level 12, the largest open"] * 3,
     ]
     record = _plain(cell.record(outcomes))
-    assert record["none_meets"] is True and record["ceiling"] == 12
+    assert record["none_meets"] is True
     left = {r["point"]: r["why"] for r in record["not_simulated"]}
+    ceiling = "open at the 12-point ceiling, not proven: its bound"
     assert left == {
-        "DEP2-TP8-mtp-2p1d-c256": "open at the 12-point ceiling, not proven: its"
-        " bound 152,700",
-        "DEP4-DEP4-mtp-1p2d-c256": "open at the 12-point ceiling, not proven: its"
-        " bound 150,200",
-        "DEP2-DEP4-mtp-2p2d-c256": "open at the 12-point ceiling, not proven: its"
-        " bound 150,200",
+        "DEP2-DEP4-mtp-3p1d-c256": f"{ceiling} 163,400",
+        "DEP4-DEP4-mtp-1p2d-c256": f"{ceiling} 150,200",
+        "DEP2-DEP4-mtp-2p2d-c256": f"{ceiling} 150,200",
+    }
+    # The ceiling: each open deployment by its bound, highest first, then each
+    # level's simulated points, how many met and how many are open.
+    assert record["ceiling"] == {
+        "points": 12,
+        "open": [
+            {"point": p, "gpus": g, "bound": pytest.approx(b)}
+            for p, g, b in (
+                ("DEP2-DEP4-mtp-3p1d-c256", 10, 163400),
+                ("DEP4-DEP4-mtp-1p2d-c256", 12, 150200),
+                ("DEP2-DEP4-mtp-2p2d-c256", 12, 150200),
+            )
+        ],
+        "levels": [
+            {"gpus": 6, "simulated": 1, "met": 0, "open": 0, "bounds": None},
+            {"gpus": 8, "simulated": 2, "met": 0, "open": 0, "bounds": None},
+            {
+                "gpus": 10,
+                "simulated": 3,
+                "met": 0,
+                "open": 1,
+                "bounds": pytest.approx([163400, 163400]),
+            },
+            {
+                "gpus": 12,
+                "simulated": 6,
+                "met": 0,
+                "open": 2,
+                "bounds": pytest.approx([150200, 150200]),
+            },
+        ],
     }
 
 
-#: #5032's MiniMax-M3.1-Flash cell at c = 64 within 8 GPUs on one node, rebuilt
-#: at 5c0bbac89: each pair holding a deployment within 1 + s, every deployment
-#: the budget places, its binding check and K tokens a second a GPU. One P
-#: TP1.PP4 or TEP1.PP4 instance binds on the prefill working set.
+#: #5032's MiniMax-M3.1-Flash cell at c = 64 within 8 GPUs on one node, as the
+#: tip judges it: each pair holding a deployment within 1 + s, every deployment
+#: the budget places, its binding check and K tokens a second a GPU, without
+#: the pairs with a one-GPU side, which cannot hold the lanes' longest prompt.
+#: One P TP1.PP4 or TEP1.PP4 instance binds on the prefill working set.
 ONE_NODE = {"gpus": 8, "nodes": 1, "count_per_node": 8}
 TP1, TEP1 = {"prefill working set": 0.7849}, {"prefill working set": 0.7888}
 M31_C64 = {
@@ -238,89 +282,136 @@ M31_C64 = {
     "TEP1.PP4-DEP4-mtp": {(1, 1): (TEP1, 52.1486)},
     "TP1.PP4-DP4-mtp": {(1, 1): (TP1, 52.0408)},
     "TEP1.PP4-DP4-mtp": {(1, 1): (TEP1, 52.0400)},
-    "TP1.PP4-DEP1-mtp": {
-        (1, 1): ({"decode KV": 6.1805}, 62.7976),
-        (1, 2): ({"decode KV": 2.9102}, 54.0224),
-        (1, 3): ({"decode KV": 1.7697}, 48.3634),
-        (1, 4): ({"decode KV": 1.1799}, 44.3952),
-    },
-    "TEP1.PP4-DEP1-mtp": {
-        (1, 1): ({"decode KV": 6.1805}, 62.7968),
-        (1, 2): ({"decode KV": 2.9102}, 54.0218),
-        (1, 3): ({"decode KV": 1.7697}, 48.3629),
-        (1, 4): ({"decode KV": 1.1798}, 44.3947),
-    },
 }
 #: The margins #5032 searched under.
 M5032 = _margins(closed=0.048, estimate=0.213, stability=0.19)
-#: #5032's outcomes at 8 GPUs: TTFT p90 at most 5 s with no refusal, and
-#: tokens a second a GPU.
+#: The outcomes on record at 8 GPUs, #5518's first: TTFT p90 at most 5 s with
+#: no refusal, and tokens a second a GPU. P TP1.PP4 + D TEP4 met at 4.34 s,
+#: D TP4 missed at 12.78 s.
 M5032_C64_OUTCOMES = {
     ("TP1.PP4-DEP2-mtp", (1, 1)): (False, 63510.5),
     ("TEP1.PP4-DEP2-mtp", (1, 1)): (False, 63555.5),
-    ("TP1.PP4-DP2-mtp", (1, 1)): (False, 61430.8),
-    ("TEP1.PP4-DP2-mtp", (1, 1)): (False, 61920.0),
+    ("TP1.PP4-DP2-mtp", (1, 1)): (False, 62089.3),
+    ("TEP1.PP4-DP2-mtp", (1, 1)): (False, 61726.2),
     ("TP1.PP4-TEP2-mtp", (1, 1)): (False, 56058.6),
     ("TEP1.PP4-TEP2-mtp", (1, 1)): (False, 56240.3),
+    ("TP1.PP4-TP2-mtp", (1, 1)): (False, 56018.6),
+    ("TEP1.PP4-TP2-mtp", (1, 1)): (False, 56116.8),
     ("TP1.PP4-TEP4.ICP-mtp", (1, 1)): (False, 58199.8),
     ("TEP1.PP4-TEP4.ICP-mtp", (1, 1)): (False, 58416.0),
     ("TP1.PP4-TP4.ICP-mtp", (1, 1)): (False, 59618.1),
+    ("TP1.PP4-TEP4-mtp", (1, 1)): (True, 59745.6),
+    ("TP1.PP4-TP4-mtp", (1, 1)): (False, 56533.2),
     ("TP1.PP4-DEP4-mtp", (1, 1)): (True, 59016.8),
+    ("TP1.PP4-TEP2-mtp", (1, 2)): (True, 56970.0),
 }
 
 
-def test_while_none_meets_a_round_tries_the_sides_not_yet_taken_first():
-    # Round 1, the estimate's three, misses; each later round takes first the
-    # decode sides one P TP1.PP4 has not been tried with. A deployment #5032
-    # did not simulate misses.
+def _m31_walked(outcomes: dict) -> tuple:
+    """`M31_C64`'s cell under #5032's margins walked to its end on `outcomes`,
+    a deployment not in them missing: the cell and the outcomes it took."""
     cell = _cell(M31_C64, _lanes(64, 490_645.0), ONE_NODE, margins=M5032)
-    outcomes = {}
-    while taken := cell.plan(outcomes):
-        outcomes |= {k: M5032_C64_OUTCOMES.get(k, (False, None)) for k in _keys(taken)}
+    took = {}
+    while taken := cell.plan(took):
+        took |= {k: outcomes.get(k, (False, None)) for k in _keys(taken)}
+    return cell, took
+
+
+def test_on_5032_s_8_gpu_cell_the_climb_meets_at_the_6th_point_then_descends():
+    # Round 1, the estimate's three at level 6, misses; round 2 climbs to
+    # level 8, the one open level above, its decode sides not yet taken
+    # first: P TP1.PP4 + D TEP4 1P1D, the 6th point, meets. Rounds 3 and 4 go
+    # down to level 6, its untried sides first; level 6 spent, round 5 takes
+    # the estimate's order to the ceiling.
+    cell, outcomes = _m31_walked(M5032_C64_OUTCOMES)
 
     assert cell.levels == [6, 8]
-    tried = ("TEP2", "TP2", "TEP4.ICP", "TP4.ICP", "TEP4", "TP4", "DEP4", "DP4")
-    assert cell.planned() == [
-        ("TP1.PP4-DEP2-mtp", (1, 1)),
-        ("TEP1.PP4-DEP2-mtp", (1, 1)),
-        ("TP1.PP4-DP2-mtp", (1, 1)),
-        *((f"TP1.PP4-{d}-mtp", (1, 1)) for d in tried),
-        ("TP1.PP4-DEP2-mtp", (1, 2)),
+    pairs = [
+        "TP1.PP4-DEP2",
+        "TEP1.PP4-DEP2",
+        "TP1.PP4-DP2",
+        "TP1.PP4-TEP4.ICP",
+        "TP1.PP4-TP4.ICP",
+        "TP1.PP4-TEP4",
+        "TP1.PP4-TEP2",
+        "TP1.PP4-TP2",
+        "TEP1.PP4-DP2",
+        "TEP1.PP4-TEP2",
+        "TEP1.PP4-TP2",
+        "TEP1.PP4-TEP4.ICP",
     ]
+    assert cell.planned() == [(f"{p}-mtp", (1, 1)) for p in pairs]
+    climb = "level 8, the climb: 1 open level above level 6, 3 rounds left, tries D"
+    descent = "level 6, N*, the descent below level 8, the least meeting"
     assert [[t.why for t in r] for r in cell.rounds] == [
-        ["level 6, N*"] * 3,
-        [
-            "level 6, N*, tries D TEP2 x1",
-            "level 6, N*, tries D TP2 x1",
-            "level 8, tries D TEP4.ICP x1",
-        ],
-        [f"level 8, tries D {d} x1" for d in ("TP4.ICP", "TEP4", "TP4")],
-        [f"level 8, tries D {d}" for d in ("DEP4 x1", "DP4 x1", "DEP2 x2")],
+        ["level 6, N*, the estimate's three"] * 3,
+        [f"{climb} {d} x1" for d in ("TEP4.ICP", "TP4.ICP", "TEP4")],
+        [f"{descent}, tries D TEP2 x1", f"{descent}, tries D TP2 x1", descent],
+        [descent] * 2,
+        ["level 8, the estimate's order"],
     ]
-    # P TP1.PP4 + D DEP4 1P1D, the 10th point, meets: B*. The ceiling stops
-    # the walk; each deployment not simulated is open there, bounded by B* or
-    # past 1 + s, none skipped by a ranking.
     record = _plain(cell.record(outcomes))
-    assert record["best"] == "TP1.PP4-DEP4-mtp-1p1d-c64" and record["ceiling"] == 12
+    assert record["best"] == "TP1.PP4-TEP4-mtp-1p1d-c64"
+    assert cell.planned().index(("TP1.PP4-TEP4-mtp", (1, 1))) == 5
+    # B* 59,746 closes level 8's 1P2D, their bounds at most 58,718; its other
+    # 1P1D stay open at the ceiling, bounded 63,125 to 64,096, not proven.
+    ceiling = record["ceiling"]
+    assert [o["point"] for o in ceiling["open"]] == [
+        f"{p}-mtp-1p1d-c64"
+        for p in (
+            "TEP1.PP4-TP4.ICP",
+            "TEP1.PP4-TEP4",
+            "TP1.PP4-TP4",
+            "TEP1.PP4-TP4",
+            "TP1.PP4-DEP4",
+            "TEP1.PP4-DEP4",
+            "TP1.PP4-DP4",
+            "TEP1.PP4-DP4",
+        )
+    ]
+    assert ceiling["levels"] == [
+        {"gpus": 6, "simulated": 8, "met": 0, "open": 0, "bounds": None},
+        {
+            "gpus": 8,
+            "simulated": 4,
+            "met": 1,
+            "open": 8,
+            "bounds": [
+                pytest.approx(52_040.0 * 1.213),
+                pytest.approx(52_841.1 * 1.213),
+            ],
+        },
+    ]
     left = {r["point"]: r["why"] for r in record["not_simulated"]}
-    assert {p for p, w in left.items() if w.startswith("open")} == {
-        f"TEP1.PP4-{d}-mtp-1p1d-c64" for d in ("DP2", "TEP2", "TP2", *tried[2:])
-    }
-    assert all(w.startswith(("open", "its bound", "past 1 + s")) for w in left.values())
+    assert all(w.startswith(("open at the 12", "its bound")) for w in left.values())
     assert cell.plan(outcomes) == ()
 
 
 @pytest.mark.parametrize(
-    "missed, then",
+    "missed, then, why",
     [
-        (0, ("TEP1.PP4-DP2", "TP1.PP4-TEP2", "TEP1.PP4-TEP2")),
-        (1, ("TEP1.PP4-DP2", "TEP1.PP4-TEP2", "TEP1.PP4-TP2")),
+        (
+            0,
+            ("TEP1.PP4-DP2", "TP1.PP4-TEP2", "TEP1.PP4-TEP2"),
+            ["level 6, N*, the estimate's order"] * 3,
+        ),
+        (
+            1,
+            ("TP1.PP4-TEP2", "TP1.PP4-TP2", "TEP1.PP4-DP2"),
+            [
+                f"level 6, N*, the descent below level 8, the least meeting{t}"
+                for t in (", tries D TEP2 x1", ", tries D TP2 x1", "")
+            ],
+        ),
     ],
 )
-def test_once_a_point_meets_the_next_round_is_the_estimate_s_order_alone(missed, then):
-    # The first point of round 1, or of round 2 after round 1 missed, meets.
-    # The sides not yet taken would take D TEP2, TP2, TEP4.ICP or D TP4.ICP,
-    # TEP4, TP4 beside P TP1.PP4 next.
+def test_once_a_point_meets_the_walk_descends_from_the_least_meeting_level(
+    missed, then, why
+):
+    # The first point of round 1, at level 6, or of round 2 at level 8 after
+    # round 1 missed, meets. Meeting first at the least level, the walk takes
+    # the estimate's order, as before; meeting at level 8, it goes down to
+    # level 6, its sides not yet taken first.
     cell = _cell(M31_C64, _lanes(64, 490_645.0), ONE_NODE, margins=M5032)
     outcomes = {}
     for _ in range(missed):
@@ -330,7 +421,7 @@ def test_once_a_point_meets_the_next_round_is_the_estimate_s_order_alone(missed,
 
     after = cell.plan(outcomes)
     assert _keys(after) == [(f"{pair}-mtp", (1, 1)) for pair in then]
-    assert [t.why for t in after] == ["level 6, N*"] * 3
+    assert [t.why for t in after] == why
 
 
 #: One pair whose 12-GPU deployments alone are stable.
@@ -533,9 +624,10 @@ def test_a_frontier_cell_s_brackets_stop_at_the_12_point_cut():
 
 def test_a_cell_plans_at_most_12_points_and_none_twice():
     # At c = 1, one deployment a pair: three pairs at each of five GPU
-    # counts, each stable, none meeting. Four rounds of three, the highest
-    # estimates first, then the ceiling, naming the three left open, with
-    # no bound below c = 64.
+    # counts, each stable, none meeting. The estimate's three at levels 2 to
+    # 4, then levels 5 and 6 whole, then the largest open level, 4, then 3,
+    # its one point to the ceiling, naming the three left open, with no bound
+    # below c = 64.
     pairs = {
         f"TP1-TP{g - 1}-{k}": {(1, 1): ((0.1, 0.1, 0.1, 0.1), 100.0 - k)}
         for g in (2, 3, 4, 5, 6)
@@ -555,15 +647,27 @@ def test_a_cell_plans_at_most_12_points_and_none_twice():
 
     assert cell.levels == [2, 3, 4, 5, 6]
     assert len(planned) == size.CELL_POINTS == len(set(planned))
-    assert [len(r) for r in cell.rounds] == [3, 3, 3, 3]
-    left = {
-        r["point"]: r["why"] for r in _plain(cell.record(outcomes))["not_simulated"]
-    }
+    assert [len(r) for r in cell.rounds] == [3, 3, 3, 2, 1]
+    assert [{cell.row(k).gpus for k in _keys(r)} for r in cell.rounds] == [
+        {2, 3, 4},
+        {5},
+        {6},
+        {4},
+        {3},
+    ]
+    record = _plain(cell.record(outcomes))
+    left = {r["point"]: r["why"] for r in record["not_simulated"]}
     assert left == {
-        f"TP1-TP{g}-2-1p1d-c1": "open at the 12-point ceiling, not proven: no bound"
-        " below c = 64"
-        for g in (3, 4, 5)
+        p: "open at the 12-point ceiling, not proven: no bound below c = 64"
+        for p in ("TP1-TP1-1-1p1d-c1", "TP1-TP1-2-1p1d-c1", "TP1-TP2-2-1p1d-c1")
     }
+    # No bound below c = 64: each open deployment at the ceiling with its
+    # estimate, highest first.
+    assert [(o["point"], o["estimate"]) for o in record["ceiling"]["open"]] == [
+        ("TP1-TP1-1-1p1d-c1", pytest.approx(99e3)),
+        ("TP1-TP1-2-1p1d-c1", pytest.approx(98e3)),
+        ("TP1-TP2-2-1p1d-c1", pytest.approx(98e3)),
+    ]
     assert cell.plan(outcomes) == ()
 
 
