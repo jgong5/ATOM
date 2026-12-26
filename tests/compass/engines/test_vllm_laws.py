@@ -222,7 +222,7 @@ def load(start, runner, monkeypatch):  # noqa: F811 - the fixtures
         ),
         ("host.key.async_scheduling", 7, "host.key is another engine's: async_sch"),
         ("host.node", {"host": "node-b"}, "both laws state the one node"),
-        ("host.laws.mixed", {}, "host.laws.mixed is {}"),
+        ("host.laws.mixed", SEGMENTS["decode"], "host.laws.mixed is"),
         ("host.laws.decode.E", [1.0, 2.0], "host.laws.decode is"),
         ("host.laws.decode.E", [1.0, 0.0, -1.0], "host.laws.decode is"),
     ],
@@ -243,6 +243,8 @@ def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     worker = load()
     for so in (PREFILL, MIXED):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
+    worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
+    worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
     node, *batches = [m for m in caplog.messages if m.startswith("compass ")]
     assert node == "compass laws predict node and cards: " + json.dumps(NODE)
     rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
