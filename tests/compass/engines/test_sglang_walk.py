@@ -7,6 +7,7 @@ as plain namespaces, priced by the step roofline; and the adapter, which
 imports no SGLang module.
 """
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -285,6 +286,67 @@ def test_an_fp8_cache_leaves_the_latent_kernels_query_and_new_keys_in_bf16():
     cached, new = 2048 * 6144 + 99, 2048 * 2049 // 2 + 1
     assert work.flops_by_format == {"fp8": 80 * 544 * cached, "bf16": 80 * 544 * new}
     assert work.bytes == 2 * 2049 * (40 * (288 + 256) + 288) + (6144 + 99) * 288
+
+
+def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
+    batch = project.batch_view(_extend([_req("a")], [6144], [2048]))
+    pairs = 2048 * 6144 + 2048 * 2049 // 2
+    for fmt, entry in (("fp8", 1), ("bf16", 2)):
+        m = Module("", "latent_attention", (40, 1, 256, 32), fmt)
+        unified = dataclasses.replace(m, backends=("unified", "triton"))
+        work = _work(unified, batch, 2048, 0)
+        assert work.flops_by_format[fmt] == 80 * 544 * pairs
+        assert work.bytes == 2 * 2048 * 40 * (288 + 256) + entry * 8192 * 288
+        # A bf16 cache holds what the model wrote, and a decode batch is as it was.
+        assert (work == _work(m, batch, 2048, 0)) == (fmt == "bf16")
+        decode = project.batch_view(_decode(*[8192] * 32))
+        assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
+
+
+#: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.
+UP, LATENT = 192 + 128, 2 * 512 + 64
+BOTH = {"fp8", "bf16"}
+
+
+@pytest.mark.parametrize(
+    ("backends", "gfx95", "fresh", "cached", "decode"),
+    [
+        # At an fp8 cache, a latent batch multiplies in both formats on Triton.
+        (("triton", "triton"), True, (UP, {"bf16"}), (LATENT, BOTH), BOTH),
+        (("unified", "triton"), True, (LATENT, {"fp8"}), (LATENT, {"fp8"}), BOTH),
+        (("aiter", "aiter"), True, (UP, {"fp8"}), (UP, {"fp8"}), {"bf16"}),
+        (("aiter", "aiter"), False, (UP, {"bf16"}), (UP, {"bf16"}), {"bf16"}),
+        (("aiter", "triton"), True, (UP, {"fp8"}), (UP, {"fp8"}), BOTH),
+    ],
+)
+def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
+    backends, gfx95, fresh, cached, decode
+):
+    layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    q = {"tp_q_head_num": 128, "sliding_window_size": -1}
+    mqa = {"tp_k_head_num": 1, "head_dim": 576, "v_head_dim": 512}
+    mha = {"tp_k_head_num": 128, "head_dim": 192, "v_head_dim": 128}
+    layer.attn_mqa = _with(Attention, **q, **mqa)
+    layer.attn_mha = _with(Attention, **q, **mha)
+    [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
+    a, b = _req("a"), _req("b")
+    for batch, pairs, (width, formats) in (
+        (_extend([a], [0], [2048]), 2048 * 2049 // 2, fresh),
+        (_extend([a], [6144], [2048]), 2048 * 6144 + 2048 * 2049 // 2, cached),
+        (_extend([a, b], [0, 99], [8, 1], decoding=[b]), 36 + 100, cached),
+        (_decode(8192), 8192, (LATENT, decode)),
+    ):
+        flops = _work(m, project.batch_view(batch), 0, 0).flops_by_format
+        assert sum(flops.values()) == 2 * 128 * width * pairs
+        assert {f for f, n in flops.items() if n} == formats
+    # aiter's latent kernel runs a rank's 8 heads as 16.
+    eight = dataclasses.replace(m, dims=(8, *m.dims[1:]))
+    flops = _work(eight, project.batch_view(_decode(8192)), 0, 0).flops_by_format
+    assert sum(flops.values()) == (32 if backends[1] == "aiter" else 16) * LATENT * 8192
+    # aiter's reduction takes a value width of 128 alone.
+    layer.attn_mha.v_head_dim = 256
+    [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
+    assert m.act == "bf16"
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
