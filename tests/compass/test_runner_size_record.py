@@ -6,8 +6,9 @@ to the simulated connector.
 
 The runner is `NonAllocatingRunner` over a stand-in for ATOM's
 `get_num_blocks`, which keeps its plan and replies, with the step-stub
-backend that keeps each view it priced (`test_dp_step_max.Recording`); a DP
-group is two threads on a real gloo group (`test_dp_step_max.dp2`).
+backend that keeps each view it priced (`test_dp_step_max.Recording`), or a
+step linear law with decode vectors at graph rungs alone; a DP group is two
+threads on a real gloo group (`test_dp_step_max.dp2`).
 """
 
 import copy
@@ -17,6 +18,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from conftest import MockConfig
+from test_backend_step_linear import TRIANGLE, law
 from test_dp_step_max import Recording, dp2  # noqa: F401 - dp2 is a fixture
 from test_memory_readings import CONFIG_JSON, DOCUMENT, readings_at
 from transformers import PretrainedConfig
@@ -36,6 +38,7 @@ from compass.engines.atom.runner.overrides import (
     install_cost_backend,
     install_device_readings,
 )
+from compass.pricing import BatchView, StepLinearBackend, StepLinearLaw
 from compass.pricing.step.step_stub import Coefficients, StepStubBackend
 
 PLAN = PoolPlan(
@@ -249,6 +252,50 @@ def test_a_refused_view_names_its_step_in_the_record(tmp_path, monkeypatch, read
         "context": 50,
         "refused": "cost:narrow: over two rows",
     }
+
+
+def graphed_decode(readings, capture_sizes, eager=False):
+    """A decode side of four slots priced by a step linear law with decode
+    vectors at rungs 2 and 4 alone, none at eager, its runner capturing
+    `capture_sizes` unless `eager`."""
+    rungs = law(**{"4": TRIANGLE})
+    del rungs["decode"]["eager"]
+    backend = StepLinearBackend(StepLinearLaw(rungs))
+    runner = sized(readings, backend, "kv_consumer", capture_sizes=capture_sizes)
+    runner.enforce_eager = eager
+    return runner, backend
+
+
+def test_a_decode_side_on_a_law_of_graph_rungs_alone_prices_every_step_at_its_rung(
+    tmp_path, monkeypatch, readings
+):
+    # Four slots narrow the declared ladder to 2 and 4.
+    runner, backend = graphed_decode(readings, [8, 4, 2])
+    _, written = record(tmp_path, monkeypatch, runner, {"4": {"context": 100}})
+
+    steps, row = written["steps"]["4"], RequestShape(1, 100, True)
+    assert [s.get("refused") for s in steps] == [None] * 4
+    assert [s["seconds"] for s in steps] == [
+        backend.price(BatchView((row,) * b, graph_rows=rung)).seconds
+        for b, rung in ((1, 2), (2, 2), (3, 4), (4, 4))
+    ]
+    # Until capture, the runner dispatches by its construction-time ladder.
+    assert (runner.capture_sizes_np.tolist(), runner.tbo_decode_graphs) == ([0], False)
+
+
+@pytest.mark.parametrize(
+    "capture_sizes, eager, rows", [([2], False, [3, 4]), ([2, 4], True, [1, 2, 3, 4])]
+)
+def test_a_decode_step_no_replayed_graph_holds_is_priced_eager(
+    tmp_path, monkeypatch, readings, capture_sizes, eager, rows
+):
+    runner, _ = graphed_decode(readings, capture_sizes, eager)
+    _, written = record(tmp_path, monkeypatch, runner, {"4": {"context": 100}})
+
+    refused = {s["rows"]: s["refused"] for s in written["steps"]["4"] if "refused" in s}
+    assert refused == dict.fromkeys(
+        rows, "cost:step-linear: no decode vector for rung eager"
+    )
 
 
 @pytest.mark.parametrize("dcp", [1, 2])
