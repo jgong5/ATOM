@@ -43,8 +43,7 @@ COSTS = {
     "past_end_group": 4e-6,
     "returning_group": 1e-7,
 }
-#: Two layers' attention and matrix products on a card of four engines, each of which
-#: runs one group at a time.
+#: Two layers' attention and matrix products on a card of four engines, a group each.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1),
     "layers": 2,

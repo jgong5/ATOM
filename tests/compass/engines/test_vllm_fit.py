@@ -29,12 +29,9 @@ from compass.pricing.step.step_linear import EAGER_DECODE, Operators
 
 #: Device seconds per unit of each feature, by vector.
 PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
-NARROW = {"step": 5e-3, "rows": 1.2e-3, "context": 2e-8, "engine_context": 1e-8}
-NARROW |= {"launched_context": 1e-8, "products": 1}
-WIDE = {"step": 6e-3, "rows": 4e-5, "context": 4e-8, "engine_context": 1e-8}
-WIDE |= {"launched_context": 1e-8, "products": 1}
-#: One layer on a card of four engines, each of which runs one attention group at a
-#: time, in 10 us.
+NARROW = dict(zip(EAGER_DECODE, (5e-3, 1.2e-3, 2e-8, 1e-8, 1e-8, 1)))
+WIDE = dict(zip(EAGER_DECODE, (6e-3, 4e-5, 4e-8, 1e-8, 1e-8, 1)))
+#: One layer on a card of four engines, each running an attention group in 10 us.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1) | {"engines": 4},
     "attention_s": dict.fromkeys(Operators.COSTS, 0)
@@ -65,12 +62,11 @@ def _device_s(rows):
     the law's own counts."""
     longest, tokens = max(q for q, _ in rows), sum(q for q, _ in rows)
     decode = [RequestShape(1, c, decode=True) for _, c in rows]
+    x = Operators(OPERATORS).decode_counts(decode)
     law = NARROW if len(rows) <= 5 else WIDE
     if longest > 1:
         groups = -(-longest // 128) * len(rows)
         x, law = (1, tokens, 1e-3 + 1e-5 * -(-groups // 4), 2e-7 * tokens), PREFILL
-    else:
-        x = Operators(OPERATORS).decode_counts(decode)
     return float(np.dot(x, list(law.values())))
 
 

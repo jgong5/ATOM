@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from test_step_linear_mixed import NARROW, OPERATORS
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "cal_coverage.py"
 ROOT = SCRIPT.parents[2]
 VECTOR = {"step": 0.001, "tokens": 1e-6, "query_square": 0.0, "query_cached": 0.0}
@@ -110,10 +112,11 @@ def test_a_population_s_hull_replaces_the_law_s(tmp_path):
 def test_a_step_across_the_long_context_bound_is_held_by_no_hull(tmp_path):
     file = _law(tmp_path / "law.json")
     law = json.loads(file.read_text())
+    law["params"]["operators"] = OPERATORS
     law["params"]["decode"] = {
         "eager": {
-            "coefficients": {"step": 0.01, "rows": 1e-4, "context": 1e-8},
-            "hull": {"equal": {"rows": 1}, "facets": [[-1, 100], [1, -200_000]]},
+            "coefficients": NARROW,
+            "hull": {"equal": {}, "facets": [[0, -1, 0, 0, 100], [0, 1, 0, 0, -2e5]]},
             "long_context": False,
         }
     }
@@ -121,7 +124,7 @@ def test_a_step_across_the_long_context_bound_is_held_by_no_hull(tmp_path):
     real = _record(tmp_path / "real", [500, 900, 100_000, 140_000], rung=None)
     assert _rows(file, real)["decode rung eager"][:2] == ["4", "75.0%"]
     # Nor does such a step of a population stretch its hull over the 100,000.
-    dry = _record(tmp_path / "dry", [300, 1200, 2400, 150_000], rung=None)
+    dry = _record(tmp_path / "dry", [300, 500, 900, 1200, 2400, 150_000], rung=None)
     rows = _rows(file, real, "--population", dry)
     assert rows["decode rung eager"][:2] == ["4", "50.0%"]
 
