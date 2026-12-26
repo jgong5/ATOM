@@ -643,10 +643,17 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     machine=MACHINE,
+    graph="disabled",
+    role="null",
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`, served on the attention `backends`."""
-    flags = NS(deterministic=NS(enable_deterministic_inference=deterministic))
+    on a model whose one layer is a `layer`, served on the attention `backends`
+    with the prefill graph `graph`, by a server of the disaggregation `role`."""
+    flags = NS(
+        deterministic=NS(enable_deterministic_inference=deterministic),
+        graph=NS(cuda_graph_config=NS(prefill=NS(backend=graph))),
+    )
+    monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=role))
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
     spec = {"step_roofline": True, "machine": machine} if run else None
@@ -706,11 +713,8 @@ def test_the_runner_prices_aiters_prefill_in_fp8_on_a_gfx95_card_alone(
 ):
     built = mock.Mock()
     monkeypatch.setattr(runner, "build_backend", built)
-    layer = nn.Module()
-    layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
-    layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
     on = {"mla": True, "backends": ("aiter", "aiter"), "machine": machine}
-    _initialize(runner, monkeypatch, layer=lambda: layer, **on)
+    _initialize(runner, monkeypatch, layer=_two_attentions, **on)
     assert [m.act for m in built.call_args.args[1].modules] == [act]
 
 
@@ -731,6 +735,45 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
     _initialize(runner, monkeypatch, layer=WIDE, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
     assert m.backends == backends
+
+
+def _two_attentions():
+    layer = nn.Module()
+    layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
+    layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
+    return layer
+
+
+@pytest.mark.parametrize("decode", ["triton", "aiter"])
+def test_the_runner_refuses_a_prefill_graph_that_changes_an_attention(
+    runner, monkeypatch, decode
+):
+    on = {"mla": True, "graph": "breakable", "backends": ("triton", decode)}
+    with pytest.raises(ValueError, match="^--cuda-graph-backend-prefill breakable: "):
+        _initialize(runner, monkeypatch, layer=_two_attentions, **on)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"graph": "disabled"},
+        {"graph": "full"},
+        {"backends": ("aiter", "aiter")},
+        {"backends": ("aiter", "triton")},
+        {"deterministic": True},
+        {"role": "decode"},
+        {"layer": MLA},
+    ],
+    ids=lambda case: "-".join(case),
+)
+def test_the_runner_serves_a_prefill_graph_that_changes_no_attention(
+    runner, monkeypatch, case
+):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    on = {"mla": True, "graph": "breakable", "layer": _two_attentions} | case
+    _initialize(runner, monkeypatch, **on)
+    built.assert_called_once()
 
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
