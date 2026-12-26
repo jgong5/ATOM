@@ -29,9 +29,12 @@ built into the run file a `compass run --op-graph` server would read
   step as, a draft's at the rank it prices the draft at), by method and by
   source: the price list's, or the roofline's (any other source, analytical
   or declared, since a roofline leaf with a stated input is declared,
-  `op_graph._term`), with the roofline share of their sum, and the fork/join
-  floor's (``par.resource_bound`` terms, the drafter's too) as ``floor_s``
-  with its share of that sum, ``floor_share``; ``mismatched``
+  `op_graph._term`), with the roofline share of their sum; the platform
+  constant's (#5980's ``par.fork_join``, the spec's ``device.fork_join_s``,
+  the drafter's too) apart from both and from its method's, as ``fork_join``
+  (`validate accuracy`'s methods column) with its share, ``fork_join_share``;
+  and the fork/join floor's (``par.resource_bound`` terms, the drafter's too)
+  as ``floor_s`` with its share of that sum, ``floor_share``; ``mismatched``
   counts the steps whose rank chosen here costs other than `cost_accuracy`'s
   price, which a faithful choice leaves at 0.
 - ``coverage``: refused steps with their reasons; priced seconds by method
@@ -79,6 +82,11 @@ PREMIUM_BINS = (0.005, 0.02, 0.05, 0.10)
 #: The term a `resource_bound` `Par`'s roofline prices as, a drafter's
 #: prefixed: the fork/join floor.
 FLOOR = "par.resource_bound"
+#: The term a replayed two-stream region's fork and join prices as, the spec's
+#: ``device.fork_join_s`` (#5980, `op_graph.JOINED`), a drafter's prefixed, and
+#: the ``methods`` column it is tallied in, `validate accuracy`'s name for it: a
+#: platform constant, neither the price list's nor the roofline's.
+JOINED, FORK_JOIN = "par.fork_join", "fork_join"
 SEGMENTS = ("W_pre", "W_launch", "E_out", "W_inputs")
 
 
@@ -135,12 +143,16 @@ def measured_g(paths) -> dict:
 def tally(terms, into: dict) -> None:
     """Add each of `terms`' seconds to `into` under its method group and its
     source: ``price list`` for the price list's, else ``roofline``; a
-    fork/join floor's (`FLOOR`) under ``floor`` too."""
+    fork/join floor's (`FLOOR`) under ``floor`` too; the platform constant's
+    (`JOINED`) under `FORK_JOIN` alone."""
     from compass.pricing.op.op_graph import LISTED
     from compass.pricing.step import accuracy
 
     for t in terms:
         p = t.provenance
+        if t.name.endswith(JOINED):  # the platform's, apart from the roofline's
+            into[FORK_JOIN] += t.seconds
+            continue
         into[accuracy.method_group(p.method, p.validated)] += t.seconds
         into["price list" if p.source == LISTED else "roofline"] += t.seconds
         if t.name.endswith(FLOOR):
@@ -148,19 +160,22 @@ def tally(terms, into: dict) -> None:
 
 
 def share(seconds: dict) -> dict:
-    """Seconds by method group, with their analytical share, and for `tally`'s
-    seconds by source the roofline's and the price list's, with the roofline
-    share; a share is None when nothing was priced or its seconds are not
-    counted (`cost_accuracy`'s methods count no source); with `tally`'s
-    ``floor``, its seconds and share."""
+    """Seconds by method group and the platform constant's (`FORK_JOIN`),
+    with the analytical share, and for `tally`'s seconds by source the
+    roofline's and the price list's, with the roofline share and the
+    platform constant's apart (``fork_join_share``); a share is None when
+    nothing was priced or its seconds are not counted (`cost_accuracy`'s
+    methods count no source); with `tally`'s ``floor``, its seconds and
+    share."""
     from compass.cost.cost import GROUPS
 
-    methods = {g: float(seconds[g]) for g in GROUPS if g in seconds}
+    methods = {g: float(seconds[g]) for g in (*GROUPS, FORK_JOIN) if g in seconds}
     total = sum(methods.values())
     out = {
         **methods,
         "analytical_share": methods.get("analytical", 0.0) / total if total else None,
     }
+    joined = methods.get(FORK_JOIN)
     if "roofline" in seconds or "price list" in seconds:
         roofline = float(seconds.get("roofline", 0.0))
         out |= {
@@ -168,6 +183,9 @@ def share(seconds: dict) -> dict:
             "roofline_s": roofline,
             "roofline_share": roofline / total if total else None,
         }
+        joined = joined or 0.0
+    if joined is not None:
+        out["fork_join_share"] = joined / total if total else None
     if "floor" in seconds:
         floor = float(seconds["floor"])
         out |= {"floor_s": floor, "floor_share": floor / total if total else None}
@@ -480,14 +498,19 @@ def host_check(samples, run) -> dict:
 def table(name: str, result: dict) -> str:
     out = [
         f"== {name}: {result['record']}",
-        "stage label | steps | total | p10 | p50 | p90 | roofline share | mismatched",
+        (
+            "stage label | steps | total | p10 | p50 | p90 | roofline share"
+            " | platform constant | mismatched"
+        ),
     ]
     for key, g in result["gates"].items():
         share_ = g["methods"]["roofline_share"]
+        joined = g["methods"].get("fork_join_share")
         out.append(
             f"{key} | {g['steps']} | {g['total_error']:+.2%} | {g.get('step_p10', float('nan')):+.2%}"
             f" | {g.get('step_p50', float('nan')):+.2%} | {g.get('step_p90', float('nan')):+.2%}"
-            f" | {'-' if share_ is None else f'{share_:.2%}'} | {g['mismatched']}"
+            f" | {'-' if share_ is None else f'{share_:.2%}'}"
+            f" | {'-' if joined is None else f'{joined:.2%}'} | {g['mismatched']}"
         )
     refused = sum(r["steps"] for r in result["refused"].values())
     out.append(f"refused steps: {refused}")
