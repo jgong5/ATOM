@@ -687,6 +687,23 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
 
 
+def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
+    runner, monkeypatch
+):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    # The published config's rotary layer is unmatched too: the backend is named first.
+    model = lambda: nn.Sequential(MLA(), Mystery())
+    refused = "attention backend aiter: .* only 576-element rows, .* are 288"
+    with pytest.raises(ValueError, match=refused):
+        _initialize(runner, monkeypatch, layer=model, mla=True, backend="aiter")
+    built.assert_not_called()
+    wide = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
+    _initialize(runner, monkeypatch, layer=wide, mla=True, backend="aiter")
+    [m] = built.call_args.args[1].modules
+    assert m.backends == ("aiter", "aiter")
+
+
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
     with pytest.raises(ValueError, match="matches no layer"):
         _initialize(runner, monkeypatch, rt=False, tp_rank=1)

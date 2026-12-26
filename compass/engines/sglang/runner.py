@@ -247,6 +247,13 @@ class Runner(model_runner.ModelRunner):
             (prefill, decode),
             "gfx95" in self.machine.value("device.arch"),
         )
+        for m in modules:
+            row = sum(m.dims[2:4])
+            if m.kind == "latent_attention" and "aiter" in m.backends and row != 576:
+                raise ValueError(
+                    "attention backend aiter: its latent attention kernel takes only "
+                    f"576-element rows, and this model's are {row}"
+                )
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
