@@ -106,6 +106,11 @@ def _install() -> None:
     around = functools.partial(register, HookType.AROUND)
     replace = functools.partial(register, HookType.REPLACE)
     around("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", _resolve)
+    # SGLang asks torch, which on a host with no card answers no.
+    replace(
+        "sglang.srt.utils.device.is_gfx95_supported",
+        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
+    )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -120,11 +125,6 @@ def _install() -> None:
     replace(
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
-    )
-    # SGLang asks torch, which on a host with no card answers no.
-    replace(
-        "sglang.srt.utils.device.is_gfx95_supported",
-        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
     )
     around(MANAGERS + "scheduler.Scheduler.__init__", _lp(run, _scheduler))
     replace(

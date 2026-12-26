@@ -9,9 +9,8 @@ KV pool from; and the step `runner.Worker` charges on its LP's clock.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. The tests of SGLang's own code, its
-`PrefillDelayer`, its argument resolution and its decode graph sizes, skip where
-SGLang is absent.
+over them as a module no other test sees. Two tests take SGLang's own code, its
+`PrefillDelayer` and its argument resolution, and skip where SGLang is absent.
 """
 
 import dataclasses
@@ -90,8 +89,9 @@ SGLANG = (
     "sglang.srt.model_loader.utils",
     "sglang.srt.runtime_context",
 )
-MACHINES = Path(__file__).parents[1] / "machines"
-MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
+MACHINE = json.loads(
+    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
+)
 
 
 class Registry:
@@ -232,7 +232,8 @@ print("start fills chunks exactly:", _use_exact_chunk_fill())
 def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     tmp_path, machine, starts
 ):
-    machine = json.loads((MACHINES / f"{machine}.json").read_text())
+    machines = Path(__file__).parents[1] / "machines"
+    machine = json.loads((machines / f"{machine}.json").read_text())
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
 
