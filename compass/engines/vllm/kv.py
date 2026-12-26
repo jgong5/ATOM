@@ -66,6 +66,18 @@ def serve_side(run: dict, args) -> None:
             "VLLM_USE_RUST_FRONTEND is on: the vLLM adapter hooks vLLM's Python API "
             "server, which this replaces, so serve with it unset or 0"
         )
+    one = (
+        "the vLLM adapter's topology declares one API server that holds every "
+        "engine core"
+    )
+    for name in ("headless", "data_parallel_multi_port_external_lb"):
+        if getattr(args, name, False):
+            raise ValueError(f"--{name.replace('_', '-')}: {one}, so serve without it")
+    # vLLM takes an unset API server count from the two DP sizes.
+    for name in ("api_server_count", "data_parallel_size", "data_parallel_size_local"):
+        count = getattr(args, name, None)
+        if count is not None and count < 1:
+            raise ValueError(f"--{name.replace('_', '-')} {count} is below 1: {one}")
     config = args.kv_transfer_config
     # vLLM turns it into the KV connector after this check, whatever `config` names.
     if args.kv_offloading_size is not None:

@@ -95,7 +95,9 @@ switch kernels.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
-HTTP server the adapter hooks), several API servers, a MoE model's DP (its ranks step in
+HTTP server the adapter hooks), `--headless` and `--data-parallel-multi-port-external-lb`
+(neither leaves one API server that holds every engine core), an API server count or a DP
+size below 1, several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
 list of them, a key other than `key` and `tokenizer`, an `encode_batch` or `segment`
