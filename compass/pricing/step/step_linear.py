@@ -3,11 +3,28 @@
 
 """The step linear law: one rank's step priced by a fitted linear law.
 
-A step is prefill or decode, never both. Prefill has one coefficient vector,
-decode one per capture rung, each over the features `StepStubBackend` reads:
+An ATOM step is prefill or decode, never both. Prefill has one coefficient
+vector, decode one per capture rung, each over the features `StepStubBackend`
+reads:
 
     prefill:        [1, tokens, Sum N_Q^2, Sum N_Q.(N_KV - N_Q)]
     decode, rung r: [1, Sum N_KV, r.max N_KV - Sum N_KV]
+
+An engine that runs every step eagerly and batches prefill and decode rows in
+one, as vLLM does, has a law of the mixed form:
+
+    prefill or mixed:         [1, tokens, Sum N_Q^2, Sum N_Q.(N_KV - N_Q),
+                               decode rows, Sum N_KV of the decode rows]
+    decode, `EAGER`:          [1, rows, Sum N_KV], up to `SPLIT_ROWS` rows
+    decode, `EAGER_WIDE`:     the same, above `SPLIT_ROWS` rows
+
+Its `tokens` are every row's, its N_Q sums the prefill rows'. One vector prices
+prefill and mixed steps, as a mixed step runs a prefill step's kernels and the
+decode rows' attention besides; a prefill price and a decode price added would
+charge the body's fixed cost twice. Each vector states `long_context`, whether
+the steps it was fitted on hold a row of more than `LONG_CONTEXT` tokens of
+context, where vLLM runs another attention kernel: a step on the other side
+counts as outside the vector's hulls.
 
 A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
@@ -231,7 +248,8 @@ A vector may also carry, under `held_out`, the hull of the steps
 errors per band: a term is validated iff its step lies inside that hull, so a
 law without one prices every term unvalidated. A step the law has no vector for
 is refused: prefill when the law has no prefill vector, a decode rung with
-none, a step mixing prefill and decode rows, or one with image tokens. `compass
+none, a step mixing prefill and decode rows under a prefill vector without the
+`MIXED` features, or one with image tokens. `compass
 fit steps` leaves no captured rung without one: a rung no record reached gets
 a declared vector filled from the fitted rungs beside it, under a hull holding
 no point (`step_linear_fit.fill_rungs`), named under the law's `filled` and, by
@@ -302,6 +320,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "platform": {"device": ..., "software_stack": ..., "ptl": ..., "torch": ...},
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
+                          # the mixed form: "eager" and "eager_wide" only
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
      "idle_group_s": s,   # optional, seconds > 0: an idle DP group's dummy step
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
@@ -318,6 +337,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
+              "long_context": false,  # a vector of the mixed form only
               "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
               "eager": VECTOR,  # a prefill vector with its "buckets" only, optional
               "declared": "<where it was fitted>",  # optional
@@ -381,6 +401,9 @@ KDA = ("kda_seqs", "kda_saves", "kda_forks", "kda_moves", "kda_pad_blocks")
 #: `chunk_kimi_delta_attn` takes at Kimi-K3's K = V = 128 with a safe gate; its
 #: default pipeline runs 64.
 KDA_CHUNK = 32
+#: The prefill vector's features over a mixed step's decode rows: how many, and
+#: their summed context. A law whose prefill vector has both prices mixed steps.
+MIXED = ("decode_rows", "decode_context")
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
 PREFILL_EXTRA = (
     "history",
@@ -406,6 +429,7 @@ PREFILL_EXTRA = (
     "eager_dummy",
     "eager_dummy_tail",
     "short",
+    *MIXED,
 )
 #: The prefill vector's columns over a DP dummy forward run eagerly (`eager_dummy`).
 EAGER_DUMMY = ("eager_dummy", "eager_dummy_tail")
@@ -453,6 +477,16 @@ PROPOSE = ("step", "seqs")
 #: summed query x cached history (`sum_query_cached`).
 PROPOSE_EXTRA = ("tokens", "query_cached")
 EAGER = "eager"
+#: The key of the mixed form's decode vector above `SPLIT_ROWS` rows; `EAGER`
+#: is that form's up to it.
+EAGER_WIDE = "eager_wide"
+#: The most rows a ROCm linear layer of vLLM runs on `wvSplitK`; past it the
+#: layer runs a general matrix multiply.
+SPLIT_ROWS = 5
+#: A mixed-form decode vector's features, where a capture rung's are `DECODE`.
+EAGER_DECODE = ("step", "rows", "context")
+#: The longest context, in tokens, vLLM's custom paged attention kernel takes.
+LONG_CONTEXT = 131072
 SOURCE = "step-linear"
 #: The law's key holding the routing plan its records ran under, which keys
 #: its decode vectors by route too (`decode_key`).
@@ -463,18 +497,29 @@ UNIFORM_ROUTING = "uniform routing"
 KEPT = 1024
 
 
-def decode_key(rung: int | None, route: str | None = None) -> str:
+def decode_key(
+    rung: int | None, route: str | None = None, rows: int | None = None
+) -> str:
     """A law's decode vector key: the rung, `EAGER` for an eager step; under a
-    routing plan, then ``/`` and the route (a provider's `routes`)."""
+    routing plan, then ``/`` and the route (a provider's `routes`). `rows`, the
+    step's decode rows, is given under the mixed form alone, whose eager steps
+    of more than `SPLIT_ROWS` are `EAGER_WIDE`'s."""
     key = EAGER if rung is None else str(rung)
+    if rung is None and rows is not None and rows > SPLIT_ROWS:
+        key = EAGER_WIDE
     return key if route is None else f"{key}/{route}"
 
 
+def long_context(view: BatchView) -> bool:
+    """Whether a row of `view` holds more than `LONG_CONTEXT` tokens of context."""
+    return max(r.context_tokens for r in view.requests) > LONG_CONTEXT
+
+
 def key_parts(key: str) -> tuple[int | None, str | None]:
-    """The rung (None: eager) and the route, None without one, `key` names
-    (`decode_key`)."""
+    """The rung (None: eager, `EAGER_WIDE` too) and the route, None without
+    one, `key` names (`decode_key`)."""
     rung, _, route = key.partition("/")
-    return (None if rung == EAGER else int(rung)), route or None
+    return (None if rung in (EAGER, EAGER_WIDE) else int(rung)), route or None
 
 
 def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
@@ -627,6 +672,15 @@ class _Vector:
                 raise ValueError(
                     f"the {name} vector carries {' and '.join(spread)} and states "
                     f"its min_spread as {self.min_spread!r}, not a non-negative share"
+                )
+        self.long_context = None
+        if "rows" in features or "decode_rows" in features:
+            self.long_context = spec.get("long_context")
+            if not isinstance(self.long_context, bool):
+                raise ValueError(
+                    f"the {name} vector states its long_context as "
+                    f"{self.long_context!r}, not whether its steps hold a row of "
+                    f"more than {LONG_CONTEXT} tokens of context"
                 )
         self.eager = None
         self.verdicts, self.kept = _Kept(), _Kept()
@@ -1033,6 +1087,7 @@ class StepLinearLaw:
             prefill = law["prefill"]
             self.prefill = _prefill_vector("prefill", prefill)
             self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
+        self.mixed = self.prefill is not None and {*MIXED} <= {*self.prefill.features}
         # A pipelined prefill's later stages, each its own prefill vector fitted on
         # its own record (`compass fit steps --stage-record`); `prefill` is stage 0's.
         self.stage_prefill = {
@@ -1042,6 +1097,17 @@ class StepLinearLaw:
         # Under a routing plan each decode vector is keyed (rung, route), else by rung.
         self.mono = law.get(ROUTING)
         routes = step_features.provider(ENGINE).routes
+        # The mixed form's decode vectors: `EAGER` and `EAGER_WIDE`, over rows.
+        by_rows = {k for k, v in law["decode"].items() if "rows" in v["coefficients"]}
+        self.by_rows = bool(by_rows)
+        if (by_rows or EAGER_WIDE in law["decode"]) and not (
+            by_rows == set(law["decode"]) <= {EAGER, EAGER_WIDE}
+        ):
+            raise ValueError(
+                f"decode vectors {', '.join(law['decode'])}, of which "
+                f"{', '.join(sorted(by_rows)) or 'none'} over rows: a law keeps its "
+                f"decode vectors over rows under {EAGER} and {EAGER_WIDE}, and no other"
+            )
         self.decode = {}
         for key, spec in law["decode"].items():
             rung, route = key_parts(key)
@@ -1054,10 +1120,11 @@ class StepLinearLaw:
                     "one of the routes "
                     f"{', '.join(routes)} exactly where it states a mono plan"
                 )
-            self.decode[rung if route is None else (rung, route)] = _Vector(
-                f"decode rung {key}",
-                DECODE + tuple(f for f in DECODE_EXTRA if f in spec["coefficients"]),
-                spec,
+            extra = tuple(f for f in DECODE_EXTRA if f in spec["coefficients"])
+            features = EAGER_DECODE if by_rows else DECODE + extra
+            at = rung if route is None else (rung, route)
+            self.decode[EAGER_WIDE if key == EAGER_WIDE else at] = _Vector(
+                f"decode rung {key}", features, spec
             )
         routing = law.get("moe_routing")
         self.moe_routing = routing and (int(routing["experts"]), int(routing["top_k"]))
@@ -1136,11 +1203,20 @@ class StepLinearLaw:
 
     def key(self, view: BatchView, route, part: int = 0):
         """The `decode` key of the vector pricing `view`'s decode: its rung,
-        under a routing plan with `route`, the route the step takes, the
-        target's at `part` 0, the draft's at 1; None there without a route."""
+        `EAGER_WIDE` where the mixed form's rows pick it; under a routing plan
+        with `route`, the route the step takes, the target's at `part` 0, the
+        draft's at 1; None there without a route."""
+        if self.by_rows and self._named(view) == EAGER_WIDE:
+            return EAGER_WIDE
         if self.mono is None:
             return view.graph_rows
         return route and (view.graph_rows, route[part])
+
+    def _named(self, view: BatchView) -> str:
+        """The key, less its route, the law's mapping holds `view`'s decode
+        vector under (`decode_key`)."""
+        rows = len(view.decode) if self.by_rows else None
+        return decode_key(view.graph_rows, rows=rows)
 
 
 def _at_stage(self, stage: int) -> "StepLinearLaw":
@@ -1211,7 +1287,11 @@ class StepLinearBackend(CostBackend):
         prefill, decode = batch_view.prefill, batch_view.decode
         if batch_view.image_tokens:
             raise self._refuse(batch_view, IMAGES)
-        if prefill and decode:
+        if (
+            prefill
+            and decode
+            and not all(law.mixed for law in (self.law, self.law.draft) if law)
+        ):
             raise self._refuse(
                 batch_view,
                 "a step mixing prefill and decode rows; "
@@ -1274,7 +1354,7 @@ class StepLinearBackend(CostBackend):
                     output = output and not batch_view.dp_dummy
             counts = (
                 1,
-                sum_tokens(prefill),
+                sum_tokens(batch_view.requests),
                 sum_query_square(prefill),
                 sum_query_cached(prefill),
             )
@@ -1367,8 +1447,11 @@ class StepLinearBackend(CostBackend):
                 counts += tuple(dict(zip(EAGER_DUMMY, got))[f] for f in eager)
             if vector.short is not None:
                 counts += (max(0, vector.short - sum_tokens(prefill)),)
+            if mixed := [f for f in MIXED if f in vector.features]:
+                got = dict(zip(MIXED, (len(decode), sum_context(decode))))
+                counts += tuple(got[f] for f in mixed)
         else:
-            rung, kind = batch_view.graph_rows, "decode"
+            kind = "decode"
             key = law.key(batch_view, self.features.route(batch_view), int(bool(what)))
             vector = law.decode.get(key)
             if vector is None:
@@ -1377,10 +1460,11 @@ class StepLinearBackend(CostBackend):
                     on = f" on the {key[1]} route" if key else ", stating no mono route"
                 raise self._refuse(
                     batch_view,
-                    f"no {what}decode vector for rung "
-                    f"{EAGER if rung is None else rung}{on}",
+                    f"no {what}decode vector for rung {law._named(batch_view)}{on}",
                 )
             counts = (1, sum_context(decode), batch_view.graph_padding)
+            if law.by_rows:
+                counts = (1, len(decode), sum_context(decode))
             if "row_padding" in vector.features:
                 counts += (row_padding(decode),)
             if "padded" in vector.features:
@@ -1399,7 +1483,9 @@ class StepLinearBackend(CostBackend):
                 counts += (peers,)
             if vector.rowmod:
                 counts += (rowmod([r.context_tokens for r in decode], vector.rowmod),)
-        terms, kv = self._priced(law, vector, kind, counts, what), []
+        side = vector.long_context
+        across = side is not None and side != long_context(batch_view)
+        terms, kv = self._priced(law, vector, kind, counts, what, across), []
         dummy = batch_view.dp_dummy
         if prefill and law.output_prefill_kv and batch_view.produces_output:
             terms, kv = [], ([] if dummy else terms)
@@ -1432,16 +1518,28 @@ class StepLinearBackend(CostBackend):
             kv = self._priced(law, law.draft_kv, "draft_kv", seqs, what)
         return terms, kv
 
-    def _priced(self, law, vector: _Vector, kind: str, counts: tuple, what: str):
-        """`vector`'s terms for a step of features `counts`. The hulls'
-        verdicts on a point, and a term from its count and those verdicts,
-        are what an earlier step got from the same inputs (`_Vector.kept`)."""
+    def _priced(
+        self,
+        law,
+        vector: _Vector,
+        kind: str,
+        counts: tuple,
+        what: str,
+        across: bool = False,
+    ):
+        """`vector`'s terms for a step of features `counts`, outside its hulls
+        whatever they are when the step is `across` `LONG_CONTEXT` from the
+        steps it was fitted on. The hulls' verdicts on a point, and a term from
+        its count and those verdicts, are what an earlier step got from the
+        same inputs (`_Vector.kept`)."""
         point = tuple(counts[i] for i in vector.axes)
         verdicts = vector.verdicts.get(point)
         if verdicts is None:
             inside = vector.hull.contains(point)
             validated = bool(vector.held_out and vector.held_out.contains(point))
             verdicts = vector.verdicts.keep(point, (inside, validated))
+        if across:
+            verdicts = (False, False)
         terms = []
         for i, count in enumerate(counts):
             # The count's type too: 1 and 1.0 price alike and read apart.
