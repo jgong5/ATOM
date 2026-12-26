@@ -430,7 +430,11 @@ def test_a_server_of_no_side_is_refused(run, args, match):
         ),
         ({"api_server_count": 0}, False, "^--api-server-count 0 "),
         ({"api_server_count": -1}, False, "^--api-server-count -1 "),
-        ({"data_parallel_size": 0}, False, "^--data-parallel-size 0 "),
+        (
+            {"data_parallel_size": 2, "data_parallel_size_local": 1},
+            False,
+            "^--data-parallel-size-local 1 is below 2: ",
+        ),
         ({"data_parallel_size_local": -1}, False, "^--data-parallel-size-local -1 "),
     ],
 )

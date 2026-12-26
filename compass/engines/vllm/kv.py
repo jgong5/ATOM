@@ -73,11 +73,13 @@ def serve_side(run: dict, args) -> None:
     for name in ("headless", "data_parallel_multi_port_external_lb"):
         if getattr(args, name, False):
             raise ValueError(f"--{name.replace('_', '-')}: {one}, so serve without it")
-    # vLLM takes an unset API server count from the two DP sizes.
-    for name in ("api_server_count", "data_parallel_size", "data_parallel_size_local"):
+    # vLLM takes an unset API server count from a DP size, and waits for the engine
+    # cores its local size leaves to other nodes.
+    dp = getattr(args, "data_parallel_size", 1)
+    for name, n in (("api_server_count", 1), ("data_parallel_size_local", dp)):
         count = getattr(args, name, None)
-        if count is not None and count < 1:
-            raise ValueError(f"--{name.replace('_', '-')} {count} is below 1: {one}")
+        if count is not None and count < n:
+            raise ValueError(f"--{name.replace('_', '-')} {count} is below {n}: {one}")
     config = args.kv_transfer_config
     # vLLM turns it into the KV connector after this check, whatever `config` names.
     if args.kv_offloading_size is not None:
