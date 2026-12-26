@@ -88,7 +88,6 @@ SGLANG = (
     "sglang.srt.layers.logits_processor",
     "sglang.srt.managers.tp_worker",
     "sglang.srt.managers.utils",
-    "sglang.srt.mem_cache.allocator",
     "sglang.srt.mem_cache.kv_cache_configurator",
     "sglang.srt.mem_cache.memory_pool",
     "sglang.srt.model_executor.model_runner",
@@ -229,7 +228,7 @@ def test_a_start_with_flags_that_move_no_reading_takes_the_plain_entry(tmp_path)
         "",
         "--reasoning-parser qwen3 --tool-call-parser qwen --chat-template chatml",
         "--served-model-name qwen --log-level warning --schedule-policy lpm",
-        "--disable-decode-cuda-graph",
+        "--disable-decode-cuda-graph --page-size 128",
         "--radix-eviction-policy lfu --base-gpu-id 1 --enable-metrics --random-seed 7",
     ]
     stated = {
@@ -594,6 +593,8 @@ def runner(monkeypatch):
                 parents.add(parent)
                 monkeypatch.setitem(sys.modules, parent, types.ModuleType(parent))
         monkeypatch.setitem(sys.modules, name, _stand_in(name))
+    schedule = NS(page_size=1)
+    sys.modules["sglang.srt.runtime_context"].get_schedule = lambda: schedule
     spec = importlib.util.find_spec("compass.engines.sglang.runner")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -711,7 +712,7 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     r.model.register_buffer("table", torch.empty(1024, device="meta"))
     r.kv_cache_dtype, r.layer_info = torch.bfloat16, NS(end_layer=1)
     r.model_config = NS(context_len=64, head_dim=8, get_num_kv_heads=lambda tp: 1)
-    r.kv_cache_configurator = NS(_resolve_memory_pool_config=resolve)
+    r.kv_cache_configurator = mock.Mock(_resolve_memory_pool_config=resolve)
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
     r.alloc_memory_pool()
 

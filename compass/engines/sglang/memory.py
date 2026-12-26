@@ -30,7 +30,7 @@ IDLE = frozenset(
         # The key's other fields state them: config.json's digest and the widths.
         "model_path tp_size dp_size",
         # SGLang's arithmetic over the readings takes them.
-        "mem_fraction_static max_total_tokens max_running_requests",
+        "mem_fraction_static max_total_tokens max_running_requests page_size",
         # The rotary table's rows, which the model's own buffers count.
         "context_length",
         # The scheduler and its prefix cache, which start once the pool is sized.
