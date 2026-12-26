@@ -84,15 +84,6 @@ IDLE = {
     ),
     "of a compiled forward, which an eager start has none of": memory.EAGER_IDLE,
 }
-#: The variables of vLLM's `compile_factors` that cannot, each with why.
-IDLE_ENV = memory.IDLE_ENV | {
-    "VLLM_BUILD_COMMIT": "a label of the image, whose digest `key` states",
-    "VLLM_BUILD_PIPELINE": "a label of the image",
-    "VLLM_BUILD_URL": "a label of the image",
-    "VLLM_IMAGE_TAG": "a label of the image",
-    "VLLM_LOOPBACK_IP": "the address one host's processes meet at",
-    "VLLM_PLUGINS": "which plugins load; the adapter's own is always one",
-}
 
 
 def settings(vllm_config) -> dict:
@@ -139,7 +130,7 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
         "kv_connector": kv and kv.kv_connector,
         "kv_role": kv and kv.kv_role,
         "tensor_parallel_size": widths.tp,
-        **memory.environment(IDLE_ENV),
+        **memory.environment(memory.STEP_IDLE_ENV),
         **keyed_platform(kind, platform),
     }
     if kind is Kind.HOST_LAWS:
