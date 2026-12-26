@@ -2555,8 +2555,9 @@ class Stub:
             cycle = [calls[i % n] for i in range(k)]
             block = None
             # a leaf whose call launched no kernel times 0 in either mode: behind
-            # the block its graph is not empty, and its difference is the noise
-            if coded and kernels:  # its first calls, past its occurrences as many of each
+            # the block its graph is not empty, and its difference is the noise.
+            # Else its first calls, past its occurrences as many of each
+            if coded and kernels:
                 c = min(k, COLD_CALLS)
                 cycle = cycle[: c - c % o if c > o else c]
                 if self.evict is None:
