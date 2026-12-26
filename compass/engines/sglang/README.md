@@ -77,7 +77,7 @@ starts `sglang.launch_server` with the arguments after `--` on the rocm-smi GPUs
 `DIR/readings.json`: the `key` and the `members`, one a rank, that a run file's
 `memory_readings` entry holds. A member holds what SGLang sizes its KV pool from:
 the device memory free before the model load and after it, each the least over the
-scheduler's ranks, the second less the model's own weights and buffers. SGLang runs
+scheduler's ranks, the second less the simulated build's weights and buffers. SGLang runs
 no forward before it sizes the pool, so a member's forward terms are 0. The command
 refuses a GPU another process holds memory of, before the start or after it. SGLang's
 image has a working `rocm-smi`, so its container needs no mount for one.
@@ -109,7 +109,8 @@ A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill breakable` on Triton
 for a model with DeepSeek's two attentions a layer,
 `--disaggregation-decode-polling-interval` other than 1, DP attention, speculative
-decoding, `SGLANG_RUST_SERVER` and `--enable-two-batch-overlap`, and runs only with
+decoding, `SGLANG_RUST_SERVER`, `--enable-two-batch-overlap` and the attention backend
+`fa3`, whose package SGLang's ROCm image lacks, and runs only with
 the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
@@ -126,8 +127,15 @@ clock, from the batch's projection (`project.py`). A decode is priced at the
 size of the CUDA graph it replays, the smallest captured one that holds the
 batch, or at its own size where it replays none. A rank's schedulers past TP
 rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
-nothing: rank 0 charges the step once. Every sampled token is 0: only the
+nothing: rank 0 charges the step once. Every sampled token is the first of the
+vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
+
+Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
+on one MI308X, 32 decodes at 8k context take 0.0070 s where SGLang takes 0.1104 s, and
+an 8k prefill 0.714 s where it takes 2.697 s. Most of the gap is SGLang's attention
+kernels, which run far below the roofline's rates. The heads a decode pads, which its
+price leaves out (#6118), are a small part.
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its

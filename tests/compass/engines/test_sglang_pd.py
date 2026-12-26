@@ -173,6 +173,7 @@ def sgl(monkeypatch, tmp_path):
         ),
         spec=NS(speculative_algorithm=None),
         overlap=NS(enable_two_batch_overlap=False),
+        kernel=NS(attention_backend="triton"),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
     bases = ("Manager", "Sender", "Receiver", "BootstrapServer")
@@ -217,6 +218,7 @@ def sgl(monkeypatch, tmp_path):
         },
         srt
         + "runtime_context": {
+            "attention_backends": lambda: (ctx.kernel.attention_backend,) * 2,
             "get_disagg": lambda: ctx.disagg,
             "get_exec": lambda: NS(overlap=ctx.overlap),
             "get_parallel": lambda: ctx.parallel,
@@ -809,6 +811,7 @@ def _serve(sgl, run, server):
                 sgl.serving,
                 sgl.spec,
                 sgl.overlap,
+                sgl.kernel,
             )
             if hasattr(c, name)
         ]
@@ -897,6 +900,7 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
         ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
+        ({}, {"attention_backend": "fa3"}, "backend fa3: .*--attention-backend triton"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
         (
             {"prefill_data_parallel_size": 2},

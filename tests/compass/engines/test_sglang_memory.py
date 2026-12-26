@@ -232,6 +232,8 @@ def test_a_measured_member_gives_back_the_two_readings_it_was_taken_from(
     device = NS(get_available_gpu_memory=free)
     monkeypatch.setitem(sys.modules, "sglang.srt.utils.device", device)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda gpu: (0, capacity))
+    build = NS(Runner=NS(load_model=lambda built: setattr(built, "model", _tree())))
+    monkeypatch.setitem(sys.modules, "compass.engines.sglang.runner", build)
     told = {"out": str(tmp_path), "platform": machine_platform(SPEC)}
     monkeypatch.setenv(measure.MEASURE_ENV, json.dumps(told))
     runner = NS(
@@ -240,7 +242,11 @@ def test_a_measured_member_gives_back_the_two_readings_it_was_taken_from(
         pre_model_load_memory=before / (1 << 30),
         model=_tree(),
         server_args=args,
+        model_config=None,
     )
+    # As SGLang's MLA models do once loaded, which the simulated rank's build does not.
+    runner.model.w_kc = runner.model.weight.detach().clone()
+    del runner.model.weight
     for parallel.tp_rank in range(tp):
         assert measure.record(lambda *a, **k: (a, k), runner, 1, b=2) == (
             (runner, 1),

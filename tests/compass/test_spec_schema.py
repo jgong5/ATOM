@@ -49,7 +49,7 @@ import pytest
 
 from compass.cost import spec as spec_package
 from compass.cost.spec import MachineSpec, SpecRefusal
-from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind, check
+from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Field, Kind, check
 from compass.cost.spec.rules import DEPLOYMENT_OWNED, Rule
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -830,7 +830,7 @@ def test_a_value_the_schema_cannot_hold_is_refused(path, value):
         MachineSpec.from_mapping(edited)
 
 
-def test_an_integer_past_the_largest_float_is_refused_naming_its_field():
+def test_a_number_no_float_holds_is_refused_naming_its_field():
     curve = "device.memory.bandwidth_curve"
     cases = {
         curve + "[0][0]": written(curve, [[10**400, 1.0]]),
@@ -839,13 +839,20 @@ def test_an_integer_past_the_largest_float_is_refused_naming_its_field():
     }
     for field in SCHEMA:
         if field.kind in (Kind.COUNT, Kind.BYTES, Kind.QUANTITY):
-            with pytest.raises(SpecRefusal, match=f"`{field.path}` holds 1000"):
-                check(field, 10**400, field.path)
+            for value in (10**400, math.inf, math.nan):
+                holds = f"`{field.path}` holds {value}, which is not a finite number"
+                with pytest.raises(SpecRefusal, match=holds):
+                    check(field, value, field.path)
     for named, edited in cases.items():
         what = refusal_from(edited).what
-        assert f"`{named}` holds 1000" in what and "a number a float can hold" in what
-    for value in (math.inf, math.nan, 5):  # kept as stated
-        assert MachineSpec.from_mapping(written(TWIN, value)).value(TWIN) is value
+        assert f"`{named}` holds 1000" in what and "a finite number" in what
+    assert MachineSpec.from_mapping(written(TWIN, 5)).value(TWIN) == 5  # as stated
+
+
+def test_a_malformed_derate_curve_is_told_what_its_points_hold():
+    for value in ([1, 2], [[1, 2, 3]]):
+        with pytest.raises(SpecRefusal, match=r"write a .*\[bytes, derate\] point"):
+            check(Field("a.curve", Kind.DERATE_CURVE), value, "a.curve")
 
 
 def test_a_block_written_as_a_scalar_is_refused():

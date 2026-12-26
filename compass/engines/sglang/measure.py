@@ -15,6 +15,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 
@@ -34,6 +35,8 @@ def record(orig, self, *args, **kwargs):
     from sglang.srt.runtime_context import get_parallel
     from sglang.srt.utils.device import get_available_gpu_memory
 
+    from compass.engines.sglang.runner import Runner
+
     told, p = json.loads(os.environ[MEASURE_ENV]), get_parallel()
     gc.collect()
     now = get_available_gpu_memory(
@@ -43,7 +46,11 @@ def record(orig, self, *args, **kwargs):
         cpu_group=p.world_group.cpu_group,
     )
     before, after = round(self.pre_model_load_memory * GIB), round(now * GIB)
-    model = ModelTerms.from_tree(self.model, activations=None)
+    # A simulated rank subtracts its meta build, and the loaded model may differ from
+    # that: under MLA SGLang moves a layer's up-projection out of its parameters.
+    built = SimpleNamespace(model_config=self.model_config)
+    Runner.load_model(built)
+    model = ModelTerms.from_tree(built.model, activations=None)
     capacity = torch.cuda.mem_get_info(self.gpu_id)[1]
     held = {
         "capacity_bytes": capacity,
