@@ -1520,8 +1520,8 @@ class Stub:
         )
         self.shared = self.topk.get("topk_ids")
         # a point's real MoE rows, its ranks and the rows its MoE runs
-        # (`point`), and the rows the leaf timed last routed to an expert where
-        # it routed pad rows to none (`_route`)
+        # (`point`), and the rows the leaf timed last routed to an expert at a
+        # point stating them (`_route`)
         self.loads, self.real, self.real_rows = [], None, None
         # a drafter's real requests and the sequences its pass runs (`_pads`)
         self.requests = None
@@ -2000,12 +2000,14 @@ class Stub:
         batch, self.real = shape, None
         if shape.real is not None:  # its MoE rows past the real ones are pad rows
             dp = self.alone or self.runner.config.parallel_config.data_parallel_size
-            moe = shape.gathered or dp * shape.tokens * (drafts + 1)
+            # a request's rows: the drafts it verifies and one, a producer's none
+            row = (drafts if shape.verifies is None else shape.verifies) + 1
+            moe = shape.gathered or dp * shape.tokens * row
             self.real = shape.real, dp, moe
-            self.requests = -(-shape.real // (drafts + 1)), dp * shape.seqs
+            self.requests = -(-shape.real // row), dp * shape.seqs
             if dp == 1:  # one rank's batch holds its real rows, padded to the
-                # rung: as few rows as hold them, each verifying its drafts
-                batch = shape._replace(tokens=-(-shape.real // (drafts + 1)))
+                # rung: as few rows as hold them, a request's each
+                batch = shape._replace(tokens=-(-shape.real // row))
         rows = point_rows(batch, context, pool, rule.block_size, bool(uncut), drafts)
         if rows is None:
             return refuse(f"its rows need more than the pool's {pool} KV blocks")
@@ -2445,8 +2447,9 @@ class Stub:
         timed at MORI's entry point through graphs of its own (`_Mori`), each
         one's median kept (`parts_ns`); a combine's routing is its first
         copy's. aiter's comm-fused MoE is called on ATOM's runtime
-        (`_comm_fused`). A leaf whose ids `_route` routed pad rows to no
-        expert states the rows it routed to one (``real_rows``)."""
+        (`_comm_fused`). At a point stating real rows, a leaf whose ids
+        `_route` routed states the rows it routed to an expert
+        (``real_rows``)."""
         from atom.utils import forward_context
         from compass.engines.atom.bench.ranks import agreed, cpu_group, refused_together
 

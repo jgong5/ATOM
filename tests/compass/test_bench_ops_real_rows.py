@@ -432,19 +432,33 @@ def test_a_point_of_fewer_real_rows_than_a_row_verifies_holds_one_row(
         assert (kwargs["topk_ids"][:real] >= 0).all()
 
 
+@pytest.mark.parametrize(
+    "shape, target, routed",
+    [
+        # c128's rung 8 at DP 4: the target routes the 126 real rows of the 192
+        # its MoE gathers, the drafter its pass's 5 rows for each of their 21
+        # requests, of 6 rows each
+        (decode(8)._replace(real=126), 192, [126, 105]),
+        # every request's rows: no pad row, each records its every row
+        (decode(8)._replace(real=192), 192, [192, 160]),
+        # a P/D producer's decode, its rows verifying none: the target's MoE
+        # gathers a row a request, 16 of 32 real, and the drafter routes 5
+        # rows for each of those 16 requests
+        (decode(8)._replace(verifies=0, real=16), 32, [16, 80]),
+    ],
+)
 def test_a_point_stating_its_real_rows_records_those_its_leaves_routed(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, shape, target, routed
 ):
-    # c128's rung 8 at DP 4: the target routes the 126 real rows of the 192
-    # its MoE gathers, the drafter its pass's 5 rows for each of their 21
-    # requests; at a point stating none, each routes every row
     stub, _ = _off(monkeypatch, tmp_path)
-    target, drafter = _expert(192, 6), _expert(160, 3, drafted=True)
+    leaves = _expert(target, 6), _expert(160, 3, drafted=True)
 
-    stated, _ = _drafted_point(stub, decode(8)._replace(real=126), target, drafter)
-    every, _ = _drafted_point(stub, decode(8), target, drafter)
+    stated, _ = _drafted_point(stub, shape, *leaves)
+    every, _ = _drafted_point(stub, shape._replace(real=None), *leaves)
 
-    assert [r["real_rows"] for r in stated] == [126, 105]
+    assert [r["real_rows"] for r in stated] == routed
+    verifies = 5 if shape.verifies is None else shape.verifies
+    assert routed[1] == drafted_rows(shape.real, verifies, 5)
     assert not [r for r in every if "real_rows" in r or "refused" in r]
 
 
