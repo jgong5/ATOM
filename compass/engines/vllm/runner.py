@@ -10,8 +10,9 @@ core charges the step on the engine LP's clock (`plugin._charge`), once whatever
 the TP width, since only the output rank's reply, which carries the price, reaches
 the engine core.
 
-A step's tokens are all 0: the output vLLM detokenizes is not the model's,
-and only its length, which the scheduler and the client set, is simulated.
+A step's tokens are all 0, each of logprob 0.0 and rank 1: the output vLLM
+detokenizes is not the model's, and only its length, which the scheduler and the
+client set, is simulated.
 Under async scheduling vLLM asks a step's output only when its batch queue is
 full or the step is the last one scheduled, so a step dispatched while the one
 before still runs finishes after it, as on the device.
@@ -23,6 +24,7 @@ import sys
 from dataclasses import dataclass
 from types import ModuleType, SimpleNamespace
 
+import numpy as np
 import torch
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import set_current_vllm_config
@@ -30,7 +32,7 @@ from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
-from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, ModelRunnerOutput
+from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, LogprobsLists, ModelRunnerOutput
 from vllm.v1.worker import extensible_kv_cache
 from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
 from vllm.v1.worker.gpu.cudagraph_utils import has_compiled_submodule
@@ -265,9 +267,14 @@ class Worker(WorkerBase):
         sampled = [
             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
         ]
+        n = len(sampled)
         self.step = Priced(
             list(scheduler_output.num_scheduled_tokens),
             sampled,
+            # A row a request, which vLLM reads for those that ask for logprobs.
+            logprobs=LogprobsLists(
+                np.zeros((n, 1), int), np.zeros((n, 1)), np.ones(n, int)
+            ),
             seconds=self.backend.price(view).seconds,
         )
         return None
