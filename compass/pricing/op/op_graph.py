@@ -139,6 +139,9 @@ PERMILLE = 1000
 MOE_EXCHANGES = ("atom.model_ops.moe:", "mori.ops.dispatch_combine:")
 #: The term a two-batch-overlap step's one price is.
 TBO = "op.tbo"
+#: The spec field of one fork and join of a replayed two-stream region, and the
+#: term each such region adds it under.
+FORK_JOIN, JOINED = "device.fork_join_s", "par.fork_join"
 NONE = "; no successor: the analytical law is the last op-level source"
 #: The prefix of a drafter's terms.
 DRAFT = "draft "
@@ -558,6 +561,8 @@ class OpGraphBackend(CostBackend):
         # leaf of a drafter's pass that does not run the step's tokens, this
         # step (`_pass_views`).
         self._passes: dict[int, BatchView] = {}
+        # The view and part of the step being priced, which `_joined` reads.
+        self._part: tuple = (None, 0)
         self.resolver = price_list and Resolver([price_list, _Roofline(self)])
 
     @property
@@ -567,6 +572,7 @@ class OpGraphBackend(CostBackend):
     def price(self, batch_view: BatchView) -> StepCost:
         refused: list[Refusal] = []
         self._step, self._passes, self._read = {}, {}, set()
+        self._part = (None, 0)
         if batch_view.micro_batch_tokens is None or batch_view.image_tokens:
             return self._graphs(batch_view, *self._region(batch_view))
         at, priced = self._overlapped(batch_view, refused)
@@ -653,7 +659,7 @@ class OpGraphBackend(CostBackend):
         plan.flat = None  # until every unit priced again prices
         for u in again:
             part, unit = plan.parts[u], plan.units[u]
-            self._read = set()
+            self._read, self._part = set(), (view, part)
             priced = self._priced(unit, view, refused, bounds[part])
             if part:
                 priced = [(PREFIXES[part] + p[0], *p[1:]) for p in priced]
@@ -694,6 +700,7 @@ class OpGraphBackend(CostBackend):
         priced, refused = [], []
         for part, region in enumerate(held):
             if region:
+                self._part = (view, part)
                 got = self._priced(region, view, refused, bounds[part])
                 priced += (
                     [(PREFIXES[part] + p[0], *p[1:]) for p in got] if part else got
@@ -714,7 +721,15 @@ class OpGraphBackend(CostBackend):
     def describe(self) -> str:
         rows = "the rows a graph pads to" if self.padded else "real rows"
         first = "a price list, then " if self.resolver else ""
-        return f"op graph at TP {self.tp}, {first}one roofline per leaf, at {rows}"
+        joined = self.machine.values.get(FORK_JOIN)
+        joins = (
+            f"; a replayed two-stream region adds {joined * 1e6:.1f} us"
+            if joined
+            else f"; a replayed two-stream region adds nothing: no {FORK_JOIN}"
+        )
+        return (
+            f"op graph at TP {self.tp}, {first}one roofline per leaf, at {rows}{joins}"
+        )
 
     def _pass_views(self, region: dict, view: BatchView) -> dict:
         """The routed leaves of a drafter's `region` whose pass does not run
@@ -1006,20 +1021,41 @@ class OpGraphBackend(CostBackend):
         summed = sum((p[3] for b in branches for p in b), Work())
         comm = None if any(p[4] is not False for b in branches for p in b) else False
         each = [fold_seconds(p[1] for p in b) for b in branches]
+        joined = self._joined(comm)
         if region["join"] == "resource_bound":
             name = "par.resource_bound"
             unit = self._unit(name, summed, refused)
             if unit is None:
                 return []
             if not bound or unit[0] >= max(each):
-                return [(name, *unit[:2], summed, comm, ((), ()), unit[2])]
+                return [(name, *unit[:2], summed, comm, ((), ()), unit[2]), *joined]
         # The longest branch's prices stay under their own terms; the first
         # carries every branch's work for an enclosing resource_bound.
         longest = branches[each.index(max(each))]
         return [
             (*p[:3], summed if i == 0 else Work(), comm, *p[5:])
             for i, p in enumerate(longest)
-        ]
+        ] + joined
+
+    def _joined(self, comm) -> list:
+        """A two-stream region's fork and join, the spec's `FORK_JOIN`, as
+        `_priced` lists a price, where the part being priced (`_part`) replays
+        its CUDA graph: a decode step's target and draft-KV pass where it
+        replays a rung, its drafter there too or where a DP prefill's block
+        drafter replays its group's width (`draft_group_bs`); else none."""
+        seconds = self.machine.values.get(FORK_JOIN)
+        view, part = self._part
+        if not seconds or view is None:
+            return []
+        self._read.add("graph_rows")
+        replays = view.graph_rows is not None
+        if part == PREFIXES.index(DRAFT):
+            self._read.add("draft_group_bs")
+            replays = replays or view.draft_group_bs is not None
+        if not replays:
+            return []
+        notes = [s for s in (self._stated(FORK_JOIN),) if s]
+        return [(JOINED, seconds, notes, Work(), comm, ((), ()), {})]
 
     def _leaf(self, leaf: dict, view: BatchView, refused: list, bound, pooled=False):
         """`_price_leaf`, once a step for each value of every path its op

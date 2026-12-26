@@ -19,8 +19,8 @@ curve is `[bytes, bytes per second]` points, both rising with the bytes.
 
 Every field is required except the optional provenance fields,
 `fp4_flops` and its derate, the bandwidth curve, the kernel and profiler
-floors, the pipeline send terms, a link's `link_setup_s` (zero when absent) and
-`nic_bandwidth_bytes_per_s` (no NIC shared when absent) and
+floors, the fork and join, the pipeline send terms, a link's `link_setup_s`
+(zero when absent) and `nic_bandwidth_bytes_per_s` (no NIC shared when absent) and
 `slot_bandwidth_bytes_per_s` (the slot at the link's rate when absent), the
 fields a capture without a driver answers for the card, the
 `inter_node` link, which only a run across nodes reads, the
@@ -172,6 +172,9 @@ FIELDS = (
     Field("device.kernel_floor_s", Kind.QUANTITY, required=False),
     # What ATOM's kineto profiler records for a queued kernel shorter than it.
     Field("device.profiler_floor_s", Kind.QUANTITY, required=False),
+    # One fork and join of a two-stream region in a replayed graph: a graph of
+    # regions less its one-stream twin, a region (`device_probe`).
+    Field("device.fork_join_s", Kind.QUANTITY, required=False),
     # The stack the constants are pinned to, `{name: version}`.
     Field("device.software_pinned_to", Kind.MAP),
     Field("interconnect.intra_node.topology", Kind.TEXT),
