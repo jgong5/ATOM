@@ -48,7 +48,9 @@ decode's B always, at its T where it states one (a drafter's own leaves at the
 rows they ran, the step padded to B), ``G`` among them,
 ``pad``, the pad rows of a padded decode's MoE, where some point of the family
 states its real rows (`measure ops`' ``R=``): the rows its ids route
-(`exchange.routed_rows`) less those, 0 at a point stating none, so a family
+(`exchange.routed_rows`) less those it routed to an expert (``real_rows``), a
+drafter's its pass's rows for those R's requests, or less R at a point
+recorded without them, 0 at a point stating none, so a family
 over every rung lines its every-row points up along B, and,
 for a kind that depends on context as `measure ops`
 decides (`exchange._dependent`, a prefill kind read as a prefill's first),
@@ -480,7 +482,9 @@ def fit(points) -> dict:
             dims += ["G"] if "G" in follows else []
             if name in padded:  # a padded decode's MoE: its pad rows, 0 at every row
                 dims.append("pad")
-                real = shape_counts(p["shape"]).get("R")
+                # the rows it routed to an expert; recorded before it stated
+                # them, its shape's R
+                real = p.get("real_rows", shape_counts(p["shape"]).get("R"))
                 rows = routed_rows(json.loads(p["leaf"]))
                 at_p["pad"] = 0 if real is None else rows - real
             if moves and "T" not in at_p:  # a decode point, read at its mean too
@@ -705,7 +709,8 @@ class PriceList(CostSource):
     a decode step's rows' max, a prefill's rows' mean cached tokens; ``mean``
     a decode step's rows' mean context over its B in `PERMILLE` of their max,
     where the family was measured on ragged rows; ``pad`` the rows a decode's
-    MoE leaf routes less the real ones the bound states, 0 where it
+    MoE leaf routes less the real ones the bound states, a block drafter's
+    its pass's rows for the step's real requests, 0 where it
     states none; ``completes`` and ``past`` whether the rows the bound states
     last complete a compressed entry at the leaf's ratio and whether most that
     do run past it (`completion`); a collective's family

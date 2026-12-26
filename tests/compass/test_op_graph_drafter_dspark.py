@@ -24,6 +24,7 @@ from test_work import SPEC
 
 from compass.cost.artifacts import ArtifactStore, Kind, Topology
 from compass.cost.cost import fold_seconds
+from compass.cost.resolver import CostSource
 from compass.cost.work import gemm, price
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.capture import forward
@@ -33,6 +34,7 @@ from compass.pricing.op.op_graph import (
     DRAFT,
     DRAFT_KV,
     KV,
+    LISTED,
     NO_KERNEL,
     OpGraphBackend,
 )
@@ -288,3 +290,49 @@ def test_a_block_drafter_s_sampling_step_with_no_draft_kv_graph_is_refused():
     backend = OpGraphBackend(SPEC, graph, kv="bf16", drafts=1, block=True)
     with pytest.raises(CostRefused, match="for its drafter's draft-KV pass"):
         backend.price(step)
+
+
+class _Asked(CostSource):
+    """A price list that notes each leaf and bound it is asked at, and
+    declines."""
+
+    name = LISTED
+
+    def __init__(self):
+        self.asked = []
+
+    def price(self, request):
+        self.asked.append(request[:2])
+        return self.refuse("asked")
+
+
+@pytest.mark.parametrize("block, real", [(True, 105), (False, None)])
+def test_a_block_drafter_s_decode_is_asked_at_its_pass_s_rows_for_the_real_requests(
+    block, real
+):
+    # c128's rung 8 at DP4 under five drafts: the group's MoE runs 126 real
+    # rows of its 192, 21 requests' 6 each. A block drafter's pass routes 5
+    # rows for each of them, 105 of its 160, its others to no expert; an MTP
+    # drafter's states none.
+    target, drafter = g(8, 64, 64), g(8, 32, 32)
+    asked = _Asked()
+
+    def graph(*shape, draft=False, **_):
+        return drafter if draft is True else target
+
+    backend = OpGraphBackend(
+        SPEC, graph, kv="bf16", dp=4, drafts=5, block=block, price_list=asked
+    )
+    step = BatchView(
+        (RequestShape(6, 1024, True),) * 8,
+        graph_rows=8,
+        moe_routed_rows=192,
+        moe_tokens=126,
+        dp_rank=0,
+        produces_output=True,
+    )
+
+    backend.price(step)
+
+    assert {b[6] for leaf, b in asked.asked if leaf is target} == {126}
+    assert {b[6] for leaf, b in asked.asked if leaf is drafter} == {real}
