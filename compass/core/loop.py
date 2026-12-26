@@ -1877,7 +1877,13 @@ class CompassSelector(selectors.DefaultSelector):
 
 #: The API server's endpoints that hand a request to the engine.
 GENERATION_PATHS = frozenset(
-    ("/v1/completions", "/v1/chat/completions", "/v1/messages", "/v1/responses")
+    (
+        "/v1/completions",
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/v1/responses",
+        "/generate",
+    )
 )
 #: The order released requests take their turns in (`HttpChannel`): ``body``,
 #: the default, smallest body (plus intake jitter) first; ``send``, as sent;

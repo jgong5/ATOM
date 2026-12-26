@@ -28,7 +28,7 @@ from unittest import mock
 
 import pytest
 import torch
-from test_sglang_memory import entry, server_args
+from test_sglang_memory import entry, image, server_args  # noqa: F401 - a fixture
 from test_sglang_runner import runner  # noqa: F401 - a fixture
 from torch import nn
 
