@@ -113,7 +113,8 @@ refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
 A request with `use_beam_search`, which would search over those lists, is refused with
-HTTP 400, and the server keeps serving.
+HTTP 400, and the server keeps serving. So is a request to `/generative_scoring`,
+`/v1/decisions` or `/v1/systemone`, which reads the logprobs of label tokens.
 
 ## Step law and host law
 

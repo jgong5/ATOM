@@ -103,7 +103,7 @@ def _opened(monkeypatch, cls, name: str, addresses) -> list:
     return calls
 
 
-def test_the_api_server_refuses_a_beam_search(monkeypatch):
+def test_the_api_server_refuses_a_beam_search_and_a_label_read(monkeypatch):
     if importlib.util.find_spec("vllm") is None:
         online = NS(
             BeamSearchOnlineMixin=type("Mixin", (), {"beam_search": mock.Mock()})
@@ -112,6 +112,7 @@ def test_the_api_server_refuses_a_beam_search(monkeypatch):
         from vllm.entrypoints.generate.beam_search import online
     mixin = online.BeamSearchOnlineMixin
     monkeypatch.setattr(mixin, "beam_search", mixin.beam_search)  # put back after
+    labels = NS(merge_async_iterators=None)
     coordinator = NS(DPCoordinator=type("C", (), {}), DPCoordinatorProc=NS())
     # `_frontend` sets its other hooks on these.
     modules = {
@@ -120,6 +121,7 @@ def test_the_api_server_refuses_a_beam_search(monkeypatch):
         "vllm.renderers": mock.MagicMock(),
         "vllm.v1.engine": mock.MagicMock(coordinator=coordinator),
         "vllm": mock.MagicMock(),
+        "vllm.entrypoints.generate": NS(label_reads=labels),
         "vllm.entrypoints.generate.beam_search": NS(online=online),
     }
     for name, module in modules.items():
@@ -132,6 +134,11 @@ def test_the_api_server_refuses_a_beam_search(monkeypatch):
     # As vLLM's handlers call it: before a request is sent or a stream begins.
     with pytest.raises(ValueError, match="^use_beam_search: "):
         mixin().beam_search(prompt=None, request_id="r", params=None)
+    # A label read passes it its requests before any is sent.
+    with pytest.raises(
+        ValueError, match="^/generative_scoring, /v1/decisions, /v1/sys"
+    ):
+        labels.merge_async_iterators()
 
 
 def test_the_coordinator_opens_its_sockets_on_its_lps_channels(vllm, monkeypatch):

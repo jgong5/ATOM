@@ -175,6 +175,7 @@ def _frontend(run: dict) -> None:
         early_handoff_header=None,
     )
     rt = compass.engines.runtime(LpId(lp_name(FRONTEND.name, side)), run)
+    from vllm.entrypoints.generate import label_reads
     from vllm.entrypoints.generate.beam_search import online
     from vllm.entrypoints.launchers import app as app_module
     from vllm.entrypoints.launchers.api_server import entry
@@ -235,6 +236,7 @@ def _frontend(run: dict) -> None:
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
     online.BeamSearchOnlineMixin.beam_search = _no_beam_search
+    label_reads.merge_async_iterators = _no_label_read
 
 
 def _answered(call):
@@ -404,6 +406,14 @@ def _no_beam_search(self, *args, **kwargs) -> None:
     raise ValueError(
         "use_beam_search: the simulated worker returns one token a row and no "
         "other to search over, so send the request without it"
+    )
+
+
+def _no_label_read(*args) -> None:
+    raise ValueError(
+        "/generative_scoring, /v1/decisions, /v1/systemone: each reads the logprobs "
+        "of labels and the simulated worker returns none, so send a chat or "
+        "completion request"
     )
 
 
