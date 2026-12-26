@@ -89,11 +89,9 @@ platform, and by name each server argument off its default, `--dtype` or
 readings alone, which the key does not state: `--mem-fraction-static` is one, so one
 entry serves every fraction. The servers of a prefill-decode run take the entries of
 their widths. The key also states each environment variable that sizes what torch's
-allocator or RCCL holds on the device, `PYTORCH_CUDA_ALLOC_CONF` or `NCCL_BUFFSIZE` for
-example, off its default or off the image's `NCCL_MIN_NCHANNELS=112`: `SIZING` of
-`compass/cost/measure.py` lists them. It states no other: measure with the environment
-the run stands for, SGLang's own variables included, and with no `~/.rccl.conf` or
-`/etc/rccl.conf` the run lacks.
+allocator or RCCL holds on the device, off its default or the image's value: `SIZING` of
+`compass/cost/measure.py`. It states no other: measure with the environment and the
+`rccl.conf` the run stands for, SGLang's own variables included.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
