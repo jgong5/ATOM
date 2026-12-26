@@ -1883,6 +1883,11 @@ GENERATION_PATHS = frozenset(
         "/v1/messages",
         "/v1/responses",
         "/generate",
+        "/invocations",
+        "/api/chat",
+        "/api/generate",
+        # SGLang reads its Vertex AI route from the same variable.
+        os.environ.get("AIP_PREDICT_ROUTE", "/vertex_generate"),
     )
 )
 #: The order released requests take their turns in (`HttpChannel`): ``body``,
