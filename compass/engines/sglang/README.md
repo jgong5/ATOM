@@ -138,7 +138,8 @@ The logprobs of an output are stand-ins, as its tokens are: each token has logpr
 request asks for. Behind P/D the first token's list of top tokens is not empty: the
 decode server fills it from its transfer buffer, with token 0 at logprob 0.0.
 A request with a `beam_width` above 1, which would search over those lists, is
-refused with HTTP 400, and the server keeps serving.
+refused with HTTP 400, and the server keeps serving. If it asks for a stream, it gets
+HTTP 200, then one abort event with status 400.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the
