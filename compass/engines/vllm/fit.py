@@ -4,11 +4,11 @@
 """Fit vLLM's step law and host law from recorded serves.
 
     python -m compass.engines.vllm.fit RECORD [RECORD ...] --out LAWS \\
-        [--operators FILE]
+        --operators FILE
 
 RECORD is a directory `compass.engines.vllm.record` wrote. FILE is what
 `compass.engines.vllm.operators` wrote on the same card and start: the seconds of
-attention and of the matrix products, which a record of a step with a prompt needs.
+attention and of the matrix products, and the counts of the model and card.
 LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
@@ -82,12 +82,10 @@ def _fixed(node: dict) -> dict:
     return {**node, "cards": cards}
 
 
-def _form(path: Path | None, records: Mapping[str, dict]) -> tuple[dict, dict]:
-    """The options `fitting.fit` takes, with the operators in the file `path` if one
-    is named, and what else that file states; refused where they were timed at another
+def _form(path: Path, records: Mapping[str, dict]) -> tuple[dict, dict]:
+    """The options `fitting.fit` takes, with the operators in the file `path`,
+    and what else that file states; refused where they were timed at another
     start than the first of `records`, or on another node or card."""
-    if path is None:
-        return FORM, {}
     told = json_file.read_json(path)
     form = FORM | {"operators": told.pop("operators")}
     name, record = next(iter(records.items()))
@@ -325,7 +323,11 @@ def main(argv=None) -> None:
     p.add_argument("records", nargs="+", type=Path, metavar="RECORD")
     p.add_argument("--out", required=True, type=Path, help="a new directory")
     p.add_argument(
-        "--operators", type=Path, metavar="FILE", help="the operators' seconds"
+        "--operators",
+        required=True,
+        type=Path,
+        metavar="FILE",
+        help="the operators' seconds",
     )
     args = p.parse_args(argv)
     if args.out.exists():
@@ -368,7 +370,7 @@ def main(argv=None) -> None:
             left.append(f"{why} | {_told(s, step['elapsed_s'], _priced(law, s))}")
     keys = next(iter(records.values()))["keys"]
     law |= {"vllm_key": keys[Kind.STEP_LINEAR_LAW.value], "node": node}
-    law |= {"operators_run": timed} if timed else {}
+    law["operators_run"] = timed
     law["settings"] = {name: r["settings"] for name, r in records.items()}
     whole = {k: c for k, c in host.items() if len(c) == len(SEGMENTS)}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}

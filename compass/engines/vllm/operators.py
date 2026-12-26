@@ -249,6 +249,7 @@ def main(argv=None) -> None:
         **keyed_platform(Kind.STEP_LINEAR_LAW, platform),
     }
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
+    operators["kv_heads"] = config["num_key_value_heads"]
     operators["products_s"] = [by_rows[n] for n in calls]
     Operators(operators)  # refuses what no law could hold
     held = {

@@ -14,14 +14,16 @@ An engine that runs every step eagerly and batches prefill and decode rows in
 one, as vLLM does, has a law of the mixed form:
 
     prefill or mixed:         [1, rows, attention, products]
-    decode, `EAGER`:          [1, rows, Sum N_KV], up to `SPLIT_ROWS` rows
+    decode, `EAGER`:          [1, rows, engine_context], up to `SPLIT_ROWS` rows
     decode, `EAGER_WIDE`:     the same, above `SPLIT_ROWS` rows
 
 The first one's `rows` are every request's tokens; `attention` and `products` are
 the seconds of all layers' attention and matrix products, each timed alone, which
 the vector states under `operators` (`Operators`). One vector prices prefill and
 mixed steps, as one attention launch takes the rows of both; a prefill price and
-a decode price added would charge the body's fixed cost twice. Each vector states
+a decode price added would charge the body's fixed cost twice. `engine_context` is
+the context the card's busiest engine reads (`engine_context`), and a vector over it
+states the model's KV heads and the card's engines under `grid`. Each vector states
 `long_context`, whether the steps it was fitted on hold a row of more than
 `LONG_CONTEXT` tokens of context, where vLLM runs another attention kernel: a step
 on the other side counts as outside the vector's hulls.
@@ -340,6 +342,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
               "long_context": false,  # a vector of the mixed form only
               "operators": {...},  # the mixed form's prefill vector only (`Operators`)
+              "grid": [kv_heads, engines],  # its decode vectors only (`engine_context`)
               "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
               "eager": VECTOR,  # a prefill vector with its "buckets" only, optional
               "declared": "<where it was fitted>",  # optional
@@ -361,7 +364,7 @@ from __future__ import annotations
 import copy
 import functools
 import heapq
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 
 from compass.cost import features as step_features
 from compass.cost.base import CostBackend, Granularity
@@ -488,7 +491,7 @@ EAGER_WIDE = "eager_wide"
 #: layer runs a general matrix multiply.
 SPLIT_ROWS = 5
 #: A mixed-form decode vector's features, where a capture rung's are `DECODE`.
-EAGER_DECODE = ("step", "rows", "context")
+EAGER_DECODE = ("step", "rows", "engine_context")
 #: The longest context, in tokens, vLLM's custom paged attention kernel takes.
 LONG_CONTEXT = 131072
 SOURCE = "step-linear"
@@ -541,6 +544,8 @@ def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
 #: The query tokens a work group of vLLM's prefill attention kernel computes, and
 #: the cached tokens one turn of its loop over a prompt's cache reads.
 TILE, TURN = 128, 32
+#: The tokens of one row's context a work group of its decode attention kernel reads.
+PARTITION = 256
 
 
 @functools.lru_cache(maxsize=KEPT)
@@ -587,6 +592,28 @@ def attention_s(
     return launch + end
 
 
+def engine_context(contexts: Sequence[int], kv_heads: int, engines: int) -> float:
+    """The tokens of context the busiest of a card's `engines` reads in vLLM's decode
+    attention kernel over rows at `contexts`, in their launch's order, times
+    `engines`, for one KV head: Sum N_KV where the engines share them evenly.
+
+    The launch has a work group per row, `PARTITION` tokens of the longest context and
+    KV head, the rows varying fastest, and the groups go to the engines in turn."""
+    rows, load = len(contexts), [0] * engines
+    for row, context in enumerate(contexts):
+        whole, rest = divmod(context, PARTITION)
+        for part in range(min(whole, engines)):
+            turns = -(-(whole - part) // engines)
+            load[(row + rows * part) % engines] += turns * PARTITION
+        load[(row + rows * whole) % engines] += rest
+    head = rows * -(-max(contexts) // PARTITION)  # the groups of one KV head
+    busiest = max(
+        sum(load[(engine - head * i) % engines] for i in range(kv_heads))
+        for engine in range(engines)
+    )
+    return busiest * engines / kv_heads
+
+
 class Operators:
     """The seconds a step's attention and matrix products take, from their times
     alone on one card, as `compass.engines.vllm.operators` writes them.
@@ -594,9 +621,10 @@ class Operators:
     `attention_s` states `COSTS`: a launch's own seconds, a work group's, one's for
     each of its own tiles and each cached tile it reads, and one's that returns at
     once. `products_s` lists a layer's products' seconds at each row count from 1.
-    `layers`, `heads` and the card's `dies`, `engines` and `units` are counts."""
+    The rest are `COUNTS`, of the model and of the card (`attention_s`). `grid` is what
+    `engine_context` takes of them."""
 
-    COUNTS = ("layers", "heads", "dies", "engines", "units")
+    COUNTS = ("layers", "heads", "kv_heads", "dies", "engines", "units")
     COSTS = ("launch", "group", "own_tile", "cached_tile", "returning_group")
 
     def __init__(self, spec: Mapping) -> None:
@@ -611,7 +639,8 @@ class Operators:
             )
         if not all(finite(s) and s >= 0 for s in (*costs.values(), *self.products)):
             raise ValueError("the operators state a time that is no duration")
-        self.layers, self.heads, *card = (spec[name] for name in self.COUNTS)
+        self.layers, self.heads, kv, *card = (spec[name] for name in self.COUNTS)
+        self.grid = (kv, card[0] * card[1])
         self.card, self.costs = tuple(card), tuple(costs[c] for c in self.COSTS)
 
     def seconds(self, requests) -> tuple[float, float]:
@@ -787,6 +816,14 @@ class _Vector:
                     "and matrix products alone"
                 )
             self.operators = Operators(spec["operators"])
+        self.grid = None
+        if "engine_context" in features:
+            self.grid = spec.get("grid") or ()
+            if [type(n) is int and n > 0 for n in self.grid] != [True, True]:
+                raise ValueError(
+                    f"the {name} vector states its grid as {spec.get('grid')!r}, not "
+                    "the model's KV heads and the card's engines"
+                )
         self.eager = None
         self.verdicts, self.kept = _Kept(), _Kept()
 
@@ -1573,7 +1610,8 @@ class StepLinearBackend(CostBackend):
                 )
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if law.by_rows:
-                counts = (1, len(decode), sum_context(decode))
+                contexts = [r.context_tokens for r in decode]
+                counts = (1, len(decode), engine_context(contexts, *vector.grid))
             if "row_padding" in vector.features:
                 counts += (row_padding(decode),)
             if "padded" in vector.features:

@@ -411,6 +411,7 @@ from compass.pricing.step.step_linear import (
     decode_key,
     dummy_view,
     eager_dummy,
+    engine_context,
     gather_column,
     graph_columns,
     hull_axes,
@@ -1340,7 +1341,10 @@ def _features(
                 key = decode_key(view.graph_rows, route, n)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if form == MIXED_FORM:
-                    counts = (1, n, sum_context(view.decode))
+                    # Without `operators`, as `_prefill_counts` has it.
+                    contexts = [r.context_tokens for r in view.decode]
+                    grid = cols and cols["operators"].grid
+                    counts = (1, n, *([engine_context(contexts, *grid)] if grid else ()))
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
                 if cols and cols.get("padded"):
@@ -4020,18 +4024,18 @@ def _mixed_sides(samples, options, draft: bool) -> dict[str, bool]:
     """Per vector of the mixed form (`_vector_of`), whether the steps of `samples`
     it is fitted on hold a row past `LONG_CONTEXT`, which the vector states as
     its `long_context`; refused where some do and some do not, as they ran two
-    attention kernels, and with an option or a draft the form does not take, or a
-    prefill row and no `operators`."""
+    attention kernels, and with an option or a draft the form does not take, or no
+    `operators`."""
     taken = ("form", "dp", "operators")
     other = [k for k, v in (options or {}).items() if v and k not in taken]
     if _options(options)[1] > 1 or draft or any(_drafted(s) for s in samples):
         other.append("a data-parallel group or a draft")
     if other:
         raise ValueError(f"the mixed form does not take {', '.join(other)}")
-    if not options.get("operators") and any(s.view.prefill for s in samples):
+    if not options.get("operators"):
         raise ValueError(
-            "the mixed form prices a step with a prompt from its attention and matrix "
-            "products timed alone, and no operators are given"
+            "the mixed form prices a step from its attention and matrix products "
+            "timed alone and the card's counts, and no operators are given"
         )
     sides = {}
     for s in samples:
@@ -4074,7 +4078,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
     (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what its
-    prefill vector states under that name (`step_linear.Operators`).
+    prefill vector states under that name (`step_linear.Operators`), and its decode
+    vectors' `grid`.
     """
     from scipy.spatial import QhullError
 
@@ -4383,6 +4388,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             }
             if sides:
                 vector["long_context"] = sides[k if k == "prefill" else f"decode {k}"]
+            if "engine_context" in features:
+                vector["grid"] = list(cols["operators"].grid)
             if max(map(len, steps)) > 1:
                 vector["fit"]["all_rows"] = solved["all_rows"]
                 vector["fit"]["passes"] = solved["passes"]

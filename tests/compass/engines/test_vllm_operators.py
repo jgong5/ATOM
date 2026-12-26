@@ -65,6 +65,7 @@ def test_the_costs_come_back_from_launches_priced_at_them():
 
 def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
     held = {"layers": 36, "heads": 32, "dies": 4, "engines": 4, "units": 5}
+    held["kv_heads"] = 8
     held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
     held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
     # (query, context): a cached prompt, a longer one and three rows of one token.

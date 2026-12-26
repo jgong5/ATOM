@@ -10,6 +10,8 @@ backend prices steps the fit did not see from the law it wrote.
 """
 
 import copy
+import dataclasses
+import itertools
 import math
 
 import numpy as np
@@ -25,8 +27,8 @@ from compass.pricing.step.step_linear_fit import fit, mark_held_out
 
 #: Seconds per unit of each feature, by the vector that prices it.
 PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
-NARROW = {"step": 6e-3, "rows": 2e-4, "context": 5e-8}
-WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8}
+NARROW = {"step": 6e-3, "rows": 2e-4, "engine_context": 5e-8}
+WIDE = {"step": 8e-3, "rows": 4e-5, "engine_context": 7e-8}
 COSTS = {
     "launch": 1e-4,
     "group": 1e-5,
@@ -50,7 +52,7 @@ def _seconds(chunks, contexts) -> float:
     n, held = len(contexts), sum(contexts)
     if not chunks:
         c = NARROW if n <= 5 else WIDE
-        return c["step"] + c["rows"] * n + c["context"] * held
+        return c["step"] + c["rows"] * n + c["engine_context"] * held
     tiles = max(math.ceil(q / 128) for q, _ in chunks)
     attention = COSTS["launch"] + tiles * n * COSTS["returning_group"]
     for q, cached in chunks:
@@ -116,6 +118,33 @@ def test_the_fit_finds_the_known_coefficients_and_prices_each_kind_of_step(law):
         seconds, source = _price(law, *step)
         assert seconds == pytest.approx(_seconds(*step), rel=1e-6), name
         assert source == SOURCE, name
+
+
+def test_a_decode_step_is_priced_by_its_busiest_engines_context():
+    def held(contexts):  # group by group, on a card of 16 engines under 3 KV heads
+        load, parts = [0] * 16, range(math.ceil(max(contexts) / 256))
+        for i, (_, part, c) in enumerate(itertools.product(range(3), parts, contexts)):
+            load[i % 16] += min(max(c - 256 * part, 0), 256)
+        return max(load) * 16 / 3
+
+    def seconds(contexts):
+        return 8e-3 + 4e-5 * len(contexts) + 7e-8 * held(contexts)
+
+    steps = []
+    for s in _run(1, ("wide",), longest=6000):
+        contexts = [r.context_tokens for r in s.view.decode]
+        steps.append(dataclasses.replace(s, device_s=seconds(contexts)))
+    grid = {"kv_heads": 3, "dies": 4, "engines": 4}
+    law = fit(steps, {**FORM, "operators": OPERATORS | grid})[0]
+    vector = law["decode"]["eager_wide"]
+    assert vector["coefficients"] == pytest.approx(WIDE, rel=1e-6)
+    # 8 rows of 512 tokens: the 48 groups give each engine three, as the sum has it.
+    assert held([512] * 8) == 4096
+    for contexts in ([512] * 8, [300, 5000] * 6, [2000] * 11):
+        assert _price(law, [], contexts)[0] == pytest.approx(seconds(contexts))
+    del vector["grid"]
+    with pytest.raises(ValueError, match="states its grid as None"):
+        StepLinearLaw(law)
 
 
 def test_a_step_past_the_measured_range_is_marked_and_a_missing_kind_refused(law):
