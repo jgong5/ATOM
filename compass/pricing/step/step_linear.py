@@ -337,7 +337,6 @@ another over the fit to it.
 from __future__ import annotations
 
 import copy
-import math
 from collections.abc import Mapping
 
 from compass.cost import features as step_features
@@ -353,6 +352,7 @@ from compass.cost.cost import (
     idle_group_dummy,
 )
 from compass.cost.hull import Hull
+from compass.cost.json_file import finite
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import (
@@ -520,7 +520,7 @@ class _Vector:
                 f"and its features are {list(features)}"
             )
         for feature, value in coefficients.items():
-            if not math.isfinite(value) or value < 0.0:
+            if not finite(value) or value < 0.0:
                 raise ValueError(
                     f"the {name} vector's {feature} coefficient is {value}; a term "
                     "is a non-negative duration"
@@ -1072,7 +1072,8 @@ class StepLinearLaw:
         if idle is not None and (
             isinstance(idle, bool)
             or not isinstance(idle, (int, float))
-            or not 0.0 < idle < math.inf
+            or not finite(idle)
+            or idle <= 0.0
         ):
             raise ValueError(
                 f"the law's {IDLE_GROUP} is {idle!r}; it is an idle DP group's "

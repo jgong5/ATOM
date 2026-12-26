@@ -704,6 +704,19 @@ def test_a_store_model_benched_at_another_chunk_is_refused():
 
 
 @pytest.mark.parametrize(
+    "value, said",
+    [(math.inf, "finite"), (math.nan, "finite"), (0, "positive"), (-1, "positive")],
+)
+def test_a_store_model_s_chunk_not_finite_or_positive_is_refused_by_name(value, said):
+    doc = copy.deepcopy(PARAMS_DOC)
+    doc["store"]["models"]["dsv41"]["chunk_bytes"] = value
+    with pytest.raises(FabricRefusal, match=f"'dsv41': chunk_bytes must be {said}"):
+        Params.from_mapping(doc).store_model(
+            "dsv41", 422400 if said == "finite" else value
+        )
+
+
+@pytest.mark.parametrize(
     "table, field",
     [
         (lambda d: d["link"]["solo_ratio"], "own_nic"),

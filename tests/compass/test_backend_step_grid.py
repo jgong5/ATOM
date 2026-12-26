@@ -578,6 +578,19 @@ def _edited(edit, mode="eager"):
             "takes nan, which is not a positive duration",
         ),
         (
+            _edited(lambda m: m["decode"]["points"][0].update(time=10**400)),
+            "takes inf, which is not a positive duration",
+        ),
+        (
+            _edited(
+                lambda m: m["decode"].update(
+                    alpha={"32": {"intercept": 10**400, "ratio": 0, "spread": 0}}
+                ),
+                mode="replay",
+            ),
+            "alpha .* is for rung 32, .* or is not finite",
+        ),
+        (
             _edited(lambda m: m["decode"]["points"][0].update(repeats=0)),
             "records no statistic and repeat count",
         ),
@@ -613,6 +626,8 @@ def _edited(edit, mode="eager"):
         "twice",
         "zero",
         "nan",
+        "past-a-float",
+        "alpha-past-a-float",
         "repeats",
         "statistic",
         "rung",

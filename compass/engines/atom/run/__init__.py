@@ -1265,6 +1265,12 @@ def _check_host(path, host: dict) -> None:
             f"{LAUNCH_POOL}, the send-pool term COMPASS_HOST_LAUNCH_POOL=1 prices, "
             f"and {' and '.join(RETIRED_HOST_TERMS)}, which nothing prices"
         )
+    for field, value in host.items():
+        if _past_float(value):
+            raise ValueError(
+                f"{path}: host's {field} is {value!r}; it holds an integer too large "
+                "for a float"
+            )
     if LAUNCH_POOL in host:
         try:
             launch_pool_entry(host[LAUNCH_POOL])
@@ -1358,6 +1364,16 @@ def _check_host(path, host: dict) -> None:
             f"{path}: host's {' and '.join(idle)} is {idle!r}; {IDLE_GROUP_PERIOD} "
             f"and {DP_WAKE} each take a non-negative number of seconds"
         )
+
+
+def _past_float(value) -> bool:
+    """Whether `value` is, or as a list or mapping holds, an integer too large
+    for a float."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return any(map(_past_float, value))
+    return isinstance(value, int) and not finite(value)
 
 
 def _rate(term, kind: str) -> bool:
