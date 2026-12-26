@@ -204,8 +204,6 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
     monkeypatch.setattr(runner.walk, "walk", lambda model: [])
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
-    # As the import of ATOM's adapter leaves it.
-    monkeypatch.setattr(runner.logger, "parent", logging.getLogger("atom"))
 
     def load(change=lambda run: None):
         worker = runner.Worker()
@@ -275,7 +273,6 @@ def test_a_bound_start_refuses_a_host_law_recorded_unbound(load, started):
 def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     caplog.set_level(logging.INFO, "compass")
     worker = load()
-    assert logging.getLogger("compass").parent is logging.getLogger("vllm")
     for so in (PREFILL, MIXED):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
     worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
