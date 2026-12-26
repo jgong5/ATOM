@@ -413,8 +413,9 @@ def test_the_loop_runs_a_round_at_its_boundary_and_none_that_would_evict_nothing
         (["--rpc_thread_num=0"], "no positive --rpc_thread_num"),
         (["--eviction_ratio=0.05"], "no positive --rpc_thread_num"),
         (["--rpc_thread_num=32", "--eviction_ratio=2"], "eviction_ratio"),
+        (["--rpc_thread_num=32", f"--default_kv_lease_ttl={10**400}"], "lease_ttl"),
     ],
-    ids=["offload", "handler-threads", "soft-pin", "zero", "none", "ratio"],
+    ids=["offload", "handler-threads", "soft-pin", "zero", "none", "ratio", "ttl"],
 )
 def test_a_master_flag_it_neither_models_nor_accepts_is_refused_by_name(flags, refusal):
     with pytest.raises(MooncakeStoreRefusal, match=refusal):
@@ -454,8 +455,9 @@ def test_the_v41_flash_pd_recipe_s_master_is_taken_once_it_states_its_width():
         ({"protocol": "nvlink"}, "protocol is 'nvlink'"),
         ({"writers": 1}, "unknown writers"),
         ({"master": None}, "lacks master"),
+        ({"store_s": [0, 10**400]}, "store_s is"),
     ],
-    ids=["no-hop", "no-capacity", "protocol", "unknown", "no-master"],
+    ids=["no-hop", "no-capacity", "protocol", "unknown", "no-master", "past-a-float"],
 )
 def test_an_entry_the_lp_cannot_read_is_refused_by_name(changed, refusal):
     entry = _entry(**changed)
