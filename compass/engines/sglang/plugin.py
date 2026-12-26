@@ -302,7 +302,7 @@ def check_server(run: dict, server_args) -> None:
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
     from compass.cost.registry import priced_key
-    from compass.engines.sglang.memory import rank_readings
+    from compass.engines.sglang.memory import environment, rank_readings
     from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
@@ -317,16 +317,26 @@ def check_server(run: dict, server_args) -> None:
             )
         )
     drafter = get_spec().speculative_algorithm
+    tokenizers = get_serving().tokenizer_worker_num
+    detokenizers = get_serving().detokenizer_worker_num
     for flag, value, on in (
         ("--pp-size", p.pp_size, p.pp_size != 1),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
+        ("--tokenizer-worker-num", tokenizers, tokenizers != 1),
+        ("--detokenizer-worker-num", detokenizers, detokenizers != 1),
     ):
         if on:
             raise ValueError(
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
-                "pipeline stage, with no attention DP and no drafter"
+                "pipeline stage, with no attention DP and no drafter, behind one "
+                "tokenizer and one detokenizer process"
             )
+    if moved := environment(envs):
+        raise ValueError(
+            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
+            "and memory are the image's: start SGLang with it as the image has it"
+        )
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "

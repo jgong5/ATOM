@@ -89,7 +89,7 @@ platform, and by name each server argument off its default, `--dtype` or
 readings alone, which the key does not state: `--mem-fraction-static` is one, so one
 entry serves every fraction. The servers of a prefill-decode run take the entries of
 their widths. The key states no environment variable: measure with the environment the
-run stands for, `PYTORCH_CUDA_ALLOC_CONF` and SGLang's own variables included.
+run stands for: its `PYTORCH_CUDA_ALLOC_CONF`, and SGLang's own variables as its image's.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
@@ -97,7 +97,10 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 
 ## The simulated serve
 
+A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
+has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
+`--tokenizer-worker-num`, `--detokenizer-worker-num` or
 `--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
 and `--enable-two-batch-overlap`, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
