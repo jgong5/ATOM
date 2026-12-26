@@ -242,6 +242,7 @@ def test_a_decode_side_that_offloads_nothing_takes_the_run_file_s_entry():
     [
         ("chunk_bytes", CHUNKS[1:]),  # not one a rank
         ("chunk_bytes", [*CHUNKS[1:], 0]),
+        pytest.param("chunk_bytes", [*CHUNKS[1:], 10**400], id="past-a-float"),
         ("store_s", STORE[1:]),
         ("lookup_s", STORE),  # the scheduler's lookup, not a rank's
     ],

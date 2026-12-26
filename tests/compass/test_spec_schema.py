@@ -41,6 +41,7 @@ its own sentence and to deny the other's.
 
 import ast
 import copy
+import math
 import pathlib
 import sys
 
@@ -48,7 +49,7 @@ import pytest
 
 from compass.cost import spec as spec_package
 from compass.cost.spec import MachineSpec, SpecRefusal
-from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind
+from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind, check
 from compass.cost.spec.rules import DEPLOYMENT_OWNED, Rule
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -829,6 +830,24 @@ def test_a_value_the_schema_cannot_hold_is_refused(path, value):
         MachineSpec.from_mapping(edited)
 
 
+def test_an_integer_past_the_largest_float_is_refused_naming_its_field():
+    curve = "device.memory.bandwidth_curve"
+    cases = {
+        curve + "[0][0]": written(curve, [[10**400, 1.0]]),
+        curve + "[0][1]": written(curve, [[1, 10**400]]),
+        TWIN: written(TWIN, 10**400),
+    }
+    for field in SCHEMA:
+        if field.kind in (Kind.COUNT, Kind.BYTES, Kind.QUANTITY):
+            with pytest.raises(SpecRefusal, match=f"`{field.path}` holds 1000"):
+                check(field, 10**400, field.path)
+    for named, edited in cases.items():
+        what = refusal_from(edited).what
+        assert f"`{named}` holds 1000" in what and "a number a float can hold" in what
+    for value in (math.inf, math.nan, 5):  # kept as stated
+        assert MachineSpec.from_mapping(written(TWIN, value)).value(TWIN) is value
+
+
 def test_a_block_written_as_a_scalar_is_refused():
     edited = document()
     edited["device"]["memory"] = 288.0e9
@@ -909,12 +928,15 @@ def test_the_package_imports_only_the_standard_library_it_names(module):
         "enum",
         "hashlib",
         "json",
+        "lzma",
+        "math",
         "pathlib",
+        "sys",
         "typing",
     }
-    # `Refusal`, the base every layer's refusals subclass. A named module is
-    # read in turn, so its own imports are held to the same list.
-    named = {"compass.cost.refusal"}
+    # `Refusal`, the base every layer's refusals subclass, and `finite`. A named
+    # module is read in turn, so its own imports are held to the same list.
+    named = {"compass.cost.refusal", "compass.cost.json_file"}
     files = [module]
     roots = []
     for path in files:

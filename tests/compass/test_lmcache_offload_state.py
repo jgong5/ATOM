@@ -326,6 +326,8 @@ def test_an_entry_states_every_state_field_or_none():
         check_entry(_entry(state_bytes=2**21))
     with pytest.raises(ValueError, match="state_bytes is 1.5, not a positive int"):
         check_entry(_entry(state_bytes=1.5, state_store_s=0.5, state_load_s=0.05))
+    with pytest.raises(ValueError, match="state_bytes is 10+, not a positive int"):
+        check_entry(_entry(state_bytes=10**400, state_store_s=0.5, state_load_s=0.05))
     with pytest.raises(ValueError, match=r"state_load_s is \[0.05, 0.0\], not"):
         check_entry(_entry(state_bytes=4, state_store_s=0.5, state_load_s=[0.05, 0.0]))
     with pytest.raises(ValueError, match="has unknown state_lanes"):
