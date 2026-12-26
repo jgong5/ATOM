@@ -5,6 +5,7 @@ export, its SLO mark, the frontier and the result table, recommending none.
 Each run's client export is `test_validate_curves`' `RECORDS`, every time
 scaled by the run's ``scale`` (`_run`, `_deployment`), with
 ``usage_prompt_cache_read_tokens`` added to each record unless a test says
+otherwise, and its aiperf export states `AIPERF` unless a test says
 otherwise. At scale 1 its profiling records serve `TOKENS` tokens over 11.65 s
 at p90 interactivity `I` and p90 TTFT `TTFT`; their p90 end-to-end latency is
 `E2E`, worked by hand below.
@@ -19,6 +20,7 @@ from types import SimpleNamespace
 
 import platforms
 import pytest
+from test_advice_cell import AIPERF
 from test_advice_check import NETWORK, resolved, starts
 from test_advice_reuse import law, law_file
 from test_advice_simulate import searched, simulating, stubbed  # noqa: F401
@@ -28,7 +30,7 @@ from test_run_step_grid import DOCUMENT
 from test_validate_curves import INFERENCEX, _deployment, _run
 
 from compass.cost.cost import GROUPS
-from compass.cost.records import SIDE_LAW
+from compass.cost.records import EXPORT, SIDE_LAW
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import lacking
 from compass.tools import cli
@@ -64,12 +66,21 @@ LAW = "/laws/law.json"
 
 
 def made(
-    d, concurrency, scale=1.0, tp=1, sides=None, cached=True, itl=True, summary=SUMMARY
+    d,
+    concurrency,
+    scale=1.0,
+    tp=1,
+    sides=None,
+    cached=True,
+    itl=True,
+    summary=SUMMARY,
+    client=AIPERF,
 ):
     """A simulated run of the export at `scale` at `d`, on `tp` GPUs or a
     deployment's (tensor parallel, data parallel) `sides`, its run summary
     `summary` where given; every record states its cached tokens if `cached`,
-    and none its inter-token latency unless `itl`."""
+    and none its inter-token latency unless `itl`; its aiperf export states
+    the aiperf version `client`, none where None."""
     if sides:
         _deployment(d, concurrency, scale, server=False, **sides)
     else:
@@ -83,6 +94,8 @@ def made(
         if not itl:
             r["metrics"].pop("inter_token_latency", None)
     (d / curves.RECORDS).write_text("".join(json.dumps(r) + "\n" for r in records))
+    stated = {"aiperf_version": client} if client else {}
+    (d / EXPORT).write_text(json.dumps({"schema_version": "1.4"} | stated))
     if summary:
         (d / "summary.json").write_text(json.dumps(summary))
     return d
@@ -179,6 +192,32 @@ def test_inferencex_metrics_are_curves_and_the_search_s_own_come_from_the_same_e
     # A record that states no cached tokens: the computed throughput has no value.
     assert held["n-c4"]["computed throughput per GPU"] is None
     assert held["n-c4"]["throughput per GPU"] == held["a-c4"]["throughput per GPU"]
+
+
+def test_a_row_keeps_the_aiperf_version_its_export_states_and_reads_it_again(
+    tmp_path,
+):
+    configs = {"a": {}, "b": {}, "n": {}}
+    given = {"a-c4": {}, "b-c4": {"client": "0.12.0"}, "n-c4": {"client": None}}
+
+    held = rows(search(tmp_path, configs, [4], given, {}))
+
+    stated = {"a-c4": AIPERF, "b-c4": "0.12.0", "n-c4": None}
+    assert {p: r["client"] for p, r in held.items()} == stated
+    # A row written with no client field: read again from its run's export.
+    unwritten = {
+        p: {k: v for k, v in r.items() if k != "client"} for p, r in held.items()
+    }
+    assert {p: results.client(r) for p, r in unwritten.items()} == stated
+    # A seeded point: its seeds' client where they state one, else none.
+    runs = {p: results._measured(tmp_path / "out" / "runs" / p) for p in stated}
+    for p, r in runs.items():
+        r["run"] = str(tmp_path / "out" / "runs" / p)
+    same = results._pooled({0: runs["a-c4"], 1: runs["a-c4"]})
+    apart = results._pooled({0: runs["a-c4"], 1: runs["b-c4"]})
+    assert (same["client"], apart["client"]) == (AIPERF, None)
+    assert results.client({"run": None} | same) == AIPERF
+    assert results.client({"run": None} | apart) is None
 
 
 #: The points: (throughput per GPU, p90 interactivity) at scale s on tp GPUs

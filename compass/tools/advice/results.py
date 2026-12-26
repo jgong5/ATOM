@@ -12,7 +12,9 @@ it; and the p90 end-to-end latency, of ``request_latency``. Its run summary
 gives the pricing-method shares of its predicted seconds under
 `backends.cost.GROUPS`, its steps a law extrapolated as a share of its steps,
 and whether it is a coverage report. No search point is graded: one with a
-refusal is a coverage report, every other ungraded.
+refusal is a coverage report, every other ungraded. Its row keeps its client,
+the aiperf version its aiperf export states (`client`), None where it states
+none.
 
 - The SLO mark of a point with metrics: "met" when it meets SPACE's SLO, p90
   interactivity at least ``min_interactivity_p90`` and p90 TTFT at most
@@ -70,9 +72,10 @@ recommendation or a runner-up.
 
 `cells` does so for a budget space's cells, each its `size.Cell`: its
 record, no metric, in `SIZING` by concurrency; its lines, its levels or none
-within 1 + s, the margins in force, below `bounds.BOUNDED_FROM` that no
-bound skips, its pairs' inputs and judged
-deployments, its rounds, each simulated deployment with its layouts, counts,
+within 1 + s, the margins in force with their client, below
+`bounds.BOUNDED_FROM`, or where a simulated point's client is not the
+margins', that no bound skips (`size.Cell.unbound`), its pairs' inputs and
+judged deployments, its rounds, each simulated deployment with its layouts, counts,
 GPUs of the budget, placement and checks, joined by its point's name with
 its row's metrics and SLO mark, B* with its throughput per GPU read from its
 row, each level its closed-loop bound skipped with its inputs, each bound a
@@ -81,16 +84,16 @@ was not simulated, a bounded one with its estimate, and where the walk
 stopped at the ceiling, each open deployment by its bound, highest first,
 then each level's simulated points, how many met and how many are open. With
 the pairs lacking a law bounded (`Lacking`), each layout lacking a law is
-open, its highest bound above B* or its cell below `bounds.BOUNDED_FROM`,
-with its pair's commands, highest bound
+open, its highest bound above B* or no bound holding in its cell, with its
+pair's commands, highest bound
 first; with no bound, a pair of it having no start on the step roofline; or
 bounded out, with the deployment holding its highest bound; or past 1 + s,
 with its least binding ratio; each in the record too. Last, among the
 simulated points meeting the SLO with no refusal, the one with the most
 throughput per GPU, every one tied named, or, where none meets it, the one
 with no refusal with the lowest TTFT p90. A cell's outcomes, whether each
-simulated point met the SLO with no refusal and its throughput per GPU, are
-read from the rows (`outcomes`).
+simulated point met the SLO with no refusal, its throughput per GPU and its
+client, are read from the rows (`outcomes`).
 """
 
 import json
@@ -103,6 +106,7 @@ from compass.cost.cost import GROUPS
 from compass.cost.json_file import read_json, read_jsonl
 from compass.cost.records import (
     BORROWED,
+    EXPORT,
     RUN_FILE,
     SIDE_LAW,
     _candidate,
@@ -267,12 +271,13 @@ def sizing(searches: dict, written: dict, out: Path) -> list[str]:
 def outcomes(written: dict, cell) -> dict:
     """Each deployment the budget `cell` planned whose row in the results
     `written` has an SLO mark, by ``(pair, (x, y))``: whether it met the SLO
-    with no refusal, and its throughput per GPU."""
+    with no refusal, its throughput per GPU, and its client."""
     rows, held = {r["point"]: r for r in written["rows"]}, {}
     for key in cell.planned():
         r = rows[cell.named(key)]
         if r["slo_met"] is not None:
-            held[key] = (r["slo_met"] and not r["refusal"], r["throughput per GPU"])
+            met = r["slo_met"] and not r["refusal"]
+            held[key] = (met, r["throughput per GPU"], r["client"])
     return held
 
 
@@ -317,7 +322,7 @@ def cells(searched: dict, written: dict, out: Path, lacking=None) -> list[str]:
             )
         if lack:
             star = (rows[best]["throughput per GPU"] or 0.0) if best else None
-            record["lacking"] = _unlaid(lack, best, star)
+            record["lacking"] = _unlaid(lack, best, star, got)
             if lack.cell:
                 record["lacking_pairs"] = {
                     pair: search.record() for pair, search in lack.cell.searches.items()
@@ -328,7 +333,7 @@ def cells(searched: dict, written: dict, out: Path, lacking=None) -> list[str]:
                 _lowest([rows[one["point"]] for one in record.get("simulated", [])])
             )
         else:
-            meeting = {cell.named(k): t or 0.0 for k, (met, t) in got.items() if met}
+            meeting = {cell.named(k): o[1] or 0.0 for k, o in got.items() if o[0]}
             top = max(meeting.values())
             tied = [o for o in record["simulated"] if meeting.get(o["point"]) == top]
             said.append(_most(tied, rows, record["budget"]))
@@ -339,7 +344,8 @@ def cells(searched: dict, written: dict, out: Path, lacking=None) -> list[str]:
 def _walked(c: int, record: dict, rows: dict) -> list[str]:
     """A walked cell's lines from its `record`, its simulated deployments
     joined with their `rows`: its levels, or none within 1 + s; the margins
-    in force; its pairs' inputs and judged deployments; its rounds; each
+    in force, each with its client, and why no bound holds where none does;
+    its pairs' inputs and judged deployments; its rounds; each
     simulated deployment; B*; each level its closed-loop bound skips, with
     its inputs; each bound a simulated point passed; each deployment not
     simulated with why, a bounded one with its estimate; the ceiling
@@ -352,16 +358,19 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
         + (f"levels {levels}" if levels else f"no level, none within 1 + s, {s:.2f}"),
         "the margins in force:",
         *(
-            f"  {k} {m['value']:g}: worst {m['worst']}, {m['where']}; {m['source']}"
+            f"  {k} {m['value']:g}: worst {m['worst']}, {m['where']}; {m['source']};"
+            + (f" client aiperf {m['client']}" if m["client"] else " no client")
             for k, m in margins.items()
         ),
     ]
-    if not record["bounded"]:
+    neither = "neither the closed-loop nor the estimate's bound skips anything"
+    if c < bounds.BOUNDED_FROM:
         said.append(
             f"below c = {bounds.BOUNDED_FROM}, the least concurrency their margins"
-            " were measured at, neither the closed-loop nor the estimate's bound"
-            " skips anything"
+            f" were measured at, {neither}"
         )
+    elif unbound := record["unbound"]:
+        said.append(f"no bound {unbound}: {neither}")
     for pair, one in record["pairs"].items():
         said += [f"pair {pair}:", *(f"  {line}" for line in size.lines(one))]
     said.append("rounds:")
@@ -402,18 +411,18 @@ def _walked(c: int, record: dict, rows: dict) -> list[str]:
             estimate = f"; estimated {one['estimate']:,.0f} a GPU"
         said.append(f"  {_deployed(one, budget)}: {one['why']}{estimate}")
     if ceiling := record["ceiling"]:
-        said += _stopped(ceiling, record["best"], record["bounded"])
+        said += _stopped(ceiling, record["best"], record["unbound"])
     return said
 
 
-def _stopped(ceiling: dict, best: str | None, bounded: bool) -> list[str]:
+def _stopped(ceiling: dict, best: str | None, unbound: str | None) -> list[str]:
     """The lines of a walk stopped at its `ceiling`: each open deployment
-    with its bound, or its estimate in a cell not `bounded`, highest first,
-    then each level's simulated points, how many met, how many are open and
-    their range; `best`, B*'s point."""
-    each = "bound" if bounded else "estimate"
-    if not bounded:
-        held = f"no bound below c = {bounds.BOUNDED_FROM}, each with its estimate"
+    with its bound, or its estimate where no bound holds, why `unbound`
+    says, highest first, then each level's simulated points, how many met,
+    how many are open and their range; `best`, B*'s point."""
+    each = "estimate" if unbound else "bound"
+    if unbound:
+        held = f"no bound {unbound}, each with its estimate"
     elif best:
         held = f"each bound above B*, {best}'s"
     else:
@@ -437,16 +446,20 @@ def _stopped(ceiling: dict, best: str | None, bounded: bool) -> list[str]:
     return said
 
 
-def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
+def _unlaid(
+    lack: Lacking, best: str | None, star: float | None, outcomes=None
+) -> list[dict]:
     """Each layout lacking a law in `lack`, open while a deployment using it
     within the stability margin has its bound above B* `star`, `best`'s, or
     with no B*, with the deployment holding its highest bound and that pair's
     commands; else with a pair the step-roofline search did not start, no
     bound, with why; else bounded out, with that deployment and B*'s point;
     else past 1 + s, with its least binding ratio. Open first, highest bound
-    first, then no bound, bounded out and past 1 + s. In a cell not `bounded`
-    an open layout states no bound."""
+    first, then no bound, bounded out and past 1 + s. Where no bound holds,
+    below `bounds.BOUNDED_FROM` or under the walked cell's `outcomes`' clients
+    (`size.Cell.unbound`), an open layout states why, no bound."""
     cell, laid = lack.cell, {}
+    unbound = cell.unbound(outcomes or {}) if cell else None
     for pair, sides in lack.sides.items():
         for side, name in sides.items():
             laid.setdefault((side, name), []).append(pair)
@@ -457,12 +470,15 @@ def _unlaid(lack: Lacking, best: str | None, star: float | None) -> list[dict]:
         within = [k for k in keys if bounds.within(cell.bound(k).ratio, cell.margins)]
         top = max(within, key=lambda k: cell.bound(k).least, default=None)
         unstarted = {p: lack.unstarted[p] for p in pairs if p in lack.unstarted}
-        if top and (star is None or not cell.bounded or cell.bound(top).least > star):
+        if top and (star is None or unbound or cell.bound(top).least > star):
             state = lack.states[top[0]]
             made = state["made_by"] or state.get("resumed_by", []) or state["why"]
             one |= {"state": "open", "pair": top[0], "pair_state": state["state"]}
-            shown = _bounded(cell, top) if cell.bounded else {"point": cell.named(top)}
-            one |= shown | {"made_by": made}
+            if unbound:
+                one |= {"point": cell.named(top), "unbound": unbound}
+            else:
+                one |= _bounded(cell, top)
+            one |= {"made_by": made}
         elif unstarted:
             one |= {"state": "no bound", "unstarted": unstarted}
         elif top:
@@ -501,7 +517,7 @@ def _unlaid_lines(laid: list) -> list[str]:
             )
         if one["state"] == "open":
             if "bound" not in one:
-                at += f", no bound below c = {bounds.BOUNDED_FROM}, at {one['point']}"
+                at += f", no bound {one['unbound']}, at {one['point']}"
             said.append(f"{at}; its pair {one['pair']}, {one['pair_state']}:")
             said += [f"    {c}" for c in one["made_by"]]
         elif one["state"] == "no bound":
@@ -602,6 +618,7 @@ def _row(
         "laws": {side: v["run"] for side, v in laws.items() if "run" in v},
         "run": None,
         "seeds": None,
+        "client": None,
     }
     if (shape := candidates[configuration]["deployment"]) != "single":
         # A pd point sizing planned shows its counts; one refused, none.
@@ -694,7 +711,8 @@ def _pooled(measured: dict) -> dict:
     """A seeded point's fields from its runs' `measured` (`_measured`), by
     seed: each metric's, each method's share's and the extrapolated share's
     mean over the seeds, None where a seed has none; a coverage report where
-    a seed is one, its refusal each such seed's; and ``seeds``, `measured`."""
+    a seed is one, its refusal each such seed's; its client where every seed
+    states the same, else None; and ``seeds``, `measured`."""
     each = list(measured.values())
 
     def mean(values: list):
@@ -706,7 +724,9 @@ def _pooled(measured: dict) -> dict:
         None if None in shares else {g: mean([s[g] for s in shares]) for g in GROUPS}
     )
     refused = [f"seed {s}: {m['refusal']}" for s, m in measured.items() if m["refusal"]]
+    clients = {m["client"] for m in each}
     return pooled | {
+        "client": clients.pop() if len(clients) == 1 else None,
         "method_shares": methods,
         "grading": "coverage report" if refused else "ungraded",
         "refusal": "; ".join(refused) or None,
@@ -716,7 +736,8 @@ def _pooled(measured: dict) -> dict:
 
 def _measured(run: Path) -> dict:
     """The metrics and the trust of the simulated point run into `run`, from
-    its client export and its run summary, and its refusals as its reason."""
+    its client export and its run summary, its refusals as its reason, and
+    its client (`_client`)."""
     got = curves.metrics(run, simulated=True)
     records = curves.profiled(read_jsonl(run / curves.RECORDS))
     served = sum(
@@ -754,7 +775,24 @@ def _measured(run: Path) -> dict:
             if summary["coverage_report"]
             else None
         ),
+        "client": _client(run),
     }
+
+
+def client(row: dict) -> str | None:
+    """The client a result `row`'s point ran, read from its run's aiperf
+    export (`_client`), so a row written before rows held it counts: each
+    seed's where it was seeded, None where they differ or it has no run."""
+    runs = [s["run"] for s in row["seeds"].values()] if row["seeds"] else [row["run"]]
+    ran = {_client(Path(r)) for r in runs if r}
+    return ran.pop() if len(ran) == 1 else None
+
+
+def _client(run: Path) -> str | None:
+    """The aiperf version the aiperf export in `run` states, the client that
+    drove its point; None where it states none or `run` holds none."""
+    export = run / EXPORT
+    return read_json(export).get("aiperf_version") if export.is_file() else None
 
 
 def _calibrating(

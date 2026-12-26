@@ -14,21 +14,28 @@ bound skips anything.
 `lowered` gives a pair's step prices lowered by the roofline's margin, the
 most a law runs under the step roofline.
 
-`MARGINS` holds each margin with its worst case, where that was found and
-its source. It reads nothing of ATOM.
+`MARGINS` holds each margin with its worst case, where that was found, its
+source and its client, the aiperf version its points' exports state. The
+closed-loop and the estimate's margins hold only for points of their client:
+a cell holding another client's point, or one stating none, skips nothing by
+either (`size.Cell.unbound`). The stability margin holds under any client.
+It reads nothing of ATOM.
 """
 
 from typing import NamedTuple
 
 
 class Margin(NamedTuple):
-    """A margin: its value, its worst case, where that was found, and the
-    report that measured it."""
+    """A margin: its value, its worst case, where that was found, the report
+    that measured it, and its client: the aiperf version its points' client
+    exports state, None for the roofline's, which compares step prices
+    alone."""
 
     value: float
     worst: str
     where: str
     source: str
+    client: str | None
 
 
 #: Where the closed-loop and the estimate's margins were found.
@@ -55,12 +62,14 @@ MARGINS = {
         "42,835.7 tokens a second a GPU, 1.048 times its closed-loop bound, 40,887.1",
         _M5,
         _V2 + ", those at c = 64 and up",
+        "0.12.0",
     ),
     "estimate": Margin(
         0.213,
         "42,835.7 tokens a second a GPU, 1.212 times its estimate, 35,343.2",
         _M5,
         _V2 + ", those at c = 64 and up; 0.213 by the Ruling (c) on #5282",
+        "0.12.0",
     ),
     "stability": Margin(
         0.19,
@@ -68,6 +77,7 @@ MARGINS = {
         " 3.82 s",
         "the roof4 grid's kimi_K3_c64: Kimi-K3, 2P1D on 24 GPUs, c = 64",
         _V2 + "; held at #5159's 0.19 there, by the Ruling (c) on #5251",
+        "0.12.0",
     ),
     "roofline": Margin(
         0.0,
@@ -76,6 +86,7 @@ MARGINS = {
         "DeepSeek-V4.1-Flash's 8P16D prefill law f6540b609698 on x8_c1228_r8's"
         " prefill0, DP rank 1, step 17704",
         _V1,
+        None,
     ),
 }
 

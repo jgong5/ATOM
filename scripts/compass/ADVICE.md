@@ -724,7 +724,8 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   starts nothing.
 - **The bounds.** Per concurrency one cell judges every deployment of every
   started pair that the budget's nodes place, and prints `the margins in
-  force:`, each `<name> <value>: worst <worst>, <where>; <source>`. Only a
+  force:`, each `<name> <value>: worst <worst>, <where>; <source>; client
+  aiperf <version>` (the roofline's `no client`). Only a
   deployment within the stability margin s, its binding check's ratio at most
   1 + s, is walked or bounded; one past it reads `past 1 + s, <1 + s>:
   <check> <ratio>`. B\* is the most throughput per GPU among the simulated
@@ -739,7 +740,11 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   estimate's bound reads `its bound <b> at most B*, <point>'s: closed-loop
   <b1>, estimate <b3>`. Below c = 64 (`bounds.BOUNDED_FROM`) neither bound
   skips anything: after its margins the cell prints `below c = 64, ...,
-  neither the closed-loop nor the estimate's bound skips anything`.
+  neither the closed-loop nor the estimate's bound skips anything`. Nor do
+  they where a simulated point ran another client than the margins'
+  (*Margins*, below): `no bound under aiperf <version>, the margins'
+  <version>: neither ...`, or `no bound with <point> stating no aiperf
+  version, ...`.
 - **The walk.** Rounds of up to three open deployments, each within 1 + s,
   not simulated, its bound above B\* or with no B\* yet, until none is open.
   Round 1 takes the three with the highest estimated throughput per GPU,
@@ -763,9 +768,10 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
-  at the 12-point ceiling, not proven: its bound <b>`, below c = 64 `no
-  bound below c = 64; estimated <e> a GPU`. Then it lists each open
-  deployment with its bound, highest first (below c = 64, its estimate),
+  at the 12-point ceiling, not proven: its bound <b>`, or where no bound
+  holds `no bound below c = 64; estimated <e> a GPU` (or `no bound under
+  aiperf <version>, ...`). Then it lists each open deployment with its
+  bound, highest first (where no bound holds, its estimate),
   and each level's line, `level <G>: <n> simulated, <m> met, <k> open,
   bounds <low> to <high>`. Where no simulated point meets the SLO, one left
   open there may still meet it: the walk tried each level's untried sides
@@ -789,16 +795,24 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   prices lowered by its margin:`, each layout `open` first, highest bound
   first, each with its pair's command to calibrate on the user's yes (step
   3); then `no bound`, with why ROOF_OUT holds no start of a pair; `bounded
-  out`, at most B\*; and `past 1 + s`, with its least binding ratio. Below
-  c = 64 a layout within 1 + s reads `open, no bound below c = 64, at
-  <point>`. A
+  out`, at most B\*; and `past 1 + s`, with its least binding ratio. Where
+  no bound holds a layout within 1 + s reads `open, no bound below c = 64,
+  at <point>` (or `no bound under aiperf <version>, ...`). A
   layout lacking a law that pairs with nothing within the budget gets no
   line. Refused by name: with `--layouts`, on a space with no budget or on
   the step roofline, and where ROOF_OUT's search is not on the step
   roofline, its expansion differs from SPACE's but in `backend`, or its
   `layouts.json` states another head.
 - **Margins.** `bounds.MARGINS` in `compass/tools/advice/bounds.py` holds
-  each, its worst case and its source. A space's `margins`, from
+  each, its worst case, its source and its client, the aiperf version its
+  points' exports state (`aiperf_version` in each run's
+  `artifacts/profile_export_aiperf.json`), none for the roofline's, which
+  compares step prices alone. The closed-loop and the estimate's margins
+  hold only for their client's points: a cell holding a simulated point of
+  another version, or one whose export states none, skips nothing by either
+  bound, as below c = 64, until margins measured on that client
+  (`python -m compass.tools.advice.margins`) replace them. The stability
+  margin holds under any client. A space's `margins`, from
   `closed-loop`, `estimate`, `stability` or `roofline` to a number, widens
   that one, its source then naming the space; another name, a value
   narrower than the code's, a roofline margin of 1 or more, or `margins`

@@ -13,6 +13,8 @@ Each pair's rows are stated, as `Search.row` caches them: a row's checks are
 its ratios, and its request rate makes its estimated throughput per GPU the
 stated one. Each test states its margins and its lanes, whose mean ISL plus
 OSL is one token and whose closed-loop bound is a stated total over the GPUs.
+Every margin and every simulated point but the roofline's states one client,
+`AIPERF`.
 """
 
 import json
@@ -26,6 +28,8 @@ from compass.tools.advice import bounds, replay, size
 
 #: Two nodes of eight GPUs, twelve in all.
 BUDGET = {"gpus": 12, "nodes": 2, "count_per_node": 8}
+#: The aiperf version the margins and the points state.
+AIPERF = "0.16.0"
 #: DeepSeek-V4.1-Flash's rows at c = 256 within 12 GPUs, each pair's deployments:
 #: their checks (load, working set, slots, KV) and K tokens a second a GPU.
 DSV41_C256 = {
@@ -62,15 +66,19 @@ def _lanes(concurrency: int, loop: float = 1e12) -> replay.Lanes:
     return replay.Lanes(0, concurrency, (), concurrency / loop, 0.5, 0.5, 0.5)
 
 
-def _margins(closed=0.0, estimate=0.0, stability=0.0) -> dict:
-    """The margins a test states, the roofline's 0."""
+def _margins(closed=0.0, estimate=0.0, stability=0.0, client=AIPERF) -> dict:
+    """The margins a test states, each of `client`, the roofline's 0, of
+    none."""
     given = {
-        "closed-loop": closed,
-        "estimate": estimate,
-        "stability": stability,
-        "roofline": 0.0,
+        "closed-loop": (closed, client),
+        "estimate": (estimate, client),
+        "stability": (stability, client),
+        "roofline": (0.0, None),
     }
-    return {k: bounds.Margin(v, "stated", "a test", "a test") for k, v in given.items()}
+    return {
+        k: bounds.Margin(v, "stated", "a test", "a test", c)
+        for k, (v, c) in given.items()
+    }
 
 
 def _width(name: str) -> int:
@@ -129,14 +137,14 @@ def test_walks_the_estimate_s_order_and_skips_only_by_a_bound():
     # of level 10 only DEP2-DEP8's 1P1D bounds above it, 189.6K x 1.1. Below
     # level 8 none is open: the estimate's order takes it.
     outcomes = {
-        ("DEP2-DEP4-mtp", (1, 1)): (False, 111111.0),
-        ("DEP4-DEP4-mtp", (1, 1)): (False, 222222.0),
-        ("DEP2-DEP4-mtp", (2, 1)): (True, 204321.0),
+        ("DEP2-DEP4-mtp", (1, 1)): (False, 111111.0, AIPERF),
+        ("DEP4-DEP4-mtp", (1, 1)): (False, 222222.0, AIPERF),
+        ("DEP2-DEP4-mtp", (2, 1)): (True, 204321.0, AIPERF),
     }
     second = cell.plan(outcomes)
     assert _keys(second) == [("DEP2-DEP8-mtp", (1, 1))]
     assert second[0].why == "level 10, the estimate's order"
-    outcomes[("DEP2-DEP8-mtp", (1, 1))] = (False, 150000.0)
+    outcomes[("DEP2-DEP8-mtp", (1, 1))] = (False, 150000.0, AIPERF)
     assert cell.plan(outcomes) == ()
 
     record = _plain(cell.record(outcomes))
@@ -193,7 +201,7 @@ def test_while_none_meets_a_round_climbs_a_level_at_the_ceiling_s_pace():
     cell = _cell(DSV41_C256, _lanes(256), margins=_margins())
     outcomes = {}
     while taken := cell.plan(outcomes):
-        outcomes |= {k: (False, 100e3) for k in _keys(taken)}
+        outcomes |= {k: (False, 100e3, AIPERF) for k in _keys(taken)}
 
     # After the estimate's three, two open levels above level 8 and three
     # rounds left: level 10, then level 12 with two rounds left, its untried
@@ -289,21 +297,21 @@ M5032 = _margins(closed=0.048, estimate=0.213, stability=0.19)
 #: no refusal, and tokens a second a GPU. P TP1.PP4 + D TEP4 met at 4.34 s,
 #: D TP4 missed at 12.78 s.
 M5032_C64_OUTCOMES = {
-    ("TP1.PP4-DEP2-mtp", (1, 1)): (False, 63510.5),
-    ("TEP1.PP4-DEP2-mtp", (1, 1)): (False, 63555.5),
-    ("TP1.PP4-DP2-mtp", (1, 1)): (False, 62089.3),
-    ("TEP1.PP4-DP2-mtp", (1, 1)): (False, 61726.2),
-    ("TP1.PP4-TEP2-mtp", (1, 1)): (False, 56058.6),
-    ("TEP1.PP4-TEP2-mtp", (1, 1)): (False, 56240.3),
-    ("TP1.PP4-TP2-mtp", (1, 1)): (False, 56018.6),
-    ("TEP1.PP4-TP2-mtp", (1, 1)): (False, 56116.8),
-    ("TP1.PP4-TEP4.ICP-mtp", (1, 1)): (False, 58199.8),
-    ("TEP1.PP4-TEP4.ICP-mtp", (1, 1)): (False, 58416.0),
-    ("TP1.PP4-TP4.ICP-mtp", (1, 1)): (False, 59618.1),
-    ("TP1.PP4-TEP4-mtp", (1, 1)): (True, 59745.6),
-    ("TP1.PP4-TP4-mtp", (1, 1)): (False, 56533.2),
-    ("TP1.PP4-DEP4-mtp", (1, 1)): (True, 59016.8),
-    ("TP1.PP4-TEP2-mtp", (1, 2)): (True, 56970.0),
+    ("TP1.PP4-DEP2-mtp", (1, 1)): (False, 63510.5, AIPERF),
+    ("TEP1.PP4-DEP2-mtp", (1, 1)): (False, 63555.5, AIPERF),
+    ("TP1.PP4-DP2-mtp", (1, 1)): (False, 62089.3, AIPERF),
+    ("TEP1.PP4-DP2-mtp", (1, 1)): (False, 61726.2, AIPERF),
+    ("TP1.PP4-TEP2-mtp", (1, 1)): (False, 56058.6, AIPERF),
+    ("TEP1.PP4-TEP2-mtp", (1, 1)): (False, 56240.3, AIPERF),
+    ("TP1.PP4-TP2-mtp", (1, 1)): (False, 56018.6, AIPERF),
+    ("TEP1.PP4-TP2-mtp", (1, 1)): (False, 56116.8, AIPERF),
+    ("TP1.PP4-TEP4.ICP-mtp", (1, 1)): (False, 58199.8, AIPERF),
+    ("TEP1.PP4-TEP4.ICP-mtp", (1, 1)): (False, 58416.0, AIPERF),
+    ("TP1.PP4-TP4.ICP-mtp", (1, 1)): (False, 59618.1, AIPERF),
+    ("TP1.PP4-TEP4-mtp", (1, 1)): (True, 59745.6, AIPERF),
+    ("TP1.PP4-TP4-mtp", (1, 1)): (False, 56533.2, AIPERF),
+    ("TP1.PP4-DEP4-mtp", (1, 1)): (True, 59016.8, AIPERF),
+    ("TP1.PP4-TEP2-mtp", (1, 2)): (True, 56970.0, AIPERF),
 }
 
 
@@ -313,7 +321,7 @@ def _m31_walked(outcomes: dict) -> tuple:
     cell = _cell(M31_C64, _lanes(64, 490_645.0), ONE_NODE, margins=M5032)
     took = {}
     while taken := cell.plan(took):
-        took |= {k: outcomes.get(k, (False, None)) for k in _keys(taken)}
+        took |= {k: outcomes.get(k, (False, None, AIPERF)) for k in _keys(taken)}
     return cell, took
 
 
@@ -415,9 +423,9 @@ def test_once_a_point_meets_the_walk_descends_from_the_least_meeting_level(
     cell = _cell(M31_C64, _lanes(64, 490_645.0), ONE_NODE, margins=M5032)
     outcomes = {}
     for _ in range(missed):
-        outcomes |= {k: (False, 50e3) for k in _keys(cell.plan(outcomes))}
+        outcomes |= {k: (False, 50e3, AIPERF) for k in _keys(cell.plan(outcomes))}
     taken = _keys(cell.plan(outcomes))
-    outcomes |= {k: (k == taken[0], 50e3) for k in taken}
+    outcomes |= {k: (k == taken[0], 50e3, AIPERF) for k in taken}
 
     after = cell.plan(outcomes)
     assert _keys(after) == [(f"{pair}-mtp", (1, 1)) for pair in then]
@@ -461,11 +469,11 @@ def test_a_deployment_called_unstable_is_walked_within_1_plus_s_alone(
 
 def test_of_two_meeting_points_of_equal_throughput_the_first_simulated_is_b_star():
     cell = _cell(DSV41_C256, _lanes(256), margins=_margins())
-    outcomes = {k: (False, 1.0) for k in _keys(cell.plan())}
+    outcomes = {k: (False, 1.0, AIPERF) for k in _keys(cell.plan())}
     second = _keys(cell.plan(outcomes))
     first, other = second[0], second[1]
-    outcomes |= {k: (False, 1.0) for k in second}
-    outcomes |= {first: (True, 160e3), other: (True, 160e3)}
+    outcomes |= {k: (False, 1.0, AIPERF) for k in second}
+    outcomes |= {first: (True, 160e3, AIPERF), other: (True, 160e3, AIPERF)}
 
     assert cell.best(outcomes) == first
     # B* 160K leaves open DEP2-DEP4's 3P1D alone, at 163.4K.
@@ -496,7 +504,7 @@ def test_with_nothing_stable_round_1_takes_the_frontier_s_three_nearest():
         ("TP1.PP4-TP4.ICP-mtp", (1, 1)),
     ]
     assert {t.why for t in taken} == {"the frontier"}
-    outcomes = {k: (False, 1.0) for k in _keys(taken)}
+    outcomes = {k: (False, 1.0, AIPERF) for k in _keys(taken)}
     assert cell.plan(outcomes) == ()
     record = _plain(cell.record(outcomes))
     assert record["none_meets"] is True
@@ -570,12 +578,15 @@ def test_a_frontier_point_meeting_brings_its_bracket_and_a_bracket_point_with_mo
     assert cell.levels == []
     first = cell.plan()
     assert _keys(first) == [(pair, (4, 1)), (pair, (2, 2)), (pair, (3, 1))]
-    outcomes = {(pair, d): (False, 1.0) for d in ((4, 1), (3, 1))}
-    outcomes[(pair, (2, 2))] = (True, 300e3)
+    outcomes = {(pair, d): (False, 1.0, AIPERF) for d in ((4, 1), (3, 1))}
+    outcomes[(pair, (2, 2))] = (True, 300e3, AIPERF)
     bracket = cell.plan(outcomes)
     assert _keys(bracket) == [(pair, (1, 2)), (pair, (2, 1))]
     assert {t.why for t in bracket} == {"the bracket of DEP2-DEP4-mtp-2p2d-c256"}
-    outcomes |= {(pair, (1, 2)): (False, 1.0), (pair, (2, 1)): (True, bracket_tput)}
+    outcomes |= {
+        (pair, (1, 2)): (False, 1.0, AIPERF),
+        (pair, (2, 1)): (True, bracket_tput, AIPERF),
+    }
 
     # Less throughput per GPU leaves 2P2D B*'s point, its bracket run: nothing
     # more. More makes 2P1D B*'s point, which brings its own bracket.
@@ -643,7 +654,7 @@ def test_a_cell_plans_at_most_12_points_and_none_twice():
     outcomes, planned = {}, []
     while taken := cell.plan(outcomes):
         planned += _keys(taken)
-        outcomes |= {k: (False, 1.0) for k in _keys(taken)}
+        outcomes |= {k: (False, 1.0, AIPERF) for k in _keys(taken)}
 
     assert cell.levels == [2, 3, 4, 5, 6]
     assert len(planned) == size.CELL_POINTS == len(set(planned))
@@ -676,4 +687,4 @@ def test_an_outcome_of_a_deployment_never_planned_is_refused():
     cell.plan()
 
     with pytest.raises(ValueError, match="each outcome names a planned deployment"):
-        cell.plan({("DEP4-DEP4-mtp", (2, 1)): (True, 1.0)})
+        cell.plan({("DEP4-DEP4-mtp", (2, 1)): (True, 1.0, AIPERF)})
