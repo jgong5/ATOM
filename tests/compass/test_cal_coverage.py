@@ -107,6 +107,25 @@ def test_a_population_s_hull_replaces_the_law_s(tmp_path):
     assert rows["decode rung 1"][:2] == ["4", "75.0%"]
 
 
+def test_a_step_across_the_long_context_bound_is_held_by_no_hull(tmp_path):
+    file = _law(tmp_path / "law.json")
+    law = json.loads(file.read_text())
+    law["params"]["decode"] = {
+        "eager": {
+            "coefficients": {"step": 0.01, "rows": 1e-4, "context": 1e-8},
+            "hull": {"equal": {"rows": 1}, "facets": [[-1, 100], [1, -200_000]]},
+            "long_context": False,
+        }
+    }
+    file.write_text(json.dumps(law))
+    real = _record(tmp_path / "real", [500, 900, 100_000, 140_000], rung=None)
+    assert _rows(file, real)["decode rung eager"][:2] == ["4", "75.0%"]
+    # Nor does such a step of a population stretch its hull over the 100,000.
+    dry = _record(tmp_path / "dry", [300, 1200, 2400, 150_000], rung=None)
+    rows = _rows(file, real, "--population", dry)
+    assert rows["decode rung eager"][:2] == ["4", "50.0%"]
+
+
 def _group_record(path: Path, tokens) -> Path:
     """Two ranks' prefill steps, one a chunk of each of `tokens`: rank 0 a
     2000-token chunk on a 500k-token history beside it."""
