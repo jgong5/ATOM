@@ -28,6 +28,7 @@ from compass.cost.features import FeatureProvider, provider
 from compass.cost.provenance import Method
 from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
+from compass.pricing.op.op_graph import JOINED
 from compass.pricing.step import step_linear_fit
 from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid import StepGridBackend
@@ -62,6 +63,11 @@ class RecordedRoutes(FeatureProvider):
 
     def route(self, view):
         return self.taken.get(id(view))
+
+
+#: The ``methods`` column of the fork and join a replayed two-stream region adds,
+#: the platform constant ``par.fork_join``, apart from its method's.
+FORK_JOIN = "fork_join"
 
 
 def _is_grid(backend) -> bool:
@@ -295,12 +301,14 @@ def run_accuracy(
         real, methods, terms = np.array([s for s, _ in priced_steps]), Counter(), {}
         for i, (_, cost) in enumerate(priced_steps):
             for t in cost.terms:
-                methods[
-                    method_group(t.provenance.method, t.provenance.validated)
-                ] += t.seconds
+                # the platform's fork and join, apart from the roofline's share
+                how = method_group(t.provenance.method, t.provenance.validated)
+                methods[FORK_JOIN if t.name == JOINED else how] += t.seconds
                 name = t.name.removeprefix("op.").removesuffix(".price_list")
                 terms.setdefault(name, np.zeros(len(priced_steps)))[i] += t.seconds
-        report["methods"][kind] = {g: methods[g] for g in GROUPS if g in methods}
+        report["methods"][kind] = {
+            g: methods[g] for g in (*GROUPS, FORK_JOIN) if g in methods
+        }
         report["terms"][kind] = {
             name: {
                 "on_totals": float(s.sum() / real.sum()),

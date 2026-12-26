@@ -56,3 +56,29 @@ def test_a_dp_prefill_s_drafter_replaying_its_group_s_width_adds_it_its_target_n
 
     assert JOINED not in terms
     assert terms["draft " + JOINED] == pytest.approx(2 * JOIN_S)
+
+
+def test_validate_accuracy_tallies_the_fork_and_join_apart_from_the_roofline(
+    tmp_path,
+):
+    from test_validate_cost import _record, _steps
+
+    from compass.cost.work import gemm, price
+    from compass.tools.validate.cost import cost_accuracy
+
+    # about the record's 20 ms a decode step, so none is set aside as warm
+    big = g(4096, 4096, 4096)
+    count = int(0.02 / price(gemm(4096, 4096, 4096), SPEC))
+    body = {"repeat": big, "count": count, "index": "l0", "start": 0, "step": 1}
+    region = {"seq": [*REGION["seq"], body]}
+    graph = lambda phase, *_: region if phase == "decode" else None  # noqa: E731
+    record = _record(tmp_path / "steps", _steps())
+
+    plain = cost_accuracy(record, OpGraphBackend(SPEC, graph, kv="bf16"))
+    report = cost_accuracy(record, OpGraphBackend(joined(), graph, kv="bf16"))
+
+    # ten decode steps at rung 1, each replaying two regions
+    assert report["methods"]["decode"] == {
+        "analytical": pytest.approx(plain["methods"]["decode"]["analytical"]),
+        "fork_join": pytest.approx(10 * 2 * JOIN_S),
+    }

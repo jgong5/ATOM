@@ -62,7 +62,9 @@ interpolated ones only inside a held-out bracket on each line they interpolate
 along, and are unvalidated otherwise.
 
 Per kind the report also gives the priced seconds of those steps by method
-(`backends.cost.GROUPS`), and per cost term, an op graph's op kind its
+(`backends.cost.GROUPS`), the fork and join a replayed two-stream region adds,
+a platform constant, in a column of its own (`accuracy.FORK_JOIN`), and per
+cost term, an op graph's op kind its
 ``op.<kind>`` and ``op.<kind>.price_list`` terms together, the term's seconds
 over the measured ones: on totals, and the p10, p50 and p90 per step. Summed
 over the terms, they are the composed step over the measured one.
