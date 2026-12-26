@@ -242,6 +242,16 @@ def test_a_step_mixing_prefill_and_decode_rows_is_refused_by_name():
             ),
             "not all among its features",
         ),
+        (
+            lambda m: m["decode"]["2"].update(hull={"facets": [[-1, 0, 10**400]]}),
+            "decode.*a facet that is not finite",
+        ),
+        (
+            lambda m: m["decode"]["2"].update(
+                hull={"equal": {"context": 10**400}, "facets": [[1, 0]]}
+            ),
+            "equals context to an int past a float",
+        ),
         # Three-wide facets over four varying features: 12 entries, which
         # reshape into three four-wide rows.
         (
@@ -257,6 +267,8 @@ def test_a_step_mixing_prefill_and_decode_rows_is_refused_by_name():
         "idle-past-a-float",
         "unbounded",
         "intercept",
+        "facet-past-a-float",
+        "equal-past-a-float",
         "facet-width",
     ],
 )
