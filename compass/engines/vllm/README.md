@@ -88,7 +88,12 @@ backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
 with a layer the step roofline does not match, named by its class. It also refuses
-`VLLM_BATCH_INVARIANT=1`, which swaps kernels, and each setting the memory readings' key does. The
+each setting the memory readings' key does and, by name, each environment variable of
+vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
+`VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
+switch kernels.
+`STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
+with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
@@ -145,8 +150,8 @@ setting off its default that the key does not hold and that `READ_OR_IDLE` of
 until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so a start that sets one, `VLLM_ROCM_USE_AITER=1` for example, is
-refused by that name against readings taken without it, and the other way round.
+off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
+refused by that name for a start without it.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. No other variable is checked, `PYTORCH_CUDA_ALLOC_CONF` for one.

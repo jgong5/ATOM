@@ -33,7 +33,7 @@ from test_run_step_grid import PLATFORM, deployment, host_laws_key
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
-from compass.cost.device_time_factor import KEY, DeviceTimeFactorBackend
+from compass.cost.device_time_factor import KEY, DeviceTimeFactorBackend, checked
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.records import ARRIVALS, RUN_FILE, RUN_JSON
 from compass.cost.shape import BatchView, RequestShape
@@ -182,6 +182,11 @@ def test_the_decode_lead_declares_the_prefill_side_s_least_step_times_its_factor
 
 
 # --- a what-if -----------------------------------------------------------------
+
+
+def test_a_factor_past_a_float_is_refused_by_name():
+    with pytest.raises(ValueError, match=f"{KEY} prefill=10+: a factor is a number"):
+        checked({"prefill": 10**400})
 
 
 def test_compass_run_states_the_key_in_run_json(tmp_path):
