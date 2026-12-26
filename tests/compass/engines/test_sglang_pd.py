@@ -27,6 +27,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 import torch
+from test_sglang_memory import entry, server_args
 from test_sglang_runner import runner  # noqa: F401 - a fixture
 from torch import nn
 
@@ -35,9 +36,8 @@ from compass.core import runtime as clock
 from compass.core.clock import NER, ClockAuthority, LpId
 from compass.core.clock_transport import connect, serve
 from compass.core.loop import SEND_FLOOR_ENV
-from compass.cost.artifacts.naming import Topology, member_name
+from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.kv_transfer import SERVE_FIELDS
-from compass.cost.memory.readings import MemoryRefusal
 from compass.engines.sglang import plugin, topology
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,6 +67,14 @@ ITEM_LENS, PAGES = [1 << 26] * 4, 10
 LINK = MACHINE["interconnect"]["intra_node"]
 WRITE_S = LINK["link_latency_s"] + sum(ITEM_LENS) * PAGES / (
     LINK["link_bandwidth_bytes_per_s"] * LINK["derate"]
+)
+
+
+#: SGLang's settings under which its prefill loop polls for a step's result.
+POLLS = (
+    "SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING",
+    "SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING",
+    "SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING",
 )
 
 
@@ -131,6 +139,7 @@ def sgl(monkeypatch, tmp_path):
         ),
         serving=NS(skip_server_warmup=True),
         spec=NS(speculative_algorithm=None),
+        overlap=NS(enable_two_batch_overlap=False),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
     bases = ("Manager", "Sender", "Receiver", "BootstrapServer")
@@ -167,11 +176,16 @@ def sgl(monkeypatch, tmp_path):
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
                 SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=ctx.use_zmq.append),
                 SGLANG_RUST_SERVER=NS(get=lambda: False),
+                **{
+                    name: NS(get=lambda name=name: os.environ.get(name) == "1")
+                    for name in POLLS
+                },
             )
         },
         srt
         + "runtime_context": {
             "get_disagg": lambda: ctx.disagg,
+            "get_exec": lambda: NS(overlap=ctx.overlap),
             "get_parallel": lambda: ctx.parallel,
             "get_serving": lambda: ctx.serving,
             "get_spec": lambda: ctx.spec,
@@ -707,23 +721,24 @@ def registered(sgl, monkeypatch):
 def _publish(registered, role="tokenizer"):
     hook, kind = registered["sglang.srt.runtime_context.publish"]
     assert kind == "around"
-    return hook(lambda args, *, role: (args, role), "server_args", role=role)
+    p = sys.modules["sglang.srt.runtime_context"].get_parallel()
+    args = server_args(dp_size=p.dp_size, tp_size=p.tp_size)
+    return hook(lambda given, *, role: (given is args, role), args, role=role)
 
 
-PD = {"on_refusal": "abort", "step_roofline": True, "memory_readings": [READINGS]}
+(MEMBER,) = READINGS["members"].values()
+HELD = entry(server_args(), MEMBER)
+PD = {"on_refusal": "abort", "step_roofline": True, "memory_readings": [HELD]}
 SINGLE = PD | dict.fromkeys(("router_s", "router_in_s", "kv_write_req_s", "kv_link"))
 DP2 = {
     "data_parallel_size": 2,
-    "memory_readings": [
-        {
-            "members": {
-                member_name("readings", rank, "json"): member
-                for rank in Topology(dp=2, tp=1).ranks()
-                for member in READINGS["members"].values()
-            }
-        }
-    ],
+    "memory_readings": [entry(server_args(dp_size=2), MEMBER)],
 }
+
+
+def _taken_at(**fields):
+    """A run file whose readings were taken at another key, of `fields`."""
+    return {"memory_readings": [HELD | {"key": HELD["key"] | fields}]}
 
 
 def _serve(sgl, run, server):
@@ -735,7 +750,7 @@ def _serve(sgl, run, server):
     for name, value in server.items():
         (context,) = [
             c
-            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec)
+            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec, sgl.overlap)
             if hasattr(c, name)
         ]
         setattr(context, name, value)
@@ -788,9 +803,9 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
 def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zmq):
     _serve(sgl, run, server)
     assert sgl.use_zmq == []
-    assert _publish(registered) == ("server_args", "tokenizer")
+    assert _publish(registered) == (True, "tokenizer")
     # The main process alone sets it: every other inherits its environment.
-    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+    assert _publish(registered, "scheduler") == (True, "scheduler")
     assert sgl.use_zmq == use_zmq
 
 
@@ -802,6 +817,7 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"pp_size": 2}, "--pp-size 2:"),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
+        ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
         (
             {"prefill_data_parallel_size": 2},
@@ -873,9 +889,16 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({"on_refusal": "mark"}, {}, "on_refusal abort"),
         ({"on_refusal": None}, {}, "on_refusal abort"),
         ({"step_linear": {}}, {}, "prices them by the step roofline"),
-        ({"memory_readings": None}, {}, "carries 0 memory_readings entries"),
-        ({"memory_readings": [READINGS] * 2}, {}, "carries 2 memory_readings entries"),
-        ({}, {"tp_size": 2}, r"memory_readings\[0\] "),
+        ({"memory_readings": None}, {}, "the run file carries no readings"),
+        ({}, {"tp_size": 2}, r"item 0 carries differ in tp\."),
+        (_taken_at(model="sha256:0"), {}, r"item 0 carries differ in model\."),
+        (_taken_at(ptl="enabled"), {}, r"item 0 carries differ in ptl\."),
+        (
+            {"memory_readings": [entry(server_args(dtype="float16"), MEMBER)]},
+            {},
+            r"item 0 carries differ in engine_config\.dtype\.",
+        ),
+        ({"memory_readings": [READINGS]}, {}, r"differ in .*engine_config\.engine"),
         *(
             (
                 {},
@@ -913,10 +936,10 @@ def test_a_server_a_run_does_not_simulate_is_refused_by_name(
     sgl, registered, run, server, match
 ):
     _serve(sgl, PD | run, server)
-    with pytest.raises((ValueError, MemoryRefusal), match=match):
+    with pytest.raises((ValueError, ArtifactRefusal), match=match):
         _publish(registered)
     # The processes the main one would start next leave the refusal to it.
-    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+    assert _publish(registered, "scheduler") == (True, "scheduler")
 
 
 @pytest.mark.parametrize(
@@ -928,6 +951,20 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     _serve(sgl, PD, {})
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("name", POLLS)
+def test_only_a_prefill_server_refuses_to_poll_while_a_step_runs(
+    sgl, registered, monkeypatch, name, mode
+):
+    _serve(sgl, PD, {"disaggregation_mode": mode})
+    monkeypatch.setenv(name, "1")
+    if mode == "decode":  # it never reads the setting
+        _publish(registered)
+        return
+    with pytest.raises(ValueError, match=f"{name} is on"):
         _publish(registered)
 
 
@@ -1109,7 +1146,8 @@ def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
     parallel = NS(dp_size=1, dp_rank=None, tp_size=1, tp_rank=0, world_group=single)
     monkeypatch.setattr(runner, "get_parallel", lambda: parallel)
     r = runner.Runner()
-    r.run = {"memory_readings": [READINGS]}
+    r.server_args = server_args()
+    r.run = {"machine": MACHINE, "memory_readings": [HELD]}
     r.machine = runner.MachineSpec.from_mapping(MACHINE)
     r.model, r.kv_cache_dtype = nn.Linear(8, 8, device="meta"), torch.bfloat16
     r.model_config = NS(

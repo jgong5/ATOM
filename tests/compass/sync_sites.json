@@ -5505,39 +5505,39 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/measure.py::main::subprocess.Popen( [\"vllm\", \"serve\", *args.serve, \"--worker-cls\", WORKER], stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
-   "file": "compass/engines/vllm/measure.py",
-   "symbol": "main",
+   "id": "compass/cost/measure.py::run::subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )::thread_start#0",
+   "file": "compass/cost/measure.py",
+   "symbol": "run",
    "call": "subprocess.Popen",
-   "expr": "subprocess.Popen( [\"vllm\", \"serve\", *args.serve, \"--worker-cls\", WORKER], stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
+   "expr": "subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )",
    "shape": "thread_start",
    "peer": "none",
    "lp": "none",
-   "why": "the vLLM measuring command starts a real vllm serve in a process of its own session, to read each rank's memory as it starts",
+   "why": "an engine's measuring command starts the engine's real server in a process of its own session, to read each rank's memory as it starts",
    "mechanism": "K9",
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/measure.py::main::server.wait(node.POLL_S)::event_wait#0",
-   "file": "compass/engines/vllm/measure.py",
-   "symbol": "main",
+   "id": "compass/cost/measure.py::run::server.wait(node.POLL_S)::event_wait#0",
+   "file": "compass/cost/measure.py",
+   "symbol": "run",
    "call": "server.wait",
    "expr": "server.wait(node.POLL_S)",
    "shape": "event_wait",
    "peer": "process",
-   "why": "the vLLM measuring command waits for the server it started to serve or exit, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, up to a wall bound past which it kills the server's session and refuses",
+   "why": "an engine's measuring command waits for the server it started to serve or exit, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, up to a wall bound past which it kills the server's session and refuses",
    "mechanism": "K9",
    "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/measure.py::main::server.wait()::event_wait#0",
-   "file": "compass/engines/vllm/measure.py",
-   "symbol": "main",
+   "id": "compass/cost/measure.py::run::server.wait()::event_wait#0",
+   "file": "compass/cost/measure.py",
+   "symbol": "run",
    "call": "server.wait",
    "expr": "server.wait()",
    "shape": "event_wait",
    "peer": "process",
-   "why": "the vLLM measuring command reaps the server process once its session is killed",
+   "why": "an engine's measuring command reaps the server process once its session is killed",
    "mechanism": "K9",
    "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
@@ -10341,6 +10341,18 @@
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   },
   {
+   "id": "compass/engines/sglang/kv.py::check::getattr(envs, name).get()::queue_get#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "check",
+   "call": "get",
+   "expr": "getattr(envs, name).get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads whether a prefill server is set to poll while a step runs, from SGLang's environment, as the server starts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get()::queue_get#0",
    "file": "compass/engines/sglang/kv.py",
    "symbol": "Manager.__init__",
@@ -10519,6 +10531,18 @@
    "why": "reads whether SGLang's Rust server is on, from SGLang's environment, before the server starts its other processes; an environment read, not a queue",
    "mechanism": "K9",
    "mechanism_why": "an environment read cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/runner.py::Worker.forward_batch_generation::result.end.synchronize()::device_sync#0",
+   "file": "compass/engines/sglang/runner.py",
+   "symbol": "Worker.forward_batch_generation",
+   "call": "result.end.synchronize",
+   "expr": "result.end.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "without SGLang's overlap schedule, the launch of a step takes the clock to the step's end; no device is waited on",
+   "mechanism": "K1",
+   "mechanism_why": "the clock owner advances the LP's clock to the step's priced end"
   },
   {
    "id": "compass/engines/sglang/runner.py::_least::torch.distributed.all_reduce( free, op=torch.distributed.ReduceOp.MIN, group=cpu_group )::collective#0",

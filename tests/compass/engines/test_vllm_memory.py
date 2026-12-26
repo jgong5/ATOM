@@ -20,6 +20,7 @@ import torch
 from test_vllm_runner import MACHINE, VLLM, runner, settings  # noqa: F401  (a fixture)
 from torch import nn
 
+from compass.cost import measure
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.artifacts.keys import machine_platform
 from compass.cost.artifacts.naming import member_name
@@ -261,7 +262,7 @@ def measured(measuring, tmp_path, **kwargs):
     log = tmp_path / "server.log"
     log.write_text("a start's log")
     held = {f.name: json.loads(f.read_text()) for f in measuring.out.iterdir()}
-    return measuring.module.entry(held, tp * dp, log)
+    return measure.entry(held, tp * dp, log, measuring.module.check)
 
 
 def taken(entries, vllm_config, *, dp=1, rank=0):
@@ -279,7 +280,8 @@ def test_a_member_sums_to_what_vllm_took_off_its_request(
     worker = measuring.Worker(vllm_config)
     available = worker.determine_available_memory()
     (file,) = measuring.out.iterdir()
-    entry = measuring.module.entry({file.name: json.loads(file.read_text())}, 1, file)
+    held = {file.name: json.loads(file.read_text())}
+    entry = measure.entry(held, 1, file, measuring.module.check)
 
     held, _ = taken([entry], vllm_config)
     model = ModelTerms.from_tree(MODEL, activations=held.activations())
