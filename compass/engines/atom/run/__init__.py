@@ -3251,7 +3251,7 @@ def p_wake() -> dict | None:
         held = json.loads(path.read_text())
         params = {k: held.get(k) for k in P_WAKE_KEYS}
         for k, v in params.items():
-            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            if not isinstance(v, (int, float)) or not finite(v) or v < 0:
                 raise ValueError(
                     f"{P_WAKE_ENV}={value!r}: {k} {v!r} is not a non-negative number"
                 )

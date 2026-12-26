@@ -109,7 +109,10 @@ class ChannelTable:
             )
         if name in self._channels:
             raise ValueError(f"{name!r} is already declared as {self._channels[name]}")
-        lookahead = float(lookahead_s)
+        # `float` raises, naming nothing, on an int too far past the largest float.
+        largest = math.nextafter(math.inf, 0.0)
+        past = isinstance(lookahead_s, int) and abs(lookahead_s) > largest
+        lookahead = math.inf if past else float(lookahead_s)
         if not math.isfinite(lookahead) or lookahead < 0.0:
             raise ValueError(
                 f"the lookahead of {name!r} must be a finite number of seconds and "
