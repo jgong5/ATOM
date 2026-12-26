@@ -83,7 +83,7 @@ def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
         )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
-    for name in stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}:
+    for name in sorted(stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}):
         stated[name] = hashlib.sha256(Path(stated[name]).read_bytes()).hexdigest()
     return stated
 
