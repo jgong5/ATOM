@@ -95,6 +95,12 @@ DUAL_KV = {
 }
 
 
+@pytest.mark.parametrize("name", list(HOPS)[:3])
+def test_a_hop_too_large_for_a_float_is_refused_by_name(name):
+    with pytest.raises(ValueError, match=f"{name} is 10+"):
+        prefill_decode_rows(dual=False, kv=[], **HOPS | {name: 10**400})
+
+
 def built(dual: bool, p: tuple, d: tuple) -> ChannelTable:
     """The table an adapter declares from the rows, less its own channels."""
     kv = [("kv_write_req", d, p), ("kv_write_done", p, d)]

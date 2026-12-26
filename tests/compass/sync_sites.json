@@ -7302,11 +7302,11 @@
    "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/cost/node.py::launched::server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "id": "compass/cost/node.py::launched::server.wait( int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised )::event_wait#0",
    "file": "compass/cost/node.py",
    "symbol": "launched",
    "call": "server.wait",
-   "expr": "server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())",
+   "expr": "server.wait( int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised )",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a start with no traffic, or a point's server, to name itself in server.json, up to a wall bound",
@@ -10508,6 +10508,18 @@
    "why": "reads the request's transfer status, which the scheduler's loop asks for each pass",
    "mechanism": "K9",
    "mechanism_why": "a read of this process's own status table, which cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/memory.py::environment::field.get()::queue_get#0",
+   "file": "compass/engines/sglang/memory.py",
+   "symbol": "environment",
+   "call": "field.get",
+   "expr": "field.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads each variable SGLang registers, as the server starts, to refuse one the readings do not cover; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
   },
   {
    "id": "compass/engines/sglang/plugin.py::_controller_loop::self.load_snapshot_reader.poll()::poll#0",

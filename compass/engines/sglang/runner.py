@@ -121,6 +121,14 @@ class Worker(tp_worker.TpModelWorker):
     def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
         runner = self.model_runner
         rt = runner.rt
+        for r in batch.reqs:
+            # Where only output logprobs are asked, the start is the prompt's end or -1.
+            if r.return_logprob and 0 <= r.logprob_start_len < len(r.origin_input_ids):
+                raise ValueError(
+                    f"logprob_start_len {r.logprob_start_len}: request {r.rid} asks for "
+                    "its prompt's logprobs, and the SGLang runner prices no LM head "
+                    "over a prompt's rows"
+                )
         result = Priced(
             logits_output=LogitsProcessorOutput(next_token_logits=None),
             next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
@@ -222,13 +230,17 @@ class Runner(model_runner.ModelRunner):
 
     def load_model(self):
         config = self.model_config
+        quant = _get_quantization_config(config, LoadConfig())
+        if not getattr(quant, "is_checkpoint_fp8_serialized", True):
+            raise ValueError(
+                f"--quantization {config.quantization}: SGLang converts the "
+                "weights to fp8 after loading them, which the SGLang runner does not price"
+            )
         # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
         # switch does, so the meta build holds the buffers the rank does.
         rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
         with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
-            self.model = _initialize_model(
-                config, LoadConfig(), _get_quantization_config(config, LoadConfig())
-            )
+            self.model = _initialize_model(config, LoadConfig(), quant)
             # As SGLang's own load ends: the table grown past the context.
             reserve_rope_cache_for_long_sequences(self.model, config)
         self.loader = None

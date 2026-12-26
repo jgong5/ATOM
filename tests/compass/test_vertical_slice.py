@@ -418,8 +418,9 @@ def test_with_no_run_file_nothing_is_installed(monkeypatch):
 
 @pytest.mark.parametrize(
     "bound, why",
-    [(None, "a run needs a finite"), (10**400, r"past 2\*\*24 s")],
-    ids=["none", "past-a-float"],
+    [(b, "a run needs a finite") for b in (None, 10**400, -(10**400))]
+    + [(2**25, r"past 2\*\*24 s")],
+    ids=["none", "past-a-float", "past-a-float-below", "past-2**24"],
 )
 def test_a_run_with_no_finite_bound_is_refused(monkeypatch, tmp_path, bound, why):
     monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, bound_s=bound)))

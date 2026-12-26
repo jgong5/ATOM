@@ -26,10 +26,20 @@ from compass.engines.vllm import project
 MACHINE = json.loads(
     (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
+
+
+def get_model_loader_cls(load_config):
+    """vLLM's, over some of the formats it has a loader for."""
+    known = ("auto", "dummy", "safetensors", "sharded_state")
+    if (load_format := load_config.load_format) not in known:
+        raise ValueError(f"Load format `{load_format}` is not supported")
+
+
 #: The vLLM modules `runner` imports; a class it derives from is a plain one.
 VLLM = {
     "vllm.compilation.breakable_cudagraph": MagicMock(),
     "vllm.config": MagicMock(),
+    "vllm.model_executor.model_loader": NS(get_model_loader_cls=get_model_loader_cls),
     "vllm.model_executor.model_loader.utils": MagicMock(),
     "vllm.utils.torch_utils": MagicMock(),
     "vllm.v1.attention.backend": MagicMock(),
@@ -192,6 +202,11 @@ def init_device(runner, monkeypatch):
         ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
         ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
         ({"revision": NS(initial="b")}, ValueError, r"^model_config\.revision: "),
+        (  # before a variable is
+            {"load_format": "gguf", "env": {"VLLM_ROCM_USE_AITER": "1"}},
+            ValueError,
+            "^Load format `gguf` is not supported$",
+        ),
         (  # vLLM sets the variable itself for the checkpoint
             {"quantization": "awq", "env": {"VLLM_USE_TRITON_AWQ": "1"}},
             ValueError,
@@ -226,6 +241,8 @@ def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     [
         {"reasoning": NS()},
         {"load_format": "dummy"},
+        {"load_format": "safetensors"},
+        {"load_format": "sharded_state"},
         {"revision": NS(initial=None)},  # a Hub model's, as vLLM resolves it
         {"env": {"VLLM_PLUGINS": "compass", "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"}},
         {"env": {"VLLM_LOOPBACK_IP": "127.0.0.1"}},
@@ -239,6 +256,11 @@ def test_the_worker_starts_with_a_setting_that_changes_no_price(init_device, cas
 @pytest.mark.parametrize("mode", project.MODES)
 def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
     assert init_device(mode=mode) == ["gloo"]
+
+
+def _params(**asked):
+    fields = dict.fromkeys(("logprobs", "prompt_logprobs", "prompt_logprob_token_ids"))
+    return NS(**fields | asked)
 
 
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypatch):
@@ -268,9 +290,25 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
     worker.load_model()
     for so, lens in (_step(5), _step(0, new=100)):
         so.total_num_scheduled_tokens, worker.lens = 1, lens
+        for new in so.scheduled_new_reqs:
+            new.sampling_params = _params(logprobs=5)
         worker.execute_model(so)
     assert [d.eager for d in built] == [False]
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
+
+
+@pytest.mark.parametrize(
+    "name, value", [("prompt_logprobs", 0), ("prompt_logprob_token_ids", [7])]
+)
+def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, name, value):
+    worker = runner.Worker()
+    so, worker.lens = _step(1, new=100)
+    so.total_num_scheduled_tokens = 101
+    so.scheduled_new_reqs[0].sampling_params = _params(**{name: value})
+    worker.graphs, worker.backend = (), MagicMock()
+    with pytest.raises(ValueError, match=f"^{name}: request p asks"):
+        worker.execute_model(so)
+    worker.backend.price.assert_not_called()
 
 
 @pytest.mark.parametrize(

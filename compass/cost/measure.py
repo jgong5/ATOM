@@ -10,7 +10,7 @@ each rank's file, ``{key, member}``, at the platform it is told: the cards',
 this process's ROCm, aiter, RCCL and torch. The ranks agree on their key. The
 directory `--out` names, a new one, gets the server's log, each rank's file and
 ``readings.json``, the ``{key, members}`` a run file's ``memory_readings`` entry
-holds.
+holds. `sizing_env` gives the environment variables an engine's key states.
 """
 
 import argparse
@@ -31,6 +31,32 @@ from compass.cost.spec import across_ranks
 
 START_TIMEOUT_S = 3600
 SERVES = "Application startup complete"
+#: The variables that size what torch's allocator and RCCL hold on a device, each
+#: with what it reads as when unset, nothing where that is no single value.
+SIZING = dict(
+    entry.split("=")
+    for entries in (
+        # c10/core/AllocatorConfig.cpp and c10/cuda/CUDACachingAllocator.cpp.
+        "PYTORCH_CUDA_ALLOC_CONF= PYTORCH_HIP_ALLOC_CONF= PYTORCH_ALLOC_CONF=",
+        "PYTORCH_NO_CUDA_MEMORY_CACHING=0 PYTORCH_NO_HIP_MEMORY_CACHING=0",
+        # A channel's buffers: `computeBuffSizes` of RCCL's init.cc.
+        "NCCL_BUFFSIZE=4194304 NCCL_LL_BUFFSIZE= NCCL_LL128_BUFFSIZE=",
+        # The channels: RCCL's init.cc, graph/connect.cc and graph/paths.cc.
+        "NCCL_MIN_NCHANNELS=2 NCCL_MAX_NCHANNELS= NCCL_MIN_NRINGS= NCCL_MAX_NRINGS=",
+        "NCCL_MIN_CTAS= NCCL_MAX_CTAS= NCCL_WORK_ARGS_BYTES= NCCL_NCHANNELS_PER_PEER=",
+        "NCCL_MIN_P2P_NCHANNELS=1 NCCL_MAX_P2P_NCHANNELS= RCCL_SATURATE_P2P_NCHANNELS=",
+        # A file that sets any of RCCL's: its misc/param.cc.
+        "NCCL_CONF_FILE=",
+    )
+    for entry in entries.split()
+)
+
+
+def sizing_env(**image: str) -> dict[str, str]:
+    """The variables of `SIZING` this process's environment takes off the value
+    they have unset, or off the one the engine's `image` sets, by name."""
+    now = {name: os.environ.get(name) or unset for name, unset in SIZING.items()}
+    return {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
 
 
 def _platform(gpus: tuple[int, ...]) -> dict:

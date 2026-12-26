@@ -51,6 +51,11 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
+    ("sglang.srt.utils.device.get_device_capability", "replace"),
+    (
+        "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        "around",
+    ),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -185,11 +190,16 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
-def _under_a_run(tmp_path, script: str, *args, machine=MACHINE) -> list[str]:
+def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
-    directory and `args`, in a process under a run on `machine`."""
+    directory and `args`, in a process under a run on the committed `machine`."""
     pytest.importorskip("sglang")
-    run = {"engine": "sglang", "bound_s": 600.0, "machine": machine}
+    path = Path(__file__).parents[1] / "machines" / f"{machine}.json"
+    run = {
+        "engine": "sglang",
+        "bound_s": 600.0,
+        "machine": json.loads(path.read_text()),
+    }
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -317,10 +327,84 @@ print("start fills chunks exactly:", _use_exact_chunk_fill())
 def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     tmp_path, machine, starts
 ):
-    machines = Path(__file__).parents[1] / "machines"
-    machine = json.loads((machines / f"{machine}.json").read_text())
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
+
+
+#: Prints what SGLang runs a linear layer by in the model each set of flags makes
+#: the runner build, or why it makes none, in a process that imports its modules
+#: before the plugins, as a scheduler's does.
+QUANTIZATION = """
+import sys
+from unittest import mock
+import sglang.srt.model_loader.loader
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.server_args import prepare_server_args
+from compass.engines.sglang import runner
+def build(config, load, quant):
+    raise ValueError(type(quant.get_quant_method(ReplicatedLinear(8, 8), "q")).__name__)
+runner._initialize_model = build
+for flags in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    try:
+        args.resolve_once()
+        config = ModelConfig.from_server_args(args)
+        runner.Runner.load_model(mock.Mock(model_config=config))
+    except (NotImplementedError, ValueError) as e:
+        print("start", e)
+"""
+ON_ROCM = " quantization is currently not supported in ROCm."
+
+
+@pytest.mark.parametrize(
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
+    [
+        (
+            "mi355x-node1",
+            # It resolves: the loader then misses the file of a serialized checkpoint.
+            "Cannot find the config file for modelopt_fp8",
+            "UnquantizedLinearMethod",
+            "QuarkLinearMethod",
+        ),
+        (
+            "mi308x-node1",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+        ),
+    ],
+)
+def test_a_quantization_starts_or_is_refused_by_name(
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+):
+    pytest.importorskip("sglang")
+    config = json.loads(
+        Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
+    )
+    for method in ("fp8", "mxfp8"):
+        quant = {"quant_method": method, "activation_scheme": "dynamic"}
+        (tmp_path / method).mkdir()
+        (tmp_path / method / "config.json").write_text(
+            json.dumps(config | {"quantization_config": quant})
+        )
+    starts = {
+        "--quantization w4afp8": "w4afp8" + ON_ROCM,
+        "--quantization modelopt_fp4": "modelopt_fp4" + ON_ROCM,
+        "--quantization modelopt_fp8": modelopt_fp8,
+        "--quantization fp8": "--quantization fp8: SGLang converts the weights to fp8",
+        "--quantization mxfp8": "--quantization mxfp8: SGLang converts the weights to fp8",
+        f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
+        f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
+        "--quantization mxfp4": mxfp4,
+        "--quantization quark_mxfp4": quark_mxfp4,
+    }
+    out = _under_a_run(tmp_path, QUANTIZATION, *starts, machine=machine)
+    out = [x.removeprefix("start ") for x in out if x.startswith("start")]
+    wants = list(starts.values())
+    assert [x[: len(want)] for x, want in zip(out, wants, strict=True)] == wants
 
 
 @pytest.fixture
@@ -636,6 +720,29 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
+def _req(asked=False, start=-1):
+    """A 3-token prompt's request, for logprobs from `start` on if `asked`."""
+    return NS(
+        rid="r", return_logprob=asked, logprob_start_len=start, origin_input_ids=[7] * 3
+    )
+
+
+@pytest.mark.parametrize("start", [0, 2])
+def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start):
+    worker, backend = runner.Worker(enable_overlap=False), mock.Mock()
+    worker.model_runner = NS(rt=None, backend=backend, graphs=())
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False),
+        reqs=[_req(), _req(True, start)],
+        prefix_lens=[0, 0],
+        extend_lens=[3, 3],
+        decoding_reqs=None,
+    )
+    with pytest.raises(ValueError, match=f"^logprob_start_len {start}: request r asks"):
+        worker.forward_batch_generation(batch)
+    backend.price.assert_not_called()
+
+
 @pytest.mark.parametrize("on_lp", [True, False])
 def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     advanced, viewed = [], []
@@ -643,8 +750,11 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     backend = NS(price=lambda view: viewed.append(view) or NS(seconds=0.25))
     worker = runner.Worker(enable_overlap=False)
     worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
+    # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
-        forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5, 9], reqs=[1, 2]
+        forward_mode=NS(is_decode=lambda: True),
+        seq_lens_cpu=[5, 9],
+        reqs=[_req(True, 3), _req(True)],
     )
     out = worker.forward_batch_generation(batch)
     assert out.next_token_ids.tolist() == [0, 0]
@@ -666,7 +776,7 @@ def _lp(now: float):
 def _launch(worker):
     """A step of `worker`'s, its result copied as the overlap schedule does."""
     result = worker.forward_batch_generation(
-        NS(forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5], reqs=[1])
+        NS(forward_mode=NS(is_decode=lambda: True), seq_lens_cpu=[5], reqs=[_req()])
     )
     result.copy_done = NS(record=lambda: None, synchronize=lambda: None)
     result.copy_to_cpu(return_logprob=False)
