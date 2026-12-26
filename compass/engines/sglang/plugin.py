@@ -112,6 +112,15 @@ def _install() -> None:
         "sglang.srt.utils.device.is_gfx95_supported",
         functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
     )
+    # A host with no card has no capability, which SGLang compares with a scheme's.
+    replace(
+        "sglang.srt.utils.device.get_device_capability",
+        lambda device_id=0: tuple(_machine().value("device.capability")),
+    )
+    around(
+        "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        _verify_quantization,
+    )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -214,6 +223,24 @@ def _resolve(orig, server_args) -> None:
     with override_platform(is_hip=True):
         orig(server_args)
     declare_resolution(server_args, "compass", device="cpu")
+
+
+def _verify_quantization(orig, config) -> None:
+    """SGLang's check of a model's quantization, with what the quantization
+    modules asked of the card as they loaded, before this plugin, answered by the
+    run's machine: whether `mxfp4` is a method, and what `mxfp4` and `mxfp8` run
+    on. Every process that loads a model makes the check before the load."""
+    from sglang.srt.layers import quantization
+    from sglang.srt.layers.quantization import fp8, mxfp4
+    from sglang.srt.utils.device import is_gfx95_supported
+
+    gfx95 = is_gfx95_supported()
+    mxfp4._is_hip = fp8._is_hip = True
+    fp8._is_gfx95_supported = gfx95
+    fp8._mxfp8_to_block_fp8_required = not gfx95
+    if gfx95:
+        quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
+    orig(config)
 
 
 def _publish(run: dict):

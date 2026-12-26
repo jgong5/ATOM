@@ -47,6 +47,11 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
+    ("sglang.srt.utils.device.get_device_capability", "replace"),
+    (
+        "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        "around",
+    ),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -294,24 +299,39 @@ ON_ROCM = " quantization is currently not supported in ROCm."
 
 
 @pytest.mark.parametrize(
-    ("machine", "modelopt_fp8"),
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
     [
-        # It resolves: the loader then misses the file of a serialized checkpoint.
-        ("mi355x-node1", "Cannot find the config file for modelopt_fp8"),
-        ("mi308x-node1", "modelopt_fp8" + ON_ROCM),
+        (
+            "mi355x-node1",
+            # It resolves: the loader then misses the file of a serialized checkpoint.
+            "Cannot find the config file for modelopt_fp8",
+            "UnquantizedLinearMethod",
+            "QuarkLinearMethod",
+        ),
+        (
+            "mi308x-node1",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+        ),
     ],
 )
-def test_a_quantization_starts_as_on_the_machines_card(tmp_path, machine, modelopt_fp8):
+def test_a_quantization_starts_as_on_the_machines_card(
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+):
     starts = {
         "w4afp8": "w4afp8" + ON_ROCM,
         "modelopt_fp4": "modelopt_fp4" + ON_ROCM,
         "modelopt_fp8": modelopt_fp8,
         "fp8": "Fp8LinearMethod",
+        "mxfp8": "Fp8LinearMethod",
+        "mxfp4": mxfp4,
+        "quark_mxfp4": quark_mxfp4,
     }
     out = _under_a_run(tmp_path, QUANTIZATION, *starts, machine=machine)
-    assert [x for x in out if x.startswith("start")] == [
-        f"start {x}" for x in starts.values()
-    ]
+    out = [x.removeprefix("start ") for x in out if x.startswith("start")]
+    wants = list(starts.values())
+    assert [x[: len(want)] for x, want in zip(out, wants, strict=True)] == wants
 
 
 @pytest.fixture
