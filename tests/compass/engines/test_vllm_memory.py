@@ -402,10 +402,9 @@ def test_rccls_variables_refuse_readings_where_the_engine_connects_ranks(
     experts = {"parallel_config.world_size_across_dp": 2}  # of data-parallel ranks
     monkeypatch.setenv("NCCL_P2P_DISABLE", "1")
     assert taken([one], config(tmp_path / "model"))
+    named = r"in engine_config\.NCCL_P2P_DISABLE\."
     for entry, start in ((two, {"tp": 2}), (one, {"changed": experts})):
-        with pytest.raises(
-            ArtifactRefusal, match=r"in engine_config\.NCCL_P2P_DISABLE\."
-        ):
+        with pytest.raises(ArtifactRefusal, match=named):
             taken([entry], config(tmp_path / "model", **start))
 
 
