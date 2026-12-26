@@ -215,8 +215,10 @@ def test_a_code_cold_leaf_is_timed_behind_the_block_where_its_call_launched_a_ke
 
 
 def _cold_rank(config, todo, refuse, rank):
-    """`_missing_rank` under `--code cold`."""
-    os.environ[bench.CODE] = "cold"  # dies with the rank's process
+    """`_missing_rank` under `--code cold`, behind a block that runs nothing: on
+    a loaded host, a rank's 64 MiB block on the CPU can outlast gloo's wait."""
+    os.environ[bench.CODE] = "cold"  # both die with the rank's process
+    bench._evicting = lambda device: lambda: None
     return _missing_rank(config, todo, refuse, rank)
 
 
