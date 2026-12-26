@@ -368,7 +368,8 @@ def fit(points) -> dict:
                 fam,
                 {"op": p["op"], "dims": ["bytes"], "points": {}, "row_bytes": set()},
             )
-            f["points"].setdefault((nbytes,), []).append((p["cold_ns"], _launched(p)))
+            got = f["points"].setdefault((nbytes,), [])
+            got.append((p["cold_ns"], _launched(p), p.get("code", "hot")))
             gathered = p["op"].startswith(DP_GROUP + (MORI,))
             f["row_bytes"].add(
                 None if gathered else nbytes / counts.get("T", counts["B"])
@@ -468,16 +469,21 @@ def fit(points) -> dict:
                 continue
             f = families.setdefault(name, {"op": p["op"], "dims": dims, "points": {}})
             got = f["points"].setdefault(tuple(at_p[d] for d in dims), [])
-            got.append((p["cold_ns"], _launched(p)))
+            got.append((p["cold_ns"], _launched(p), p.get("code", "hot")))
     for name, f in families.items():
         if "mean" in f["dims"]:  # rows measured alike only: read by max alone
             i = f["dims"].index("mean")
             if {c[i] for c in f["points"]} == {PERMILLE}:
                 f["dims"].pop(i)
                 f["points"] = {c[:i] + c[i + 1 :]: v for c, v in f["points"].items()}
+        # one code mode a family: its code-cold points where it has any
+        cold = any(g[2] == "cold" for got in f["points"].values() for g in got)
+        code = "cold" if cold else "hot"
         merged = []
         for c, got in f["points"].items():
-            kernels = {tuple(k) for _, k in got}
+            if not (got := [g for g in got if g[2] == code]):
+                continue
+            kernels = {tuple(k) for _, k, _ in got}
             if len(kernels) > 1:
                 why = (
                     f"its points at {f['dims']} = {list(c)} launched "
@@ -486,14 +492,17 @@ def fit(points) -> dict:
                 gone = {"family": name, "op": f["op"], "at": list(c), "why": why}
                 left_out.append(gone)
                 continue
-            merged.append([list(c), statistics.mean(ns for ns, _ in got), got[0][1]])
+            merged.append([list(c), statistics.mean(ns for ns, *_ in got), got[0][1]])
         f["points"] = merged
+        if code == "cold":
+            f["code"] = code
         if "row_bytes" in f:
             one = f["row_bytes"]
             f["row_bytes"] = one.pop() if len(one) == 1 else None
     for name in [n for n, f in families.items() if not f["points"]]:
         del families[name]  # its leaves are priced as an unmeasured signature's
-    return {
+    cold = any(f.get("code") == "cold" for f in families.values())
+    return ({"code": "cold"} if cold else {}) | {
         "free": free_of,
         "tokens": t_at,
         "g_held_only": True,

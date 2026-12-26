@@ -342,24 +342,27 @@ def on_group(leaf: str, collective=False) -> bool:
 
 
 def point_key(
-    fields, layout, shape, context, leaf, collective=False, reach=None
+    fields, layout, shape, context, leaf, collective=False, reach=None, code=None
 ) -> Key:
     """The `op_measurement` key of the point `(shape, context, leaf)` measured
     at `fields`, its model, platform and source root, its digest holding the
     parallel `layout` only when the leaf runs on a process group (`on_group`):
     a group is named by its role (`tp:0`), not by its ranks, while any other
     leaf's signature holds the shapes the layout gives it, so its point
-    answers at every layout; and `reach`, the digest of the reach table its
-    expert ids were drawn at, where they were (`at_reach`)."""
+    answers at every layout; `reach`, the digest of the reach table its
+    expert ids were drawn at, where they were (`at_reach`); and `code`, the
+    mode `measure ops` timed it in, where it is not the code-hot default."""
     grouped = on_group(leaf, collective)
-    point = point_digest(shape, context, leaf, layout if grouped else None, reach)
+    layout = layout if grouped else None
+    point = point_digest(shape, context, leaf, layout, reach, code)
     return Key.of(Kind.OP_MEASUREMENT, **fields, point=point)
 
 
-def point_digest(shape, context, leaf, layout=None, reach=None) -> str:
-    """The digest of a point an `op_measurement` key holds, of `layout` and
-    `reach` too when they are not None."""
+def point_digest(shape, context, leaf, layout=None, reach=None, code=None) -> str:
+    """The digest of a point an `op_measurement` key holds, of `layout`,
+    `reach` and a code mode other than hot too when they are not None."""
     point = [str(shape), context, leaf] + ([] if layout is None else [layout])
     point += [] if reach is None else [{"reach": reach}]
+    point += [] if code in (None, "hot") else [{"code": code}]
     text = json.dumps(point, sort_keys=True).encode()
     return "sha256:" + hashlib.sha256(text).hexdigest()

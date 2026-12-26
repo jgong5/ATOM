@@ -299,7 +299,7 @@ def _warm_over_cold(run_file: dict):
             ran = point["shape"], point["context"], point["leaf"], "exchange" in point
             for layout, by in held:
                 # Else a point on a process group, at another layout.
-                if point_key(own, layout, *ran, point.get("reach")) == at:
+                if point_key(own, layout, *ran, point.get("reach"), point.get("code")) == at:
                     by.setdefault(point["op"], []).append(point.get("warm_over_cold"))
     apart = [k for k in LAYOUT if len({f.get(k) for f in listed}) > 1]
     for fields, (_, _, by) in zip(listed, lists):
