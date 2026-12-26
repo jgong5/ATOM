@@ -276,7 +276,17 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
     assert run.conn.grants[-1] == INF
 
 
-@pytest.mark.parametrize("path", ["/v1/completions", "/generate"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/completions",
+        "/generate",
+        "/vertex_generate",
+        "/invocations",
+        "/api/chat",
+        "/api/generate",
+    ],
+)
 def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoint(
     run, path
 ):
