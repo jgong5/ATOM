@@ -313,7 +313,7 @@ def transfer(sgl, monkeypatch):
                 for mgr in p.managers[1:]:
                     mgr.settle()
                 prefill(p)
-                plugin._on_idle_pd(lambda self: None, None)
+                plugin._on_idle_pd(lambda self: None, NS(prefill_delayer=None))
 
         def decode_loop(d, decode):
             while d.rt.now < INF:
