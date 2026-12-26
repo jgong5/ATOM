@@ -252,11 +252,8 @@ mixed form, for the steps of an engine that runs eagerly and batches prefill and
 decode rows in one. Its prefill vector is fitted on prefill and mixed steps
 together, its attention and matrix products given by `fit`'s `operators` option
 and the rest by the rows, its decode steps in two vectors by their row count
-(`decode_key`), their matrix products given by its `decode`, and each vector on steps
-one side of `LONG_CONTEXT`. A decode vector whose steps leave a column tied to the
-others (`TIED_VIF`) is not fitted: they must hold two row counts or more, and rows of
-unlike contexts at several counts, so that the longest and the busiest engine's
-context vary apart from the sum. No step is
+(`decode_key`), their matrix products given too, and each vector on steps one side of
+`LONG_CONTEXT`. No step is
 dropped as an outlier, nor so called warm: where nearly every step has one row,
 those of more are the outliers. It takes no other option and no drafted sample.
 
@@ -410,7 +407,6 @@ from compass.pricing.step.step_linear import (
     PROPOSE_EXTRA,
     ROUTING,
     SPREAD_COLUMNS,
-    DecodeOperators,
     Operators,
     cached_seqs,
     cold_peer_rows,
@@ -440,9 +436,6 @@ FORMS = ("base", "history", "shared", "cached_seqs")
 #: The form of an engine whose steps mix prefill and decode rows; not one of
 #: `FORMS`, which the command fits ATOM's records in.
 MIXED_FORM = "mixed"
-#: The variance inflation factor past which its decode vector's column is tied to the
-#: others: under a hundredth of its spread is its own, about a step's own scatter.
-TIED_VIF = 1e4
 #: Scaled MADs past which a step's relative residual drops it (`_solve`).
 #: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
 #: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
@@ -1035,13 +1028,8 @@ def _columns(options, draft: bool = False) -> dict:
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
         "short": options.get("prefill_short") or None,
         "short_hinge": options.get("short_hinge"),
-        **(
-            {
-                "operators": Operators(options["operators"]),
-                "decode": DecodeOperators(options["operators"].get("decode")),
-            }
-            if options.get("operators")
-            else {}
+        "operators": (
+            Operators(options["operators"]) if options.get("operators") else None
         ),
     }
     short = cols["short"]
@@ -1356,7 +1344,7 @@ def _features(
                 if form == MIXED_FORM:
                     # Without `operators`, as `_prefill_counts` has it.
                     counts = (
-                        counts[:2] if not cols else cols["decode"].counts(view.decode)
+                        cols["operators"].decode_counts(view.decode) if cols else (1, n)
                     )
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
@@ -4090,9 +4078,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose_tokens`, false by default, adds `tokens` to the draft law's
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
-    (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what its
-    prefill vector states under that name (`step_linear.Operators`), and their
-    `decode` what its decode vectors state (`step_linear.DecodeOperators`).
+    (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what the
+    law states under that name (`step_linear.Operators`).
     """
     from scipy.spatial import QhullError
 
@@ -4234,6 +4221,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "unfitted": {},
         "decode": {},
     }
+    if form == MIXED_FORM:
+        law["operators"] = options["operators"]
     if routing:
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
     if spread:
@@ -4384,14 +4373,6 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     for r, keep in zip(members, kept)
                     if keep
                 ]
-                if form == MIXED_FORM and k != "prefill":
-                    free = [f for f in features if f not in EAGER_GIVEN]
-                    vif = _vif([p[: len(free)] for p in points], free, free[1:])
-                    if tied := [f for f in free[1:] if not vif.get(f, 1e9) < TIED_VIF]:
-                        raise ValueError(
-                            f"its steps' {', '.join(tied)} do not vary apart from its "
-                            "other columns"
-                        )
                 axes = list(hull_axes(features))
                 hull = _hull(
                     np.array(points, dtype=np.float64)[:, axes],
@@ -4415,9 +4396,6 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             }
             if sides:
                 vector["long_context"] = sides[k if k == "prefill" else f"decode {k}"]
-                vector["operators"] = options["operators"]
-                if k != "prefill":
-                    vector["operators"] = options["operators"]["decode"]
             if max(map(len, steps)) > 1:
                 vector["fit"]["all_rows"] = solved["all_rows"]
                 vector["fit"]["passes"] = solved["passes"]

@@ -43,21 +43,18 @@ def _vector(**coefficients):
 #: decode step 0.5 s and 100 ms a row.
 DEVICE = {
     "provenance": "by hand",
-    "prefill": _vector(step=1.0, rows=0.005, attention=1, products=1)
-    | {
-        "operators": {
-            **dict.fromkeys(Operators.COUNTS, 1),
-            "attention_s": dict.fromkeys(Operators.COSTS, 0.0)
-            | {"returning_group": 0.1},
-            "products_s": [0.005 * rows for rows in range(1, 101)],
-        }
+    "operators": {
+        **dict.fromkeys(Operators.COUNTS, 1),
+        "attention_s": dict.fromkeys(Operators.COSTS, 0.0) | {"returning_group": 0.1},
+        "products_s": [0.005 * rows for rows in range(1, 101)],
+        "step_products_s": [0.1, 0.1],
     },
+    "prefill": _vector(step=1.0, rows=0.005, attention=1, products=1),
     "decode": {
         "eager": _vector(
             **dict.fromkeys(EAGER_DECODE, 0.0)
             | {"step": 0.4, "rows": 0.1, "products": 1}
         )
-        | {"operators": {"kv_heads": 1, "engines": 1, "products_s": [0.1, 0.1]}}
     },
 }
 #: Seconds on the step, its tokens and its rows.

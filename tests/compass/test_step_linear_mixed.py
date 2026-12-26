@@ -23,8 +23,8 @@ from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
     EXTRAPOLATED,
     SOURCE,
-    DecodeOperators,
     Operators,
+    attention_s,
     engine_context,
 )
 from compass.pricing.step.step_linear_fit import fit, mark_held_out
@@ -43,17 +43,16 @@ COSTS = {
     "past_end_group": 4e-6,
     "returning_group": 1e-7,
 }
-#: Two layers' attention and matrix products on a card that runs one group at a time.
+#: Two layers' attention and matrix products on a card of four engines, each of which
+#: runs one group at a time.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1),
     "layers": 2,
+    "kv_heads": 2,
+    "engines": 4,
     "attention_s": COSTS,
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
-    "decode": {
-        "kv_heads": 2,
-        "engines": 4,
-        "products_s": [4e-3 + 1e-3 * (rows // 8) for rows in range(1, 65)],
-    },
+    "step_products_s": [4e-3 + 1e-3 * (rows // 8) for rows in range(1, 65)],
 }
 FORM = {"form": "mixed", "operators": OPERATORS}
 
@@ -70,20 +69,15 @@ def _busiest(contexts) -> float:
 
 def _seconds(chunks, contexts) -> float:
     """The price of a step of prefill `chunks`, (query, cached), and one-token
-    decode rows at `contexts`, written out apart from the law's own counts."""
+    decode rows at `contexts`, a decode's written out apart from the law's counts."""
     n, held = len(contexts), sum(contexts)
     if not chunks:
         c = NARROW if n <= 5 else WIDE
         seconds = c["step"] + c["rows"] * n + c["context"] * held
         seconds += c["engine_context"] * _busiest(contexts) + 4e-3 + 1e-3 * (n // 8)
         return seconds + c["launched_context"] * n * max(contexts)
-    tiles = max(math.ceil(q / 128) for q, _ in chunks)
-    attention = COSTS["launch"] + tiles * n * COSTS["returning_group"]
-    for q, cached in chunks:
-        own = math.ceil(q / 128)
-        attention += COSTS["own_tile"] * own * (own + 1) / 2
-        attention += own * COSTS["group"] + (tiles - own) * COSTS["past_end_group"]
-        attention += tiles * COSTS["cached_tile"] * math.ceil(cached / 32) / 4
+    launch = (*[(1, 0)] * n, *sorted(chunks, key=lambda chunk: chunk[0]))
+    attention = attention_s(launch, 1, (1, 4, 1), tuple(COSTS.values()))
     rows = sum(q for q, _ in chunks) + n
     return PREFILL["step"] + PREFILL["rows"] * rows + 2 * (attention + 2e-7 * rows)
 
@@ -152,28 +146,6 @@ def test_the_busiest_engine_holds_the_groups_the_queue_deals_it():
     # One row's three groups a KV head: the second head's start on the fourth engine.
     assert engine_context([600], 1, 4) == 4 * 256
     assert engine_context([600], 2, 4) == 4 * (256 + 256) / 2
-
-
-@pytest.mark.parametrize(
-    "contexts, tied",
-    [
-        # Rows of one length, or of one count, tell no cause from another.
-        (
-            lambda i: [4096 * (1 + i % 7)] * (6 + i % 5),
-            "context, engine_context, launched_context",
-        ),
-        (lambda i: [100 + 37 * i, *[90 * (i % 7 + 1)] * 5], "rows"),
-    ],
-)
-def test_a_vector_whose_steps_leave_a_column_tied_is_not_fitted(contexts, tied):
-    samples = []
-    for i in range(60):
-        rows, told = contexts(i), {"source": "test", "run": "run9", "requests": []}
-        view, seconds = _view([], rows), _seconds([], rows)
-        samples.append(Sample(i, 0, view, seconds, None, {}, False, told))
-    law = fit(_run(1, ("prefill", "narrow")) + samples, FORM)[0]
-    assert set(law["decode"]) == {"eager"}
-    assert f"steps' {tied} do not vary apart" in law["unfitted"]["eager_wide"]
 
 
 def test_a_step_past_the_measured_range_is_marked_and_a_missing_kind_refused(law):
@@ -280,14 +252,9 @@ def test_the_mixed_form_refuses_what_it_cannot_hold(law):
         _price(law, [(16384, 0)], [9000])
     with pytest.raises(CostRefused, match="65 rows.*timed at up to 64"):
         _price(law, [], [9] * 65)
-    for vector in ("prefill", "eager"):
-        untimed = copy.deepcopy(law)
-        del {**untimed["decode"], **untimed}[vector]["operators"]
-        with pytest.raises(ValueError, match=f"{vector} vector states no operators"):
-            StepLinearLaw(untimed)
-    for change in ({"engines": 0}, {"products_s": []}, {"products_s": [-1.0]}):
-        with pytest.raises(ValueError, match="the decode operators state"):
-            DecodeOperators(OPERATORS["decode"] | change)
+    untimed = {k: v for k, v in law.items() if k != "operators"}
+    with pytest.raises(ValueError, match="the law states no operators"):
+        StepLinearLaw(untimed)
     unstated = copy.deepcopy(law)
     del unstated["prefill"]["long_context"]
     with pytest.raises(ValueError, match="states its long_context as None"):

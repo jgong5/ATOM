@@ -20,8 +20,7 @@ the passes. One that KFD stops the queues of is dropped and taken again, as is o
 outlasts the kernel ahead of it.
 
 `FILE` gets the ``operators`` a law holds (`step_linear.Operators`), whose
-attention costs are fitted on those launches (`attention_costs`) and whose ``decode``
-is `step_linear.DecodeOperators`', the ``key`` of the
+attention costs are fitted on those launches (`attention_costs`), the ``key`` of the
 start they hold for, their ``node`` and the attention ``launches`` themselves.
 """
 
@@ -43,12 +42,7 @@ from compass.core.recording import write_whole
 from compass.cost import node
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.records import _file_digest
-from compass.pricing.step.step_linear import (
-    TILE,
-    DecodeOperators,
-    Operators,
-    attention_s,
-)
+from compass.pricing.step.step_linear import TILE, Operators, attention_s
 
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
 #: The most requests a step of vLLM holds, unless told otherwise.
@@ -137,16 +131,15 @@ def timed(
             start.record()
             call()
             end.record()
-            behind = not (ahead and start.query())
+            late = ahead and start.query()
             end.synchronize()
-            if behind and stopped() == before:
+            if not late and stopped() == before:
                 return start.elapsed_time(end) / 1e3
-            why = (
-                "KFD stopped the queues of"
-                if behind
-                else "that outlasted the kernel ahead"
+            print(
+                "a launch KFD stopped the queues of, or one that outlasted the kernel "
+                "ahead of it, is dropped",
+                flush=True,
             )
-            print(f"a launch {why} is dropped", flush=True)
 
     out, order = collections.defaultdict(list), list(calls)
     for key in order[:3]:  # the kernels' first launches, which compile them
@@ -282,21 +275,17 @@ def main(argv=None) -> None:
         **keyed_platform(Kind.STEP_LINEAR_LAW, platform),
     }
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
+    operators["kv_heads"] = config["num_key_value_heads"]
     operators["products_s"] = [by_rows[n] for n in calls]
-    operators["decode"] = {
-        "kv_heads": config["num_key_value_heads"],
-        "engines": units["dies"] * units["engines"],
-        "products_s": [decoding[n] for n in steps],
-    }
-    Operators(operators)  # these refuse what no law could hold
-    DecodeOperators(operators["decode"])
+    operators["step_products_s"] = [decoding[n] for n in steps]
+    Operators(operators)  # refuses what no law could hold
     held = {
         "key": key,
         "node": {"host": args.host, "cards": [card]},
         "passes": {
             "attention": ATTENTION_PASSES,
             "products": PRODUCT_PASSES,
-            "decode": DECODE_PASSES,
+            "step_products": DECODE_PASSES,
         },
         "seconds": time.monotonic() - began,
         "launches": [[*at, s] for at, s in took.items()],

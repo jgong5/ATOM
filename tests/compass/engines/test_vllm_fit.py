@@ -25,7 +25,7 @@ from compass.cost.shape import BatchView, RequestShape
 from compass.engines.vllm import fit
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step.step_labels import Sample
-from compass.pricing.step.step_linear import EAGER_DECODE, DecodeOperators, Operators
+from compass.pricing.step.step_linear import EAGER_DECODE, Operators
 
 #: Device seconds per unit of each feature, by vector.
 PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
@@ -33,18 +33,15 @@ NARROW = {"step": 5e-3, "rows": 1.2e-3, "context": 2e-8, "engine_context": 1e-8}
 NARROW |= {"launched_context": 1e-8, "products": 1}
 WIDE = {"step": 6e-3, "rows": 4e-5, "context": 4e-8, "engine_context": 1e-8}
 WIDE |= {"launched_context": 1e-8, "products": 1}
-#: One layer on a card that runs one attention group at a time, each in 10 us.
+#: One layer on a card of four engines, each of which runs one attention group at a
+#: time, in 10 us.
 OPERATORS = {
-    **dict.fromkeys(Operators.COUNTS, 1),
+    **dict.fromkeys(Operators.COUNTS, 1) | {"engines": 4},
     "attention_s": dict.fromkeys(Operators.COSTS, 0)
     | {"launch": 1e-3}
     | dict.fromkeys(("group", "past_end_group", "returning_group"), 1e-5),
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
-    "decode": {
-        "kv_heads": 1,
-        "engines": 4,
-        "products_s": [1e-3 + 1e-3 * (rows // 8) for rows in range(1, 17)],
-    },
+    "step_products_s": [1e-3 + 1e-3 * (rows // 8) for rows in range(1, 17)],
 }
 #: Host seconds per step, token and row, by kind and segment. A decode's rows are its
 #: tokens, so its fit gives the rows nothing.
@@ -71,9 +68,9 @@ def _device_s(rows):
     law = NARROW if len(rows) <= 5 else WIDE
     if longest > 1:
         groups = -(-longest // 128) * len(rows)
-        x, law = (1, tokens, 1e-3 + 1e-5 * groups, 2e-7 * tokens), PREFILL
+        x, law = (1, tokens, 1e-3 + 1e-5 * -(-groups // 4), 2e-7 * tokens), PREFILL
     else:
-        x = DecodeOperators(OPERATORS["decode"]).counts(decode)
+        x = Operators(OPERATORS).decode_counts(decode)
     return float(np.dot(x, list(law.values())))
 
 
@@ -347,8 +344,8 @@ def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival(
         "coefficients": dict.fromkeys(EAGER_DECODE, 0) | {"step": 5, "products": 1}
     }
     vector["hull"] = {"equal": {}, "facets": [[0.0] * 4 + [-1.0]]}
-    vector["operators"] = {"kv_heads": 1, "engines": 1, "products_s": [1.0]}
     law = {"provenance": "by hand", "form": "mixed"}
+    law["operators"] = OPERATORS | {"step_products_s": [1.0]}
     law["decode"] = {"eager": {**vector, "long_context": False}}
     host = {"decode": {"E": (3, 0, 0), "W_launch": (20, 0, 0), "W_post": (1, 0, 0)}}
     host["prefill"], sides = {}, {"decode eager": False}
