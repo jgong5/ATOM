@@ -1519,8 +1519,10 @@ class Stub:
             )
         )
         self.shared = self.topk.get("topk_ids")
-        # a point's real MoE rows, its ranks and the rows its MoE runs (`point`)
-        self.loads, self.real = [], None
+        # a point's real MoE rows, its ranks and the rows its MoE runs
+        # (`point`), and the rows the leaf timed last routed to an expert at a
+        # point stating them (`_route`)
+        self.loads, self.real, self.real_rows = [], None, None
         # a drafter's real requests and the sequences its pass runs (`_pads`)
         self.requests = None
         # the reach table `REACH` names, the point's leaves drawn at it and
@@ -1998,12 +2000,14 @@ class Stub:
         batch, self.real = shape, None
         if shape.real is not None:  # its MoE rows past the real ones are pad rows
             dp = self.alone or self.runner.config.parallel_config.data_parallel_size
-            moe = shape.gathered or dp * shape.tokens * (drafts + 1)
+            # a request's rows: the drafts it verifies and one, a producer's none
+            row = (drafts if shape.verifies is None else shape.verifies) + 1
+            moe = shape.gathered or dp * shape.tokens * row
             self.real = shape.real, dp, moe
-            self.requests = -(-shape.real // (drafts + 1)), dp * shape.seqs
+            self.requests = -(-shape.real // row), dp * shape.seqs
             if dp == 1:  # one rank's batch holds its real rows, padded to the
-                # rung: as few rows as hold them, each verifying its drafts
-                batch = shape._replace(tokens=-(-shape.real // (drafts + 1)))
+                # rung: as few rows as hold them, a request's each
+                batch = shape._replace(tokens=-(-shape.real // row))
         rows = point_rows(batch, context, pool, rule.block_size, bool(uncut), drafts)
         if rows is None:
             return refuse(f"its rows need more than the pool's {pool} KV blocks")
@@ -2443,7 +2447,9 @@ class Stub:
         timed at MORI's entry point through graphs of its own (`_Mori`), each
         one's median kept (`parts_ns`); a combine's routing is its first
         copy's. aiter's comm-fused MoE is called on ATOM's runtime
-        (`_comm_fused`)."""
+        (`_comm_fused`). At a point stating real rows, a leaf whose ids
+        `_route` routed states the rows it routed to an expert
+        (``real_rows``)."""
         from atom.utils import forward_context
         from compass.engines.atom.bench.ranks import agreed, cpu_group, refused_together
 
@@ -2471,7 +2477,7 @@ class Stub:
         else:
             fn = _on_current_stream(_function(op["op"]))
         m = self.cold_copies.get(sig, n)
-        self.loads, self.built, self.drawn = [], {}, None
+        self.loads, self.built, self.drawn, self.real_rows = [], {}, None, None
         if self.flush is None:
             self.flush = torch.empty(
                 COLD * self.llc, dtype=torch.uint8, device=self.runner.device
@@ -2535,6 +2541,8 @@ class Stub:
         scratch = {} if parts is None else {"parts_ns": parts}
         if op["op"] in TOPK_WORKSPACE:
             scratch["workspace_bytes"] = calls[0][0]["workspace"].nbytes
+        if self.real_rows is not None:
+            scratch["real_rows"] = self.real_rows
         if isinstance(fn, _Mori) and fn.combines:  # every copy on the first's routing
             self.loads = self.loads[:1]
         return scratch | {
@@ -2724,8 +2732,8 @@ class Stub:
         `pooled`, within each rank's pool the reach table sizes to the real
         rows (`Reach.draw`), what it drew in `drawn`. At a point stating its
         real MoE rows, rows past the real ones are routed to -1, as ATOM routes
-        a pad row (`_pads`). The copy's real rows' expert loads go to
-        `loads`."""
+        a pad row (`_pads`), and the real ones' count goes to `real_rows`. The
+        copy's real rows' expert loads go to `loads`."""
         moe = self.draft_moe if drafted else self.moe
         if len(moe) > 1:
             raise ValueError(
@@ -2735,8 +2743,10 @@ class Stub:
         [(experts, k)] = moe
         device, rows, seed = self.runner.device, spec["shape"][0], SEED * CALLS + c
         pad = self._pads(rows, drafted, device)
+        real = rows if pad is None else int((~pad).sum())
+        if pad is not None:
+            self.real_rows = real
         if pooled:
-            real = rows if pad is None else int((~pad).sum())
             draw = self.reach_table.draw
             ids, self.drawn = draw(rows, real, seed, device, (experts, k))
         else:
@@ -4480,21 +4490,26 @@ def layout_of(config) -> dict:
     return {k: v for k, v in key_fields(config).items() if k in LAYOUT}
 
 
-def at_reach(reach, shape, op) -> str | None:
-    """The digest of the reach table `reach` where the leaf `op` draws its
-    expert ids at it at `shape`: a decode point of an expert leaf, one that
-    takes its layer's expert mask (`EXPERT_MASK`) or one of aiter's fused-MoE
-    leaves (`FUSED_MOES`), which with expert parallelism off take none, at a
-    routing the table states, told by the leaf's top-k (`routed_top_k`), at a rung
-    that routing draws at (`Reach.draws`); a drafter's leaf only at a point
-    stating its real rows. Else None."""
+def _expert(op) -> bool:
+    """Whether the leaf `op` is an expert leaf: one that takes its layer's
+    expert mask (`EXPERT_MASK`), or one of aiter's fused-MoE leaves
+    (`FUSED_MOES`), which with expert parallelism off take none."""
     from compass.engines.atom.capture.forward import FUSED_MOES
 
+    return isinstance(op["args"].get(EXPERT_MASK), dict) or op["op"] in FUSED_MOES
+
+
+def at_reach(reach, shape, op) -> str | None:
+    """The digest of the reach table `reach` where the leaf `op` draws its
+    expert ids at it at `shape`: a decode point of an expert leaf (`_expert`)
+    at a routing the table states, told by the leaf's top-k (`routed_top_k`),
+    at a rung that routing draws at (`Reach.draws`); a drafter's leaf only at
+    a point stating its real rows. Else None."""
     if reach is None or shape.phase != "decode":
         return None
     if op.get("drafted") and shape.real is None:
         return None
-    if not isinstance(op["args"].get(EXPERT_MASK), dict) and op["op"] not in FUSED_MOES:
+    if not _expert(op):
         return None
     routing = reach.routing_of(routed_top_k(op))
     return reach.digest if routing and reach.draws(routing, shape.seqs) else None
@@ -4607,7 +4622,8 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     round by round, numbered on from the last round `out` holds, and after
     each round write every point held, a measured one with its store token, to
     plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
-    table `REACH` names, where it names one (`at_reach`); each on a runner
+    table `REACH` names, where it names one (`at_reach`); a block drafter's
+    expert leaf, at a rung its steps ran, at real rows alone; each on a runner
     whose KV pool is as large as the records' (`POOL`)."""
     from compass.cost.artifacts import ArtifactRefusal
     from compass.engines.atom.capture.forward import decode
@@ -4738,13 +4754,33 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     r = r | {"token": at.token(), "layout": layout}
                 lines.write(json.dumps(r) + "\n")
 
+    # the real rows each rung's steps' MoE ran (`_real`), and a row's tokens
+    spec = config.speculative_config
+    drafts = spec.num_speculative_tokens if spec else 0
+    row, real = drafts + 1, defaultdict(set)
+    for s, line in steps:
+        if s in rungs and (n := _real(line)):
+            real[s].add(n)
+    # a block drafter's expert leaf at a rung its steps ran, its ids its pass's
+    # rows, `drafts` a request: measured at real rows alone, first at every
+    # request's, so that no point stating none draws beside them, which `fit
+    # ops` refuses as a family drawn two ways at a rung
+    drafter = defaultdict(dict)  # by that first point's shape
+    for s in real if spec and spec.use_dspark() else ():
+        tokens = row if s.verifies is None else s.verifies + 1
+        for sig, (op, _) in list(graphs[s].items()):
+            if op.get("drafted") and _expert(op):
+                dp = config.parallel_config.data_parallel_size
+                if routed_rows(op) == dp * s.tokens * drafts:
+                    full = s._replace(real=dp * s.tokens * tokens)
+                    drafter[full][sig] = graphs[s].pop(sig)
+    graphs |= drafter
     decodes = [
         *rungs,
         *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
     ]
-    measure_round(
-        {(s, c): None for s in decodes for c in (min(contexts), max(contexts))}, 0
-    )
+    ends = min(contexts), max(contexts)
+    measure_round({(s, c): None for s in [*decodes, *drafter] for c in ends}, 0)
     dependent, want = _dependent(done.values()), defaultdict(set)
     for shape in decodes:
         for sig, (op, _) in graphs[shape].items():
@@ -4755,31 +4791,31 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                         fam = _family(shape, at, op["op"], sig, dependent)[0]
                         want[shape, at].add(fam)
     # each rung's routed leaves at each count of real rows its steps' MoE ran
-    # (`_real`) and at one row's tokens, at the least context unless their kind
-    # depends on it: a leaf round 0 routed, or drew at the reach table, refused
-    # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
-    # ladder's points read over `fit ops`' 5% off the line through their
-    # neighbours, the time bending under one kernel
+    # and at one row's tokens, at the least context unless their kind depends
+    # on it: a leaf round 0 routed, or drew at the reach table, refused there
+    # or not, whose ids are all the rows its MoE runs, not a drafter's; and a
+    # block drafter's expert leaf there at each count of real requests, as the
+    # target's rows for them. A ladder's points read over `fit ops`' 5% off the
+    # line through their neighbours, the time bending under one kernel
     if routed := [
         (k, r) for k, r in done.items() if r.get("routing") or r.get("reach")
     ]:
         dp = config.parallel_config.data_parallel_size
-        spec = config.speculative_config
-        row = (spec.num_speculative_tokens if spec else 0) + 1
-        real = defaultdict(set)
-        for s, line in steps:
-            if s in rungs and (n := _real(line)):
-                real[s].add(n)
         for (text, context, sig), r in routed:
             shape = _shape(text)
             tokens = row if shape.verifies is None else shape.verifies + 1
             full = dp * shape.tokens * tokens
-            op = shape in real and graphs[shape][sig][0]
-            if not op or routed_rows(op) != full or op.get("drafted"):
-                continue
+            if sig in drafter.get(shape, ()):
+                rung = real[shape._replace(real=None)]
+                counts = {-(-n // tokens) * tokens for n in rung}
+            else:
+                op = shape in real and graphs[shape][sig][0]
+                if not op or routed_rows(op) != full or op.get("drafted"):
+                    continue
+                counts = real[shape]
             if context != min(contexts) and not dependent.get(r["op"], True):
                 continue
-            for n in sorted({tokens, *real[shape]}):
+            for n in sorted({tokens, *counts}):
                 if n < full:
                     at = shape._replace(real=n)
                     graphs.setdefault(at, {})[sig] = graphs[shape][sig]
@@ -4816,8 +4852,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             want[at[tokens][0], None].add(fam)
     for point, fams in cached_ladder(top_only=True).items():
         want[point] |= fams
-    n, spec = 1, config.speculative_config
-    drafts = spec.num_speculative_tokens if spec else 0
+    n = 1
     while want:
         measure_round(want, n)
         n += 1
@@ -4878,10 +4913,12 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     decode leaf of a kind that depends on context over its rows' lowest to
     highest context (`_rows`), any other decode leaf at its width, a prefill
     leaf at its tokens, and one of a kind that depends on context over its
-    rows' cached tokens too (`_bracket_cached`); and `fit ops`' price list of
-    `records` prices it at the step, as `compass run --coverage` asks it, a
-    drafter's leaf under DP at each batch and G a run asks it at
-    (`_drafter_at`), a target's MORI leaf at a step stating G at the most
+    rows' cached tokens too (`_bracket_cached`), a decode leaf measured at
+    real rows alone at its rung by the price list alone; and `fit ops`' price
+    list of `records` prices it at the step, as `compass run --coverage` asks
+    it, a drafter's leaf under DP at each batch and G a run asks it at
+    (`_drafter_at`), a block drafter's decode leaf at its pass's real rows
+    (`op_graph.drafted_rows`), a target's MORI leaf at a step stating G at the most
     tokens a rank of its group ran (`group_max_tokens`), and its DP group's
     exchanges (`DP_GROUP`) at the rows each rank sent (`group_rows`), in the
     family of their split (`exchange.at_rows`), where its line states them. A
@@ -4896,12 +4933,22 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     from compass.cost.provenance import Refusal
     from compass.engines.atom.capture.forward import decode
     from compass.pricing.op.fit.ops import PriceList, fit, held_out, ran_counts
-    from compass.pricing.op.op_graph import band, counted_rows
+    from compass.pricing.op.op_graph import band, counted_rows, drafted_rows
 
     steps = parts(names, config)
     dependent = _dependent(records)
     held_out(params := fit([r for r in records if "refused" not in r]))
     listed = PriceList(params)
+    spec = getattr(config, "speculative_config", None)
+    block = spec is not None and spec.use_dspark()
+    # a decode leaf, by its rung and signature, measured at real rows alone
+    # where its every-row point refused or was not planned: the price list
+    # reads it there by its pad rows
+    real_points = {
+        (_shape(r["shape"])._replace(real=None), r["leaf"])
+        for r in records
+        if "refused" not in r and " R=" in r["shape"]
+    }
     axes, cuts = {}, defaultdict(dict)
     for fam, points in _families(records, dependent).items():
         axes[fam] = [p[0] for p in points], [p[1] for p in points]
@@ -4961,7 +5008,12 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
                 if decoding:  # its max, then its mean over T, as `OpGraphBackend` asks
                     total = sum(r[1] for r in line["rows"])
                     bound = (*at[:2], at.tokens, at.gathered, top, total / at.tokens)
-                    bound += (None if part else _real(line), peak, rows, group)
+                    real = None if part else _real(line)
+                    if part == DRAFT and block:
+                        drafts = spec.num_speculative_tokens
+                        verifies = drafts if at.verifies is None else at.verifies
+                        real = drafted_rows(_real(line), verifies, drafts)
+                    bound += (real, peak, rows, group)
                 elif asked:  # a prefill's drafter's leaf at each bound a run asks
                     each = [(*b, mean, top) for b, _ in asked]
                     bound = each if each[1:] else each[0]
@@ -4979,7 +5031,8 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
                         else _bracket_cached(at, tokens, lo, hi)
                     )
                 elif fam not in axes:
-                    why = "no measured point"
+                    real_only = (at, signature(op)) in real_points
+                    why = "" if real_only else "no measured point"
                 elif decoding and not _exchanged(fam):
                     why = _bracket(*axes[fam], *_rows(line, at.tokens)) if moves else ""
                 else:

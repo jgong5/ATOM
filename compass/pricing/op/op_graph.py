@@ -475,6 +475,15 @@ def real_rows(own: int, gathered: int | None, tokens: int | None, dummies: int):
     return tokens and tokens - max(dummies - 1, 0)
 
 
+def drafted_rows(real: int | None, verifies: int, drafts: int) -> int | None:
+    """The rows a block drafter's pass of `drafts` rows a request routes to
+    an expert at a decode step whose MoE runs `real` real rows, each request's
+    `verifies` drafts and one: those of the requests the rows hold, its other
+    rows pad rows (`atom.utils.forward_context.pass_scheduled_tokens_gpu`);
+    None where `real` is."""
+    return None if real is None else -(-real // (verifies + 1)) * drafts
+
+
 def _ran_at(leaf: dict, bound: tuple) -> tuple:
     """`bound` at the rows `leaf` ran: a padded target's or drafter's
     (`_bound`) at its width where the leaf leads with the width's counts and
@@ -775,7 +784,8 @@ class OpGraphBackend(CostBackend):
         rows', so a leaf that leads with its rows alone or beside the
         target's tokens, as its anchors do, is asked at its rows. Last, a
         decode's target
-        states the real rows its MoE runs (`real_rows`), and any other None;
+        states the real rows its MoE runs (`real_rows`), a block drafter's
+        its pass's for them (`drafted_rows`), and any other None;
         a target at a step stating G then the most tokens a rank of its DP
         group scheduled (`group_max_tokens`), where its view states them,
         which MORI's exchange there is priced by, and any other None;
@@ -811,7 +821,11 @@ class OpGraphBackend(CostBackend):
         own = sum(r.query_tokens for r in view.requests)
         dummies = 0 if view.empty_dummies else view.group_dummies
         real = real_rows(own, view.moe_routed_rows, view.moe_tokens, dummies)
-        bound += (real if phase == "decode" and not draft else None,)
+        if phase != "decode" or draft and not self.block:
+            real = None
+        elif draft:
+            real = drafted_rows(real, drafts, self.drafts)
+        bound += (real,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
         bound += (None if draft else view.group_rows,)
