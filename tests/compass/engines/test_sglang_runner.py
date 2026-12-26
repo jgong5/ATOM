@@ -185,6 +185,36 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
     ]
 
 
+#: Prints the decode graphs the runner prices at on a server with each set of
+#: flags, the arguments published as a scheduler's process publishes them.
+GRAPHS = """
+import sys
+from types import SimpleNamespace as NS
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.runtime_context import SpawnRanks, publish
+from sglang.srt.server_args import prepare_server_args
+from compass.engines.sglang.runner import Runner
+for flags in ("", "--cuda-graph-bs-decode 8 48", "--disable-decode-cuda-graph"):
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+    runner = Runner.__new__(Runner)
+    runner.server_args, runner.req_to_token_pool = args, NS(size=100)
+    runner.init_cuda_graphs()
+    print("graphs", *runner.graphs)
+"""
+
+
+def test_the_runner_prices_at_the_decode_graphs_sglang_captures(tmp_path):
+    out = _under_a_run(tmp_path, GRAPHS)
+    assert [x.split()[1:] for x in out if x.startswith("graphs")] == [
+        # SGLang's default sizes, up to the 100 requests the server runs.
+        [str(n) for n in (1, 2, 4, 8, 12, *range(16, 97, 8), 100)],
+        ["8", "48"],
+        [],
+    ]
+
+
 #: Resolves a server with each set of flags that only a gfx950 card serves, then
 #: asks as a scheduler does, whose process imports its modules before the plugins.
 GFX950 = """
@@ -236,36 +266,6 @@ def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     machine = json.loads((machines / f"{machine}.json").read_text())
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
-
-
-#: Prints the decode graphs the runner prices at on a server with each set of
-#: flags, the arguments published as a scheduler's process publishes them.
-GRAPHS = """
-import sys
-from types import SimpleNamespace as NS
-from sglang.srt.plugins import load_plugins
-load_plugins()
-from sglang.srt.runtime_context import SpawnRanks, publish
-from sglang.srt.server_args import prepare_server_args
-from compass.engines.sglang.runner import Runner
-for flags in ("", "--cuda-graph-bs-decode 8 48", "--disable-decode-cuda-graph"):
-    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
-    publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
-    runner = Runner.__new__(Runner)
-    runner.server_args, runner.req_to_token_pool = args, NS(size=100)
-    runner.init_cuda_graphs()
-    print("graphs", *runner.graphs)
-"""
-
-
-def test_the_runner_prices_at_the_decode_graphs_sglang_captures(tmp_path):
-    out = _under_a_run(tmp_path, GRAPHS)
-    assert [x.split()[1:] for x in out if x.startswith("graphs")] == [
-        # SGLang's default sizes, up to the 100 requests the server runs.
-        [str(n) for n in (1, 2, 4, 8, 12, *range(16, 97, 8), 100)],
-        ["8", "48"],
-        [],
-    ]
 
 
 @pytest.fixture
