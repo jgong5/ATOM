@@ -53,8 +53,9 @@
 
 然后只问该场景还缺、用户又没说的：
 
-- **每种场景都要**：并发、负载、recipe 和 SLO。后端不用问，两种后端各做什么见[两种后端](#两种后端)。要说明不写 SLO
-  意味着什么，按 [ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) 里 `slo` 的说明。
+- **每种场景都要**：并发、负载、recipe 和 SLO。后端不用问，两种后端各做什么见[两种后端](#两种后端)。问 SLO 之前，
+  先读 [ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) 里 `slo` 那一行，再按它说明在这个
+  场景下不写 SLO 意味着什么。
 - **场景 1**：列出的配置里没写清的部分。不要自己补实例数或并行方式。用户给了布局、没给实例数，且负载是 AgentX 时，
   建议用 [定规模搜索](../../../scripts/compass/ADVICE.md#a-sized-search-pd)（`"deployment": "pd"`）：它先估出 N\*，即
   该并发下能稳定运行的最少 GPU 数，再在附近搜实例数。

@@ -73,8 +73,9 @@ Then ask only what the scenario leaves open and the user has not said:
 
 - **Every scenario**: the concurrencies, the workload, the recipe and the SLO. The backend is not
   a question here: [The two backends](#the-two-backends) says which one does what.
-  Say what an SLO left out means, as `slo` in
-  [ADVICE.md step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) says.
+  Before asking the SLO, read the `slo` row of
+  [ADVICE.md step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file), and say what
+  an SLO left out means in this scenario as that row does.
 - **Scenario 1**: whatever a listed configuration does not state. Never fill in a count or a
   layout. Where the user gives layouts and no counts, on an AgentX workload, offer the
   [sized search](../../../scripts/compass/ADVICE.md#a-sized-search-pd) (`"deployment": "pd"`):
