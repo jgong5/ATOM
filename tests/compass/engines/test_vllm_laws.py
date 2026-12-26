@@ -296,9 +296,15 @@ def test_a_start_asked_for_other_flags_refuses_a_host_law(
         load(change)
 
 
+def test_a_start_with_laws_not_by_vllm_serve_is_refused(load, monkeypatch):
+    with pytest.raises(ValueError, match=f"^{laws.ASKED} is unset: "):
+        load(lambda run: monkeypatch.delenv(laws.ASKED))
+
+
 def test_a_recording_whose_asked_binding_numactl_rejects_is_refused(recording):
     with pytest.raises(ValueError, match="'--cpunodebind=0 --membind=0'.*'--cpunode"):
         recording.resolve("--cpunodebind=0 --membind=0")
+    assert recording.resolve("--membind=0") == "--membind=0"  # which it accepts
     # Its own, which nobody asked for, vLLM may cut.
     assert recording.resolve("--cpunodebind=0 --preferred=0") == "--cpunodebind=0"
 

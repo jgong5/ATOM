@@ -116,6 +116,10 @@ def settings(vllm_config) -> dict:
 def asked() -> dict:
     """What ``vllm serve`` was asked: ``disable_log_stats``, which its config leaves
     out, and ``numa_bind``, which vLLM overwrites with what it did, None unasked."""
+    if ASKED not in os.environ:
+        raise ValueError(
+            f"{ASKED} is unset: a run with laws starts by `vllm serve`, which sets it"
+        )
     return json.loads(os.environ[ASKED])
 
 

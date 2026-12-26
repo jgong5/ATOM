@@ -301,12 +301,12 @@ def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dic
 def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
-    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``requests``, ``now``,
-    ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and
-    ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held
-    one has ``device_s``, and a free one that did not wait for the launch before it
-    ``E``, ``W_launch`` and ``W_post``."""
+    what it is `_allowed`, None in an older record, ``processes``), the stated
+    ``settings``, and the ``steps``, each DP rank's in the order it ran them. Every
+    step has its ``requests``, ``now``, ``launch_end``, ``arrived``, ``read_s`` and
+    ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped a rank's
+    queues for in or near it; a held one has ``device_s``, and a free one that did not
+    wait for the launch before it ``E``, ``W_launch`` and ``W_post``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
@@ -320,9 +320,11 @@ def read(out) -> dict:
             )
         heads.append(head)
         core, *ran = _lines(out / f"engine-dp{dp}.jsonl")
+        if "step" in core:  # an older record, which states no process's CPUs
+            core, ran = None, [core, *ran]
         processes[f"engine-dp{dp}"] = core
         for file, rank in zip(files, (head, *others)):
-            processes[file.stem] = rank["allowed"]
+            processes[file.stem] = rank.get("allowed")
         free_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
         for engine, lines in zip(ran, ranks):

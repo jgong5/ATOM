@@ -71,8 +71,8 @@ def _kind(view: BatchView) -> str:
 
 def _one_node(records: Mapping[str, dict]) -> dict:
     """The node of `records`, refused where a law's key, the host, a card but for
-    its clock, or what a process may use differs between two. Of several serves, a card's `core_mhz`
-    lists each one's."""
+    its clock, or what a process may use differs between two. Of several serves, a
+    card's `core_mhz` lists each one's."""
     (name, first), *others = records.items()
 
     def fixed(node):

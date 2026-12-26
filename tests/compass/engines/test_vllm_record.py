@@ -360,9 +360,18 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
         ours = laws.key(kind, vllm_config, platform, WIDTHS["one"], "sha256:a", MODEL)
         assert not differ(record["keys"][kind.value], ours)
 
-    # A step scheduled while the worker still launched the one before.
+    # A record from before it stated what each process may use.
+    engine = recording.out / "engine-dp0.jsonl"
+    engine.write_text(engine.read_text().partition("\n")[2])
     file = recording.out / "worker-dp0-0.jsonl"
     head, *lines = map(json.loads, file.read_text().splitlines())
+    del head["allowed"]
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    older = recording.module.read(recording.out)
+    assert older["steps"] == steps
+    assert older["node"]["processes"] == dict.fromkeys(processes)
+
+    # A step scheduled while the worker still launched the one before.
     lines[1]["launch_end"] = steps[2]["now"] + 1e-4
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
     late = recording.module.read(recording.out)["steps"]
@@ -379,6 +388,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     width = head["keys"][HOST.value]
 
     def write(name, lines=lines):
+        head["allowed"] = name.removesuffix(".jsonl")
         text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
         (out / name).write_text(text)
 
@@ -403,6 +413,8 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         write(f"worker-dp1-{rank}.jsonl")
     ran = [(s["dp"], s["step"]) for s in read()["steps"] if "device_s" in s]
     assert ran == [(1, 0), (1, 3)]
+    allowed = read()["node"]["processes"]
+    assert all(allowed[name] == name for name in ("worker-dp0-1", "worker-dp1-1"))
     width["image"] = "sha256:b"
     write("worker-dp1-0.jsonl")
     with pytest.raises(ValueError, match=r"host_laws keys differ in \['image'\]"):

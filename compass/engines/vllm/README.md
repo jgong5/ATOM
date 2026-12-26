@@ -137,21 +137,23 @@ built the worker compares it, and the rest of the start, with each law's key
 host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, which a
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
-statistics. The start is eager. Refused too: one law without the
-other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
-of none, and a host law of another kind, segment or number of coefficients. A step of a
-kind a law has no vector for ends the run.
+statistics. The start is eager. Refused too: a start other than by `vllm serve`, one law
+without the other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of
+two nodes or of none, and a host law of another kind, segment or number of coefficients. A
+step of a kind a law has no vector for ends the run.
 
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as
 `{engine-dp0: {cpus: "0-7", mems: "0-1"}, worker-dp0-0: {...}}`. A container's or
 `taskset`'s limit moves the host seconds, and one the simulated serve runs under does not,
 so no start is refused for them. A CPU quota and the memory policy of a `numactl` that
-started the serve are not in that list: record without them.
+started the serve are not in that list: record without them. In laws fitted from a record
+older than this list each process is `null`. Its host law's key states no
+`disable_log_stats` either, so every start refuses that law by that name.
 
 The worker logs `compass laws predict node and cards:`, that `node` and the host law's
-`numa_bind_auto` once, and on every run, laws or not, `compass step batch:` and each request's id, tokens and tokens computed
-before, as JSON, once a step.
+`numa_bind_auto` once, and on every run, laws or not, `compass step batch:` and each
+request's id, tokens and tokens computed before, as JSON, once a step.
 
 ## Output detokenization
 
