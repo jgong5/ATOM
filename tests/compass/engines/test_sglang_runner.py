@@ -46,6 +46,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup", "replace"),
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
+    ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -155,11 +156,11 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
-def _under_a_run(tmp_path, script: str, *args) -> list[str]:
+def _under_a_run(tmp_path, script: str, *args, machine=MACHINE) -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
-    directory and `args`, in a process under a run."""
+    directory and `args`, in a process under a run on `machine`."""
     pytest.importorskip("sglang")
-    run = {"engine": "sglang", "bound_s": 600.0, "machine": MACHINE}
+    run = {"engine": "sglang", "bound_s": 600.0, "machine": machine}
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -212,6 +213,59 @@ def test_the_runner_prices_at_the_decode_graphs_sglang_captures(tmp_path):
         ["8", "48"],
         [],
     ]
+
+
+#: Resolves a server with each set of flags that only a gfx950 card serves, then
+#: asks as a scheduler does, whose process imports its modules before the plugins.
+GFX950 = """
+import sys
+from sglang.srt.managers.schedule_policy import _use_exact_chunk_fill
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.arg_groups.overrides import resolved_view
+from sglang.srt.server_args import prepare_server_args
+for flags in (
+    "--enable-deterministic-inference --prefill-attention-backend aiter",
+    "--enable-deterministic-inference --decode-attention-backend aiter",
+    "--enable-dsa-fp4-indexer",
+):
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    try:
+        args.resolve_once()
+    except ValueError as e:
+        print("start refused:", "gfx950" in str(e))
+        continue
+    view = resolved_view(args)
+    print("start", view.prefill_attention_backend, view.decode_attention_backend, view.page_size)
+print("start fills chunks exactly:", _use_exact_chunk_fill())
+"""
+
+
+@pytest.mark.parametrize(
+    ("machine", "starts"),
+    [
+        (
+            "mi355x-node1",
+            [
+                "start aiter None 128",
+                "start None aiter 1",
+                "start None None 1",
+                "start fills chunks exactly: True",
+            ],
+        ),
+        (
+            "mi308x-node1",
+            ["start refused: True"] * 3 + ["start fills chunks exactly: False"],
+        ),
+    ],
+)
+def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
+    tmp_path, machine, starts
+):
+    machines = Path(__file__).parents[1] / "machines"
+    machine = json.loads((machines / f"{machine}.json").read_text())
+    out = _under_a_run(tmp_path, GFX950, machine=machine)
+    assert [x for x in out if x.startswith("start")] == starts
 
 
 @pytest.fixture

@@ -64,8 +64,6 @@ class Priced(ModelRunnerOutput):
 def refuse_unsimulated(vllm_config, run) -> None:
     """Raise unless `Worker` simulates the engine `vllm_config` describes under
     the run file `run`, whether or not it reads its KV cache's size."""
-    from vllm.envs import VLLM_BATCH_INVARIANT
-
     pc, sc = vllm_config.parallel_config, vllm_config.speculative_config
     pp = pc.pipeline_parallel_size
     pcp, dcp = pc.prefill_context_parallel_size, pc.decode_context_parallel_size
@@ -93,12 +91,14 @@ def refuse_unsimulated(vllm_config, run) -> None:
             f"the run file prices its steps from {priced_key(run)}; the "
             "vLLM worker prices them by the step roofline alone"
         )
-    if VLLM_BATCH_INVARIANT:
-        raise ValueError(
-            "VLLM_BATCH_INVARIANT is set: vLLM then runs other kernels, which the "
-            "vLLM worker does not price; start vLLM without it"
-        )
+    # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
+    if switched := memory.environment(memory.STEP_IDLE_ENV):
+        raise ValueError(
+            f"{', '.join(switched)}: set off vLLM's default, which may change the "
+            "kernels a step runs or its time, and the vLLM worker prices vLLM's "
+            "default alone; start vLLM without it"
+        )
 
 
 class Worker(WorkerBase):

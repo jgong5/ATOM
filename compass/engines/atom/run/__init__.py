@@ -451,6 +451,7 @@ from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
 from compass.cost.device_time_factor import SIDES
+from compass.cost.json_file import finite
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,
@@ -1384,7 +1385,7 @@ def _knot(term: dict) -> bool:
     return (
         all(k in term for k in KNOT_KEYS)
         and type(knot) in (int, float)
-        and math.isfinite(knot)
+        and finite(knot)
         and knot > 0
     )
 
@@ -1395,10 +1396,7 @@ def _seconds(term, required: set, optional: set = frozenset()) -> bool:
     return (
         isinstance(term, dict)
         and required <= term.keys() <= required | optional
-        and all(
-            type(v) in (int, float) and math.isfinite(v) and v >= 0
-            for v in term.values()
-        )
+        and all(type(v) in (int, float) and finite(v) and v >= 0 for v in term.values())
     )
 
 

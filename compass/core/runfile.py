@@ -71,7 +71,8 @@ def spec() -> dict | None:
         return None
     run = json.loads(Path(path).read_text())
     bound = run.get("bound_s")
-    if not isinstance(bound, (int, float)) or not math.isfinite(bound):
+    # Comparisons: `math.isfinite` raises on an int too large for a float.
+    if not isinstance(bound, (int, float)) or not -math.inf < bound < math.inf:
         raise ValueError(
             f"{path}: bound_s is {bound!r}; a run needs a finite simulated-time "
             "bound, or a timer nobody declared daemon keeps it alive forever"

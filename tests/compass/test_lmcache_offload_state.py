@@ -330,6 +330,8 @@ def test_an_entry_states_every_state_field_or_none():
         check_entry(_entry(state_bytes=4, state_store_s=0.5, state_load_s=[0.05, 0.0]))
     with pytest.raises(ValueError, match="has unknown state_lanes"):
         check_entry(_entry(state_lanes=1))
+    with pytest.raises(ValueError, match=r"store_s is \[0, 10+\], not"):
+        check_entry(_entry(store_s=[0, 10**400]))
 
 
 def _kimi_log(path, state_prof: bool, state_ranks=(0, 1), image=3 * 2**19):
