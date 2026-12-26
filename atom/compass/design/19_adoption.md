@@ -182,9 +182,10 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
 
 ```
  the user asks an agent for a search (D108)
-   -> the agent loads the compass skill, which asks the backend and routes
-      a search to the compass-advice skill, which takes it through the
-      guide in order (D108)
+   -> the agent loads the compass skill, which routes a search to the
+      compass-advice skill, which asks which search the user wants (listed
+      configurations, the best within a GPU count, or the best with no limit)
+      and takes it through the guide in order (D108)
    -> the agent fills SPACE from what the user asks for, a recipe or the
       user's real-run arguments, following the guide (D110)
    -> compass advice SPACE OUT: each state and printed command (D109)
@@ -193,8 +194,10 @@ D117's development nodes are crsuse2-m2m-v3-005 and -013.
       wait (D108, D113)
    -> later, or in a new session: compass advice SPACE OUT again, reading each
       status file and the store, finished points skipped
-   -> the result table and dashboard.html, each point with its SLO mark, for
-      the user to choose, with no judgement of the agent's
+   -> the result table and dashboard.html, each point with its SLO mark, with
+      no judgement of the agent's: the user chooses among listed
+      configurations, and a budget search's best found under step linear laws
+      is the agent's recommendation (D108)
 ```
 
 ### 7. What each run writes, and the views
@@ -1209,15 +1212,20 @@ filling the space file (D110) and states D109's limits, exact enough that an age
 following it fills the development template's space file from the recipe D116 names.
 An agent enters Compass through the `compass` skill (`.claude/skills/compass/`), which takes
 the user's ask to its route (one case, a search, a calibration, a sim-vs-real check, the
-user's own tree, a what-if), asks the backend and names the route's guide or skill; a search
-goes on through the `compass-advice` skill (`.claude/skills/compass-advice/`), which follows
-the guide step by step and restates none of its commands, and a what-if, a few named settings
+user's own tree, a what-if), asks the backend, but not of a search, and names the route's
+guide or skill; a search goes on through the `compass-advice` skill
+(`.claude/skills/compass-advice/`), which asks first which of three searches the user wants
+(listed configurations, the best within a GPU count, the best with no limit), follows the
+guide step by step and restates none of its commands, and a what-if, a few named settings
 or one of Compass's own assumptions changed, through the `compass-whatif` skill
 (`.claude/skills/compass-whatif/`, `23` D170), which says what each setting does and what
 Compass needs before it prices the change, proved with `compass run --check`. An agent shows
 the user a printed calibration's GPU time, starts it in the background only on the
 user's yes, reruns `compass advice` later rather than waiting, and adds no judgement of
-its own.
+its own. Within a GPU count or with no limit, it takes the step roofline first, to rule
+layouts out by their bounds, and step linear laws last, and recommends what D140's cell
+names under those laws. A step roofline result is an ideal-case reference, never the
+recommendation; the search's own results still hold none (D111).
 
 **Reason.** A calibration spends GPU hours and a search CPU minutes: apart, each half is
 built and replaced alone, and a rerun takes up whatever calibration has finished; a guide
@@ -1229,7 +1237,9 @@ removed `compass-onboard`; the owner's
 added `compass-advice`, the owner's decision of 2026-12-09, recorded by
 [#4565](https://github.com/jgong5/ATOM/issues/4565), the entry skill `compass`, and the
 owner's decision of 2026-12-18, recorded by [#5087](https://github.com/jgong5/ATOM/issues/5087),
-the what-if skill, named `compass-whatif` by `23` D170.
+the what-if skill, named `compass-whatif` by `23` D170. The three searches, the order of the
+two backends and the recommendation are the owner's decision of 2026-12-26, recorded by
+[#6047](https://github.com/jgong5/ATOM/issues/6047).
 
 **Rejected.** `compass advice` calibrating what a candidate lacks, one command from space
 to results: it would spend GPU hours without the user's yes and own the
@@ -4762,7 +4772,7 @@ last start ends; fits, simulations and searches run on the functional-test node'
 
 | # | Decision | Date |
 |---|---|---|
-| D108 | Fitting apart from searching: a candidate is simulated once its law exists; the halves meet only through the store and a calibration's `status` file, the search owning no calibration, fitting, reuse judgement or version management. A user guide, `scripts/compass/ADVICE.md`, exact enough that an agent following it fills the development template's space file, entered by an agent through the `compass` skill, which routes the ask and asks the backend, and followed through the `compass-advice` skill, a what-if through the `compass-whatif` skill; an agent starts a calibration only on the user's yes. | 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355), [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6845852318)); the skill 2026-12-08 ([ruling on #4533](https://github.com/jgong5/ATOM/pull/4539#issuecomment-7511780917)); the entry skill 2026-12-09 ([#4565](https://github.com/jgong5/ATOM/issues/4565)); the what-if skill 2026-12-18 ([#5087](https://github.com/jgong5/ATOM/issues/5087)); its name `compass-whatif` 2026-12-21 (`23` D170) |
+| D108 | Fitting apart from searching: a candidate is simulated once its law exists; the halves meet only through the store and a calibration's `status` file, the search owning no calibration, fitting, reuse judgement or version management. A user guide, `scripts/compass/ADVICE.md`, exact enough that an agent following it fills the development template's space file, entered by an agent through the `compass` skill, which routes the ask and asks the backend, but not of a search, and followed through the `compass-advice` skill, which asks which of three searches the user wants and recommends from step linear results, a what-if through the `compass-whatif` skill; an agent starts a calibration only on the user's yes. | 2026-11-13 ([#3355](https://github.com/jgong5/ATOM/issues/3355), [#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6845852318)); the skill 2026-12-08 ([ruling on #4533](https://github.com/jgong5/ATOM/pull/4539#issuecomment-7511780917)); the entry skill 2026-12-09 ([#4565](https://github.com/jgong5/ATOM/issues/4565)); the what-if skill 2026-12-18 ([#5087](https://github.com/jgong5/ATOM/issues/5087)); its name `compass-whatif` 2026-12-21 (`23` D170); the three searches and the recommendation 2026-12-26 ([#6047](https://github.com/jgong5/ATOM/issues/6047)) |
 | D109 | `compass advice SPACE OUT` checks each candidate (searchable, missing a law, calibrating, refused) and each point's readings (missing readings, with the `measure memory` command `run --check` prints), simulates each searchable point on a fresh server with no step roofline, unless the space names it the backend, which judges no law and names no calibration, and writes the results; it never calibrates, and runs at the integration head, on any host's CPU with no GPU device. Amends `13` D80: it starts the client and takes a workload, and `run --check` resolves a prefill or decode side. | 2026-11-13 (#3355, #3363); any host's CPU with no GPU device 2026-11-24 ([#4006 Ruling](https://github.com/jgong5/ATOM/pull/4006#issuecomment-7130990480)); the step roofline as the backend 2026-12-09 ([#4563](https://github.com/jgong5/ATOM/issues/4563)) |
 | D110 | The user provides the space file, by hand or through an agent following the guide from what the user asks for, a recipe or real-run arguments; it names the shared store and, for a frozen search, its commit; it expands deterministically into candidates, each naming its ATOM basis and departures; the templates live in `scripts/compass/spaces/`, no default; it is the search's input, not a level of `13` D79's precedence nor the config file it rejects. Its format: one JSON object, the dimensions' product less the exclusions, each candidate `common`'s block and its values', two blocks setting one thing apart refused; a candidate offloading to a Mooncake Store names its run-file entry, which every point takes, as one offloading through `lmcache_offload` names that entry, handed to every start, its agreement with the instances held by the start; a `backend`, step linear laws or the step roofline alone. | 2026-11-13 (#3355, #3363); D79 settled 2026-11-14 ([#3363](https://github.com/jgong5/ATOM/pull/3363#issuecomment-6871001927)); the format 2026-11-14 (#3448); the `lmcache_server` field, each offloading point's port and the router's flags 2026-11-15 ([#3477](https://github.com/jgong5/ATOM/issues/3477#issuecomment-6887140315)); the `mooncake_store` field 2026-11-24 ([#3670](https://github.com/jgong5/ATOM/issues/3670)); the `backend` field 2026-12-09 ([#4563](https://github.com/jgong5/ATOM/issues/4563)); the `lmcache_offload` field 2026-12-18 ([#5007](https://github.com/jgong5/ATOM/issues/5007), the [Ruling on #4892](https://github.com/jgong5/ATOM/issues/4892#issuecomment-7792980859)) |
 | D111 | InferenceX's metrics by #3264's code, and the search's computed-token throughput and P90 end-to-end latency from the same export; the frontier of throughput per GPU against P90 interactivity; the result table, a row per point with its SLO mark, met or each bound missed with its value; no recommendation, runner-up or their text in any space, the user choosing among the rows. A 1P1D point's GPUs are its prefill side's plus its decode side's, each from its own engine record. | 2026-11-13 (#3355); the GPU count 2026-11-14 ([#3454](https://github.com/jgong5/ATOM/issues/3454)); no recommendation and each point's SLO mark 2026-12-18 ([Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746)) |

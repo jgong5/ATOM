@@ -89,9 +89,10 @@ platform, and by name each server argument off its default, `--dtype` or
 readings alone, which the key does not state: `--mem-fraction-static` is one, so one
 entry serves every fraction. The servers of a prefill-decode run take the entries of
 their widths. The key also states each environment variable that sizes what torch's
-allocator or RCCL holds on the device, off its default or the image's value: `SIZING` of
-`compass/cost/measure.py`. It states no other: measure with the environment and the
-`rccl.conf` the run stands for, and SGLang's own variables as its image's.
+allocator or RCCL holds on the device, or chooses RCCL's connections, off its default or
+the value the image or SGLang's launch sets, whether the environment or a configuration
+file of RCCL's sets it: `SIZING` of `compass/cost/measure.py`. It states no other:
+measure with the environment the run stands for, and SGLang's own variables as its image's.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
@@ -102,10 +103,11 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
 has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
-`--tokenizer-worker-num`, `--detokenizer-worker-num` or
-`--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
-and `--enable-two-batch-overlap`, and runs only with the run file's
-`on_refusal` `abort`. The scheduler builds `runner.Worker` in
+`--tokenizer-worker-num`, `--detokenizer-worker-num`,
+`--scheduler-recv-interval` or `--pp-size` above 1,
+`--disaggregation-decode-polling-interval` other than 1, DP attention, speculative
+decoding, `SGLANG_RUST_SERVER` and `--enable-two-batch-overlap`, and runs only with
+the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
@@ -127,7 +129,13 @@ output's length, which the scheduler and the client set, is simulated.
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
 first step, and every other request with it: no LM head over a prompt's rows is
-priced.
+priced. So does a request for output logprobs that SGLang retracts, where its new
+prefill reads the LM head over more than one of its output's rows.
+
+The logprobs of an output are stand-ins, as its tokens are: each token has logprob
+0.0, and the lists of top tokens and of chosen token ids are empty, whatever the
+request asks for. Behind P/D the first token's list of top tokens is not empty: the
+decode server fills it from its transfer buffer, with token 0 at logprob 0.0.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the

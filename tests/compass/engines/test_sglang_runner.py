@@ -61,6 +61,7 @@ REGISTERED = [
     (M + "prefill_delayer._State.__init__", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
+    (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
     (M + "detokenizer_manager.DetokenizerManager.__init__", "around"),
     (M + "tokenizer_manager.TokenizerManager.__init__", "around"),
@@ -88,7 +89,6 @@ SGLANG = (
     "sglang.srt.layers.logits_processor",
     "sglang.srt.managers.tp_worker",
     "sglang.srt.managers.utils",
-    "sglang.srt.mem_cache.allocator",
     "sglang.srt.mem_cache.kv_cache_configurator",
     "sglang.srt.mem_cache.memory_pool",
     "sglang.srt.model_executor.model_runner",
@@ -153,7 +153,9 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
 #: Prints the settings the key of a server started with each set of flags states, and
 #: the names in `memory.IDLE` that are none of SGLang's arguments.
 KEYS = """
+import os
 import sys
+os.environ["NCCL_CUMEM_ENABLE"] = "0"  # as SGLang's launch sets it
 import msgspec
 from sglang.srt.plugins import load_plugins
 load_plugins()
@@ -229,7 +231,7 @@ def test_a_start_with_flags_that_move_no_reading_takes_the_plain_entry(tmp_path)
         "",
         "--reasoning-parser qwen3 --tool-call-parser qwen --chat-template chatml",
         "--served-model-name qwen --log-level warning --schedule-policy lpm",
-        "--disable-decode-cuda-graph",
+        "--disable-decode-cuda-graph --page-size 128",
         "--radix-eviction-policy lfu --base-gpu-id 1 --enable-metrics --random-seed 7",
     ]
     stated = {
@@ -594,6 +596,8 @@ def runner(monkeypatch):
                 parents.add(parent)
                 monkeypatch.setitem(sys.modules, parent, types.ModuleType(parent))
         monkeypatch.setitem(sys.modules, name, _stand_in(name))
+    schedule = NS(page_size=1)
+    sys.modules["sglang.srt.runtime_context"].get_schedule = lambda: schedule
     spec = importlib.util.find_spec("compass.engines.sglang.runner")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -601,19 +605,23 @@ def runner(monkeypatch):
 
 
 Mystery = type("Mystery", (nn.Module,), {"__module__": "fixture.layers"})
+RADIX = {"__module__": "sglang.srt.layers.radix_attention"}
 
 
-def _initialize(runner, monkeypatch, *, run=True, rt=True, tp_rank=0):
+def _initialize(
+    runner, monkeypatch, *, run=True, rt=True, tp_rank=0, layer=Mystery, mla=False
+):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer matches none."""
+    on a model whose one layer is a `layer`."""
     spec = {"step_roofline": True, "machine": MACHINE} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
     monkeypatch.setattr(runner, "get_parallel", lambda: NS(tp_rank=tp_rank))
     r = runner.Runner()
     r.init_memory_saver_adapter = lambda: None
-    r.load_model = lambda: setattr(r, "model", nn.Sequential(Mystery()))
-    r.model_config = NS(num_hidden_layers=1, num_attention_layers=1)
+    r.load_model = lambda: setattr(r, "model", nn.Sequential(layer()))
+    r.use_mla_backend = mla
+    r.model_config = NS(num_hidden_layers=1, num_attention_layers=1, hidden_size=8)
     r.configure_kv_cache_dtype = lambda: setattr(r, "kv_cache_dtype", torch.bfloat16)
     r.initialize()
 
@@ -632,6 +640,21 @@ def test_the_runner_refuses_what_it_does_not_simulate(
 ):
     with pytest.raises(error, match=match):
         _initialize(runner, monkeypatch, **case)
+
+
+def test_the_runner_takes_two_attention_widths_under_sglangs_mla_backend_alone(
+    runner, monkeypatch
+):
+    widths = {"head_dim": 288, "v_head_dim": 256, "sliding_window_size": -1}
+    heads = {"tp_q_head_num": 40, "tp_k_head_num": 1}
+    layer = type("RadixAttention", (nn.Module,), RADIX | widths | heads)
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    _initialize(runner, monkeypatch, layer=layer, mla=True)
+    [m] = built.call_args.args[1].modules
+    assert (m.kind, m.dims) == ("latent_attention", (40, 1, 256, 32))
+    with pytest.raises(ValueError, match="no layer of class RadixAttention at 0"):
+        _initialize(runner, monkeypatch, layer=layer)
 
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
@@ -710,10 +733,23 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     r.model = nn.Linear(4096, 4096, device="meta")
     r.model.register_buffer("table", torch.empty(1024, device="meta"))
     r.kv_cache_dtype, r.layer_info = torch.bfloat16, NS(end_layer=1)
+    r.use_mla_backend = False
     r.model_config = NS(context_len=64, head_dim=8, get_num_kv_heads=lambda tp: 1)
-    r.kv_cache_configurator = NS(_resolve_memory_pool_config=resolve)
+    r.kv_cache_configurator = mock.Mock(_resolve_memory_pool_config=resolve)
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "synchronize", mock.Mock())
+    # As SGLang's paged allocator warms up the GPU on ROCm.
+    build = r.kv_cache_configurator._build_token_to_kv_pool_allocator
+    build.side_effect = (
+        lambda **_: torch.cuda.is_available() and torch.cuda.synchronize()
+    )
     r.alloc_memory_pool()
+    torch.cuda.synchronize.assert_not_called()
+    assert torch.cuda.is_available()
+    assert build.call_args.kwargs["req_to_token_pool"] is r.req_to_token_pool
+    sizes = r.kv_cache_configurator._derive_pool_sizes.return_value
+    assert build.call_args.kwargs["sizes"] is sizes
 
     least = [free / (1 << 30) - (tp - 1) for free in free_bytes(readings)]
     # Only ranks that reduce do it in float32, off by less than 1e-7 of a value.
@@ -743,6 +779,21 @@ def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start):
     backend.price.assert_not_called()
 
 
+def test_the_worker_refuses_a_retracted_request_that_reads_more_head_rows(runner):
+    worker = runner.Worker(enable_overlap=False)
+    worker.model_runner = NS(rt=None)
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False),
+        reqs=[_req(), _req(True, 3)],
+        extend_lens=[5, 5],
+        extend_logprob_start_lens=[3, 3],
+    )
+    with pytest.raises(ValueError, match="request r was retracted, .* over 2 rows"):
+        worker.forward_batch_generation(batch)
+    batch.extend_logprob_start_lens = [3, 4]  # the last row, which any prefill reads
+    worker.forward_batch_generation(batch)
+
+
 @pytest.mark.parametrize("on_lp", [True, False])
 def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     advanced, viewed = [], []
@@ -758,6 +809,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     )
     out = worker.forward_batch_generation(batch)
     assert out.next_token_ids.tolist() == [0, 0]
+    assert out.logits_output.next_token_logprobs.tolist() == [0.0, 0.0]
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
         assert advanced == [2.25]
@@ -815,6 +867,34 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     worker.model_runner.rt = None  # past TP rank 0: SGLang's own event stays
     _launch(worker).synchronize()
     assert rt.now == 6.0
+
+
+@pytest.mark.parametrize("top", [0, 5])
+def test_sglang_stores_the_stand_in_logprob_of_a_request_decoding_in_a_prefill(top):
+    results = pytest.importorskip(M + "scheduler_components.batch_result_processor")
+    stored = pytest.importorskip(M + "scheduler_components.logprob_result_processor")
+    from compass.engines.sglang import runner
+
+    worker = runner.Worker.__new__(runner.Worker)
+    worker._model_runner = NS(rt=None)
+    req = mock.MagicMock(
+        return_logprob=True, logprob_start_len=3, is_prefill_only=False
+    )
+    req.origin_input_ids = [7] * 3
+    req.logprob = NS(top_logprobs_num=top, token_ids_logprob=None)
+    vars(req.logprob).update(input_token_logprobs_val=[], output_token_logprobs_val=[])
+    req.logprob.output_token_logprobs_idx = []
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False), reqs=[req], return_logprob=True
+    )
+    batch.extend_lens, batch.extend_logprob_start_lens = [1], [0]
+    out = worker.forward_batch_generation(batch).logits_output
+    cpu = results.SchedulerBatchResultProcessor.move_logprobs_to_cpu
+    cpu(None, batch=batch, logits_output=out)
+    processor = stored.SchedulerLogprobResultProcessor(model_config=None)
+    processor.add_logprob_return_values(0, req, 0, [0], 1, out)
+    assert req.logprob.output_token_logprobs_val == [0.0]
+    assert req.logprob.output_token_logprobs_idx == [0]
 
 
 @pytest.mark.parametrize("loop", ["", "_disagg_prefill", "_disagg_decode"])

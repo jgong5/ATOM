@@ -43,7 +43,11 @@ VLLM = {
     "vllm.model_executor.model_loader.utils": MagicMock(),
     "vllm.utils.torch_utils": MagicMock(),
     "vllm.v1.attention.backend": MagicMock(),
-    "vllm.v1.outputs": NS(EMPTY_MODEL_RUNNER_OUTPUT=None, ModelRunnerOutput=object),
+    "vllm.v1.outputs": NS(
+        EMPTY_MODEL_RUNNER_OUTPUT=None,
+        LogprobsLists=lambda *arrays: arrays,
+        ModelRunnerOutput=object,
+    ),
     "vllm.v1.worker": NS(extensible_kv_cache=None, gpu_worker=None),
     "vllm.v1.worker.gpu.attn_utils": MagicMock(),
     "vllm.v1.worker.gpu.cudagraph_utils": MagicMock(),
@@ -293,6 +297,9 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
         for new in so.scheduled_new_reqs:
             new.sampling_params = _params(logprobs=5)
         worker.execute_model(so)
+        n = len(so.num_scheduled_tokens)
+        logprobs = runner.Priced.call_args.kwargs["logprobs"]
+        assert [a.tolist() for a in logprobs] == [[[0]] * n, [[0.0]] * n, [1] * n]
     assert [d.eager for d in built] == [False]
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
 
@@ -309,6 +316,26 @@ def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, name, value):
     with pytest.raises(ValueError, match=f"^{name}: request p asks"):
         worker.execute_model(so)
     worker.backend.price.assert_not_called()
+
+
+@pytest.mark.parametrize("asked", [0, 1, 5])
+def test_vllm_reads_a_steps_stand_in_logprobs(asked):
+    logprobs = pytest.importorskip("vllm.v1.engine.logprobs")
+    from vllm import SamplingParams
+
+    from compass.engines.vllm import runner
+
+    worker = runner.Worker.__new__(runner.Worker)
+    so, worker.lens = _step(3)
+    so.total_num_scheduled_tokens = 3
+    worker.graphs, worker.backend = ((), ()), NS(price=lambda view: NS(seconds=0.5))
+    worker.rank, worker.vllm_config = 0, NS(parallel_config=NS(tensor_parallel_size=1))
+    worker.execute_model(so)
+    request = NS(sampling_params=SamplingParams(logprobs=asked))
+    processor = logprobs.LogprobsProcessor.from_new_request(None, request)
+    processor._update_sample_logprobs(worker.step.logprobs.slice_request(1, 1))
+    [top] = processor.logprobs
+    assert {t: (p.logprob, p.rank) for t, p in top.items()} == {0: (0.0, 1)}
 
 
 @pytest.mark.parametrize(
