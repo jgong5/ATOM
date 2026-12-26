@@ -57,6 +57,7 @@ COMPASS_WRITES = {
         "a simulated rank on the host: the rendezvous address "
         "torch.distributed's init reads from the environment"
     ),
+    "compass/engines/vllm/operators.py::main": f"{_ENTRY}: the GPU it measures on",
     "compass/tools/authority.py::main": f"{_ENTRY}: its run file",
     "compass/engines/vllm/plugin.py::_frontend": (
         f"{_ENTRY}: a simulated vLLM API server's multiprocessing method, spawn, "

@@ -150,7 +150,11 @@ def sgl(monkeypatch, tmp_path):
             tp_size=1,
             dp_rank=None,
             dp_size=1,
+            nnodes=1,
             pp_size=1,
+            dcp_size=1,
+            attn_cp_size=1,
+            enable_layernorm_sp=False,
             attn_dp_size=1,
             attn_dp_enabled=False,
             load_balance_method=None,
@@ -869,6 +873,10 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"disaggregation_mode": "null"}, "--disaggregation-mode null: .*router_s"),
         (SINGLE, {}, "--disaggregation-mode prefill: the run file states no router_s"),
         ({}, {"pp_size": 2}, "--pp-size 2:"),
+        ({}, {"dcp_size": 2}, "--dcp-size 2:"),
+        ({}, {"attn_cp_size": 2}, "--attn-cp-size 2:"),
+        ({}, {"nnodes": 2}, "--nnodes 2:"),
+        ({}, {"enable_layernorm_sp": True}, "--enable-layernorm-sp True:"),
         ({}, {"tokenizer_worker_num": 2}, "--tokenizer-worker-num 2:"),
         # Refused before the readings, which this run file has none of.
         (

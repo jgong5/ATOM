@@ -17,7 +17,7 @@ import pytest
 from test_vllm_memory import MODEL, SPEC, config
 from test_vllm_walk import _new, _so
 
-from compass.cost import node
+from compass.cost import measure, node
 from compass.cost.artifacts import Kind
 from compass.cost.artifacts.keys import differ, machine_platform
 from compass.cost.shape import RequestShape
@@ -235,7 +235,6 @@ def recording(monkeypatch, tmp_path):
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
     # Its own copy, over these stand-ins alone.
-    monkeypatch.delitem(sys.modules, "compass.engines.vllm.measure", raising=False)
     spec = importlib.util.find_spec("compass.engines.vllm.record")
     record = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(record)
@@ -310,6 +309,21 @@ def one_cpu():
     os.sched_setaffinity(0, {max(held)})
     yield str(max(held))
     os.sched_setaffinity(0, held)
+
+
+def test_a_serve_is_not_recorded_beside_another_process(recording, monkeypatch):
+    def busy(gpus, when):
+        raise ValueError(f"GPU {gpus[0]} is held {when}")
+
+    monkeypatch.setattr(measure, "_platform", lambda gpus: machine_platform(SPEC))
+    monkeypatch.setattr(measure, "_quiet", busy)
+    monkeypatch.setattr(node, "_device", lambda gpus: ["0000:80:00.0"])
+    monkeypatch.setattr(recording.module, "_card", lambda gpu: {"bus": gpu})
+    out = recording.out / "serve"
+    flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--out", str(out)]
+    with pytest.raises(ValueError, match="held before the start"):
+        recording.module.main([*flags, "--", "m"])
+    assert not out.exists()
 
 
 def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):

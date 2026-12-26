@@ -10,6 +10,7 @@ backend prices steps the fit did not see from the law it wrote.
 """
 
 import copy
+import math
 
 import numpy as np
 import pytest
@@ -19,21 +20,29 @@ from compass.cost.shape import BatchView, RequestShape
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step.accuracy import run_accuracy
 from compass.pricing.step.step_labels import Sample
-from compass.pricing.step.step_linear import EXTRAPOLATED, SOURCE
+from compass.pricing.step.step_linear import EXTRAPOLATED, SOURCE, Operators
 from compass.pricing.step.step_linear_fit import fit, mark_held_out
 
 #: Seconds per unit of each feature, by the vector that prices it.
-PREFILL = {
-    "step": 9e-3,
-    "tokens": 4e-6,
-    "query_square": 3e-10,
-    "query_cached": 2e-10,
-    "decode_rows": 5e-5,
-    "decode_context": 6e-8,
-}
+PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
 NARROW = {"step": 6e-3, "rows": 2e-4, "context": 5e-8}
 WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8}
-FORM = {"form": "mixed"}
+COSTS = {
+    "launch": 1e-4,
+    "group": 1e-5,
+    "own_tile": 3e-6,
+    "cached_tile": 2e-6,
+    "past_end_group": 4e-6,
+    "returning_group": 1e-7,
+}
+#: Two layers' attention and matrix products on a card that runs one group at a time.
+OPERATORS = {
+    **dict.fromkeys(Operators.COUNTS, 1),
+    "layers": 2,
+    "attention_s": COSTS,
+    "products_s": [2e-7 * rows for rows in range(1, 16385)],
+}
+FORM = {"form": "mixed", "operators": OPERATORS}
 
 
 def _seconds(chunks, contexts) -> float:
@@ -43,15 +52,15 @@ def _seconds(chunks, contexts) -> float:
     if not chunks:
         c = NARROW if n <= 5 else WIDE
         return c["step"] + c["rows"] * n + c["context"] * held
-    c = PREFILL
-    return (
-        c["step"]
-        + c["tokens"] * (sum(q for q, _ in chunks) + n)
-        + c["query_square"] * sum(q * q for q, _ in chunks)
-        + c["query_cached"] * sum(q * h for q, h in chunks)
-        + c["decode_rows"] * n
-        + c["decode_context"] * held
-    )
+    tiles = max(math.ceil(q / 128) for q, _ in chunks)
+    attention = COSTS["launch"] + tiles * n * COSTS["returning_group"]
+    for q, cached in chunks:
+        own = math.ceil(q / 128)
+        attention += COSTS["own_tile"] * own * (own + 1) / 2
+        attention += own * COSTS["group"] + (tiles - own) * COSTS["past_end_group"]
+        attention += tiles * COSTS["cached_tile"] * math.ceil(cached / 32) / 4
+    rows = sum(q for q, _ in chunks) + n
+    return PREFILL["step"] + PREFILL["rows"] * rows + 2 * (attention + 2e-7 * rows)
 
 
 def _view(chunks, contexts) -> BatchView:
@@ -111,7 +120,7 @@ def test_the_fit_finds_the_known_coefficients_and_prices_each_kind_of_step(law):
 
 
 def test_a_step_past_the_measured_range_is_marked_and_a_missing_kind_refused(law):
-    assert _price(law, [(2000, 9000)], [14000] * 40)[1] == EXTRAPOLATED
+    assert _price(law, [(16000, 9000)], [])[1] == EXTRAPOLATED
     assert _price(law, [], [12000] * 40)[1] == EXTRAPOLATED
     for missing, gone, kept in (
         ("eager", "5 rows", "6 rows"),
@@ -206,6 +215,14 @@ def test_held_out_runs_validate_each_vector_and_grade_every_step():
 def test_the_mixed_form_refuses_what_it_cannot_hold(law):
     with pytest.raises(ValueError, match="does not take padded"):
         fit(_run(1), {**FORM, "padded": True})
+    with pytest.raises(ValueError, match="no operators are given"):
+        fit(_run(1), {"form": "mixed"})
+    with pytest.raises(CostRefused, match="16385 rows.*timed at up to 16384"):
+        _price(law, [(16384, 0)], [9000])
+    untimed = copy.deepcopy(law)
+    del untimed["prefill"]["operators"]
+    with pytest.raises(ValueError, match="the prefill vector states no operators"):
+        StepLinearLaw(untimed)
     unstated = copy.deepcopy(law)
     del unstated["prefill"]["long_context"]
     with pytest.raises(ValueError, match="states its long_context as None"):
