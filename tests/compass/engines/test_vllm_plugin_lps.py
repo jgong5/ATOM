@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's DP coordinator and engine core at DP2, each started as its process
 starts it: the LP it installs, and the channels its sockets' addresses carry
-as vLLM opens them.
+as vLLM opens them. Then the beam search its API server refuses.
 
 The modules are vLLM's own where it is installed, as in its engine image, and
 otherwise the stand-ins below, whose functions take vLLM's arguments, those
@@ -20,7 +20,7 @@ from unittest import mock
 import pytest
 import zmq
 
-from compass.core import clock_transport, runfile
+from compass.core import clock_transport, loop, runfile
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.engines.vllm import plugin
@@ -101,6 +101,37 @@ def _opened(monkeypatch, cls, name: str, addresses) -> list:
     opens = mock.create_autospec(getattr(cls, name), side_effect=call)
     monkeypatch.setattr(cls, name, opens)
     return calls
+
+
+def test_the_api_server_refuses_a_beam_search(monkeypatch):
+    if importlib.util.find_spec("vllm") is None:
+        online = NS(
+            BeamSearchOnlineMixin=type("Mixin", (), {"beam_search": mock.Mock()})
+        )
+    else:
+        from vllm.entrypoints.generate.beam_search import online
+    mixin = online.BeamSearchOnlineMixin
+    monkeypatch.setattr(mixin, "beam_search", mixin.beam_search)  # put back after
+    coordinator = NS(DPCoordinator=type("C", (), {}), DPCoordinatorProc=NS())
+    # `_frontend` sets its other hooks on these.
+    modules = {
+        "vllm.entrypoints.launchers": mock.MagicMock(),
+        "vllm.entrypoints.launchers.api_server": mock.MagicMock(),
+        "vllm.renderers": mock.MagicMock(),
+        "vllm.v1.engine": mock.MagicMock(coordinator=coordinator),
+        "vllm": mock.MagicMock(),
+        "vllm.entrypoints.generate.beam_search": NS(online=online),
+    }
+    for name, module in modules.items():
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(loop, "_parts", {})
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: None)
+    monkeypatch.setattr(clock, "_installed", None)
+    monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
+    plugin._frontend({"engine": "vllm", "clock_endpoint": "tcp://127.0.0.1:1"})
+    # As vLLM's handlers call it: before a request is sent or a stream begins.
+    with pytest.raises(ValueError, match="^use_beam_search: "):
+        mixin().beam_search(prompt=None, request_id="r", params=None)
 
 
 def test_the_coordinator_opens_its_sockets_on_its_lps_channels(vllm, monkeypatch):
