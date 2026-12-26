@@ -21,7 +21,9 @@ Records under two keys, or of two nodes or cards, are refused. A kind or segment
 with too few steps is named under `unfitted` and gets no price. No step is dropped
 for its time. One the step law leaves out is printed with its tokens, seconds and
 price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
-So is each fitted vector's step furthest from the law, where a bad reading shows.
+So is a free step near a stop of the queues, which the host law leaves out, by its
+`W_launch`, and each fitted vector's step furthest from the law, where a bad reading
+shows.
 
 It prints both laws, their held-out errors, and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
@@ -116,7 +118,10 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
             view = BatchView(step["requests"])
             told = {"source": name, "run": run, "requests": []}
             device = step.get("device_s")
-            sample = Sample(step["step"], 0, view, device, None, host, False, told)
+            cut = None
+            if host and step["evicted_s"]:
+                cut = f"host W_launch, queues stopped {1e3 * step['evicted_s']:.0f} ms"
+            sample = Sample(step["step"], 0, view, device, cut, host, False, told)
             rank.append((step, sample))
         yield rank
 
@@ -150,9 +155,9 @@ def _vector(sample: Sample) -> str:
     return fitting._vector_of(sample, FORM).removeprefix("decode ")
 
 
-def _told(sample: Sample, law: dict) -> str:
+def _told(sample: Sample, seconds: float, price: float) -> str:
     tokens = sum(r.query_tokens for r in sample.view.requests)
-    ms = f"{1e3 * sample.device_s:.2f} | {1e3 * _priced(law, sample):.2f}"
+    ms = f"{1e3 * seconds:.2f} | {1e3 * price:.2f}"
     return f"{sample.provenance['run']}, step {sample.step} | {tokens} | {ms}"
 
 
@@ -160,7 +165,8 @@ def furthest(held: list[Sample], law: dict, name: str) -> str:
     """The step the vector `name` is fitted on whose price misses it by most."""
     fitted = [s for s in held if s.cut is None and _vector(s) == name]
     step = max(fitted, key=lambda s: abs(_priced(law, s) / s.device_s - 1))
-    return f"furthest step, its tokens, recorded and priced ms | {_told(step, law)}"
+    told = _told(step, step.device_s, _priced(law, step))
+    return f"furthest step, its tokens, recorded and priced ms | {told}"
 
 
 def left_out(held: list[Sample], law: dict) -> tuple[list[str], dict]:
@@ -174,7 +180,7 @@ def left_out(held: list[Sample], law: dict) -> tuple[list[str], dict]:
         if s.cut is None and name not in law["unfitted"]:
             continue
         why = s.cut or f"{name}, {law['unfitted'][name]}"
-        lines.append(f"{why} | {_told(s, law)}")
+        lines.append(f"{why} | {_told(s, s.device_s, _priced(law, s))}")
         if s.cut:
             error = _priced(folds[s.provenance["run"]], s) / s.device_s - 1
             errors.setdefault(why, []).append(error)
@@ -288,7 +294,7 @@ def main(argv=None) -> None:
     ranks = [rank for name, r in records.items() for rank in _ranks(name, r)]
     samples = [s for rank in ranks for _, s in rank]
     held = [s for s in samples if s.device_s is not None]
-    free = [s for s in samples if s.host]
+    free = [s for s in samples if s.host and s.cut is None]
     for steps, what in ((held, "held step's device_s"), (free, "free step's E")):
         if not steps:
             p.error(f"{', '.join(records)}: no {what}, so there is no law to fit")
@@ -301,6 +307,10 @@ def main(argv=None) -> None:
     left, cut = left_out(held, law)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free)
+    for s in (s for s in samples if s.host and s.cut):
+        coef = host[_kind(s.view)].get("W_launch", [np.nan] * 3)
+        price = np.dot(coef, fitting._host_x(s))
+        left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
     keys = next(iter(records.values()))["keys"]
     law |= {"vllm_key": keys[Kind.STEP_LINEAR_LAW.value], "node": node}
     law["settings"] = {name: r["settings"] for name, r in records.items()}

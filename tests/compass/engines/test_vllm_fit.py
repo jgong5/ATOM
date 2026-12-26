@@ -211,6 +211,22 @@ def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     assert not {42, 105} & {step for _, step, *_ in others}
 
 
+def test_a_free_step_near_a_queue_stop_is_out_of_the_host_law_and_named(serve, capsys):
+    record = serve(243)
+    file = record / "worker-dp0-0.jsonl"
+    head, *lines = map(json.loads, file.read_text().splitlines())
+    lines[104]["evicted_s"] = 0.032
+    lines[104]["blocked_s"] -= 1  # so its launch is 1 s longer
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    law, host, _, rows = _fit(record, capsys)
+    assert law["host_fit"]["prefill"]["W_launch"]["samples"] == 39
+    known = pytest.approx(HOST["prefill"]["W_launch"], rel=1e-5, abs=1e-10)
+    assert host["laws"]["prefill"]["W_launch"] == known
+    _, (why, at, _, launch, price) = _steps(rows)
+    assert (why, at) == ("host W_launch, queues stopped 32 ms", 104)
+    assert launch == pytest.approx(price + 1000, abs=0.02)
+
+
 def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):
     law, _, printed, rows = _fit(serve(40), capsys)
     assert f"unfitted: {json.dumps(law['unfitted'])}\n" in printed
