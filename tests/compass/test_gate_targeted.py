@@ -1061,6 +1061,8 @@ def torn():
 def test_drops(torn):
     unsent = [signal.SIGTERM]
     os.register_at_fork(before=lambda: unsent and os.killpg(0, unsent.pop()))
+    # A child lives to show a teardown it wrongly starts.
+    os.register_at_fork(after_in_child=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
     end = time.time() + 3
     while time.time() < end:
         if os.fork() == 0:
