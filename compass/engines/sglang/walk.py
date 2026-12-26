@@ -31,14 +31,20 @@ TYPES = engines.LayerTypes(
 )
 
 
-def walk(tree, kv_dtype=None) -> list[Module]:
+def walk(tree, kv_dtype=None, mla=False) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
-    keeps on the runner, not the layer (None: the attention is unclassified)."""
+    keeps on the runner, not the layer (None: the attention is unclassified).
+    Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
+    `v_head_dim`, and its rope; without it, no kind prices two widths."""
 
     def attention(layer):
         if layer.sliding_window_size != -1:
             return None
-        return (layer.tp_q_head_num, layer.tp_k_head_num, layer.head_dim), kv_dtype
+        heads = layer.tp_q_head_num, layer.tp_k_head_num
+        size, latent = layer.head_dim, layer.v_head_dim
+        if mla:
+            return (*heads, latent, size - latent), kv_dtype, "latent_attention"
+        return ((*heads, size), kv_dtype) if latent == size else None
 
     return engines.walk(tree, TYPES, attention)
