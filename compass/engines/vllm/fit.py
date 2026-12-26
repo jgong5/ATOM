@@ -118,9 +118,8 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
             view = BatchView(step["requests"])
             told = {"source": name, "run": run, "requests": []}
             device = step.get("device_s")
-            cut = None
-            if host and step["evicted_s"]:
-                cut = f"host W_launch, queues stopped {1e3 * step['evicted_s']:.0f} ms"
+            ms = 1e3 * step["evicted_s"] if host else 0
+            cut = f"host W_launch, queues stopped {ms:.0f} ms" if ms else None
             sample = Sample(step["step"], 0, view, device, cut, host, False, told)
             rank.append((step, sample))
         yield rank
