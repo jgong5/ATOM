@@ -317,7 +317,7 @@ def transfer(sgl, monkeypatch):
                 for mgr in p.managers[1:]:
                     mgr.settle()
                 prefill(p)
-                plugin._on_idle_pd(lambda self: None, None)
+                plugin._on_idle_pd(lambda self: None, NS(prefill_delayer=None))
 
         def decode_loop(d, decode):
             while d.rt.now < INF:
@@ -418,6 +418,22 @@ def test_decode_succeeds_at_the_priced_end_with_prefill_s_row(sgl, transfer, tp,
     metric = p.legs[0].get_transfer_metric()
     assert metric.transfer_latency_s == pytest.approx(WRITE_S)
     assert metric.transfer_total_bytes == sum(ITEM_LENS) * PAGES
+
+
+def test_a_pass_that_holds_a_prefill_does_not_wait(transfer):
+    times = []
+
+    def prefill(side):
+        if not times:
+            # SGLang's delayer has a state from a pass that held to the release.
+            for state in ("held", "held", None):
+                scheduler = NS(prefill_delayer=NS(_curr_state=state))
+                plugin._on_idle_pd(lambda self: None, scheduler)
+                times.append(side.rt.now)
+        _send(side)
+
+    transfer(prefill, _receive)
+    assert times == [0.0, 0.0, HOP]
 
 
 def _abort_at(when, rank=0):
