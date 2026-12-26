@@ -5,12 +5,14 @@ file: a folded entry's rates over the datasheet's peaks, an assumed entry's
 ratios as they stand; the run file's `machine` block of each committed one-node
 spec, from that spec's readings, equal to the spec; the stack the run's entries
 state picking the readings, and a network file read only across nodes; a value
-of an entry too large for a float, or of the wrong shape, refused by its field;
+of an entry no float holds, or of the wrong shape, a key that is no reading and a
+header field left out refused by name, composed or assumed from;
 and a fit of step measurements alone keyed by the platform their keys state."""
 
 import argparse
 import dataclasses
 import json
+import math
 from functools import reduce
 from operator import getitem
 from pathlib import Path
@@ -60,6 +62,9 @@ AT_B = {
     "torch": "2.10.0",
 }
 B = "rocm 7.2.4 / aiter 9205e1059 / rccl 2.22.3 / torch 2.10.0"
+ORIGINS = ("provenance", "origins")
+#: The value of an edit that takes its key out.
+GONE = object()
 
 
 def parsed(tmp_path, *flags):
@@ -229,8 +234,7 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
     fit(tmp_path, token)
     monkeypatch.setattr(device, "COPIES", tmp_path / "fit0")
     for root, where in (("store", "a store"), ("empty", "a committed copy")):
-        stated = f"in {where} states, .* of {at[0]}, an integer"
-        with pytest.raises(ValueError, match=stated):
+        with pytest.raises(ValueError, match=f"in {where}: .*{at[0]}.* finite"):
             compose("mi355x", ArtifactStore(tmp_path / root), "disabled")
 
 
@@ -249,6 +253,23 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         ((CURVE,), []),
         ((CURVE, -1, 1), None),
         ((RATIO_CURVE,), [1, 2]),
+        (("provenance",), GONE),
+        (ORIGINS, GONE),
+        (ORIGINS, []),
+        ((*ORIGINS, FLOOR), GONE),
+        (("provenance", "date"), GONE),
+        (("provenance", "origin"), GONE),
+        (("name",), GONE),
+        ((CURVE, 0, 1), math.nan),
+        ((*ORIGINS, BF16, "p10"), math.nan),
+        ((*ORIGINS, BF16, "p90"), math.inf),
+        ((FLOOR,), math.inf),
+        ((BF16,), math.nan),
+        ((CURVE, -1, 1), math.inf),
+        ((RATIO_CURVE,), [[1, math.nan], [2, 0.5]]),
+        (("device.bogus",), 1.0),
+        (("device.compute.bf16_flops",), 1e15),
+        (("interconnect.inter_node.link_latency_s",), 1.0),
     ],
     ids=[
         "list",
@@ -263,6 +284,23 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         "empty curve",
         "curve rate",
         "ratio curve",
+        "no provenance",
+        "no origins",
+        "origins list",
+        "no origin of a field",
+        "no date",
+        "no origin",
+        "no name",
+        "curve rate nan",
+        "band p10 nan",
+        "band p90 infinite",
+        "floor infinite",
+        "rate nan",
+        "last curve rate infinite",
+        "ratio curve nan",
+        "unknown key",
+        "datasheet field",
+        "network field",
     ],
 )
 def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
@@ -270,13 +308,21 @@ def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
 ):
     (copy,) = device.COPIES.glob("*.json")
     document = json.loads(copy.read_text())
-    document["provenance"]["origins"][RATIO_CURVE] = {"origin": "assumed"}
-    reduce(getitem, at[:-1], document)[at[-1]] = value
+    document["provenance"]["origins"].setdefault(at[0], {"origin": "assumed"})
+    held = reduce(getitem, at[:-1], document)
+    held[at[-1]] = value
+    if value is GONE:
+        del held[at[-1]]
     (tmp_path / copy.name).write_text(json.dumps(document))
     monkeypatch.setattr(device, "COPIES", tmp_path)
-    field = at[2] if at[0] == "provenance" else at[0]
-    with pytest.raises((SpecRefusal, ValueError), match=field):
-        compose("mi355x", ArtifactStore(tmp_path / "store"), "disabled")
+    field = at[0]
+    if field == "provenance":
+        field = at[2] if len(at) > 2 else ".".join(at)
+    store = ArtifactStore(tmp_path / "store")
+    with pytest.raises(ValueError, match=field):
+        compose("mi355x", store, "disabled")
+    with pytest.raises(ValueError, match=field):
+        device.assumed_entry(store, "MI355X", "disabled")
 
 
 def test_only_a_run_across_nodes_reads_a_network_file(tmp_path):

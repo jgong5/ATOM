@@ -38,7 +38,6 @@ import datetime
 import json
 import statistics
 from collections.abc import Mapping
-from itertools import chain
 from pathlib import Path
 
 from compass.cost.artifacts import (
@@ -53,9 +52,8 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
-from compass.cost.json_file import copy_token, finite
-from compass.cost.spec import MachineSpec
-from compass.cost.spec.fields import BAND
+from compass.cost.json_file import copy_token
+from compass.cost.spec import MachineSpec, SpecRefusal
 from compass.cost.spec.layers import (
     BANDWIDTH,
     CURVE,
@@ -63,6 +61,7 @@ from compass.cost.spec.layers import (
     RATIO_CURVE,
     READINGS_HEADER,
     ROOT,
+    check_readings,
     composed,
     datasheet,
     network,
@@ -171,8 +170,7 @@ def readings(
     <arch>`, at PTL state `ptl` and, when given, at `stack` (`stack_of`), its
     document and which held it, ``a store`` or ``a committed copy``: with none
     in `store`, the one copy `COPIES` holds at them. None or several refuse,
-    listing each, and so does an integer of the document, in a value or its
-    band, too large for a float, naming its field."""
+    listing each, and so does a document `check_readings` refuses."""
     folder = store.root / Kind.PLATFORM_READINGS.value
     keys = [
         Key.of(Kind.PLATFORM_READINGS, **json.loads(p.read_text())["key"])
@@ -200,17 +198,10 @@ def readings(
     if held:
         body = store.read(key).read_member("readings", RANK, "json")
         document, where = json.loads(body), "a store"
-    origins = document["provenance"]["origins"]
-    for path, value in document.items():
-        points = value if isinstance(value, list) else [value]
-        listed = (p if isinstance(p, list) else [p] for p in points)
-        band = o if isinstance(o := origins.get(path), dict) else {}
-        numbers = chain(*listed, (band.get(end) for end in BAND))
-        if any(isinstance(n, int) and not finite(n) for n in numbers):
-            raise ValueError(
-                f"{key} as {key.token()} in {where} states, in the value or the "
-                f"band of {path}, an integer too large for a float"
-            )
+    try:
+        check_readings(document)
+    except SpecRefusal as refused:
+        raise ValueError(f"{key} as {key.token()} in {where}: {refused}") from refused
     return key, document, where
 
 
