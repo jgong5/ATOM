@@ -172,6 +172,7 @@ def test_the_entry_s_stage_stream_field_is_checked():
         stage_stream.check_terms(_entry(world=1))
     for changed, match in (({"load": [[0.0, 0.0]]}, "stage_stream.load"), ({"load_window": [0]}, "load_window"),
                            ({"save": [[0.0, -1.0, 0.0, 0.0]]}, "stage_stream.save"),
+                           ({"load": [[0.0, 10**400, 0.0]]}, "stage_stream.load"),
                            ({"share": {"load": 0.0, "save": 1.5}}, "share")):
         with pytest.raises(ValueError, match=match):
             stage_stream.check_terms(_entry(world=1, stage_stream=_terms() | changed))
