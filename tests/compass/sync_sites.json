@@ -10437,6 +10437,18 @@
    "mechanism_why": "a read of this process's own status table, which cannot park"
   },
   {
+   "id": "compass/engines/sglang/memory.py::environment::field.get()::queue_get#0",
+   "file": "compass/engines/sglang/memory.py",
+   "symbol": "environment",
+   "call": "field.get",
+   "expr": "field.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads each variable SGLang registers, as the server starts, to refuse one the readings do not cover; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/plugin.py::_controller_loop::self.load_snapshot_reader.poll()::poll#0",
    "file": "compass/engines/sglang/plugin.py",
    "symbol": "_controller_loop",
