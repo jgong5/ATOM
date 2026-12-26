@@ -4,12 +4,15 @@
 file: a folded entry's rates over the datasheet's peaks, an assumed entry's
 ratios as they stand; the run file's `machine` block of each committed one-node
 spec, from that spec's readings, equal to the spec; the stack the run's entries
-state picking the readings, and a network file read only across nodes; and a
-fit of step measurements alone keyed by the platform their keys state."""
+state picking the readings, and a network file read only across nodes; an integer of
+an entry too large for a float refused by its field; and a fit of step
+measurements alone keyed by the platform their keys state."""
 
 import argparse
 import dataclasses
 import json
+from functools import reduce
+from operator import getitem
 from pathlib import Path
 
 import platforms
@@ -17,6 +20,7 @@ import pytest
 from test_fit_device import (  # noqa: F401  the nodes fixture
     BF16,
     CURVE,
+    FLOOR,
     LINK,
     fit,
     nodes,
@@ -32,6 +36,8 @@ from test_memory_readings import DOCUMENT
 from compass.cost.artifacts import ArtifactStore
 from compass.cost.artifacts.keys import NO_PTL
 from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec import fit_device as device
+from compass.cost.spec.fields import BAND
 from compass.cost.spec.fit_device import compose
 from compass.cost.spec.layers import datasheet
 from compass.engines.atom.drive import runfile
@@ -202,6 +208,30 @@ def test_entries_that_state_two_stacks_refuse_naming_each(tmp_path):
             parsed(tmp_path, "--step-linear", step, "--stack", other, *flags),
             ArtifactStore(tmp_path / "store"),
         )
+
+
+@pytest.mark.parametrize(
+    "at", [(BF16,), (BF16, "p10"), (FLOOR, "p90"), (CURVE, 0, 0), (CURVE, -1, 1)]
+)
+def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
+    nodes, monkeypatch, tmp_path, at  # noqa: F811
+):
+    token, _ = nodes("host-a", "0,1")
+    fold = device.fold
+
+    def too_large(records):
+        values, origins = fold(records)
+        held = origins if at[-1] in BAND else values
+        reduce(getitem, at[:-1], held)[at[-1]] = 10**400
+        return values, origins
+
+    monkeypatch.setattr(device, "fold", too_large)
+    fit(tmp_path, token)
+    monkeypatch.setattr(device, "COPIES", tmp_path / "fit0")
+    for root, where in (("store", "a store"), ("empty", "a committed copy")):
+        stated = f"in {where} states, .* of {at[0]}, an integer"
+        with pytest.raises(ValueError, match=stated):
+            compose("mi355x", ArtifactStore(tmp_path / root), "disabled")
 
 
 def test_only_a_run_across_nodes_reads_a_network_file(tmp_path):
