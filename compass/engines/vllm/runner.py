@@ -180,7 +180,9 @@ class Worker(WorkerBase):
             return self.cache_config.kv_cache_memory_bytes
         dp = width(self.run, kv.side(self.run))
         coords = memory.rank_coords(self.vllm_config, dp, self.rank)
-        held = memory.readings(self.run, self.vllm_config, coords, self.model)
+        held, self.after_warmup = memory.readings(
+            self.run, self.vllm_config, coords, self.model
+        )
         readings = device_readings(
             self.machine,
             memory=held,
@@ -193,9 +195,6 @@ class Worker(WorkerBase):
         logger.info("%s\n%s", readings, pool)
         util = self.cache_config.resolved_gpu_memory_utilization
         self.requested = requested = math.ceil(readings.total.total * util)
-        self.after_warmup = memory.after_warmup(
-            self.run, self.vllm_config, coords, self.model
-        )
         taken = readings.peak_torch.total + readings.non_torch.total
         return requested - taken - (pool.total if pool else 0)
 

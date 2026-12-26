@@ -280,7 +280,9 @@ def parts(member, source: str, extensible: bool) -> tuple[MemoryReadings, dict |
     return held, terms
 
 
-def _member(run: dict, vllm_config, coords: RankCoords, model):
+def readings(
+    run: dict, vllm_config, coords: RankCoords, model
+) -> tuple[MemoryReadings, dict | None]:
     """The `parts` of the member of the rank at `coords` in the entry of the run
     file `run` whose key is this deployment's; refused, naming the fields that
     differ, where no entry's is."""
@@ -298,13 +300,3 @@ def _member(run: dict, vllm_config, coords: RankCoords, model):
         f"{READINGS} {name}",
         bool(vllm_config.cache_config.enable_extensible_kv_cache),
     )
-
-
-def readings(run: dict, vllm_config, coords: RankCoords, model) -> MemoryReadings:
-    """The readings of the rank at `coords` in this deployment's entry of `run`."""
-    return _member(run, vllm_config, coords, model)[0]
-
-
-def after_warmup(run: dict, vllm_config, coords: RankCoords, model) -> dict | None:
-    """That rank's `AFTER_WARMUP_TERMS`, or None without the extensible KV cache."""
-    return _member(run, vllm_config, coords, model)[1]
