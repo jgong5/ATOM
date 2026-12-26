@@ -180,6 +180,15 @@ class Runner(model_runner.ModelRunner):
         self.attn_backend = None
 
     def load_model(self):
+        quant = _get_quantization_config(self.model_config, LoadConfig())
+        serialized = getattr(quant, "is_checkpoint_fp8_serialized", True)
+        # shortcut: SGLang converts an `mxfp8` serve's weights after loading them too,
+        # but it starts, priced at the checkpoint's, until that conversion is priced.
+        if not serialized and not getattr(quant, "use_mxfp8", False):
+            raise ValueError(
+                f"--quantization {self.model_config.quantization}: SGLang converts the "
+                "weights to fp8 after loading them, which the SGLang runner does not price"
+            )
         config = self.model_config
         with set_default_torch_dtype(config.dtype), torch.device("meta"):
             self.model = _initialize_model(

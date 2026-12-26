@@ -276,22 +276,28 @@ def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
     assert [x for x in out if x.startswith("start")] == starts
 
 
-#: Prints what SGLang runs a linear layer by at each `--quantization`, or why not,
-#: in a process that imports its modules before the plugins, as a scheduler's does.
+#: Prints what SGLang runs a linear layer by in the model each set of flags makes
+#: the runner build, or why it makes none, in a process that imports its modules
+#: before the plugins, as a scheduler's does.
 QUANTIZATION = """
 import sys
-from sglang.srt.model_loader.loader import LoadConfig, _get_quantization_config
+from unittest import mock
+import sglang.srt.model_loader.loader
 from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.linear import ReplicatedLinear
 from sglang.srt.server_args import prepare_server_args
-for method in sys.argv[2:]:
-    args = prepare_server_args(["--model-path", sys.argv[1], "--quantization", method])
+from compass.engines.sglang import runner
+def build(config, load, quant):
+    raise ValueError(type(quant.get_quant_method(ReplicatedLinear(8, 8), "q")).__name__)
+runner._initialize_model = build
+for flags in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
     try:
         args.resolve_once()
-        quant = _get_quantization_config(ModelConfig.from_server_args(args), LoadConfig())
-        print("start", type(quant.get_quant_method(ReplicatedLinear(8, 8), "q")).__name__)
+        config = ModelConfig.from_server_args(args)
+        runner.Runner.load_model(mock.Mock(model_config=config))
     except (NotImplementedError, ValueError) as e:
         print("start", e)
 """
@@ -316,17 +322,25 @@ ON_ROCM = " quantization is currently not supported in ROCm."
         ),
     ],
 )
-def test_a_quantization_starts_as_on_the_machines_card(
+def test_a_quantization_starts_or_is_refused_by_name(
     tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
 ):
+    config = json.loads(
+        Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
+    )
+    fp8 = {"quant_method": "fp8", "activation_scheme": "dynamic"}
+    (tmp_path / "config.json").write_text(
+        json.dumps(config | {"quantization_config": fp8})
+    )
     starts = {
-        "w4afp8": "w4afp8" + ON_ROCM,
-        "modelopt_fp4": "modelopt_fp4" + ON_ROCM,
-        "modelopt_fp8": modelopt_fp8,
-        "fp8": "Fp8LinearMethod",
-        "mxfp8": "Fp8LinearMethod",
-        "mxfp4": mxfp4,
-        "quark_mxfp4": quark_mxfp4,
+        "--quantization w4afp8": "w4afp8" + ON_ROCM,
+        "--quantization modelopt_fp4": "modelopt_fp4" + ON_ROCM,
+        "--quantization modelopt_fp8": modelopt_fp8,
+        "--quantization fp8": "--quantization fp8: SGLang converts the weights to fp8",
+        f"--model-path {tmp_path}": "Fp8LinearMethod",
+        "--quantization mxfp8": "Fp8LinearMethod",
+        "--quantization mxfp4": mxfp4,
+        "--quantization quark_mxfp4": quark_mxfp4,
     }
     out = _under_a_run(tmp_path, QUANTIZATION, *starts, machine=machine)
     out = [x.removeprefix("start ") for x in out if x.startswith("start")]
