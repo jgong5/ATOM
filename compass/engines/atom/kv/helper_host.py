@@ -57,6 +57,8 @@ class HelperHost:
             raise ValueError("helper_host: m_bins must be a list of [lo, hi] pairs")
         if bins[0][0] != 1 or any(bins[i + 1][0] != bins[i][1] + 1 for i in range(len(bins) - 1)):
             raise ValueError("helper_host: m_bins must tile 1, 2, ... without a hole")
+        if not all(finite(b[1]) for b in bins):
+            raise ValueError("helper_host: m_bins must end at a finite m")
         self.bins = [tuple(int(x) for x in b) for b in bins]
         self.tabs = {}
         for name in ("head_excess_s", "tail_a_s", "tail_b_s"):
@@ -75,9 +77,6 @@ class HelperHost:
             if not isinstance(v, (int, float)) or not finite(v) or v < 0:
                 raise ValueError(f"helper_host: {name} must be a finite second >= 0")
         self.g0, self.g1 = float(doc["gap_m_g0_s"]), float(doc["gap_m_g1_s"])
-        for name in ("gap_k_s", "gap_c1_s", "gap_c2_s"):
-            if isinstance(law[name], int) and not finite(law[name]):
-                raise ValueError(f"helper_host: the base law's {name} is an integer too large for a float")
         self.k, self.c1, self.c2 = float(law["gap_k_s"]), float(law["gap_c1_s"]), float(law["gap_c2_s"])
         if self.k <= 0:
             raise ValueError("helper_host: the base law's gap_k_s must be positive")

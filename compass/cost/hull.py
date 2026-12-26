@@ -10,6 +10,8 @@ from collections.abc import Mapping
 
 import numpy as np
 
+from compass.cost.json_file import as_float, finite
+
 #: A point on a facet evaluates to rounding error, relative to its magnitudes.
 _HULL_TOLERANCE = 1e-9
 
@@ -29,6 +31,9 @@ class Hull:
                 f"{label} checks {sorted(equal)} for equality, which "
                 f"are not all among its features {list(features)}"
             )
+        for feature, value in equal.items():
+            if isinstance(value, int) and not finite(value):
+                raise ValueError(f"{label} equals {feature} to an int past a float")
         self.equal = {features.index(f): value for f, value in equal.items()}
         self.vary = [i for i in range(len(features)) if i not in self.equal]
         width = len(self.vary) + 1
@@ -37,7 +42,11 @@ class Hull:
                 f"{label} has a facet not {width} wide: one entry per "
                 f"varying feature {[features[i] for i in self.vary]}, then the offset"
             )
-        self.facets = np.asarray(hull["facets"], dtype=np.float64).reshape(-1, width)
+        rows = [
+            [as_float(x) if isinstance(x, int) else x for x in r]
+            for r in hull["facets"]
+        ]
+        self.facets = np.asarray(rows, dtype=np.float64).reshape(-1, width)
         if self.vary and not len(self.facets):
             raise ValueError(
                 f"{label} bounds {len(self.vary)} varying features with no "
