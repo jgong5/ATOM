@@ -159,6 +159,7 @@ def _frontend(run: dict) -> None:
         early_handoff_header=None,
     )
     rt = compass.engines.runtime(LpId(lp_name(FRONTEND.name, side)), run)
+    from vllm.entrypoints.generate.beam_search import online
     from vllm.entrypoints.launchers import app as app_module
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
@@ -217,6 +218,7 @@ def _frontend(run: dict) -> None:
     coordinator.DPCoordinator.__init__ = dp_coordinator_init
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
+    online.BeamSearchOnlineMixin.beam_search = _no_beam_search
 
 
 def _answered(call):
@@ -379,6 +381,13 @@ def _no_send_floor() -> None:
     raise ValueError(
         "the send floor holds the engine's request sends to their triggers; the "
         "vLLM adapter has no such hook, so run without it"
+    )
+
+
+def _no_beam_search(self, *args, **kwargs) -> None:
+    raise ValueError(
+        "use_beam_search: the simulated worker returns one token a row and no "
+        "other to search over, so send the request without it"
     )
 
 

@@ -111,6 +111,8 @@ refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults 
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
+A request with `use_beam_search`, which would search over those lists, is refused with
+HTTP 400, and the server keeps serving.
 
 ## Output detokenization
 

@@ -329,6 +329,7 @@ def test_vllm_reads_a_steps_stand_in_logprobs(asked):
     so, worker.lens = _step(3)
     so.total_num_scheduled_tokens = 3
     worker.graphs, worker.backend = ((), ()), NS(price=lambda view: NS(seconds=0.5))
+    worker.rank, worker.vllm_config = 0, NS(parallel_config=NS(tensor_parallel_size=1))
     worker.execute_model(so)
     request = NS(sampling_params=SamplingParams(logprobs=asked))
     processor = logprobs.LogprobsProcessor.from_new_request(None, request)

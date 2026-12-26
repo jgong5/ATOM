@@ -65,6 +65,7 @@ def test_the_api_servers_client_raises_once_an_engine_core_dies(monkeypatch):
     coordinator = MagicMock(DPCoordinator=Coordinator)
     modules = {
         "vllm": MagicMock(),
+        "vllm.entrypoints.generate.beam_search": MagicMock(),
         "vllm.entrypoints.launchers": MagicMock(),
         "vllm.entrypoints.launchers.api_server": MagicMock(),
         "vllm.renderers": MagicMock(),
