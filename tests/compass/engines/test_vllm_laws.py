@@ -305,13 +305,14 @@ def test_a_recording_whose_asked_binding_numactl_rejects_is_refused(recording):
 
 def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     caplog.set_level(logging.INFO, "compass")
-    worker = load()
+    worker = load(lambda run: run["host"]["key"].update(numa_bind_auto=True))
     for so in (PREFILL, MIXED):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
     worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
     worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
     node, *batches = [m for m in caplog.messages if m.startswith("compass ")]
-    assert node == "compass laws predict node and cards: " + json.dumps(NODE)
+    told = json.loads(node.removeprefix("compass laws predict node and cards: "))
+    assert told == NODE | {"numa_bind_auto": True}
     rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
     assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
 

@@ -303,7 +303,16 @@ def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
     return so
 
 
-def test_a_recorded_serve_reads_back_step_by_step(recording, start):
+@pytest.fixture
+def one_cpu():
+    """This process on one of its CPUs, whose number it is."""
+    held = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {max(held)})
+    yield str(max(held))
+    os.sched_setaffinity(0, held)
+
+
+def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     vllm_config = start()
     outputs = [
         step({"a": 4}, new=[_new("a", 4)]),
@@ -339,7 +348,11 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     assert steps[12]["elapsed_s"] == pytest.approx(0.05)
     for s in steps:
         assert s["now"] < s["launch_end"] <= s["arrived"]
+    processes = record["node"].pop("processes")
     assert record["node"] == {"host": "n", "cards": [{"bus": "0"}]}
+    assert set(processes) == {"engine-dp0", "worker-dp0-0"}
+    for allowed in processes.values():
+        assert allowed["cpus"] == one_cpu and re.match(r"\d", allowed["mems"])
     assert record["settings"]["hold_s"] == pytest.approx(0.1, rel=0.05)
     assert record["settings"]["model_config.max_model_len"] == 4096
     platform = json.loads(os.environ[recording.module.RECORD])["platform"]

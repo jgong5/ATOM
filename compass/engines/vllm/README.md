@@ -117,7 +117,7 @@ HTTP 400, and the server keeps serving.
 
 ## Step law and host law
 
-    step_linear: {..., vllm_key: {...}, node: {host: ..., cards: [...]}}
+    step_linear: {..., vllm_key: {...}, node: {host: ..., cards: [...], processes: {...}}}
     host: {key: {...}, node: {...}, laws: {decode: {E: [...], W_launch: [...], W_post: [...]}, prefill: {...}}}
     vllm_image: sha256:...
 
@@ -142,8 +142,15 @@ other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run.
 
-The worker logs `compass laws predict node and cards:` and that `node` once, and on every
-run, laws or not, `compass step batch:` and each request's id, tokens and tokens computed
+`node.processes` states the CPUs and memory nodes the recorded serve's engine core and
+each worker might use, as Linux lists them, such as
+`{engine-dp0: {cpus: "0-7", mems: "0-1"}, worker-dp0-0: {...}}`. A container's or
+`taskset`'s limit moves the host seconds, and one the simulated serve runs under does not,
+so no start is refused for them. A CPU quota and the memory policy of a `numactl` that
+started the serve are not in that list: record without them.
+
+The worker logs `compass laws predict node and cards:`, that `node` and the host law's
+`numa_bind_auto` once, and on every run, laws or not, `compass step batch:` and each request's id, tokens and tokens computed
 before, as JSON, once a step.
 
 ## Output detokenization

@@ -260,7 +260,9 @@ class Worker(WorkerBase):
         if STEP_LAW in self.run:
             refuse_unfitted(self.run, self.vllm_config, coords.topology, self.model)
             if coords.dp == coords.tp == 0:
-                node = json.dumps(self.run[STEP_LAW]["node"])
+                host = self.run["host"]
+                bound = {"numa_bind_auto": host["key"].get("numa_bind_auto")}
+                node = json.dumps(host["node"] | bound)
                 logger.info("compass laws predict node and cards: %s", node)
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
