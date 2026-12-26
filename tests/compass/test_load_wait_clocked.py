@@ -29,6 +29,7 @@ import pytest
 
 from atom.kv_transfer import progress_doorbell
 from atom.kv_transfer.offload import load_wait
+from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.model_engine.sequence import SequenceStatus
 from compass.core import runtime as clock
 from compass.engines.atom.kv import load_wait as clocked_mod
@@ -213,9 +214,14 @@ def rt(monkeypatch):
 
 @pytest.fixture
 def unwrapped(monkeypatch):
-    """ATOM's `load_wait_hook` and `progress_doorbell.serve` as ATOM defines
-    them, put back after the test."""
-    for module, name in ((load_wait, "load_wait_hook"), (progress_doorbell, "serve")):
+    """ATOM's `load_wait_hook`, `progress_doorbell.serve` and
+    `PrefillDelayer.should_allow_prefill` as ATOM defines them, put back after
+    the test."""
+    for module, name in (
+        (load_wait, "load_wait_hook"),
+        (progress_doorbell, "serve"),
+        (PrefillDelayer, "should_allow_prefill"),
+    ):
         made = getattr(module, name)
         monkeypatch.setattr(module, name, getattr(made, "__wrapped__", made))
 
@@ -526,14 +532,14 @@ def _engine_on(connector):
 
 @pytest.fixture
 def envs_unset(monkeypatch):
-    """ATOM's defaults, the prefill delayer off (`DELAYER_NOTE`)."""
+    """ATOM's defaults, the prefill delayer on."""
     for name in (
         "ATOM_OFFLOAD_LOAD_EVENT_WAIT",
         "ATOM_OFFLOAD_LOAD_WAIT_HOLD",
         "ATOM_OFFLOAD_MIDFORWARD_LOAD",
+        "ATOM_ENABLE_PREFILL_DELAYER",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("ATOM_ENABLE_PREFILL_DELAYER", "0")
 
 
 def test_the_substituted_hook_is_clocked_only_on_a_simulated_store_engine(
@@ -586,26 +592,34 @@ def test_a_simulated_engine_never_runs_atom_s_own_hold(
 
 
 @pytest.mark.parametrize("owner_model", [False, True], ids=["x", "owner-model"])
-def test_beside_the_prefill_delayer_a_dp_member_builds_no_hook_and_says_so(
+def test_a_dp_member_that_builds_the_hook_parks_at_its_prefill_delayer(
     monkeypatch, rt, unwrapped, envs_unset, owner_model
 ):
-    """A DP member whose prefill delayer runs (ATOM's default at DP above 1)
-    builds no hook until #4672, so no doorbell is installed and its steps are
-    those of ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``, the tip's before the Store
-    loaded early; its Store shell states the skipped hold for the run's
-    record. Under the owner model too (cell P's switches). Without DP the
-    hold is clocked."""
+    """At ATOM's defaults, the prefill delayer on at DP above 1, a DP member
+    builds the clocked hook, which installs the doorbell, and the member parks
+    at the delayer's all_reduce (`run.park_at_the_prefill_delayer`). With no
+    hook or no DP the delayer is ATOM's own, so a member parks once a step.
+    Under the owner model too (cell P's switches)."""
     clocked_mod.substitute()
-    monkeypatch.setenv("ATOM_ENABLE_PREFILL_DELAYER", "1")
-    shell = _shell(owner_model)
+    allow = PrefillDelayer.should_allow_prefill
+    alone = load_wait.load_wait_hook(_engine_on(_shell()), _hook_config(STORE, 1))
+    assert type(alone) is ClockedLoadWait and alone.hold
+    assert PrefillDelayer.should_allow_prefill is allow
+    progress_doorbell.install(None)
+    monkeypatch.setenv("ATOM_OFFLOAD_LOAD_EVENT_WAIT", "0")
+    off = load_wait.load_wait_hook(
+        _engine_on(_shell(owner_model)), _hook_config(STORE, 2)
+    )
+    assert off is None and PrefillDelayer.should_allow_prefill is allow
+    monkeypatch.delenv("ATOM_OFFLOAD_LOAD_EVENT_WAIT")
 
-    assert load_wait.load_wait_hook(_engine_on(shell), _hook_config(STORE, 2)) is None
-    assert not progress_doorbell.installed()
-    assert shell.load_wait == clocked_mod.DELAYER_NOTE
-    assert "#4672" in clocked_mod.DELAYER_NOTE
-    alone = _shell()
-    hook = load_wait.load_wait_hook(_engine_on(alone), _hook_config(STORE, 1))
-    assert type(hook) is ClockedLoadWait and hook.hold and alone.load_wait is None
+    hook = load_wait.load_wait_hook(
+        _engine_on(_shell(owner_model)), _hook_config(STORE, 2)
+    )
+
+    assert type(hook) is ClockedLoadWait and hook.hold and hook.state.dp_size == 2
+    assert progress_doorbell.installed()
+    assert PrefillDelayer.should_allow_prefill.__wrapped__ is allow
 
 
 def test_a_simulated_engine_serves_no_doorbell_channel(monkeypatch, rt, unwrapped):

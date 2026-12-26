@@ -700,9 +700,6 @@ class StoreShell:
     # wait holds for them on the run's clock (`compass.engines.atom.kv.load_wait`).
     # `KVConnectorFactory.loads_early` reads this off the class.
     supports_early_load = True
-    # Why the engine's offload load wait does not hold, for the run's record
-    # (`load_wait.DELAYER_NOTE`); None where it holds or is off.
-    load_wait: str | None = None
 
     def __init__(self, config) -> None:
         if switch_on(DRAFT_KEYS):
@@ -2061,15 +2058,14 @@ class StoreShell:
         return pending or self._inner.has_pending_work()
 
     def offload_statistics(self) -> dict:
-        """ATOM's counters, rank 0's priced copies, the shell's counts, and
-        why the load wait does not hold, where it states why."""
+        """ATOM's counters, rank 0's priced copies and the shell's counts."""
         if self.__dict__.get("_inert"):
             return {}
         return {
             "connector": self._inner.get_statistics(),
             "copies": self._lanes.copies(),
             "store": dict(self.counts) | {"offers_late_max_s": self.offered_late_s},
-        } | ({"load_wait": self.load_wait} if self.load_wait else {})
+        }
 
     def close(self) -> None:
         if self.__dict__.get("_inert"):

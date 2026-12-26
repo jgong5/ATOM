@@ -43,7 +43,11 @@ decisions, ATOM's own `prestart_tier_loads`, `load_wait_tradeoff` and
   sync and its park, as a Store renewal's wait does, and its peers' parks
   stand in for them (`run._park_before_dispatch`): the group's forward starts
   at the latest member's clock, as the real peers wait for it at the
-  forward's collective.
+  forward's collective. The hold comes before `schedule()`, whose prefill
+  delayer's all_reduce (ATOM's default at DP above 1) holds the peers off
+  the clock, so where the hook is built each member parks there too
+  (`run.park_at_the_prefill_delayer`): the all_reduce returns at the holding
+  member's clock.
 - **The bound's tick** (`LoadWaitState.tick_s`) is the last forward's span on
   the run's clock, from its call, its park included, to its DP group's
   return (the latest of the reply's ``group_targets``; a real dummy's
@@ -70,10 +74,8 @@ Installed by `substitute` (from `mooncake_store.substitute`, on a simulated
 engine that offloads to the Store): ATOM's `load_wait_hook` decides as before
 whether a hook runs (`progress_doorbell.enabled`: ``ATOM_OFFLOAD_LOAD_EVENT_WAIT``
 and the tier's `supports_early_load`) and whether it holds; a run with no hook
-installs no doorbell, so `StoreShell`'s ring does nothing. A DP member whose
-prefill delayer runs builds no hook until #4672, and runs as with
-``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``; its Store shell states that in the run's
-record (`DELAYER_NOTE`). Refused by name on a simulated engine:
+installs no doorbell, so `StoreShell`'s ring does nothing. Refused by name
+on a simulated engine:
 ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` (`MIDFORWARD_REFUSAL`).
 
 Importing this module loads no device runtime, as every module of
@@ -86,10 +88,7 @@ defined at its first use (`_clocked_load_wait`, as
 from __future__ import annotations
 
 import functools
-import logging
 import math
-
-logger = logging.getLogger(__name__)
 
 #: ``ATOM_OFFLOAD_MIDFORWARD_LOAD`` starts tier loads while the engine waits
 #: for a forward's reply and sends them on the workers' side channel
@@ -100,13 +99,6 @@ MIDFORWARD_REFUSAL = (
     "sends them on the workers' side channel; the simulated Mooncake Store "
     "prices only the loads its step loop hands out"
 )
-#: A stopgap until #4672, stated in the run's record (`StoreShell.load_wait`):
-#: a DP member's hook asks for time alone before `schedule()` (the hold, or a
-#: Store renewal as it ships its loads), which completes only once its peers
-#: park before their forwards; a peer whose `schedule()` runs the prefill
-#: delayer's all_reduce waits there for this member, outside the clock, and
-#: never parks. So beside the delayer a DP member builds no hook.
-DELAYER_NOTE = "load-wait hold off: prefill delayer on, #4672"
 #: Under the Store owner model, how often a hold past a load's priced end
 #: looks for LP fabric's answer (`ClockedLoadWait._idle`): the answer is quiet,
 #: so it wakes no idle point, and the hold ends up to one look after it, where
@@ -156,23 +148,20 @@ def substitute() -> None:
             raise ValueError(MIDFORWARD_REFUSAL)
         if not progress_doorbell.enabled(config):
             return None
-        store = store_shell(engine.scheduler.kv_connector)
-        if store is None:
+        if store_shell(engine.scheduler.kv_connector) is None:
             raise ValueError(
                 "a simulated engine's offload tier loads early and is not the "
                 "simulated Mooncake Store: ATOM's offload load wait would hold "
                 "its steps on the wall clock"
             )
-        # ATOM's DP engine builds the delayer under this switch, after its
-        # hooks. Before ATOM's hook is built, which installs the doorbell.
-        if (
-            config.parallel_config.data_parallel_size > 1
-            and envs.ATOM_ENABLE_PREFILL_DELAYER
-        ):
-            store.load_wait = DELAYER_NOTE
-            logger.warning("%s: compass: %s", engine.label, DELAYER_NOTE)
-            return None
         hook = made(engine, config)
+        if hook.state.dp_size > 1:
+            # The hook asks for time alone before `schedule()` (the hold, or a
+            # Store renewal as it ships its loads), and ATOM's DP engine
+            # builds its prefill delayer after its hooks.
+            from compass.engines.atom.run import park_at_the_prefill_delayer
+
+            park_at_the_prefill_delayer()
         return _clocked_load_wait()(engine, hook.state.dp_size, hold=hook.hold)
 
     @functools.wraps(serve)

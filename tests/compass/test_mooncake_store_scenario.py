@@ -373,19 +373,17 @@ def test_the_kv_budget_holds_the_store_s_reserve(store_runs):
 
 
 @NEEDS_A_STORE_RUN
-def test_beside_the_recipe_s_prefill_delayer_the_run_states_its_load_wait_skipped(
+def test_beside_the_recipe_s_prefill_delayer_each_prefill_member_runs_its_load_wait(
     store_runs,
 ):
-    """At ATOM's default env each DP2 prefill runs the prefill delayer, so its
-    members build no offload load wait (#4672) and run as with
-    ``ATOM_OFFLOAD_LOAD_EVENT_WAIT=0``; the run's summary states that for each
-    prefill member, and the members' hand-ins do."""
-    from compass.engines.atom.kv.load_wait import DELAYER_NOTE
-
+    """At ATOM's default env each DP2 prefill runs the prefill delayer and the
+    offload load wait, its members parking at the delayer's all_reduce: the
+    runs finish, each prefill member hands in its load-wait totals, the
+    foreign load among the loads they started ahead of `schedule()`, and no
+    Store shell states a skipped hold."""
     for run in store_runs:
         summary = json.loads((run["out"] / compass_run.SUMMARY_FILE).read_text())
-        offload = summary["offload"]
-        stated = {n: o.get("load_wait") for n, o in offload.items()}
-        assert len(stated) == 4 and set(stated.values()) == {DELAYER_NOTE}, stated
-        hand = _hand_ins(run["out"])
-        assert {hand[n]["offload"]["load_wait"] for n in stated} == {DELAYER_NOTE}
+        offload, totals = summary["offload"], summary["load_wait"]
+        assert len(offload) == 4 and set(totals) == set(offload), totals
+        assert not any("load_wait" in o for o in offload.values())
+        assert sum(t["loads"] for t in totals.values()) > 0, totals
