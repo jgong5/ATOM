@@ -1087,7 +1087,9 @@ def main(argv: list[str]) -> None:
         reach = _reach_table()
         run = identity(out / "engine.json", config.model, command, args.gpu)
         (out / "run.json").write_text(json.dumps(run))
-        key, held = keys(config, run, args.code), []
+        key, held = keys(config, run), []
+        if args.code != "hot":  # its points keyed apart (`point_key`)
+            key = functools.partial(key, code=args.code)
         if args.plan:
             command, atom_args = " ".join(command), argv[cut + 1 :]
             return plan(store, key, config, run, args, command, out, atom_args)
@@ -4580,10 +4582,9 @@ def _ctx(context) -> str:
     return json.dumps(list(context) if isinstance(context, tuple) else context)
 
 
-def keys(config, run: dict, code: str = "hot"):
+def keys(config, run: dict):
     """`point_key` of a point measured under `config` on the platform `run`
-    reads in the code mode `code`: `key(shape, context, leaf,
-    collective=False, reach=None)`, ``code=`` naming another mode's."""
+    reads: `key(shape, context, leaf, collective=False, reach=None)`."""
     from compass.cost.artifacts.keys import keyed_platform, platform_of
     from compass.cost.artifacts.publishing import run_fields
 
@@ -4591,7 +4592,7 @@ def keys(config, run: dict, code: str = "hot"):
     platform = platform_of(fields["device"], run["stack"], run["ptl"])
     stated = {"model": fields["model"], "source_root": fields["source_root"]}
     stated |= keyed_platform(Kind.OP_MEASUREMENT, platform)
-    return functools.partial(point_key, stated, layout_of(config), code=code)
+    return functools.partial(point_key, stated, layout_of(config))
 
 
 def layout_of(config) -> dict:

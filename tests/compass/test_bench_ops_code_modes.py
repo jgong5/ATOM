@@ -4,6 +4,7 @@ block that evicts it (cold), the two keyed apart, and `fit ops` reading one
 mode a family, its code-cold points where it has any."""
 
 import contextlib
+import functools
 import json
 import os
 from contextlib import nullcontext
@@ -90,13 +91,17 @@ def _publishing(tmp_path, monkeypatch):
     return ArtifactStore(str(tmp_path / "store")), run, out
 
 
+def _cold(run):
+    """The key `measure ops --code cold` keys `run`'s points at."""
+    return functools.partial(bench.keys(None, run), code="cold")
+
+
 def test_a_code_cold_point_is_stored_apart_from_its_code_hot_point(
     tmp_path, monkeypatch
 ):
     store, run, out = _publishing(tmp_path, monkeypatch)
     point = "decode B=2", 1024, _leaf(2, 128)
-    hot_key, cold_key = bench.keys(None, run), bench.keys(None, run, "cold")
-    assert bench.keys(None, run, "hot")(*point) == hot_key(*point)
+    hot_key, cold_key = bench.keys(None, run), _cold(run)
     assert cold_key(*point) != hot_key(*point)
 
     bench.publish(store, hot_key, None, run, "measure ops", [_point(2, 10.0)], out)
@@ -135,7 +140,7 @@ def test_a_code_cold_run_keys_each_record_it_publishes_at_its_own_mode(
 ):
     # a record stating no mode, as a banded leaf's bands keep none (`_merged`)
     store, run, out = _publishing(tmp_path, monkeypatch)
-    point, cold_key = ("decode B=2", 1024, _leaf(2, 128)), bench.keys(None, run, "cold")
+    point, cold_key = ("decode B=2", 1024, _leaf(2, 128)), _cold(run)
 
     bench.publish(store, cold_key, None, run, "measure ops", [_point(2, 12.0)], out)
 
@@ -264,7 +269,7 @@ def _main(tmp_path, monkeypatch, config, leaves):
     monkeypatch.setattr("compass.engines.atom.drive.identity.identity", lambda *a: {})
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")
     monkeypatch.setattr(step_grid, "keyed", lambda c: {})
-    monkeypatch.setattr(bench, "keys", lambda c, r, code: lambda *a, **k: None)
+    monkeypatch.setattr(bench, "keys", lambda c, r: lambda *a, **k: None)
     # the store holds none of them
     monkeypatch.setattr(ArtifactStore, "directory_for", lambda s, at: tmp_path / "none")
     monkeypatch.setattr(bench, "leaves_at", leaves_at)
@@ -361,7 +366,7 @@ def test_a_code_cold_plan_over_only_unfolds_as_its_code_hot_run_did(
     (out := tmp_path / "cold").mkdir()
 
     with pytest.raises(ValueError, match="1 --only lines no round reached:\naiter"):
-        bench.plan(store, bench.keys(None, run, "cold"), CONFIG, run, args, "m", out)
+        bench.plan(store, _cold(run), CONFIG, run, args, "measure ops", out)
 
     cold = [json.loads(x) for x in (out / "plan.jsonl").read_text().splitlines()]
     assert {bench._point(r) for r in cold} == {bench._point(r) for r in hot}
