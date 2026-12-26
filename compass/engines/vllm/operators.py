@@ -248,8 +248,9 @@ def main(argv=None) -> None:
         "tensor_parallel_size": 1,
         **keyed_platform(Kind.STEP_LINEAR_LAW, platform),
     }
-    operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
-    operators["kv_heads"] = config["num_key_value_heads"]
+    kv_heads = config["num_key_value_heads"]
+    counts = {"layers": layers, "heads": heads, "kv_heads": kv_heads, **units}
+    operators = {**counts, "attention_s": costs}
     operators["products_s"] = [by_rows[n] for n in calls]
     Operators(operators)  # refuses what no law could hold
     held = {

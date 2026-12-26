@@ -322,13 +322,7 @@ def main(argv=None) -> None:
     )
     p.add_argument("records", nargs="+", type=Path, metavar="RECORD")
     p.add_argument("--out", required=True, type=Path, help="a new directory")
-    p.add_argument(
-        "--operators",
-        required=True,
-        type=Path,
-        metavar="FILE",
-        help="the operators' seconds",
-    )
+    p.add_argument("--operators", required=True, type=Path, help="the operators' file")
     args = p.parse_args(argv)
     if args.out.exists():
         p.error(f"--out {args.out} exists; name a new directory")
