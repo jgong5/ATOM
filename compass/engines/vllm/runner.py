@@ -254,6 +254,13 @@ class Worker(WorkerBase):
         """Price the step; its output is `sample_tokens`'."""
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
+        for new in scheduler_output.scheduled_new_reqs:
+            for name in ("prompt_logprobs", "prompt_logprob_token_ids"):
+                if getattr(new.sampling_params, name) is not None:
+                    raise ValueError(
+                        f"{name}: request {new.req_id} asks for its prompt's logprobs, "
+                        "and the vLLM worker prices no LM head over a prompt's rows"
+                    )
         view = project.batch_view(scheduler_output, self.lens, self.graphs)
         sampled = [
             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)

@@ -121,6 +121,14 @@ class Worker(tp_worker.TpModelWorker):
     def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
         runner = self.model_runner
         rt = runner.rt
+        for r in batch.reqs:
+            # Where only output logprobs are asked, the start is the prompt's end or -1.
+            if r.return_logprob and 0 <= r.logprob_start_len < len(r.origin_input_ids):
+                raise ValueError(
+                    f"logprob_start_len {r.logprob_start_len}: request {r.rid} asks for "
+                    "its prompt's logprobs, and the SGLang runner prices no LM head "
+                    "over a prompt's rows"
+                )
         result = Priced(
             logits_output=LogitsProcessorOutput(next_token_logits=None),
             next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),

@@ -122,6 +122,11 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is 0: only the
 output's length, which the scheduler and the client set, is simulated.
 
+A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
+inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
+first step, and every other request with it: no LM head over a prompt's rows is
+priced.
+
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the
 last step's end, and the scheduler reads its result at its own end, so host time

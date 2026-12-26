@@ -104,6 +104,10 @@ list of them, a key other than `key` and `tokenizer`, an `encode_batch` or `segm
 term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
 finite and at least 0.
 
+A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
+or `echo` with `logprobs`, stops the run at its first step, and every other request with
+it: no LM head over a prompt's rows is priced.
+
 ## Output detokenization
 
     tokenizer: {..., decode_stream: {fixed_s: 2.0e-6}}  # a placeholder, not a measurement
