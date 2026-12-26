@@ -54,6 +54,18 @@ def serve_side(run: dict, args) -> None:
     """Set `SIDE` for the server that ``vllm serve`` starts from `args`, refused
     where they do not serve a side of the run `run`, or its link is not priced:
     here a refusal ends the server before it loads the model."""
+    from vllm.envs import VLLM_USE_RUST_FRONTEND
+
+    if getattr(args, "grpc", False):
+        raise ValueError(
+            "--grpc: the vLLM adapter hooks vLLM's HTTP API server, which this "
+            "replaces, so serve without it"
+        )
+    if VLLM_USE_RUST_FRONTEND:
+        raise ValueError(
+            "VLLM_USE_RUST_FRONTEND is on: the vLLM adapter hooks vLLM's Python API "
+            "server, which this replaces, so serve with it unset or 0"
+        )
     config = args.kv_transfer_config
     # vLLM turns it into the KV connector after this check, whatever `config` names.
     if args.kv_offloading_size is not None:
