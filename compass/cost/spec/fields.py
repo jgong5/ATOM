@@ -50,6 +50,7 @@ class Kind(enum.Enum):
     COUNT = "count"
     BYTES = "bytes"  # a size in bytes, zero included
     CURVE = "curve"  # [bytes, bytes per second] points, monotone in bytes
+    DERATE_CURVE = "derate curve"  # [bytes, derate] points, monotone in bytes
     QUANTITY = "quantity"
     DERATE = "derate"
     NAMES = "names"
@@ -351,9 +352,9 @@ def _band(entry: Mapping, where: str) -> dict:
     if not set(BAND) & set(entry):
         return {}
     pair = entry.get("p10"), entry.get("p90")
-    number = all(isinstance(e, int | float) and not isinstance(e, bool) for e in pair)
+    number = all(type(e) in (int, float) and finite(e) for e in pair)
     if not number or pair[0] > pair[1]:
-        _refuse(where, "a band, a `p10` at most its `p90`", entry)
+        _refuse(where, "a band, a `p10` at most its `p90`, both finite", entry)
     return {end: entry[end] for end in BAND}
 
 
@@ -371,8 +372,8 @@ def check(field: Field, value: object, path: str) -> object:
             _refuse(path, "a non-empty string", value)
         return value
     numeric = kind in (Kind.COUNT, Kind.BYTES, Kind.QUANTITY)
-    if numeric and isinstance(value, int) and not finite(value):
-        _refuse(path, "a number a float can hold", value)
+    if numeric and isinstance(value, int | float) and not finite(value):
+        _refuse(path, "a finite number a float can hold", value)
     if kind is Kind.COUNT:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             _refuse(path, "a positive whole number", value)
@@ -381,23 +382,24 @@ def check(field: Field, value: object, path: str) -> object:
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             _refuse(path, "a whole number of bytes", value)
         return value
-    if kind is Kind.CURVE:
+    if kind in (Kind.CURVE, Kind.DERATE_CURVE):
+        held = "B/s" if kind is Kind.CURVE else "derate"
         listed = isinstance(value, Sequence) and not isinstance(value, (str, bytes))
         if not listed or not value:
-            _refuse(path, "a list of [bytes, bytes per second] points", value)
+            _refuse(path, f"a list of [bytes, {held}] points", value)
         points = []
         for index, point in enumerate(value):
             where = f"{path}[{index}]"
             pair = isinstance(point, Sequence) and not isinstance(point, (str, bytes))
             if not pair or len(point) != 2:
-                _refuse(where, "a [bytes, bytes per second] point", point)
+                _refuse(where, f"a [bytes, {held}] point", point)
             size = check(Field(where, Kind.COUNT), point[0], f"{where}[0]")
             rate = check(Field(where, Kind.QUANTITY), point[1], f"{where}[1]")
             if points and (size <= points[-1][0] or rate < points[-1][1]):
                 raise SpecRefusal(
                     Rule.SHAPE,
-                    f"`{path}` goes from {points[-1][1]!r} B/s at "
-                    f"{points[-1][0]} B to {rate!r} B/s at {size} B, which is "
+                    f"`{path}` goes from {points[-1][1]!r} {held} at "
+                    f"{points[-1][0]} B to {rate!r} {held} at {size} B, which is "
                     "not monotone in bytes",
                     "list the points by rising size, each attaining at least "
                     "the bandwidth of the smaller transfer before it",
