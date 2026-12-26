@@ -14,7 +14,6 @@ import json
 import math
 import os
 import queue
-import select
 import shutil
 import socket
 import struct
@@ -665,8 +664,9 @@ def test_a_request_its_own_cancel_hangs_up_tells_the_clock_nothing(
     """A frontend hangs request 0 up at its cancel's arrival, before it has
     answered: its send failed with no response, but its worker sent that cancel,
     so nothing was lost and the clock hears nothing."""
-    clock = socket.create_server(("127.0.0.1", 0))
-    _run_file(tmp_path, monkeypatch, f"tcp://127.0.0.1:{clock.getsockname()[1]}")
+    told = []  # each connection to the clock, which closes it unanswered
+    clock = _listener(lambda conn: (told.append(conn), conn.close()))
+    _run_file(tmp_path, monkeypatch, clock.replace("http://", "tcp://"))
     held = queue.Queue()
 
     def answer(conn: socket.socket) -> None:
@@ -689,11 +689,7 @@ def test_a_request_its_own_cancel_hangs_up_tells_the_clock_nothing(
             await h.pub.send_pyobj((_key(0), 11.0, 3, "cancel"))
             return await sending, await h.pull.recv_pyobj()
 
-    try:
-        record, written = _run(run())
-        told = select.select([clock], [], [], 0)[0]
-    finally:
-        clock.close()
+    record, written = _run(run())
     assert written == (_key(0),)
     assert record.status is None and record.error is not None
     assert told == []
