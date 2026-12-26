@@ -398,6 +398,7 @@ import gc
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -492,6 +493,11 @@ from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
 from compass.pricing.step.tokenizer import fingerprint as tokenizer_fingerprint
 from compass.pricing.step.tokenizer import served as served_tokenizer
+
+# Every process of an ATOM run imports this module, so the engine-neutral core's
+# logger takes the level and console handler of ATOM's in each. Not in the package,
+# which another engine's process imports to price a step law.
+logging.getLogger("compass").parent = logging.getLogger("atom")
 
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.

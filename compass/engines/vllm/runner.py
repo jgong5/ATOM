@@ -225,8 +225,6 @@ class Worker(WorkerBase):
             eager=self.model_config.enforce_eager,
         )
         self.backend = build_backend(self.run, deployment)
-        # A step law's backend imports ATOM's adapter, which takes this logger.
-        logger.parent = logging.getLogger("vllm")
         # vLLM settles the mode as it builds the KV cache: a model it does not
         # compile has no piecewise graph.
         cc = self.vllm_config.compilation_config
