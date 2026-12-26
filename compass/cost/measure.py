@@ -68,10 +68,8 @@ def sizing_env(**image: str) -> dict[str, str]:
     # NCCL_CONF_FILE where the two differ.
     user = env.get("NCCL_CONF_FILE") or os.path.expanduser("~/.rccl.conf")
     for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
-        for line in Path(file).read_text().splitlines():
-            name, equals, value = line.partition("=")
-            if equals:
-                env.setdefault(name, value)
+        lines = [x for x in Path(file).read_text().splitlines() if "=" in x]
+        env = dict(line.split("=", 1) for line in reversed(lines)) | env
     now = {name: env.get(name) or unset for name, unset in SIZING.items()}
     return {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
 
