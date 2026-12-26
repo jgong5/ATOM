@@ -448,7 +448,7 @@ def _levels_walked(meets) -> size.Cell:
     cell = _cell(LEVELS_2_TO_8, _lanes(1), ONE_NODE, margins=_margins())
     outcomes = {}
     while taken := cell.plan(outcomes):
-        outcomes |= {k: (meets(cell.row(k).gpus), 1.0) for k in _keys(taken)}
+        outcomes |= {k: (meets(cell.row(k).gpus), 1.0, AIPERF) for k in _keys(taken)}
     return cell
 
 
