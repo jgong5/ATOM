@@ -181,8 +181,11 @@ def run_accuracy(
         # A recorded step is priced on the route it took.
         backend = copy.copy(backend)
         backend.features = RecordedRoutes(s for rank in run for s in rank)
+    # The mixed form keys its eager decode steps by their row count.
+    mixed = isinstance(backend, StepLinearBackend) and backend.law.by_rows
+    form = step_linear_fit.MIXED_FORM if mixed else "base"
     joined, cut, _ = step_linear_fit._groups(
-        run, "base", steps=steps, dummies=dummies, routed=routed
+        run, form, steps=steps, dummies=dummies, routed=routed
     )
     views = [{s.step: s.view for s in rank} for rank in run]
     drafts = [{s.step: s.draft_s for s in rank} for rank in run]
