@@ -163,8 +163,9 @@ refused by that name for a start without it.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
-holds on the device: `SIZING` of `compass/cost/measure.py`. No other variable is
-checked, nor RCCL's `rccl.conf`.
+holds on the device, or chooses RCCL's connections, set in the environment or in a
+configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
+is checked.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
