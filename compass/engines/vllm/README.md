@@ -104,7 +104,7 @@ finite and at least 0.
 
 A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
 or `echo` with `logprobs`, stops the run at its first step, and every other request with
-it: no LM head over a prompt's rows is priced. Output logprobs are served.
+it: no LM head over a prompt's rows is priced.
 
 ## Output detokenization
 

@@ -122,7 +122,7 @@ output's length, which the scheduler and the client set, is simulated.
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
 first step, and every other request with it: no LM head over a prompt's rows is
-priced. Output logprobs are served.
+priced.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the

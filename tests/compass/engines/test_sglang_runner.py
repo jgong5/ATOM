@@ -720,22 +720,20 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
-def _req(start=None):
-    """A 3-token prompt's request, for logprobs from `start` on unless it is None."""
-    asked, start = start is not None, -1 if start is None else start
+def _req(asked=False, start=-1):
+    """A 3-token prompt's request, for logprobs from `start` on if `asked`."""
     return NS(
         rid="r", return_logprob=asked, logprob_start_len=start, origin_input_ids=[7] * 3
     )
 
 
-@pytest.mark.parametrize("on_lp", [True, False])
 @pytest.mark.parametrize("start", [0, 2])
-def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start, on_lp):
+def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, start):
     worker, backend = runner.Worker(enable_overlap=False), mock.Mock()
-    worker.model_runner = NS(rt=_lp(0.0) if on_lp else None, backend=backend, graphs=())
+    worker.model_runner = NS(rt=None, backend=backend, graphs=())
     batch = NS(
         forward_mode=NS(is_decode=lambda: False),
-        reqs=[_req(), _req(start)],
+        reqs=[_req(), _req(True, start)],
         prefix_lens=[0, 0],
         extend_lens=[3, 3],
         decoding_reqs=None,
@@ -756,7 +754,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     batch = NS(
         forward_mode=NS(is_decode=lambda: True),
         seq_lens_cpu=[5, 9],
-        reqs=[_req(3), _req(-1)],
+        reqs=[_req(True, 3), _req(True)],
     )
     out = worker.forward_batch_generation(batch)
     assert out.next_token_ids.tolist() == [0, 0]

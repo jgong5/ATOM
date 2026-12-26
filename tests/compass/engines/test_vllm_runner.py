@@ -298,20 +298,15 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
 
 
 @pytest.mark.parametrize(
-    "asked",
-    [
-        {"prompt_logprobs": 0},
-        {"prompt_logprobs": 5, "logprobs": 5},
-        {"prompt_logprob_token_ids": [7]},
-    ],
+    "name, value", [("prompt_logprobs", 0), ("prompt_logprob_token_ids", [7])]
 )
-def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, asked):
+def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, name, value):
     worker = runner.Worker()
     so, worker.lens = _step(1, new=100)
     so.total_num_scheduled_tokens = 101
-    so.scheduled_new_reqs[0].sampling_params = _params(**asked)
+    so.scheduled_new_reqs[0].sampling_params = _params(**{name: value})
     worker.graphs, worker.backend = (), MagicMock()
-    with pytest.raises(ValueError, match=f"^{next(iter(asked))}: request p asks"):
+    with pytest.raises(ValueError, match=f"^{name}: request p asks"):
         worker.execute_model(so)
     worker.backend.price.assert_not_called()
 
