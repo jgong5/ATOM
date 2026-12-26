@@ -259,13 +259,7 @@ class Runner(model_runner.ModelRunner):
     def init_cuda_graphs(self, capture_decode_cuda_graph: bool = True):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
-        execution = get_exec()
-        graph = execution.graph
-        if execution.overlap.enable_two_batch_overlap:
-            raise ValueError(
-                "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
-                "overlapping halves, which the SGLang runner does not price"
-            )
+        graph = get_exec().graph
         # An unpadded graph is its batch's own size, so a step states none.
         if (
             graph.cuda_graph_config.decode.backend == "disabled"

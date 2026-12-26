@@ -239,6 +239,7 @@ def check_server(run: dict) -> None:
     from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         get_disagg,
+        get_exec,
         get_parallel,
         get_serving,
         get_spec,
@@ -277,6 +278,11 @@ def check_server(run: dict) -> None:
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "
             "schedulers, past the tokenizer and the sockets a run simulates: "
             "start SGLang with it unset"
+        )
+    if get_exec().overlap.enable_two_batch_overlap:
+        raise ValueError(
+            "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
+            "overlapping halves, which the SGLang runner does not price"
         )
     side = _side(run)
     dp = topology.dp_width(run, side)

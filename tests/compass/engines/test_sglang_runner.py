@@ -500,10 +500,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     [
         ({}, [4, 8]),
         ({"backend": "disabled"}, ()),
-        ({"backend": "disabled", "tbo": True}, None),
         ({"unpadded": True}, ()),
-        ({"unpadded": True, "tbo": True}, None),
-        ({"tbo": True}, None),
     ],
 )
 def test_the_runner_keeps_the_graphs_a_decode_pads_to(
@@ -514,13 +511,8 @@ def test_the_runner_keeps_the_graphs_a_decode_pads_to(
         cuda_graph_config=NS(decode=decode),
         disable_cuda_graph_padding=setup.get("unpadded", False),
     )
-    overlap = NS(enable_two_batch_overlap=setup.get("tbo", False))
-    monkeypatch.setattr(runner, "get_exec", lambda: NS(graph=graph, overlap=overlap))
+    monkeypatch.setattr(runner, "get_exec", lambda: NS(graph=graph))
     monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: ([4, 8], []))
     r = runner.Runner()
-    if graphs is None:
-        with pytest.raises(ValueError, match="--enable-two-batch-overlap"):
-            r.init_cuda_graphs()
-        return
     r.init_cuda_graphs()
     assert r.graphs == graphs
