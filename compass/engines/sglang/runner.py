@@ -21,6 +21,7 @@ from unittest import mock
 
 import torch
 from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import tp_worker
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -32,6 +33,7 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
 )
 from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
@@ -181,10 +183,15 @@ class Runner(model_runner.ModelRunner):
 
     def load_model(self):
         config = self.model_config
-        with set_default_torch_dtype(config.dtype), torch.device("meta"):
+        # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
+        # switch does, so the meta build holds the buffers the rank does.
+        rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
+        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
             self.model = _initialize_model(
                 config, LoadConfig(), _get_quantization_config(config, LoadConfig())
             )
+            # As SGLang's own load ends: the table grown past the context.
+            reserve_rope_cache_for_long_sequences(self.model, config)
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype
@@ -198,8 +205,7 @@ class Runner(model_runner.ModelRunner):
         p = get_parallel()
         memory = rank_readings(
             self.run,
-            dp=p.dp_size,
-            tp=p.tp_size,
+            self.server_args,
             dp_rank=p.dp_rank or 0,
             tp_rank=p.tp_rank,
         )

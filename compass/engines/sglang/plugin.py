@@ -66,6 +66,9 @@ PARALLELISM_OFF = frozenset({"", "off", "false", "f", "no", "n", "0"})
 #: a timer that does not keep the run alive.
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 
+#: What `compass.engines.sglang.measure` tells each rank of the start it makes, as
+#: `compass.cost.measure.run` says.
+MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
 LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
@@ -89,6 +92,8 @@ def _install() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
+        if MEASURE_ENV in os.environ:
+            _measure()
         return
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
@@ -169,6 +174,18 @@ def _install() -> None:
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
+def _measure() -> None:
+    """A measuring start's one hook: each rank writes its memory readings as it
+    sizes its KV pool."""
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from compass.engines.sglang.measure import record
+
+    target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
+    HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {target})
+    HookRegistry.register(target, record, hook_type=HookType.AROUND)
+
+
 def _apply_hooks(registry, targets: set[str]):
     """SGLang's `apply_hooks`, which only logs a target it cannot resolve, then
     the refusal of each of `targets` it did not patch."""
@@ -223,7 +240,7 @@ def _publish(run: dict):
     def publish(orig, *args, role: str, **kwargs):
         context = orig(*args, role=role, **kwargs)
         if role == "tokenizer":
-            check_server(run)
+            check_server(run, args[0])
             if topology.load_aware(run):
                 from sglang.srt.environ import envs
 
@@ -234,9 +251,9 @@ def _publish(run: dict):
     return publish
 
 
-def check_server(run: dict) -> None:
-    """Refuse, by its name, a setting of this server or of the run file that the
-    adapter does not simulate.
+def check_server(run: dict, server_args) -> None:
+    """Refuse, by its name, a setting of this server, whose arguments are
+    `server_args`, or of the run file that the adapter does not simulate.
 
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
@@ -320,9 +337,7 @@ def check_server(run: dict) -> None:
             "SGLang runner prices them by the step roofline alone"
         )
     for r in range(dp * p.tp_size):
-        rank_readings(
-            run, dp=dp, tp=p.tp_size, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size
-        )
+        rank_readings(run, server_args, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size)
     if side:
         from compass.engines.sglang import kv
 
