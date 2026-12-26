@@ -80,7 +80,7 @@ def serve(monkeypatch, start, request):  # noqa: F811
     """The directory of a record of `n` steps: a prefill, a mixed step, a decode of
     up to 5 rows and one of more, in turn."""
     config = start()  # vLLM's own modules load before `recording` stands in for some
-    recording = request.getfixturevalue("recording")
+    recorder = request.getfixturevalue("recording")
 
     def execute_model(self, so):
         self.device.run(getattr(so, "device_s", 0.01))
@@ -88,11 +88,11 @@ def serve(monkeypatch, start, request):  # noqa: F811
         self.device.blocked += 0.003
 
     monkeypatch.setattr(GpuWorker, "execute_model", execute_model)
-    monkeypatch.setattr(compass.engines.vllm, "record", recording.module, raising=False)
+    monkeypatch.setattr(compass.engines.vllm, "record", recorder.module, raising=False)
 
     def write(n):
         rng, steps = np.random.default_rng(1), Serve()
-        steps.device = recording.device
+        steps.device = recorder.device
         for i in range(n):
             rows = rng.integers(*[(0, 1), (1, 13), (1, 6), (6, 13)][i % 4])
             contexts = rng.integers(100, 30000, rows).tolist()
@@ -109,8 +109,8 @@ def serve(monkeypatch, start, request):  # noqa: F811
             so.launch_s = float(np.dot(host["W_launch"], x)) + 0.003  # 3 ms blocked
             so.device_s = slow * _device_s(took)
             steps.append(so)
-        recorded(recording, config, steps)
-        return recording.out
+        recorded(recorder, config, steps)
+        return recorder.out
 
     return write
 
