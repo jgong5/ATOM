@@ -9,6 +9,7 @@ a run stands for. It imports no SGLang module."""
 import json
 import os
 import re
+from fnmatch import fnmatchcase
 
 import msgspec
 
@@ -108,55 +109,45 @@ IMAGE_ON = {
     "SGLANG_ROCM_FUSED_DECODE_MLA",
     "SGLANG_USE_AITER",
 }
-#: The variables SGLang and AITER read outside SGLang's registry, as a pattern, and
-#: the spellings of SGLang's defaults; one not here has to be unset.
-READ = "SGLANG_|ROCM_QUICK_REDUCE_|AITER_|CU_NUM$|GPU_ARCHS$"
-DEFAULTS = {
-    "ROCM_QUICK_REDUCE_CAST_BF16_TO_FP16": ("1",),
-    "ROCM_QUICK_REDUCE_MAX_SIZE_BYTES_MB": ("0",),
-    "ROCM_QUICK_REDUCE_QUANTIZATION": ("none",),
-    "SGLANG_AITER_FP8_PREFILL_ATTN": ("1", "true"),
-    "SGLANG_DISABLE_AITER_GREEDY_SAMPLE": ("0", "false"),
-    "SGLANG_DISABLE_FUSED_AR_QUANT": ("0", "false"),
-    "SGLANG_USE_AITER_AR": ("1", "true"),
-}
-#: The variables, less a leading `SGLANG_`, that move neither, each group with why.
+#: The variables that move neither, by why; a `*` ends the name of a whole family.
 IDLE_ENV = """
-    # Settings a run simulates, or refuses by a check of their own.
-    RUST_SERVER DISAGGREGATION_.* DISAGG_PREFILL_.* ENABLE_DISAGG_.* SCHEDULER_.*
-    PREFILL_DELAYER_.* .*NEW_TOKEN.* RETRACT_DECODE_STEPS REQ_.*_TIMEOUT
-    # Set by the adapter, or by SGLang off its arguments, which the key states.
-    ENABLE_HEALTH_ENDPOINT_GENERATION LOAD_SNAPSHOT_USE_ZMQ ROPE_CACHE_FP32 RUN_ID
-    ENABLE_TORCH_COMPILE ENABLE_DETERMINISTIC_INFERENCE SYMM_MEM_PREALLOC_GB_SIZE
-    # The server's text and HTTP side.
-    ALLOW_OVERWRITE_LONGER_CONTEXT_LEN .*_KEEP_ALIVE WARMUP_TIMEOUT UVICORN_.*
-    ENABLE_REQUEST_.* .*TOKENIZER.* GRAMMAR_.* TOOL_.* .*_API_KEY MAX_THINK_TOKENS
-    # Logs, traces and profiles.
-    (JIT_)?LOG_.* LOGGING_.* OTLP_.* TRACE_(ASYNC.*|LEVEL) PROFILE_.* .*_DIR
-    # The host's addresses, cores and packages, and how the image was built.
-    (.*_)?(PORT|IP)(_BASE)? LOCAL_IP_NIC GRPC_.* ZMQ_.* .*(AFFINITY|NUMA_BIND.*)
-    PLUGINS HF_HUB_.* USE_MODELSCOPE IS_IN_CI.* DISABLE_CUDNN_CHECK USE_ROCM700A
-    AITER_(COMMIT.*|LOG_.*|USE_SYSTEM_TRITON)
+    # The image sets them: the host's cores, its build and the longer context's check.
+    SGLANG_SET_CPU_AFFINITY SGLANG_DISABLE_CUDNN_CHECK SGLANG_USE_ROCM700A
+    AITER_COMMIT* AITER_USE_SYSTEM_TRITON SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN
+    # SGLang sets them off its arguments, which the key states, or off the card.
+    SGLANG_ENABLE_TORCH_COMPILE SGLANG_ENABLE_DETERMINISTIC_INFERENCE AITER_FORCE_A8W4
+    SGLANG_SYMM_MEM_PREALLOC_GB_SIZE SGLANG_MAMBA_SSM_DTYPE SGLANG_VLM_CACHE_SIZE_MB
+    SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND SGLANG_RUN_ID
+    # The adapter sets them, simulates them or refuses them itself.
+    SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION SGLANG_TIMEOUT_KEEP_ALIVE SGLANG_PLUGINS
+    SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING SGLANG_LOAD_SNAPSHOT_USE_ZMQ
+    SGLANG_DISAGG_PREFILL_POLL_* SGLANG_DISAGGREGATION_* SGLANG_RUST_SERVER
+    # The settings of SGLang's scheduler, which a run runs.
+    SGLANG_INIT_NEW_TOKEN_RATIO SGLANG_MIN_NEW_TOKEN_RATIO_FACTOR SGLANG_REQ_*
+    SGLANG_NEW_TOKEN_RATIO_DECAY_STEPS SGLANG_CLIP_MAX_NEW_TOKENS_ESTIMATION
+    SGLANG_RETRACT_DECODE_STEPS SGLANG_PREFILL_DELAYER_* SGLANG_SCHEDULER_RECV_SKIPPER_*
+    # Logs, traces, profiles and the host's addresses.
+    SGLANG_LOG_* SGLANG_LOGGING_CONFIG_PATH SGLANG_TRACE_LEVEL SGLANG_OTLP_* AITER_LOG_*
+    SGLANG_PROFILE_* SGLANG_TORCH_PROFILER_DIR SGLANG_HOST_IP SGLANG_LOCAL_IP_NIC
 """
 
 
 def environment(envs) -> list[str]:
     """The variables that may move a step's kernels, or the memory held before the
     pool is sized, off the image's, by name; `envs` is SGLang's registry."""
-    moved = []
-    for name, field in vars(type(envs)).items():
-        if hasattr(field, "default"):
-            at_start = name in IMAGE_ON or field._resolve_default()
-            if field.get() != at_start:
-                moved.append(name)
-    for name in {*IMAGE_ON, *os.environ} - {*vars(type(envs))}:
-        at_start = ("1",) if name in IMAGE_ON else DEFAULTS.get(name, ())
-        if (name in IMAGE_ON or re.match(READ, name)) and (
-            os.environ.get(name, "").lower() not in at_start
-        ):
+    registry, moved = vars(type(envs)), []
+    idle = re.sub("#.*", "", IDLE_ENV).split()
+    for name in sorted(IMAGE_ON.union(os.environ)):
+        if name in registry:
+            field = registry[name]
+            off = field.get() != (name in IMAGE_ON or field._resolve_default())
+        elif name in IMAGE_ON:
+            off = os.environ.get(name) != "1"
+        else:
+            off = name.startswith(("SGLANG_", "AITER_", "ROCM_QUICK_REDUCE_"))
+        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
             moved.append(name)
-    idle = "|".join(re.sub("#.*", "", IDLE_ENV).split())
-    return sorted(n for n in moved if not re.fullmatch(f"(SGLANG_)?({idle})", n))
+    return moved
 
 
 def key(server_args, platform: dict) -> Key:

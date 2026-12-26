@@ -998,14 +998,13 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
         ("AITER_ENABLE_FMHA_OPUS", "1"),
     ],
 )
-def test_a_variable_off_the_image_s_value_is_refused_by_name(
+def test_a_variable_off_the_image_s_is_refused_by_name(
     sgl, registered, monkeypatch, name, value
 ):
     _serve(sgl, PD, {})
     for allowed in {
         "SGLANG_ROPE_CACHE_ALIGN": "128",
-        "SGLANG_USE_AITER_AR": "1",
-        "SGLANG_PORT": "1",
+        "AITER_FORCE_A8W4": "1",
         "AITER_LOG_LEVEL": "WARNING",
     }.items():
         monkeypatch.setenv(*allowed)
@@ -1013,7 +1012,7 @@ def test_a_variable_off_the_image_s_value_is_refused_by_name(
     monkeypatch.delenv(name, raising=False)
     if value is not None:
         monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match=f"^{name}: not at"):
+    with pytest.raises(ValueError, match=f"^{name}: not as"):
         _publish(registered)
 
 

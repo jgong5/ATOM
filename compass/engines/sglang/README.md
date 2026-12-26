@@ -88,9 +88,8 @@ platform, and by name each server argument off its default, `--dtype` or
 `--load-format` for example. `IDLE` of `memory.py` lists the arguments that leave the
 readings alone, which the key does not state: `--mem-fraction-static` is one, so one
 entry serves every fraction. The servers of a prefill-decode run take the entries of
-their widths. The key states no environment variable: measure in the image's
-environment, which a serve holds SGLang's variables to (below), with the
-`PYTORCH_CUDA_ALLOC_CONF` the run stands for.
+their widths. The key states no environment variable: measure with the environment the
+run stands for: its `PYTORCH_CUDA_ALLOC_CONF`, and SGLang's own variables as its image's.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
@@ -99,16 +98,15 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 ## The simulated serve
 
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
-`--pp-size` above 1, DP attention, speculative decoding,
-`--tokenizer-worker-num` and `--detokenizer-worker-num` above 1, `SGLANG_RUST_SERVER`
+`--tokenizer-worker-num`, `--detokenizer-worker-num` or
+`--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
 and `--enable-two-batch-overlap`, and runs only with the run file's
-`on_refusal` `abort`. It also refuses, by name, an environment variable off the value
-SGLang's ROCm image starts with, where that may change the kernels a step runs or the
-memory held before the pool is sized: `SGLANG_USE_AITER=0` for example. `IDLE_ENV` of
-`memory.py` lists the variables that move neither. The scheduler builds `runner.Worker` in
+`on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
+It refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
+has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
 In each process the run file's `machine` says, by its `device.arch`, whether the
 card is a gfx95: the host may have none.
 SGLang resolves the server's arguments as on an AMD GPU: its own ROCm branch

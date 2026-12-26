@@ -273,8 +273,7 @@ def check_server(run: dict, server_args) -> None:
     from compass.engines.sglang.memory import environment, rank_readings
     from compass.pricing.step.tokenizer import stated_term
 
-    p, serving = get_parallel(), get_serving()
-    mode = get_disagg().disaggregation_mode
+    p, mode = get_parallel(), get_disagg().disaggregation_mode
     if (mode in SIDES) != (ROUTER_S in run):
         raise ValueError(
             f"--disaggregation-mode {mode}: the run file states "
@@ -286,8 +285,8 @@ def check_server(run: dict, server_args) -> None:
             )
         )
     drafter = get_spec().speculative_algorithm
-    tokenizers = serving.tokenizer_worker_num
-    detokenizers = serving.detokenizer_worker_num
+    tokenizers = get_serving().tokenizer_worker_num
+    detokenizers = get_serving().detokenizer_worker_num
     for flag, value, on in (
         ("--pp-size", p.pp_size, p.pp_size != 1),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
@@ -303,9 +302,8 @@ def check_server(run: dict, server_args) -> None:
             )
     if moved := environment(envs):
         raise ValueError(
-            f"{', '.join(moved)}: not at the value SGLang's ROCm image starts with, "
-            "which may change the kernels a step runs or the memory held before the "
-            "KV pool is sized, and the run prices that value alone; start SGLang at it"
+            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
+            "and memory are the image's: start SGLang with it as the image has it"
         )
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
@@ -328,14 +326,14 @@ def check_server(run: dict, server_args) -> None:
         )
     if dp > 1:
         topology.check_dispatch(run, p.load_balance_method, side)
-    if not serving.skip_server_warmup:
+    if not get_serving().skip_server_warmup:
         raise ValueError(
             "the server's warmup request is no request of the run's traffic, "
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
     if stated_term(run, TOKENIZER_KINDS, "SGLang") is not None:
-        _check_tokenizer(run, serving)
+        _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
     if run.get("on_refusal", "mark") != "abort":
