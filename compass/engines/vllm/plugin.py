@@ -236,9 +236,9 @@ def _frontend(run: dict) -> None:
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
     online.BeamSearchOnlineMixin.beam_search = _no_beam_search
     if "step_linear" in run:
-        from vllm.v1.engine.async_llm import AsyncLLM
+        from vllm.sampling_params import SamplingParams
 
-        AsyncLLM.generate = _no_logprobs(AsyncLLM.generate)
+        SamplingParams._verify_args = _no_logprobs(SamplingParams._verify_args)
 
 
 def _answered(call):
@@ -411,18 +411,18 @@ def _no_beam_search(self, *args, **kwargs) -> None:
     )
 
 
-def _no_logprobs(generate):
-    """vLLM's `generate`, refusing a request that asks for output logprobs."""
+def _no_logprobs(verify):
+    """vLLM's check `verify` of sampling parameters, refusing output logprobs."""
 
-    @functools.wraps(generate)
-    def checked(self, prompt, sampling_params, *args, **kwargs):
-        if sampling_params.num_logprobs is not None:
+    @functools.wraps(verify)
+    def checked(self):
+        verify(self)
+        if self.num_logprobs is not None:
             raise ValueError(
                 "logprobs: the run's step_linear law has no term for the GPU work of "
                 "output logprobs, so send the request without them, or price the run "
                 "by the step roofline"
             )
-        return generate(self, prompt, sampling_params, *args, **kwargs)
 
     return checked
 

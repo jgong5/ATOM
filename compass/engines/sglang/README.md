@@ -144,7 +144,8 @@ Their GPU work is priced: where one request of a batch asks, SGLang's sampler co
 them for every row of the batch. `roofline.logprobs` is a log over the row's fp32 logits
 and a clamp in place, each reading and writing the whole vocabulary, and, where a request
 asks for top tokens, a top-k of the most any asks for. No card has measured it, and the
-host work on the lists is not priced.
+host work on the lists is not priced. It is too high for a batch whose requests all have
+`max_new_tokens: 0`, which runs no clamp, and no log unless one asks for top tokens or ids.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the

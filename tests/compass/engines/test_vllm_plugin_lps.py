@@ -108,11 +108,31 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
         online = NS(
             BeamSearchOnlineMixin=type("Mixin", (), {"beam_search": mock.Mock()})
         )
+
+        class SamplingParams:
+            def __init__(self, logprobs=None):
+                self.num_logprobs = logprobs
+                self._verify_args()
+
+            def _verify_args(self):
+                if self.num_logprobs == -2:
+                    raise ValueError("vLLM's own check")
+
+        asks = lambda: SamplingParams(logprobs=0)
     else:
         from vllm.entrypoints.generate.beam_search import online
+        from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
+        from vllm.sampling_params import SamplingParams
+
+        # What the Responses API calls before its stream or background task starts.
+        responses = ResponsesRequest(
+            input="a", include=["message.output_text.logprobs"], stream=True
+        )
+        asks = lambda: responses.to_sampling_params(16)
     mixin = online.BeamSearchOnlineMixin
     monkeypatch.setattr(mixin, "beam_search", mixin.beam_search)  # put back after
-    llm = type("AsyncLLM", (), {"generate": lambda self, prompt, params: "runs"})
+    verify = SamplingParams._verify_args
+    monkeypatch.setattr(SamplingParams, "_verify_args", verify)
     coordinator = NS(DPCoordinator=type("C", (), {}), DPCoordinatorProc=NS())
     # `_frontend` sets its other hooks on these.
     modules = {
@@ -120,7 +140,7 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
         "vllm.entrypoints.launchers.api_server": mock.MagicMock(),
         "vllm.renderers": mock.MagicMock(),
         "vllm.v1.engine": mock.MagicMock(coordinator=coordinator),
-        "vllm.v1.engine.async_llm": NS(AsyncLLM=llm),
+        "vllm.sampling_params": NS(SamplingParams=SamplingParams),
         "vllm": mock.MagicMock(),
         "vllm.entrypoints.generate.beam_search": NS(online=online),
     }
@@ -132,14 +152,16 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
     run = {"engine": "vllm", "clock_endpoint": "tcp://127.0.0.1:1"}
     plugin._frontend(run)
-    assert llm().generate("p", NS(num_logprobs=0)) == "runs"  # the roofline prices it
+    asks()  # the roofline prices it
     plugin._frontend(run | {"step_linear": {}})
-    # As vLLM's handlers call it: before a request is sent or a stream begins.
+    # As vLLM's handlers do both: before a request is sent or a stream begins.
     with pytest.raises(ValueError, match="^use_beam_search: "):
         mixin().beam_search(prompt=None, request_id="r", params=None)
     with pytest.raises(ValueError, match="^logprobs: "):
-        llm().generate("p", NS(num_logprobs=0))
-    assert llm().generate("p", NS(num_logprobs=None)) == "runs"
+        asks()
+    with pytest.raises(ValueError, match="^(?!logprobs: )"):
+        SamplingParams(logprobs=-2)
+    SamplingParams()
 
 
 def test_the_coordinator_opens_its_sockets_on_its_lps_channels(vllm, monkeypatch):

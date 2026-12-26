@@ -321,9 +321,8 @@ class Module:
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
     token reads, elements a token writes), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
-    ids its top-k picks a row). `fmt` is its weight, KV or state format, `act` the format its matrix products
-    read activations in;
-    `ranks` the group of the
+    ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
+    the format its matrix products read activations in; `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send, or its

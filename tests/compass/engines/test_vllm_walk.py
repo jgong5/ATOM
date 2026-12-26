@@ -224,8 +224,10 @@ def test_a_step_with_one_asking_request_states_every_rows_logprobs():
     assert asked == Logprobs(2, project.LOGPROB_PASSES)
     assert logprobs(cached=[("a", 6)], finished=["b", "c"], a=1) is None
     assert asks == {}
+    # d asks for the whole vocabulary, more than e's 5.
     every = _new("d", 4, logprobs=-1, num_logprobs=VOCAB)
-    assert logprobs(every, d=4).top == -1
+    five = _new("e", 4, logprobs=5, num_logprobs=5)
+    assert logprobs(every, five, d=4, e=4).top == -1
 
 
 def _terms(roofline, view) -> dict[str, float]:
