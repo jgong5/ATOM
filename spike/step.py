@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Spike #6016: step.py {map|alone|mix|grid|step} OUT [MODEL], in the vLLM v0.35.0 ROCm image, one card.
 
-map: the shader engines that run one request's groups in a (requests, heads, tiles) launch.
+map: the shader engines and compute units that run one request's groups in a (requests, heads, tiles) launch.
 alone: vLLM's prompt attention kernel, and the model's matrix products, each timed alone.
 mix: the steps #5984 recorded as the sum of their operators timed alone.
 grid: the attention kernel alone over prompt lengths, cached lengths and requests in the launch, then over random launches.
@@ -24,13 +24,13 @@ extern "C" __global__ void where(unsigned* out, unsigned busy, long ticks) {
   asm volatile("s_getreg_b32 %0, hwreg(HW_REG_XCC_ID)" : "=s"(xcc));
   asm volatile("s_getreg_b32 %0, hwreg(HW_REG_HW_ID)" : "=s"(id));
   if (blockIdx.x != busy) return;
-  if (threadIdx.x == 0) out[blockIdx.y + gridDim.y * blockIdx.z] = 1 << 16 | (xcc & 15) << 8 | (id >> 13 & 7);
-  long t = clock(); while (clock() - t < ticks) {}
+  if (threadIdx.x == 0) out[blockIdx.y + gridDim.y * blockIdx.z] = 1 << 16 | (xcc & 15) << 12 | (id >> 8 & 255);  // SE_ID, SH_ID, CU_ID
+  long t = clock(); while (clock() - t < ticks * (blockIdx.z + 1)) {}  // tile m reads m + 1 key tiles
 }"""
 
 
 def engines():
-    """{requests: the (die, shader engine) of each group of the last request, by tile then head} of a launch shaped like vLLM's."""
+    """{requests: the (die, shader engine, compute unit) of each group of the last request, by tile then head} of a launch shaped like vLLM's."""
     rtc, hip = ctypes.CDLL("libhiprtc.so.7"), ctypes.CDLL("libamdhip64.so.7")
     def ok(rc): assert rc == 0, rc
     torch.zeros(1, device="cuda")
@@ -46,7 +46,7 @@ def engines():
     found, tiles = {}, -(-9000 // BLOCK)
     for n in range(1, 17):
         out = torch.zeros(tiles * HEADS, device="cuda", dtype=torch.int32)
-        args = [ctypes.c_void_p(out.data_ptr()), ctypes.c_uint(n - 1), ctypes.c_long(10000)]
+        args = [ctypes.c_void_p(out.data_ptr()), ctypes.c_uint(n - 1), ctypes.c_long(300)]
         ptrs = (ctypes.c_void_p * 3)(*(ctypes.addressof(a) for a in args))
         ok(hip.hipModuleLaunchKernel(fn, n, HEADS, tiles, BLOCK, 1, 1, 0, None, ptrs, None))
         ok(hip.hipDeviceSynchronize())
@@ -55,10 +55,15 @@ def engines():
 
 
 def load():
-    """[requests, dies used, engines used] by one request's groups."""
-    found = engines()
-    assert all(map(all, found.values())), "a group did not run"
-    return [[n, len({e >> 8 & 15 for e in at}), len({e & 0xFFFF for e in at})] for n, at in found.items()]
+    """[requests, engines that run one request's groups, the most key tiles a compute unit gets over its engine's mean]."""
+    rows = []
+    for n, at in engines().items():
+        assert all(at), "a group did not run"
+        work = collections.defaultdict(collections.Counter)
+        for i, e in enumerate(at): work[e >> 5 & 0x7FF][e & 31] += i // HEADS + 1
+        assert all(len(w) == 5 for w in work.values()), "not five compute units an engine"
+        rows.append([n, len(work), max(5 * max(w.values()) / sum(w.values()) for w in work.values())])
+    return rows
 
 
 def swapped():
@@ -136,7 +141,7 @@ def mix():
 def grid():
     """["grid" or "random", launch as [(query, context)] with one-token rows first, ms]."""
     (att, _, _), (ours, _), r, cases = operators(), swapped(), random.Random(6016), []
-    for ones in (0, 1, 3, 7, 15):
+    for ones in (0, 1, 3, 7, 15, 2, 4, 5, 10):  # request counts that divide 16, then others
         for q in (1, 2, 4, 8, 16, 28, 40, 55, 70):
             for c in (0, 4, 8, 16, 28, 40, 55, 69):
                 if q + c <= 70: cases.append(("grid", [(1, 0)] * ones + [(BLOCK * q, BLOCK * c)]))

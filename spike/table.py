@@ -9,7 +9,8 @@ import numpy as np
 LAYERS, HEADS, BLOCK = 36, 32, 128
 rows = {m: [json.loads(l) for l in open(f"{sys.argv[1]}/{m}.jsonl")] for m in ("map", "alone", "mix", "grid", "step")}
 
-print("engines that run one request's groups, by requests in the launch:", " ".join(f"{r[0]}:{r[2]}" for r in rows["map"]))
+print("engines that run one request's groups, by requests in the launch:", " ".join(f"{r[0]}:{r[1]}" for r in rows["map"]))
+print("the busiest compute unit's key tiles over its engine's mean:", " ".join(f"{r[0]}:{r[2]:.2f}" for r in rows["map"]))
 
 steps = collections.defaultdict(list)
 for v, p, d, ms, after in rows["step"]: steps[v, tuple(p), d].append((collections.Counter(ms), after))
@@ -70,15 +71,26 @@ for ones, on in ((0, 16), (15, 1)):
     for q in (4, 8, 16, 28, 40, 55, 70): print(f"{q:32}", *(f"{launch[((1, 0),) * ones + ((128 * q, 128 * c),)]:7.2f}" for c in (0, 8, 16, 28, 40, 55) if q + c <= 70))
 print("13 tiles on 0, 16, 28, 54 cached beside a prompt of 16, 40, 70 tiles, 2 requests:", "; ".join(" ".join(f"{launch[(1664, 128 * c), (128 * o, 0)]:.2f}" for c in (0, 16, 28, 54)) for o in (16, 40, 70)))
 
-print("\nattention's price: ms = the busiest engine's own tiles x a + its cached tiles x b, fitted on the grid's launches of 1 ms or more")
-for every, label in ((True, "a context read by every tile of the launch"), (False, "a context read by its prompt's own tiles")):
-    fits = {kind: [(tiles(r, every), ms) for k, r, ms in rows["grid"] if k == kind and ms >= 1] for kind in ("grid", "random")}
-    p = np.ones(2)
+def prices(launches):
+    """(own, cached) ms a key tile by the least squares fit of (tiles, ms) launches."""
+    p, (works, ms) = np.ones(2), zip(*launches)
     for _ in range(9):  # the busiest engine depends a little on the price
-        works, ms = zip(*fits["grid"])
         p = np.linalg.lstsq(busiest(works, p) / np.array(ms)[:, None], np.ones(len(ms)), rcond=None)[0]
-    print(f"{label:44} a {1e3 * p[0]:.2f} us, b {1e3 * p[1]:.2f} us; error p50, p90, most:", ", ".join(f"{len(f)} {kind} {three(busiest([w for w, _ in f], p) @ p / [ms for _, ms in f] - 1)}" for kind, f in fits.items()))
-    if every: price = p
+    return p
+
+
+def divides(requests): return 16 % len(requests) == 0  # then no returning row lies between an engine's groups, and its compute units share evenly
+
+
+print("\nattention's price: ms = the busiest engine's own tiles x a + its cached tiles x b, fitted on the grid's launches of 1 ms or more")
+for label, every, split in (("a context read by its prompt's own tiles, two prices", False, divides), ("a context read by every tile of the launch, one price", True, lambda r: None),
+                            ("a context read by every tile of the launch, two prices", True, divides)):
+    known = [(kind, split(r), tiles(r, every), ms) for kind, r, ms in rows["grid"] if ms >= 1]
+    price = {c: prices([(w, ms) for kind, d, w, ms in known if kind == "grid" and d == c]) for c in {d for _, d, _, _ in known}}
+    print(f"{label}:", "; ".join({True: "requests divide 16, ", False: "others, ", None: ""}[c] + "a {:.2f} us, b {:.2f} us".format(*1e3 * p) for c, p in price.items()))
+    for kind in ("grid", "random"):
+        e = [busiest([w], price[d])[0] @ price[d] / ms - 1 for k, d, w, ms in known if k == kind]
+        print(f"    error over {len(e)} {kind} launches, p50, p90, most: {three(e)}")
 
 # the step's other kernels, on the line through the traced steps of 736 and 9006 rows
 small, large = (med(k, lambda ms: sum(ms.values()) - ms["_fwd_kernel"] - ms["products"]) for k in (("vllm", (700,), 36), A))
@@ -90,13 +102,15 @@ for _, ms, n, p, att, prod in (r for r in rows["mix"] if r[0] == "steps"):
     ps = sorted((q if isinstance(q, tuple) else (q, 0) for q in ast.literal_eval(p)))
     T = sum(q for q, _ in ps) + n - len(ps)
     rest = small + slope * (T - 736)
-    W.append(tiles([(1, 0)] * (n - len(ps)) + ps))
-    priced.append(LAYERS * busiest(W[-1:], price)[0] @ price + prod + rest)
+    launched = [(1, 0)] * (n - len(ps)) + ps
+    k = price[divides(launched)]
+    W.append(busiest([tiles(launched)], k)[0])
+    priced.append(LAYERS * W[-1] @ k + prod + rest)
     swept.append(priced[-1] - prod + sweep(T))
     print(f"{ms:5} {n:3} {p:40} | {att:5.0f} {prod:5.0f} {att + prod + rest:5.0f} | {(att + prod + rest) / ms - 1:+6.1%} | {(other[str(ms), str(n), p][4] + prod + rest) / ms - 1:+6.1%} | {priced[-1] / ms - 1:+6.1%}")
     X.append((1, T, sum(q * q for q, _ in ps), sum(q * c for q, c in ps), n - len(ps)))
     y.append(ms); sums.append(att + prod + rest); fixed.append(prod)
-X, y, sums, fixed, priced, swept = (np.array(v, float) for v in (np.hstack((X, busiest(W, price))), y, sums, fixed, priced, swept))
+X, y, sums, fixed, priced, swept = (np.array(v, float) for v in (np.hstack((X, W)), y, sums, fixed, priced, swept))
 
 
 def held(columns, known):
