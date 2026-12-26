@@ -10,11 +10,12 @@ overlap schedule and without it.
 
 SGLang is in no gate image, so the modules `runner` imports are stand-ins whose
 every name is a class that keeps its keyword arguments, and `runner` is loaded
-over them as a module no other test sees. Three tests take SGLang's own code, its
-`PrefillDelayer`, its argument resolution and its overlap loops, and skip where
-SGLang is absent.
+over them as a module no other test sees. The tests over SGLang's own code, its
+`PrefillDelayer`, its arguments and its overlap loops, skip where SGLang is
+absent.
 """
 
+import contextlib
 import dataclasses
 import importlib.util
 import json
@@ -30,12 +31,12 @@ from unittest import mock
 
 import pytest
 import torch
-from test_sglang_memory import MEMBER, _readings
+from test_sglang_memory import _readings, entry, server_args
 from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
-from compass.engines.sglang import plugin, project
+from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
 
@@ -78,6 +79,7 @@ NAMED = {
 #: The SGLang modules `runner` imports.
 SGLANG = (
     "sglang.srt.configs.load_config",
+    "sglang.srt.environ",
     "sglang.srt.layers.logits_processor",
     "sglang.srt.managers.tp_worker",
     "sglang.srt.managers.utils",
@@ -95,6 +97,8 @@ SGLANG = (
 MACHINE = json.loads(
     (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
 )
+#: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
+TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
 
 
 class Registry:
@@ -139,6 +143,28 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
         key: getattr(plugin, name) for key, name in NAMED.items()
     }
     assert io_struct._USE_PICKLE_IPC is False
+
+
+#: Prints the settings the key of a server started with each set of flags states, and
+#: the names in `memory.IDLE` that are none of SGLang's arguments.
+KEYS = """
+import sys
+import msgspec
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.server_args import ServerArgs, prepare_server_args
+from compass.core import runfile
+from compass.cost.artifacts import machine_platform
+from compass.cost.spec.machine import MachineSpec
+from compass.engines.sglang import memory
+platform = machine_platform(MachineSpec.from_mapping(runfile.spec()["machine"]))
+for flags in sys.argv[2:]:
+    args = prepare_server_args(["--model-path", sys.argv[1], *flags.split()])
+    args.resolve_once()
+    print("key", memory.key(args, platform).values["engine_config"])
+fields = {field.name for field in msgspec.structs.fields(ServerArgs)}
+print("unknown", *memory.IDLE - fields)
+"""
 
 
 #: Resolves a server's arguments, with an operator's backend and without, as
@@ -186,6 +212,32 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
         "resolved triton 0.75 512 cpu",
         "resolved triton 0.75 512 cpu",
     ]
+
+
+def test_a_start_with_flags_that_move_no_reading_takes_the_plain_entry(tmp_path):
+    idle = [
+        "",
+        "--reasoning-parser qwen3 --tool-call-parser qwen --chat-template chatml",
+        "--served-model-name qwen --log-level warning --schedule-policy lpm",
+        "--disable-decode-cuda-graph",
+        "--radix-eviction-policy lfu --base-gpu-id 1 --enable-metrics --random-seed 7",
+    ]
+    stated = {
+        "--dtype float16": {"dtype": "float16"},
+        "--load-format dummy": {"load_format": "dummy"},
+        "--revision main": {"revision": "main"},
+        "--attention-backend triton": {"attention_backend": "triton"},
+        "--trust-remote-code": {"trust_remote_code": True},
+    }
+    out = _under_a_run(tmp_path, KEYS, *idle, *stated)
+
+    plain = json.loads(TP1.read_text())["key"]["engine_config"]
+    keys = [x.removeprefix("key ") for x in out if x.startswith("key ")]
+    assert keys[: len(idle)] == [plain] * len(idle)
+    assert [json.loads(k) for k in keys[len(idle) :]] == [
+        {"engine": "sglang"} | setting for setting in stated.values()
+    ]
+    assert "unknown" in out  # each name `IDLE` holds is one of SGLang's
 
 
 #: Prints the decode graphs the runner prices at on a server with each set of
@@ -408,6 +460,20 @@ def test_a_target_only_another_plugin_registered_is_not_refused(monkeypatch, tmp
     assert registry._patched == {t for t, _ in REGISTERED}
 
 
+def test_a_measuring_start_hooks_the_pool_alone_and_refuses_it_dropped(monkeypatch):
+    target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
+    registry = Registry([target])
+    modules = NS(HookRegistry=registry, HookType=NS(AROUND="around"))
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", modules)
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    monkeypatch.delenv(runfile.ENV, raising=False)
+    monkeypatch.setenv(plugin.MEASURE_ENV, "{}")
+    plugin.general()
+    assert registry.registered == [(target, measure.record, "around")]
+    with pytest.raises(SystemExit, match="alloc_memory_pool"):
+        registry.apply_hooks()
+
+
 def test_without_a_run_apply_hooks_is_sglangs_own(monkeypatch):
     registry = Registry([])
     monkeypatch.setitem(
@@ -489,6 +555,43 @@ def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):
         _initialize(runner, monkeypatch, rt=False, tp_rank=1)
 
 
+def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
+    runner, monkeypatch
+):
+    fp32 = [False]
+
+    @contextlib.contextmanager
+    def override(value):
+        fp32.append(value)
+        yield
+        fp32.pop()
+
+    def build(config, *_):
+        # As SGLang's rotary embedding registers its table where it sees no GPU.
+        model, table = nn.Linear(2, 2), torch.empty(8, dtype=torch.float32)
+        model.register_buffer("table", table if fp32[-1] else table.to(config.dtype))
+        return model
+
+    def reserve(model, config):
+        model.table = torch.cat((model.table, model.table[:2]))
+
+    switch = NS(SGLANG_ROPE_CACHE_FP32=NS(override=override))
+    monkeypatch.setattr(runner, "envs", switch)
+    monkeypatch.setattr(
+        runner, "set_default_torch_dtype", lambda dtype: contextlib.nullcontext()
+    )
+    monkeypatch.setattr(runner, "_initialize_model", build)
+    monkeypatch.setattr(runner, "reserve_rope_cache_for_long_sequences", reserve)
+    for name in ("_get_quantization_config", "resolve_sliding_window_size"):
+        monkeypatch.setattr(runner, name, lambda *_: None)
+    r = runner.Runner()
+    r.model_config = NS(dtype=torch.bfloat16)
+    r.load_model()
+    table = r.model.table
+    assert (table.dtype, len(table), table.device.type) == (torch.float32, 10, "meta")
+    assert fp32 == [False]
+
+
 @pytest.mark.parametrize("tp", [1, 2])
 def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     runner, monkeypatch, tp
@@ -514,9 +617,10 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
         received.extend([before, after])
         return NS(max_total_num_tokens=100, max_running_requests=4)
 
-    name = MEMBER.replace("tp0of1", f"tp0of{tp}")
     r = runner.Runner()
-    r.run = {"memory_readings": [{"members": {name: member}}]}
+    r.server_args = server_args(tp_size=tp)
+    carried = [entry(r.server_args, member)]
+    r.run = {"machine": MACHINE, "memory_readings": carried}
     r.machine = runner.MachineSpec.from_mapping(MACHINE)
     # The tree `_readings` takes its weights and buffers from.
     r.model = nn.Linear(4096, 4096, device="meta")

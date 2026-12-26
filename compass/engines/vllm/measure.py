@@ -5,39 +5,24 @@
 
     python -m compass.engines.vllm.measure --gpu G --out D -- <vllm serve args>
 
-It starts ``vllm serve`` with those arguments on the GPUs `--gpu` names, one a
-rank, under `Worker`, and stops it once it serves. No process holds memory of
-those GPUs before the start or after it. The ranks agree on their key, whose
-platform is the cards', this process's ROCm, aiter, RCCL and torch. `D`, a new
-directory, gets the server's log, each rank's file and ``readings.json``, the
-``{key, members}`` a run file's ``memory_readings`` entry holds.
+It starts ``vllm serve`` with those arguments under `Worker`, as
+`compass.cost.measure.run` says.
 """
 
-import argparse
-import hashlib
 import json
 import os
-import subprocess
-from importlib.metadata import version
 from pathlib import Path
 
-import torch
 from vllm.v1.worker import extensible_kv_cache, gpu_worker
 
-from compass.core import runfile
 from compass.core.recording import write_whole
-from compass.cost import node
-from compass.cost.artifacts import platform_of
+from compass.cost import measure
 from compass.cost.artifacts.naming import member_name
-from compass.cost.spec import across_ranks
 from compass.engines.vllm import memory
 
 WORKER = "compass.engines.vllm.measure.Worker"
-#: What the command tells each rank: ``out``, where it writes its file, the
-#: ``cards`` of the start and their ``platform``, as JSON.
+#: What the command tells each rank, as `measure.run` says.
 ENV = "COMPASS_VLLM_MEASURE"
-START_TIMEOUT_S = 3600
-SERVES = "Application startup complete"
 
 
 class Worker(gpu_worker.Worker):
@@ -102,106 +87,20 @@ class Worker(gpu_worker.Worker):
         return times
 
 
-def _platform(gpus: tuple[int, ...]) -> dict:
-    """The platform of the rocm-smi GPUs `gpus` and this process's stack; aiter
-    is vLLM's own wheel, which has a version and no commit."""
-    devices = sorted({f"{gpu['name']} {gpu['arch']}" for gpu in node._device(gpus)})
-    if len(devices) != 1:
-        raise ValueError(f"the cards are {devices}; start on one device")
-    rocm = Path(os.environ["ROCM_PATH"], ".info", "version").read_text().strip()
-    stack = {
-        "rocm": rocm,
-        "aiter": version("amd-aiter"),
-        "rccl": ".".join(map(str, torch.cuda.nccl.version())),
-        "torch": torch.__version__,
-    }
-    return platform_of(devices[0], stack, node._ptl(gpus))
-
-
-def _quiet(gpus: tuple[int, ...], when: str) -> None:
-    """Refuse where KFD charges a process, this one aside, memory of a GPU of
-    `gpus`."""
-    nodes, me = node._nodes(gpus), node.kfd_pid()
-    for gpu in gpus:
-        at = node.KFD / f"topology/nodes/{nodes[gpu]}/gpu_id"
-        vram = f"vram_{at.read_text().strip()}"
-        for pid in sorted(node._kfd() - {me}):
-            try:
-                held = int((node.KFD / "proc" / pid / vram).read_text())
-            except FileNotFoundError:  # it has exited
-                continue
-            if held:
-                raise node.GpuRefusal(
-                    f"GPU {gpu} has PID {pid} on it, holding {held} bytes, {when}"
-                )
-
-
-def entry(ranks: dict[str, dict], cards: int, log: Path) -> dict:
-    """The ``memory_readings`` entry of the files `ranks` of a start on `cards`
-    cards, by member name, each member's ``record`` the digest of `log`."""
-    if len(ranks) != cards:
-        raise ValueError(
-            f"{len(ranks)} ranks wrote readings on {cards} cards; see {log}"
-        )
-    first = next(iter(ranks.values()))["key"]
-    if any(held["key"] != first for held in ranks.values()):
-        raise ValueError(f"the ranks disagree on the key: {ranks}")
-    record = "sha256:" + hashlib.sha256(log.read_bytes()).hexdigest()
-    members = {
-        name: held["member"] | {"record": record} for name, held in ranks.items()
-    }
-    extensible = memory.EXTENSIBLE in json.loads(first["engine_config"])
-    for name, member in members.items():
-        memory.parts(member, name, extensible)
-    reserve = "driver_and_collective_reserve_bytes"
-    across_ranks("non_torch", [member[reserve] for member in members.values()])
-    return {"key": first, "members": members}
+def check(member: dict, name: str, key: dict) -> None:
+    """Refuse a member of a start at `key` the simulated worker cannot read."""
+    memory.parts(member, name, memory.EXTENSIBLE in json.loads(key["engine_config"]))
 
 
 def main(argv=None) -> None:
-    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    node.add_gpu_flag(p)
-    p.add_argument("--out", required=True, type=Path, help="a new directory")
-    p.add_argument("serve", nargs="+", help="after --, the arguments of vllm serve")
-    args = p.parse_args(argv)
-    platform, log = _platform(args.gpu), args.out / "server.log"
-    _quiet(args.gpu, "before the start")
-    ranks = (args.out / "ranks").absolute()
-    ranks.mkdir(parents=True)
-    told = {"out": str(ranks), "cards": len(args.gpu), "platform": platform}
-    env = {ENV: json.dumps(told), "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu)}
-    drop = (runfile.ENV, runfile.CLOCK_ENV)
-    env = {k: v for k, v in os.environ.items() if k not in drop} | env
-    with node._stop_signals() as stopped, log.open("w") as sink:
-        kfd = node._kfd()
-        server = subprocess.Popen(
-            ["vllm", "serve", *args.serve, "--worker-cls", WORKER],
-            stdout=sink,
-            stderr=subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-        )
-        try:
-            for _ in range(int(START_TIMEOUT_S / node.POLL_S)):
-                if stopped or SERVES in log.read_text(errors="replace"):
-                    break
-                try:
-                    server.wait(node.POLL_S)
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
-            serves = SERVES in log.read_text(errors="replace")
-        finally:
-            node._stop(server.pid, kfd)
-            server.wait()
-    _quiet(args.gpu, "after the start")
-    if stopped or not serves:
-        raise ValueError(f"the server did not start, so nothing is read; see {log}")
-    held = {f.name: json.loads(f.read_text()) for f in ranks.glob("*.json")}
-    entry_file = args.out / "readings.json"
-    taken = entry(held, len(args.gpu), log)
-    write_whole(entry_file, json.dumps(taken, indent=1, sort_keys=True) + "\n")
-    print(entry_file)
+    measure.run(
+        argv,
+        doc=__doc__,
+        serve="vllm serve",
+        env=ENV,
+        command=lambda serve: ["vllm", "serve", *serve, "--worker-cls", WORKER],
+        check=check,
+    )
 
 
 if __name__ == "__main__":
