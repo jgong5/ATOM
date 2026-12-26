@@ -54,7 +54,7 @@ KINDS = ("held", "behind", "free")
 HOLD_S, HOLD_MOST_S = 0.1, 0.13
 #: The busy percentage a card's core clock is read at.
 BUSY = 50
-PROC = Path("/proc/self")
+PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
 
 
 def _event():
@@ -64,29 +64,16 @@ def _event():
 
 
 def _cpu_quota() -> float | str:
-    """The CPUs' worth of time this process may use: the least its cgroup and the
-    mounted parents of it state, "none" where each states no limit, else "unknown"."""
-    quotas, levels = [], [None]
-    with suppress(OSError, ValueError, LookupError, StopIteration):
-        lines = (PROC / "cgroup").read_text().splitlines()
-        groups = [line.split(":", 2) for line in lines]
-        paths = {name: at for _, names, at in groups for name in names.split(",")}
-        v1 = ("cgroup", "cpu", ("cpu.cfs_quota_us", "cpu.cfs_period_us"))
-        kind, name, files = v1 if "cpu" in paths else ("cgroup2", "", ("cpu.max",))
-        lines = (PROC / "mountinfo").read_text().splitlines()
-        mounts = [m for m in map(str.split, lines) if m[-3] == kind]
-        root, top = next(m[3:5] for m in mounts if name in ("", *m[-1].split(",")))
-        own = Path(paths[name]).relative_to(root)
-        levels = [own, *own.parents]
-        for level in levels:
-            with suppress(OSError):
-                told = " ".join(Path(top, level, file).read_text() for file in files)
-                quota, period = told.split()
-                limited = quota not in ("max", "-1")
-                quotas.append(int(quota) / int(period) if limited else math.inf)
-    if (least := min(quotas, default=math.inf)) < math.inf:
-        return least
-    return "none" if len(quotas) == len(levels) else "unknown"
+    """The CPUs' worth of time this process's cgroup may use, "none" where it states no
+    limit, else "unknown": the top of the cgroup mount is another cgroup, or unread."""
+    with suppress(OSError):
+        v1 = (CGROUP / "cpu").is_dir()
+        top = CGROUP / "cpu" if v1 else CGROUP
+        if str(os.getpid()) in (top / "cgroup.procs").read_text().split():
+            files = ("cpu.cfs_quota_us", "cpu.cfs_period_us") if v1 else ("cpu.max",)
+            quota, period = " ".join((top / f).read_text() for f in files).split()
+            return "none" if quota in ("max", "-1") else int(quota) / int(period)
+    return "unknown"
 
 
 def _allowed() -> dict:

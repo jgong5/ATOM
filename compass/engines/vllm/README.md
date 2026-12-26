@@ -166,11 +166,12 @@ kind a law has no vector for ends the run. A start under laws other than by
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as
 `{engine-dp0: {cpus: "0-7", mems: "0-1", cpu_quota: 8.0, mem_policy: "bind:0"}, ...}`.
-`cpu_quota` is the CPUs' worth of time its container may use, or `none`, and `mem_policy`
-the memory policy it started with, from an outer `numactl` or vLLM's own; each is `unknown`
-where Linux does not show it, and absent from a law fitted before it was recorded. A limit
-moves the host seconds, and one the simulated serve runs under does not, so no start is
-refused for them. In laws fitted from a record
+`cpu_quota` is the CPUs' worth of time the container may use, or `none`, and `mem_policy`
+the memory policy an outer `numactl` or vLLM's own left the process. Each is `unknown`
+where Linux does not show it, and absent from a law fitted before it was recorded. Record
+with no quota on a parent cgroup, such as a systemd slice or a Kubernetes pod, which reads
+`none`. A limit moves the host seconds, and one the simulated serve runs under does not,
+so no start is refused for them. In laws fitted from a record
 older than this list each process is `null`. Its host law's key states no
 `disable_log_stats` either, so every start refuses that law by that name.
 

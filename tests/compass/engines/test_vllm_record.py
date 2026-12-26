@@ -400,49 +400,40 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     assert [s["logprobs"] for s in late] == [False] * 7 + [True] * 7
 
 
-V1 = ("5:cpuset:/no\n4:cpu,cpuacct:{}\n0::/no\n", "cgroup cgroup rw,cpu,cpuacct")
-V2 = ("0::{}\n", "cgroup2 cgroup rw,nsdelegate")
+V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")
+V2 = ("cpu.max", "cgroup.procs")
 
 
 @pytest.mark.parametrize(
-    "version, own, root, files, quota",
+    "files, texts, quota",
     [
-        # The parent allows less than the process's own cgroup.
-        (V1, "/a/b", "/", {"a/b": "800000", "a": "400000", "": "-1"}, 4.0),
-        (V1, "/docker/c", "/docker/c", {"": "800000"}, 8.0),
-        (V1, "/docker/c", "/docker/c", {"": "-1"}, "none"),
-        (V1, "/a", "/", {"a": "-1"}, "unknown"),
-        (V1, "/other", "/docker/c", {"": "-1"}, "unknown"),
-        # The root of a cgroup v2 host has no such file.
-        (V2, "/a/b", "/", {"a/b": "max", "a": "150000"}, 1.5),
-        (V2, "/", "/", {"": "max"}, "none"),
+        (V1, ("800000", "100000", "1\n{pid}"), 8.0),
+        (V1, ("-1", "100000", "1\n{pid}"), "none"),
+        (V1, ("-1", "100000", "1\n{pid}0"), "unknown"),  # another cgroup's top
+        (V2, ("150000 100000", "{pid}"), 1.5),
+        (V2, ("max 100000", "{pid}"), "none"),
+        (V2[1:], ("{pid}",), "unknown"),  # as at a host's root cgroup
     ],
 )
 def test_a_process_states_its_cpu_quota_and_memory_policy(
-    recording, monkeypatch, tmp_path, version, own, root, files, quota
+    recording, monkeypatch, tmp_path, files, texts, quota
 ):
-    monkeypatch.setattr(recording.module, "PROC", tmp_path)
-    (tmp_path / "status").write_text(
-        "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0-1\n"
-    )
-    allowed = recording.module._allowed
+    for root in ("PROC", "CGROUP"):
+        monkeypatch.setattr(recording.module, root, tmp_path)
+    status = "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0-1\n"
+    (tmp_path / "status").write_text(status)
     told = {"cpus": "0-7", "mems": "0-1"}
-    assert allowed() == told | {"cpu_quota": "unknown", "mem_policy": "unknown"}
-    groups, mount = version
-    (tmp_path / "cgroup").write_text(groups.format(own))
-    at = f"/no {tmp_path}/none ro - cgroup cgroup rw,cpuset\n2 1 0:2 {root} {tmp_path}/cg"
-    (tmp_path / "mountinfo").write_text(f"1 1 0:1 {at} ro - {mount}\n")
-    for level, limit in files.items():
-        level = tmp_path / "cg" / level
-        level.mkdir(parents=True, exist_ok=True)
-        if version is V2:
-            (level / "cpu.max").write_text(f"{limit} 100000\n")
-        else:
-            (level / "cpu.cfs_quota_us").write_text(f"{limit}\n")
-            (level / "cpu.cfs_period_us").write_text("100000\n")
+    unread = told | {"cpu_quota": "unknown", "mem_policy": "unknown"}
+    assert recording.module._allowed() == unread
+    for file, text in zip(files, texts):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_text(text.format(pid=os.getpid()) + "\n")
     maps = "10 prefer:1 anon=1 N1=1\n20 bind:0 stack anon=3 N0=3\n30 default\n"
     (tmp_path / "numa_maps").write_text(maps)
-    assert allowed() == told | {"cpu_quota": quota, "mem_policy": "bind:0"}
+    assert recording.module._allowed() == told | {
+        "cpu_quota": quota,
+        "mem_policy": "bind:0",
+    }
 
 
 def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
