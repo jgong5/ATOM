@@ -78,10 +78,10 @@ starts `sglang.launch_server` with the arguments after `--` on the rocm-smi GPUs
 `memory_readings` entry holds. A member holds what SGLang sizes its KV pool from:
 the device memory free before the model load and after it, each the least over the
 scheduler's ranks, the second less the weights and buffers of the model as the simulated
-serve builds it. SGLang runs
-no forward before it sizes the pool, so a member's forward terms are 0. The command
-refuses a GPU another process holds memory of, before the start or after it. SGLang's
-image has a working `rocm-smi`, so its container needs no mount for one.
+serve builds it. SGLang runs no forward before it sizes the pool, so a member's forward
+terms are 0. The command refuses a GPU another process holds memory of, before the start
+or after it. SGLang's image has a working `rocm-smi`, so its container needs no mount
+for one.
 
 A serve takes the entry at its own key and refuses any other, naming each field that
 differs. The key states the digest of the model's `config.json`, the widths, the
