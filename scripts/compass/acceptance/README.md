@@ -57,7 +57,8 @@ adapter's simulated worker with no GPU, twice: each time the run's authority
 compass-harness, at concurrency 1 with every trajectory starting at its first
 turn, as `roofline_nogpu.sh` drives ATOM. The run is one client run, so every
 process leaves at its end, once the step table is written. `DIGESTS_EQUAL` is 1
-when both runs wrote the same step table, by sha256.
+when both runs wrote the same step table, by sha256. A run in which aiperf cancelled
+a request the server never answered fails, with aiperf's counts.
 
 The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json`), for the
 engine and with `on_refusal` `abort`, since neither adapter writes a run summary
