@@ -38,8 +38,9 @@ MODEL = ROOT / "tests/models/deepseek_v41/fixtures"
 
 @pytest.fixture(autouse=True)
 def image(monkeypatch):
-    """The one variable of `SIZING` that SGLang's ROCm image sets."""
+    """The variables of `SIZING` that SGLang's ROCm image and its launch set."""
     monkeypatch.setenv("NCCL_MIN_NCHANNELS", "112")
+    monkeypatch.setenv("NCCL_CUMEM_ENABLE", "0")
 
 
 class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
@@ -149,6 +150,7 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
     [
         (1, "PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True"),
         (2, "NCCL_BUFFSIZE", "8388608"),
+        (2, "NCCL_P2P_DISABLE", "1"),
     ],
 )
 def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
@@ -164,6 +166,17 @@ def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
     run = {"machine": json.loads(MACHINE.read_text()), "memory_readings": [held]}
     with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name}\b(?!,)"):
         memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
+
+
+def test_the_key_states_what_a_configuration_file_sets_past_the_environment(
+    monkeypatch, tmp_path
+):
+    lines = "NCCL_SHM_DISABLE=1\nNCCL_BUFFSIZE=8388608\nNCCL_BUFFSIZE=1\nNCCL_RINGS\n"
+    (tmp_path / ".rccl.conf").write_text(lines)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("NCCL_SHM_DISABLE", "0")
+    held = memory.key(server_args(), machine_platform(SPEC)).values["engine_config"]
+    assert json.loads(held) == {"engine": "sglang", "NCCL_BUFFSIZE": "8388608"}
 
 
 @pytest.mark.parametrize("tp", [1, 2])

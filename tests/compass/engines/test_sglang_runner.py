@@ -153,7 +153,9 @@ def test_general_registers_each_target_with_its_hook_type(monkeypatch, tmp_path)
 #: Prints the settings the key of a server started with each set of flags states, and
 #: the names in `memory.IDLE` that are none of SGLang's arguments.
 KEYS = """
+import os
 import sys
+os.environ["NCCL_CUMEM_ENABLE"] = "0"  # as SGLang's launch sets it
 import msgspec
 from sglang.srt.plugins import load_plugins
 load_plugins()

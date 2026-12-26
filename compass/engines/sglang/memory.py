@@ -157,8 +157,11 @@ def key(server_args, platform: dict) -> Key:
     """The key of the memory readings of `server_args`, SGLang's resolved
     arguments, on `platform`. The settings are the operator's, off SGLang's
     defaults: what SGLang resolves follows them, the model and the platform. The
-    environment's are those off what SGLang's ROCm image sets."""
-    engine = {"engine": "sglang"} | measure.sizing_env(NCCL_MIN_NCHANNELS="112")
+    environment's are those off what SGLang's ROCm image, or SGLang's launch, sets.
+    """
+    engine = {"engine": "sglang"} | measure.sizing_env(
+        NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
+    )
     for field in msgspec.structs.fields(type(server_args)):
         default = field.default
         if field.default_factory is not msgspec.NODEFAULT:
