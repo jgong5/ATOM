@@ -69,9 +69,14 @@ def budget(out: Path, listed=()) -> list[dict]:
     if "budget" not in expansion:
         raise ValueError(f"{out}: a search of a space with no budget")
     found = json.loads((out / STATES).read_text())
+    rows = [
+        (at, r)
+        for at in (out, *listed)
+        for r in json.loads((at / results.RESULTS).read_text())["rows"]
+    ]
     searches = advice._searches(expansion, found, advice._lanes(expansion))
     candidates = {c["name"]: c for c in expansion["candidates"]}
-    cells = {}
+    keys, cells = {}, {}
     for c in expansion["workload"]["concurrency"]:
         held = {}
         for point, search, _ in searches.values():
@@ -85,20 +90,32 @@ def budget(out: Path, listed=()) -> list[dict]:
             held[point["candidate"]] = search
         if held:
             sides = {pair: candidates[pair]["values"] for pair in held}
-            cells[c] = size.Cell(held, sides, expansion["budget"])
-    keyed = {
-        out: {cell.named(k): (cell, k) for cell in cells.values() for k in cell.placed}
-    }
+            cell = cells[c] = size.Cell(held, sides, expansion["budget"])
+            keys |= {(out, cell.named(k)): (cell, k) for k in cell.placed}
     instances = {pair: c["instances"] for pair, c in candidates.items()}
-    keyed |= {at: _listed(at, cells, instances) for at in listed}
+    for at in listed:
+        keys |= {(at, p): k for p, k in _listed(at, cells, instances).items()}
     reported = []
-    for at, keys in keyed.items():
-        rows = json.loads((at / results.RESULTS).read_text())["rows"]
-        reported += [
-            _judged(at, row, *keys[row["point"]])
-            for row in rows
-            if row["point"] in keys
-        ]
+    for at, row in ((at, r) for at, r in rows if (at, r["point"]) in keys):
+        cell, key = keys[at, row["point"]]
+        (x, y), sides, judged = key[1], cell.sides[key[0]], cell.row(key)
+        one = {
+            "point": row["point"],
+            "output": str(at),
+            "concurrency": cell.concurrency,
+            "deployment": f"{x}P{y}D P {sides['prefill']} + D {sides['decode']}",
+            "gpus": judged.gpus,
+            "binds": judged.binds,
+            "ratio": judged.ratios[judged.binds],
+            "met": bool(row["slo_met"]) and not row["refusal"],
+            "slo_mark": row["slo_mark"],
+            "refusal": row["refusal"],
+            "client": results.client(row),
+        }
+        loop = bounds.closed_loop(cell.lanes, judged.gpus)
+        reported.append(
+            _rated(one, row["throughput per GPU"], cell.throughput(key), loop)
+        )
     return reported
 
 
@@ -130,27 +147,6 @@ def _listed(at: Path, cells: dict, instances: dict) -> dict:
             )
         held[point["name"]] = cell, key
     return held
-
-
-def _judged(at: Path, row: dict, cell, key) -> dict:
-    """The point of the result `row` in the search `at`, the deployment at
-    `key` in `cell`, rated against its estimate and its level's B1."""
-    (x, y), sides, judged = key[1], cell.sides[key[0]], cell.row(key)
-    one = {
-        "point": row["point"],
-        "output": str(at),
-        "concurrency": cell.concurrency,
-        "deployment": f"{x}P{y}D P {sides['prefill']} + D {sides['decode']}",
-        "gpus": judged.gpus,
-        "binds": judged.binds,
-        "ratio": judged.ratios[judged.binds],
-        "met": bool(row["slo_met"]) and not row["refusal"],
-        "slo_mark": row["slo_mark"],
-        "refusal": row["refusal"],
-        "client": results.client(row),
-    }
-    loop = bounds.closed_loop(cell.lanes, judged.gpus)
-    return _rated(one, row["throughput per GPU"], cell.throughput(key), loop)
 
 
 def backtest(path: Path, dirs: list, client: str) -> list[dict]:
