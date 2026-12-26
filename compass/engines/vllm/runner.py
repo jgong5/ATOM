@@ -132,9 +132,8 @@ def refuse_unsimulated(vllm_config, run) -> None:
 def refuse_unfitted(run, vllm_config, widths, model) -> None:
     """Raise unless the run file `run`'s two laws were fitted on the engine
     `vllm_config` describes at `widths`, with the built `model`, on one node, and
-    its host laws are what `plugin._charge` reads. The host CPU and the
-    NUMA binding vLLM chose unasked are the laws' own: they predict the host they
-    timed, from any."""
+    its host laws are what `plugin._charge` reads. The host CPU and a NUMA binding
+    vLLM took unasked are the laws' own: they predict the host they timed, from any."""
     platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
     step, host = run[STEP_LAW], run["host"]
     for name, kind, theirs in (

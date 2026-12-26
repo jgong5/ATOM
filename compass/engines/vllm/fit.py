@@ -66,7 +66,7 @@ HELD_OUT = (
 
 
 def _kind(view: BatchView) -> str:
-    return laws.step_kind(r.query_tokens for r in view.requests)
+    return laws.step_kind([r.query_tokens for r in view.requests])
 
 
 def _one_node(records: Mapping[str, dict]) -> dict:
