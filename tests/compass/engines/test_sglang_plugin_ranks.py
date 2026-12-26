@@ -4,7 +4,8 @@
 """SGLang's plugin at TP2 and DP2: each manager's constructor hook wires its
 sockets to channels its LP holds in the adapter's topology, and a scheduler
 past TP rank 0 installs no runtime. Under a load-aware dispatch method the
-ranks' loads cross real zmq sockets to the controller, on channels.
+ranks' loads cross real zmq sockets to the controller, on channels. Every
+scheduler refuses a beam search.
 
 SGLang is in no gate image, so the modules the hooks read are stand-ins:
 `get_parallel` with the rank's coordinates, and the loads' address and shared
@@ -21,7 +22,7 @@ import pytest
 import zmq
 
 import compass.engines
-from compass.core import clock_transport, loop
+from compass.core import clock_transport, hooks, loop, runfile
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
@@ -125,6 +126,27 @@ def test_a_scheduler_past_tp_rank_0_joins_its_rank_0(sglang, runtimes):
     hook = plugin._lp(_run(1), plugin._scheduler)
     assert _construct(hook, object(), runtimes) == {}
     assert runtimes == []
+
+
+def test_a_scheduler_refuses_a_beam_search_by_name(monkeypatch):
+    registered = {}
+    registry = types.SimpleNamespace(
+        HookRegistry=types.SimpleNamespace(
+            register=lambda target, hook, hook_type: registered.update({target: hook}),
+            apply_hooks=None,
+        ),
+        HookType=types.SimpleNamespace(AROUND="around", REPLACE="replace"),
+    )
+    managers = types.SimpleNamespace(io_struct=types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", registry)
+    monkeypatch.setitem(sys.modules, "sglang.srt.managers", managers)
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    monkeypatch.setattr(runfile, "spec", lambda: _run(1))
+    plugin.general()
+    coordinator = "sglang.srt.beam_search.coordinator.BeamCoordinator."
+    refuse = registered[coordinator + "validate_and_init"]
+    # As the scheduler calls it: the text it returns is the HTTP 400's.
+    assert refuse(None, req=None, recv_req=None).startswith("beam_width: ")
 
 
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
