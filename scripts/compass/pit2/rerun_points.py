@@ -64,6 +64,7 @@ def parse(spec: str) -> tuple[str, Path, int]:
 
 
 def main() -> None:
+    from compass.cost import node
     from compass.tools.advice import simulate
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -74,9 +75,12 @@ def main() -> None:
     plans = [plan(*parse(s), args.out) for s in args.specs]
     simulate.TRIES = args.tries
     stopping = threading.Event()
-    with concurrent.futures.ThreadPoolExecutor(
-        int(os.environ.get("AT_ONCE", "3"))
-    ) as pool:
+    with (
+        node.sigterm_raises("rerun_points.py", stopping),
+        concurrent.futures.ThreadPoolExecutor(
+            int(os.environ.get("AT_ONCE", "3"))
+        ) as pool,
+    ):
         futures = {
             pool.submit(simulate._simulated, p, stopping, None): p for p in plans
         }
