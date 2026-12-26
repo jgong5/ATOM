@@ -68,6 +68,22 @@ def test_a_family_s_kept_mode_alone_shapes_it():
     assert (family["dims"], family["code"]) == (["B"], "cold")
 
 
+def test_no_family_holds_both_modes_once_a_dropped_point_joins_two():
+    # m = 8 and m = 9 apart while B = 8 holds both; once m = 8's code-hot point
+    # is dropped, m follows B over B = 7 and 8, one family of both modes
+    cold = _point(7, 30.0) | {"leaf": _leaf(8, 128), "code": "cold"}
+    points = [_point(8, 10.0), cold, _point(8, 11.0) | {"leaf": _leaf(9, 128)}]
+
+    params = ops.fit(points)
+
+    got = [
+        (f.get("code"), [ns for _, ns, _ in f["points"]])
+        for f in params["families"].values()
+    ]
+    assert got == [("cold", [30.0])]
+    assert params == ops.fit([cold])
+
+
 def test_code_hot_points_fit_as_before_and_state_no_mode():
     points = [_point(2, 10.0), _point(8, 16.0), _point(2, 30.0, n=256)]
 
