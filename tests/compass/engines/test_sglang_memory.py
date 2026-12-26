@@ -156,7 +156,6 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
         (2, "NCCL_P2P_DISABLE", "1"),
         (2, "NCCL_RINGS", ""),
         (2, "RCCL_TREES", ""),
-        (2, "NCCL_TOPO_FILE", "/no/such.xml"),
     ],
 )
 def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
@@ -177,25 +176,27 @@ def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
         memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
 
 
-@pytest.mark.parametrize("name", ["NCCL_GRAPH_FILE", "MSCCL_ALGO_DIR"])
+@pytest.mark.parametrize("name", ["NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"])
 def test_readings_are_refused_once_a_file_rccl_reads_is_edited(
     monkeypatch, tmp_path, name
 ):
-    args, file = server_args(tp_size=2), tmp_path / "in/a.xml"
-    (tmp_path / "in/nested").mkdir(parents=True)
+    args, file = server_args(tp_size=2), tmp_path / "a.xml"
     file.write_text("<system/>")
-    monkeypatch.setenv(name, str(file.parent if name == "MSCCL_ALGO_DIR" else file))
+    monkeypatch.setenv(name, str(file))
     run = {"machine": json.loads(MACHINE.read_text())}
     run["memory_readings"] = [entry(args, _readings()[0])]
     assert memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
     file.write_text("<graphs/>")
-    with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name} content\."):
+    with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name}\."):
         memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
 
 
-@pytest.mark.parametrize("name", ["NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER"])
-def test_a_start_whose_rccl_settings_a_library_gives_is_refused(monkeypatch, name):
-    monkeypatch.setenv(name, "libother.so")
+@pytest.mark.parametrize(
+    "name", ["NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER", "MSCCL_ALGO_DIR"]
+)
+def test_a_start_that_gives_rccl_its_own_algorithms_is_refused(monkeypatch, name):
+    monkeypatch.setenv(name, "/its/own")
+    assert memory.key(server_args(), machine_platform(SPEC))  # one rank
     with pytest.raises(ValueError, match=f"^{name}: "):
         memory.key(server_args(tp_size=2), machine_platform(SPEC))
 

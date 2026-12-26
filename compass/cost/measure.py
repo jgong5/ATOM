@@ -51,51 +51,40 @@ SIZING = dict(
         "NCCL_P2P_USE_CUDA_MEMCPY=0 NCCL_SHM_USE_CUDA_MEMCPY=0 NCCL_SHM_MEMCPY_MODE=1",
         "RCCL_ENABLE_INTRANET=-2 RCCL_P2P_NET_DISABLE=1 NCCL_CUMEM_ENABLE=",
         "NCCL_RUNTIME_CONNECT=0 RCCL_MSCCL_WORK_FIFO_DEPTH=262144",
-        # The topology and what they connect over: graph/topo.cc, search.cc and MSCCL's.
-        "NCCL_TOPO_FILE= NCCL_GRAPH_FILE= NCCL_RINGS= RCCL_TREES= MSCCL_ALGO_DIR=",
+        # The topology and what they connect over: graph/topo.cc and search.cc.
+        "NCCL_TOPO_FILE= NCCL_GRAPH_FILE= NCCL_RINGS= RCCL_TREES=",
         "RCCL_MODEL_MATCHING_DISABLE=0 RCCL_MSCCL_ENABLE=1 RCCL_MSCCL_FORCE_ENABLE=0",
     )
     for entry in entries.split()
 )
 
 
-def _content(path: str) -> list[str] | str:
-    """The digest of the file at `path`, or of each MSCCL loads from the directory
-    there, as it sorts them; ``unreadable`` where RCCL cannot read one."""
-    at = Path(path)
-    try:
-        files = [f for f in at.iterdir() if not f.is_dir()] if at.is_dir() else [at]
-        return [hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(files)]
-    except OSError:
-        return "unreadable"
-
-
-def sizing_env(ranks: int, home: str | None, **image: str) -> dict:
+def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
     """The variables of `SIZING` this process's environment, or a configuration
     file of RCCL's, takes off the value they have unset, or off the one the engine
-    or its `image` sets, by name; one that names a file, by what the file holds.
+    or its `image` sets, by name; one that names a file, with its digest.
     RCCL looks for the user's configuration file in `home`, and its variables size
     nothing in an engine of one of `ranks`, which connects to none."""
     env = dict(os.environ)
-    if ranks == 1:
-        env = {n: v for n, v in env.items() if n.startswith("PYTORCH_")}
-        return {n: v for n, v in env.items() if v and v != SIZING.get(n, v)}
     # As `initEnvFunc` of RCCL's misc/param.cc: a line sets what nothing before it did.
     user = env.get("NCCL_CONF_FILE") or ("" if home is None else f"{home}/.rccl.conf")
     for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
         lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
         env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
-    if loaded := [n for n in ("NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER") if env.get(n)]:
-        raise ValueError(
-            f"{', '.join(loaded)}: a library that gives RCCL settings or algorithms, "
-            "which the memory readings' key cannot state; start without it"
-        )
     now = {name: env.get(name) or unset for name, unset in SIZING.items()}
     stated = {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
+    if ranks == 1:
+        return {n: v for n, v in stated.items() if n.startswith("PYTORCH_")}
+    loads = "NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER", "MSCCL_ALGO_DIR"
+    if loaded := [name for name in loads if env.get(name)]:
+        raise ValueError(
+            f"{', '.join(loaded)}: gives RCCL settings or algorithms of its own, "
+            "which the memory readings' key cannot state; start without it"
+        )
     # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
     stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
-    for name in stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE", "MSCCL_ALGO_DIR"}:
-        stated[f"{name} content"] = _content(stated.pop(name))
+    for name in stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}:
+        stated[name] = hashlib.sha256(Path(stated[name]).read_bytes()).hexdigest()
     return stated
 
 

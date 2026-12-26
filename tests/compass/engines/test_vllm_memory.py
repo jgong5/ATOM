@@ -377,7 +377,7 @@ def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
     entry, start = measured(measuring, tmp_path, tp=2), config(tmp_path / "model", tp=2)
     assert taken([entry], start)
     topology.write_text("<graphs/>")
-    edited = r"in engine_config\.NCCL_TOPO_FILE content\."
+    edited = r"in engine_config\.NCCL_TOPO_FILE\."
     with pytest.raises(ArtifactRefusal, match=edited):
         taken([entry], start)
 
