@@ -21,6 +21,7 @@ from test_vllm_walk import _engine, _step
 from torch import nn
 
 from compass.core import runfile
+from compass.cost.shape import Logprobs
 from compass.engines.vllm import project
 
 MACHINE = json.loads(
@@ -269,10 +270,12 @@ def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
 
 def _params(**asked):
     fields = dict.fromkeys(("logprobs", "prompt_logprobs", "prompt_logprob_token_ids"))
-    return NS(**fields | asked)
+    return NS(num_logprobs=asked.get("logprobs"), **fields | asked)
 
 
-def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypatch):
+def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
+    runner, monkeypatch, caplog
+):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
@@ -297,8 +300,9 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
 
     config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
     worker.load_model()
-    for so, lens in (_step(5), _step(0, new=100)):
-        so.total_num_scheduled_tokens, worker.lens = 1, lens
+    caplog.set_level("INFO", "compass")
+    for so, lens in (_step(5), _step(1, new=100)):
+        so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
         for new in so.scheduled_new_reqs:
             new.sampling_params = _params(logprobs=5)
         worker.execute_model(so)
@@ -307,6 +311,10 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
         assert [a.tolist() for a in logprobs] == [[[0]] * n, [[0.0]] * n, [1] * n]
     assert [d.eager for d in built] == [False]
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
+    asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
+    assert [v.logprobs for v in priced] == [None, asked]
+    # The batch line's fourth value is of the request that asks alone.
+    assert caplog.messages[-1].endswith(': [["r0", 1, 512], ["p", 100, 0, 5]]')
 
 
 @pytest.mark.parametrize(
@@ -315,6 +323,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
 def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, name, value):
     worker = runner.Worker()
     so, worker.lens = _step(1, new=100)
+    worker.asks = {}
     so.total_num_scheduled_tokens = 101
     so.scheduled_new_reqs[0].sampling_params = _params(**{name: value})
     worker.graphs, worker.backend = (), MagicMock()
@@ -332,6 +341,7 @@ def test_vllm_reads_a_steps_stand_in_logprobs(asked):
 
     worker = runner.Worker.__new__(runner.Worker)
     so, worker.lens = _step(3)
+    worker.asks = {}
     so.total_num_scheduled_tokens = 3
     worker.graphs, worker.backend = ((), ()), NS(price=lambda view: NS(seconds=0.5))
     worker.rank, worker.vllm_config = 0, NS(parallel_config=NS(tensor_parallel_size=1))

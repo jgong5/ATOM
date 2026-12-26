@@ -13,6 +13,7 @@ from unittest import mock
 from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
+from compass.cost.json_file import finite
 from compass.cost.memory.carried import match
 from compass.cost.memory.readings import MemoryReadings, MemoryRefusal, ModelTerms
 from compass.cost.records import _file_digest
@@ -304,7 +305,10 @@ def parts(member, source: str, extensible: bool) -> tuple[MemoryReadings, dict |
     if extensible and not (
         isinstance(terms, dict)
         and terms.keys() == set(AFTER_WARMUP_TERMS)
-        and all(type(v) is int and v >= (k == "granularity") for k, v in terms.items())
+        and all(
+            type(v) is int and v >= (k == "granularity") and finite(v)
+            for k, v in terms.items()
+        )
     ):
         raise MemoryRefusal(
             f"{source} holds {AFTER_WARMUP} {terms!r}, not the memory vLLM sized its "

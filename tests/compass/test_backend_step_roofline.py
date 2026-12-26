@@ -19,8 +19,9 @@ import torch
 from test_backend_step_linear import IN_HULL, _installed, backend, graphed, law, view
 from test_memory_readings import DOCUMENT
 
+from compass.cost.shape import Logprobs
 from compass.cost.spec import MachineSpec
-from compass.cost.work import attention, bounds, elementwise, gemm
+from compass.cost.work import Work, attention, bounds, elementwise, gemm
 from compass.engines.atom.run.modules import walk
 from compass.pricing import (
     BatchView,
@@ -69,6 +70,37 @@ def _module(work, fused=False):
     b = bounds(work, MACHINE)
     kernel = max(b["floor"], b["compute"], b["memory"])
     return max(kernel, b["comm"]) if fused else kernel + b["comm"]
+
+
+def test_output_logprobs_are_the_samplers_kernels_over_the_whole_vocabulary():
+    head = Module("lm_head", "lm_head", (10**7, 64), ranks=2)
+    priced = StepRooflineBackend(MACHINE, [*STACK, head])
+    vocab = 2 * 10**7
+    rows = (RequestShape(1, 900, True),) * 3
+
+    def step(passes, top=0):
+        asked = Logprobs(3, passes, top)
+        return priced.price(BatchView(rows, logprobs=asked))
+
+    def kernel(moved):
+        return _module(Work({}, 3 * moved))
+
+    none = priced.price(BatchView(rows))
+    assert "roofline.logprobs" not in {t.name for t in none.terms}
+    # `vocab` values a row over both ranks' slices, enough to pass the kernel floor: one
+    # kernel reads them, one reads and writes them.
+    passes = (("bf16", 1, 0), ("fp32", 1, 1))
+    kernels = kernel(vocab * 2) + kernel(2 * vocab * 4)
+    # A top-k reads the last kernel's values, and writes each it takes and its id.
+    for top, taken in ((0, 0), (5, 5), (-1, vocab), (3 * vocab, vocab)):
+        topk = kernel(vocab * 4 + taken * (4 + 8)) if taken else 0.0
+        asked = step(passes, top)
+        [term] = [t for t in asked.terms if t.name == "roofline.logprobs"]
+        assert term.seconds == pytest.approx(kernels + topk)
+        assert asked.seconds == pytest.approx(none.seconds + term.seconds)
+    # A rank with no LM head, such as a pipeline's first, samples nothing.
+    view = BatchView(rows, logprobs=Logprobs(3, passes, 5))
+    assert roofline().price(view) == roofline().price(BatchView(rows))
 
 
 def test_a_step_is_one_roofline_per_module_summed_with_its_collective():

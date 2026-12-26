@@ -303,7 +303,8 @@ class Module:
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
-    prefill and decode rows alike), `mla_attention`
+    prefill and decode rows alike, then the no-rope and value widths where some of
+    its prefills run over up-projected keys), `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
     `ranks`, the heads its decode kernel runs for the group and, where it runs
@@ -319,10 +320,10 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `pcp_gather` (bytes a row). `fmt`
-    is its weight, KV or state format, `act` the format its matrix products
-    read activations in;
-    `ranks` the group of the
+    token reads, elements a token writes), `pcp_gather` (bytes a row),
+    `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
+    ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
+    the format its matrix products read activations in; `ranks` the group of the
     collective it joins, 1 for none; `fused` that the collective runs in the
     module's kernel; `layer` the decoder layer it sits in, -1 outside them;
     `wire` the formats a `moe`'s all-to-all dispatch and combine send, or its
@@ -353,7 +354,9 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too. An unclassified module's `name` says what it is.
+    too; `backends` the attention backends SGLang runs a `latent_attention`'s
+    batches with a prefill, and its others, on: `unified` for the Triton kernel of
+    deterministic inference. An unclassified module's `name` says what it is.
     """
 
     name: str
@@ -379,6 +382,7 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
+    backends: tuple[str, str] = ("triton", "triton")
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -484,6 +488,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         if m.passes:  # a serial drafter's argmax: each rank's (value, id) pair
             gathered = sampled * pair * m.ranks
         return gemm(sampled, *d[:2], b=m.fmt) + allgather(m.ranks, gathered)
+    if m.kind == "logprobs":
+        size = ELEMENT_BYTES[m.fmt]
+        # A top-k writes each id it picks as an int64 beside its value.
+        row = d[0] * (d[1] + d[2]) * size + d[3] * (size + 8)
+        return Work({}, sampled * row)
     if m.kind in PASSES:
         # ponytail: one pass over the module's own width; a per-head norm or
         # rotary touches heads times that, left out of this lower bound.
@@ -706,16 +715,29 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
 
 
 def _latent_attention(m: Module, view: BatchView) -> Work:
-    """SGLang's latent kernels on its Triton backend over the step's rows, the
-    KV cache at `fmt`. Q is read in bf16 and cast to the cache's format for its
-    products with cached entries, except a decode batch's over the rope
+    """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
+    the layer also has up-projected keys, a batch with a prefill attends those: on
+    aiter every such batch, on Triton one with no cached prefix. Any other runs the
+    backend's latent kernel. aiter's multiplies in bf16, at 16 heads or more. In
+    Triton's, Q is read in bf16 and cast to the cache's format for its products
+    with cached entries, except a decode batch's over the rope
     (`_fwd_grouped_kernel_stage1`). A batch with a prefill (`_fwd_kernel`) reads
-    its new tokens' keys as the model wrote them, in bf16, not from the cache."""
-    heads, _, latent, rope = m.dims
-    rows = view.requests
+    its new tokens' keys as the model wrote them, in bf16, not from the cache; under
+    deterministic inference (`_fwd_kernel_unified`), every key from the cache."""
+    heads, _, latent, rope, *up = m.dims
+    rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
+    whole = backend == "triton" and sum_context(rows) == q
+    if up and view.prefill and (backend == "aiter" or whole):
+        # A row that decodes in the batch runs as a prefill of its one token.
+        rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
+        return _mla_attention(m, BatchView(rows))
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
-    if view.prefill:
+    if backend == "aiter":
+        heads, wide = max(heads, 16), scored * pairs
+    elif backend == "unified":
+        wide = 0
+    elif view.prefill:
         own = q
         wide = scored * sum(r.query_tokens * (r.query_tokens + 1) // 2 for r in rows)
     entries = (q * heads + own) * _size(ACT) + (sum_context(rows) - own) * _size(m.fmt)

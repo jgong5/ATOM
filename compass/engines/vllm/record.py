@@ -224,7 +224,8 @@ def stamp(core) -> None:
         sink.write(json.dumps(_allowed()) + "\n")
         schedule, post_step = self.scheduler.schedule, self.post_step
         update = self.scheduler.update_from_output
-        steps, lens, count, taken = collections.deque(), {}, 0, None
+        steps, lens, asks = collections.deque(), {}, {}
+        count, taken = 0, None
 
         def scheduled(*args, **kwargs):
             now = time.monotonic()
@@ -248,11 +249,12 @@ def stamp(core) -> None:
             if taken is None:
                 return
             arrived, now, so = taken
-            rows = project.batch_view(so, lens).requests
+            view = project.batch_view(so, lens, asks)
             row = {"step": count, "now": now, "arrived": arrived, "handed": handed}
             row["requests"] = [
-                (r.query_tokens, r.context_tokens, r.decode) for r in rows
+                (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
             ]
+            row["logprobs"] = view.logprobs is not None
             sink.write(json.dumps(row) + "\n")
             count, taken = count + 1, None
 
@@ -282,6 +284,7 @@ def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dic
             f"DP rank {dp}'s files are of different steps: {engine}, {worker}"
         )
     step = {"dp": dp, "step": worker["step"], "requests": requests}
+    step["logprobs"] = engine.get("logprobs", False)  # an older record says nothing
     step |= {n: engine[n] for n in ("now", "arrived")}
     step |= {n: worker[n] for n in ("launch_end", "read_s", "elapsed_s")}
     step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
@@ -302,11 +305,11 @@ def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
     what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``requests``, ``now``,
-    ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and
-    ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held
-    one has ``device_s``, and a free one that did not wait for the launch before it
-    ``E``, ``W_launch`` and ``W_post``."""
+    each DP rank's in the order it ran them. Every step has its ``requests``, whether
+    it computed output ``logprobs``, ``now``, ``launch_end``, ``arrived``, ``read_s``
+    and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped a rank's
+    queues for in or near it; a held one has ``device_s``, and a free one that did not
+    wait for the launch before it ``E``, ``W_launch`` and ``W_post``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}

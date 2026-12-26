@@ -77,7 +77,7 @@ class _Core:
         self.moves, self.charged = [], []
 
         def execute_model(so, non_block=False):
-            steps.append(backend.price(project.batch_view(so, lens)).seconds)
+            steps.append(backend.price(project.batch_view(so, lens, {})).seconds)
 
         def sample_tokens(grammar_output, non_block=False):
             answer = Future()
@@ -221,7 +221,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         # As vLLM's executor does, by the built model's attention backend.
         cache.block_size, cache.kv_cache_memory_bytes = settled, 1
         worker.determine_available_memory()
-        worker.lens = {}
+        worker.lens, worker.asks = {}, {}
         return worker
 
     return load
