@@ -330,7 +330,11 @@ def check_server(run: dict, server_args) -> None:
     polls = get_disagg().disaggregation_decode_polling_interval
     # The last two count passes, and an idle scheduler makes none until an event.
     for flag, value, on in (
+        ("--nnodes", p.nnodes, p.nnodes != 1),
         ("--pp-size", p.pp_size, p.pp_size != 1),
+        ("--dcp-size", p.dcp_size, p.dcp_size != 1),
+        ("--attn-cp-size", p.attn_cp_size, p.attn_cp_size != 1),
+        ("--enable-layernorm-sp", p.enable_layernorm_sp, p.enable_layernorm_sp),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
         ("--tokenizer-worker-num", tokenizers, tokenizers != 1),
@@ -340,10 +344,10 @@ def check_server(run: dict, server_args) -> None:
     ):
         if on:
             raise ValueError(
-                f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
-                "pipeline stage, with no attention DP and no drafter, a scheduler "
-                "that receives and polls on every pass, and one tokenizer and one "
-                "detokenizer process"
+                f"{flag} {value}: the SGLang adapter simulates TP and DP on one node "
+                "over one pipeline stage, with no attention DP, context or sequence "
+                "parallelism and no drafter, a scheduler that receives and polls on "
+                "every pass, and one tokenizer and one detokenizer process"
             )
     if moved := environment(envs):
         raise ValueError(
