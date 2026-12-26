@@ -77,7 +77,7 @@ The worker captures no graph. Without `--enforce-eager` it prices each step at t
 size of the graph vLLM would replay: `project.batch_view` pads it as
 `CudaGraphManager.dispatch` does, over vLLM's resolved capture sizes, and a step no
 graph holds runs at its own. vLLM runs the LM head outside the graph, so it is priced
-on the sampled rows alone. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
+on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 
 The worker serves one pipeline stage with no drafter,
@@ -87,7 +87,8 @@ measured on another deployment, named by the fields that differ, a run file whos
 backend is priced from a profile, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
-with a layer the step roofline does not match, named by its class. The
+with a layer the step roofline does not match, named by its class. It also refuses
+`VLLM_BATCH_INVARIANT=1`, which swaps kernels, and each setting the memory readings' key does. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
@@ -136,14 +137,15 @@ grows by. The command refuses a GPU
 another process holds memory of, before the start or after it, a KV cache size vLLM did
 not profile (`--kv-cache-memory-bytes`, a startup plan, its ROCm fallback).
 
-The command and the simulated worker also refuse, by name, a start with any vLLM
+The command and the simulated worker, with `--kv-cache-memory-bytes` or without, also
+refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed.
+until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so a start that sets one, `VLLM_BATCH_INVARIANT=1` for example, is
+off its default, so a start that sets one, `VLLM_ROCM_USE_AITER=1` for example, is
 refused by that name against readings taken without it, and the other way round.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
@@ -164,8 +166,8 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank, `default.json` of a start with no
-other flag. Their `config.json`, sha256
+Qwen3-8B at 262144 tokens on one MI308X a rank, `default*.json` of starts
+with no flag but the width's. Their `config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 

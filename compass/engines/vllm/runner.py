@@ -63,7 +63,9 @@ class Priced(ModelRunnerOutput):
 
 def refuse_unsimulated(vllm_config, run) -> None:
     """Raise unless `Worker` simulates the engine `vllm_config` describes under
-    the run file `run`."""
+    the run file `run`, whether or not it reads its KV cache's size."""
+    from vllm.envs import VLLM_BATCH_INVARIANT
+
     pc, sc = vllm_config.parallel_config, vllm_config.speculative_config
     pp = pc.pipeline_parallel_size
     pcp, dcp = pc.prefill_context_parallel_size, pc.decode_context_parallel_size
@@ -91,6 +93,12 @@ def refuse_unsimulated(vllm_config, run) -> None:
             f"the run file prices its steps from {priced_key(run)}; the "
             "vLLM worker prices them by the step roofline alone"
         )
+    if VLLM_BATCH_INVARIANT:
+        raise ValueError(
+            "VLLM_BATCH_INVARIANT is set: vLLM then runs other kernels, which the "
+            "vLLM worker does not price; start vLLM without it"
+        )
+    memory.settings(vllm_config)
 
 
 class Worker(WorkerBase):
@@ -172,7 +180,9 @@ class Worker(WorkerBase):
             return self.cache_config.kv_cache_memory_bytes
         dp = width(self.run, kv.side(self.run))
         coords = memory.rank_coords(self.vllm_config, dp, self.rank)
-        held = memory.readings(self.run, self.vllm_config, coords, self.model)
+        held, self.after_warmup = memory.readings(
+            self.run, self.vllm_config, coords, self.model
+        )
         readings = device_readings(
             self.machine,
             memory=held,
@@ -185,9 +195,6 @@ class Worker(WorkerBase):
         logger.info("%s\n%s", readings, pool)
         util = self.cache_config.resolved_gpu_memory_utilization
         self.requested = requested = math.ceil(readings.total.total * util)
-        self.after_warmup = memory.after_warmup(
-            self.run, self.vllm_config, coords, self.model
-        )
         taken = readings.peak_torch.total + readings.non_torch.total
         return requested - taken - (pool.total if pool else 0)
 

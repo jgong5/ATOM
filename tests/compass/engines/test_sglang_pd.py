@@ -166,6 +166,7 @@ def sgl(monkeypatch, tmp_path):
                 SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
                 SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=ctx.use_zmq.append),
+                SGLANG_RUST_SERVER=NS(get=lambda: False),
             )
         },
         srt
@@ -935,6 +936,14 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     _serve(sgl, PD, {})
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize("run, mode", [(SINGLE, "null"), (PD, "prefill")])
+def test_a_rust_server_is_refused_by_name(sgl, registered, run, mode):
+    _serve(sgl, run, {"disaggregation_mode": mode})
+    sgl.kv.envs.SGLANG_RUST_SERVER = NS(get=lambda: True)
+    with pytest.raises(ValueError, match="SGLANG_RUST_SERVER is on"):
         _publish(registered)
 
 

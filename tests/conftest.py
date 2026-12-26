@@ -120,11 +120,23 @@ def pytest_sessionstart(session):
         elif not session.shouldstop:
             # Stops the session even where the test catches the exit.
             session.shouldstop = "SIGTERM"
+            # The gate's slot kills it 60 s after this signal, and the session's end can
+            # take 10 s (below): end a teardown that hangs at 40 s, whatever SIGALRM
+            # handler the test has set.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(40)
             if not os.environ.get("PYTEST_CURRENT_TEST", "").endswith("(teardown)"):
                 # Not a KeyboardInterrupt: unittest runs no cleanup past one.
                 raise SystemExit("SIGTERM")
 
     signal.signal(signal.SIGTERM, stop)
+    # Python drops a signal a forked child gets before it runs: hold SIGTERM until then.
+    mask, term = signal.pthread_sigmask, {signal.SIGTERM}
+    os.register_at_fork(
+        before=lambda: mask(signal.SIG_BLOCK, term),
+        after_in_parent=lambda: mask(signal.SIG_UNBLOCK, term),
+        after_in_child=lambda: mask(signal.SIG_UNBLOCK, term),
+    )
 
     # A test can leave a handler of its own, which would take every later SIGTERM.
     class Again:

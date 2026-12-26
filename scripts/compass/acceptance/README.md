@@ -63,8 +63,8 @@ The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json`), for the
 engine and with `on_refusal` `abort`, since neither adapter writes a run summary
 to mark a refused step in. It carries the readings measured on the engine, one file
 a width: `mvp_sglang/`, which `pd` servers share, or `mvp_vllm/`, with one more a
-width of a `pd` server and `default.json`. They are stated at the run's machine;
-readings measured on another device are refused. A server
+width of a `pd` server and one a `default` start. They are stated at the run's
+machine; readings measured on another device are refused. A server
 takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
 is refused.
 
@@ -80,9 +80,10 @@ file, logs, aiperf's artifacts and step table.
 
 vLLM serves `tp1`, `tp2` and `dp2` with `--enforce-eager
 --no-enable-extensible-kv-cache`. `mvp.sh vllm default` serves at TP1 with neither,
-as vLLM starts by default: it captures graphs, and sizes its extensible KV cache after
-warmup. Both runs' `server.log` states the KV cache size vLLM settles on.
-`mvp_compare.sh` takes `default` too.
+as vLLM starts by default, `default_tp2` at TP2 and `default_dp2` at DP2: vLLM then
+captures graphs, and sizes its extensible KV cache after warmup. Both runs'
+`server.log` states the KV cache size vLLM settles on.
+`mvp_compare.sh` takes these too. A `pd` pair takes none of them.
 
 ### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 

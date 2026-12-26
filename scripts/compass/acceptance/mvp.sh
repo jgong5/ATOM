@@ -10,7 +10,8 @@
 # engine's installed source scanned for clock reads the adapter does not hook.
 #
 # vLLM serves tp1, tp2 and dp2 eager with its extensible KV cache off. `mvp.sh
-# vllm default` is vLLM's own start at TP1: graphs, and that cache on.
+# vllm default|default_tp2|default_dp2` is vLLM's own start at TP1, TP2 or DP2:
+# graphs, and that cache on.
 #
 # `pd` serves a prefill and a decode server behind atomesh, both at the width
 # the third argument names, or at DP1 and DP2 for `dp1dp2`; without one, the
@@ -23,7 +24,7 @@
 # compass_mvp_<engine>), made by mvp_env.sh when absent; one present must
 # import compass and compass_harness from this tree. The run file is roofline_nogpu.sh's, from
 # roofline_nogpu/mi308x.json, for the engine, with the readings measured on the
-# engine at each server's width, mvp_<engine>/<width>.json; vLLM's of a pd server
+# engine at each server's width, mvp_<engine>/<config>.json; vLLM's of a pd server
 # are mvp_vllm/<width>_pd.json.
 #
 # Takes MODEL (Qwen3-8B's directory; its config.json and tokenizer are copied
@@ -53,6 +54,7 @@ if [ "$config" = pd ]; then
     case $layout in
     dp1dp2) sides=(tp1 dp2) ;;
     '') sides=(tp1 tp1) ;;
+    default*) sides=('') ;; # no pair starts by default: mvp_width's usage line
     *) sides=("$layout" "$layout") ;;
     esac
 fi

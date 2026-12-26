@@ -201,13 +201,25 @@ def test_projection_keeps_prefill_lengths_across_steps():
     assert lens == {"a": 10}
 
 
-def test_a_chunk_short_of_its_prompt_produces_no_output():
-    view = project.batch_view(_so(new=[_new("a", 10)], a=4), {})
-    assert not view.produces_output
-
-
 def _terms(roofline, view) -> dict[str, float]:
     return {t.name: t.seconds for t in roofline.price(view).terms}
+
+
+def test_a_step_of_middle_chunks_runs_the_lm_head_on_one_row_a_chunk():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
+
+    def step(prompt, **scheduled):
+        lens = {}
+        so = _so(new=[_new(r, prompt) for r in scheduled], **scheduled)
+        view = project.batch_view(so, lens)
+        return _terms(roofline, view), project.sampled(so, lens)
+
+    # The same rows cost the same, whether or not they reach their prompt's end.
+    for rows in ({"a": 512}, {"a": 512, "b": 512}):
+        chunks, sampled = step(1024, **rows)
+        assert chunks == step(512, **rows)[0]
+        assert chunks["roofline.lm_head"] > 0
+        assert not any(sampled)
 
 
 def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
@@ -223,9 +235,6 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens))
     far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens)
     assert near["roofline.attention"] < _terms(roofline, far)["roofline.attention"]
-    # A chunk short of its prompt samples nothing, so runs no LM head.
-    chunk = project.batch_view(_so(new=[_new("b", 1024)], b=512), lens)
-    assert _terms(roofline, chunk).get("roofline.lm_head", 0) == 0
     tree = _qwen3_8b(layers=1)
     tree.model.extra = _cls("vllm.model_executor.layers.mystery.Mystery")()
     with pytest.raises(CostRefused, match="Mystery at model.extra"):

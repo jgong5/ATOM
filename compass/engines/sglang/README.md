@@ -98,8 +98,9 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 ## The simulated serve
 
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
-`--pp-size` above 1, DP attention and speculative decoding, and runs only with
-the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
+`--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
+and `--enable-two-batch-overlap`, and runs only with the run file's
+`on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
@@ -108,7 +109,9 @@ picks each model's default attention backend, it scales `mem_fraction_static` by
 its own factor for `aiter` where the context is over 8192, and an operator's
 `--attention-backend` decides instead. Each step is priced by the step
 roofline over the walk (`walk.py`) of the rank's model, on its DP rank's LP
-clock, from the batch's projection (`project.py`). A rank's schedulers past TP
+clock, from the batch's projection (`project.py`). A decode is priced at the
+size of the CUDA graph it replays, the smallest captured one that holds the
+batch, or at its own size where it replays none. A rank's schedulers past TP
 rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is 0: only the
 output's length, which the scheduler and the client set, is simulated.
@@ -125,13 +128,13 @@ carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
 The run file's `host` entry's `tokenizer` term charges the calls SGLang makes of its
 Hugging Face tokenizer. The API server's advance the frontend LP, in a request's
 conversion job or on the event loop; the detokenizer's advance the `detokenizer` LP
-before it sends the output.
+before it sends the output; and the scheduler's advance its rank's scheduler LP.
 
 | Kind | What it prices |
 |---|---|
 | `encode` | one text encoded: a chat prompt, a completion's text, one uncached prompt segment left whole |
 | `encode_batch` | several in one call: the pieces of a long chat prompt or segment, several uncached segments, a request's texts under `--enable-tokenizer-batch-encode` |
-| `decode` | one row of ids decoded, over the token counts its `tokens` range holds: a one-stream batch, and every row under `--disable-tokenizer-batch-decode` |
+| `decode` | one row of ids decoded, over the token counts its `tokens` range holds: a one-stream batch, every row under `--disable-tokenizer-batch-decode`, and each decode of the scheduler's |
 | `decode_batch` | several rows decoded in one call: `fixed_s`, `row_s` a row, and the ids of all rows at `tokens_per_s`. The detokenizer makes two calls for a batch of streams, one over the ids that surround the new ones and one over those with the new ones |
 
 A kind the term lacks is charged 0 s, and one warning before the server starts names
@@ -153,8 +156,11 @@ all where a real server with too few free CPUs stops after the first.
 With a term stated, a server refuses `--skip-tokenizer-init`,
 `--enable-dynamic-batch-tokenizer` and a `--tokenizer-backend` other than `huggingface`.
 
-Not charged: the scheduler's decode of a request's last few ids at each step, which it
-makes only for a request with stop strings or a stop regex.
+A scheduler decodes a request's last few ids at each step to look for a stop, and once
+more before it streams them, to hold back the start of a stop string. It makes the first
+only for a request with stop strings or a stop regex, the second only for one with stop
+strings. Every TP rank makes them at once and rank 0 alone holds a clock, so they are
+charged once.
 
 ## The topology
 

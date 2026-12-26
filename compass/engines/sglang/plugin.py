@@ -56,7 +56,8 @@ REQUEST_JOBS = frozenset(
     }
 )
 #: The ``tokenizer`` term's kinds a run charges: the prompt encodes and the
-#: decodes of the API server, and the detokenizer's decodes of the output.
+#: decodes of the API server, the detokenizer's decodes of the output, and the
+#: scheduler's of a request's last ids, which it checks for a stop string.
 TOKENIZER_KINDS = ("encode", "encode_batch", "decode", "decode_batch")
 #: The values of ``TOKENIZERS_PARALLELISM`` the tokenizers library reads as off,
 #: in any case.
@@ -126,7 +127,10 @@ def _install() -> None:
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
     )
-    around(MANAGERS + "scheduler.Scheduler.__init__", _lp(run, _scheduler))
+    around(
+        MANAGERS + "scheduler.Scheduler.__init__",
+        _lp(run, _scheduler, functools.partial(_scheduler_wired, run)),
+    )
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
@@ -249,6 +253,7 @@ def check_server(run: dict, server_args) -> None:
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         get_disagg,
         get_parallel,
@@ -284,6 +289,12 @@ def check_server(run: dict, server_args) -> None:
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
                 "pipeline stage, with no attention DP and no drafter"
             )
+    if envs.SGLANG_RUST_SERVER.get():
+        raise ValueError(
+            "SGLANG_RUST_SERVER is on: its server takes requests inside the "
+            "schedulers, past the tokenizer and the sockets a run simulates: "
+            "start SGLang with it unset"
+        )
     side = _side(run)
     dp = topology.dp_width(run, side)
     if p.dp_size != dp:
@@ -408,8 +419,8 @@ def _lp(run: dict, wiring, wired=lambda manager, rt: None):
     its sockets, and starts the run once they are open. `wiring(run,
     port_args)` is the LP and the channel kind of each address its sockets
     open, or None where the process holds no clock; `wired(manager, rt)` wraps
-    the sockets whose channels no address names, and the detokenizer's
-    tokenizer."""
+    the sockets whose channels no address names, and the tokenizer of
+    the scheduler or the detokenizer."""
 
     def init(orig, self, server_args, port_args, *args, **kwargs):
         named = wiring(run, port_args)
@@ -450,6 +461,11 @@ def _scheduler(run: dict, port_args):
 
         endpoints[_zmq_addr_for(port_args)] = f"{topology.LOAD}{r}"
     return LpId(topology.schedulers(run, side)[r]), endpoints
+
+
+def _scheduler_wired(run: dict, scheduler, rt: clock.LPRuntime) -> None:
+    # None is loaded under --skip-tokenizer-init, which a stated term refuses.
+    _price_tokenizer(run, scheduler.tokenizer)
 
 
 def _detokenizer(run: dict, port_args):

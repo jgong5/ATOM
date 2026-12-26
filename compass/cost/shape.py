@@ -282,8 +282,9 @@ class BatchView:
     LM head; else None. `moe_tokens` is the real tokens among
     `moe_routed_rows`: a padded gather fills the rest with pad rows that all carry
     token 0 at position 0. None on one rank. `produces_output` says whether
-    the step samples, which a pure middle prefill chunk does not; None when
-    the caller did not say.
+    the step runs its LM head, not whether a token is kept: on a pure middle
+    prefill chunk False for an engine that skips the head, True for one that
+    runs it and drops the token; None when the caller did not say.
     `micro_batch_tokens` is the two-batch-overlap split the data-parallel group
     agreed, a group of one included: per micro-batch, each rank's token
     count. It is None when the step is not split. `dp_rank` is this rank's

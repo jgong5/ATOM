@@ -87,6 +87,7 @@ import json
 import sys
 from pathlib import Path
 
+from compass.cost import node
 from compass.cost.records import LAYOUTS, REUSE, STATES
 from compass.cost.refusal import SizeRefusal
 from compass.engines.atom.advice import size_inputs
@@ -111,6 +112,7 @@ PROBES = "probes"
 PAIRED = ("searchable", "lacking a law")
 
 
+@node.sigterm_raises(PROG)
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(prog=PROG)
     parser.add_argument("space", type=Path, help="the space file")

@@ -14,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -785,6 +786,15 @@ def test_each_file_run_alone_writes_its_own_junit_and_basetemp(
     assert len({m.read_text() for m in ran.iterdir()}) == len(want)
 
 
+@pytest.mark.parametrize("args", [["--basetemp=bt/"], ["--basetemp", "bt//"]])
+def test_a_basetemp_with_a_trailing_slash_holds_no_other_process_s(tree, args):
+    lst, _ = _recording(tree)
+    (tree / "scripts/compass/cpu_gate_alone.txt").write_text(RECORDED[0] + "\n")
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="1")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert (tree / "bt.alone1").is_dir() and (tree / "bt").is_dir()
+
+
 @pytest.mark.parametrize(
     "args, addopts, where",
     [
@@ -998,6 +1008,66 @@ def test_a_stopped_gate_ends_a_process_whose_test_took_the_sigterm(tree):
     changed = _changed(tree, *names)
     out = _run(tree, session=True, COMPASS_CHANGED_FILES=changed)
     assert_stopped(tree, out, "GATE_TARGETED_RC")
+
+
+#: Of two processes that each run this, the first to see both up, or to wait 60 s for
+#: it, sends the gate's group a SIGTERM. Neither's teardown returns, and an alarm does
+#: not interrupt it.
+HANGS = """import os, signal, time
+from pathlib import Path
+
+import pytest
+
+@pytest.fixture
+def hangs():
+    signal.signal(signal.SIGALRM, lambda *_: None)
+    yield
+    Path(f"hung.{os.getpid()}").touch()
+    time.sleep(100)
+
+def test_hangs(hangs):
+    Path(f"up.{os.getpid()}").touch()
+    for _ in range(600):
+        if len(list(Path().glob("up.*"))) == 2:
+            break
+        time.sleep(0.1)
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+"""
+#: A test that terminates each child as soon as it has forked it: before some of them run.
+FORKS = """import multiprocessing, signal, time
+
+def test_forks():
+    for _ in range(100):
+        child = multiprocessing.get_context("fork").Process(target=time.sleep, args=(60,))
+        child.start()
+        child.terminate()
+        child.join()
+        assert child.exitcode == -signal.SIGTERM
+"""
+
+
+def _hooked(tree, text, *names):
+    """Write `text` to each of `names`, under the suite's own SIGTERM hook."""
+    stoppable(tree, names[0], names[-1])
+    for name in names:
+        (tree / name).write_text(text)
+    return _changed(tree, *names)
+
+
+def test_a_stopped_gate_ends_a_teardown_that_hangs(tree):
+    lst = _hooked(tree, HANGS, "tests/test_a.py", "tests/test_b.py")
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=lst)
+    hung = list(tree.glob("hung.*"))
+    assert len(hung) == 2, out.stdout
+    assert time.time() - min(p.stat().st_mtime for p in hung) < 50, out.stdout
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert not [p for p in hung if Path("/proc", p.suffix[1:]).exists()], hung
+
+
+def test_a_forked_child_its_test_terminates_dies_by_the_sigterm(tree):
+    lst = _hooked(tree, FORKS, "tests/test_a.py")
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
 
 
 def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):

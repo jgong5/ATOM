@@ -5,7 +5,6 @@
 into a member, the entry a simulated rank takes by its key, and what the
 measuring worker, loaded over stand-ins for vLLM's, refuses."""
 
-import dataclasses
 import functools
 import importlib.util
 import json
@@ -15,12 +14,10 @@ import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
-from typing import Any
 
-import pydantic
 import pytest
 import torch
-from test_vllm_runner import MACHINE, VLLM, runner  # noqa: F401  (a fixture)
+from test_vllm_runner import MACHINE, VLLM, runner, settings  # noqa: F401  (a fixture)
 from torch import nn
 
 from compass.cost import measure
@@ -55,29 +52,6 @@ class Model(nn.Linear):
 
 MODEL = Model()
 LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
-
-
-#: The fields of `config` that vLLM fills in and a start cannot set.
-FILLED = {
-    "resolved_gpu_memory_utilization",
-    "static_forward_context",
-    "word_embeddings_untied_by_checkpoint",
-}
-
-
-def settings(**values):
-    """A config object of the kind vLLM's are, `values` its fields' defaults."""
-    fields = [
-        (
-            name,
-            Any,
-            dataclasses.field(
-                default_factory=lambda value=value: value, init=name not in FILLED
-            ),
-        )
-        for name, value in values.items()
-    ]
-    return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
 
 
 def config(
@@ -309,7 +283,7 @@ def test_a_member_sums_to_what_vllm_took_off_its_request(
     held = {file.name: json.loads(file.read_text())}
     entry = measure.entry(held, 1, file, measuring.module.check)
 
-    held = taken([entry], vllm_config)
+    held, _ = taken([entry], vllm_config)
     model = ModelTerms.from_tree(MODEL, activations=held.activations())
     readings = device_readings(
         SPEC,
@@ -326,18 +300,21 @@ def test_a_member_sums_to_what_vllm_took_off_its_request(
     assert held.values["capacity_bytes"] == CAPACITY
 
 
+@pytest.mark.parametrize("start", [{}, DEFAULT], ids=["eager", "default"])
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
-def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp, dp):
-    entry = measured(measuring, tmp_path, tp=tp, dp=dp)
-    other = measured(measuring, tmp_path, tp=tp, dp=dp, tokens=8192)
+def test_a_rank_takes_its_member_of_the_entry_at_its_key(
+    measuring, tmp_path, tp, dp, start
+):
+    entry = measured(measuring, tmp_path, tp=tp, dp=dp, **start)
+    other = measured(measuring, tmp_path, tp=tp, dp=dp, tokens=8192, **start)
     for r in range(dp):
         for rank in range(tp):
-            vllm_config = config(tmp_path / "model", tp=tp, dp_rank=r)
-            held = taken([other, entry], vllm_config, dp=dp, rank=rank)
+            vllm_config = config(tmp_path / "model", tp=tp, dp_rank=r, **start)
+            held, terms = taken([other, entry], vllm_config, dp=dp, rank=rank)
             coords = memory.rank_coords(vllm_config, dp, rank)
-            assert (
-                held.values == entry["members"][member_name("readings", coords, "json")]
-            )
+            member = dict(entry["members"][member_name("readings", coords, "json")])
+            assert terms == member.pop("after_warmup", None)
+            assert held.values == member
             assert held.values["warmup_tokens"] == 16384
 
 
@@ -391,7 +368,7 @@ def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
     monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default
-    assert taken([entry], config(tmp_path / "model")).values
+    assert taken([entry], config(tmp_path / "model"))
 
 
 def simulated(runner, vllm_config, entry):  # noqa: F811
@@ -562,7 +539,7 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "compilation_config.custom_ops": ["all"],  # as vLLM resolves it when eager
         "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
-    assert taken([entry], config(tmp_path / "model", changed=changed)).values
+    assert taken([entry], config(tmp_path / "model", changed=changed))
 
 
 def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(
