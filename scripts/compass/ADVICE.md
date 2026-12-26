@@ -106,9 +106,9 @@ Take each field from what the user asks for:
 | `machine` | `device`, the target's datasheet under `compass/cost/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the link a P/D candidate's KV moves over, when its sides are on two nodes or it is xPyD: a file under `compass/cost/networks/` named without `.json`, or a network file's absolute path, such as the link a record's own KV writes were fitted to; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
-| `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
+| `backend` | left out, for step linear laws; `step_roofline` when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)), and for the pass before a budget search's step linear one ([A budget search](#a-budget-search-budget), Bounded calibration) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
-| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
+| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate or a `budget` may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)); `{}` bounds nothing |
 | `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
 Then the configurations. One dimension whose values are whole configurations, as
@@ -776,6 +776,17 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   bounds <low> to <high>`. Where no simulated point meets the SLO, one left
   open there may still meet it: the walk tried each level's untried sides
   first, not every deployment.
+- **No GPU limit.** `gpus` and `nodes` are required, so a search with no limit
+  takes a budget of whole nodes and widens it until no larger one can win. The
+  closed-loop bound falls as G grows, so once the step linear cell's largest
+  level reads `skipped` with no `, unproven` after it, no larger G can beat B\*.
+  A skip ending `, unproven` proves nothing, nor does the step roofline cell's,
+  whose B\* is not the laws'. Until such a skip, double both and search the wider
+  space into a new OUT, after its own step roofline search into a new ROOF_OUT,
+  as another budget is another space. Below c = 64, or under another client than
+  the margins' (*The bounds*, above), no level is ever skipped, so widening never
+  ends: the user names the largest budget, and its best found is not proven.
+  Nor is it where the walk stops at its ceiling with a deployment open.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
   metric: each pair's inputs and judged rows, the levels, each round's
   points and why, each simulated deployment's layouts, counts, GPUs of the
@@ -836,9 +847,12 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
 which takes it through these steps in order, and keeps these rules:
 
-1. Fill the space file from what the user asks for and the recipes or real-run
-   arguments they name (step 1). Each value it cannot take from them is a
-   question to the user.
+1. Ask which search the user wants, unless their words settle it: listed
+   configurations (`dimensions`), the best within a GPU count, or the best with
+   no limit (both a `budget`). Then fill the space file from what the user asks
+   for and the recipes or real-run arguments they name (step 1). Each value it
+   cannot take from them is a question to the user, but for the layouts and
+   counts a budget search generates.
 2. Run `compass advice SPACE OUT` and report each candidate's state as printed.
 3. For each command step 3 runs, show the user the command and its GPU time:
    the cards it names, times its expected time as printed, `unknown` while it
@@ -847,7 +861,12 @@ which takes it through these steps in order, and keeps these rules:
    `compass advice SPACE OUT` again later, or in a new session, with the same
    SPACE and OUT.
 5. Report the result table as printed, each point with its SLO mark, with no
-   judgement of its own and no point picked: the user chooses.
+   judgement of its own. Of listed configurations it picks none: the user
+   chooses. Of a budget search it recommends the cell's last line under step
+   linear laws, the best found, and says which layouts stayed open; where none
+   meets the SLO, that line names the lowest TTFT p90, which is no
+   recommendation. A step roofline result is an ideal-case reference, never the
+   recommendation.
 
 ## Traps
 

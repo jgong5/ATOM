@@ -1,14 +1,14 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
+description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and, but for a search, asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
 ---
 
 # compass
 
 This skill is where an agent enters Compass. It takes the user's ask to one route, asks
-which backend prices the steps, and hands over to the route's guide or skill, which owns
-every command. Where this skill and a guide or the code disagree, the guide and the code
-win: say so to the user.
+which backend prices the steps (a search aside), and hands over to the route's guide or
+skill, which owns every command. Where this skill and a guide or the code disagree, the
+guide and the code win: say so to the user.
 
 ## What Compass is
 
@@ -23,10 +23,10 @@ win: say so to the user.
 
 ## The backend: asked, never picked
 
-Ask the user which backend prices the steps, with this table, and start nothing before the
-answer; when the user names one, confirm it. In the same reply, show the GPU work each
-backend takes for this ask: each command in its guide's form, the values still open as
-placeholders, with the cards it takes and its time (Rule 2).
+Ask the user which backend prices the steps, but for a search (below), with this table,
+and start nothing before the answer; when the user names one, confirm it. In the same
+reply, show the GPU work each backend takes for this ask: each command in its guide's
+form, the values still open as placeholders, with the cards it takes and its time (Rule 2).
 
 | Backend | Prices each step from | GPU before the first simulation | What its result may claim |
 |---|---|---|---|
@@ -34,15 +34,19 @@ placeholders, with the cards it takes and its time (Rule 2).
 | **step roofline** | the card's datasheet and probed peaks, and the modules of the model ATOM builds; no host time, each hop at its floor | each side configuration's memory readings, minutes: [ROOFLINE.md, step 1](../../../scripts/compass/ROOFLINE.md#1-memory-readings) gives the cards and the times | ungraded: a lower bound on device time with no host time, so throughput and interactivity read high; it ranks shapes against each other, never against a real run, and sizes no deployment ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md#what-it-rests-on-and-what-it-leaves-uncharged)) |
 
 A side's other TP, DP or EP is another key: under laws, another calibration; under the
-roofline, other readings. Routes 3 and 5 run under laws alone: say so in place of asking.
+roofline, other readings. Routes 3 and 5 run under laws alone: say so in place of asking. Nor
+does route 2 ask: a search recommends from step linear results, and takes the step roofline
+before them to prune and as the ideal case; only a user who wants the roofline alone changes
+that.
 
 ## Rules
 
-1. **Ask; never pick.** The backend, the model and the recipe or real-run arguments, each
-   side's parallel layout, the shapes, the concurrencies, the workload and its duration,
-   the SLO and every departure from the recipe are the user's. A value the user has not
-   given stays a question, even where a template or a guide's case holds one; offer that
-   value as the case's, never as the answer.
+1. **Ask; never pick.** The backend (route 2 aside), the model and the recipe or real-run
+   arguments, each side's parallel layout, the shapes, the concurrencies, the workload and its
+   duration, the SLO and every departure from the recipe are the user's; in a search, what the
+   user's scenario leaves to the search is not asked. A value the user has not given stays a
+   question, even where a template or a guide's case holds one; offer that value as the case's,
+   never as the answer.
 2. **No GPU work without the user's yes.** Show each GPU command with the cards it takes
    and its time: as printed, `unknown` where it prints so, or a guide's case's, said to
    be that case's. On a yes, start it in the background and do not wait; on pit2 it
@@ -66,7 +70,7 @@ skill.
 | The user asks | Route | Reads first |
 |---|---|---|
 | how one configuration serves one workload: a single server, 1P1D or xPyD at a concurrency | 1. one case | laws: [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md); roofline: [ROOFLINE.md](../../../scripts/compass/ROOFLINE.md), steps 0 to 5 |
-| how many prefill and decode instances (a P/D ratio, xPyD), or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
+| the best configuration at a concurrency, within a GPU count or with no limit; how many prefill and decode instances (a P/D ratio, xPyD); or a side's TP, DP or EP, such as a decode side's DEP8 against its TP8 | 2. a search | the [`compass-advice`](../compass-advice/SKILL.md) skill, under any backend |
 | fit laws for a configuration, or adapt a calibration to a changed deployment | 3. calibration, laws only | the [`compass-calibration`](../compass-calibration/SKILL.md) skill; a P/D side pair, [PD_CONFIG_SEARCH.md, step 3](../../../scripts/compass/PD_CONFIG_SEARCH.md#3-calibrate-each-side-pair-by-irsw4) |
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
@@ -86,8 +90,9 @@ turn; ask which comes first.
 
 ### 2. A search
 
-`compass-advice` takes it from the space file to the report. The space file's `backend`
-field carries the user's answer ([ADVICE.md, step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)).
+`compass-advice` takes it from the user's scenario to the report. The space file's `backend`
+field says which pass it is, the step roofline's or the step linear one
+([ADVICE.md, step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)).
 Under laws, each side configuration a search names is a calibration the store lacks; under
 the roofline, readings.
 

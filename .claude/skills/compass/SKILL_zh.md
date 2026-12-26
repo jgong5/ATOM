@@ -2,8 +2,8 @@
 
 # compass：Compass 的入口
 
-agent 从本 skill 进入 Compass。它把用户的需求带到一条路线上，问清由哪个后端给每一步计价，再交给这条路线的指南或
-skill，命令都由它们给出。本 skill 和指南或代码不一致时，以指南和代码为准，并告诉用户。
+agent 从本 skill 进入 Compass。它把用户的需求带到一条路线上，问清由哪个后端给每一步计价（寻优除外），再交给
+这条路线的指南或 skill，命令都由它们给出。本 skill 和指南或代码不一致时，以指南和代码为准，并告诉用户。
 
 ## Compass 是什么
 
@@ -16,8 +16,8 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 
 ## 后端：只问，不替用户选
 
-用下表问用户由哪个后端给每一步计价，得到回答之前什么都不启动；用户已经说了的，向用户确认。在同一次回复里给出每个
-后端为这个需求要做的 GPU 工作：每条命令按它的指南的写法，还没定的值留作占位符，并注明占的卡和时间（规则 2）。
+除寻优外（见下），用下表问用户由哪个后端给每一步计价，得到回答之前什么都不启动；用户已经说了的，向用户确认。
+在同一次回复里给出每个后端为这个需求要做的 GPU 工作：每条命令按它的指南的写法，还没定的值留作占位符，并注明占的卡和时间（规则 2）。
 
 | 后端 | 每一步依据什么计价 | 第一次仿真之前要用的 GPU | 结果能说明什么 |
 |---|---|---|---|
@@ -25,13 +25,14 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 | **step roofline** | 卡的 datasheet 和探测到的峰值，以及 ATOM 构建的模型的各个模块；不计 host 时间，每一跳取下限 | 每种一侧配置的显存读数，几分钟：[ROOFLINE_zh.md 第 1 步](../../../scripts/compass/ROOFLINE_zh.md#1-显存读数) 给出卡数和时间 | 不打分：是设备时间的下界，不含 host 时间，所以吞吐和交互性偏高；只用来在形状之间排序，不和真跑比，也不用来确定部署规模（[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md#依据什么不计哪些时间)） |
 
 某一侧换了 TP、DP 或 EP 就是另一个 key：用 law 要另做校准，用 roofline 要另取读数。路线 3 和 5 只能用 law：直接
-告诉用户，不必问。
+告诉用户，不必问。路线 2 也不问：寻优按 step linear 的结果给推荐，step roofline 只在它之前用来剪枝，并给出理想值参考；
+用户明确只要 roofline 时除外。
 
 ## 规则
 
-1. **只问，不替用户选。** 后端、模型和 recipe 或真跑参数、每一侧的并行方式、形状、并发、负载和时长、SLO，以及每一
-   处偏离 recipe 的地方，都由用户定。用户没给的值就是要问的问题，模板或指南的案例里有值也一样；可以把那个值作为
-   案例的值提出来，不能当作答案。
+1. **只问，不替用户选。** 后端（路线 2 除外）、模型和 recipe 或真跑参数、每一侧的并行方式、形状、并发、负载和时长、SLO，以及每一
+   处偏离 recipe 的地方，都由用户定；寻优时，场景里交给搜索决定的不用问。用户没给的值就是要问的问题，模板或指南的
+   案例里有值也一样；可以把那个值作为案例的值提出来，不能当作答案。
 2. **用户不点头，不动 GPU。** 每条 GPU 命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，
    或者写指南案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
@@ -49,7 +50,7 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 | 用户问的 | 路线 | 先读 |
 |---|---|---|
 | 一个配置在一个负载下的表现：单个服务、1P1D 或 xPyD，在某个并发下 | 1. 单个 case | law：[USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md)；roofline：[ROOFLINE_zh.md](../../../scripts/compass/ROOFLINE_zh.md) 第 0 到 5 步 |
-| 起几个 prefill、几个 decode 实例（P/D 配比，xPyD），或某一侧的 TP、DP 或 EP，比如 decode 侧用 DEP8 还是 TP8 | 2. 寻优 | [`compass-advice`](../compass-advice/SKILL_zh.md) skill，哪种后端都可以 |
+| 某个并发下的最佳配置，限定 GPU 数或不做限制；起几个 prefill、几个 decode 实例（P/D 配比，xPyD），或某一侧的 TP、DP 或 EP，比如 decode 侧用 DEP8 还是 TP8 | 2. 寻优 | [`compass-advice`](../compass-advice/SKILL_zh.md) skill，哪种后端都可以 |
 | 给一个配置拟合 law，或者部署变了要调整校准 | 3. 校准，只用 law | [`compass-calibration`](../compass-calibration/SKILL.md) skill；一对 P/D 两侧看 [PD_CONFIG_SEARCH_zh.md 第 3 步](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#3-用-irsw4-校准每一对-pd-两侧) |
 | 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
@@ -67,7 +68,7 @@ skill，命令都由它们给出。本 skill 和指南或代码不一致时，�
 
 ### 2. 寻优
 
-`compass-advice` 从空间文件一直带到报告。空间文件的 `backend` 字段写用户的选择
+`compass-advice` 从用户选的场景一直带到报告。空间文件的 `backend` 字段写这次跑的是 roofline 还是 step linear
 （[ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)）。用 law 时，寻优里每种一侧配置都是
 store 缺的一次校准；用 roofline 时，是一次读数。
 

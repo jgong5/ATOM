@@ -1,6 +1,6 @@
 ---
 name: compass-advice
-description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP) or a budget of GPUs and nodes (the layouts and counts generated) - under step linear laws or the step roofline, from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. The `compass` entry skill routes a search here once the user has chosen the backend. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, a GPU budget, or 配置寻优, PD 配比, 并行策略, 并行配置.
+description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit (the layouts and counts generated). It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case. The `compass` entry skill routes a search here. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, a GPU budget, the best configuration at a concurrency, or 配置寻优, 最佳配置, PD 配比, 并行策略, 并行配置.
 ---
 
 # compass-advice
@@ -24,14 +24,16 @@ disagree, the guide and the code win: say so to the user.
   A side's other TP, DP or EP is another key, and another calibration.
 - Under the step roofline (`"backend": "step_roofline"`), no law is looked up: each point
   takes each side's memory readings and no calibration, and is read against its peers,
-  ungraded ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md)). The backend is the user's:
-  the [`compass`](../compass/SKILL.md) skill asks it.
+  ungraded ([ROOFLINE.md](../../../scripts/compass/ROOFLINE.md)). A search takes both, each in
+  its place ([The two backends](#the-two-backends)).
 
 ## Rules
 
-1. **Ask; never pick.** The shapes, each side's parallel layout, the concurrencies, the SLO and
-   every departure from the recipe are the user's. A value the user has not given stays a
-   question, even where a template holds one.
+1. **Ask the scenario first; then ask, never pick.** The scenario, the concurrencies, the SLO
+   and every departure from the recipe are the user's; in scenario 1 so are the shapes and each
+   side's parallel layout. A value the user has not given stays a question, even where a
+   template holds one. In scenarios 2 and 3 the layouts and the counts are the search's: do not
+   ask for them, and never narrow the search without the user's yes.
 2. **No GPU work without the user's yes.** Show each command with the cards it takes and its
    time: as printed, `unknown` where it prints so, or the complete case's, said to be that
    case's. On a yes, start it in the background and do not wait; on pit2 it holds a gpool
@@ -39,8 +41,89 @@ disagree, the guide and the code win: say so to the user.
 3. **A refusal is a result.** Report it verbatim. Never edit a key, a law or the space file to
    get past one without the user.
 4. **Report as printed**, with no judgement of your own: every point with its SLO mark, its
-   grading state and its extrapolated share of steps, and none picked: the user chooses
+   grading state and its extrapolated share of steps. In scenario 1 none is picked: the user
+   chooses
    ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)).
+   In scenarios 2 and 3 the recommendation is the cell's last line under step linear laws, which
+   names the best found
+   ([A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)): give it, say
+   whether every other deployment was bounded out or some stayed open, and add no pick of your own.
+   Where no simulated point meets the SLO, that line names the lowest TTFT p90 instead: there is
+   no recommendation, so say that none met.
+5. **The recommendation rests on step linear laws.** A law is fitted on real records, so its
+   points err less against a real run than the step roofline's, an ideal case with no host time.
+   A roofline result is never the recommendation: give it as the ideal-case reference beside the
+   step linear one ([The two backends](#the-two-backends)).
+
+## First, the scenario
+
+Before any reading, space file or command, ask the user which search they want, as one
+question with these three choices, unless their words already settle it: then say which one
+you took, and why.
+
+| | The user gives | `compass advice` | Space file |
+|---|---|---|---|
+| **1. Listed configurations** | each configuration whole: how many P and how many D instances, and each side's parallel layout (TP, attention TP or DP, MoE TP or EP, PP, PCP on P, DCP) | simulates exactly those | `dimensions`, each value a whole configuration with its `deployment` `<x>p<y>d` |
+| **2. A GPU count** | the most GPUs, and nodes where they limit them | generates layouts and counts, and names the best found within that many GPUs | `budget`: `gpus` as given, `nodes` as given, else the fewest nodes that hold them |
+| **3. No limit** | nothing of layouts, counts or GPUs | searches layouts, counts and GPU count freely, and names the best found | `budget`, wide enough that a larger one cannot win (below) |
+
+"Best" is the most throughput per GPU among the points meeting the SLO with no refusal.
+
+Then ask only what the scenario leaves open and the user has not said:
+
+- **Every scenario**: the concurrencies, the workload, the recipe and the SLO. The backend is not
+  a question here: [The two backends](#the-two-backends) says which one does what.
+  Before asking the SLO, read the `slo` row of
+  [ADVICE.md step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file), and say what
+  an SLO left out means in this scenario as that row does.
+- **Scenario 1**: whatever a listed configuration does not state. Never fill in a count or a
+  layout. Where the user gives layouts and no counts, on an AgentX workload, offer the
+  [sized search](../../../scripts/compass/ADVICE.md#a-sized-search-pd) (`"deployment": "pd"`):
+  it estimates N\*, the fewest GPUs that stay stable at the concurrency, and searches the
+  counts near it.
+- **Scenario 2**: tell the user the search takes G as a ceiling only: it names the best within
+  G GPUs, which may use fewer. Its points of exactly G GPUs are not the best at G: the walk skips
+  a deployment whose bound is at most the best found on fewer GPUs, and once a level meets the
+  SLO it walks only down. A user who needs all G GPUs lists configurations of G GPUs (scenario 1).
+- **Scenarios 2 and 3**: do not ask for layouts or counts; they are the search's.
+
+**A search with no limit** widens a `budget` until a larger one cannot win: how, and when nothing
+can prove it, is in
+[A budget search, No GPU limit](../../../scripts/compass/ADVICE.md#a-budget-search-budget). Where
+nothing can, ask the user for the largest budget to search, and report its best found as not
+proven. Report the largest GPU count tried.
+
+### The two backends
+
+| | Step roofline | Step linear laws |
+|---|---|---|
+| What it gives | an ideal case: no host time, each step at the roofline's price | a prediction, from laws fitted on real records |
+| What it takes | memory readings | memory readings, and a calibration of each layout |
+| Its place in scenarios 2 and 3 | first: which layouts a bound rules out, which are worth calibrating | last: the ranking and the recommendation |
+
+In scenarios 2 and 3, take them in this order:
+
+1. Search the space with `"backend": "step_roofline"` into ROOF_OUT.
+2. Search the same space under step linear laws with `--roofline ROOF_OUT`. The layouts with laws
+   are simulated; each one lacking a law reads `bounded out`, `past 1 + s`, `no bound` or `open`.
+3. Calibrate the `open` layouts on the user's yes, highest bound first (Step 3), and search again.
+4. Give the step linear search's last line as the recommendation.
+
+Rule a layout out by its bound, never by its place in the roofline's ranking: the roofline can
+order layouts wrongly. While a layout is `open`, the recommendation is the best among the layouts
+with laws: name the open ones beside it. With no law at all, there is no recommendation: report
+the roofline's order as a reference, and what calibrating would take. In scenario 1 step linear is
+the default too; a user who asks for the roofline alone gets it, marked as the ideal case.
+
+**The scope, said before the search starts**, in a few lines: the scenario, the concurrencies,
+the SLO, the backend, and each limit with who set it (the user, the recipe, or Compass). Add no
+limit of your own. Compass's own: scenarios 2 and 3, like the sized search, run on an AgentX
+workload only (`"select": "agentx"`), so on another workload only listed configurations are
+searched; in scenarios 2 and 3, the layouts' widths and the points a cell simulates, as *The
+layouts* and *The ceiling* in
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them, so a
+width the search does not generate needs scenario 1; and a layout without memory readings, or
+under step linear laws without a law, is not simulated until the user agrees to measure it.
 
 ## Step 0. Read
 
@@ -87,12 +170,14 @@ Start from the template under `scripts/compass/spaces/` nearest the ask; cell X'
   `common`; a parallel strategy as values that set a side's TP, DP or EP arguments;
 - one candidate per concurrency where the recipe varies a value with it: above one instance a
   side, `per_concurrency` is refused;
-- a budget of GPUs and nodes in place of shapes and counts: a `*-budget-*.json` template, filled
-  as [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) says, with
+- in scenarios 2 and 3, a budget of GPUs and nodes in place of shapes and counts: a
+  `*-budget-*.json` template, filled as
+  [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) says, with
   `mooncake_store` one entry a prefill world, or a prefill layout whose chunks its world's
   entry does not state, and `margins` only where the user widens one;
-- `backend` as the user chose it: left out for step linear laws, `step_roofline` for the
-  roofline.
+- `backend` left out, for step linear laws, which the recommendation rests on; `step_roofline`
+  for the search that comes before it in scenarios 2 and 3, or where the user asks for the
+  roofline alone.
 
 ## Step 2. The check
 
@@ -165,13 +250,13 @@ SLO alone marks the rows again in seconds.
 - **Extrapolated share**: read each point's share of steps a law extrapolated, and its share
   per instance beside its covered load. A point past what its calibration held has metrics from
   steps nothing measured: say so beside it.
-- **The basis candidate against its real run**: where the user has a real run of the recipe's
-  own configuration, compare its simulated point with it,
+- **The basis candidate against its real run**, before any recommendation: where the user has a
+  real run of the recipe's own configuration, compare its simulated point with it,
   `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM`, and report each error. The
   complete case checked two real 900 s runs this way, by per-request pairing, before its grid.
 - **Under the step roofline**, each point reads `ungraded` and 0% extrapolated, and no
   comparison with a real run applies: the roofline prices a lower bound with no host time,
-  so report the points' order, not their levels.
+  so report the points' order, not their levels, as an ideal-case reference (Rule 5).
 
 ## Step 6. The report
 
