@@ -118,6 +118,12 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is 0: only the
 output's length, which the scheduler and the client set, is simulated.
 
+Under SGLang's default overlap schedule the scheduler launches a step before it
+reads the last one's result. A step starts at the later of its launch and the
+last step's end, and the scheduler reads its result at its own end, so host time
+delays a step only where it outlasts the one before. With
+`--disable-overlap-schedule` each launch returns at its step's end.
+
 The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
 carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
@@ -225,9 +231,13 @@ A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
 SGLang's default, `--disaggregation-enable-kv-checksum`,
 `--disaggregation-decode-allocation-policy prefill_complete`,
 `COMPASS_KV_CALL_LAW`, and a link with `serve_*` fields or
-`nic_bandwidth_bytes_per_s`. A run stops where decode retracts a request and
-asks prefill to compute it again, which SGLang does over an HTTP request no
-channel carries.
+`nic_bandwidth_bytes_per_s`. A prefill server also refuses the settings that
+make it poll while a step runs:
+`SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING`,
+`SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING` and
+`SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING`. A run stops where decode
+retracts a request and asks prefill to compute it again, which SGLang does over
+an HTTP request no channel carries.
 
 ## Checking the clock hooks
 

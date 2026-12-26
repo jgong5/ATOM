@@ -12,11 +12,19 @@ once. It touches no device: the pools are CPU bookkeeping with no KV buffer,
 there is no attention backend, and no graph is captured, only its size kept to
 price a decode step at.
 
+Under SGLang's overlap schedule the scheduler launches a step before it reads
+the last one's result. A step runs after the one before it on the device, and
+its result is ready when the clock reaches its end; until then the clock is the
+scheduler's. Without that schedule the clock is at the step's end when its
+launch returns.
+
 A step's tokens are all 0: the output SGLang detokenizes is not the model's,
 and only its length, which the scheduler and the client set, is simulated.
 """
 
 import logging
+import math
+from dataclasses import dataclass
 from unittest import mock
 
 import torch
@@ -72,8 +80,36 @@ def _least(nbytes: int, distributed: bool, cpu_group) -> float:
     return free.item() / GIB
 
 
+@dataclass
+class _End:
+    """A step's end at `t` on `rt`, in place of the device event that SGLang waits
+    for before it reads the step's result."""
+
+    rt: clock.LPRuntime
+    t: float
+
+    def synchronize(self) -> None:
+        if self.t > self.rt.now:
+            self.rt.advance_to(self.t)
+
+
+class Priced(GenerationBatchResult):
+    """A step's result, ready at its `end`: None on a rank that holds no clock."""
+
+    end = None
+
+    def copy_to_cpu(self, *args, **kwargs) -> None:
+        """SGLang's copy, which only the overlap schedule makes, after it sets the
+        event that this replaces."""
+        super().copy_to_cpu(*args, **kwargs)
+        if self.end is not None:
+            self.copy_done = self.end
+
+
 class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
+
+    last = -math.inf  # the end of the last step launched
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
@@ -85,17 +121,20 @@ class Worker(tp_worker.TpModelWorker):
     def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
         runner = self.model_runner
         rt = runner.rt
-        if rt is not None:
-            seconds = runner.backend.price(
-                project.batch_view(batch, runner.graphs)
-            ).seconds
-            if seconds > 0:
-                rt.advance_to(rt.now + seconds)
-        return GenerationBatchResult(
+        result = Priced(
             logits_output=LogitsProcessorOutput(next_token_logits=None),
             next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
             can_run_cuda_graph=False,
         )
+        if rt is not None:
+            seconds = runner.backend.price(
+                project.batch_view(batch, runner.graphs)
+            ).seconds
+            self.last = max(rt.now, self.last) + seconds
+            result.end = _End(rt, self.last)
+            if not self.enable_overlap:
+                result.end.synchronize()
+        return result
 
 
 class _NoKV(KVCache):

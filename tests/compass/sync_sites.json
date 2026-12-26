@@ -10341,6 +10341,18 @@
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   },
   {
+   "id": "compass/engines/sglang/kv.py::check::getattr(envs, name).get()::queue_get#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "check",
+   "call": "get",
+   "expr": "getattr(envs, name).get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads whether a prefill server is set to poll while a step runs, from SGLang's environment, as the server starts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get()::queue_get#0",
    "file": "compass/engines/sglang/kv.py",
    "symbol": "Manager.__init__",
@@ -10519,6 +10531,18 @@
    "why": "reads whether SGLang's Rust server is on, from SGLang's environment, before the server starts its other processes; an environment read, not a queue",
    "mechanism": "K9",
    "mechanism_why": "an environment read cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/runner.py::Worker.forward_batch_generation::result.end.synchronize()::device_sync#0",
+   "file": "compass/engines/sglang/runner.py",
+   "symbol": "Worker.forward_batch_generation",
+   "call": "result.end.synchronize",
+   "expr": "result.end.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "without SGLang's overlap schedule, the launch of a step takes the clock to the step's end; no device is waited on",
+   "mechanism": "K1",
+   "mechanism_why": "the clock owner advances the LP's clock to the step's priced end"
   },
   {
    "id": "compass/engines/sglang/runner.py::_least::torch.distributed.all_reduce( free, op=torch.distributed.ReduceOp.MIN, group=cpu_group )::collective#0",
