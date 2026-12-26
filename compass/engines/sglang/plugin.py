@@ -368,8 +368,8 @@ def check_server(run: dict, server_args) -> None:
         )
     if "fa3" in attention_backends():
         raise ValueError(
-            "attention backend fa3: SGLang's ROCm image has not its package, sgl_fa3, "
-            "and a real server fails to start on it; --enable-deterministic-inference "
+            "attention backend fa3: SGLang's ROCm image lacks its package, sgl_fa3, so "
+            "a real server fails to start on it; --enable-deterministic-inference "
             "picks it where none is named: add --attention-backend triton"
         )
     side = _side(run)

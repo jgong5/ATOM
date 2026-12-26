@@ -23,7 +23,6 @@ reply with no text for a failed one. The output SGLang detokenizes is not the
 model's, and only its length, which the scheduler and the client set, is simulated.
 """
 
-import functools
 import logging
 import math
 from dataclasses import dataclass
@@ -121,9 +120,10 @@ class Worker(tp_worker.TpModelWorker):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.tokenizer is not None:
-            text = functools.partial(self.tokenizer.decode, skip_special_tokens=True)
-            ids = range(len(self.tokenizer))
-            self.token = next(i for i in ids if text([i]).strip())
+            decode, ids = self.tokenizer.decode, range(self.model_config.vocab_size)
+            self.token = next(
+                i for i in ids if decode([i], skip_special_tokens=True).strip()
+            )
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):

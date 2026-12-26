@@ -825,14 +825,6 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
-class Vocabulary(list):
-    """A tokenizer of these texts, one an id, as SGLang's detokenizer reads it."""
-
-    def decode(self, ids, skip_special_tokens):
-        assert skip_special_tokens
-        return self[ids[0]]
-
-
 def _req(asked=False, start=-1):
     """A 3-token prompt's request, for logprobs from `start` on if `asked`."""
     return NS(
@@ -876,7 +868,15 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     advanced, viewed = [], []
     rt = NS(now=2.0, advance_to=advanced.append) if on_lp else None
     backend = NS(price=lambda view: viewed.append(view) or NS(seconds=0.25))
-    worker = runner.Worker(enable_overlap=False, tokenizer=Vocabulary(["", "\n", "a"]))
+
+    def decode(ids, skip_special_tokens):
+        return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
+
+    # As SGLang's TiktokenTokenizer, it has no len().
+    tokenizer, config = NS(decode=decode), NS(vocab_size=3)
+    worker = runner.Worker(
+        enable_overlap=False, tokenizer=tokenizer, model_config=config
+    )
     worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
