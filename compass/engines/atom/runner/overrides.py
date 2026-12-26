@@ -1074,12 +1074,10 @@ def schedulable_ladder(config: Any) -> list[int]:
 
 
 def replay_ladder(runner: Any) -> tuple[np.ndarray, bool]:
-    """What a runner that captures graphs dispatches each step by, as
-    `capture_cudagraph` leaves it for `ForwardMode.decide`: its
-    `capture_sizes_np`, the `schedulable_ladder`, and its `tbo_decode_graphs`,
-    as the base's capture sets it, so a decode the DP group splits replays
-    where a real one does. An empty ladder is refused: ATOM's capture asserts
-    on it, so that deployment never starts."""
+    """The `capture_sizes_np` and `tbo_decode_graphs` `capture_cudagraph`
+    leaves a runner that captures graphs to dispatch its steps by: the
+    `schedulable_ladder`, refused when empty, as ATOM's capture asserts, and
+    the TBO decode graphs as the base's capture sets them."""
     config = runner.config
     ladder = schedulable_ladder(config)
     if not ladder:
@@ -2263,15 +2261,12 @@ def designed_prices(
     which on a DP side runs the group's collective, so every rank of the group
     walks the same steps in the same order; its price `_step_cost`'s, or its
     refusal. Each entry names its step's rows, query tokens and context.
-
-    A step dispatches as the started runner's does. `get_num_blocks` runs
-    this before `capture_cudagraph` sets the ladder, so a runner that captures
-    graphs walks the steps under the ladder and TBO decode graphs that capture
-    sets (`replay_ladder`): a decode of b rows replays the least ladder size
-    holding b, and runs eagerly past the widest. An eager runner keeps its
-    construction-time `[0]`, so each of its steps runs eagerly. The ladder, the
-    TBO flag and the group's running tokens, which `forward_mode` settles in
-    place, are put back after."""
+    `get_num_blocks` runs this before `capture_cudagraph`, so a runner that
+    captures graphs walks the steps on the dispatch capture sets
+    (`replay_ladder`): a decode of b rows at the least ladder size holding b,
+    eagerly past the widest, as every step of an eager runner. That dispatch
+    and the group's running tokens, which `forward_mode` settles in place,
+    are put back after."""
     from compass.cost.resolver import CostRefused
     from compass.engines.atom.runner.projection import batch_view, forward_mode
 
@@ -3020,12 +3015,14 @@ class NonAllocatingRunner(
         failure over there: the worker dies on the unpack, or never replies, and
         the caller waits for the rest of its life either way.
 
-        `capture_sizes`, `capture_sizes_np` and `tbo_decode_graphs` are set as
-        the base leaves them (`replay_ladder`): the declared
-        `config.capture_sizes` narrowed to what the scheduler can produce,
-        ascending. `ForwardMode.decide` reads the rung of every step off
-        `capture_sizes_np`, so leaving the construction-time `[0]` would price
-        every decode step as eager. The reply still sends `[]` for the batch sizes, since no
+        `capture_sizes` and `capture_sizes_np` are set to the ladder the base
+        leaves behind: the declared `config.capture_sizes` narrowed to what
+        the scheduler can produce, ascending. `ForwardMode.decide` reads the
+        rung of every step off `capture_sizes_np`, so leaving the
+        construction-time `[0]` would price every decode step as eager.
+        `tbo_decode_graphs` is set as the base's capture sets it, so a decode
+        the DP group splits replays where a real one does. An empty narrowed ladder is refused: ATOM's capture asserts
+        on it, so that deployment never starts. The reply still sends `[]` for the batch sizes, since no
         graph exists; the caller only formats it into a log line. The prefill
         token-graph buckets the base's capture would record are stated
         (`state_prefill_buckets`), so the scheduler and `decide` see them, and
