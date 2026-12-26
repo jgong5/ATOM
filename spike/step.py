@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""Spike #6016: step.py {map|alone|mix|step} OUT [MODEL], in the vLLM v0.35.0 ROCm image, one card.
+"""Spike #6016: step.py {map|alone|mix|grid|step} OUT [MODEL], in the vLLM v0.35.0 ROCm image, one card.
 
 map: the shader engines that run one request's groups in a (requests, heads, tiles) launch.
 alone: vLLM's prompt attention kernel, and the model's matrix products, each timed alone.
-mix: launches of several prompts, and the steps #5984 recorded as the sum of their operators timed alone.
+mix: the steps #5984 recorded as the sum of their operators timed alone.
+grid: the attention kernel alone over prompt lengths, cached lengths and requests in the launch, then over random launches.
 step: one in-process engine's steps by kernel. "swapped" is vLLM's kernel with its launch axes reversed.
 """
 import collections, ctypes, importlib.util, json, os, random, statistics, sys
@@ -54,14 +55,10 @@ def engines():
 
 
 def load():
-    """[requests, dies used, engines used, the busiest engine's share of the prompt's key tiles, engine of the first 48 groups]."""
-    rows = []
-    for n, at in engines().items():
-        assert all(at), "a group did not run"
-        work = collections.Counter()
-        for i, e in enumerate(at): work[e & 0xFFFF] += i // HEADS + 1  # tile m reads m + 1 key tiles
-        rows.append([n, len({e >> 8 for e in work}), len(work), max(work.values()) / sum(work.values()), [f"{e >> 8 & 15}.{e & 7}" for e in at[:48]]])
-    return rows
+    """[requests, dies used, engines used] by one request's groups."""
+    found = engines()
+    assert all(map(all, found.values())), "a group did not run"
+    return [[n, len({e >> 8 & 15 for e in at}), len({e & 0xFFFF for e in at})] for n, at in found.items()]
 
 
 def swapped():
@@ -116,40 +113,40 @@ def operators(rows=16400):
     return att, {name: lambda n, m=m: F.linear(x[m.shape[1]][:n], m) for name, m in w.items()}, one
 
 
-# TP1 steps of #5984's records (median ms), as (requests, prompts in the scheduler's order after the decode rows, each a length or (query, context))
+# TP1 steps of #5984's records as (median ms, requests, prompts in the scheduler's order after the decode rows, each a length or (query, context)).
+# Two are left out: KFD stopped the queues for 1806 of 4524 ms (30 requests) and 1584 of 3636 ms (34 requests).
 RECORDED = [(233, 1, [2000]), (1604, 1, [(7000, 2000)]), (317, 3, [700, 2000]), (2730, 4, [9000]), (1330, 5, [9000]), (1330, 7, [9000]), (265, 7, [2000, 130]), (4689, 8, [9000]),
             (2279, 13, [9000, 5000, 2000, 130]), (1360, 17, [5000, 2000, 17]), (1696, 21, [700, 130, 130, 9000]), (2495, 25, [130, 9000, 17, 7216]), (2307, 26, [(1784, 7216), 5000]),
-            (1306, 28, [17, 5000]), (2509, 30, [9000, 2000]), (936, 30, [5000, 700]), (4524, 30, [5000, 9000, 2000]), (1833, 34, [700, 5000, 2000, 5000]), (3636, 34, [5000, 700, 700, 5000, 2000, 2956]),
-            (711, 34, [(2044, 2956), 17]), (87, 37, [700]), (2493, 37, [9000, 7349]), (2702, 39, [(1651, 7349), 17, 9000]), (129, 40, [700]), (87, 41, [700]), (466, 42, [2000, 2000]),
-            (3407, 42, [(1651, 7349), 17, 9000, 2000, 2000]), (108, 44, [17, 700]), (171, 47, [700, 700, 130])]
-
-
-def busiest(requests):
-    """The busiest shader engine's key tiles in a launch, and its share of them all in sixteenths; `map` finds this placement."""
-    work = collections.Counter()
-    for i, r in enumerate(requests):
-        q, ctx = r if isinstance(r, tuple) else (r, 0)
-        for m in range(-(-q // BLOCK) if q > 1 else 0):
-            for h in range(HEADS): work[(i + len(requests) * (h + HEADS * m)) % 16] += m + 1 + ctx / BLOCK
-    return max(work.values()), 16 * max(work.values()) / sum(work.values())
+            (1306, 28, [17, 5000]), (2509, 30, [9000, 2000]), (936, 30, [5000, 700]), (1833, 34, [700, 5000, 2000, 5000]), (711, 34, [(2044, 2956), 17]), (87, 37, [700]),
+            (2493, 37, [9000, 7349]), (2702, 39, [(1651, 7349), 17, 9000]), (129, 40, [700]), (87, 41, [700]), (466, 42, [2000, 2000]), (3407, 42, [(1651, 7349), 17, 9000, 2000, 2000]), (108, 44, [17, 700]), (171, 47, [700, 700, 130])]
 
 
 def mix():
-    """["steps", recorded ms, requests, prompts, busiest, share, attention ms, products ms], both 36 layers; ["random", 0, ..., ms a launch, 0].
+    """["steps", recorded ms, requests, prompts, attention ms, products ms], both 36 layers.
     vLLM's runner sorts a batch, one-token rows first, then by query length (`sort_batch_req_ids`): "steps" are in that order."""
-    (att, product, _), (ours, _), r, cases = operators(), swapped(), random.Random(6016), {}
+    (att, product, _), (ours, _), cases = operators(), swapped(), {}
     for ms, n, p in RECORDED:
         cases["scheduler order", ms, n, str(p)] = [1] * (n - len(p)) + p
         cases["steps", ms, n, str(p)] = [1] * (n - len(p)) + sorted(p, key=lambda q: q[0] if isinstance(q, tuple) else q)
-    for _ in range(40):
-        p = [r.choice((300, 700, 2000, 3500, 5000, 9000)) for _ in range(r.randint(1, 5))]
-        while sum(p) > 16000: p.pop()
-        lens = p + [1] * r.randint(0, 40)
-        r.shuffle(lens)
-        cases["random", 0, len(lens), str([(i, x) for i, x in enumerate(lens) if x > 1])] = lens
     rows = {k: sum(q[0] if isinstance(q, tuple) else q for q in c) for k, c in cases.items()}
-    ms = timed({k: att(ours, c) for k, c in cases.items()} | {(n, w): lambda f=f, n=n: f(n) for n in {n for k, n in rows.items() if k[0] != "random"} for w, f in product.items()})
-    return [[*k, *busiest(c), *((LAYERS * ms[k], LAYERS * sum(ms[rows[k], w] for w in product)) if k[0] != "random" else (ms[k], 0))] for k, c in cases.items()]
+    ms = timed({k: att(ours, c) for k, c in cases.items()} | {(n, w): lambda f=f, n=n: f(n) for n in {*rows.values()} for w, f in product.items()})
+    return [[*k, LAYERS * ms[k], LAYERS * sum(ms[rows[k], w] for w in product)] for k in cases]
+
+
+def grid():
+    """["grid" or "random", launch as [(query, context)] with one-token rows first, ms]."""
+    (att, _, _), (ours, _), r, cases = operators(), swapped(), random.Random(6016), []
+    for ones in (0, 1, 3, 7, 15):
+        for q in (1, 2, 4, 8, 16, 28, 40, 55, 70):
+            for c in (0, 4, 8, 16, 28, 40, 55, 69):
+                if q + c <= 70: cases.append(("grid", [(1, 0)] * ones + [(BLOCK * q, BLOCK * c)]))
+        for other in (16, 40, 70):  # a cached prompt beside a longer one
+            for c in (0, 16, 28, 54): cases.append(("grid", [(1, 0)] * ones + [(BLOCK * 13, BLOCK * c), (BLOCK * other, 0)]))
+    for _ in range(80):
+        p = [(q, r.choice((0, 0, 700, 2000, 5000, 9000 - q))) for q in (r.randint(130, 8999) for _ in range(r.randint(1, 5)))]
+        while sum(q for q, _ in p) > 16000: p.pop()
+        cases.append(("random", [(1, 0)] * r.randint(0, 40) + sorted((q, min(c, 9000 - q)) for q, c in p)))
+    return [[*cases[i], ms] for i, ms in timed({i: att(ours, c) for i, (_, c) in enumerate(cases)}).items()]
 
 
 def alone():
@@ -160,7 +157,6 @@ def alone():
         for d in range(16): calls[name, "9007 rows", d] = att(f, [1] * d + [9007 - d])
         for n in range(8937, 9001): calls[name, "query rows, 8 requests", n] = att(f, [1] * 7 + [n])
         for n in range(640, 704): calls[name, "query rows, 8 requests", n] = att(f, [1] * 7 + [n])
-        for a in (1000, 2250, 4500): calls[name, "split of 9000, 8 requests", a] = att(f, [1] * 6 + [a, 9000 - a])
     for name, f in product.items():
         for n in (*range(8976, 9040), *range(672, 736)): calls["product", name, n] = lambda f=f, n=n: f(n)
         for n in range(128, 16385, 128): calls["product sweep", name, n] = lambda f=f, n=n: f(n)
@@ -207,6 +203,6 @@ def step():
     return found
 
 
-got = {"map": load, "alone": alone, "mix": mix, "step": step}[MODE]()
+got = {"map": load, "alone": alone, "mix": mix, "grid": grid, "step": step}[MODE]()
 with open(OUT, "w") as f:
     for row in got: f.write(json.dumps(row) + "\n")
