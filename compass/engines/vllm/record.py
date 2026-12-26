@@ -95,12 +95,12 @@ def _allowed() -> dict:
     lines = (PROC / "status").read_text().splitlines()
     status = dict(line.split(":\t", 1) for line in lines)
     told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
-    policy = None
-    with suppress(OSError, ValueError):
+    told |= {"cpu_quota": _cpu_quota(), "mem_policy": "unknown"}
+    with suppress(OSError, ValueError, LookupError):
+        maps = (PROC / "numa_maps").read_text()
         # A range `mbind` was called on shows its own policy; the stack, the thread's.
-        policy = re.search(r" (.*) stack\b", (PROC / "numa_maps").read_text())
-    told["mem_policy"] = policy[1] if policy else "unknown"
-    return told | {"cpu_quota": _cpu_quota()}
+        told["mem_policy"] = re.findall(r" (.*) stack\b", maps)[0]
+    return told
 
 
 class Worker(gpu_worker.Worker):
