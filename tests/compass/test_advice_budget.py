@@ -140,9 +140,9 @@ def test_a_budget_space_starts_each_pair_once_and_walks_its_cell_in_rounds(
     assert record["levels"] == [2, 3]
     assert record["rounds"] == [
         [
-            ["TP1-TP1-1p1d-c8", "level 2, N*"],
-            ["TP1-TP1-2p1d-c8", "level 3"],
-            ["TP1-TP1-1p2d-c8", "level 3"],
+            ["TP1-TP1-1p1d-c8", "level 2, N*, the estimate's three"],
+            ["TP1-TP1-2p1d-c8", "level 3, the estimate's three"],
+            ["TP1-TP1-1p2d-c8", "level 3, the estimate's three"],
         ]
     ]
     assert record["best"] == "TP1-TP1-2p1d-c8"
