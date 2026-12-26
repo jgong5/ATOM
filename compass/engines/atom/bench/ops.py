@@ -2,7 +2,7 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B [G])... [--context C] [--drafter]
-        [--in-sequence] [--region-units] [--cold-code] [--one-queue]
+        [--in-sequence] [--region-units] [--cold-code] [--one-queue] [--fork-join]
         [--reach FILE] --llc-mib M --gpu G --store S --out DIR
         -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
@@ -1037,6 +1037,8 @@ SEQUENCE_ROUNDS = 5
 #: `--region-units`: the units before a region in the pass it is timed after,
 #: as `SEQUENCED`'s decode chunk times one, and its rounds.
 BEFORE, REGION_ROUNDS = 64, 3
+#: SPIKE #5980: rounds of a pass and its one-stream twin, alternated.
+FORK_JOIN_ROUNDS = 6
 #: `--cold-code`: the rounds it times each kind in, the launches of a kind's
 #: leaf it times at most, and the ns alone under which a unit is a view or a
 #: no-op, no kernel of its own.
@@ -1136,6 +1138,7 @@ def main(argv: list[str]) -> None:
     if args.context is None and any(s.phase == "decode" for s in shapes):
         raise ValueError("a decode shape needs --context, each row's tokens")
     sequenced = args.in_sequence or args.region_units or args.cold_code
+    sequenced = sequenced or args.fork_join
     if sequenced and (len(args.gpu) > 1 or args.drafter and args.prefill):
         raise ValueError(
             "--in-sequence, --region-units and --cold-code time passes on one "
@@ -1180,6 +1183,7 @@ def main(argv: list[str]) -> None:
         "in_sequence": args.in_sequence,
         "region_units": args.region_units,
         "cold_code": args.cold_code,
+        "fork_join": args.fork_join,
     }
     passes = {
         str(s): graph(store, config, s, None, True, args.drafter)
@@ -1291,6 +1295,13 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="each kind of each shape's pass outside its two-stream regions "
         "timed with its code out of L2 against held there",
+    )
+    p.add_argument(
+        "--fork-join",
+        action="store_true",
+        help="SPIKE #5980: each shape's pass replayed whole less the pass with "
+        "each two-stream region's longer branch on one stream, over its regions; "
+        "printed only",
     )
     p.add_argument(
         "--one-queue",
@@ -1504,6 +1515,11 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
                 units = held and _sequence(held["region"], stub.sequenced)
                 points = stub.point(rule, shape, context, found)
                 got += points
+                if units and held.get("fork_join"):
+                    timed = _kept(units, _alone(stub, points))
+                    joined = stub.fork_join(timed, _alone(stub, points))
+                    joined = {"shape": str(shape)} | joined
+                    print("FORK_JOIN", json.dumps(joined), flush=True)
                 # each before `_passed`, whose pass frees the leaves' calls
                 if units and held["cold_code"]:
                     coded = _cold_coded(stub, shape, context, units, points, held)
@@ -2678,6 +2694,74 @@ class Stub:
                 for k in sorted(arms, reverse=bool(r % 2)):
                     ns[k].append(total(arms[k]))
             return _far(ns, len(launches))
+        finally:
+            forward_context._forward_context = forward_context.ForwardContext()
+
+    def fork_join(self, timed, alone, rounds=FORK_JOIN_ROUNDS) -> dict:
+        """SPIKE #5980: the pass of `timed` (`_kept`'s units) replayed whole,
+        each `Par` on two streams, less its one-stream twin, where each `Par`
+        is its longer branch's launches by their ns `alone`, over the pass's
+        `Par`s, in each of `rounds` rounds, the two alternated; with each
+        region's branches' ns alone."""
+        from atom.utils import forward_context
+
+        if self.streams is None:
+            self.streams = torch.cuda.Stream(), torch.cuda.Stream()
+        capture, side = self.streams
+        anchor = torch.zeros(1, device=self.runner.device)
+
+        def ns(branch):
+            return sum(alone[u[0]][1] for u in branch)
+
+        def run(unit=None):
+            if unit is None:
+                anchor.zero_()
+            elif isinstance(unit, tuple):
+                fn, calls = self.kept[unit[0]]
+                kwargs, forward_context._forward_context = calls[unit[1] % len(calls)]
+                fn(**kwargs)
+            else:
+                main = torch.cuda.current_stream()
+                side.wait_stream(main)
+                for i, branch in enumerate(unit):
+                    with torch.cuda.stream(side if i else main):
+                        for launch in branch:
+                            run(launch)
+                main.wait_stream(side)
+
+        snap = next(iter(self.kept.values()))[1][0][1]
+        pars = [u for u in timed if not isinstance(u, tuple)]
+        twin = [
+            v
+            for u in timed
+            for v in ([u] if isinstance(u, tuple) else max(u, key=ns))
+        ]
+
+        def total(units) -> float:
+            calls = [({"unit": u}, snap) for u in [None, *units]]
+            times = _replay(run, calls, self.flush, capture)
+            return statistics.median(times) * len(calls)
+
+        try:
+            capture.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(capture):
+                for unit in timed:
+                    run(unit)
+            torch.cuda.synchronize()
+            forked, single = [], []
+            for r in range(rounds):
+                for which in ((forked, timed), (single, twin))[:: 1 if r % 2 else -1]:
+                    which[0].append(total(which[1]))
+            n = len(pars)
+            return {
+                "units": len(timed),
+                "twin_units": len(twin),
+                "regions": n,
+                "branches_ns": sorted({tuple(round(ns(b)) for b in u) for u in pars}),
+                "forked_ns": forked,
+                "twin_ns": single,
+                "per_region_ns": [(f - t) / n for f, t in zip(forked, single)],
+            }
         finally:
             forward_context._forward_context = forward_context.ForwardContext()
 
