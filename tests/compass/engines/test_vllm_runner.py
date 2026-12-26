@@ -258,6 +258,11 @@ def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
     assert init_device(mode=mode) == ["gloo"]
 
 
+def _params(**asked):
+    fields = dict.fromkeys(("logprobs", "prompt_logprobs", "prompt_logprob_token_ids"))
+    return NS(**fields | asked)
+
+
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypatch):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -285,9 +290,30 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(runner, monkeypat
     worker.load_model()
     for so, lens in (_step(5), _step(0, new=100)):
         so.total_num_scheduled_tokens, worker.lens = 1, lens
+        for new in so.scheduled_new_reqs:
+            new.sampling_params = _params(logprobs=5)
         worker.execute_model(so)
     assert [d.eager for d in built] == [False]
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"prompt_logprobs": 0},
+        {"prompt_logprobs": 5, "logprobs": 5},
+        {"prompt_logprob_token_ids": [7]},
+    ],
+)
+def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, asked):
+    worker = runner.Worker()
+    so, worker.lens = _step(1, new=100)
+    so.total_num_scheduled_tokens = 101
+    so.scheduled_new_reqs[0].sampling_params = _params(**asked)
+    worker.graphs, worker.backend = (), MagicMock()
+    with pytest.raises(ValueError, match=f"^{next(iter(asked))}: request p asks"):
+        worker.execute_model(so)
+    worker.backend.price.assert_not_called()
 
 
 @pytest.mark.parametrize(
