@@ -285,6 +285,23 @@ def test_sglangs_mla_attention_is_the_latent_kernel_on_prefill_and_decode_rows()
         roofline.price(project.batch_view(_decode(513)))
 
 
+def test_an_fp8_cache_leaves_the_latent_kernels_query_and_new_keys_in_bf16():
+    m = Module("", "latent_attention", (40, 1, 256, 32), "fp8")
+    # A decode's products over the rope are in bf16, its others in fp8.
+    work = _work(m, project.batch_view(_decode(*[8192] * 32)), 32, 0)
+    pairs = 80 * 32 * 8192
+    assert work.flops_by_format == {"fp8": pairs * 512, "bf16": pairs * 32}
+    assert work.bytes == 2 * 40 * 32 * (288 + 256) + 32 * 8192 * 288
+    # A prefill's, and a decode's in its batch, are in fp8 over the cached prefix
+    # alone, and only that is read from the cache.
+    a, b = _req("a"), _req("b")
+    batch = _extend([a, b], [6144, 99], [2048, 1], decoding=[b])
+    work = _work(m, project.batch_view(batch), 2049, 0)
+    cached, new = 2048 * 6144 + 99, 2048 * 2049 // 2 + 1
+    assert work.flops_by_format == {"fp8": 80 * 544 * cached, "bf16": 80 * 544 * new}
+    assert work.bytes == 2 * 2049 * (40 * (288 + 256) + 288) + (6144 + 99) * 288
+
+
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
     graphs = [1, 2, 4, 8, 16]

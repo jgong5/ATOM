@@ -59,6 +59,7 @@ REGISTERED = [
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
+    ("sglang.srt.beam_search.coordinator.BeamCoordinator.validate_and_init", "replace"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),

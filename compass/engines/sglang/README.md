@@ -93,6 +93,7 @@ allocator or RCCL holds on the device, or chooses RCCL's connections, off its de
 the value the image or SGLang's launch sets, whether the environment or a configuration
 file of RCCL's sets it: `SIZING` of `compass/cost/measure.py`. It states no other:
 measure with the environment the run stands for, and SGLang's own variables as its image's.
+`compass/engines/vllm/README.md` says which readings to take again.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
@@ -136,6 +137,8 @@ The logprobs of an output are stand-ins, as its tokens are: each token has logpr
 0.0, and the lists of top tokens and of chosen token ids are empty, whatever the
 request asks for. Behind P/D the first token's list of top tokens is not empty: the
 decode server fills it from its transfer buffer, with token 0 at logprob 0.0.
+A request with a `beam_width` above 1, which would search over those lists, is
+refused with HTTP 400, and the server keeps serving.
 
 Their GPU work is priced: where one request of a batch asks, SGLang's sampler computes
 them for every row of the batch. `roofline.logprobs` is a log over the row's fp32 logits
