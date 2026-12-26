@@ -54,10 +54,6 @@ START_RUN = "compass_start_run"
 #: What the recording command tells each process of its serve, as JSON: ``out``,
 #: the ``cards`` of the start, their ``platform`` and the ``image``.
 RECORD = "COMPASS_VLLM_RECORD"
-#: The parts of a step's host time the run file's ``host`` entry prices, by step
-#: kind: before its launch, its launch, and after its end (`laws.launch`,
-#: `laws.charge`).
-HOST_SEGMENTS = ("E", "W_launch", "W_post")
 #: The API server's timers that do not keep the run alive: its engine-error
 #: watchdog and its periodic stats log.
 DAEMON_TIMERS = frozenset({"watchdog_loop", "lifespan.<locals>._force_log"})
@@ -478,14 +474,13 @@ class _CoreTime:
 
 
 def _host_seconds(host: dict, so) -> list[float]:
-    """The `HOST_SEGMENTS` of the step `so` schedules, by the host laws `host`: a
-    step with a row of more than one token is a prefill."""
+    """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`."""
     rows = [n for _, n, _ in project.scheduled(so)]
-    kind = "prefill" if max(rows) > 1 else "decode"
+    kind = laws.step_kind(rows)
     if kind not in host:
         raise ValueError(f"the run file's host laws price no {kind} step")
     x = (1, sum(rows), len(rows))
-    return [sum(c * n for c, n in zip(host[kind][s], x)) for s in HOST_SEGMENTS]
+    return [sum(c * n for c, n in zip(host[kind][s], x)) for s in laws.SEGMENTS]
 
 
 @dataclasses.dataclass(slots=True)
@@ -493,7 +488,7 @@ class _Step:
     """A step dispatched to the device, its output not yet taken."""
 
     now: float  # its dispatch
-    host: list[float]  # its `HOST_SEGMENTS`
+    host: list[float]  # its `laws.SEGMENTS`
     start: float | None = None  # its reads' last end, its launch where it has none
     end: float | None = None
     handed: float | None = None  # when its output is handed over
