@@ -1044,6 +1044,29 @@ def test_forks():
         child.join()
         assert child.exitcode == -signal.SIGTERM
 """
+#: A test whose first fork sends the gate's group a SIGTERM from a callback, where
+#: Python drops the exit. It then forks without a pause for 3 s.
+DROPS = """import os, signal, time
+from pathlib import Path
+
+import pytest
+
+@pytest.fixture
+def torn():
+    yield
+    time.sleep(2)  # past the gate's next SIGTERM
+    Path(f"torn.{os.getpid()}").touch()
+
+def test_drops(torn):
+    unsent = [signal.SIGTERM]
+    os.register_at_fork(before=lambda: unsent and os.killpg(0, unsent.pop()))
+    end = time.time() + 3
+    while time.time() < end:
+        if os.fork() == 0:
+            os._exit(0)
+        os.wait()
+    Path("ran_on").touch()
+"""
 
 
 def _hooked(tree, text, *names):
@@ -1068,6 +1091,14 @@ def test_a_forked_child_its_test_terminates_dies_by_the_sigterm(tree):
     lst = _hooked(tree, FORKS, "tests/test_a.py")
     out = _run(tree, COMPASS_CHANGED_FILES=lst)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_a_stopped_gate_interrupts_a_test_that_is_forking(tree):
+    lst = _hooked(tree, DROPS, "tests/test_a.py")
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert not (tree / "ran_on").exists(), out.stdout
+    assert len(list(tree.glob("torn.*"))) == 1, out.stdout  # not in the child
 
 
 def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
