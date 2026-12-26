@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The seconds of vLLM's prefill attention and of a layer's matrix products, each
-timed alone on one card, for the step law's vector of the steps with a prompt:
+"""The seconds of vLLM's prefill attention, of a layer's matrix products and of a
+decode step's, each timed alone on one card, for the step law's vectors:
 
     python -m compass.engines.vllm.operators --gpu G --model DIR --host H \\
         --image DIGEST --out FILE
@@ -11,12 +11,17 @@ It runs in the image the law's serves are recorded in, on the free rocm-smi GPU
 `--gpu`. `H` is the node's name and `DIGEST` the image's. It launches the attention
 kernel of the ROCm backend over one prompt of each length of `PROMPTS`, over rows of
 one token and over the short prompts of `PAST_END`, and the four products of a layer,
-together, at every row count to `--rows`. A pass takes each launch once, in an order of its own, as some run slow
-for several launches in a row; a launch's time is its median over the passes. One
-that KFD stops the queues of is dropped and taken again.
+together, at every row count to `--rows`. For the decode steps it launches all the
+products of a step of each row count to `DECODE_ROWS`, by the function vLLM's layers
+call, back to back behind a kernel that outlasts their launch: one layer's alone would
+hold the gaps between its launches. A pass takes each launch once, in an order of its
+own, as some run slow for several launches in a row; a launch's time is its median over
+the passes. One that KFD stops the queues of is dropped and taken again, as is one that
+outlasts the kernel ahead of it.
 
 `FILE` gets the ``operators`` a law holds (`step_linear.Operators`), whose
-attention costs are fitted on those launches (`attention_costs`), the ``key`` of the
+attention costs are fitted on those launches (`attention_costs`) and whose ``decode``
+is `step_linear.DecodeOperators`', the ``key`` of the
 start they hold for, their ``node`` and the attention ``launches`` themselves.
 """
 
@@ -38,9 +43,16 @@ from compass.core.recording import write_whole
 from compass.cost import node
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.records import _file_digest
-from compass.pricing.step.step_linear import TILE, Operators, attention_s
+from compass.pricing.step.step_linear import (
+    TILE,
+    DecodeOperators,
+    Operators,
+    attention_s,
+)
 
-ATTENTION_PASSES, PRODUCT_PASSES = 15, 9
+ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
+#: The most requests a step of vLLM holds, unless told otherwise.
+DECODE_ROWS = 1024
 #: One prompt's (query, cached) tokens, to 70 tiles together, and launches of so many
 #: rows of one token.
 PROMPTS = tuple(
@@ -53,6 +65,12 @@ RETURNING = (1, 4096)
 #: Short prompts whose launch has the groups of one of so many tiles, by cached tokens.
 PAST_END = tuple(
     (((TILE, cached),) * 16, tiles) for tiles in (1, 11, 21, 41) for cached in (0, 1024)
+)
+#: Every launch the attention costs are fitted on.
+LAUNCHES = (
+    *(((prompt,), 0) for prompt in PROMPTS),
+    *((((1, 0),) * n, 0) for n in RETURNING),
+    *PAST_END,
 )
 #: The model whose layer's products `products` launches, and its KV cache's block.
 MODEL, BLOCK = "Qwen3ForCausalLM", 16
@@ -98,8 +116,11 @@ def attention_costs(
     return dict(zip(Operators.COSTS, (*map(float, costs), float(returning))))
 
 
-def timed(calls: Mapping[object, Callable], passes: int) -> dict[object, list[float]]:
-    """Each of `calls`' seconds in every pass, by its key."""
+def timed(
+    calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
+) -> dict[object, list[float]]:
+    """Each of `calls`' seconds in every pass, by its key; where `ahead` is given, of
+    its kernels back to back, launched while the card still runs `ahead`."""
     import torch
 
     stops = node.KFD / "proc" / node.kfd_pid()
@@ -111,13 +132,21 @@ def timed(calls: Mapping[object, Callable], passes: int) -> dict[object, list[fl
         while True:
             before = stopped()
             start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+            if ahead:
+                ahead()
             start.record()
             call()
             end.record()
+            behind = not (ahead and start.query())
             end.synchronize()
-            if stopped() == before:
+            if behind and stopped() == before:
                 return start.elapsed_time(end) / 1e3
-            print("a launch KFD stopped the queues of is dropped", flush=True)
+            why = (
+                "KFD stopped the queues of"
+                if behind
+                else "that outlasted the kernel ahead"
+            )
+            print(f"a launch {why} is dropped", flush=True)
 
     out, order = collections.defaultdict(list), list(calls)
     for key in order[:3]:  # the kernels' first launches, which compile them
@@ -163,9 +192,10 @@ def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable
     return launch
 
 
-def products(config: Mapping, rows: int) -> Callable[[int], None]:
+def products(config: Mapping, rows: int, step: bool = False) -> Callable[[int], None]:
     """What launches the four matrix products of a layer of `config` over a number
-    of rows, to `rows`."""
+    of rows, to `rows`; with `step`, every layer's and the head's, by the function
+    vLLM's layers call, which picks the kernel by the rows and the weight."""
     import torch
 
     hidden, inner = config["hidden_size"], config["intermediate_size"]
@@ -181,11 +211,18 @@ def products(config: Mapping, rows: int) -> Callable[[int], None]:
             (hidden, inner),
         )
     ]
+    product = torch.nn.functional.linear
+    if step:
+        from vllm.model_executor.layers.utils import rocm_unquantized_gemm_impl
+
+        product = rocm_unquantized_gemm_impl
+        weights *= config["num_hidden_layers"]
+        weights.append(torch.randn(config["vocab_size"], hidden, **half))
     x = {w.shape[1]: torch.randn(rows, w.shape[1], **half) for w in weights}
 
     def launch(n):
         for w in weights:
-            torch.nn.functional.linear(x[w.shape[1]][:n], w)
+            product(x[w.shape[1]][:n], w)
 
     return launch
 
@@ -217,20 +254,21 @@ def main(argv=None) -> None:
     layers, heads = config["num_hidden_layers"], config["num_attention_heads"]
     began = time.monotonic()
 
-    def median(calls, passes):
-        return {k: statistics.median(s) for k, s in timed(calls, passes).items()}
+    def median(*timing):
+        return {k: statistics.median(s) for k, s in timed(*timing).items()}
 
     with torch.inference_mode():
         launch = attention(config)
-        launches = [((prompt,), 0) for prompt in PROMPTS]
-        launches += [(((1, 0),) * n, 0) for n in RETURNING]
-        launches += PAST_END
-        took = median({at: launch(at) for at in launches}, ATTENTION_PASSES)
+        took = median({at: launch(at) for at in LAUNCHES}, ATTENTION_PASSES)
         costs = attention_costs(took, heads, tuple(units.values()))
         print(f"attention costs {json.dumps(costs)}", flush=True)
         product = products(config, args.rows)
         calls = {n: partial(product, n) for n in range(1, args.rows + 1)}
         by_rows = median(calls, PRODUCT_PASSES)
+        step = products(config, DECODE_ROWS, step=True)
+        steps = {n: partial(step, n) for n in range(1, DECODE_ROWS + 1)}
+        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
+        decoding = median(steps, DECODE_PASSES, partial(torch.mm, long, long))
     measure._quiet(args.gpu, "after the launches")
     key = {
         "engine": "vllm",
@@ -245,11 +283,21 @@ def main(argv=None) -> None:
     }
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
     operators["products_s"] = [by_rows[n] for n in calls]
-    Operators(operators)  # refuses what no law could hold
+    operators["decode"] = {
+        "kv_heads": config["num_key_value_heads"],
+        "engines": units["dies"] * units["engines"],
+        "products_s": [decoding[n] for n in steps],
+    }
+    Operators(operators)  # these refuse what no law could hold
+    DecodeOperators(operators["decode"])
     held = {
         "key": key,
         "node": {"host": args.host, "cards": [card]},
-        "passes": {"attention": ATTENTION_PASSES, "products": PRODUCT_PASSES},
+        "passes": {
+            "attention": ATTENTION_PASSES,
+            "products": PRODUCT_PASSES,
+            "decode": DECODE_PASSES,
+        },
         "seconds": time.monotonic() - began,
         "launches": [[*at, s] for at, s in took.items()],
         "operators": operators,

@@ -252,7 +252,11 @@ mixed form, for the steps of an engine that runs eagerly and batches prefill and
 decode rows in one. Its prefill vector is fitted on prefill and mixed steps
 together, its attention and matrix products given by `fit`'s `operators` option
 and the rest by the rows, its decode steps in two vectors by their row count
-(`decode_key`), and each vector on steps one side of `LONG_CONTEXT`. No step is
+(`decode_key`), their matrix products given by its `decode`, and each vector on steps
+one side of `LONG_CONTEXT`. A decode vector whose steps leave a column tied to the
+others (`TIED_VIF`) is not fitted: they must hold two row counts or more, and rows of
+unlike contexts at several counts, so that the longest and the busiest engine's
+context vary apart from the sum. No step is
 dropped as an outlier, nor so called warm: where nearly every step has one row,
 those of more are the outliers. It takes no other option and no drafted sample.
 
@@ -387,6 +391,7 @@ from compass.pricing.step.step_linear import (
     EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
     EAGER_DECODE,
     EAGER_DUMMY,
+    EAGER_GIVEN,
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
@@ -405,6 +410,7 @@ from compass.pricing.step.step_linear import (
     PROPOSE_EXTRA,
     ROUTING,
     SPREAD_COLUMNS,
+    DecodeOperators,
     Operators,
     cached_seqs,
     cold_peer_rows,
@@ -434,6 +440,9 @@ FORMS = ("base", "history", "shared", "cached_seqs")
 #: The form of an engine whose steps mix prefill and decode rows; not one of
 #: `FORMS`, which the command fits ATOM's records in.
 MIXED_FORM = "mixed"
+#: The variance inflation factor past which its decode vector's column is tied to the
+#: others: under a hundredth of its spread is its own, about a step's own scatter.
+TIED_VIF = 1e4
 #: Scaled MADs past which a step's relative residual drops it (`_solve`).
 #: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
 #: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
@@ -1026,8 +1035,13 @@ def _columns(options, draft: bool = False) -> dict:
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
         "short": options.get("prefill_short") or None,
         "short_hinge": options.get("short_hinge"),
-        "operators": (
-            Operators(options["operators"]) if options.get("operators") else None
+        **(
+            {
+                "operators": Operators(options["operators"]),
+                "decode": DecodeOperators(options["operators"].get("decode")),
+            }
+            if options.get("operators")
+            else {}
         ),
     }
     short = cols["short"]
@@ -1340,7 +1354,10 @@ def _features(
                 key = decode_key(view.graph_rows, route, n)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if form == MIXED_FORM:
-                    counts = (1, n, sum_context(view.decode))
+                    # Without `operators`, as `_prefill_counts` has it.
+                    counts = (
+                        counts[:2] if not cols else cols["decode"].counts(view.decode)
+                    )
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
                 if cols and cols.get("padded"):
@@ -4020,18 +4037,18 @@ def _mixed_sides(samples, options, draft: bool) -> dict[str, bool]:
     """Per vector of the mixed form (`_vector_of`), whether the steps of `samples`
     it is fitted on hold a row past `LONG_CONTEXT`, which the vector states as
     its `long_context`; refused where some do and some do not, as they ran two
-    attention kernels, and with an option or a draft the form does not take, or a
-    prefill row and no `operators`."""
+    attention kernels, and with an option or a draft the form does not take, or no
+    `operators`."""
     taken = ("form", "dp", "operators")
     other = [k for k, v in (options or {}).items() if v and k not in taken]
     if _options(options)[1] > 1 or draft or any(_drafted(s) for s in samples):
         other.append("a data-parallel group or a draft")
     if other:
         raise ValueError(f"the mixed form does not take {', '.join(other)}")
-    if not options.get("operators") and any(s.view.prefill for s in samples):
+    if not options.get("operators"):
         raise ValueError(
-            "the mixed form prices a step with a prompt from its attention and matrix "
-            "products timed alone, and no operators are given"
+            "the mixed form prices a step from its attention and matrix products timed "
+            "alone, and no operators are given"
         )
     sides = {}
     for s in samples:
@@ -4074,7 +4091,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
     (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what its
-    prefill vector states under that name (`step_linear.Operators`).
+    prefill vector states under that name (`step_linear.Operators`), and their
+    `decode` what its decode vectors state (`step_linear.DecodeOperators`).
     """
     from scipy.spatial import QhullError
 
@@ -4288,7 +4306,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 given=len(GIVEN) if form == MIXED_FORM else 0,
             )
         else:
-            solved = _fit_steps(steps, names, lambda r: r[2], drops=form != MIXED_FORM)
+            solved = _fit_steps(
+                steps,
+                names,
+                lambda r: r[2],
+                drops=form != MIXED_FORM,
+                given=len(EAGER_GIVEN) if form == MIXED_FORM else 0,
+            )
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
         if key and _key_rung(key) is not None:
@@ -4360,6 +4384,14 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     for r, keep in zip(members, kept)
                     if keep
                 ]
+                if form == MIXED_FORM and k != "prefill":
+                    free = [f for f in features if f not in EAGER_GIVEN]
+                    vif = _vif([p[: len(free)] for p in points], free, free[1:])
+                    if tied := [f for f in free[1:] if not vif.get(f, 1e9) < TIED_VIF]:
+                        raise ValueError(
+                            f"its steps' {', '.join(tied)} do not vary apart from its "
+                            "other columns"
+                        )
                 axes = list(hull_axes(features))
                 hull = _hull(
                     np.array(points, dtype=np.float64)[:, axes],
@@ -4383,6 +4415,9 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             }
             if sides:
                 vector["long_context"] = sides[k if k == "prefill" else f"decode {k}"]
+                vector["operators"] = options["operators"]
+                if k != "prefill":
+                    vector["operators"] = options["operators"]["decode"]
             if max(map(len, steps)) > 1:
                 vector["fit"]["all_rows"] = solved["all_rows"]
                 vector["fit"]["passes"] = solved["passes"]
@@ -4398,8 +4433,6 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             if rowmod_vif:
                 vector["fit"]["rowmod_vif"] = rowmod_vif
             if k == "prefill":
-                if form == MIXED_FORM:
-                    vector["operators"] = options["operators"]
                 if blend is not None:
                     vector["fit"]["phase_max"] = blend
                 if buckets:

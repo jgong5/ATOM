@@ -135,13 +135,24 @@ mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device sec
 Its prefill vector holds `operators`: the costs of an attention launch's work groups and
 a layer's matrix products' seconds at each row count, each timed alone on the card. The
 law prices a step with a prompt from them, by its requests, and fits the rest of the step
-from recorded ones. A law whose prefill vector states no `operators` is refused, as is a
-step of more rows than they were timed at. The three runs that make the laws, in the
-image they are for:
+from recorded ones. A decode vector, one for up to 5 requests and one for more, holds
+`operators` of its own: the seconds of all the matrix products of a step at each request
+count, launched back to back, and the counts that deal attention's work groups out. Its
+fitted terms are the step, its requests, and what bounds the one attention launch: the
+summed context, the busiest engine's, and the requests times the longest context, the work
+groups launched. A law with a vector that states no `operators` is refused, as is a step of
+more rows than they were timed at. The three runs that make the laws, in the image they
+are for:
 
     python -m compass.engines.vllm.record --gpu G --host H --image DIGEST --out DIR -- MODEL ...
     python -m compass.engines.vllm.operators --gpu G --host H --image DIGEST --model MODEL --out FILE
     python -m compass.engines.vllm.fit DIR ... --operators FILE --out LAWS
+
+The recorded serve's request count, longest and mean context must vary apart: steps of
+several request counts to 5 and past it, one or two requests with a long context among
+short ones, at more than one place in the batch, and all of one length. Where a column
+follows the others over a vector's steps, `fit` names it under `unfitted` and gives the
+law no such vector, so a run that needs it ends.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A

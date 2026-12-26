@@ -26,7 +26,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
-from compass.pricing.step.step_linear import Operators, hull_axes
+from compass.pricing.step.step_linear import EAGER_DECODE, Operators, hull_axes
 
 
 def _vector(**coefficients):
@@ -52,7 +52,13 @@ DEVICE = {
             "products_s": [0.005 * rows for rows in range(1, 101)],
         }
     },
-    "decode": {"eager": _vector(step=0.5, rows=0.1, context=0.0)},
+    "decode": {
+        "eager": _vector(
+            **dict.fromkeys(EAGER_DECODE, 0.0)
+            | {"step": 0.4, "rows": 0.1, "products": 1}
+        )
+        | {"operators": {"kv_heads": 1, "engines": 1, "products_s": [0.1, 0.1]}}
+    },
 }
 #: Seconds on the step, its tokens and its rows.
 SEGMENTS = {

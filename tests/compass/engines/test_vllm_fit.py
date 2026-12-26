@@ -25,12 +25,14 @@ from compass.cost.shape import BatchView, RequestShape
 from compass.engines.vllm import fit
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step.step_labels import Sample
-from compass.pricing.step.step_linear import Operators
+from compass.pricing.step.step_linear import EAGER_DECODE, DecodeOperators, Operators
 
 #: Device seconds per unit of each feature, by vector.
 PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
-NARROW = {"step": 6e-3, "rows": 1.2e-3, "context": 5e-8}
-WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8}
+NARROW = {"step": 5e-3, "rows": 1.2e-3, "context": 2e-8, "engine_context": 1e-8}
+NARROW |= {"launched_context": 1e-8, "products": 1}
+WIDE = {"step": 6e-3, "rows": 4e-5, "context": 4e-8, "engine_context": 1e-8}
+WIDE |= {"launched_context": 1e-8, "products": 1}
 #: One layer on a card that runs one attention group at a time, each in 10 us.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1),
@@ -38,6 +40,11 @@ OPERATORS = {
     | {"launch": 1e-3}
     | dict.fromkeys(("group", "past_end_group", "returning_group"), 1e-5),
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
+    "decode": {
+        "kv_heads": 1,
+        "engines": 4,
+        "products_s": [1e-3 + 1e-3 * (rows // 8) for rows in range(1, 17)],
+    },
 }
 #: Host seconds per step, token and row, by kind and segment. A decode's rows are its
 #: tokens, so its fit gives the rows nothing.
@@ -57,13 +64,16 @@ LONG = {41, 42, 43}  # steps past the bound of vLLM's paged attention kernel
 
 
 def _device_s(rows):
-    """The price of a step of `rows`, (tokens, context), worked apart from the
-    law's own counts."""
+    """The price of a step of `rows`, (tokens, context), a prompt's worked apart from
+    the law's own counts."""
     longest, tokens = max(q for q, _ in rows), sum(q for q, _ in rows)
-    x, law = (1, len(rows), sum(c for _, c in rows)), NARROW if len(rows) <= 5 else WIDE
+    decode = [RequestShape(1, c, decode=True) for _, c in rows]
+    law = NARROW if len(rows) <= 5 else WIDE
     if longest > 1:
         groups = -(-longest // 128) * len(rows)
         x, law = (1, tokens, 1e-3 + 1e-5 * groups, 2e-7 * tokens), PREFILL
+    else:
+        x = DecodeOperators(OPERATORS["decode"]).counts(decode)
     return float(np.dot(x, list(law.values())))
 
 
@@ -130,10 +140,9 @@ def _operators(record, key=(), cards=({"bus": "0", "core_mhz": 1400.0},)):
     return ["--operators", str(record / "operators.json")]
 
 
-def _fit(record, capsys, operators=True):
+def _fit(record, capsys):
     """Both laws of `record`, what the fit prints, and the rows of its tables."""
-    given = _operators(record) if operators else []
-    fit.main([str(record), "--out", str(record / "laws"), *given])
+    fit.main([str(record), "--out", str(record / "laws"), *_operators(record)])
     law = json.loads((record / "laws/step_linear.json").read_text())
     host = json.loads((record / "laws/host.json").read_text())
     printed = capsys.readouterr().out
@@ -196,17 +205,18 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
 
 def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     # A few percent off the line, as the rows of a real serve are.
-    off = {0: 1.04, 15: 0.96, 30: 0.96, 45: 1.04}
-    record = serve(60, lone=True, off=off)
-    law, host, printed, rows = _fit(record, capsys, operators=False)
+    off = {0: 1.04, 15: 0.96, 30: 0.96, 45: 1.04, 60: 0.96, 75: 1.04, 90: 1.04}
+    record = serve(120, lone=True, off=off)
+    law, host, printed, rows = _fit(record, capsys)
     eager = law["decode"]["eager"]
-    assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (19, 0)
-    assert eager["coefficients"]["rows"] == pytest.approx(NARROW["rows"], rel=0.2)
-    assert "eager, 19 steps for 3 coefficients:" in printed
+    assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (39, 0)
+    ((*_, furthest, price),) = _steps(rows, furthest=True)
+    assert price == pytest.approx(furthest, rel=0.05)
+    assert "eager, 39 steps for 6 coefficients:" in printed
     # The other spans' law, not the one written, gives the cut step's held-out error.
     ((why, _, _, ms, price),) = _steps(rows)
     (error,) = [float(r[2].rstrip("%")) for r in rows if r[:2] == [why, "1"]]
-    assert error == pytest.approx(100 * (price / ms - 1), abs=5)
+    assert error == pytest.approx(100 * (price / ms - 1), abs=10)
     assert error != pytest.approx(100 * (price / ms - 1), abs=0.1)
     # A serve of decodes alone states no host law of prefills.
     assert set(host["laws"]) == {"decode"}
@@ -270,7 +280,8 @@ def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
         shutil.copy(record / name, other)
     (other / file).write_text((other / file).read_text().replace(*change))
     with pytest.raises(ValueError, match=message):
-        fit.main([str(record), str(other), "--out", str(record / "laws")])
+        argv = [str(record), str(other), "--out", str(record / "laws")]
+        fit.main(argv + _operators(record))
     assert not (record / "laws").exists()
 
 
@@ -307,7 +318,7 @@ def test_an_input_that_gives_no_law_is_refused_by_name(serve, capsys):
         ([str(record), "--out", out], "no free step's E"),
     ):
         with pytest.raises(SystemExit):
-            fit.main(argv)
+            fit.main(argv + _operators(record))
         assert message in capsys.readouterr().err
 
 
@@ -332,8 +343,11 @@ def test_a_step_no_law_can_take_is_refused(told, message):
 
 
 def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival():
-    hull = {"equal": {"rows": 1, "context": 9}, "facets": []}
-    vector = {"coefficients": {"step": 6.0, "rows": 0.0, "context": 0.0}, "hull": hull}
+    vector = {
+        "coefficients": dict.fromkeys(EAGER_DECODE, 0) | {"step": 5, "products": 1}
+    }
+    vector["hull"] = {"equal": {}, "facets": [[0.0] * 4 + [-1.0]]}
+    vector["operators"] = {"kv_heads": 1, "engines": 1, "products_s": [1.0]}
     law = {"provenance": "by hand", "form": "mixed"}
     law["decode"] = {"eager": {**vector, "long_context": False}}
     host = {"decode": {"E": (3, 0, 0), "W_launch": (20, 0, 0), "W_post": (1, 0, 0)}}

@@ -1067,7 +1067,7 @@ are reused. A step is priced by the kernels it runs, read in v0.35.0's
 |---|---|---|
 | Prefill rows only | prompt attention, the body over all tokens, and paged attention, which finds no row to compute | ATOM's prefill vector: 1, tokens, Σ N_Q², Σ N_Q·cached |
 | Mixed | the same, paged attention computing the decode rows | the same with every row's token in `tokens`, plus the decode rows and their Σ context |
-| Decode rows only | paged attention, the body on `wvSplitK` for up to 5 rows | 1, rows, Σ context; one vector for up to 5 rows, one for more |
+| Decode rows only | paged attention, the body on `wvSplitK` for up to 5 rows | 1, rows, Σ context, the busiest engine's context, rows × longest context, and the body's and head's products timed back to back at that row count; one vector for up to 5 rows, one for more |
 
 So a mixed step is priced whole by one vector, fitted on prefill and mixed steps together.
 Adding a prefill price to a decode price would count the body's fixed cost twice, and would
