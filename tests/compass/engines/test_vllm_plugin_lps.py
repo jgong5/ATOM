@@ -116,7 +116,7 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
 
             def _verify_args(self):
                 if self.num_logprobs == -2:
-                    raise ValueError("vLLM's own check")
+                    raise RuntimeError("got -2")
 
         asks = lambda: SamplingParams(logprobs=0)
     else:
@@ -159,7 +159,8 @@ def test_the_api_server_refuses_a_beam_search_and_a_step_laws_logprobs(monkeypat
         mixin().beam_search(prompt=None, request_id="r", params=None)
     with pytest.raises(ValueError, match="^logprobs: "):
         asks()
-    with pytest.raises(ValueError, match="^(?!logprobs: )"):
+    # vLLM's own check still comes first; its error is no ValueError.
+    with pytest.raises(Exception, match="got -2"):
         SamplingParams(logprobs=-2)
     SamplingParams()
 
