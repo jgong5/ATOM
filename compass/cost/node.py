@@ -502,18 +502,41 @@ def _stop_signals():
 
 
 @contextmanager
-def sigterm_raises(prog: str):
+def sigterm_raises(prog: str, stopping=None):
     """Under it, SIGTERM raises a SystemExit naming `prog` and the signal, so
-    a start waited for (`launched`) is ended, as on Ctrl-C."""
+    a start waited for (`launched`) is ended, as on Ctrl-C, and sets the event
+    `stopping`, where given, as Ctrl-C does. Either says on stderr that any
+    later one is ignored."""
 
     def stop(signum, frame):
+        # GNU timeout signals the command, then its process group: a repeat
+        # must not cut the stop short. Not SIG_IGN, which a process started
+        # after would inherit.
+        for s in was:
+            signal.signal(s, lambda *_: None)
+        if stopping:
+            stopping.set()
+        said = (
+            f"{prog}: signal {signum}: stopping the servers it started, each "
+            f"killed if still up after {START_S // 60} minutes; a second SIGINT or "
+            "SIGTERM is ignored, and a SIGKILL leaves them running\n"
+        )
+        with suppress(OSError):  # a stderr whose reader left
+            os.write(2, said.encode())
+        if signum == signal.SIGINT:
+            raise KeyboardInterrupt
         raise SystemExit(f"{prog}: stopped by signal {signum}")
 
-    was = signal.signal(signal.SIGTERM, stop)
+    was = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
+    if was[signal.SIGINT] == signal.SIG_IGN:  # a script's background job
+        del was[signal.SIGINT]
     try:
+        for s in was:
+            signal.signal(s, stop)
         yield
     finally:
-        signal.signal(signal.SIGTERM, was)
+        for s, handler in was.items():
+            signal.signal(s, handler)
 
 
 def _stop(group: int, kfd=None, written=None) -> None:

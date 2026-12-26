@@ -314,7 +314,8 @@ it has ended, so the simulation prints nothing until its last point ends:
    makes what each coverage report lacks. Nothing is recommended.
 
 Ctrl-C stops every point; a finished point keeps its run, and the next search
-takes up the rest.
+takes up the rest. A second Ctrl-C is ignored while they stop: a server still up
+30 minutes after the first is killed.
 
 ### Each candidate's state
 
