@@ -3,10 +3,12 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """The memory readings' key of an SGLang server, a rank's readings off the run
 file's entry at that key, and the free device memory SGLang reads before and
-after its model load, off the rank's device readings. It imports no SGLang
-module."""
+after its model load, off the rank's device readings, and the environment
+a run stands for. It imports no SGLang module."""
 
 import json
+import os
+import re
 
 import msgspec
 
@@ -98,6 +100,63 @@ IDLE = frozenset(
     )
     for name in names.split()
 )
+#: The variables SGLang's ROCm image sets to 1 that move a kernel or device memory.
+IMAGE_ON = {
+    "HIP_FORCE_DEV_KERNARG",
+    "HSA_NO_SCRATCH_RECLAIM",
+    "SGLANG_MOE_PADDING",
+    "SGLANG_ROCM_FUSED_DECODE_MLA",
+    "SGLANG_USE_AITER",
+}
+#: The variables SGLang and AITER read outside SGLang's registry, as a pattern, and
+#: the spellings of SGLang's defaults; one not here has to be unset.
+READ = "SGLANG_|ROCM_QUICK_REDUCE_|AITER_|CU_NUM$|GPU_ARCHS$"
+DEFAULTS = {
+    "ROCM_QUICK_REDUCE_CAST_BF16_TO_FP16": ("1",),
+    "ROCM_QUICK_REDUCE_MAX_SIZE_BYTES_MB": ("0",),
+    "ROCM_QUICK_REDUCE_QUANTIZATION": ("none",),
+    "SGLANG_AITER_FP8_PREFILL_ATTN": ("1", "true"),
+    "SGLANG_DISABLE_AITER_GREEDY_SAMPLE": ("0", "false"),
+    "SGLANG_DISABLE_FUSED_AR_QUANT": ("0", "false"),
+    "SGLANG_USE_AITER_AR": ("1", "true"),
+}
+#: The variables, less a leading `SGLANG_`, that move neither, each group with why.
+IDLE_ENV = """
+    # Settings a run simulates, or refuses by a check of their own.
+    RUST_SERVER DISAGGREGATION_.* DISAGG_PREFILL_.* ENABLE_DISAGG_.* SCHEDULER_.*
+    PREFILL_DELAYER_.* .*NEW_TOKEN.* RETRACT_DECODE_STEPS REQ_.*_TIMEOUT
+    # Set by the adapter, or by SGLang off its arguments, which the key states.
+    ENABLE_HEALTH_ENDPOINT_GENERATION LOAD_SNAPSHOT_USE_ZMQ ROPE_CACHE_FP32 RUN_ID
+    ENABLE_TORCH_COMPILE ENABLE_DETERMINISTIC_INFERENCE SYMM_MEM_PREALLOC_GB_SIZE
+    # The server's text and HTTP side.
+    ALLOW_OVERWRITE_LONGER_CONTEXT_LEN .*_KEEP_ALIVE WARMUP_TIMEOUT UVICORN_.*
+    ENABLE_REQUEST_.* .*TOKENIZER.* GRAMMAR_.* TOOL_.* .*_API_KEY MAX_THINK_TOKENS
+    # Logs, traces and profiles.
+    (JIT_)?LOG_.* LOGGING_.* OTLP_.* TRACE_(ASYNC.*|LEVEL) PROFILE_.* .*_DIR
+    # The host's addresses, cores and packages, and how the image was built.
+    (.*_)?(PORT|IP)(_BASE)? LOCAL_IP_NIC GRPC_.* ZMQ_.* .*(AFFINITY|NUMA_BIND.*)
+    PLUGINS HF_HUB_.* USE_MODELSCOPE IS_IN_CI.* DISABLE_CUDNN_CHECK USE_ROCM700A
+    AITER_(COMMIT.*|LOG_.*|USE_SYSTEM_TRITON)
+"""
+
+
+def environment(envs) -> list[str]:
+    """The variables that may move a step's kernels, or the memory held before the
+    pool is sized, off the image's, by name; `envs` is SGLang's registry."""
+    moved = []
+    for name, field in vars(type(envs)).items():
+        if hasattr(field, "default"):
+            at_start = name in IMAGE_ON or field._resolve_default()
+            if field.get() != at_start:
+                moved.append(name)
+    for name in {*IMAGE_ON, *os.environ} - {*vars(type(envs))}:
+        at_start = ("1",) if name in IMAGE_ON else DEFAULTS.get(name, ())
+        if (name in IMAGE_ON or re.match(READ, name)) and (
+            os.environ.get(name, "").lower() not in at_start
+        ):
+            moved.append(name)
+    idle = "|".join(re.sub("#.*", "", IDLE_ENV).split())
+    return sorted(n for n in moved if not re.fullmatch(f"(SGLANG_)?({idle})", n))
 
 
 def key(server_args, platform: dict) -> Key:

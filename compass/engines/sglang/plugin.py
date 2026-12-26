@@ -270,10 +270,11 @@ def check_server(run: dict, server_args) -> None:
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
     from compass.cost.registry import priced_key
-    from compass.engines.sglang.memory import rank_readings
+    from compass.engines.sglang.memory import environment, rank_readings
     from compass.pricing.step.tokenizer import stated_term
 
-    p, mode = get_parallel(), get_disagg().disaggregation_mode
+    p, serving = get_parallel(), get_serving()
+    mode = get_disagg().disaggregation_mode
     if (mode in SIDES) != (ROUTER_S in run):
         raise ValueError(
             f"--disaggregation-mode {mode}: the run file states "
@@ -285,16 +286,27 @@ def check_server(run: dict, server_args) -> None:
             )
         )
     drafter = get_spec().speculative_algorithm
+    tokenizers = serving.tokenizer_worker_num
+    detokenizers = serving.detokenizer_worker_num
     for flag, value, on in (
         ("--pp-size", p.pp_size, p.pp_size != 1),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
+        ("--tokenizer-worker-num", tokenizers, tokenizers != 1),
+        ("--detokenizer-worker-num", detokenizers, detokenizers != 1),
     ):
         if on:
             raise ValueError(
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
-                "pipeline stage, with no attention DP and no drafter"
+                "pipeline stage, with no attention DP and no drafter, behind one "
+                "tokenizer and one detokenizer process"
             )
+    if moved := environment(envs):
+        raise ValueError(
+            f"{', '.join(moved)}: not at the value SGLang's ROCm image starts with, "
+            "which may change the kernels a step runs or the memory held before the "
+            "KV pool is sized, and the run prices that value alone; start SGLang at it"
+        )
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "
@@ -316,14 +328,14 @@ def check_server(run: dict, server_args) -> None:
         )
     if dp > 1:
         topology.check_dispatch(run, p.load_balance_method, side)
-    if not get_serving().skip_server_warmup:
+    if not serving.skip_server_warmup:
         raise ValueError(
             "the server's warmup request is no request of the run's traffic, "
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
     if stated_term(run, TOKENIZER_KINDS, "SGLang") is not None:
-        _check_tokenizer(run, get_serving())
+        _check_tokenizer(run, serving)
     if loop.send_floor_on():
         _no_send_floor()
     if run.get("on_refusal", "mark") != "abort":
