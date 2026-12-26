@@ -432,6 +432,59 @@ def test_once_a_point_meets_the_walk_descends_from_the_least_meeting_level(
     assert [t.why for t in after] == why
 
 
+#: At c = 1, three pairs at each level from 2 to 8 GPUs, one deployment a pair,
+#: each stable, the estimate falling as the level rises: the estimate's three
+#: are level 2's.
+LEVELS_2_TO_8 = {
+    f"TP1-TP{g - 1}-{k}": {(1, 1): ((0.1, 0.1, 0.1, 0.1), 100.0 - 10 * g - k)}
+    for g in range(2, 9)
+    for k in range(3)
+}
+
+
+def _levels_walked(meets) -> size.Cell:
+    """`LEVELS_2_TO_8`'s cell on one node walked to its end, a deployment
+    meeting the SLO where `meets` holds for its GPUs."""
+    cell = _cell(LEVELS_2_TO_8, _lanes(1), ONE_NODE, margins=_margins())
+    outcomes = {}
+    while taken := cell.plan(outcomes):
+        outcomes |= {k: (meets(cell.row(k).gpus), 1.0) for k in _keys(taken)}
+    return cell
+
+
+def _levels(cell: size.Cell) -> list:
+    """Each round's levels."""
+    return [{cell.row(k).gpus for k in _keys(r)} for r in cell.rounds]
+
+
+def test_while_none_meets_the_climb_skips_levels_so_the_largest_comes_within_12():
+    # Six open levels above level 2 and three rounds left: each round climbs
+    # two levels, so level 8 comes with the last; 3, 5 and 7 are skipped.
+    cell = _levels_walked(lambda gpus: False)
+
+    assert cell.levels == [2, 3, 4, 5, 6, 7, 8]
+    assert _levels(cell) == [{2}, {4}, {6}, {8}]
+    assert len(cell.planned()) == size.CELL_POINTS
+    assert [r[0].why for r in cell.rounds[1:]] == [
+        "level 4, the climb: 6 open levels above level 2, 3 rounds left, tries D TP3 x1",
+        "level 6, the climb: 4 open levels above level 4, 2 rounds left, tries D TP5 x1",
+        "level 8, the climb: 2 open levels above level 6, 1 round left, tries D TP7 x1",
+    ]
+
+
+def test_once_a_point_meets_the_descent_takes_the_greatest_open_level_below_it():
+    # The climb meets at level 6, with levels 3 and 5 open below it: the
+    # descent takes level 5, the greater, with the last round.
+    cell = _levels_walked(lambda gpus: gpus == 6)
+
+    assert _levels(cell) == [{2}, {4}, {6}, {5}]
+    assert [t.why for t in cell.rounds[3]] == [
+        "level 5, the descent below level 6, the least meeting, tries D TP4 x1",
+        "level 5, the descent below level 6, the least meeting",
+        "level 5, the descent below level 6, the least meeting",
+    ]
+
+
 #: One pair whose 12-GPU deployments alone are stable.
 TWELVE = {
     "DEP2-DEP4-mtp": {
