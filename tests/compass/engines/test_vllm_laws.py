@@ -291,3 +291,13 @@ def test_a_step_kind_the_step_law_has_no_vector_for_ends_the_run(
     worker.lens = {"a": 100, "b": 50}
     with pytest.raises(error, match=message):
         worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
+
+
+def test_a_refused_step_leaves_no_earlier_steps_output(load):
+    worker = load(lambda run: run["step_linear"]["decode"].pop("eager"))
+    worker.lens["b"] = 50
+    worker.execute_model(NS(**vars(PREFILL), total_num_scheduled_tokens=1))
+    assert worker.sample_tokens(None) is not None
+    with pytest.raises(CostRefused):
+        worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))
+    assert worker.sample_tokens(None) is None

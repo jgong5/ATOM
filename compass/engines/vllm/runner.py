@@ -331,6 +331,8 @@ class Worker(WorkerBase):
 
     def execute_model(self, scheduler_output):
         """Price the step; its output is `sample_tokens`'."""
+        # vLLM's multiprocess executor raises a refusal once `sample_tokens` gives None.
+        self.step = None
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
         for new in scheduler_output.scheduled_new_reqs:
