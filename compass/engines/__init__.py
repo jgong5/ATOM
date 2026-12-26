@@ -108,10 +108,10 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     never a model class, so it imports no engine module: a dense decoder's
     embedding, linears, norms, rotary embedding, attention, gated activation
     and LM head. ``attention(layer)`` reads an attention layer's head counts
-    and head size and its KV cache's torch dtype, or None where it slides a
-    window. A container descends; a leaf of a class it does not match is one
-    ``unclassified`` `Module` a type, which the runner refuses the run by,
-    naming its class."""
+    and head size, its KV cache's torch dtype and, where it is not `attention`,
+    its `Module` kind, or None where it runs what no kind prices. A container
+    descends; a leaf of a class it does not match is one ``unclassified``
+    `Module` a type, which the runner refuses the run by, naming its class."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
@@ -176,9 +176,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     if _is(module, types.rotary):
         return Module(name, "rotary", (module.rotary_dim,))
     if _is(module, types.attention):
-        read = attention(module)
-        kv = read and _fmt(read[1])
-        return Module(name, "attention", read[0], kv) if kv else None
+        dims, dtype, *kind = attention(module) or ((), None)
+        kv = _fmt(dtype)
+        return Module(name, *kind or ["attention"], dims, kv) if kv else None
     if _is(module, *types.acts):
         down = (
             [c for c in parent.children() if _is(c, types.row)]

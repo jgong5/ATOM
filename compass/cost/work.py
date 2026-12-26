@@ -302,7 +302,8 @@ class Module:
     (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
-    `mla_attention`
+    `latent_attention` (heads, KV heads, latent, rope: MLA's latent kernel on
+    prefill and decode rows alike), `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
     `ranks`, the heads its decode kernel runs for the group and, where it runs
@@ -453,6 +454,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _block_attention(m, view.requests)
     if m.kind == "markov":
         return _markov(m, tokens)
+    if m.kind == "latent_attention":
+        return _latent(m, view.requests, d[0])
     if m.kind == "mla_attention":
         return _mla_attention(m, view)
     if m.kind == "mla_up":
