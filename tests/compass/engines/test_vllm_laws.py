@@ -52,9 +52,7 @@ DEVICE = {
             "products_s": [0.005 * rows for rows in range(1, 101)],
         }
     },
-    "decode": {
-        "eager": _vector(step=0.5, rows=0.1, engine_context=0.0) | {"grid": [1, 1]}
-    },
+    "decode": {"eager": _vector(step=0.5, rows=0.1, context=0.0)},
 }
 #: Seconds on the step, its tokens and its rows.
 SEGMENTS = {

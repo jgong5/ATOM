@@ -5554,31 +5554,6 @@
    "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/operators.py::main::threading.Thread(target=watch, daemon=True)::thread_start#0",
-   "file": "compass/engines/vllm/operators.py",
-   "symbol": "main",
-   "call": "threading.Thread",
-   "expr": "threading.Thread(target=watch, daemon=True)",
-   "shape": "thread_start",
-   "peer": "none",
-   "lp": "none",
-   "why": "the operators' command samples the card's core clock beside its launches",
-   "mechanism": "K9",
-   "mechanism_why": "starting a thread cannot park; in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
-  },
-  {
-   "id": "compass/engines/vllm/operators.py::main.watch::done.wait(1)::event_wait#0",
-   "file": "compass/engines/vllm/operators.py",
-   "symbol": "main.watch",
-   "call": "done.wait",
-   "expr": "done.wait(1)",
-   "shape": "event_wait",
-   "peer": "none",
-   "why": "the clock sampler waits a second between two samples, or for the launches' end",
-   "mechanism": "K9",
-   "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
-  },
-  {
    "id": "compass/engines/vllm/record.py::Worker._size::end.synchronize()::device_sync#0",
    "file": "compass/engines/vllm/record.py",
    "symbol": "Worker._size",

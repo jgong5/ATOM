@@ -4,11 +4,11 @@
 """Fit vLLM's step law and host law from recorded serves.
 
     python -m compass.engines.vllm.fit RECORD [RECORD ...] --out LAWS \\
-        --operators FILE
+        [--operators FILE]
 
 RECORD is a directory `compass.engines.vllm.record` wrote. FILE is what
 `compass.engines.vllm.operators` wrote on the same card and start: the seconds of
-attention and of the matrix products, and the counts of the model and card.
+attention and of the matrix products, which a record of a step with a prompt needs.
 LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
@@ -28,8 +28,7 @@ So is a step near a stop of the queues, which neither law is fitted on, a free o
 its `W_launch` and any other by its elapsed time, and each fitted vector's step
 furthest from the law, where a bad reading shows.
 
-It prints both laws, their held-out errors, the step law's by the step's requests
-too, and the free steps' elapsed time less
+It prints both laws, their held-out errors and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
 starts at a held step, whose kernels run a little longer than a free step's; no
 law corrects it, so the difference holds it.
@@ -60,8 +59,6 @@ from compass.pricing.step.step_linear import (
 )
 
 FORM = {"form": fitting.MIXED_FORM}
-#: The errors of the steps with a prompt of so many seconds or less are told apart.
-SHORT_S = 0.3
 #: What every record holds, by its first DP rank.
 FILES = ("node.json", "engine-dp0.jsonl", "worker-dp0-0.jsonl")
 HELD_OUT = (
@@ -81,10 +78,12 @@ def _fixed(node: dict) -> dict:
     return {**node, "cards": cards}
 
 
-def _form(path: Path, records: Mapping[str, dict]) -> tuple[dict, dict]:
-    """The options `fitting.fit` takes, with the operators in the file `path`,
-    and what else that file states; refused where they were timed at another
+def _form(path: Path | None, records: Mapping[str, dict]) -> tuple[dict, dict]:
+    """The options `fitting.fit` takes, with the operators in the file `path` if one
+    is named, and what else that file states; refused where they were timed at another
     start than the first of `records`, or on another node or card."""
+    if path is None:
+        return FORM, {}
     told = json_file.read_json(path)
     form = FORM | {"operators": told.pop("operators")}
     name, record = next(iter(records.items()))
@@ -191,32 +190,11 @@ def furthest(held: list[Sample], law: dict, name: str) -> str:
     return f"furthest step, its tokens, recorded and priced ms | {told}"
 
 
-def by_requests(held: list[Sample], folds: Mapping[str, dict]) -> str:
-    """A table of the relative errors, whatever their sign, of the steps of `held`
-    under the law of the other spans, by vector and the step's requests, those with a
-    prompt apart by whether they took over `SHORT_S`."""
-    errors: dict[str, dict] = {}
-    for s in (s for s in held if s.cut is None):
-        name, n = _vector(s), len(s.view.requests)
-        if name == "prefill":
-            name += f" {'over' if s.device_s > SHORT_S else 'to'} {SHORT_S} s"
-        error = abs(_priced(folds[s.provenance["run"]], s) / s.device_s - 1)
-        for count in (0, n):  # 0 is every count together
-            errors.setdefault(name, {}).setdefault(count, []).append(error)
-    lines = ["vector | requests | steps | p50 | p90 | largest"]
-    for name in sorted(errors):
-        for n, missed in sorted(errors[name].items()):
-            told = " | ".join(f"{v:.1%}" for v in np.percentile(missed, (50, 90, 100)))
-            lines.append(f"{name} | {n or 'all'} | {len(missed)} | {told}")
-    return "\n".join(lines)
-
-
-def left_out(
-    held: list[Sample], law: dict, folds: Mapping[str, dict]
-) -> tuple[list[str], dict]:
+def left_out(held: list[Sample], law: dict, form: dict) -> tuple[list[str], dict]:
     """A table of the steps of `held` that `law` is not fitted on, and the cut ones'
-    relative errors under the law of the other spans, `folds` (`fitting.held_out` has
-    the rest), by why they were cut."""
+    relative errors under the law of the other spans (`fitting.held_out` has the
+    rest), by why they were cut."""
+    folds = {run: fold for run, _, fold in fitting._fold_laws(held, form, 0)}
     lines, errors = ["left out | step | tokens | recorded | priced, ms"], {}
     for s in held:
         name = _vector(s)
@@ -321,7 +299,7 @@ def main(argv=None) -> None:
     )
     p.add_argument("records", nargs="+", type=Path, metavar="RECORD")
     p.add_argument("--out", required=True, type=Path, help="a new directory")
-    p.add_argument("--operators", required=True, type=Path, help="the operators' file")
+    p.add_argument("--operators", type=Path, help="the operators' file")
     args = p.parse_args(argv)
     if args.out.exists():
         p.error(f"--out {args.out} exists; name a new directory")
@@ -349,8 +327,7 @@ def main(argv=None) -> None:
         p.error(f"no vector of the step law is fitted: {json.dumps(law['unfitted'])}")
     fitting.mark_held_out(law, report, held, form)
     del law["figures"]  # they set a span's first slow steps aside as warm
-    folds = {run: fold for run, _, fold in fitting._fold_laws(held, form, 0)}
-    left, cut = left_out(held, law, folds)
+    left, cut = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free)
     for s in (s for s in samples if s.host and s.cut):
@@ -363,7 +340,7 @@ def main(argv=None) -> None:
             left.append(f"{why} | {_told(s, step['elapsed_s'], _priced(law, s))}")
     keys = next(iter(records.values()))["keys"]
     law |= {"vllm_key": keys[Kind.STEP_LINEAR_LAW.value], "node": node}
-    law["operators_run"] = timed
+    law |= {"operators_run": timed} if timed else {}
     law["settings"] = {name: r["settings"] for name, r in records.items()}
     whole = {k: c for k, c in host.items() if len(c) == len(SEGMENTS)}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
@@ -388,7 +365,6 @@ def main(argv=None) -> None:
             print(f"host {kind} {segment}: {json.dumps(fitted)} {json.dumps(told)}")
     print(f"\nheld out: {HELD_OUT}")
     print(fitting._table(fitting.held_out(held, form) | cut | errors))
-    print(f"\n{by_requests(held, folds)}")
     print("\nfree steps' elapsed time less the recurrence's")
     print(_elapsed_table(checked))
 

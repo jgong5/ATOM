@@ -18,7 +18,7 @@ from compass.pricing.step.step_linear import Operators, attention_s
 
 MI308X = (4, 4, 5)
 #: Near what one MI308X card's launches were fitted with, in `Operators.COSTS` order.
-COSTS = (115e-6, 13.4e-6, 12.6e-6, 13.6e-6, 0.178e-6)
+COSTS = (115e-6, 13.4e-6, 12.6e-6, 13.6e-6, 6.1e-6, 0.178e-6)
 
 
 def _among(requests, query=9000):
@@ -33,8 +33,8 @@ def test_a_requests_groups_run_on_the_engines_the_registers_named(requests):
     # for each.
     engines = 16 // math.gcd(requests, 16)
     few, many = (_among(requests, n * 128) for n in (4 * engines, 5 * engines + 1))
-    assert attention_s(few, 1, MI308X, (0, 1, 0, 0, 0)) == 1
-    assert attention_s(many, 1, MI308X, (0, 1, 0, 0, 0)) > 1
+    assert attention_s(few, 1, MI308X, (0, 1, 0, 0, 0, 0)) == 1
+    assert attention_s(many, 1, MI308X, (0, 1, 0, 0, 0, 0)) > 1
 
 
 @pytest.mark.parametrize(
@@ -54,10 +54,25 @@ def test_the_queue_gives_the_kernels_slowdown_at_uneven_request_counts(
     assert took / alone == pytest.approx(slowdown, abs=0.02)
 
 
+@pytest.mark.parametrize("cached, seconds", [(0, 5), (1024, 5 + 8 * 7)])
+def test_a_group_past_its_prompts_end_takes_that_and_its_prompts_cache(cached, seconds):
+    # One engine of one unit runs the groups in turn: the long prompt's three, then
+    # of the short one's three the two past its end.
+    costs, one = (0, 0, 0, 7, 5, 0), (1, 1, 1)
+    assert attention_s(((128, cached), (384, 0)), 1, one, costs) == 2 * seconds + (
+        cached / 128 * 7
+    )
+    # A launch asked for a longer grid has the groups the longest prompt has not.
+    assert attention_s(((128, cached),), 1, one, costs, 3) == 2 * seconds + (
+        cached / 128 * 7
+    )
+
+
 def test_the_costs_come_back_from_launches_priced_at_them():
-    launches = [(prompt,) for prompt in operators.PROMPTS]
-    launches += [((1, 0),) * n for n in operators.RETURNING]
-    took = {r: attention_s(r, 32, MI308X, COSTS) for r in launches}
+    launches = [((prompt,), 0) for prompt in operators.PROMPTS]
+    launches += [(((1, 0),) * n, 0) for n in operators.RETURNING]
+    launches += operators.PAST_END
+    took = {(r, n): attention_s(r, 32, MI308X, COSTS, n) for r, n in launches}
     fitted = operators.attention_costs(took, 32, MI308X)
     assert list(fitted) == list(Operators.COSTS)
     assert tuple(fitted.values()) == pytest.approx(COSTS, rel=0.01)
@@ -65,7 +80,6 @@ def test_the_costs_come_back_from_launches_priced_at_them():
 
 def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
     held = {"layers": 36, "heads": 32, "dies": 4, "engines": 4, "units": 5}
-    held["kv_heads"] = 8
     held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
     held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
     # (query, context): a cached prompt, a longer one and three rows of one token.
@@ -79,6 +93,9 @@ def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
     for change in ({"units": 0}, {"products_s": []}, {"products_s": [-1.0]}):
         with pytest.raises(ValueError, match="the operators"):
             Operators(held | change)
+    del held["attention_s"]["past_end_group"]
+    with pytest.raises(ValueError, match=r"attention_s \[.*, not \[.*'past_end_group'"):
+        Operators(held)
 
 
 def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_path):

@@ -9,9 +9,9 @@ timed alone on one card, for the step law's vector of the steps with a prompt:
 
 It runs in the image the law's serves are recorded in, on the free rocm-smi GPU
 `--gpu`. `H` is the node's name and `DIGEST` the image's. It launches the attention
-kernel of the ROCm backend over one prompt of each length of `PROMPTS` and over rows
-of one token, and the four products of a layer, together, at every row count to
-`--rows`. A pass takes each launch once, in an order of its own, as some run slow
+kernel of the ROCm backend over one prompt of each length of `PROMPTS`, over rows of
+one token and over the short prompts of `PAST_END`, and the four products of a layer,
+together, at every row count to `--rows`. A pass takes each launch once, in an order of its own, as some run slow
 for several launches in a row; a launch's time is its median over the passes. One
 that KFD stops the queues of is dropped and taken again.
 
@@ -27,10 +27,8 @@ import math
 import os
 import random
 import statistics
-import threading
 import time
 from collections.abc import Callable, Mapping
-from contextlib import suppress
 from functools import partial
 from pathlib import Path
 
@@ -51,11 +49,16 @@ PROMPTS = tuple(
     for cached in (0, 8, 16, 28, 40, 55, 69)
     if query + cached <= 70
 )
-RETURNING = (1, 64, 256, 1024, 2048, 4096)
+RETURNING = (1, 4096)
+#: Short prompts whose launch has the groups of one of so many tiles, by cached tokens.
+PAST_END = tuple(
+    (((TILE, cached),) * 16, tiles) for tiles in (1, 11, 21, 41) for cached in (0, 1024)
+)
 #: The model whose layer's products `products` launches, and its KV cache's block.
 MODEL, BLOCK = "Qwen3ForCausalLM", 16
 
-Launch = tuple[tuple[int, int], ...]
+#: Each request's (query, cached) tokens, and `attention_s`'s `tiles`.
+Launch = tuple[tuple[tuple[int, int], ...], int]
 
 
 def card_counts(gpu: int) -> dict[str, int]:
@@ -72,24 +75,25 @@ def card_counts(gpu: int) -> dict[str, int]:
 def attention_costs(
     seconds: Mapping[Launch, float], heads: int, card: tuple[int, int, int]
 ) -> dict[str, float]:
-    """`Operators.COSTS` from the `seconds` of launches of one prompt and of rows
-    of one token. Such rows' groups all return at once, so what the most of them
-    take over one is shared by the card's units; the other costs are the least
-    squares of the one-prompt launches' relative errors."""
-    rows = {len(r): s for r, s in seconds.items() if r[-1][0] == 1}
+    """`Operators.COSTS` from the `seconds` of launches of prompts and of rows of
+    one token. Such rows' groups all return at once, so what the most of them take
+    over one is shared by the card's units; the other costs are the least squares of
+    the prompts' launches' relative errors."""
+    rows = {len(r): s for (r, _), s in seconds.items() if r[-1][0] == 1}
     most = max(rows)
     returning = (rows[most] - rows[1]) * math.prod(card) / ((most - 1) * heads)
-    prompts = [r for r in seconds if r[-1][0] > 1]
-    took = np.array([seconds[r] for r in prompts])
+    prompts = [launch for launch in seconds if launch[0][-1][0] > 1]
+    took = np.array([seconds[launch] for launch in prompts])
 
     def priced(costs):
         costs = (*costs, returning)
-        return np.array([attention_s(r, heads, card, costs) for r in prompts]) / took
+        at = [attention_s(r, heads, card, costs, tiles) for r, tiles in prompts]
+        return np.array(at) / took
 
-    costs, step = np.array([rows[1], 1e-5, 1e-5, 1e-5]), 1e-8
+    costs, step = np.array([rows[1], *[1e-5] * 4]), 1e-8
     for _ in range(6):  # the queue is linear in its costs between changes of order
         at = priced(costs)
-        slope = [(priced(costs + step * unit) - at) / step for unit in np.eye(4)]
+        slope = [(priced(costs + step * unit) - at) / step for unit in np.eye(5)]
         costs += np.linalg.lstsq(np.stack(slope, 1), 1 - at, rcond=None)[0]
     return dict(zip(Operators.COSTS, (*map(float, costs), float(returning))))
 
@@ -140,7 +144,8 @@ def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable
     keys = torch.randn(blocks, kv, size // 8, BLOCK, 8, **half)
     values = torch.randn(blocks, kv, size, BLOCK, **half)
 
-    def launch(requests):
+    def launch(launched):
+        requests, tiles = launched
         lens = [q for q, _ in requests]
         ends = torch.tensor([0, *lens], device="cuda").cumsum(0).int()
         context = [q + c for q, c in requests]
@@ -151,7 +156,7 @@ def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable
             *(query[:n], key[:n], value[:n], out[:n], "auto", keys, values),
             *(table.view(len(lens), width).int(), ends),
             torch.tensor(context, device="cuda").int(),
-            *(max(context), max(lens), scale, scale),
+            *(max(context), max(*lens, TILE * tiles), scale, scale),
         )
         return lambda: context_attention_fwd(*args, skip_decode=True)
 
@@ -217,26 +222,16 @@ def main(argv=None) -> None:
 
     with torch.inference_mode():
         launch = attention(config)
-        requests = [(prompt,) for prompt in PROMPTS]
-        requests += [((1, 0),) * n for n in RETURNING]
-        took = median({r: launch(r) for r in requests}, ATTENTION_PASSES)
+        launches = [((prompt,), 0) for prompt in PROMPTS]
+        launches += [(((1, 0),) * n, 0) for n in RETURNING]
+        launches += PAST_END
+        took = median({at: launch(at) for at in launches}, ATTENTION_PASSES)
         costs = attention_costs(took, heads, tuple(units.values()))
         print(f"attention costs {json.dumps(costs)}", flush=True)
         product = products(config, args.rows)
         calls = {n: partial(product, n) for n in range(1, args.rows + 1)}
-        clocks, done = [], threading.Event()
-
-        def watch():
-            while not done.wait(1):
-                with suppress(OSError):  # the driver answers none now and then
-                    clocks.append(record._core_mhz(card))
-
-        threading.Thread(target=watch, daemon=True).start()
         by_rows = median(calls, PRODUCT_PASSES)
-        done.set()
     measure._quiet(args.gpu, "after the launches")
-    loaded = [mhz for mhz in clocks if mhz is not None]
-    card["core_mhz"] = statistics.median(loaded) if loaded else None
     key = {
         "engine": "vllm",
         "image": args.image,
@@ -248,9 +243,7 @@ def main(argv=None) -> None:
         "tensor_parallel_size": 1,
         **keyed_platform(Kind.STEP_LINEAR_LAW, platform),
     }
-    kv_heads = config["num_key_value_heads"]
-    counts = {"layers": layers, "heads": heads, "kv_heads": kv_heads, **units}
-    operators = {**counts, "attention_s": costs}
+    operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
     operators["products_s"] = [by_rows[n] for n in calls]
     Operators(operators)  # refuses what no law could hold
     held = {
@@ -258,7 +251,7 @@ def main(argv=None) -> None:
         "node": {"host": args.host, "cards": [card]},
         "passes": {"attention": ATTENTION_PASSES, "products": PRODUCT_PASSES},
         "seconds": time.monotonic() - began,
-        "launches": [[r, s] for r, s in took.items()],
+        "launches": [[*at, s] for at, s in took.items()],
         "operators": operators,
     }
     write_whole(args.out, json.dumps(held) + "\n")

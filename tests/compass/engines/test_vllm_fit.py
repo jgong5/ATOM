@@ -29,13 +29,14 @@ from compass.pricing.step.step_linear import Operators
 
 #: Device seconds per unit of each feature, by vector.
 PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
-NARROW = {"step": 6e-3, "rows": 1.2e-3, "engine_context": 5e-8}
-WIDE = {"step": 8e-3, "rows": 4e-5, "engine_context": 7e-8}
+NARROW = {"step": 6e-3, "rows": 1.2e-3, "context": 5e-8}
+WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8}
 #: One layer on a card that runs one attention group at a time, each in 10 us.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1),
     "attention_s": dict.fromkeys(Operators.COSTS, 0)
-    | {"launch": 1e-3, "group": 1e-5, "returning_group": 1e-5},
+    | {"launch": 1e-3}
+    | dict.fromkeys(("group", "past_end_group", "returning_group"), 1e-5),
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
 }
 #: Host seconds per step, token and row, by kind and segment. A decode's rows are its
@@ -129,9 +130,10 @@ def _operators(record, key=(), cards=({"bus": "0", "core_mhz": 1400.0},)):
     return ["--operators", str(record / "operators.json")]
 
 
-def _fit(record, capsys):
+def _fit(record, capsys, operators=True):
     """Both laws of `record`, what the fit prints, and the rows of its tables."""
-    fit.main([str(record), "--out", str(record / "laws"), *_operators(record)])
+    given = _operators(record) if operators else []
+    fit.main([str(record), "--out", str(record / "laws"), *given])
     law = json.loads((record / "laws/step_linear.json").read_text())
     host = json.loads((record / "laws/host.json").read_text())
     printed = capsys.readouterr().out
@@ -180,9 +182,7 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert price > 0 and recorded == pytest.approx(3 * price, abs=0.02)
     assert [past, "1", *["-66.7%"] * 3] in rows
     errors = {
-        r[0]: r[2:]
-        for r in rows
-        if len(r) == 5 and r[0].startswith(("prefill t", "decode r", "host "))
+        r[0]: r[2:] for r in rows if r[0].startswith(("prefill t", "decode r", "host "))
     }
     assert {f"host {k} {s}" for k in HOST for s in HOST[k]} < set(errors)
     assert any(b.endswith(", with decode rows") for b in errors)
@@ -198,7 +198,7 @@ def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     # A few percent off the line, as the rows of a real serve are.
     off = {0: 1.04, 15: 0.96, 30: 0.96, 45: 1.04}
     record = serve(60, lone=True, off=off)
-    law, host, printed, rows = _fit(record, capsys)
+    law, host, printed, rows = _fit(record, capsys, operators=False)
     eager = law["decode"]["eager"]
     assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (19, 0)
     assert eager["coefficients"]["rows"] == pytest.approx(NARROW["rows"], rel=0.2)
@@ -214,7 +214,7 @@ def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
 
 def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     # Step 105 is the first held one with a prefill row in its span.
-    law, _, _, rows = _fit(serve(243, off={105: 10}), capsys)
+    law, _, _, rows = _fit(serve(243, off={105: 2}), capsys)
     assert not any(law["warm_steps"]) and "figures" not in law
     held = [i for i in range(0, 243, 3) if i % 4 < 2]
     assert law["prefill"]["fit"]["samples"] == len(held)
@@ -222,11 +222,6 @@ def test_a_slow_step_late_in_a_serve_is_fitted_and_named(serve, capsys):
     assert at == 105 and ms > 1.5 * price
     # Step 42 is cut, and 105 is of the prefill vector alone.
     assert not {42, 105} & {step for _, step, *_ in others}
-    # The law of the other spans prices it at a tenth, told apart by its requests.
-    (slow,) = [r for r in rows if r[0] == "prefill over 0.3 s" and r[1] != "all"]
-    assert slow[2:] == ["1", *["90.0%"] * 3]
-    counts = [int(r[2]) for r in rows if r[0] == "eager" and r[1] != "all"]
-    assert ["eager", "all", str(sum(counts))] in [r[:3] for r in rows]
 
 
 def test_a_step_near_a_queue_stop_is_out_of_the_laws_and_named(serve, capsys):
@@ -275,15 +270,7 @@ def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
         shutil.copy(record / name, other)
     (other / file).write_text((other / file).read_text().replace(*change))
     with pytest.raises(ValueError, match=message):
-        fit.main(
-            [
-                str(record),
-                str(other),
-                "--out",
-                str(record / "laws"),
-                *_operators(record),
-            ]
-        )
+        fit.main([str(record), str(other), "--out", str(record / "laws")])
     assert not (record / "laws").exists()
 
 
@@ -320,7 +307,7 @@ def test_an_input_that_gives_no_law_is_refused_by_name(serve, capsys):
         ([str(record), "--out", out], "no free step's E"),
     ):
         with pytest.raises(SystemExit):
-            fit.main(argv + _operators(record))
+            fit.main(argv)
         assert message in capsys.readouterr().err
 
 
@@ -338,9 +325,8 @@ def test_a_host_time_not_above_zero_is_refused():
 
 
 def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival():
-    hull = {"equal": {"rows": 1, "engine_context": 9}, "facets": []}
-    fitted = {"step": 6.0, "rows": 0.0, "engine_context": 0.0}
-    vector = {"coefficients": fitted, "hull": hull, "grid": [1, 1]}
+    hull = {"equal": {"rows": 1, "context": 9}, "facets": []}
+    vector = {"coefficients": {"step": 6.0, "rows": 0.0, "context": 0.0}, "hull": hull}
     law = {"provenance": "by hand", "form": "mixed"}
     law["decode"] = {"eager": {**vector, "long_context": False}}
     host = {"decode": {"E": (3, 0, 0), "W_launch": (20, 0, 0), "W_post": (1, 0, 0)}}

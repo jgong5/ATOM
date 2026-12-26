@@ -126,9 +126,8 @@ mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device sec
 Its prefill vector holds `operators`: the costs of an attention launch's work groups and
 a layer's matrix products' seconds at each row count, each timed alone on the card. The
 law prices a step with a prompt from them, by its requests, and fits the rest of the step
-from recorded ones. It prices a decode step by its requests and by the context the card's
-busiest engine reads. A law whose prefill vector states no `operators` or whose decode
-vector no `grid` is refused, as is a step of more rows than they were timed at. The three runs that make the laws, in the
+from recorded ones. A law whose prefill vector states no `operators` is refused, as is a
+step of more rows than they were timed at. The three runs that make the laws, in the
 image they are for:
 
     python -m compass.engines.vllm.record --gpu G --host H --image DIGEST --out DIR -- MODEL ...
