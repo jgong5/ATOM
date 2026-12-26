@@ -2761,6 +2761,11 @@ class Stub:
                 "forked_ns": forked,
                 "twin_ns": single,
                 "per_region_ns": [(f - t) / n for f, t in zip(forked, single)],
+                # the twin's leaves: op, signature, launches in the pass, ns alone
+                "twin_leaves": [
+                    [alone[sig][0], sig, k, alone[sig][1]]
+                    for sig, k in Counter(u[0] for u in twin).items()
+                ],
             }
         finally:
             forward_context._forward_context = forward_context.ForwardContext()
