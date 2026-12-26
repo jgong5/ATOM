@@ -302,7 +302,7 @@ class Module:
     (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
-    `latent_attention` (heads, KV heads, latent, rope: MLA's latent kernel on
+    `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
     prefill and decode rows alike), `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
@@ -455,7 +455,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "markov":
         return _markov(m, tokens)
     if m.kind == "latent_attention":
-        return _latent(m, view.requests, d[0])
+        return _latent_attention(m, view)
     if m.kind == "mla_attention":
         return _mla_attention(m, view)
     if m.kind == "mla_up":
@@ -703,6 +703,25 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
     out = latent * ELEMENT_BYTES[ACT] + (ELEMENT_BYTES["fp32"] if share > 1 else 0)
     moved = (q * heads + read / share) * entry + q * heads * out
     return Work({m.fmt: 2 * heads * (2 * latent + rope) * pairs / share}, moved)
+
+
+def _latent_attention(m: Module, view: BatchView) -> Work:
+    """SGLang's latent kernels on its Triton backend over the step's rows, the
+    KV cache at `fmt`. Q is read in bf16 and cast to the cache's format for its
+    products with cached entries, except a decode batch's over the rope
+    (`_fwd_grouped_kernel_stage1`). A batch with a prefill (`_fwd_kernel`) reads
+    its new tokens' keys as the model wrote them, in bf16, not from the cache."""
+    heads, _, latent, rope = m.dims
+    rows = view.requests
+    q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
+    own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
+    if view.prefill:
+        own = q
+        wide = scored * sum(r.query_tokens * (r.query_tokens + 1) // 2 for r in rows)
+    entries = (q * heads + own) * _size(ACT) + (sum_context(rows) - own) * _size(m.fmt)
+    moved = entries * (latent + rope) + q * heads * latent * _size(ACT)
+    cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
+    return cached + Work({ACT: 2 * heads * wide})
 
 
 def _kv_transport(m: Module, rows) -> bool:
