@@ -38,6 +38,7 @@ import datetime
 import json
 import statistics
 from collections.abc import Mapping
+from itertools import chain
 from pathlib import Path
 
 from compass.cost.artifacts import (
@@ -52,8 +53,9 @@ from compass.cost.artifacts import (
     member_name,
     roots_for,
 )
-from compass.cost.json_file import copy_token
+from compass.cost.json_file import copy_token, finite
 from compass.cost.spec import MachineSpec
+from compass.cost.spec.fields import BAND
 from compass.cost.spec.layers import (
     BANDWIDTH,
     CURVE,
@@ -169,7 +171,8 @@ def readings(
     <arch>`, at PTL state `ptl` and, when given, at `stack` (`stack_of`), its
     document and which held it, ``a store`` or ``a committed copy``: with none
     in `store`, the one copy `COPIES` holds at them. None or several refuse,
-    listing each."""
+    listing each, and so does an integer of the document, in a value or its
+    band, too large for a float, naming its field."""
     folder = store.root / Kind.PLATFORM_READINGS.value
     keys = [
         Key.of(Kind.PLATFORM_READINGS, **json.loads(p.read_text())["key"])
@@ -193,10 +196,21 @@ def readings(
             f"{store.root} holds {held} platform_readings entries for {device} at "
             f"PTL {ptl}{at}{committed}{listed}; {remedy}"
         )
-    if not held:
-        return found[0], copies[found[0]], "a committed copy"
-    body = store.read(found[0]).read_member("readings", RANK, "json")
-    return found[0], json.loads(body), "a store"
+    key, document, where = found[0], copies.get(found[0]), "a committed copy"
+    if held:
+        body = store.read(key).read_member("readings", RANK, "json")
+        document, where = json.loads(body), "a store"
+    origins = document["provenance"]["origins"]
+    for path, value in document.items():
+        points = value if isinstance(value, list) else [[value]]
+        band = origins.get(path, {})
+        numbers = chain(*points, (band.get(end) for end in BAND))
+        if any(isinstance(n, int) and not finite(n) for n in numbers):
+            raise ValueError(
+                f"{key} as {key.token()} in {where} states, in the value or the "
+                f"band of {path}, an integer too large for a float"
+            )
+    return key, document, where
 
 
 def _copies() -> dict:
