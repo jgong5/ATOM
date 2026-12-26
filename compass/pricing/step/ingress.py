@@ -54,7 +54,7 @@ import json
 import math
 import os
 
-from compass.core.runfile import finite
+from compass.cost.json_file import finite
 
 #: The run-file key and the ``host`` entry's term.
 KEY = "ingress"

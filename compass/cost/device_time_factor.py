@@ -24,9 +24,9 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping
 
-from compass.core.runfile import finite
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
+from compass.cost.json_file import finite
 from compass.cost.provenance import Method
 from compass.cost.shape import BatchView
 

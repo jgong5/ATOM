@@ -443,7 +443,6 @@ from compass.core.runfile import (
     RARE_FULL_GC,
     SELECT_SERVE,
     WORKER_ORDER,
-    finite,
 )
 from compass.core.runfile import configuration as run_configuration
 from compass.core.runfile import spec as read_run_file
@@ -452,6 +451,7 @@ from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
 from compass.cost.device_time_factor import SIDES
+from compass.cost.json_file import finite
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,

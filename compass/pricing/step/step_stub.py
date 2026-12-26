@@ -78,10 +78,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 
-from compass.core.runfile import finite
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost
 from compass.cost.geometry import Parallelism
+from compass.cost.json_file import finite
 from compass.cost.provenance import Method, Provenance
 from compass.cost.shape import (
     NO_ATTENTION,

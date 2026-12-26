@@ -416,10 +416,14 @@ def test_with_no_run_file_nothing_is_installed(monkeypatch):
     assert vars(model_runner) == {}
 
 
-@pytest.mark.parametrize("bound", [None, 10**400], ids=["none", "past-a-float"])
-def test_a_run_with_no_finite_bound_is_refused(monkeypatch, tmp_path, bound):
+@pytest.mark.parametrize(
+    "bound, why",
+    [(None, "a run needs a finite"), (10**400, r"past 2\*\*24 s")],
+    ids=["none", "past-a-float"],
+)
+def test_a_run_with_no_finite_bound_is_refused(monkeypatch, tmp_path, bound, why):
     monkeypatch.setenv(compass_run.ENV, str(_run_file(tmp_path, bound_s=bound)))
-    with pytest.raises(ValueError, match=f"bound_s is {bound}; a run needs a finite"):
+    with pytest.raises(ValueError, match=f"bound_s is {bound}; {why}"):
         compass_run.frontend(_config())
 
 

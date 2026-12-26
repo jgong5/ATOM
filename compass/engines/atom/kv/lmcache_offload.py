@@ -100,7 +100,7 @@ import logging
 import math
 from types import SimpleNamespace
 
-from compass.core.runfile import finite
+from compass.cost.json_file import finite
 
 logger = logging.getLogger(__name__)
 
