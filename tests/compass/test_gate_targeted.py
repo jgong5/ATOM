@@ -1054,8 +1054,9 @@ import pytest
 @pytest.fixture
 def torn():
     yield
-    time.sleep(2)  # past the gate's next SIGTERM
     Path(f"torn.{os.getpid()}").touch()
+    time.sleep(2)  # past the gate's next SIGTERM
+    Path("torn_down").touch()
 
 def test_drops(torn):
     unsent = [signal.SIGTERM]
@@ -1099,6 +1100,7 @@ def test_a_stopped_gate_interrupts_a_test_that_is_forking(tree):
     assert out.returncode == 143, out.stdout + out.stderr
     assert not (tree / "ran_on").exists(), out.stdout
     assert len(list(tree.glob("torn.*"))) == 1, out.stdout  # not in the child
+    assert (tree / "torn_down").exists(), out.stdout
 
 
 def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
