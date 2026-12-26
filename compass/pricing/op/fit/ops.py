@@ -339,7 +339,17 @@ def fit(points) -> dict:
     family holds the kernel its points launched, which a list without it
     did not; and ``split_rest``, true: the DP group's exchanges on RCCL are
     keyed by their split's rest (`exchange.rest`), which a list without it
-    did not."""
+    did not. A family with a code-cold point keeps its code-cold points alone
+    and states ``code``, the list fit on the points it keeps alone, so that
+    the other mode's shape none of it."""
+    params, named = _fit(points)
+    cold = {named[id(p)] for p in points if p.get("code") == "cold"}
+    kept = [p for p in points if (p.get("code") == "cold") == (named[id(p)] in cold)]
+    return params if len(kept) == len(points) else _fit(kept)[0]
+
+
+def _fit(points) -> tuple[dict, dict]:
+    """`fit`'s params of `points`, and each point's family by its id."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
@@ -353,7 +363,7 @@ def fit(points) -> dict:
 
     dependent = _dependent(points)
     groups: dict[str, list] = {}
-    free_of, families, left_out = {}, {}, []
+    free_of, families, left_out, named = {}, {}, [], {}
     for p in points:
         if "exchange" in p:  # a collective: one family over its message bytes
             fam, nbytes = p["exchange"]
@@ -364,12 +374,13 @@ def fit(points) -> dict:
                 fam = exchange(leaf)[0]
             # MORI's at a G apart, whatever family it stored
             fam, nbytes = exchange_at(leaf, [fam, nbytes], counts.get("G"))
+            named[id(p)] = fam
             f = families.setdefault(
                 fam,
                 {"op": p["op"], "dims": ["bytes"], "points": {}, "row_bytes": set()},
             )
-            got = f["points"].setdefault((nbytes,), [])
-            got.append((p["cold_ns"], _launched(p), p.get("code", "hot")))
+            f["points"].setdefault((nbytes,), []).append((p["cold_ns"], _launched(p)))
+            f |= {"code": "cold"} if p.get("code") == "cold" else {}  # one a family
             gathered = p["op"].startswith(DP_GROUP + (MORI,))
             f["row_bytes"].add(
                 None if gathered else nbytes / counts.get("T", counts["B"])
@@ -425,7 +436,7 @@ def fit(points) -> dict:
             if "R" in shape_counts(p["shape"])
         }
         for p, sig, ns in zip(members, sigs, ran):
-            name = family(p["shape"], p["leaf"], free_of[skel], tokens)
+            name = named[id(p)] = family(p["shape"], p["leaf"], free_of[skel], tokens)
             at_p = ns[0] | {"context": _context(p)}
             if p["shape"].startswith("decode") and "T" in at_p:
                 at_p["B"] = at_p.pop("T")  # a drafter's own rows, padded to B
@@ -469,21 +480,17 @@ def fit(points) -> dict:
                 continue
             f = families.setdefault(name, {"op": p["op"], "dims": dims, "points": {}})
             got = f["points"].setdefault(tuple(at_p[d] for d in dims), [])
-            got.append((p["cold_ns"], _launched(p), p.get("code", "hot")))
+            got.append((p["cold_ns"], _launched(p)))
+            f |= {"code": "cold"} if p.get("code") == "cold" else {}  # one a family
     for name, f in families.items():
         if "mean" in f["dims"]:  # rows measured alike only: read by max alone
             i = f["dims"].index("mean")
             if {c[i] for c in f["points"]} == {PERMILLE}:
                 f["dims"].pop(i)
                 f["points"] = {c[:i] + c[i + 1 :]: v for c, v in f["points"].items()}
-        # one code mode a family: its code-cold points where it has any
-        cold = any(g[2] == "cold" for got in f["points"].values() for g in got)
-        code = "cold" if cold else "hot"
         merged = []
         for c, got in f["points"].items():
-            if not (got := [g for g in got if g[2] == code]):
-                continue
-            kernels = {tuple(k) for _, k, _ in got}
+            kernels = {tuple(k) for _, k in got}
             if len(kernels) > 1:
                 why = (
                     f"its points at {f['dims']} = {list(c)} launched "
@@ -492,17 +499,14 @@ def fit(points) -> dict:
                 gone = {"family": name, "op": f["op"], "at": list(c), "why": why}
                 left_out.append(gone)
                 continue
-            merged.append([list(c), statistics.mean(ns for ns, *_ in got), got[0][1]])
+            merged.append([list(c), statistics.mean(ns for ns, _ in got), got[0][1]])
         f["points"] = merged
-        if code == "cold":
-            f["code"] = code
         if "row_bytes" in f:
             one = f["row_bytes"]
             f["row_bytes"] = one.pop() if len(one) == 1 else None
     for name in [n for n, f in families.items() if not f["points"]]:
         del families[name]  # its leaves are priced as an unmeasured signature's
-    cold = any(f.get("code") == "cold" for f in families.values())
-    return ({"code": "cold"} if cold else {}) | {
+    params = {
         "free": free_of,
         "tokens": t_at,
         "g_held_only": True,
@@ -511,6 +515,7 @@ def fit(points) -> dict:
         "families": families,
         "left_out": left_out,
     }
+    return params, named
 
 
 def _either(counts) -> str:

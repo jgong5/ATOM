@@ -468,7 +468,8 @@ each with its own code. It takes off the same graph of the block alone, over at 
 whose call launches no kernel times 0 in either mode. Data stays cold in both. A code-cold
 point states `"code": "cold"` and is keyed apart from its code-hot point. `fit ops` keeps
 one mode per family: a family's code-cold points wherever it has any, else its code-hot
-points. A list holding any code-cold family states `"code": "cold"`. At decode B = 16,
+points, and fits the list on the points it keeps alone. A code-cold family states
+`"code": "cold"`. At decode B = 16,
 context 8192, on one MI355X card, the one-stream pass in graph order less Σ code-cold time ×
 launches read +56 µs over 3,608 launches, against +385 µs for code-hot.
 
