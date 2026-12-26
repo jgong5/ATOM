@@ -303,7 +303,8 @@ class Module:
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
-    prefill and decode rows alike), `mla_attention`
+    prefill and decode rows alike, then the no-rope and value widths where some of
+    its prefills run over up-projected keys), `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
     `ranks`, the heads its decode kernel runs for the group and, where it runs
@@ -709,17 +710,27 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
 
 
 def _latent_attention(m: Module, view: BatchView) -> Work:
-    """SGLang's latent kernels on its Triton backend over the step's rows, the
-    KV cache at `fmt`. Q is read in bf16 and cast to the cache's format for its
-    products with cached entries, except a decode batch's over the rope
+    """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
+    the layer also has up-projected keys, a batch with a prefill attends those: on
+    aiter every such batch, on Triton one with no cached prefix. Any other runs the
+    backend's latent kernel. aiter's multiplies in bf16, at 16 heads or more. In
+    Triton's, Q is read in bf16 and cast to the cache's format for its products
+    with cached entries, except a decode batch's over the rope
     (`_fwd_grouped_kernel_stage1`). A batch with a prefill (`_fwd_kernel`) reads
     its new tokens' keys as the model wrote them, in bf16, not from the cache; under
     deterministic inference (`_fwd_kernel_unified`), every key from the cache."""
-    heads, _, latent, rope = m.dims
-    rows = view.requests
+    heads, _, latent, rope, *up = m.dims
+    rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
+    whole = backend == "triton" and sum_context(rows) == q
+    if up and view.prefill and (backend == "aiter" or whole):
+        # A row that decodes in the batch runs as a prefill of its one token.
+        rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
+        return _mla_attention(m, BatchView(rows))
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
-    if view.prefill and m.backends[0] == "unified":
+    if backend == "aiter":
+        heads, wide = max(heads, 16), scored * pairs
+    elif backend == "unified":
         wide = 0
     elif view.prefill:
         own = q

@@ -241,7 +241,11 @@ class Runner(model_runner.ModelRunner):
         if get_exec().deterministic.enable_deterministic_inference:
             prefill = "unified"
         modules = walk.walk(
-            self.model, self.kv_cache_dtype, self.use_mla_backend, (prefill, decode)
+            self.model,
+            self.kv_cache_dtype,
+            self.use_mla_backend,
+            (prefill, decode),
+            "gfx95" in self.machine.value("device.arch"),
         )
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:

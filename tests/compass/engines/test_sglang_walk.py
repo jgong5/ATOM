@@ -303,6 +303,47 @@ def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
         assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
 
 
+#: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.
+UP, LATENT = 192 + 128, 2 * 512 + 64
+
+
+@pytest.mark.parametrize(
+    ("backend", "gfx95", "fresh", "cached", "decode"),
+    [
+        # At an fp8 cache, a latent batch multiplies in both formats on Triton.
+        ("triton", True, (UP, {"bf16"}), (LATENT, {"fp8", "bf16"}), {"fp8", "bf16"}),
+        ("unified", True, (LATENT, {"fp8"}), (LATENT, {"fp8"}), {"fp8", "bf16"}),
+        ("aiter", True, (UP, {"fp8"}), (UP, {"fp8"}), {"bf16"}),
+        ("aiter", False, (UP, {"bf16"}), (UP, {"bf16"}), {"bf16"}),
+    ],
+)
+def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
+    backend, gfx95, fresh, cached, decode
+):
+    layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    q = {"tp_q_head_num": 128, "sliding_window_size": -1}
+    mqa = {"tp_k_head_num": 1, "head_dim": 576, "v_head_dim": 512}
+    mha = {"tp_k_head_num": 128, "head_dim": 192, "v_head_dim": 128}
+    layer.attn_mqa = _with(Attention, **q, **mqa)
+    layer.attn_mha = _with(Attention, **q, **mha)
+    backends = backend, backend.replace("unified", "triton")
+    [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
+    a, b = _req("a"), _req("b")
+    for batch, pairs, (width, formats) in (
+        (_extend([a], [0], [2048]), 2048 * 2049 // 2, fresh),
+        (_extend([a], [6144], [2048]), 2048 * 6144 + 2048 * 2049 // 2, cached),
+        (_extend([a, b], [0, 99], [8, 1], decoding=[b]), 36 + 100, cached),
+        (_decode(8192), 8192, (LATENT, decode)),
+    ):
+        flops = _work(m, project.batch_view(batch), 0, 0).flops_by_format
+        assert sum(flops.values()) == 2 * 128 * width * pairs
+        assert {f for f, n in flops.items() if n} == formats
+    # aiter's latent kernel runs a rank's 8 heads as 16.
+    eight = dataclasses.replace(m, dims=(8, *m.dims[1:]))
+    flops = _work(eight, project.batch_view(_decode(8192)), 0, 0).flops_by_format
+    assert sum(flops.values()) == (32 if backend == "aiter" else 16) * LATENT * 8192
+
+
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
     graphs = [1, 2, 4, 8, 16]
