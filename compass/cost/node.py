@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager, suppress
@@ -501,6 +502,17 @@ def _stop_signals():
             signal.signal(s, handler)
 
 
+#: Its ``raised``, there from a server's start (`launched`) until it is reaped (`Command.end`), holds back
+#: `sigterm_raises`'s raise. Signals are handled in the main thread, so a pool thread's own is never read.
+_HELD = threading.local()
+
+
+def _release() -> None:
+    """Raise what was held, and hold no more."""
+    if raised := vars(_HELD).pop("raised", None):
+        raise raised
+
+
 @contextmanager
 def sigterm_raises(prog: str, stopping=None):
     """Under it, SIGTERM raises a SystemExit naming `prog` and the signal, so
@@ -517,9 +529,12 @@ def sigterm_raises(prog: str, stopping=None):
         with suppress(OSError):  # a stderr whose reader left
             said = f"stopping, for at most {START_S // 60} minutes a server"
             os.write(2, f"{prog}: {said}; a second signal is ignored\n".encode())
+        raised = SystemExit(f"{prog}: stopped by signal {signum}")
         if signum == signal.SIGINT:
-            raise KeyboardInterrupt
-        raise SystemExit(f"{prog}: stopped by signal {signum}")
+            raised = KeyboardInterrupt()
+        if not hasattr(_HELD, "raised"):
+            raise raised
+        _HELD.raised = raised
 
     was = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
@@ -603,13 +618,20 @@ def launched(command: list, env: dict, at: Path, until) -> "Command":
     the command is ended first."""
     shutil.rmtree(at, ignore_errors=True)
     at.parent.mkdir(parents=True, exist_ok=True)
-    server = Command(command, env, at.with_name(at.name + ".log"))
     ready = at / READY_FILE
+    server = _HELD.raised = None
     try:
-        server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())
+        server = Command(command, env, at.with_name(at.name + ".log"))
+        server.wait(
+            int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised
+        )
     except BaseException:
-        server.end()
+        if server:
+            server.end()
+        _release()
         raise
+    if _HELD.raised:
+        server.end()
     return server
 
 
@@ -650,8 +672,8 @@ class Command:
             time.sleep(POLL_S)
 
     def end(self) -> None:
-        """Stop it with SIGTERM; SIGKILL its group after `START_S`; and reap
-        it."""
+        """Stop it with SIGTERM; SIGKILL its group after `START_S`; reap it;
+        and raise a signal held since its start (`_HELD`)."""
         # Not Popen's own signalling: its poll would reap the process first.
         if not self.left():
             os.kill(self.process.pid, signal.SIGTERM)
@@ -659,6 +681,7 @@ class Command:
         if not self.left():
             os.killpg(self.process.pid, signal.SIGKILL)
             self.wait(None, lambda: False)
+        _release()
 
 
 def _child(fn, *args):

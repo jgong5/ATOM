@@ -7229,11 +7229,11 @@
    "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/cost/node.py::launched::server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "id": "compass/cost/node.py::launched::server.wait( int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised )::event_wait#0",
    "file": "compass/cost/node.py",
    "symbol": "launched",
    "call": "server.wait",
-   "expr": "server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())",
+   "expr": "server.wait( int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised )",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a start with no traffic, or a point's server, to name itself in server.json, up to a wall bound",
