@@ -511,10 +511,10 @@ def _charge(
     With `transfers`, a prefill-decode run's, a step also starts after the KV
     reads its connector metadata names. They start at its launch, or, where
     the metadata orders them after the compute stream, at the end of the step
-    before. The worker waits for them before it launches the step and before it
-    takes the next one, whose reads start no earlier than theirs end. A step's
-    output carries the KV sends that ended by its end; one with no tokens to run,
-    by its dispatch.
+    before, or when the engine core takes that step's output, if later. The worker
+    waits for them before it launches the step and before it takes the next one,
+    whose reads start no earlier than theirs end. A step's output carries the KV
+    sends that ended by its end; one with no tokens to run, by its dispatch.
     """
     steps: collections.deque[_Step] = collections.deque()
     # Each step whose reads have not started, its metadata, and the step they wait for.

@@ -8,6 +8,7 @@ the worker refuses and logs."""
 import copy
 import json
 import logging
+import re
 import sys
 from concurrent.futures import Future
 from types import SimpleNamespace as NS
@@ -150,13 +151,14 @@ def test_the_server_refuses_a_host_entry_beside_the_laws():
     host = {"key": {}, "node": NODE, "laws": SEGMENTS, "other": 1}
     with pytest.raises(ValueError, match="other") as refused:
         plugin._frontend({"engine": "vllm", "host": host})
-    assert "laws" not in str(refused.value)
+    assert not re.search("laws|node", str(refused.value))
 
 
 @pytest.mark.parametrize(
     "run, message",
     [
         ({"host": None}, "states one of step_linear and host.laws"),
+        ({"host": {"laws": None}}, "states one of step_linear and host.laws"),
         (
             {"step_linear": None, "step_roofline": True},
             "states one of step_linear and host.laws",
@@ -213,7 +215,12 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
             {"machine": MACHINE, "vllm_image": "sha256:a"} | both
         )
         change(worker.run)
+        cache = worker.cache_config = worker.vllm_config.cache_config
+        settled, cache.block_size = cache.block_size, 2 * cache.block_size
         worker.load_model()
+        # As vLLM's executor does, by the built model's attention backend.
+        cache.block_size, cache.kv_cache_memory_bytes = settled, 1
+        worker.determine_available_memory()
         worker.lens = {}
         return worker
 

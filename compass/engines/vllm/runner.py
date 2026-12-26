@@ -99,7 +99,7 @@ def refuse_unsimulated(vllm_config, run) -> None:
             f"the run file prices its steps from {priced}; the vLLM worker prices "
             f"them by the step roofline, or by {STEP_LAW} and the host laws"
         )
-    if (priced is None) == ("laws" in (run.get("host") or {})):
+    if (priced is None) == bool((run.get("host") or {}).get("laws")):
         raise ValueError(
             f"the run file states one of {STEP_LAW} and host.laws without the "
             "other; the vLLM worker prices a step by both"
@@ -223,13 +223,6 @@ class Worker(WorkerBase):
         self.backend = build_backend(self.run, deployment)
         # A step law's backend imports ATOM's adapter, which takes this logger.
         logger.parent = logging.getLogger("vllm")
-        if STEP_LAW in self.run:
-            dp = width(self.run, kv.side(self.run))
-            coords = memory.rank_coords(self.vllm_config, dp, self.rank)
-            refuse_unfitted(self.run, self.vllm_config, coords.topology, self.model)
-            if coords.dp == coords.tp == 0:
-                node = json.dumps(self.run[STEP_LAW]["node"])
-                logger.info("compass laws predict node and cards: %s", node)
         # vLLM settles the mode as it builds the KV cache: a model it does not
         # compile has no piecewise graph.
         cc = self.vllm_config.compilation_config
@@ -255,10 +248,17 @@ class Worker(WorkerBase):
         readings' ``peak_torch``, ``non_torch`` and graph pool, which vLLM
         measured and an eager start has none of. It is the capacity an
         extensible KV cache reserves, sized in `compile_or_warm_up_model`."""
-        if self.cache_config.kv_cache_memory_bytes:
-            return self.cache_config.kv_cache_memory_bytes
         dp = width(self.run, kv.side(self.run))
         coords = memory.rank_coords(self.vllm_config, dp, self.rank)
+        # Not in `load_model`: vLLM settles the block size, which the laws' keys
+        # state, once that returns.
+        if STEP_LAW in self.run:
+            refuse_unfitted(self.run, self.vllm_config, coords.topology, self.model)
+            if coords.dp == coords.tp == 0:
+                node = json.dumps(self.run[STEP_LAW]["node"])
+                logger.info("compass laws predict node and cards: %s", node)
+        if self.cache_config.kv_cache_memory_bytes:
+            return self.cache_config.kv_cache_memory_bytes
         held, self.after_warmup = memory.readings(
             self.run, self.vllm_config, coords, self.model
         )
