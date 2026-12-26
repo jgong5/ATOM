@@ -1120,16 +1120,42 @@ known one:
 | #5032, 12 GPUs | none in 12 | 8, 8 | 6, 6 | 6, 6 |
 
 ```
- #5287, 12 GPUs: levels 4, 6, 8, 10, 12
+ #5287, 12 GPUs, under aiperf 0.16.0's margins, its points' client: levels 4 to 12
  round 1, the estimate's three, level 4: P TP1.PP2 or TEP1.PP2 + D DEP2, P TP1.PP2 + D DP2
    11.98, 11.98, 12.51 s: all miss
    |  four levels above, three rounds left: the climb skips level 6
  round 2, level 8, sides not taken first: P TP1.PP4 + D TEP4.ICP, P TEP1.PP4 + D TEP4.ICP,
    P TP1.PP4 + D TP4.ICP, 1P1D: not on record
-   |-- one meets: B1 closes 10 and 12 (51,420, 42,850); rounds 3 and 4 go down to level 6
-   |-- none meets: round 3 level 10, round 4 level 12, the largest
+   |-- one meets: B1 closes 10 and 12 (51,616, 43,013); rounds 3 and 4 go down to level 6
+   |-- none meets:
+ round 3, level 10: P TP1.PP2, DEP2 or DP2 + D TEP8, 1P1D: not on record, counted missing
+ round 4, level 12, the largest: 1P1D P DEP4 + D TEP8, 2P1D P TP1.PP2 or TEP1.PP2 + D TEP8:
+   the same
+ the walk stopped at the 12-point ceiling: each open deployment is not proven
+   720 open, no B* closing any, each with its bound: 1P1D P TEP1.PP2 + D DP2 at level 4
+     first, 112,789, down to 36,597 at level 12
+   level 4: 3 simulated, none met, 17 open, bounds 109,755 to 112,789
+   level 6: none simulated, 84 open, bounds 73,176 to 86,026
+   level 8: 3 simulated, none met, 141 open, bounds 54,888 to 64,520
+   level 10: 3 simulated, none met, 181 open, bounds 43,916 to 51,616
+   level 12: 3 simulated, none met, 297 open, bounds 36,597 to 43,013
+ last line: none meets the SLO, naming the lowest TTFT p90 of the 12
 
- #5032, 12 GPUs: levels 6, 8, 10, 12, a round for each level above
+ The same cell under aiperf 0.12.0's margins, as at 3e25ef32f or at any head whose harness
+ moves aiperf before V2 runs again; its points' exports state 0.16.0:
+ the margins in force: closed-loop 0.048, estimate 0.213, stability 0.19, aiperf 0.12.0
+   this cell's points ran aiperf 0.16.0, the margins' 0.12.0: neither the closed-loop nor
+   the estimate's bound skips anything
+ rounds 1 to 4 as above: with no B*, no bound skips in either case
+   |-- one meets at level 8: levels 10 and 12 stay open, 484 deployments, not proven;
+   |   rounds 3 and 4 still go down to level 6, by the descent, not by a bound
+ at the ceiling each open deployment reads `no bound under aiperf 0.16.0, the margins'
+   0.12.0; estimated <e> a GPU`, and each level its points, met and open, as above
+ a point past 1.048 of its B1, as #5917's 4P1D at 1.0513, voids no skip: none rested on
+   0.12.0's margins in this cell
+
+ #5032, 12 GPUs, under aiperf 0.12.0's margins, its points' client: levels 6, 8, 10, 12, a
+   round for each level above
  round 1, level 6: P TP1.PP4 or TEP1.PP4 + D DEP2, P TP1.PP4 + D DP2: 12.07, 11.99, 13.99 s
    |
  round 2, level 8: D TEP4.ICP 8.50 s, D TP4.ICP 6.98 s, D TEP4 4.34 s, met: B* 59,746
@@ -3509,7 +3535,11 @@ ceiling, before the case's search. By jgong5's Rulings on
 order, how it spends the ceiling and how its margins are set and voided are one algorithm,
 designed on [#5977](https://github.com/jgong5/ATOM/issues/5977) from #5287's and #5032's
 points (scenario 29): the estimate's order, which this decision first read as the
-requirement's, gives way to it. By the owner's
+requirement's, gives way to it. #5977's goal asks what the search promises, and the two
+differ: the Ruling on #5318 sets the walk's aim, a meeting deployment within the ceiling,
+which the side rule met on #5032's cells (scenario 28) and missed on #5287's (#5916); no
+bound speaks to TTFT p90, so the search promises the aim to no cell (*What the search
+promises*). By the owner's
 [Ruling (c) on #5282](https://github.com/jgong5/ATOM/issues/5282#issuecomment-7979175913)
 the closed-loop and the estimate's bounds hold from c = 64 up, where their margins were
 measured. It amends D140's cell, whose level rounds and pivot bracket give way to one
@@ -3538,9 +3568,11 @@ settles that recipe as `rr2`'s three settings. None changes what the code does; 
   none meets it climbs the levels at the ceiling's pace, so the largest is tried within the
   ceiling, then it descends below the least level that met. It promises no deployment
   meeting the SLO: no bound speaks to TTFT p90, and at one level the estimate holds nothing
-  that tells a meeting deployment from a missing one (scenario 28). Stopped at the ceiling,
-  the cell says so and lists each open deployment with its bound, then each level the walk
-  took with its simulated points, how many met and how many are open.
+  that tells a meeting deployment from a missing one (scenario 28). The Ruling on #5318's
+  walk to a meeting deployment is the walk's aim, short of this promise, as #5977's goal
+  asks under the Rulings on #5916 and #5917. Stopped at the ceiling, the cell says so and
+  lists each open deployment with its bound, then each level with its simulated points,
+  how many met and how many are open (scenario 29).
 - **B\*, the best found.** Among a cell's simulated points meeting the SLO with no refusal,
   the most throughput per GPU (D111's metric): the point the last line names (D140). A cell
   has none until a point meets the SLO.
@@ -3596,15 +3628,16 @@ settles that recipe as `rr2`'s three settings. None changes what the code does; 
   client exports state (`aiperf_version` in `compass/cost/records.py::EXPORT`), none for
   the roofline's, which compares step prices alone. Each cell's lines print them. A margin
   holds only for points of its client: a cell any of whose simulated points' export states
-  another version skips nothing by the closed-loop or the estimate's bound, as below c = 64,
-  and its lines name both versions. The stability margin holds under any client, at least
-  the Ruling's 0.19, V2 under a new client widening it where a point met past it. A PR that
-  changes the replay's lanes or the estimate's arithmetic moves every point's ratio, so it
-  runs V2 again and sets what V2 reports. A space may state
-  `margins` (D110) to widen any of them, refused by name where it narrows one or names
-  another, its check in `compass/tools/advice/space.py`. A rerun changing only the SLO or
-  the margins re-plans each cell from OUT's outcomes and simulates only what its rounds add,
-  as D140's SLO-only rerun does.
+  another version, or states none, skips nothing by the closed-loop or the estimate's
+  bound, as below c = 64, and its lines name both versions, or that a point states none;
+  each open deployment at the ceiling then reads no bound and its estimate (scenario 29).
+  The stability margin holds under any client, at least the Ruling's 0.19, V2 under a new
+  client widening it where a point met past it. A PR that changes the replay's lanes or the
+  estimate's arithmetic moves every point's ratio, so it runs V2 again and sets what V2
+  reports. A space may state `margins` (D110) to widen any of them, refused by name where
+  it narrows one or names another, its check in `compass/tools/advice/space.py`. A rerun
+  changing only the SLO or the margins re-plans each cell from OUT's outcomes and simulates
+  only what its rounds add, as D140's SLO-only rerun does.
 - **Where the bounds hold.** The closed-loop and the estimate's margins come from the points
   at c = 64 and up (`bounds.BOUNDED_FROM`). A cell below c = 64 skips nothing by either
   bound: no level, no deployment, no layout lacking a law; its walk goes on in its order
@@ -3696,19 +3729,20 @@ hull guard lets it price.
 
 #5318's and #5916's misses and #5917's bounds have one cause: the walk read two things off
 the estimate that it does not hold. The first is the SLO. At c = 64 the estimate's
-throughput per GPU is 0.73 to 0.93 of its level's B1, the levels' ranges apart, so its
-order is the levels' order, fewest GPUs first; its one latency, TTFT0, is 0.03 to 0.11 s
-on #5032's rows where TTFT p90 ran 0.43 to 171 s (scenarios 28, 29). A walk in that order
-spends its points where throughput is highest and the SLO hardest: #5318's on #5032's
-levels 6 and 8, and #5916's, the side rule's, across the sides of #5287's levels 4 and 6,
-each with one 2-GPU prefill. The second is its own error. The margins were the worst
-simulated over B1 and over the estimate among aiperf 0.12.0's points; aiperf 0.16.0 holds
-a session slot per subagent tree and staggers the trajectories' starts
+throughput per GPU is 0.73 to 0.93 of its level's B1, the levels' ranges apart up to level
+8 and barely overlapping above it, so its order is nearly the levels' order, fewest GPUs
+first; its one latency, TTFT0, is 0.03 to 0.11 s on #5032's 12-GPU rows, where TTFT p90 ran
+0.43 to 16.2 s, and on #5287's points TTFT p90 ran 0.56 to 171 s (scenarios 28, 29). A walk
+in that order spends its points where throughput is highest and the SLO hardest: #5318's on
+#5032's levels 6 and 8, and #5916's, the side rule's, across the sides of #5287's levels 4
+and 6, each with one 2-GPU prefill. The second is its own error. The margins were the worst
+simulated over B1 and over the estimate among aiperf 0.12.0's points; aiperf 0.16.0 holds a
+session slot per subagent tree and staggers the trajectories' starts
 ([#5287](https://github.com/jgong5/ATOM/issues/5287#issuecomment-8059509688)), which the
 replay's lanes do not model, and its fastest point ran past both (#5917).
 
-So the walk orders by level, which it can see. Meeting points ran at 0.94 to 1.05 of their
-level's B1, so where levels lie more than 12% apart in GPUs a meeting point outruns any at
+So the walk orders by level, which it can see. Meeting points ran at 0.93 to 1.05 of their
+level's B1, so where levels lie more than 13% apart in GPUs a meeting point outruns any at
 a larger level, and by B1 it closes them: the best lies at the least level holding a
 meeting deployment, and the climb looks for it. Taking the levels in order spends the
 fewest GPUs first, as the estimate's order did, and leaves a level after one round, which
@@ -4104,9 +4138,11 @@ against the config file
   leaves its deployment unrun, so only the loop's runs test the bound: a run that breaks it
   is printed with both, and each drop that rested on it is checked again with that ratio as
   its margin.
-- **The case may stop at the ceiling.** Scenario 26: with B* below 64,082, at least 20
-  deployments stay open at c = 64. Whether a 6-GPU deployment meets TTFT p90 5 s decides
-  it, which the cell's round 1 shows.
+- **The case may stop at the ceiling with none meeting.** #5287's cell did, at 3e25ef32f:
+  its round 1 ran at level 4, not 6, and its 12 points missed, 720 deployments open. The
+  revised walk reaches level 8 at its 4th point and the largest level within 12, but
+  promises no meeting point (scenario 29); the case's search run again shows whether it
+  finds one, its lines naming each level's points and each open deployment's bound.
 - **What D140.1's walk tries within a level.** At one level the estimate holds nothing
   that tells a meeting deployment from a missing one (scenario 28), so the sides not taken
   first is a hedge over what the verdicts followed, not a ranking: #5518's D TEP4 met at
@@ -4699,7 +4735,7 @@ this decision states and lands after it.
 | Task | Files | Code | Tests | Named result | Depends on |
 |---|---|---|---|---|---|
 | The walk by levels | `compass/tools/advice/size.py` (`Cell.plan`: round 1 the estimate's three; then a level a round, at the ceiling's pace while none meets and down from the least meeting level once one does, each level's sides not taken first; each round's why naming its level and its rule; `Cell.record`'s levels at the ceiling), `compass/tools/advice/results.py` (each level's points at the ceiling), `scripts/compass/ADVICE.md` and `.claude/skills/compass-advice/` (the walk, the ceiling), `tests/compass/test_advice_cell.py` | 70 to 120 | 120 to 180 | item 43's walk: `Cell.plan` at the task's head over #5032's c = 64 cells, rebuilt from their outputs on the functional-test node, and #5287's, from ROOF_OUT on AAC's mi355-gpu-55, each deployment's outcome from the points on record, its rounds scenario 29's D; a test on a fixture of the 8-GPU cell's rows and outcomes; each existing test whose rounds the change moves named in the PR with the rounds it now expects | none |
-| Margins by client | `compass/tools/advice/bounds.py` (each `Margin`'s client; `MARGINS` under aiperf 0.16.0 from V2's report), `compass/tools/advice/size.py` (`Cell.bounded` false where a simulated point ran another client than its margins'), `compass/tools/advice/results.py` (each row's client from its export; the line naming both versions), `compass/tools/advice/margins.py` (one client a margin, a backtest point's named by the caller; a listed search's points beside a budget output's cell), `scripts/compass/ADVICE.md`, `tests/compass/test_advice_bounds.py`, `test_advice_margins.py`, `test_advice_cell.py` | 80 to 150 | 120 to 180 | V2 at the task's head over #5287's ROOF_OUT, spot check and listed points on mi355-gpu-55's NVMe: closed-loop 0.052, estimate 0.218 and stability 0.19, each with its point and client, set in `MARGINS`; on a fixture, a cell whose rows state aiperf 0.12.0 under 0.16.0's margins skipping nothing by B1 or B3, with its line, and two clients' points refused in one margin | the walk by levels |
+| Margins by client | `compass/tools/advice/bounds.py` (each `Margin`'s client; `MARGINS` under aiperf 0.16.0 from V2's report), `compass/tools/advice/size.py` (`Cell.bounded` false where a simulated point ran another client than its margins'), `compass/tools/advice/results.py` (each row's client from its export; the line naming both versions), `compass/tools/advice/margins.py` (one client a margin, a backtest point's named by the caller; a listed search's points beside a budget output's cell), `scripts/compass/ADVICE.md`, `tests/compass/test_advice_bounds.py`, `test_advice_margins.py`, `test_advice_cell.py` | 80 to 150 | 120 to 180 | V2 at the task's head over #5287's ROOF_OUT, spot check and listed points on mi355-gpu-55's NVMe: closed-loop 0.052, estimate 0.218 and stability 0.19, each with its point and client, set in `MARGINS`; on a fixture, a cell whose rows state aiperf 0.12.0 under 0.16.0's margins, and one whose row states no version, each skipping nothing by B1 or B3, with its line; two clients' points refused in one margin | the walk by levels |
 
 **The case's runs**, the acceptance of items 36 to 42 as the owner's Rulings on #5247 set
 them (scenario 27), each after the code it names has landed; no code task waits on any of
