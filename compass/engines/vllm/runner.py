@@ -91,13 +91,14 @@ def refuse_unsimulated(vllm_config, run) -> None:
             f"the run file prices its steps from {priced_key(run)}; the "
             "vLLM worker prices them by the step roofline alone"
         )
+    # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
+    memory.settings(vllm_config)
     if switched := memory.environment(memory.STEP_IDLE_ENV):
         raise ValueError(
             f"{', '.join(switched)}: set off vLLM's default, which may change the "
             "kernels a step runs or its time, and the vLLM worker prices vLLM's "
             "default alone; start vLLM without it"
         )
-    memory.settings(vllm_config)
 
 
 class Worker(WorkerBase):

@@ -89,8 +89,9 @@ backend is priced from a profile, a run file that marks refused steps
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
 with a layer the step roofline does not match, named by its class. It also refuses
 each setting the memory readings' key does and, by name, each environment variable of
-vLLM's `envs.compile_factors()` that is off its default, as `VLLM_ROCM_USE_AITER=1`,
-`VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which switch kernels.
+vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
+`VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
+switch kernels.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses several API servers, a MoE model's DP (its ranks step in
