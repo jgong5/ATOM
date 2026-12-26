@@ -113,10 +113,10 @@ def card(index: int) -> dict:
     # off the GPU agent of its arch.
     states = []
     info = subprocess.run(["rocminfo"], **run).stdout
-    for agent in re.split(r"^\s*Agent\s+\d+\s*$", info, flags=re.M):
-        gpu = re.search(r"^  Device Type:\s*GPU\s*$", agent, re.M)
-        named = re.search(rf"^  Name:\s*{arch}\b", agent, re.M)
-        stepping = re.search(r"^  ASIC Revision:\s*(\d+)", agent, re.M)
+    for agent in re.split(r"^\s*Agent\s+\d+\s*$", info, flags=re.MULTILINE):
+        gpu = re.search(r"^  Device Type:\s*GPU\s*$", agent, re.MULTILINE)
+        named = re.search(rf"^  Name:\s*{arch}\b", agent, re.MULTILINE)
+        stepping = re.search(r"^  ASIC Revision:\s*(\d+)", agent, re.MULTILINE)
         if gpu and named and stepping:
             states.append(int(stepping[1]))
     if len(states) != 1:

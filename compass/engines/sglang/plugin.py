@@ -66,7 +66,7 @@ PARALLELISM_OFF = frozenset({"", "off", "false", "f", "no", "n", "0"})
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 
 #: What `compass.engines.sglang.measure` tells each rank of the start it makes, as
-#: `compass.cost.memory.measure.run` says.
+#: `compass.cost.measure.run` says.
 MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
 LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (

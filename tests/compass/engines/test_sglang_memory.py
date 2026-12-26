@@ -18,8 +18,8 @@ import torch
 from torch import nn
 
 from compass.cost.artifacts import Topology, machine_platform, member_name
+from compass.cost.measure import entry as entry_of
 from compass.cost.memory import graph_pool
-from compass.cost.memory.measure import entry as entry_of
 from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
 from compass.cost.memory.terms import Reading
 from compass.cost.spec.machine import MachineSpec

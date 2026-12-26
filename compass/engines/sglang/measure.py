@@ -6,7 +6,7 @@
     python -m compass.engines.sglang.measure --gpu G --out D -- <server args>
 
 It starts ``sglang.launch_server`` with those arguments, as
-`compass.cost.memory.measure.run` says; `plugin.general` hooks `record` into
+`compass.cost.measure.run` says; `plugin.general` hooks `record` into
 each rank.
 """
 
@@ -19,7 +19,7 @@ from pathlib import Path
 import torch
 
 from compass.core.recording import write_whole
-from compass.cost.memory import measure
+from compass.cost import measure
 from compass.cost.memory.readings import MemoryReadings, ModelTerms
 from compass.engines.sglang import memory
 from compass.engines.sglang.plugin import MEASURE_ENV

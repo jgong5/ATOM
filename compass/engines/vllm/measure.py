@@ -6,7 +6,7 @@
     python -m compass.engines.vllm.measure --gpu G --out D -- <vllm serve args>
 
 It starts ``vllm serve`` with those arguments under `Worker`, as
-`compass.cost.memory.measure.run` says.
+`compass.cost.measure.run` says.
 """
 
 import json
@@ -16,8 +16,8 @@ from pathlib import Path
 from vllm.v1.worker import extensible_kv_cache, gpu_worker
 
 from compass.core.recording import write_whole
+from compass.cost import measure
 from compass.cost.artifacts.naming import member_name
-from compass.cost.memory import measure
 from compass.engines.vllm import memory
 
 WORKER = "compass.engines.vllm.measure.Worker"

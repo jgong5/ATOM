@@ -23,10 +23,11 @@ import torch
 from test_vllm_runner import MACHINE, VLLM, runner  # noqa: F401  (a fixture)
 from torch import nn
 
+from compass.cost import measure
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.artifacts.keys import machine_platform
 from compass.cost.artifacts.naming import member_name
-from compass.cost.memory import graph_pool, measure
+from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import MemoryRefusal, ModelTerms, device_readings
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import memory

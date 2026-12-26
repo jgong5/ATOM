@@ -5505,8 +5505,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/cost/memory/measure.py::run::subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )::thread_start#0",
-   "file": "compass/cost/memory/measure.py",
+   "id": "compass/cost/measure.py::run::subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )::thread_start#0",
+   "file": "compass/cost/measure.py",
    "symbol": "run",
    "call": "subprocess.Popen",
    "expr": "subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )",
@@ -5518,8 +5518,8 @@
    "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/cost/memory/measure.py::run::server.wait(node.POLL_S)::event_wait#0",
-   "file": "compass/cost/memory/measure.py",
+   "id": "compass/cost/measure.py::run::server.wait(node.POLL_S)::event_wait#0",
+   "file": "compass/cost/measure.py",
    "symbol": "run",
    "call": "server.wait",
    "expr": "server.wait(node.POLL_S)",
@@ -5530,8 +5530,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/cost/memory/measure.py::run::server.wait()::event_wait#0",
-   "file": "compass/cost/memory/measure.py",
+   "id": "compass/cost/measure.py::run::server.wait()::event_wait#0",
+   "file": "compass/cost/measure.py",
    "symbol": "run",
    "call": "server.wait",
    "expr": "server.wait()",
