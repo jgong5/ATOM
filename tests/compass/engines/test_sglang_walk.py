@@ -148,6 +148,16 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
     ]
 
 
+def test_a_longrope_table_is_the_plain_rotary_embeddings_work():
+    LongRoPE = _cls(
+        L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
+    )
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
+    assert walk.walk(tree, torch.bfloat16) == walk.walk(_qwen3_8b(), torch.bfloat16)
+
+
 def test_a_row_linear_that_reduces_joins_its_tp_group():
     layer = _layer()
     layer.self_attn.o_proj.tp_group = _group(2)
