@@ -137,10 +137,11 @@ built the worker compares it, and the rest of the start, with each law's key
 host law's own and refuses nothing, as is a NUMA binding vLLM took unasked, which a
 run without cards never takes: only a run with `--no-numa-bind` refuses it. The host
 law's key also states `--disable-log-stats`, without which each step counts its
-statistics. The start is eager. Refused too: a start other than by `vllm serve`, one law
-without the other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of
-two nodes or of none, and a host law of another kind, segment or number of coefficients. A
-step of a kind a law has no vector for ends the run.
+statistics. The start is eager. Refused too: one law without the
+other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
+of none, and a host law of another kind, segment or number of coefficients. A step of a
+kind a law has no vector for ends the run. A start under laws other than by
+`vllm serve` is refused.
 
 `node.processes` states the CPUs and memory nodes the recorded serve's engine core and
 each worker might use, as Linux lists them, such as
