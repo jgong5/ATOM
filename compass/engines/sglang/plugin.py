@@ -706,6 +706,10 @@ def _init_tp_model_worker(self) -> None:
 
 def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
     orig(self)
+    # The delayer counts the passes it holds a prefill for, so none of them waits.
+    delayer = getattr(self, "prefill_delayer", None)
+    if delayer is not None and delayer._curr_state is not None:
+        return
     # The scheduler's loop never blocks: an idle pass waits on its LP's clock,
     # and after the run it waits for the harness to stop it.
     if clock.idle(deadline):

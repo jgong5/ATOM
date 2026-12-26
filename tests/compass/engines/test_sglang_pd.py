@@ -416,6 +416,22 @@ def test_decode_succeeds_at_the_priced_end_with_prefill_s_row(sgl, transfer, tp,
     assert metric.transfer_total_bytes == sum(ITEM_LENS) * PAGES
 
 
+def test_a_pass_that_holds_a_prefill_does_not_wait(transfer):
+    times = []
+
+    def prefill(side):
+        if not times:
+            # SGLang's delayer has a state from a pass that held to the release.
+            for state in ("held", "held", None):
+                scheduler = NS(prefill_delayer=NS(_curr_state=state))
+                plugin._on_idle_pd(lambda self: None, scheduler)
+                times.append(side.rt.now)
+        _send(side)
+
+    transfer(prefill, _receive)
+    assert times == [0.0, 0.0, HOP]
+
+
 def _abort_at(when, rank=0):
     """Decode's part where the request is aborted at `when`: its pages are free
     once SGLang's deferred release would free them, `side.freed`."""
