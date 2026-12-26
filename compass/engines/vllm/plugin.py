@@ -416,8 +416,7 @@ def _no_beam_search(self, *args, **kwargs) -> None:
 def _no_label_read(*args) -> None:
     raise ValueError(
         "/generative_scoring, /v1/decisions, /v1/systemone: each reads the logprobs "
-        "of labels and the simulated worker returns none, so send a chat or "
-        "completion request"
+        "of labels and the simulated worker returns none"
     )
 
 

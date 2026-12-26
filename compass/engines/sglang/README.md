@@ -150,7 +150,6 @@ host work on the lists is not priced. It is too high for a batch whose requests 
 
 Only chat and completion requests are priced. A request to a scoring, rerank or
 embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
-`/health` answers without asking the scheduler.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the

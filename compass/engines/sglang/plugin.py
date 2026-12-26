@@ -163,9 +163,8 @@ def _install() -> None:
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
-        # The router asks each server's shape as it registers it, before the
-        # run's first event: no time can be given to a request to the
-        # scheduler, so the answer takes none.
+        # The router reads each server's shape before the run's first event, when
+        # a request to the scheduler can have no time, so the answer takes none.
         replace(
             MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin"
             ".get_internal_state",
