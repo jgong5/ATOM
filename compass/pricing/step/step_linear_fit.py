@@ -4841,7 +4841,10 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
                 price = [float(np.dot(c, _counts(vector, routing, *m))) for m in mine]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
-            yield run, name, _band(key, top[0]), top, error
+            band = _band(key, top[0])
+            if form == MIXED_FORM and key == "prefill" and top[1]:
+                band += ", with decode rows"  # else a mixed step's error hides here
+            yield run, name, band, top, error
 
 
 def _row_rungs(rungs, groups=None) -> list:
