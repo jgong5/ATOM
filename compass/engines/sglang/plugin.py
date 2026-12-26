@@ -35,7 +35,6 @@ import math
 import os
 import threading
 import traceback
-from unittest import mock
 
 import compass.engines
 from compass.core import hooks, runfile, time_shim
@@ -122,6 +121,11 @@ def _install() -> None:
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
     )
+    # SGLang asks torch, which on a host with no card answers no.
+    replace(
+        "sglang.srt.utils.device.is_gfx95_supported",
+        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
+    )
     around(MANAGERS + "scheduler.Scheduler.__init__", _lp(run, _scheduler))
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
@@ -189,31 +193,18 @@ def _side(run: dict) -> str:
 def _resolve(orig, server_args) -> None:
     """SGLang's arguments, resolved as on the GPU a run models: for the device
     "cpu" it picks a CPU server's attention backend and graph sizes, and from
-    them another `mem_fraction_static`. Whether that GPU is a gfx95 is the run
-    machine's to say. The tensors then stay on the host."""
-    from sglang.srt.arg_groups import (
-        deepseek_v4_hook,
-        model_override_base,
-        overrides,
-        serving_hook,
-    )
+    them another `mem_fraction_static`. The tensors then stay on the host."""
+    from sglang.srt.arg_groups import model_override_base
     from sglang.srt.arg_groups.model_overrides import gemma4
     from sglang.srt.arg_groups.overrides import declare_resolution
     from sglang.srt.platforms.rocm import RocmSRTPlatform
     from sglang.srt.runtime_context import override_platform
 
-    gfx95 = "gfx95" in _machine().value("device.arch")
     # An out-of-tree platform answers one backend for every model.
     model_override_base.current_platform = RocmSRTPlatform()
     gemma4.current_platform = RocmSRTPlatform()
     declare_resolution(server_args, "compass", device="cuda")
-    with contextlib.ExitStack() as stack:
-        stack.enter_context(override_platform(is_hip=True, is_gfx95=gfx95))
-        # These call SGLang's cached function by name, past the override.
-        for module in (deepseek_v4_hook, overrides, serving_hook):
-            stack.enter_context(
-                mock.patch.object(module, "is_gfx95_supported", lambda: gfx95)
-            )
+    with override_platform(is_hip=True):
         orig(server_args)
     declare_resolution(server_args, "compass", device="cpu")
 

@@ -47,6 +47,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._freeze_gc_after_server_warmup", "replace"),
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
+    ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -184,16 +185,15 @@ def test_the_arguments_resolve_as_on_an_amd_gpu(tmp_path):
     ]
 
 
-#: Resolves a server with each set of flags that only a gfx950 card serves, after
-#: SGLang has cached that this host has no such card.
+#: Resolves a server with each set of flags that only a gfx950 card serves, then
+#: asks as a scheduler does, whose process imports its modules before the plugins.
 GFX950 = """
 import sys
+from sglang.srt.managers.schedule_policy import _use_exact_chunk_fill
 from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.arg_groups.overrides import resolved_view
 from sglang.srt.server_args import prepare_server_args
-from sglang.srt.utils.device import is_gfx95_supported
-is_gfx95_supported()
 for flags in (
     "--enable-deterministic-inference --prefill-attention-backend aiter",
     "--enable-deterministic-inference --decode-attention-backend aiter",
@@ -207,6 +207,7 @@ for flags in (
         continue
     view = resolved_view(args)
     print("start", view.prefill_attention_backend, view.decode_attention_backend, view.page_size)
+print("start fills chunks exactly:", _use_exact_chunk_fill())
 """
 
 
@@ -215,9 +216,17 @@ for flags in (
     [
         (
             "mi355x-node1",
-            ["start aiter None 128", "start None aiter 1", "start None None 1"],
+            [
+                "start aiter None 128",
+                "start None aiter 1",
+                "start None None 1",
+                "start fills chunks exactly: True",
+            ],
         ),
-        ("mi308x-node1", ["start refused: True"] * 3),
+        (
+            "mi308x-node1",
+            ["start refused: True"] * 3 + ["start fills chunks exactly: False"],
+        ),
     ],
 )
 def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
