@@ -593,9 +593,10 @@ def _lowest(simulated: list[dict]) -> str:
 def _row(
     expansion, judged, found, outcome, candidates, calibrations, point, out: Path
 ) -> dict:
-    """`point`'s row: its metrics once its run directory reads, or why it is
-    out, with the commands that make what it lacks, a coverage report's from
-    the calibrations of earlier rows in `calibrations` (`_calibrating`)."""
+    """`point`'s row: its metrics and its client (`client`) once its run
+    directory reads, or why it is out, with the commands that make what it
+    lacks, a coverage report's from the calibrations of earlier rows in
+    `calibrations` (`_calibrating`)."""
     name, configuration = point["name"], point["candidate"]
     laws = judged["candidates"][configuration]["points"][name]["law"]
     row = {
@@ -656,7 +657,8 @@ def _row(
         row["made_by"] = _calibrating(
             expansion, judged, candidate, point, run, out, calibrations
         )
-    return row | {"run": str(run)}
+    row["run"] = str(run)
+    return row | {"client": client(row)}
 
 
 def _paired(laws: dict) -> dict | None:
@@ -711,8 +713,7 @@ def _pooled(measured: dict) -> dict:
     """A seeded point's fields from its runs' `measured` (`_measured`), by
     seed: each metric's, each method's share's and the extrapolated share's
     mean over the seeds, None where a seed has none; a coverage report where
-    a seed is one, its refusal each such seed's; its client where every seed
-    states the same, else None; and ``seeds``, `measured`."""
+    a seed is one, its refusal each such seed's; and ``seeds``, `measured`."""
     each = list(measured.values())
 
     def mean(values: list):
@@ -724,9 +725,7 @@ def _pooled(measured: dict) -> dict:
         None if None in shares else {g: mean([s[g] for s in shares]) for g in GROUPS}
     )
     refused = [f"seed {s}: {m['refusal']}" for s, m in measured.items() if m["refusal"]]
-    clients = {m["client"] for m in each}
     return pooled | {
-        "client": clients.pop() if len(clients) == 1 else None,
         "method_shares": methods,
         "grading": "coverage report" if refused else "ungraded",
         "refusal": "; ".join(refused) or None,
@@ -736,8 +735,7 @@ def _pooled(measured: dict) -> dict:
 
 def _measured(run: Path) -> dict:
     """The metrics and the trust of the simulated point run into `run`, from
-    its client export and its run summary, its refusals as its reason, and
-    its client (`_client`)."""
+    its client export and its run summary, and its refusals as its reason."""
     got = curves.metrics(run, simulated=True)
     records = curves.profiled(read_jsonl(run / curves.RECORDS))
     served = sum(
@@ -775,17 +773,17 @@ def _measured(run: Path) -> dict:
             if summary["coverage_report"]
             else None
         ),
-        "client": _client(run),
     }
 
 
 def client(row: dict) -> str | None:
     """The client a result `row`'s point ran, read from its run's aiperf
     export (`_client`), so a row written before rows held it counts: each
-    seed's where it was seeded, None where they differ or it has no run."""
+    seed's where it was seeded and every seed states the same, else None, as
+    with no run."""
     runs = [s["run"] for s in row["seeds"].values()] if row["seeds"] else [row["run"]]
-    ran = {_client(Path(r)) for r in runs if r}
-    return ran.pop() if len(ran) == 1 else None
+    ran = [_client(Path(r)) for r in runs if r]
+    return ran[0] if ran and all(c == ran[0] for c in ran) else None
 
 
 def _client(run: Path) -> str | None:

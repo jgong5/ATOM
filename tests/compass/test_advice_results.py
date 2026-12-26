@@ -209,15 +209,17 @@ def test_a_row_keeps_the_aiperf_version_its_export_states_and_reads_it_again(
         p: {k: v for k, v in r.items() if k != "client"} for p, r in held.items()
     }
     assert {p: results.client(r) for p, r in unwritten.items()} == stated
-    # A seeded point: its seeds' client where they state one, else none.
-    runs = {p: results._measured(tmp_path / "out" / "runs" / p) for p in stated}
-    for p, r in runs.items():
-        r["run"] = str(tmp_path / "out" / "runs" / p)
-    same = results._pooled({0: runs["a-c4"], 1: runs["a-c4"]})
-    apart = results._pooled({0: runs["a-c4"], 1: runs["b-c4"]})
-    assert (same["client"], apart["client"]) == (AIPERF, None)
-    assert results.client({"run": None} | same) == AIPERF
-    assert results.client({"run": None} | apart) is None
+
+    # A seeded point: its seeds' client where every seed states the same.
+    def seeded(*points):
+        runs = {
+            k: {"run": str(tmp_path / "out" / "runs" / p)} for k, p in enumerate(points)
+        }
+        return {"run": None, "seeds": runs}
+
+    assert results.client(seeded("a-c4", "a-c4")) == AIPERF
+    assert results.client(seeded("a-c4", "b-c4")) is None
+    assert results.client({"run": None, "seeds": None}) is None
 
 
 #: The points: (throughput per GPU, p90 interactivity) at scale s on tp GPUs
