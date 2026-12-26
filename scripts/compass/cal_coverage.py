@@ -82,11 +82,11 @@ def steps(run: str):
 class Points(StepLinearBackend):
     """A step's priced rank's target vector and hull point."""
 
-    def _priced(self, law, vector, kind, counts, what):
+    def _priced(self, law, vector, kind, counts, what, across=False):
         target = kind in ("prefill", EAGER_KIND, "decode")
         if not what and target and self.got is None:
             self.got = (vector, tuple(counts[i] for i in vector.axes))
-        return super()._priced(law, vector, kind, counts, what)
+        return super()._priced(law, vector, kind, counts, what, across)
 
     def step(self, views: dict):
         """(vector or why none, point) of the step whose ranks are `views`."""
