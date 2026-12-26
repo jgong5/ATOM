@@ -1643,6 +1643,11 @@ other leaves and a run given no table draw uniformly at today's keys
 (`compass/engines/atom/bench/routing.py::Reach`). A table of another model, EP width or
 drafts, or stating a routing the run's MoE layers do not take, refuses the run.
 
+`compass fit ops --reach scripts/compass/reach/deepseek-v4.1-flash-dpa4.json --store S
+--out F O...` fits those points: the price list states the table, and refuses a point
+drawn at a table it was not given, a given table no point drew at, and a leaf whose
+points at one rung drew both at the table and uniformly.
+
 ### The inter-node link — `rdma_link.py`
 
 `rdma_link.py` times Mooncake writes from 005's GPUs into 013's over the
@@ -1852,6 +1857,9 @@ each side under the EP8 cell's arguments and environment, with these differences
   --store OLD NEW`. Over `NEW`, `measure ops --plan` measures only what EP8 adds: on one
   GPU the routed MoE over one rank's experts, and on all eight the collectives, MORI's
   dispatch and combine among them; each run passes `--reach` as above.
+- **Price list.** As the DPA-TP8 cell's, with `--reach
+  scripts/compass/reach/deepseek-v4-pro-dpa8-ep8.json`: the routed MoE's decode points
+  drew at that table, and `fit ops` refuses points drawn at a table it was not given.
 - **MORI on the prefill side.** A prefill step's shape under DP-attention states its
   group's rows, `G=`, and a MORI exchange there takes about what its largest rank sends,
   not `G`. `measure ops` sends each rank its own share of `G` through MORI's dispatch and
