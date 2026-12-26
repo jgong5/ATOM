@@ -120,7 +120,7 @@ def _install() -> None:
     # A host with no card has no capability, which SGLang compares with a scheme's.
     replace(
         "sglang.srt.utils.device.get_device_capability",
-        lambda device_id=0: tuple(_machine().value("device.capability")),
+        lambda device_id=0: _machine().value("device.capability"),
     )
     around(
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
@@ -254,7 +254,9 @@ def _verify_quantization(orig, config) -> None:
     gfx95 = is_gfx95_supported()
     mxfp4._is_hip = fp8._is_hip = True
     fp8._is_gfx95_supported = gfx95
-    fp8._mxfp8_to_block_fp8_required = not gfx95
+    fp8._mxfp8_to_block_fp8_required = not gfx95 or fp8.get_bool_env_var(
+        "SGLANG_FORCE_MXFP8_BLOCK_CONVERT"
+    )
     if gfx95:
         quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
     orig(config)

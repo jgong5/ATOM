@@ -384,17 +384,20 @@ def test_a_quantization_starts_or_is_refused_by_name(
     config = json.loads(
         Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
     )
-    fp8 = {"quant_method": "fp8", "activation_scheme": "dynamic"}
-    (tmp_path / "config.json").write_text(
-        json.dumps(config | {"quantization_config": fp8})
-    )
+    for method in ("fp8", "mxfp8"):
+        quant = {"quant_method": method, "activation_scheme": "dynamic"}
+        (tmp_path / method).mkdir()
+        (tmp_path / method / "config.json").write_text(
+            json.dumps(config | {"quantization_config": quant})
+        )
     starts = {
         "--quantization w4afp8": "w4afp8" + ON_ROCM,
         "--quantization modelopt_fp4": "modelopt_fp4" + ON_ROCM,
         "--quantization modelopt_fp8": modelopt_fp8,
         "--quantization fp8": "--quantization fp8: SGLang converts the weights to fp8",
-        f"--model-path {tmp_path}": "Fp8LinearMethod",
-        "--quantization mxfp8": "Fp8LinearMethod",
+        "--quantization mxfp8": "--quantization mxfp8: SGLang converts the weights to fp8",
+        f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
+        f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
         "--quantization mxfp4": mxfp4,
         "--quantization quark_mxfp4": quark_mxfp4,
     }
