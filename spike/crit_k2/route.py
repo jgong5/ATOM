@@ -37,8 +37,11 @@ Each point's client wall today (POINTS) is split into the window's phases and th
 #5813 takes WU5813 / PR5813 of each phase (#5841's K2P c256: warmup -19%, window wall per simulated s -14%), then
 each measure its fraction of the phase's wall in the traced run of REF[point]. c64 has no timed run at c4d0c03241:
 its first step is the traced run itself. Every wall here, today's, the traces' and the reals', is aiperf 0.12's
-workload; WORKLOAD_016 carries each point's reach to aiperf 0.16's (the tip's harness, #5788) by its request and
-input counts against the 0.12 reals (#5758's re-measure, first order).
+workload. The tip's harness runs aiperf 0.16 (#5788), whose workload differs in shape, not only in volume: it holds
+one session slot per subagent tree and staggers trajectories, so requests sit deeper in their sessions and read more
+KV back from the Store (#5758's re-measure, after #5287). Scaling by request or input counts gets even the direction
+wrong, so MEASURED_016 gives #5758's tip runs on 0.16 (#5813 in), and each reach is carried from them: the traced
+run's window-level share of each measure taken out of the measured window, the client time outside it kept.
 """
 
 import json
@@ -103,13 +106,14 @@ REF = {
     "c256": "c160",
 }
 WU5813, PR5813 = 0.19, 0.14
-#: aiperf 0.16's workload against the 0.12 reals, % (#5758, issuecomment-8068433224): requests, input tokens
-WORKLOAD_016 = {
-    "c120": (5.6, 7.3),
-    "c128": (6.2, 8.8),
-    "c140": (6.6, 7.5),
-    "c160": (11.2, 14.9),
-    "c256": (-21.5, -9.6),
+#: #5758's tip runs on aiperf 0.16 with #5841 (#5813) in, 9ccde12c37, mi355-gpu-44 socket 0 (issuecomment-8068433224):
+#: client wall s, window s (warmup and profiling, from the client log)
+MEASURED_016 = {
+    "c120": (1290.0, 1145.0),
+    "c128": (1242.0, 1097.0),
+    "c140": (1374.0, 1231.0),
+    "c160": (1692.0, 1548.0),
+    "c256": (1608.0, 1457.0),
 }
 MEASURES = (
     "get_price",
@@ -356,7 +360,7 @@ def main(argv):
         print(
             f"{'point':6s}{'real s':>7s}{'target':>7s}{'today':>13s}"
             + "".join(f"{n:>13s}" for n, _ in DRAFTED)
-            + f"{'+ P/D':>13s}   {'0.16 drafted':>12s} {'0.16 + P/D':>10s}   {'spec s':>7s}{'+ spec':>13s}{'+ P/D':>13s}"
+            + f"{'+ P/D':>13s}   {'0.16 tip':>8s} {'drafted':>7s} {'+ P/D':>5s}   {'spec s':>7s}{'+ spec':>13s}{'+ P/D':>13s}"
         )
         for p, (real_min, wall, win, wu, src), ref in points:
             if ref not in runs:
@@ -370,20 +374,27 @@ def main(argv):
             drafted = proj(fixed, ph, s, done)
             pd = proj(fixed, ph, s, done, pd=True)
             cells.append(cell(real, pd))
-            w = WORKLOAD_016.get(p)
+            m16 = MEASURED_016.get(p)
 
-            def at016(sim, w=w, real=real):
-                if not w:
-                    return f"{'-':>9s}"
-                return f"{real / sim / (1 + max(w) / 100):4.2f}-{real / sim / (1 + min(w) / 100):4.2f}"
+            def carry(done, pd=False, m16=m16, s=s):
+                cw, win = m16
+                took = sum(
+                    sum(s[x][m] for m in done) + (pd_overlap(s[x], done) if pd else 0)
+                    for x in PHASES
+                )
+                return (cw - win) + win * (1 - took / sum(s[x]["wall"] for x in PHASES))
 
-            r16 = f"{at016(drafted)} {at016(pd)}"
+            r16 = (
+                f"{real / m16[0]:8.2f} {real / carry(done):7.2f} {real / carry(done, True):5.2f}"
+                if m16
+                else f"{'-':>8s} {'-':>7s} {'-':>5s}"
+            )
             spec = done + ("spec_rest",)
             spec_s = drafted - proj(fixed, ph, s, spec)
             print(
                 f"{p:6s}{real:7.0f}{real / 2:7.0f}{wall:7.0f} {real / wall:4.2f} "
                 + "".join(cells)
-                + f"   {r16:>22s}   {spec_s:7.0f}"
+                + f"   {r16}   {spec_s:7.0f}"
                 + cell(real, proj(fixed, ph, s, spec))
                 + cell(real, proj(fixed, ph, s, spec, pd=True))
             )
@@ -401,7 +412,8 @@ def main(argv):
     print(
         "\nReal over simulated per point, client wall, aiperf 0.12's workload (today, then each drafted measure"
         " added; * = reaches 2). '+ P/D': the decode side beside the prefill side after the drafted measures."
-        " '0.16': the drafted reach, and with P/D, carried to aiperf 0.16's workload by its input and request counts. 'spec s':"
+        " '0.16': #5758's tip run on aiperf 0.16 (#5813 in), then the drafted reach and with P/D carried from it by the"
+        " traced run's window-level shares. 'spec s':"
         " the authority, socket and clock seconds no drafted fix takes out (speculative), then the reach with them"
     )
     table(
@@ -420,7 +432,7 @@ def main(argv):
                         W["client_end"] - W["client_start"],
                         None,
                         None,
-                        "its own traced run (cbc774a235, untimed, trace on, gpu-44 socket 1)",
+                        "its own traced run (cbc774a235, untimed, trace on)",
                     ),
                     p,
                 )

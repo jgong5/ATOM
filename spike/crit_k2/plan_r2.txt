@@ -1,3 +1,3 @@
-# jgong5/ATOM#5855 round 2 on mi355-gpu-44: K2P c128 traced at the round's head over a hardlinked copy of #5758's warm
-# tok5758_A (node5855.sh STORE_FROM), as K2_c128_tr ran in round 1
+# jgong5/ATOM#5855 round 2: K2P c128 traced at the round's head over a hardlinked copy of a node's warm token store
+# (node5855.sh STORE_FROM); it ran on mi355-gpu-55 over that node's tok5758
 K2P c128 trace K2_c128_tr2 21600
