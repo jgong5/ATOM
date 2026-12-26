@@ -141,6 +141,10 @@ A request with a `beam_width` above 1, which would search over those lists, is
 refused with HTTP 400, and the server keeps serving. If it asks for a stream, it gets
 HTTP 200, then one abort event with status 400.
 
+Only chat and completion requests are priced. A request to a scoring, rerank or
+embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
+`/health` answers without asking the scheduler.
+
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the
 last step's end, and the scheduler reads its result at its own end, so host time

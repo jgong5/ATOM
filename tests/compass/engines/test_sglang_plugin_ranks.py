@@ -5,13 +5,15 @@
 sockets to channels its LP holds in the adapter's topology, and a scheduler
 past TP rank 0 installs no runtime. Under a load-aware dispatch method the
 ranks' loads cross real zmq sockets to the controller, on channels. Every
-scheduler refuses a beam search.
+scheduler refuses a beam search, and the HTTP server an endpoint that is neither
+chat nor completion.
 
 SGLang is in no gate image, so the modules the hooks read are stand-ins:
 `get_parallel` with the rank's coordinates, and the loads' address and shared
 memory reader. The HTTP server's module is SGLang's own where it is installed.
 """
 
+import asyncio
 import functools
 import importlib.util
 import sys
@@ -128,7 +130,9 @@ def test_a_scheduler_past_tp_rank_0_joins_its_rank_0(sglang, runtimes):
     assert runtimes == []
 
 
-def test_a_scheduler_refuses_a_beam_search_by_name(monkeypatch):
+@pytest.fixture
+def registered(monkeypatch):
+    """The hook `plugin.general` registers on each target under a run."""
     registered = {}
     registry = types.SimpleNamespace(
         HookRegistry=types.SimpleNamespace(
@@ -140,13 +144,43 @@ def test_a_scheduler_refuses_a_beam_search_by_name(monkeypatch):
     managers = types.SimpleNamespace(io_struct=types.SimpleNamespace())
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", registry)
     monkeypatch.setitem(sys.modules, "sglang.srt.managers", managers)
+    monkeypatch.setitem(sys.modules, "sglang.srt.environ", mock.Mock())
     monkeypatch.setattr(hooks, "install", lambda modules: None)
     monkeypatch.setattr(runfile, "spec", lambda: _run(1))
     plugin.general()
+    return registered
+
+
+def test_a_scheduler_refuses_a_beam_search_by_name(registered):
     coordinator = "sglang.srt.beam_search.coordinator.BeamCoordinator."
     refuse = registered[coordinator + "validate_and_init"]
     # As the scheduler calls it: the text it returns is the HTTP 400's.
     assert refuse(None, req=None, recv_req=None).startswith("beam_width: ")
+
+
+@pytest.mark.parametrize(
+    "module, name, served",
+    [
+        ("serving_chat", "OpenAIServingChat", True),
+        ("serving_completions", "OpenAIServingCompletion", True),
+        ("serving_score", "OpenAIServingScore", False),
+    ],
+)
+def test_only_chat_and_completion_requests_are_served(registered, module, name, served):
+    async def handle_request(self, request, raw_request):
+        return "served"
+
+    def convert(self): ...
+
+    convert.__module__ = "sglang.srt.entrypoints.openai." + module
+    convert.__qualname__ = name + "._convert_to_internal_request"
+    serving = mock.Mock(create_error_response=lambda message: message)
+    type(serving)._convert_to_internal_request = convert
+    base = "sglang.srt.entrypoints.openai.serving_base.OpenAIServingBase."
+    raw = types.SimpleNamespace(url=types.SimpleNamespace(path="/v1/x"))
+    hook = registered[base + "handle_request"]
+    reply = asyncio.run(hook(handle_request, serving, None, raw))
+    assert (reply == "served") is served and (served or reply.startswith("/v1/x: "))
 
 
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):

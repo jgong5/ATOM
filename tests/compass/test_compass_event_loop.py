@@ -285,6 +285,16 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
         "/invocations",
         "/api/chat",
         "/api/generate",
+        "/v1/chat/completions/batch",
+        "/cohere/v2/chat",
+        "/generative_scoring",
+        "/health_generate",
+        "/v1/score",
+        "/v1/decisions",
+        "/v1/systemone",
+        "/v1/rerank",
+        "/v1/embeddings",
+        "/v1/classify",
     ],
 )
 def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoint(
