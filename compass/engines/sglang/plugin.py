@@ -148,6 +148,8 @@ def _install() -> None:
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
+    # The idle pass waits on the LP's clock, not in --sleep-on-idle's poll.
+    replace(MANAGERS + "scheduler.Scheduler.maybe_sleep_on_idle", lambda self: None)
     around(MANAGERS + "prefill_delayer._State.__init__", _delay_start)
     if ROUTER_S in run:
         from sglang.srt.environ import envs

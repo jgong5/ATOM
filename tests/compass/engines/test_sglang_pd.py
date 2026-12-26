@@ -1130,6 +1130,14 @@ def test_general_hands_sglang_the_stand_ins(sgl, registered):
     assert sgl.health == [False]
 
 
+def test_an_idle_pass_does_not_call_the_idle_sleeper(registered):
+    slept = []
+    scheduler = NS(idle_sleeper=NS(maybe_sleep=lambda: slept.append(True)))
+    target = "sglang.srt.managers.scheduler.Scheduler.maybe_sleep_on_idle"
+    sleep, kind = registered[target]
+    assert (kind, sleep(scheduler), slept) == ("replace", None, [])
+
+
 def test_each_server_takes_the_lps_of_its_side(sgl):
     ports = NS(
         scheduler_input_ipc_name="request",
