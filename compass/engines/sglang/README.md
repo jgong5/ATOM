@@ -76,6 +76,8 @@ and `--enable-two-batch-overlap`, and runs only with the run file's
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
+In each process the run file's `machine` says, by its `device.arch`, whether the
+card is a gfx95: the host may have none.
 SGLang resolves the server's arguments as on an AMD GPU: its own ROCm branch
 picks each model's default attention backend, it scales `mem_fraction_static` by
 its own factor for `aiter` where the context is over 8192, and an operator's

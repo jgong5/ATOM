@@ -8,6 +8,7 @@ stand-ins for the vLLM modules it imports, as a module no other test sees."""
 import dataclasses
 import importlib.util
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -39,6 +40,27 @@ VLLM = {
     "vllm.v1.worker.gpu_worker": MagicMock(),
     "vllm.v1.worker.worker_base": NS(CompilationTimes=None, WorkerBase=object),
 }
+
+
+#: Variables vLLM's `compile_factors` states, first those that switch kernels.
+SWITCHES = ("VLLM_ROCM_USE_AITER", "VLLM_DISABLED_KERNELS", "VLLM_BATCH_INVARIANT")
+KNOWN = (
+    *SWITCHES,
+    "VLLM_USE_TRITON_AWQ",
+    "VLLM_PLUGINS",
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN",
+    "VLLM_LOOPBACK_IP",
+)
+#: A value the stand-in's readers cannot parse.
+UNREADABLE = "unparsed"
+
+
+def compile_factors():
+    """vLLM's: it leaves out what it cannot parse, and splits a list at its commas."""
+    read = {n: os.environ.get(n) for n in KNOWN}
+    kernels = read["VLLM_DISABLED_KERNELS"]
+    read["VLLM_DISABLED_KERNELS"] = () if kernels is None else tuple(kernels.split(","))
+    return {n: v for n, v in read.items() if v != UNREADABLE}
 
 
 #: The fields of a config that vLLM fills in and a start cannot set.
@@ -78,7 +100,7 @@ def runner(monkeypatch):
 def init_device(runner, monkeypatch):
     """`Worker.init_device` on a run it simulates, with `run`'s keys and the
     engine's settings over it; a key `run` sets to None is left out of the run
-    file, and the KV cache's bytes are stated. Returns the backend its process
+    file, and the KV cache's bytes are `stated`. Returns the backend its process
     group starts on."""
     started = []
     monkeypatch.setattr(
@@ -100,21 +122,28 @@ def init_device(runner, monkeypatch):
         drafter=None,
         lora=None,
         ubatch=0,
-        invariant=False,
+        env=(),
+        stated=1 << 30,
         reasoning=None,
         load_format="auto",
         revision=None,
         overrides=None,
+        quantization=None,
     ):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
         spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
-        envs = NS(VLLM_BATCH_INVARIANT=invariant)
+        envs = NS(compile_factors=compile_factors)
         monkeypatch.setitem(sys.modules, "vllm.envs", envs)
+        for name, value in dict(env).items():
+            monkeypatch.setenv(name, value)
         worker = runner.Worker()
         worker.vllm_config = config = settings(
             model_config=settings(
-                enforce_eager=mode == "NONE", revision=None, hf_overrides=None
+                enforce_eager=mode == "NONE",
+                revision=None,
+                hf_overrides=None,
+                quantization=None,
             ),
             cache_config=settings(kv_cache_memory_bytes=None),
             load_config=settings(load_format="auto"),
@@ -131,13 +160,14 @@ def init_device(runner, monkeypatch):
             lora_config=None,
             compilation_config=settings(cudagraph_mode=NS(name=mode)),
         )
-        config.cache_config.kv_cache_memory_bytes = 1 << 30
+        config.cache_config.kv_cache_memory_bytes = stated
         config.parallel_config.ubatch_size = ubatch
         config.lora_config = lora
         config.reasoning_config = reasoning
         config.load_config.load_format = load_format
         config.model_config.revision = revision
         config.model_config.hf_overrides = overrides
+        config.model_config.quantization = quantization
         worker.rank = worker.local_rank = 0
         worker.distributed_init_method = "tcp://127.0.0.1:0"
         worker.init_device()
@@ -160,14 +190,30 @@ def init_device(runner, monkeypatch):
         ({"run": {"step_linear": {}}}, ValueError, "by the step roofline alone"),
         ({"lora": NS()}, ValueError, "^lora_config: "),
         ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
-        ({"invariant": True}, ValueError, "^VLLM_BATCH_INVARIANT is set: "),
         ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
         ({"revision": NS(initial="b")}, ValueError, r"^model_config\.revision: "),
+        (  # vLLM sets the variable itself for the checkpoint
+            {"quantization": "awq", "env": {"VLLM_USE_TRITON_AWQ": "1"}},
+            ValueError,
+            r"^model_config\.quantization: ",
+        ),
+        (
+            {"env": {"VLLM_USE_TRITON_AWQ": UNREADABLE}},
+            ValueError,
+            "^VLLM_USE_TRITON_AWQ: ",
+        ),
     ],
 )
 def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, match):
     with pytest.raises(error, match=match):
         init_device(**case)
+
+
+@pytest.mark.parametrize("stated", [1 << 30, None])
+@pytest.mark.parametrize("name", SWITCHES)
+def test_the_worker_refuses_a_variable_that_switches_kernels(init_device, name, stated):
+    with pytest.raises(ValueError, match=f"^{name}: "):
+        init_device(env={name: "1", "VLLM_PLUGINS": "compass"}, stated=stated)
 
 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
@@ -181,6 +227,9 @@ def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
         {"reasoning": NS()},
         {"load_format": "dummy"},
         {"revision": NS(initial=None)},  # a Hub model's, as vLLM resolves it
+        {"env": {"VLLM_PLUGINS": "compass", "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"}},
+        {"env": {"VLLM_LOOPBACK_IP": "127.0.0.1"}},
+        {"env": {"VLLM_DISABLED_KERNELS": ""}},
     ],
 )
 def test_the_worker_starts_with_a_setting_that_changes_no_price(init_device, case):

@@ -443,6 +443,7 @@ def test_without_a_tokenizer_term_the_jobs_run_uncharged():
                 1e-6,
                 {"fixed_s": -1e-6},
                 {"fixed_s": float("nan")},
+                {"fixed_s": 10**400},
             )
         ),
     ],
