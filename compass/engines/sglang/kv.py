@@ -63,6 +63,12 @@ from compass.engines.sglang import topology
 CALL_LAW = "COMPASS_KV_CALL_LAW"
 #: The transfer backend whose messages and aborts the stand-ins keep.
 BACKEND = "mooncake"
+#: The settings under which a prefill server polls while a step runs.
+RESULT_POLLS = (
+    "SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING",
+    "SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING",
+    "SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING",
+)
 #: The run-file key of the address each side's first DP rank binds for the other
 #: side's KV messages; each further rank takes the next port.
 ADDRESSES = {"P": "prefill_kv_address", "D": "decode_kv_address"}
@@ -115,6 +121,12 @@ def check(run: dict) -> None:
             f"--disaggregation-decode-allocation-policy {policy}: the SGLang "
             "adapter times a transfer whose decode pages are allocated early"
         )
+    for name in RESULT_POLLS if disagg.disaggregation_mode == "prefill" else ():
+        if getattr(envs, name).get():
+            raise ValueError(
+                f"{name} is on: a prefill server then polls for a step's result "
+                "while the step runs, and no poll moves the simulated clock"
+            )
     if os.environ.get(CALL_LAW):
         raise ValueError(
             f"{CALL_LAW} is set: the SGLang adapter prices a KV write whole, not "

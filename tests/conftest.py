@@ -129,6 +129,20 @@ def pytest_sessionstart(session):
                 # Not a KeyboardInterrupt: unittest runs no cleanup past one.
                 raise SystemExit("SIGTERM")
 
+    # Python drops an exit raised in a callback, as around a fork, and goes on: raise it
+    # again at the next line of the code that the callback interrupted.
+    def dropped(args, report=sys.unraisablehook):
+        report(args)
+        if getattr(args.exc_value, "code", None) == "SIGTERM":
+            sys._getframe(1).f_trace = again
+            sys.settrace(lambda *_: None)
+
+    def again(*_):
+        sys.settrace(None)
+        if os.getpid() == pid:
+            raise SystemExit("SIGTERM")
+
+    sys.unraisablehook = dropped
     signal.signal(signal.SIGTERM, stop)
     # Python drops a signal a forked child gets before it runs: hold SIGTERM until then.
     mask, term = signal.pthread_sigmask, {signal.SIGTERM}

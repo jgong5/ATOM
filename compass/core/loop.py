@@ -398,7 +398,7 @@ def http_admit() -> dict | None:
         raise ValueError(f"{ADMIT_ENV}={raw!r}: no parameters at {path}")
     params = json.loads(path.read_text())
     head = params.get("head_s_per_byte")
-    if not isinstance(head, (int, float)) or not math.isfinite(head) or head < 0:
+    if not isinstance(head, (int, float)) or not 0 <= head <= sys.float_info.max:
         raise ValueError(
             f"{ADMIT_ENV}={raw!r}: head_s_per_byte {head!r} is not a non-negative number"
         )
@@ -406,7 +406,7 @@ def http_admit() -> dict | None:
     if loop is not None:
         for k in ("response_s", "response_token_s"):
             v = loop.get(k) if isinstance(loop, dict) else None
-            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            if not isinstance(v, (int, float)) or not 0 <= v <= sys.float_info.max:
                 raise ValueError(
                     f"{ADMIT_ENV}={raw!r}: loop {k} {v!r} is not a non-negative number"
                 )

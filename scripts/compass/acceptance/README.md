@@ -59,18 +59,17 @@ turn, as `roofline_nogpu.sh` drives ATOM. The run is one client run, so every
 process leaves at its end, once the step table is written. `DIGESTS_EQUAL` is 1
 when both runs wrote the same step table, by sha256.
 
-The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json` with
-`roofline_nogpu/readings.json`), for the engine and with `on_refusal` `abort`,
-since neither adapter writes a run summary to mark a refused step in. Those
-readings are ATOM's at TP1: each rank of an SGLang TP2 or DP2 serve takes a copy.
-vLLM's run file carries readings measured on vLLM instead, `mvp_vllm/`, one file
-a width, one more a width of a `pd` server and one a `default` start, stated at the
-run's machine; readings measured on another device are refused. A server
+The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json`), for the
+engine and with `on_refusal` `abort`, since neither adapter writes a run summary
+to mark a refused step in. It carries the readings measured on the engine, one file
+a width: `mvp_sglang/`, which `pd` servers share, or `mvp_vllm/`, with one more a
+width of a `pd` server and one a `default` start. They are stated at the run's
+machine; readings measured on another device are refused. A server
 takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
 is refused.
 
 `MODEL` is Qwen3-8B's directory; its files but the weights are copied into the
-container. vLLM's readings are of one `config.json`, which
+container. Both engines' readings are of one `config.json`, which
 `compass/engines/vllm/README.md` says how to make; another is refused by `model`.
 `TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
 1) and `DURATION_S` (default 60) are aiperf's as in `roofline_nogpu.sh`;
@@ -239,6 +238,9 @@ export MVP_RUN_ARGS="-v <driver file>:<driver file>:ro -v <driver library>:<its 
   -e PYTORCH_ALLOC_CONF=roundup_power2_divisions:2"
 export MVP_SERVER_ARGS="--kv-cache-memory-bytes 17179869184 --max-model-len 114688"
 ```
+
+The simulated pair refuses `mvp.sh`'s readings under that `PYTORCH_ALLOC_CONF`, so make
+its container by `mvp_env.sh vllm` before the exports.
 
 The simulated pair keeps `mvp.sh`'s KV pool and context whatever
 `MVP_SERVER_ARGS` says. That is a fair comparison only while the load fits both

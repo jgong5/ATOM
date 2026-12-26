@@ -20,6 +20,7 @@ import torch
 from test_vllm_runner import MACHINE, VLLM, runner, settings  # noqa: F401  (a fixture)
 from torch import nn
 
+from compass.cost import measure
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.artifacts.keys import machine_platform
 from compass.cost.artifacts.naming import member_name
@@ -256,12 +257,13 @@ def measured(measuring, tmp_path, **kwargs):
         for rank in range(tp):
             vllm_config = config(tmp_path / "model", dp_rank=r, **kwargs)
             worker = measuring.Worker(vllm_config, rank)
+            worker.model_runner.model_memory_usage += r * tp + rank  # no two alike
             worker.determine_available_memory()
             worker.compile_or_warm_up_model()
     log = tmp_path / "server.log"
     log.write_text("a start's log")
     held = {f.name: json.loads(f.read_text()) for f in measuring.out.iterdir()}
-    return measuring.module.entry(held, tp * dp, log)
+    return measure.entry(held, tp * dp, log, measuring.module.check)
 
 
 def taken(entries, vllm_config, *, dp=1, rank=0):
@@ -279,7 +281,8 @@ def test_a_member_sums_to_what_vllm_took_off_its_request(
     worker = measuring.Worker(vllm_config)
     available = worker.determine_available_memory()
     (file,) = measuring.out.iterdir()
-    entry = measuring.module.entry({file.name: json.loads(file.read_text())}, 1, file)
+    held = {file.name: json.loads(file.read_text())}
+    entry = measure.entry(held, 1, file, measuring.module.check)
 
     held, _ = taken([entry], vllm_config)
     model = ModelTerms.from_tree(MODEL, activations=held.activations())
@@ -327,6 +330,12 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(
             {"env": {"VLLM_BATCH_INVARIANT": "1"}},
             "engine_config.VLLM_BATCH_INVARIANT",
         ),
+        (
+            None,
+            {"env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}},
+            "engine_config.PYTORCH_CUDA_ALLOC_CONF",
+        ),
+        (None, {"env": {"NCCL_BUFFSIZE": "8388608"}}, "engine_config.NCCL_BUFFSIZE"),
         (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
         (GRAPHS, {"env": {memory.ESTIMATE: "0"}}, "engine_config.cudagraph_estimate"),
         (
@@ -366,6 +375,7 @@ def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
     monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default
+    monkeypatch.setenv("NCCL_BUFFSIZE", "4194304")  # its default
     assert taken([entry], config(tmp_path / "model"))
 
 

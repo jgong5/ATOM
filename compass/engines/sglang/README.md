@@ -17,8 +17,9 @@ Where `SGLANG_PLUGINS` is set, it names `compass`, or SGLang skips the entries.
 Every process of the run, the authority and the SGLang server, reads:
 
 - `ATOM_COMPASS_RUN`: the run file. Its `engine` is `sglang`; its `machine` is
-  the machine spec; its `memory_readings` holds one entry, whose member for
-  each DP and TP rank sizes that rank's KV pool; its `data_parallel_size` is
+  the machine spec; its `memory_readings` holds the entry measured on this
+  deployment ("Memory readings"), whose member for each DP and TP rank sizes
+  that rank's KV pool; its `data_parallel_size` is
   the server's `--dp-size`; its `load_balance_method` is the server's
   `--load-balance-method` (of a prefill-decode run, the decode server's),
   `round_robin` where absent. A prefill-decode run states more
@@ -67,17 +68,50 @@ time therefore changes nothing if the controller has already taken the first.
 SGLang only logs a load it cannot send or read, and goes on dispatching by the
 loads it has; under a run the server exits with an error.
 
+## Memory readings
+
+    python -m compass.engines.sglang.measure --gpu 0 --out DIR -- --model-path MODEL
+
+starts `sglang.launch_server` with the arguments after `--` on the rocm-smi GPUs
+`--gpu` lists, one a rank, stops it once it serves, and writes
+`DIR/readings.json`: the `key` and the `members`, one a rank, that a run file's
+`memory_readings` entry holds. A member holds what SGLang sizes its KV pool from:
+the device memory free before the model load and after it, each the least over the
+scheduler's ranks, the second less the model's own weights and buffers. SGLang runs
+no forward before it sizes the pool, so a member's forward terms are 0. The command
+refuses a GPU another process holds memory of, before the start or after it. SGLang's
+image has a working `rocm-smi`, so its container needs no mount for one.
+
+A serve takes the entry at its own key and refuses any other, naming each field that
+differs. The key states the digest of the model's `config.json`, the widths, the
+platform, and by name each server argument off its default, `--dtype` or
+`--load-format` for example. `IDLE` of `memory.py` lists the arguments that leave the
+readings alone, which the key does not state: `--mem-fraction-static` is one, so one
+entry serves every fraction. The servers of a prefill-decode run take the entries of
+their widths. The key also states each environment variable that sizes what torch's
+allocator or RCCL holds on the device, off its default or the image's value: `SIZING` of
+`compass/cost/measure.py`. It states no other: measure with the environment and the
+`rccl.conf` the run stands for, and SGLang's own variables as its image's.
+
+`scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
+Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
+`compass/engines/vllm/README.md` describes.
+
 ## The simulated serve
 
+A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
+has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
+`--tokenizer-worker-num`, `--detokenizer-worker-num` or
 `--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
 and `--enable-two-batch-overlap`, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
-In each process the run file's `machine` says, by its `device.arch`, whether the
-card is a gfx95: the host may have none.
+In each process the run file's `machine` says, by its `device.arch` and
+`device.capability`, whether the card is a gfx95 and which quantization schemes
+it runs: the host may have no card.
 SGLang resolves the server's arguments as on an AMD GPU: its own ROCm branch
 picks each model's default attention backend, it scales `mem_fraction_static` by
 its own factor for `aiter` where the context is over 8192, and an operator's
@@ -89,6 +123,17 @@ batch, or at its own size where it replays none. A rank's schedulers past TP
 rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is 0: only the
 output's length, which the scheduler and the client set, is simulated.
+
+A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
+inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
+first step, and every other request with it: no LM head over a prompt's rows is
+priced.
+
+Under SGLang's default overlap schedule the scheduler launches a step before it
+reads the last one's result. A step starts at the later of its launch and the
+last step's end, and the scheduler reads its result at its own end, so host time
+delays a step only where it outlasts the one before. With
+`--disable-overlap-schedule` each launch returns at its step's end.
 
 The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
@@ -197,9 +242,13 @@ A server refuses a `--disaggregation-transfer-backend` other than `mooncake`,
 SGLang's default, `--disaggregation-enable-kv-checksum`,
 `--disaggregation-decode-allocation-policy prefill_complete`,
 `COMPASS_KV_CALL_LAW`, and a link with `serve_*` fields or
-`nic_bandwidth_bytes_per_s`. A run stops where decode retracts a request and
-asks prefill to compute it again, which SGLang does over an HTTP request no
-channel carries.
+`nic_bandwidth_bytes_per_s`. A prefill server also refuses the settings that
+make it poll while a step runs:
+`SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING`,
+`SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING` and
+`SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING`. A run stops where decode
+retracts a request and asks prefill to compute it again, which SGLang does over
+an HTTP request no channel carries.
 
 ## Checking the clock hooks
 

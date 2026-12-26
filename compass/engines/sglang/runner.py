@@ -12,15 +12,24 @@ once. It touches no device: the pools are CPU bookkeeping with no KV buffer,
 there is no attention backend, and no graph is captured, only its size kept to
 price a decode step at.
 
+Under SGLang's overlap schedule the scheduler launches a step before it reads
+the last one's result. A step runs after the one before it on the device, and
+its result is ready when the clock reaches its end; until then the clock is the
+scheduler's. Without that schedule the clock is at the step's end when its
+launch returns.
+
 A step's tokens are all 0: the output SGLang detokenizes is not the model's,
 and only its length, which the scheduler and the client set, is simulated.
 """
 
 import logging
+import math
+from dataclasses import dataclass
 from unittest import mock
 
 import torch
 from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import tp_worker
 from sglang.srt.managers.utils import GenerationBatchResult
@@ -32,6 +41,7 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
 )
 from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
@@ -70,8 +80,36 @@ def _least(nbytes: int, distributed: bool, cpu_group) -> float:
     return free.item() / GIB
 
 
+@dataclass
+class _End:
+    """A step's end at `t` on `rt`, in place of the device event that SGLang waits
+    for before it reads the step's result."""
+
+    rt: clock.LPRuntime
+    t: float
+
+    def synchronize(self) -> None:
+        if self.t > self.rt.now:
+            self.rt.advance_to(self.t)
+
+
+class Priced(GenerationBatchResult):
+    """A step's result, ready at its `end`: None on a rank that holds no clock."""
+
+    end = None
+
+    def copy_to_cpu(self, *args, **kwargs) -> None:
+        """SGLang's copy, which only the overlap schedule makes, after it sets the
+        event that this replaces."""
+        super().copy_to_cpu(*args, **kwargs)
+        if self.end is not None:
+            self.copy_done = self.end
+
+
 class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
+
+    last = -math.inf  # the end of the last step launched
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
@@ -83,17 +121,28 @@ class Worker(tp_worker.TpModelWorker):
     def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
         runner = self.model_runner
         rt = runner.rt
-        if rt is not None:
-            seconds = runner.backend.price(
-                project.batch_view(batch, runner.graphs)
-            ).seconds
-            if seconds > 0:
-                rt.advance_to(rt.now + seconds)
-        return GenerationBatchResult(
+        for r in batch.reqs:
+            # Where only output logprobs are asked, the start is the prompt's end or -1.
+            if r.return_logprob and 0 <= r.logprob_start_len < len(r.origin_input_ids):
+                raise ValueError(
+                    f"logprob_start_len {r.logprob_start_len}: request {r.rid} asks for "
+                    "its prompt's logprobs, and the SGLang runner prices no LM head "
+                    "over a prompt's rows"
+                )
+        result = Priced(
             logits_output=LogitsProcessorOutput(next_token_logits=None),
             next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
             can_run_cuda_graph=False,
         )
+        if rt is not None:
+            seconds = runner.backend.price(
+                project.batch_view(batch, runner.graphs)
+            ).seconds
+            self.last = max(rt.now, self.last) + seconds
+            result.end = _End(rt, self.last)
+            if not self.enable_overlap:
+                result.end.synchronize()
+        return result
 
 
 class _NoKV(KVCache):
@@ -181,10 +230,19 @@ class Runner(model_runner.ModelRunner):
 
     def load_model(self):
         config = self.model_config
-        with set_default_torch_dtype(config.dtype), torch.device("meta"):
-            self.model = _initialize_model(
-                config, LoadConfig(), _get_quantization_config(config, LoadConfig())
+        quant = _get_quantization_config(config, LoadConfig())
+        if not getattr(quant, "is_checkpoint_fp8_serialized", True):
+            raise ValueError(
+                f"--quantization {config.quantization}: SGLang converts the "
+                "weights to fp8 after loading them, which the SGLang runner does not price"
             )
+        # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
+        # switch does, so the meta build holds the buffers the rank does.
+        rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
+        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
+            self.model = _initialize_model(config, LoadConfig(), quant)
+            # As SGLang's own load ends: the table grown past the context.
+            reserve_rope_cache_for_long_sequences(self.model, config)
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype
@@ -198,8 +256,7 @@ class Runner(model_runner.ModelRunner):
         p = get_parallel()
         memory = rank_readings(
             self.run,
-            dp=p.dp_size,
-            tp=p.tp_size,
+            self.server_args,
             dp_rank=p.dp_rank or 0,
             tp_rank=p.tp_rank,
         )
@@ -259,13 +316,7 @@ class Runner(model_runner.ModelRunner):
     def init_cuda_graphs(self, capture_decode_cuda_graph: bool = True):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
-        execution = get_exec()
-        graph = execution.graph
-        if execution.overlap.enable_two_batch_overlap:
-            raise ValueError(
-                "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
-                "overlapping halves, which the SGLang runner does not price"
-            )
+        graph = get_exec().graph
         # An unpadded graph is its batch's own size, so a step states none.
         if (
             graph.cuda_graph_config.decode.backend == "disabled"

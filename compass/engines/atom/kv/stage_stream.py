@@ -115,6 +115,7 @@ import math
 import pickle
 
 from compass.core.switches import switch_on
+from compass.cost.json_file import finite
 
 #: The switch, read in every process of a run (`enabled`).
 ENV = "COMPASS_STORE_STAGE_STREAM"
@@ -527,7 +528,7 @@ def check_terms(entry: dict) -> dict:
             and all(
                 isinstance(law, list)
                 and len(law) == n
-                and all(isinstance(v, (int, float)) and 0.0 <= v < math.inf for v in law)
+                and all(isinstance(v, (int, float)) and finite(v) and v >= 0 for v in law)
                 for law in laws
             )
         ):

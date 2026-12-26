@@ -66,6 +66,9 @@ PARALLELISM_OFF = frozenset({"", "off", "false", "f", "no", "n", "0"})
 #: a timer that does not keep the run alive.
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 
+#: What `compass.engines.sglang.measure` tells each rank of the start it makes, as
+#: `compass.cost.measure.run` says.
+MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
 LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
@@ -89,6 +92,8 @@ def _install() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
+        if MEASURE_ENV in os.environ:
+            _measure()
         return
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
@@ -111,6 +116,15 @@ def _install() -> None:
     replace(
         "sglang.srt.utils.device.is_gfx95_supported",
         functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
+    )
+    # A host with no card has no capability, which SGLang compares with a scheme's.
+    replace(
+        "sglang.srt.utils.device.get_device_capability",
+        lambda device_id=0: _machine().value("device.capability"),
+    )
+    around(
+        "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        _verify_quantization,
     )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
@@ -169,6 +183,18 @@ def _install() -> None:
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
 
 
+def _measure() -> None:
+    """A measuring start's one hook: each rank writes its memory readings as it
+    sizes its KV pool."""
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from compass.engines.sglang.measure import record
+
+    target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
+    HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {target})
+    HookRegistry.register(target, record, hook_type=HookType.AROUND)
+
+
 def _apply_hooks(registry, targets: set[str]):
     """SGLang's `apply_hooks`, which only logs a target it cannot resolve, then
     the refusal of each of `targets` it did not patch."""
@@ -201,16 +227,39 @@ def _resolve(orig, server_args) -> None:
     from sglang.srt.arg_groups import model_override_base
     from sglang.srt.arg_groups.model_overrides import gemma4
     from sglang.srt.arg_groups.overrides import declare_resolution
+    from sglang.srt.configs import model_config
     from sglang.srt.platforms.rocm import RocmSRTPlatform
     from sglang.srt.runtime_context import override_platform
 
     # An out-of-tree platform answers one backend for every model.
     model_override_base.current_platform = RocmSRTPlatform()
     gemma4.current_platform = RocmSRTPlatform()
+    # It imports `is_hip`, which asks torch, by name: no platform reaches it.
+    model_config.is_hip = lambda: True
     declare_resolution(server_args, "compass", device="cuda")
     with override_platform(is_hip=True):
         orig(server_args)
     declare_resolution(server_args, "compass", device="cpu")
+
+
+def _verify_quantization(orig, config) -> None:
+    """SGLang's check of a model's quantization, with what the quantization
+    modules asked of the card as they loaded, before this plugin, answered by the
+    run's machine: whether `mxfp4` is a method, and what `mxfp4` and `mxfp8` run
+    on. Every process that loads a model makes the check before the load."""
+    from sglang.srt.layers import quantization
+    from sglang.srt.layers.quantization import fp8, mxfp4
+    from sglang.srt.utils.device import is_gfx95_supported
+
+    gfx95 = is_gfx95_supported()
+    mxfp4._is_hip = fp8._is_hip = True
+    fp8._is_gfx95_supported = gfx95
+    fp8._mxfp8_to_block_fp8_required = not gfx95 or fp8.get_bool_env_var(
+        "SGLANG_FORCE_MXFP8_BLOCK_CONVERT"
+    )
+    if gfx95:
+        quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
+    orig(config)
 
 
 def _publish(run: dict):
@@ -223,7 +272,7 @@ def _publish(run: dict):
     def publish(orig, *args, role: str, **kwargs):
         context = orig(*args, role=role, **kwargs)
         if role == "tokenizer":
-            check_server(run)
+            check_server(run, args[0])
             if topology.load_aware(run):
                 from sglang.srt.environ import envs
 
@@ -234,9 +283,9 @@ def _publish(run: dict):
     return publish
 
 
-def check_server(run: dict) -> None:
-    """Refuse, by its name, a setting of this server or of the run file that the
-    adapter does not simulate.
+def check_server(run: dict, server_args) -> None:
+    """Refuse, by its name, a setting of this server, whose arguments are
+    `server_args`, or of the run file that the adapter does not simulate.
 
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
@@ -244,6 +293,7 @@ def check_server(run: dict) -> None:
     from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         get_disagg,
+        get_exec,
         get_parallel,
         get_serving,
         get_spec,
@@ -252,7 +302,7 @@ def check_server(run: dict) -> None:
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
     from compass.cost.registry import priced_key
-    from compass.engines.sglang.memory import rank_readings
+    from compass.engines.sglang.memory import environment, rank_readings
     from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
@@ -267,21 +317,36 @@ def check_server(run: dict) -> None:
             )
         )
     drafter = get_spec().speculative_algorithm
+    tokenizers = get_serving().tokenizer_worker_num
+    detokenizers = get_serving().detokenizer_worker_num
     for flag, value, on in (
         ("--pp-size", p.pp_size, p.pp_size != 1),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
+        ("--tokenizer-worker-num", tokenizers, tokenizers != 1),
+        ("--detokenizer-worker-num", detokenizers, detokenizers != 1),
     ):
         if on:
             raise ValueError(
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
-                "pipeline stage, with no attention DP and no drafter"
+                "pipeline stage, with no attention DP and no drafter, behind one "
+                "tokenizer and one detokenizer process"
             )
+    if moved := environment(envs):
+        raise ValueError(
+            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
+            "and memory are the image's: start SGLang with it as the image has it"
+        )
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "
             "schedulers, past the tokenizer and the sockets a run simulates: "
             "start SGLang with it unset"
+        )
+    if get_exec().overlap.enable_two_batch_overlap:
+        raise ValueError(
+            "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
+            "overlapping halves, which the SGLang runner does not price"
         )
     side = _side(run)
     dp = topology.dp_width(run, side)
@@ -314,9 +379,7 @@ def check_server(run: dict) -> None:
             "SGLang runner prices them by the step roofline alone"
         )
     for r in range(dp * p.tp_size):
-        rank_readings(
-            run, dp=dp, tp=p.tp_size, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size
-        )
+        rank_readings(run, server_args, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size)
     if side:
         from compass.engines.sglang import kv
 
