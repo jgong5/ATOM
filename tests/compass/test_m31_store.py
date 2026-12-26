@@ -172,6 +172,7 @@ def test_the_entry_s_stage_stream_field_is_checked():
         stage_stream.check_terms(_entry(world=1))
     for changed, match in (({"load": [[0.0, 0.0]]}, "stage_stream.load"), ({"load_window": [0]}, "load_window"),
                            ({"save": [[0.0, -1.0, 0.0, 0.0]]}, "stage_stream.save"),
+                           ({"load": [[0.0, 10**400, 0.0]]}, "stage_stream.load"),
                            ({"share": {"load": 0.0, "save": 1.5}}, "share")):
         with pytest.raises(ValueError, match=match):
             stage_stream.check_terms(_entry(world=1, stage_stream=_terms() | changed))
@@ -446,6 +447,10 @@ def test_the_presence_switches(monkeypatch, tmp_path):
     assert ms.save_perkernel_law(2) == {f: [0.001, 0.002] for f in ms.PERKERNEL_FIELDS}
     with pytest.raises(ValueError, match="non-negative"):
         ms.save_perkernel_law(3)
+    field = ms.PERKERNEL_FIELDS[0]
+    law.write_text(json.dumps({f: [0.001, 10**400] for f in ms.PERKERNEL_FIELDS}))
+    with pytest.raises(ValueError, match=f"{field} is .* not 2 non-negative seconds"):
+        ms.save_perkernel_law(2)
 
 
 @pytest.mark.parametrize("dp", [1, 2])

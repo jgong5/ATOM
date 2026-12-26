@@ -44,12 +44,17 @@ after each round. It reads nothing of ATOM.
 `Cell` searches one concurrency within a budget of GPUs and nodes across
 pairs, each its `Search`: each deployment placed on the budget's nodes
 judged by `Search.row` and bounded (`bounds`); the levels, the GPU counts
-holding a deployment within the stability margin; the walk over them in the
-estimate's order, each round from the outcomes its caller states (after a
-round with no point meeting the SLO, and while none does, those holding a
-side not yet taken first), skipping a level or a deployment only by a bound
+holding a deployment within the stability margin; the walk over them, each
+round from the outcomes its caller states: first the estimate's three, then
+one level a round, those holding a side not yet taken first, climbing at the
+ceiling's pace while no point meets the SLO and descending from the least
+level holding one that does, skipping a level or a deployment only by a bound
 or past the stability margin, at most `CELL_POINTS` in all; and what it
-simulated and why each other was not. It names no answer.
+simulated and why each other was not, and where it stopped at the ceiling,
+each open deployment by its bound and each level's counts. A cell below
+`bounds.BOUNDED_FROM`, or holding a simulated point whose client is not the
+margins', skips nothing by the closed-loop or the estimate's bound
+(`Cell.unbound`). It names no answer.
 
 `main`, the backtest, holds the estimate to recorded step-roofline grid
 points, importing the ATOM part, `size_inputs`, when it runs:
@@ -505,8 +510,6 @@ class Cell:
         self.margins = bounds.MARGINS if margins is None else margins
         first = next(iter(searches.values()))
         self.concurrency, self.lanes = first.concurrency, first.inputs.lanes.value
-        #: Whether the closed-loop and the estimate's bounds skip anything.
-        self.bounded = self.concurrency >= bounds.BOUNDED_FROM
         self.rounds, self.placed, self._cut = [], {}, []
         gpus, nodes = budget["gpus"], (budget["nodes"], budget["count_per_node"])
         for pair, search in searches.items():
@@ -559,26 +562,27 @@ class Cell:
 
     def plan(self, outcomes=None) -> tuple:
         """The next round, empty once the search ends, from `outcomes`, each
-        simulated deployment's ``(meets, throughput per GPU)`` by ``(pair,
-        (x, y))``, whether it met the SLO with no refusal. With a level, the
-        next `AT_LEVEL` open deployments in the walk's order: within the
-        stability margin, not simulated, and bound above B* (`best`'s
-        throughput per GPU) or with no B* yet, any in a cell not `bounded`;
-        after a round, while no point
-        meets the SLO, those holding a side not yet taken first (`_untried`).
-        With none, the first round takes the frontier's nearest to stable,
-        each later one B*'s point's one-smaller deployments in its pair, its
-        bracket."""
+        simulated deployment's ``(meets, throughput per GPU, client)`` by
+        ``(pair, (x, y))``: whether it met the SLO with no refusal, and the
+        aiperf version its client export states, None where it states none.
+        With a level, the first round takes the first `AT_LEVEL` open
+        deployments in the walk's order: within the stability margin, not
+        simulated, and bound above B* (`best`'s throughput per GPU) or with no
+        B* yet, any where neither bound holds (`unbound`); each later one up
+        to `AT_LEVEL` of one level (`_level_round`). With none, the first
+        round takes the frontier's nearest to stable, each later one B*'s
+        point's one-smaller deployments in its pair, its bracket."""
         outcomes, planned = outcomes or {}, self.planned()
         if not set(outcomes) <= set(planned):
             raise ValueError(
                 f"outcomes of {sorted(set(outcomes) - set(planned))}: each outcome"
                 " names a planned deployment"
             )
-        if self.levels and self.rounds and self.best(outcomes) is None:
-            new = self._untried(self._open(outcomes))[:AT_LEVEL]
+        if self.levels and self.rounds:
+            new = self._level_round(outcomes)[:AT_LEVEL]
         elif self.levels:
-            new = [(k, self._level(k)) for k in self._open(outcomes)[:AT_LEVEL]]
+            three = self._open(outcomes)[:AT_LEVEL]
+            new = [(k, f"{self._level(k)}, the estimate's three") for k in three]
         elif not self.rounds:
             new = [(k, "the frontier") for k in self.frontier[:AT_LEVEL]]
         elif best := self.best(outcomes):
@@ -604,7 +608,7 @@ class Cell:
         refusal with the most throughput per GPU in `outcomes`, a tie to the
         one simulated first; None where none met."""
         order = self.planned()
-        meeting = [k for k in order if outcomes.get(k, (False, None))[0]]
+        meeting = [k for k in order if outcomes.get(k, (False, None, None))[0]]
         return max(
             meeting,
             key=lambda k: (outcomes[k][1] or 0.0, -order.index(k)),
@@ -617,12 +621,14 @@ class Cell:
         budget, placement and checks, each judged one not simulated with why
         and, within the stability margin, its bounds; B*'s point, each level
         its closed-loop bound skips, each simulated point passing a bound of
-        its own, the ceiling where the walk stopped at it, and the margins in
-        force, from `outcomes`, each value plain; no point's metric; and
-        `bounded`, a cell not bounded skipping no level and passing no bound."""
+        its own, the ceiling where the walk stopped at it (`_ceiling`), and
+        the margins in force, from `outcomes`, each value plain; no point's
+        metric; `bounded`, a cell not bounded skipping no level and passing no
+        bound, and ``unbound``, why not (`unbound`)."""
         planned, budget, lanes = self.planned(), self.budget, self.lanes
         best, star = self.best(outcomes), self._star(outcomes)
-        violations = self._violations(outcomes) if self.bounded else []
+        unbound = self.unbound(outcomes)
+        violations = [] if unbound else self._violations(outcomes)
         passed = {v["bound"] for v in violations}
         margin = self.margins["closed-loop"].value
         skipped = [
@@ -652,7 +658,7 @@ class Cell:
             ],
             "simulated": [self._shown(k) for k in planned],
             "not_simulated": [
-                self._shown(k) | self._passed(k, best, star, passed)
+                self._shown(k) | self._passed(k, best, star, passed, unbound)
                 for k in sorted(self.placed, key=self._order)
                 if k not in planned
             ],
@@ -660,10 +666,29 @@ class Cell:
             "best": None if best is None else self.named(best),
             "skipped_levels": skipped,
             "violations": violations,
-            "ceiling": CELL_POINTS if stopped and self._open(outcomes) else None,
+            "ceiling": self._ceiling(outcomes) if stopped else None,
             "margins": {k: m._asdict() for k, m in self.margins.items()},
-            "bounded": self.bounded,
+            "bounded": unbound is None,
+            "unbound": unbound,
         }
+
+    def unbound(self, outcomes) -> str | None:
+        """Why neither the closed-loop nor the estimate's bound skips anything
+        at `outcomes`, None where both may: the cell is below
+        `bounds.BOUNDED_FROM`, or a simulated point's client, the aiperf
+        version its export states, is none or not the client both margins
+        were measured over, naming the versions those points ran beside the
+        margins', or the first point stating none."""
+        if self.concurrency < bounds.BOUNDED_FROM:
+            return f"below c = {bounds.BOUNDED_FROM}"
+        held = {self.margins[n].client for n in ("closed-loop", "estimate")}
+        other = {k: o[2] for k, o in outcomes.items() if o[2] is None or {o[2]} != held}
+        theirs = f"the margins' {self.margins['closed-loop'].client}"
+        if none := [k for k, ran in other.items() if ran is None]:
+            return f"with {self.named(none[0])} stating no aiperf version, {theirs}"
+        if other:
+            return f"under aiperf {' and '.join(sorted(set(other.values())))}, {theirs}"
+        return None
 
     def _shown(self, key) -> dict:
         r, (x, y) = self.row(key), key[1]
@@ -681,9 +706,11 @@ class Cell:
 
     def _star(self, outcomes) -> float | None:
         """B* as the bounds hold it: the throughput per GPU of `best`'s
-        point, None with none or in a cell not `bounded`."""
+        point, None with none or where neither bound holds (`unbound`)."""
         best = self.best(outcomes)
-        return None if best is None or not self.bounded else outcomes[best][1] or 0.0
+        if best is None or self.unbound(outcomes):
+            return None
+        return outcomes[best][1] or 0.0
 
     def _open(self, outcomes) -> list:
         """The walk's deployments not simulated whose bound is above B*, or
@@ -695,21 +722,92 @@ class Cell:
             if k not in planned and (star is None or self.bound(k).least > star)
         ]
 
+    def _level_round(self, outcomes) -> list:
+        """A later round's open deployments, each with why: its level, the
+        rule that chose the level, and the sides it tries. The round takes
+        one level's, those holding a side not yet taken first (`_untried`).
+        While no simulated point meets the SLO the level climbs: of the n
+        levels above the greatest level taken that hold an open deployment,
+        the one at place ceil(n / r) from the lowest, r the rounds the
+        ceiling leaves, so the largest comes within it; with none above, the
+        largest level holding one. Once one meets, it descends: the greatest
+        level holding an open deployment below the least level holding a
+        meeting point; with none, every open deployment in the estimate's
+        order."""
+        opened, planned = self._open(outcomes), self.planned()
+        if not opened or len(planned) >= CELL_POINTS:
+            return []
+        levels = sorted({self.row(k).gpus for k in opened})
+        met = [self.row(k).gpus for k, o in outcomes.items() if o[0]]
+        if met:
+            below = [g for g in levels if g < min(met)]
+            if not below:
+                return [(k, f"{self._level(k)}, the estimate's order") for k in opened]
+            level = below[-1]
+            rule = f"the descent below level {min(met)}, the least meeting"
+        else:
+            top = max(self.row(k).gpus for k in planned)
+            above = [g for g in levels if g > top]
+            left = -(-(CELL_POINTS - len(planned)) // AT_LEVEL)
+            if above:
+                level = above[-(-len(above) // left) - 1]
+                rule = (
+                    f"the climb: {len(above)} open level{'s' * (len(above) > 1)}"
+                    f" above level {top}, {left} round{'s' * (left > 1)} left"
+                )
+            else:
+                level = levels[-1]
+                rule = f"the climb: none open above level {top}, the largest open"
+        at = [k for k in opened if self.row(k).gpus == level]
+        return [
+            (k, f"{self._level(k)}, {rule}" + _tries(new))
+            for k, new in self._untried(at)
+        ]
+
     def _untried(self, keys) -> list:
-        """`keys` reordered, each with why: first each holding a side no
-        deployment taken holds, one earlier in this order counting, its why
-        naming its level and those sides, then the rest, each in its order."""
+        """`keys` reordered, each with the sides it tries: first each holding
+        a side no deployment taken holds, one earlier in this order counting,
+        those sides, then the rest, none, each in its order."""
         taken = {s for k in self.planned() for s in self._sides(k)}
         first, rest = [], []
         for k in keys:
             new = [s for s in self._sides(k) if s not in taken]
             taken.update(new)
-            if new:
-                tries = ", ".join(f"{role} {layout} x{n}" for role, layout, n in new)
-                first.append((k, f"{self._level(k)}, tries {tries}"))
-            else:
-                rest.append((k, self._level(k)))
+            (first if new else rest).append((k, new))
         return first + rest
+
+    def _ceiling(self, outcomes) -> dict | None:
+        """Where the walk stopped at `CELL_POINTS` with a deployment open:
+        each open deployment's point, its GPUs and its bound, highest first,
+        or where neither bound holds (`unbound`) its estimate; and each
+        level's simulated points, how many met, how many are open and the
+        range of their bounds or estimates. None where none is open."""
+        if not (opened := self._open(outcomes)):
+            return None
+        unbound = self.unbound(outcomes)
+        each = "estimate" if unbound else "bound"
+
+        def value(k):
+            return self.throughput(k) if unbound else self.bound(k).least
+
+        held = [
+            {"point": self.named(k), "gpus": self.row(k).gpus, each: value(k)}
+            for k in sorted(opened, key=value, reverse=True)
+        ]
+        levels = []
+        for g in self.levels:
+            ran = [k for k in self.planned() if self.row(k).gpus == g]
+            at = [o[each] for o in held if o["gpus"] == g]
+            levels.append(
+                {
+                    "gpus": g,
+                    "simulated": len(ran),
+                    "met": sum(outcomes.get(k, (False, None, None))[0] for k in ran),
+                    "open": len(at),
+                    f"{each}s": [min(at), max(at)] if at else None,
+                }
+            )
+        return {"points": CELL_POINTS, "open": held, "levels": levels}
 
     def _sides(self, key) -> tuple:
         """The sides of the deployment at `key`, each a role, its layout and
@@ -724,7 +822,7 @@ class Cell:
         throughput over it."""
         held = []
         for k in self.planned():
-            got = outcomes.get(k, (None, None))[1]
+            got = outcomes.get(k, (None, None, None))[1]
             if got is None:
                 continue
             b = self.bound(k)
@@ -736,12 +834,12 @@ class Cell:
             ]
         return held
 
-    def _passed(self, key, best, star, passed: set) -> dict:
+    def _passed(self, key, best, star, passed: set, unbound) -> dict:
         """Why the deployment at `key` was not simulated and, within the
         stability margin, its bounds, against B* `star`, `best`'s; a skip by
         a bound is unproven where a simulated point passed each of its bounds
-        at most B*, every one in `passed`. In a cell not `bounded`, open with
-        its estimate, no bound."""
+        at most B*, every one in `passed`. Where neither bound holds, why
+        `unbound` says, open with its estimate, no bound."""
         r = self.row(key)
         if not self.levels:
             return {"why": self._off_frontier(key)}
@@ -754,9 +852,11 @@ class Cell:
             at = "open"
             if len(self.planned()) >= CELL_POINTS:
                 at = f"open at the {CELL_POINTS}-point ceiling, not proven"
-            if not self.bounded:
-                why = f"{at}: no bound below c = {bounds.BOUNDED_FROM}"
-                return {"estimate": self.throughput(key), "why": why}
+            if unbound:
+                return {
+                    "estimate": self.throughput(key),
+                    "why": f"{at}: no bound {unbound}",
+                }
             return held | {"why": f"{at}: its bound {b.least:,.0f}"}
         of = f"at most B*, {self.named(best)}'s"
         if b.closed_loop <= star:
@@ -815,6 +915,14 @@ class Cell:
                 self.row(k).prefill,
             ),
         )
+
+
+def _tries(sides: list) -> str:
+    """The sides a deployment tries, each a role, its layout and its instance
+    count, as its why ends: ``, tries P TP1.PP4 x1, D DEP4 x1``; none, empty."""
+    if not sides:
+        return ""
+    return ", tries " + ", ".join(f"{role} {name} x{n}" for role, name, n in sides)
 
 
 def above(value: float, bar: float) -> str:

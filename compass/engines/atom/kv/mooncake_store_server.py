@@ -94,6 +94,7 @@ from dataclasses import dataclass, field
 from typing import NamedTuple
 
 from compass.core.switches import switch_on
+from compass.cost.json_file import finite
 from compass.engines.atom.kv.lmcache_server import StationLP
 
 #: The run-file key of the entry.
@@ -197,7 +198,7 @@ def _duration_s(text: str) -> float:
     """A duration flag as Mooncake reads one: whole milliseconds, or a whole
     number with an ``ms``, ``s``, ``m`` or ``h`` suffix."""
     found = re.fullmatch(r"\s*(\d+)\s*(ms|s|m|h)?\s*", text, re.IGNORECASE)
-    if found is None:
+    if found is None or not finite(int(found[1])):
         raise ValueError(text)
     unit = (found[2] or "ms").lower()
     return int(found[1]) * {"ms": 1e-3, "s": 1.0, "m": 60.0, "h": 3600.0}[unit]
@@ -256,7 +257,7 @@ def check_entry(entry) -> argparse.Namespace:
         return (
             isinstance(term, list)
             and len(term) == 2
-            and all(isinstance(v, (int, float)) and 0 <= v < math.inf for v in term)
+            and all(isinstance(v, (int, float)) and finite(v) and v >= 0 for v in term)
         )
 
     def positive(value) -> bool:

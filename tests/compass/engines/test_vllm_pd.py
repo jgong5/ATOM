@@ -417,6 +417,33 @@ def test_a_server_of_no_side_is_refused(run, args, match):
         kv.serve_side(run, args)
 
 
+@pytest.mark.parametrize(
+    "flag, rust, match",
+    [
+        ({"grpc": True}, False, "^--grpc: "),
+        ({}, True, "^VLLM_USE_RUST_FRONTEND is on: "),
+        ({"headless": True}, False, "^--headless: "),
+        (
+            {"data_parallel_multi_port_external_lb": True},
+            False,
+            "^--data-parallel-multi-port-external-lb: ",
+        ),
+        ({"api_server_count": 0}, False, "^--api-server-count 0 "),
+        ({"api_server_count": -1}, False, "^--api-server-count -1 "),
+        (
+            {"data_parallel_size": 2, "data_parallel_size_local": 1},
+            False,
+            "^--data-parallel-size-local 1 is below 2: ",
+        ),
+        ({"data_parallel_size_local": -1}, False, "^--data-parallel-size-local -1 "),
+    ],
+)
+def test_a_server_the_adapter_does_not_hook_is_refused(monkeypatch, flag, rust, match):
+    monkeypatch.setattr(sys.modules["vllm.envs"], "VLLM_USE_RUST_FRONTEND", rust)
+    with pytest.raises(ValueError, match=match):
+        kv.serve_side({}, NS(**flag, kv_transfer_config=None, kv_offloading_size=None))
+
+
 def test_a_server_with_no_notice_address_is_refused():
     run = _run()
     del run[kv.ADDRESS]
@@ -485,7 +512,7 @@ def test_unequal_tp_is_refused(side):
 
 @pytest.fixture
 def vllm(monkeypatch):
-    """vLLM's connector modules, as far as `kv.standin` reaches them."""
+    """vLLM's modules, as far as `kv` reaches them."""
 
     class Base:
         def __init__(self, vllm_config, role, kv_cache_config):
@@ -523,6 +550,7 @@ def vllm(monkeypatch):
             MoRIIOMode=Mode, get_moriio_mode=lambda config: Mode[config.mode]
         ),
         "vllm.distributed.kv_transfer.kv_connector.factory": factory,
+        "vllm.envs": NS(VLLM_USE_RUST_FRONTEND=False),
         "vllm.v1.outputs": NS(
             KVConnectorOutput=lambda finished_sending: NS(**locals())
         ),

@@ -295,6 +295,7 @@ def test_the_owner_law_and_its_refusals(clean, tmp_path):
         mooncake_store.put_owner_law(2)
     for i, bad in enumerate([{"a_s_per_byte": {"R": 1e-10, "S": 0, "O": 0}},
                              {"a_s_per_byte": {"R": math.nan, "S": 0, "O": 0, "N": 0}},
+                             {"a_s_per_byte": {"R": 10**400, "S": 0, "O": 0, "N": 0}},
                              {"a_s_per_byte": {"R": True, "S": 0, "O": 0, "N": 0}}, {"numa_of_rank": [0, 0, 1, -1]}]):
         d = tmp_path / f"b{i}"
         d.mkdir()

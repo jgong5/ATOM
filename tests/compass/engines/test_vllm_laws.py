@@ -18,7 +18,7 @@ import pytest
 from test_vllm_memory import MODEL, runner  # noqa: F401  (a fixture)
 from test_vllm_plugin_ranks import _Rt
 from test_vllm_record import HOST, STEP, WIDTHS, start  # noqa: F401  (a fixture)
-from test_vllm_runner import MACHINE, init_device  # noqa: F401  (a fixture)
+from test_vllm_runner import MACHINE, _params, init_device  # noqa: F401  (a fixture)
 from test_vllm_walk import _new, _so
 
 from compass.cost.artifacts import machine_platform
@@ -64,6 +64,8 @@ NODE = {"host": "node-a", "cards": [{"bus": "0000:01:00.0"}]}
 PREFILL = _so(new=[_new("a", 100)], a=100)
 MIXED = _so(new=[_new("b", 50)], cached=[("a", 100)], a=1, b=50)
 DECODE = _so(cached=[("a", 101), ("b", 50)], a=1, b=1)
+for _step in (PREFILL, MIXED):
+    _step.scheduled_new_reqs[0].sampling_params = _params()
 
 
 class _Core:

@@ -10,6 +10,7 @@ import json
 import os
 from unittest import mock
 
+from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
 from compass.cost.memory.carried import match
@@ -242,7 +243,8 @@ def key(vllm_config, platform: dict, widths: Topology, model) -> Key:
         "kv_cache_dtype": str(cc.cache_dtype),
         "attention_backend": sorted(attention),
         "cudagraph_mode": vllm_config.compilation_config.cudagraph_mode.name,
-    } | environment(IDLE_ENV)
+    }
+    engine |= environment(IDLE_ENV) | measure.sizing_env()
     if not mc.enforce_eager:
         # What a compiled forward holds, and the graph pool, move with these.
         engine["compilation_mode"] = vllm_config.compilation_config.mode.name

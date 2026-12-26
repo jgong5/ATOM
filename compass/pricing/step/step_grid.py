@@ -105,6 +105,7 @@ from typing import TYPE_CHECKING
 from compass.cost import provenance
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost, eager_beside_peer
+from compass.cost.json_file import as_float
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import (
@@ -209,7 +210,7 @@ class _Cells:
         self.points: dict[tuple[Fraction, ...], Fraction] = {}
         for point in points:
             at = tuple(Fraction(v) for v in point["at"])
-            time = float(point[value])
+            time = as_float(point[value])
             repeats = point["repeats"]
             if len(at) != len(axes) or not all(v in n for v, n in zip(at, self.nodes)):
                 raise ValueError(
@@ -401,7 +402,7 @@ class StepGrid:
             for rung, nodes in b_nodes.items()
         }
         for rung, alpha in decode.get(alpha_key, {}).items():
-            terms = tuple(float({"mean": 0, **alpha}[k]) for k in ALPHA)
+            terms = tuple(as_float({"mean": 0, **alpha}[k]) for k in ALPHA)
             if int(rung) not in self.decode or not all(map(math.isfinite, terms)):
                 raise ValueError(
                     f"alpha {alpha} is for rung {rung}, which has no decode grid, "

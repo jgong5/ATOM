@@ -29,9 +29,9 @@ kind (head / tail / gap), no contention. Refused without `connector.SERIAL_SLOTS
 from __future__ import annotations
 
 import json
-import math
 
 from compass.core.switches import switch_on
+from compass.cost.json_file import finite
 
 HELPER_HOST = "COMPASS_KV_HELPER_HOST"
 SIZES = ("1", "2-8", "9+")
@@ -65,22 +65,25 @@ class HelperHost:
                 raise ValueError(f"helper_host: {name} must state sizes {SIZES}")
             for s in SIZES:
                 row = t[s]
-                if len(row) != len(self.bins) or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in row):
+                if len(row) != len(self.bins) or not all(isinstance(v, (int, float)) and finite(v) for v in row):
                     raise ValueError(f"helper_host: {name}[{s}] must hold {len(self.bins)} finite seconds")
                 if name != "head_excess_s" and min(row) < 0:
                     raise ValueError(f"helper_host: {name}[{s}] must not be negative")
             self.tabs[name] = {s: [float(v) for v in t[s]] for s in SIZES}
         for name in ("gap_m_g0_s", "gap_m_g1_s"):
             v = doc.get(name)
-            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            if not isinstance(v, (int, float)) or not finite(v) or v < 0:
                 raise ValueError(f"helper_host: {name} must be a finite second >= 0")
         self.g0, self.g1 = float(doc["gap_m_g0_s"]), float(doc["gap_m_g1_s"])
+        for name in ("gap_k_s", "gap_c1_s", "gap_c2_s"):
+            if isinstance(law[name], int) and not finite(law[name]):
+                raise ValueError(f"helper_host: the base law's {name} is an integer too large for a float")
         self.k, self.c1, self.c2 = float(law["gap_k_s"]), float(law["gap_c1_s"]), float(law["gap_c2_s"])
         if self.k <= 0:
             raise ValueError("helper_host: the base law's gap_k_s must be positive")
         mf = doc.get("m_fixed")
         if mf is not None and (not isinstance(mf, dict) or set(mf) != set(KINDS)
-                               or not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 1 for v in mf.values())):
+                               or not all(isinstance(v, (int, float)) and finite(v) and v >= 1 for v in mf.values())):
             raise ValueError(f"helper_host: m_fixed must be None or {{{', '.join(KINDS)}}} each >= 1")
         self.m_fixed = None if mf is None else {k: float(v) for k, v in mf.items()}
 

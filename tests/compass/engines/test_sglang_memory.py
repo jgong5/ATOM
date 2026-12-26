@@ -18,6 +18,7 @@ import torch
 from torch import nn
 
 from compass.cost.artifacts import Topology, machine_platform, member_name
+from compass.cost.artifacts.rules import ArtifactRefusal
 from compass.cost.measure import entry as entry_of
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
@@ -33,6 +34,12 @@ MACHINE = ROOT / "tests/compass/machines/mi355x-node1.json"
 SPEC = MachineSpec.from_mapping(json.loads(MACHINE.read_text()))
 #: A directory with a config.json, for a key to digest.
 MODEL = ROOT / "tests/models/deepseek_v41/fixtures"
+
+
+@pytest.fixture(autouse=True)
+def image(monkeypatch):
+    """The one variable of `SIZING` that SGLang's ROCm image sets."""
+    monkeypatch.setenv("NCCL_MIN_NCHANNELS", "112")
 
 
 class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
@@ -135,6 +142,28 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
         "engine": "sglang",
         "dtype": "float16",
     }
+
+
+@pytest.mark.parametrize(
+    "tp, name, value",
+    [
+        (1, "PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True"),
+        (2, "NCCL_BUFFSIZE", "8388608"),
+    ],
+)
+def test_readings_measured_with_a_sizing_variable_are_refused_by_its_name(
+    monkeypatch, tp, name, value
+):
+    args, platform = server_args(tp_size=tp), machine_platform(SPEC)
+    held = json.loads((READINGS.parents[1] / f"mvp_sglang/tp{tp}.json").read_text())
+    plain = memory.key(args, platform).values["engine_config"]
+    assert plain == held["key"]["engine_config"]
+    with monkeypatch.context() as env:
+        env.setenv(name, value)
+        held["key"] = memory.key(args, platform).values
+    run = {"machine": json.loads(MACHINE.read_text()), "memory_readings": [held]}
+    with pytest.raises(ArtifactRefusal, match=rf"in engine_config\.{name}\b(?!,)"):
+        memory.rank_readings(run, args, dp_rank=0, tp_rank=0)
 
 
 @pytest.mark.parametrize("tp", [1, 2])

@@ -95,12 +95,19 @@ vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot pars
 switch kernels.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
-API server refuses several API servers, a MoE model's DP (its ranks step in
+API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
+HTTP server the adapter hooks), `--headless` and `--data-parallel-multi-port-external-lb`
+(neither leaves one API server that holds every engine core), an API server count below 1,
+a local DP size below the DP size, several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
 offload is priced), the send floor, and a `host` entry it would not charge: a
 list of them, a key other than `key`, `tokenizer` and, with `laws`, `node`, an `encode_batch` or `segment`
 term, a `decode_stream` that states anything but `fixed_s`, or a kind whose price is not
 finite and at least 0.
+
+A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token_ids`
+or `echo` with `logprobs`, stops the run at its first step, and every other request with
+it: no LM head over a prompt's rows is priced.
 
 ## Step law and host law
 
@@ -176,14 +183,17 @@ refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
 `--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass.
+until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass,
+but for a format vLLM has no loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
 off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
 refused by that name for a start without it.
 `IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
 A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
-run serves with. No other variable is checked, `PYTORCH_CUDA_ALLOC_CONF` for one.
+run serves with. So is one off its default that sizes what torch's allocator or RCCL
+holds on the device: `SIZING` of `compass/cost/measure.py`. No other variable is
+checked, nor RCCL's `rccl.conf`.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,

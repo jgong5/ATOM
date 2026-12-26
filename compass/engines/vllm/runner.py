@@ -27,6 +27,7 @@ from types import ModuleType, SimpleNamespace
 import torch
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import set_current_vllm_config
+from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
@@ -114,6 +115,8 @@ def refuse_unsimulated(vllm_config, run) -> None:
             "the run file states no vllm_image, the digest of this container's "
             "image, which its laws' keys are compared with"
         )
+    # vLLM raises on a format it has no loader for as it loads; no weight loads here.
+    get_model_loader_cls(vllm_config.load_config)
     # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
     # The laws' keys state these variables.
@@ -330,6 +333,13 @@ class Worker(WorkerBase):
         """Price the step; its output is `sample_tokens`'."""
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
+        for new in scheduler_output.scheduled_new_reqs:
+            for name in ("prompt_logprobs", "prompt_logprob_token_ids"):
+                if getattr(new.sampling_params, name) is not None:
+                    raise ValueError(
+                        f"{name}: request {new.req_id} asks for its prompt's logprobs, "
+                        "and the vLLM worker prices no LM head over a prompt's rows"
+                    )
         if self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0:
             rows = project.scheduled(scheduler_output)
             logger.info("compass step batch: %s", json.dumps(rows))
