@@ -24,6 +24,7 @@ import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import pytest
 import torch
@@ -1225,9 +1226,12 @@ def test_the_table_refuses(more, match):
         topology.channel_table(run)
 
 
+@pytest.mark.parametrize("page, pages", [(1, 101), (8, 13)])
 def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
-    runner, monkeypatch  # noqa: F811 - the fixture
+    runner, monkeypatch, page, pages  # noqa: F811 - the fixture
 ):
+    schedule = NS(page_size=page)
+    monkeypatch.setattr(runner, "get_schedule", lambda: schedule, raising=False)
     single = NS(world_size=1, cpu_group=None)
     parallel = NS(dp_size=1, dp_rank=None, tp_size=1, tp_rank=0, world_group=single)
     monkeypatch.setattr(runner, "get_parallel", lambda: parallel)
@@ -1241,11 +1245,15 @@ def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
     )
     r.layer_info = NS(end_layer=36)
     config = NS(max_total_num_tokens=100, max_running_requests=4)
-    r.kv_cache_configurator = NS(_resolve_memory_pool_config=lambda before: config)
+    pools = mock.Mock(_resolve_memory_pool_config=lambda before: config)
+    r.kv_cache_configurator = pools
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
     r.alloc_memory_pool()
     pointers, lens, page_bytes = r.token_to_kv_pool.get_contiguous_buf_infos()
     assert r.token_to_kv_pool.head_num == 8
     # K and V of 36 layers: 8 heads of 128 two-byte values a token.
-    assert page_bytes == [2048] * 72 and len(pointers) == 72
-    assert lens == [101 * 2048] * 72
+    assert page_bytes == [page * 2048] * 72 and len(pointers) == 72
+    assert lens == [pages * page * 2048] * 72
+    built = pools._build_token_to_kv_pool_allocator
+    assert r.token_to_kv_pool_allocator is built.return_value
+    assert built.call_args.kwargs["token_to_kv_pool"] is r.token_to_kv_pool

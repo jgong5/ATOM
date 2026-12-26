@@ -34,7 +34,6 @@ from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import tp_worker
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache import kv_cache_configurator
-from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
 from sglang.srt.model_executor import model_runner
 from sglang.srt.model_executor.model_runner_components.layer_setup import (
@@ -49,7 +48,7 @@ from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
 )
 from sglang.srt.model_loader.loader import _get_quantization_config, _initialize_model
 from sglang.srt.model_loader.utils import set_default_torch_dtype
-from sglang.srt.runtime_context import get_exec, get_parallel
+from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
@@ -152,7 +151,7 @@ class _NoKV(KVCache):
         self, size: int, dtype: torch.dtype, layers: int, heads: int, head_dim: int
     ) -> None:
         # KVCache.__init__ is not called: it sets up device memory pools.
-        self.size, self.page_size = size, 1
+        self.size, self.page_size = size, get_schedule().page_size
         self.dtype = self.store_dtype = dtype
         self.device = "cpu"
         self.layer_num, self.start_layer, self.end_layer = layers, 0, layers
@@ -301,12 +300,13 @@ class Runner(model_runner.ModelRunner):
             self.model_config.get_num_kv_heads(p.tp_size),
             self.model_config.head_dim,
         )
-        self.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
-            size=self.max_total_num_tokens,
-            dtype=self.kv_cache_dtype,
-            device="cpu",
-            kvcache=self.token_to_kv_pool,
-            need_sort=False,
+        pools = self.kv_cache_configurator
+        self.token_to_kv_pool_allocator = pools._build_token_to_kv_pool_allocator(
+            sizes=pools._derive_pool_sizes(config=config),
+            token_to_kv_pool=self.token_to_kv_pool,
+            is_compressed_kv_model=False,
+            req_to_token_pool=self.req_to_token_pool,
+            token_to_kv_pool_allocator=None,
         )
         self.init_ngram_embedding_manager()
 

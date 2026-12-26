@@ -55,6 +55,7 @@ class ServerArgs(msgspec.Struct, dict=True, kw_only=True):
     log_level: str = "info"
     schedule_policy: str = "fcfs"
     disable_decode_cuda_graph: bool = False
+    page_size: int | None = None
     tp_size: int = 1
     dp_size: int = 1
 
@@ -133,6 +134,7 @@ def test_the_key_states_a_setting_off_its_default_unless_it_is_idle():
         log_level="warning",
         schedule_policy="lpm",
         disable_decode_cuda_graph=True,
+        page_size=128,
     )
     stated = memory.key(server_args(dtype="float16"), platform).values
 
