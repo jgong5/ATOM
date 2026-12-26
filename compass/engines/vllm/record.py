@@ -11,12 +11,13 @@ rank, under `Worker`, and serves until it is stopped. `H` is the node's name and
 `DIGEST` the image's, which a container cannot read itself. The environment names
 in ``ROCP_TOOL_LIBRARIES`` the tool ``python -m compass.tools.parity.blocked DIR``
 builds. `D`, a new directory, gets the server's log, a file of each DP rank's
-engine core (`stamp`) and one of its first worker's, and ``node.json`` once the
+engine core (`stamp`) and one of each of its workers', and ``node.json`` once the
 serve has ended; `read` joins them.
 
 Steps go in threes, the same on every rank. A long kernel is queued ahead of a
 held step, whose own kernels so wait until all are launched and then run back to
-back: it gives the step's device seconds. The step behind it gives none, since it
+back: it gives the step's device seconds, unless a rank's launch outlasts its long
+kernel or KFD stops a rank's queues meanwhile. The step behind it gives none, since it
 waits for the kernel too. A free step gives the host's: from the start of its
 schedule to its launch (`E`), its launch (`W_launch`), and from its output's
 arrival to its hand-over (`W_post`). A step that waits for KV reads is not held.
@@ -62,13 +63,14 @@ def _event():
 
 class Worker(gpu_worker.Worker):
     """vLLM's GPU worker, holding every third step it is asked for once it has
-    warmed up, and timing each. The first worker writes a line a step."""
+    warmed up, and timing each."""
 
     rows = None  # until vLLM's own warmup steps are over
     step = None
     reading = False
 
     def init_device(self):
+        self.kfd = node.KFD / "proc" / node.kfd_pid()
         super().init_device()
         self.limits = laws.settings(self.vllm_config)
         self.blocked = node.loaded()
@@ -97,10 +99,9 @@ class Worker(gpu_worker.Worker):
             for kind in (Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS)
         }
         head = {"keys": keys, "settings": self.limits, "hold_s": self._size()}
-        if self.rank == 0:
-            file = Path(told["out"], f"worker-dp{coords.dp}.jsonl")
-            self.sink = file.open("w", buffering=1)
-            self.sink.write(json.dumps(head) + "\n")
+        file = Path(told["out"], f"worker-dp{coords.dp}-{self.rank}.jsonl")
+        self.sink = file.open("w", buffering=1)
+        self.sink.write(json.dumps(head) + "\n")
         connector = getattr(self.model_runner.kv_connector, "kv_connector", None)
         if connector is not None:
             connector.start_load_kv = self._read(connector.start_load_kv)
@@ -112,7 +113,8 @@ class Worker(gpu_worker.Worker):
         """Size the long kernel, a matrix product, to `HOLD_S`; its seconds."""
         n = 8192
         self.one = torch.ones(1, device="cuda")
-        for _ in range(4):
+        for _ in range(8):
+            evicted = self._evicted_s()
             self.a = torch.ones(n, n, device="cuda") / n
             self.product = torch.empty_like(self.a)
             for _ in range(3):  # the first runs cold
@@ -121,10 +123,15 @@ class Worker(gpu_worker.Worker):
                 end = _event()
                 end.synchronize()
             took = start.elapsed_time(end) / 1e3
+            if self._evicted_s() > evicted:
+                continue
             if 0.95 * HOLD_S <= took <= HOLD_MOST_S:
                 return took
             n = int(n * (1.03 * HOLD_S / took) ** (1 / 3)) // 64 * 64
-        raise ValueError(f"no kernel was sized to {HOLD_S} s; the last took {took} s")
+        raise ValueError(
+            f"no kernel was sized to {HOLD_S} s; the last took {took} s, and KFD "
+            f"has stopped this process's queues for {self._evicted_s()} s"
+        )
 
     @torch.inference_mode()
     def _hold(self) -> None:
@@ -135,6 +142,12 @@ class Worker(gpu_worker.Worker):
 
     def _blocked_s(self) -> float:
         return sum(self.blocked()) / 1e9
+
+    def _evicted_s(self) -> float:
+        """The seconds KFD has kept this process's queues off its GPU, which a
+        kernel's own time then holds."""
+        stops = self.kfd.glob("stats_*/evicted_ms")
+        return max((int(ms.read_text()) for ms in stops), default=0) / 1e3
 
     def _read(self, load):
         """The connector's `load`, its seconds counted in a step that waits for it."""
@@ -158,6 +171,7 @@ class Worker(gpu_worker.Worker):
         if kind == "held":
             self._hold()
         row = {"step": self.rows, "kind": kind, "tokens": tokens, "launched": launched}
+        row["evicted_s"] = -self._evicted_s()
         self.step = row, _event()
         self.rows += 1
         self.read_s, self.blocked_before = 0.0, self._blocked_s()
@@ -177,8 +191,8 @@ class Worker(gpu_worker.Worker):
         while self.pending and self.pending[0][2].query():
             row, start, end = self.pending.popleft()
             row["elapsed_s"] = start.elapsed_time(end) / 1e3
-            if self.rank == 0:
-                self.sink.write(json.dumps(row) + "\n")
+            row["evicted_s"] += self._evicted_s()
+            self.sink.write(json.dumps(row) + "\n")
         return output
 
 
@@ -240,9 +254,11 @@ def _lines(file: Path) -> list[dict]:
     return [json.loads(line) for line in lines if line.endswith("\n")]
 
 
-def _step(dp: int, engine: dict, worker: dict, free_at: float) -> dict:
-    """The step of its engine core's and its worker's lines, with the label it
-    gives, if any. The host was free to launch it at `free_at`."""
+def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dict:
+    """The step of its engine core's line and its workers', whose first one gives
+    its times, with the label it gives, if any. The host was free to launch it at
+    `free_at`."""
+    worker = ranks[0]
     requests = tuple(RequestShape(*row) for row in engine["requests"])
     tokens = sum(r.query_tokens for r in requests)
     if (engine["step"], tokens) != (worker["step"], worker["tokens"]):
@@ -252,7 +268,10 @@ def _step(dp: int, engine: dict, worker: dict, free_at: float) -> dict:
     step = {"dp": dp, "step": worker["step"], "requests": requests}
     step |= {n: engine[n] for n in ("now", "arrived")}
     step |= {n: worker[n] for n in ("launch_end", "read_s", "elapsed_s")}
-    if worker["kind"] == "held" and not worker["exposed"]:
+    step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
+    # A rank whose kernels waited for its launch kept the others' waiting too.
+    exposed = any(rank["exposed"] for rank in ranks)
+    if worker["kind"] == "held" and not (exposed or step["evicted_s"]):
         step["device_s"] = worker["elapsed_s"]
     elif worker["kind"] == "free" and engine["now"] >= free_at:
         launched = worker["launched"]
@@ -267,21 +286,22 @@ def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host`` and ``cards``), the stated ``settings``, and the ``steps``, each DP
     rank's in the order it ran them. Every step has its ``requests``, ``now``,
-    ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock; a held
+    ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and
+    ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held
     one has ``device_s``, and a free one that did not wait for the launch before it
     ``E``, ``W_launch`` and ``W_post``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps = [], []
-    files = sorted(out.glob("worker-dp*.jsonl"))
-    for dp in range(len(files)):
-        head, *worker = _lines(out / f"worker-dp{dp}.jsonl")
+    for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
+        files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
+        (head, *_), *ranks = zip(*map(_lines, files))
         heads.append(head)
         free_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
-        for engine, launched in zip(_lines(out / f"engine-dp{dp}.jsonl"), worker):
-            steps.append(_step(dp, engine, launched, free_at))
-            free_at = launched["launch_end"]
+        for engine, lines in zip(_lines(out / f"engine-dp{dp}.jsonl"), ranks):
+            steps.append(_step(dp, engine, lines, free_at))
+            free_at = lines[0]["launch_end"]
     first = heads[0]
     for head in heads:
         for law, key in head["keys"].items():

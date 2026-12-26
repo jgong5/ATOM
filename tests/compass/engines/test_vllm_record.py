@@ -148,8 +148,13 @@ class Device:
 
     now, free, blocked = 100.0, 0.0, 0.0
 
-    def run(self, seconds):
-        self.free = max(self.now, self.free) + seconds
+    def __init__(self, evicted):
+        self.evicted = evicted  # KFD's count of the ms it stopped the queue for
+
+    def run(self, seconds, evicted_ms=0):
+        self.free = max(self.now, self.free) + seconds + evicted_ms / 1e3
+        was = int(self.evicted.read_text())
+        self.evicted.write_text(f"{was + evicted_ms}\n")
 
     def event(self, enable_timing):
         event = NS(record=lambda: setattr(event, "at", max(self.now, self.free)))
@@ -159,13 +164,14 @@ class Device:
         return event
 
     def torch(self):
-        """The calls the recorder makes: a product of width `n` takes 0.2 s at
-        its first width."""
+        """The calls the recorder makes: a product takes 40 ms at its first
+        width, where KFD stops its third run for 60 ms more."""
+        stops = iter([0, 0, 60])
         return NS(
             cuda=NS(Event=self.event),
             ones=lambda n, *_, device: float(n * n),
             empty_like=lambda a: None,
-            mm=lambda a, b, out: self.run(0.2 * (a / 8192) ** 3),
+            mm=lambda a, b, out: self.run(0.04 * (a / 8192) ** 3, next(stops, 0)),
         )
 
 
@@ -194,7 +200,7 @@ class GpuWorker:
     def execute_model(self, so):
         if getattr(so, "has_sync_kv_loads", False):
             self.connector.start_load_kv(None)
-        self.device.run(0.010)
+        self.device.run(0.010, getattr(so, "evicted_ms", 0))
         self.device.now += so.launch_s
         self.device.blocked += 0.003
 
@@ -217,7 +223,12 @@ def recording(monkeypatch, tmp_path):
     spec = importlib.util.find_spec("compass.engines.vllm.record")
     record = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(record)
-    device = Device()
+    evicted = tmp_path / "kfd/proc/7/stats_1/evicted_ms"
+    evicted.parent.mkdir(parents=True)
+    evicted.write_text("0\n")
+    monkeypatch.setattr(node, "KFD", tmp_path / "kfd")
+    monkeypatch.setattr(node, "kfd_pid", lambda: "7")
+    device = Device(evicted)
     monkeypatch.setattr(record, "torch", device.torch())
     monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
     tool = lambda: (int(device.blocked * 1e9), 0)
@@ -268,10 +279,11 @@ def recorded(recording, vllm_config, outputs):
     return recording.module.read(recording.out)
 
 
-def step(rows, launch_s=0.020, reads=False, **kwargs):
+def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
     so = _so(**kwargs, **rows)
     so.total_num_scheduled_tokens = sum(rows.values())
     so.launch_s, so.has_sync_kv_loads = launch_s, reads
+    so.evicted_ms = evicted_ms
     return so
 
 
@@ -281,7 +293,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
         step({"a": 4}, new=[_new("a", 4)]),
         step({"a": 1}, cached=[("a", 4)]),
         step({"a": 1, "b": 5}, cached=[("a", 5)], new=[_new("b", 5)]),
-        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)]),
+        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)], launch_s=0.060),
         step({}),  # with nothing to run, which is no step of the record
         step({"b": 1}, cached=[("b", 6)], finished=["a"]),
         step({"b": 1}, cached=[("b", 7)]),
@@ -291,6 +303,9 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
         # Its launch outlasts the long kernel.
         step({"c": 1}, cached=[("c", 10)], launch_s=0.150),
         step({"c": 1}, cached=[("c", 11)]),
+        step({"c": 1}, cached=[("c", 12)]),
+        step({"c": 1}, cached=[("c", 13)], evicted_ms=40),
+        step({"c": 1}, cached=[("c", 14)]),
     ]
     record = recorded(recording, vllm_config, outputs)
 
@@ -302,8 +317,10 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     device = {s["step"]: s["device_s"] for s in steps if "device_s" in s}
     assert device == pytest.approx({0: 0.010, 3: 0.010})
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
-    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8)}
+    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8, 11)}
     assert steps[6]["read_s"] == pytest.approx(0.05)
+    assert steps[12]["evicted_s"] == pytest.approx(0.04)
+    assert steps[12]["elapsed_s"] == pytest.approx(0.05)
     for s in steps:
         assert s["now"] < s["launch_end"] <= s["arrived"]
     assert record["node"] == {"host": "n", "cards": [{"bus": "0"}]}
@@ -315,12 +332,19 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
         assert not differ(record["keys"][kind.value], ours)
 
     # A step scheduled while the worker still launched the one before.
-    file = recording.out / "worker-dp0.jsonl"
+    file = recording.out / "worker-dp0-0.jsonl"
     head, *lines = map(json.loads, file.read_text().splitlines())
     lines[1]["launch_end"] = steps[2]["now"] + 1e-4
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
     late = recording.module.read(recording.out)["steps"]
     assert "E" not in late[2] and "E" in late[5]
+
+    # Another rank's launch outlasted its long kernel, and this one's waited for it.
+    lines[3]["exposed"] = True
+    text = "".join(json.dumps(line) + "\n" for line in [head, *lines])
+    (recording.out / "worker-dp0-1.jsonl").write_text(text)
+    both = recording.module.read(recording.out)["steps"]
+    assert "device_s" in both[0] and "device_s" not in both[3]
 
 
 def test_a_worker_without_the_blocking_call_tool_is_refused(
