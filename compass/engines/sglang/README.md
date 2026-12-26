@@ -102,10 +102,11 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
 has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
-`--tokenizer-worker-num`, `--detokenizer-worker-num` or
-`--pp-size` above 1, DP attention, speculative decoding, `SGLANG_RUST_SERVER`
-and `--enable-two-batch-overlap`, and runs only with the run file's
-`on_refusal` `abort`. The scheduler builds `runner.Worker` in
+`--tokenizer-worker-num`, `--detokenizer-worker-num`,
+`--scheduler-recv-interval` or `--pp-size` above 1,
+`--disaggregation-decode-polling-interval` other than 1, DP attention, speculative
+decoding, `SGLANG_RUST_SERVER` and `--enable-two-batch-overlap`, and runs only with
+the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.

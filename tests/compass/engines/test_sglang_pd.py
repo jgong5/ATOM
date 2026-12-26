@@ -159,7 +159,9 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_transfer_backend="mooncake",
             disaggregation_enable_kv_checksum=False,
             disaggregation_decode_allocation_policy="early",
+            disaggregation_decode_polling_interval=1,
         ),
+        schedule=NS(scheduler_recv_interval=1),
         serving=NS(
             skip_server_warmup=True, tokenizer_worker_num=1, detokenizer_worker_num=1
         ),
@@ -212,6 +214,7 @@ def sgl(monkeypatch, tmp_path):
             "get_disagg": lambda: ctx.disagg,
             "get_exec": lambda: NS(overlap=ctx.overlap),
             "get_parallel": lambda: ctx.parallel,
+            "get_schedule": lambda: ctx.schedule,
             "get_serving": lambda: ctx.serving,
             "get_spec": lambda: ctx.spec,
         },
@@ -777,7 +780,14 @@ def _serve(sgl, run, server):
     for name, value in server.items():
         (context,) = [
             c
-            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec, sgl.overlap)
+            for c in (
+                sgl.parallel,
+                sgl.disagg,
+                sgl.schedule,
+                sgl.serving,
+                sgl.spec,
+                sgl.overlap,
+            )
             if hasattr(c, name)
         ]
         setattr(context, name, value)
@@ -848,6 +858,12 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
             {"memory_readings": []},
             {"detokenizer_worker_num": 2},
             "--detokenizer-worker-num 2:",
+        ),
+        ({}, {"scheduler_recv_interval": 2}, "--scheduler-recv-interval 2:"),
+        (
+            {},
+            {"disaggregation_decode_polling_interval": 2},
+            "--disaggregation-decode-polling-interval 2:",
         ),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
