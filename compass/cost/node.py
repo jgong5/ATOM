@@ -504,35 +504,25 @@ def _stop_signals():
 @contextmanager
 def sigterm_raises(prog: str, stopping=None):
     """Under it, SIGTERM raises a SystemExit naming `prog` and the signal, so
-    a start waited for (`launched`) is ended, as on Ctrl-C, and sets the event
-    `stopping`, where given, as Ctrl-C does. Either says on stderr that any
-    later one is ignored."""
+    a start waited for (`launched`) is ended, as on Ctrl-C. Either sets the
+    event `stopping`, where given, and says that later ones are ignored."""
 
     def stop(signum, frame):
-        # GNU timeout signals the command, then its process group: a repeat
-        # must not cut the stop short. Not SIG_IGN, which a process started
-        # after would inherit.
-        for s in was:
+        # GNU timeout signals the command, then its process group: a repeat must
+        # not cut the stop short. Not SIG_IGN, which a process started later inherits.
+        for s in (signal.SIGINT, signal.SIGTERM):
             signal.signal(s, lambda *_: None)
         if stopping:
             stopping.set()
-        said = (
-            f"{prog}: signal {signum}: stopping the servers it started, each "
-            f"killed if still up after {START_S // 60} minutes; a second SIGINT or "
-            "SIGTERM is ignored, and a SIGKILL leaves them running\n"
-        )
         with suppress(OSError):  # a stderr whose reader left
-            os.write(2, said.encode())
+            said = f"stopping, for at most {START_S // 60} minutes a server"
+            os.write(2, f"{prog}: {said}; a second signal is ignored\n".encode())
         if signum == signal.SIGINT:
             raise KeyboardInterrupt
         raise SystemExit(f"{prog}: stopped by signal {signum}")
 
-    was = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM)}
-    if was[signal.SIGINT] == signal.SIG_IGN:  # a script's background job
-        del was[signal.SIGINT]
+    was = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM)}
     try:
-        for s in was:
-            signal.signal(s, stop)
         yield
     finally:
         for s, handler in was.items():

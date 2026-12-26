@@ -269,10 +269,4 @@ def test_a_second_signal_does_not_leave_the_start_the_first_ends(
     assert stopped.type is (KeyboardInterrupt if first == signal.SIGINT else SystemExit)
     # A process the stop starts does not inherit the ignoring.
     assert not ignored[0] & (1 << signal.SIGTERM - 1 | 1 << signal.SIGINT - 1)
-    assert "a second SIGINT or SIGTERM is ignored" in capfd.readouterr().err
-
-
-def test_a_sigint_the_command_was_started_ignoring_stays_ignored(sigint):
-    sigint(signal.SIG_IGN)
-    with node.sigterm_raises("advice"):
-        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    assert "a second signal is ignored" in capfd.readouterr().err

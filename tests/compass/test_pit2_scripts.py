@@ -193,5 +193,5 @@ def test_a_signal_to_a_script_ends_every_server_it_runs(tmp_path, script, words,
             for group in left:
                 os.killpg(group, signal.SIGKILL)
     assert len(up()) == 2 and not left, said
-    assert f"{script}.py: signal {sent}: stopping the servers" in said
+    assert f"{script}.py: stopping, for at most 30 minutes a server" in said
     assert ran.returncode
