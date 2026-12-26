@@ -276,8 +276,9 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
     assert run.conn.grants[-1] == INF
 
 
+@pytest.mark.parametrize("path", ["/v1/completions", "/generate"])
 def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoint(
-    run,
+    run, path
 ):
     """While a stamped completion is released and unread, an unstamped one and
     an unstamped ``/health`` arrive. The completion is answered 400 by name and
@@ -321,10 +322,10 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
 
     def client():
         _until(lambda: server.started and released())
-        got["unstamped"] = ask("POST", "/v1/completions", {})
+        got["unstamped"] = ask("POST", path, {})
         got["health"] = ask("GET", "/health", {})
         stamp = carriers.tracestate_with(None, arrival, seq)
-        got["stamped"] = ask("POST", "/v1/completions", {"tracestate": stamp})
+        got["stamped"] = ask("POST", path, {"tracestate": stamp})
 
     thread = threading.Thread(target=client, name="client", daemon=True)
     thread.start()
@@ -333,12 +334,12 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
     finally:
         thread.join(10)
         traffic.join(10)
-    assert served == ["/health", "/v1/completions"]
-    assert run.rt.refusals == ["http:unstamped POST /v1/completions"]
+    assert served == ["/health", path]
+    assert run.rt.refusals == [f"http:unstamped POST {path}"]
     assert got["health"] == got["stamped"] == (200, b"ok")
     status, body = got["unstamped"]
     message = json.loads(body)["error"]["message"]
-    assert status == 400 and "POST /v1/completions carries no Compass stamp" in message
+    assert status == 400 and f"POST {path} carries no Compass stamp" in message
     assert "traffic LP" in message
 
 
