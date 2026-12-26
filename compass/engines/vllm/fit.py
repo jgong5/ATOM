@@ -89,7 +89,8 @@ def _form(path: Path | None, records: Mapping[str, dict]) -> tuple[dict, dict]:
     name, record = next(iter(records.items()))
     key = record["keys"][Kind.STEP_LINEAR_LAW.value]
     moved = differ({k: key.get(k) for k in told["key"]}, told["key"])
-    if moved := moved + differ(_fixed(record["node"]), _fixed(told["node"])):
+    node = {k: record["node"].get(k) for k in told["node"]}
+    if moved := moved + differ(_fixed(node), _fixed(told["node"])):
         raise ValueError(
             f"the operators of {path} and the steps of {name} differ in "
             f"{', '.join(moved)}, so no one law holds for both"

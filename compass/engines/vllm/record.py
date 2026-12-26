@@ -322,12 +322,10 @@ def read(out) -> dict:
                 f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
             )
         heads.append(head)
-        core, *ran = _lines(out / f"engine-dp{dp}.jsonl")
-        if "step" in core:  # an older record, which states no process's CPUs
-            core, ran = None, [core, *ran]
+        ran = _lines(out / f"engine-dp{dp}.jsonl")
+        core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
         processes[f"engine-dp{dp}"] = core
-        for file, rank in zip(files, (head, *others)):
-            processes[file.stem] = rank.get("allowed")
+        processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
         free_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
         for engine, lines in zip(ran, ranks):

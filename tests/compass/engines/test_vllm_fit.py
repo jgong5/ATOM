@@ -302,12 +302,15 @@ def test_serves_of_one_card_state_each_ones_clock():
 
 def test_an_input_that_gives_no_law_is_refused_by_name(serve, capsys):
     record = serve(2)
+    empty = shutil.copytree(record, record / "empty")
+    (empty / "engine-dp0.jsonl").write_text("")
     out = str(record / "laws")
     for argv, message in (
         ([str(record), "--out", str(record)], "exists; name a new directory"),
         ([str(record / "none"), "--out", out], "holds no node.json, engine-dp0.jsonl"),
         ([str(record), str(record), "--out", out], "a RECORD is named twice"),
         ([str(record), "--out", out], "no free step's E"),
+        ([str(empty), "--out", out], "no held step's device_s"),
     ):
         with pytest.raises(SystemExit):
             fit.main(argv)
