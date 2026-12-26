@@ -606,14 +606,38 @@ def runner(monkeypatch):
 
 
 Mystery = type("Mystery", (nn.Module,), {"__module__": "fixture.layers"})
-RADIX = {"__module__": "sglang.srt.layers.radix_attention"}
+#: MiniCPM3-4B's latent attention.
+MLA = type(
+    "RadixAttention",
+    (nn.Module,),
+    {
+        "__module__": "sglang.srt.layers.radix_attention",
+        "head_dim": 288,
+        "v_head_dim": 256,
+        "sliding_window_size": -1,
+        "tp_q_head_num": 40,
+        "tp_k_head_num": 1,
+    },
+)
 
 
 def _initialize(
-    runner, monkeypatch, *, run=True, rt=True, tp_rank=0, layer=Mystery, mla=False
+    runner,
+    monkeypatch,
+    *,
+    run=True,
+    rt=True,
+    tp_rank=0,
+    layer=Mystery,
+    mla=False,
+    backend="triton",
+    deterministic=False,
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`."""
+    on a model whose one layer is a `layer`, served on the attention `backend`."""
+    flags = NS(deterministic=NS(enable_deterministic_inference=deterministic))
+    monkeypatch.setattr(runner, "get_exec", lambda: flags)
+    monkeypatch.setattr(runner, "attention_backends", lambda: (backend, backend))
     spec = {"step_roofline": True, "machine": MACHINE} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
@@ -646,16 +670,21 @@ def test_the_runner_refuses_what_it_does_not_simulate(
 def test_the_runner_takes_two_attention_widths_under_sglangs_mla_backend_alone(
     runner, monkeypatch
 ):
-    widths = {"head_dim": 288, "v_head_dim": 256, "sliding_window_size": -1}
-    heads = {"tp_q_head_num": 40, "tp_k_head_num": 1}
-    layer = type("RadixAttention", (nn.Module,), RADIX | widths | heads)
     built = mock.Mock()
     monkeypatch.setattr(runner, "build_backend", built)
-    _initialize(runner, monkeypatch, layer=layer, mla=True)
+    _initialize(runner, monkeypatch, layer=MLA, mla=True)
     [m] = built.call_args.args[1].modules
     assert (m.kind, m.dims) == ("latent_attention", (40, 1, 256, 32))
     with pytest.raises(ValueError, match="no layer of class RadixAttention at 0"):
-        _initialize(runner, monkeypatch, layer=layer)
+        _initialize(runner, monkeypatch, layer=MLA)
+
+
+def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkeypatch):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    for on, backends in ((False, ("triton", "triton")), (True, ("unified", "triton"))):
+        _initialize(runner, monkeypatch, layer=MLA, mla=True, deterministic=on)
+        assert [m.backends for m in built.call_args.args[1].modules] == [backends]
 
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):

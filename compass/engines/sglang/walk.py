@@ -5,6 +5,8 @@
 off SGLang's model built on the meta device by `compass.engines.walk` over
 SGLang's layer types, so it imports no SGLang module."""
 
+import dataclasses
+
 from compass import engines
 from compass.cost.work import Module
 
@@ -31,12 +33,13 @@ TYPES = engines.LayerTypes(
 )
 
 
-def walk(tree, kv_dtype=None, mla=False) -> list[Module]:
+def walk(tree, kv_dtype=None, mla=False, backends=("triton", "triton")) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
     keeps on the runner, not the layer (None: the attention is unclassified).
     Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
-    `v_head_dim`, and its rope; without it, no kind prices two widths."""
+    `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
+    is `Module.backends`."""
 
     def attention(layer):
         if layer.sliding_window_size != -1:
@@ -47,4 +50,7 @@ def walk(tree, kv_dtype=None, mla=False) -> list[Module]:
             return (*heads, latent, size - latent), kv_dtype, "latent_attention"
         return ((*heads, size), kv_dtype) if latent == size else None
 
-    return engines.walk(tree, TYPES, attention)
+    return [
+        dataclasses.replace(m, backends=backends) if m.kind == "latent_attention" else m
+        for m in engines.walk(tree, TYPES, attention)
+    ]

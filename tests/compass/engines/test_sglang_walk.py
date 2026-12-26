@@ -7,6 +7,7 @@ as plain namespaces, priced by the step roofline; and the adapter, which
 imports no SGLang module.
 """
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -285,6 +286,21 @@ def test_an_fp8_cache_leaves_the_latent_kernels_query_and_new_keys_in_bf16():
     cached, new = 2048 * 6144 + 99, 2048 * 2049 // 2 + 1
     assert work.flops_by_format == {"fp8": 80 * 544 * cached, "bf16": 80 * 544 * new}
     assert work.bytes == 2 * 2049 * (40 * (288 + 256) + 288) + (6144 + 99) * 288
+
+
+def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
+    batch = project.batch_view(_extend([_req("a")], [6144], [2048]))
+    pairs = 2048 * 6144 + 2048 * 2049 // 2
+    for fmt, entry in (("fp8", 1), ("bf16", 2)):
+        m = Module("", "latent_attention", (40, 1, 256, 32), fmt)
+        unified = dataclasses.replace(m, backends=("unified", "triton"))
+        work = _work(unified, batch, 2048, 0)
+        assert work.flops_by_format[fmt] == 80 * 544 * pairs
+        assert work.bytes == 2 * 2048 * 40 * (288 + 256) + entry * 8192 * 288
+        # A bf16 cache holds what the model wrote, and a decode batch is as it was.
+        assert (work == _work(m, batch, 2048, 0)) == (fmt == "bf16")
+        decode = project.batch_view(_decode(*[8192] * 32))
+        assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():

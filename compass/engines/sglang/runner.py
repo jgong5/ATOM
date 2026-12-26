@@ -49,7 +49,12 @@ from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
 )
 from sglang.srt.model_loader.loader import _get_quantization_config, _initialize_model
 from sglang.srt.model_loader.utils import set_default_torch_dtype
-from sglang.srt.runtime_context import get_exec, get_parallel, get_schedule
+from sglang.srt.runtime_context import (
+    attention_backends,
+    get_exec,
+    get_parallel,
+    get_schedule,
+)
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
@@ -232,7 +237,12 @@ class Runner(model_runner.ModelRunner):
             start_layer=0, end_layer=n, num_effective_layers=n
         )
         self.configure_kv_cache_dtype()
-        modules = walk.walk(self.model, self.kv_cache_dtype, self.use_mla_backend)
+        prefill, decode = attention_backends()
+        if get_exec().deterministic.enable_deterministic_inference:
+            prefill = "unified"
+        modules = walk.walk(
+            self.model, self.kv_cache_dtype, self.use_mla_backend, (prefill, decode)
+        )
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(

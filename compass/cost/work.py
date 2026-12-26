@@ -353,7 +353,9 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too. An unclassified module's `name` says what it is.
+    too; `backends` the attention backends SGLang runs a `latent_attention`'s
+    batches with a prefill, and its others, on: `unified` for the Triton kernel of
+    deterministic inference. An unclassified module's `name` says what it is.
     """
 
     name: str
@@ -379,6 +381,7 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
+    backends: tuple[str, str] = ("triton", "triton")
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -710,12 +713,15 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     KV cache at `fmt`. Q is read in bf16 and cast to the cache's format for its
     products with cached entries, except a decode batch's over the rope
     (`_fwd_grouped_kernel_stage1`). A batch with a prefill (`_fwd_kernel`) reads
-    its new tokens' keys as the model wrote them, in bf16, not from the cache."""
+    its new tokens' keys as the model wrote them, in bf16, not from the cache; under
+    deterministic inference (`_fwd_kernel_unified`), every key from the cache."""
     heads, _, latent, rope = m.dims
     rows = view.requests
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
-    if view.prefill:
+    if view.prefill and m.backends[0] == "unified":
+        wide = 0
+    elif view.prefill:
         own = q
         wide = scored * sum(r.query_tokens * (r.query_tokens + 1) // 2 for r in rows)
     entries = (q * heads + own) * _size(ACT) + (sum_context(rows) - own) * _size(m.fmt)
