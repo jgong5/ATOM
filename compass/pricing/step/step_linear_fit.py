@@ -3674,8 +3674,8 @@ def _hull(points: np.ndarray, names: tuple[str, ...], affine: bool = True) -> di
     holds every point and may hold more. A feature affine in an earlier one on
     the set is held to it by two opposed facets, as a constant one is by
     `equal`, unless `affine` is false: then qhull refuses that flat set. Over
-    `MIXED`, whose prefill steps all lie at one corner of the set, a facet's
-    entries of rounding size are 0."""
+    `MIXED`, whose prefill steps all lie at one corner of the set, each facet
+    moves out by its largest cut of a point."""
     from scipy.spatial import ConvexHull, QhullError
 
     equal = {
@@ -3724,7 +3724,8 @@ def _hull(points: np.ndarray, names: tuple[str, ...], affine: bool = True) -> di
             # A prefill step has no decode row and no decode context, the corner
             # where qhull's rounding of a facet through it is all the facet's
             # value there, and `Hull.contains`'s relative tolerance none.
-            hulled = np.where(np.abs(hulled) < 1e-12, 0.0, hulled)
+            cut = (unit[:, free] @ hulled[:, :-1].T + hulled[:, -1]).max(axis=0)
+            hulled[:, -1] -= np.maximum(cut, 0.0)
         eq = np.zeros((len(hulled), len(vary) + 1))
         eq[:, free], eq[:, -1] = hulled[:, :-1], hulled[:, -1]
         for j, (i, sign) in tied.items():  # u_j = u_i, or u_j = 1 - u_i

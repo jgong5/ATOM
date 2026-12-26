@@ -17,6 +17,7 @@ import pytest
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
 from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step.accuracy import run_accuracy
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import EXTRAPOLATED, SOURCE
 from compass.pricing.step.step_linear_fit import fit, mark_held_out
@@ -123,6 +124,39 @@ def test_a_step_past_the_measured_range_is_marked_and_a_missing_kind_refused(law
             CostRefused, match=f"no decode vector for rung {missing}\\)"
         ):
             _price(less, *INSIDE[gone])
+
+
+def test_every_fitted_step_lies_inside_its_own_vectors_hull():
+    # Few prompt lengths, cached in blocks of 16 tokens under a token budget, as
+    # served: many prefill steps lie on a facet through the corner they share.
+    rng = np.random.default_rng(9)
+    prompts, samples = [500, 8000, 24000, 72000], []
+    for step in range(240):
+        contexts = rng.choice(prompts, rng.integers(0, 2) * rng.integers(1, 17))
+        prompt = int(rng.choice(prompts))
+        cached = 16 * int(rng.integers(0, prompt // 16 + 1))
+        query = min(prompt - cached, 16384 - len(contexts))
+        if query < 2:
+            continue
+        chunks, held = [(query, cached)], contexts.tolist()
+        provenance = {"source": "test", "run": "run1", "requests": []}
+        view, seconds = _view(chunks, held), _seconds(chunks, held)
+        samples.append(Sample(step, 0, view, seconds, None, {}, False, provenance))
+    law = fit(samples + _run(1, ("narrow", "wide")), FORM)[0]
+    backend = StepLinearBackend(StepLinearLaw(law))
+    outside = [
+        s.step
+        for s in samples
+        if any(t.provenance.source != SOURCE for t in backend.price(s.view).terms)
+    ]
+    assert outside == []
+
+
+def test_a_backend_is_graded_with_its_two_eager_vectors_apart(law):
+    run = _run(3, ("narrow", "wide"))
+    report = run_accuracy([run], StepLinearBackend(StepLinearLaw(law)))
+    bands = report["graded"]["decode"]["bands"]
+    assert set(bands) == {"decode rung eager", "decode rung eager_wide"}
 
 
 def test_a_law_without_the_mixed_features_refuses_the_step_and_keeps_one_vector():

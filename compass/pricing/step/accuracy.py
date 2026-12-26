@@ -182,7 +182,7 @@ def run_accuracy(
         backend = copy.copy(backend)
         backend.features = RecordedRoutes(s for rank in run for s in rank)
     # The mixed form keys its eager decode steps by their row count.
-    mixed = law is not None and law.get("form") == step_linear_fit.MIXED_FORM
+    mixed = isinstance(backend, StepLinearBackend) and backend.law.by_rows
     form = step_linear_fit.MIXED_FORM if mixed else "base"
     joined, cut, _ = step_linear_fit._groups(
         run, form, steps=steps, dummies=dummies, routed=routed
