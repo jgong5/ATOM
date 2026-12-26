@@ -131,6 +131,7 @@ def sgl(monkeypatch, tmp_path):
         ),
         serving=NS(skip_server_warmup=True),
         spec=NS(speculative_algorithm=None),
+        overlap=NS(enable_two_batch_overlap=False),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
     bases = ("Manager", "Sender", "Receiver", "BootstrapServer")
@@ -172,6 +173,7 @@ def sgl(monkeypatch, tmp_path):
         srt
         + "runtime_context": {
             "get_disagg": lambda: ctx.disagg,
+            "get_exec": lambda: NS(overlap=ctx.overlap),
             "get_parallel": lambda: ctx.parallel,
             "get_serving": lambda: ctx.serving,
             "get_spec": lambda: ctx.spec,
@@ -735,7 +737,7 @@ def _serve(sgl, run, server):
     for name, value in server.items():
         (context,) = [
             c
-            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec)
+            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec, sgl.overlap)
             if hasattr(c, name)
         ]
         setattr(context, name, value)
@@ -802,6 +804,7 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"pp_size": 2}, "--pp-size 2:"),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
+        ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
         (
             {"prefill_data_parallel_size": 2},
