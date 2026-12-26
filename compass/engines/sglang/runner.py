@@ -18,9 +18,9 @@ its result is ready when the clock reaches its end; until then the clock is the
 scheduler's. Without that schedule the clock is at the step's end when its
 launch returns.
 
-A step's tokens are all 0, each of logprob 0.0: the output SGLang detokenizes is
-not the model's, and only its length, which the scheduler and the client set, is
-simulated.
+A step's tokens are all one id that has text, each of logprob 0.0: a client takes a
+reply with no text for a failed one. The output SGLang detokenizes is not the
+model's, and only its length, which the scheduler and the client set, is simulated.
 """
 
 import logging
@@ -115,6 +115,15 @@ class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
 
     last = -math.inf  # the end of the last step launched
+    token = 0  # the id of every sampled token
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.tokenizer is not None:
+            decode, ids = self.tokenizer.decode, range(self.model_config.vocab_size)
+            self.token = next(
+                i for i in ids if decode([i], skip_special_tokens=True).strip()
+            )
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
@@ -151,7 +160,7 @@ class Worker(tp_worker.TpModelWorker):
                 # A request that decodes in an extend batch has SGLang check for this.
                 input_token_logprobs=torch.zeros(0),
             ),
-            next_token_ids=torch.zeros(n, dtype=torch.int64),
+            next_token_ids=torch.full((n,), self.token),
             can_run_cuda_graph=False,
         )
         if rt is not None:

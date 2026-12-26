@@ -298,6 +298,7 @@ def check_server(run: dict, server_args) -> None:
     """
     from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
+        attention_backends,
         get_disagg,
         get_exec,
         get_parallel,
@@ -364,6 +365,12 @@ def check_server(run: dict, server_args) -> None:
         raise ValueError(
             "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
             "overlapping halves, which the SGLang runner does not price"
+        )
+    if "fa3" in attention_backends():
+        raise ValueError(
+            "attention backend fa3: SGLang's ROCm image lacks its package, sgl_fa3, so "
+            "a real server fails to start on it; --enable-deterministic-inference "
+            "picks it where none is named: add --attention-backend triton"
         )
     side = _side(run)
     dp = topology.dp_width(run, side)
