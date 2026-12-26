@@ -3,15 +3,18 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Fit vLLM's step law and host law from recorded serves.
 
-    python -m compass.engines.vllm.fit RECORD [RECORD ...] --out LAWS
+    python -m compass.engines.vllm.fit RECORD [RECORD ...] --out LAWS \\
+        [--operators FILE]
 
-RECORD is a directory `compass.engines.vllm.record` wrote. LAWS is a new
-directory, given two files, each the run file's entry of its name:
+RECORD is a directory `compass.engines.vllm.record` wrote. FILE is what
+`compass.engines.vllm.operators` wrote on the same card and start: the seconds of
+attention and of the matrix products, which a record of a step with a prompt needs.
+LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
-                     the held steps' device seconds, with its `vllm_key`, its
-                     `node`, the records' `settings` and `host_fit`, the host
-                     law's own report
+                     the held steps' device seconds less the operators', with its
+                     `vllm_key`, its `node`, the records' `settings`, `host_fit`,
+                     the host law's own report, and `operators_run`, the rest of FILE
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
                      on the free steps; a step with a prefill row is `prefill`,
@@ -21,11 +24,11 @@ Records under two keys, or of two nodes or cards, are refused. A kind or segment
 with too few steps is named under `unfitted` and gets no price. No step is dropped
 for its time. One the step law leaves out is printed with its tokens, seconds and
 price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
-So is a free step near a stop of the queues, which the host law leaves out, by its
-`W_launch`, and each fitted vector's step furthest from the law, where a bad reading
-shows.
+So is a step near a stop of the queues, which neither law is fitted on, a free one by
+its `W_launch` and any other by its elapsed time, and each fitted vector's step
+furthest from the law, where a bad reading shows.
 
-It prints both laws, their held-out errors, and the free steps' elapsed time less
+It prints both laws, their held-out errors and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
 starts at a held step, whose kernels run a little longer than a free step's; no
 law corrects it, so the difference holds it.
@@ -69,21 +72,41 @@ def _kind(view: BatchView) -> str:
     return laws.step_kind([r.query_tokens for r in view.requests])
 
 
+def _fixed(node: dict) -> dict:
+    """`node` but for its cards' clocks."""
+    cards = [{k: v for k, v in c.items() if k != "core_mhz"} for c in node["cards"]]
+    return {**node, "cards": cards}
+
+
+def _form(path: Path | None, records: Mapping[str, dict]) -> tuple[dict, dict]:
+    """The options `fitting.fit` takes, with the operators in the file `path` if one
+    is named, and what else that file states; refused where they were timed at another
+    start than the first of `records`, or on another node or card."""
+    if path is None:
+        return FORM, {}
+    told = json_file.read_json(path)
+    form = FORM | {"operators": told.pop("operators")}
+    name, record = next(iter(records.items()))
+    key = record["keys"][Kind.STEP_LINEAR_LAW.value]
+    moved = differ({k: key.get(k) for k in told["key"]}, told["key"])
+    if moved := moved + differ(_fixed(record["node"]), _fixed(told["node"])):
+        raise ValueError(
+            f"the operators of {path} and the steps of {name} differ in "
+            f"{', '.join(moved)}, so no one law holds for both"
+        )
+    return form, told
+
+
 def _one_node(records: Mapping[str, dict]) -> dict:
     """The node of `records`, refused where a law's key, the host or a card but
     for its clock differs between two. Of several serves, a card's `core_mhz`
     lists each one's."""
     (name, first), *others = records.items()
-
-    def fixed(node):
-        cards = [{k: v for k, v in c.items() if k != "core_mhz"} for c in node["cards"]]
-        return {**node, "cards": cards}
-
     for other, record in others:
         told = {
             f"{law} keys": (first["keys"][law], k) for law, k in record["keys"].items()
         }
-        told["nodes"] = (fixed(first["node"]), fixed(record["node"]))
+        told["nodes"] = (_fixed(first["node"]), _fixed(record["node"]))
         for what, (ours, theirs) in told.items():
             if moved := differ(ours, theirs):
                 raise ValueError(
@@ -173,12 +196,12 @@ def furthest(held: list[Sample], law: dict, name: str) -> str:
     return f"furthest step, its tokens, recorded and priced ms | {told}"
 
 
-def left_out(held: list[Sample], law: dict) -> tuple[list[str], dict]:
+def left_out(held: list[Sample], law: dict, form: dict) -> tuple[list[str], dict]:
     """A table of the steps of `held` that `law` is not fitted on, and the cut ones'
     relative errors under the law of the other spans (`fitting.held_out` has the
     rest), by why they were cut."""
+    folds = {run: fold for run, _, fold in fitting._fold_laws(held, form, 0)}
     lines, errors = ["left out | step | tokens | recorded | priced, ms"], {}
-    folds = {run: fold for run, _, fold in fitting._fold_laws(held, FORM, 0)}
     for s in held:
         name = _vector(s)
         if s.cut is None and name not in law["unfitted"]:
@@ -282,6 +305,7 @@ def main(argv=None) -> None:
     )
     p.add_argument("records", nargs="+", type=Path, metavar="RECORD")
     p.add_argument("--out", required=True, type=Path, help="a new directory")
+    p.add_argument("--operators", type=Path, help="the operators' file")
     args = p.parse_args(argv)
     if args.out.exists():
         p.error(f"--out {args.out} exists; name a new directory")
@@ -295,6 +319,7 @@ def main(argv=None) -> None:
 
     records = {str(r): record.read(r) for r in args.records}
     node = _one_node(records)
+    form, timed = _form(args.operators, records)
     ranks = [rank for name, r in records.items() for rank in _ranks(name, r)]
     samples = [s for rank in ranks for _, s in rank]
     held = [s for s in samples if s.device_s is not None]
@@ -303,20 +328,25 @@ def main(argv=None) -> None:
         if not steps:
             p.error(f"{', '.join(records)}: no {what}, so there is no law to fit")
     held, sides = _one_side(held)
-    law, report = fitting.fit(held, FORM)
+    law, report = fitting.fit(held, form)
     if not (law.get("prefill") or law["decode"]):
         p.error(f"no vector of the step law is fitted: {json.dumps(law['unfitted'])}")
-    fitting.mark_held_out(law, report, held, FORM)
+    fitting.mark_held_out(law, report, held, form)
     del law["figures"]  # they set a span's first slow steps aside as warm
-    left, cut = left_out(held, law)
+    left, cut = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free)
     for s in (s for s in samples if s.host and s.cut):
         coef = host[_kind(s.view)].get("W_launch", [np.nan] * 3)
         price = np.dot(coef, fitting._host_x(s))
         left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
+    for step, s in (r for rank in ranks for r in rank):
+        if step["evicted_s"] and not s.cut:
+            why = f"queues stopped {1e3 * step['evicted_s']:.0f} ms"
+            left.append(f"{why} | {_told(s, step['elapsed_s'], _priced(law, s))}")
     keys = next(iter(records.values()))["keys"]
     law |= {"vllm_key": keys[Kind.STEP_LINEAR_LAW.value], "node": node}
+    law |= {"operators_run": timed} if timed else {}
     law["settings"] = {name: r["settings"] for name, r in records.items()}
     whole = {k: c for k, c in host.items() if len(c) == len(SEGMENTS)}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
@@ -340,7 +370,7 @@ def main(argv=None) -> None:
             told = {k: v for k, v in told.items() if k != "hull"}  # `host_fit` has it
             print(f"host {kind} {segment}: {json.dumps(fitted)} {json.dumps(told)}")
     print(f"\nheld out: {HELD_OUT}")
-    print(fitting._table(fitting.held_out(held, FORM) | cut | errors))
+    print(fitting._table(fitting.held_out(held, form) | cut | errors))
     print("\nfree steps' elapsed time less the recurrence's")
     print(_elapsed_table(checked))
 
