@@ -170,7 +170,9 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     head = json.loads((record / "worker-dp0-0.jsonl").read_text().splitlines()[0])
     assert law["vllm_key"] == head["keys"][Kind.STEP_LINEAR_LAW.value]
     assert host["key"] == head["keys"][Kind.HOST_LAWS.value]
-    assert law["node"] == host["node"] == {"host": "n", "cards": [{"bus": "0"}]}
+    processes = {"engine-dp0": head["allowed"], "worker-dp0-0": head["allowed"]}
+    node = {"host": "n", "cards": [{"bus": "0"}], "processes": processes}
+    assert law["node"] == host["node"] == node
     assert head["settings"].items() <= law["settings"][str(record)].items()
     assert law["host_fit"]["prefill"]["E"]["samples"] == 40
 
@@ -260,6 +262,7 @@ def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):
         ("worker-dp0-0.jsonl", ("sha256:a", "sha256:b"), "keys differ in image,"),
         ("node.json", ('"n"', '"m"'), "nodes differ in host,"),
         ("node.json", ('"bus": "0"', '"bus": "1"'), "nodes differ in cards,"),
+        ("engine-dp0.jsonl", ('"mems": "', '"mems": "9'), "nodes differ in processes,"),
     ],
 )
 def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
@@ -299,12 +302,15 @@ def test_serves_of_one_card_state_each_ones_clock():
 
 def test_an_input_that_gives_no_law_is_refused_by_name(serve, capsys):
     record = serve(2)
+    empty = shutil.copytree(record, record / "empty")
+    (empty / "engine-dp0.jsonl").write_text("")
     out = str(record / "laws")
     for argv, message in (
         ([str(record), "--out", str(record)], "exists; name a new directory"),
         ([str(record / "none"), "--out", out], "holds no node.json, engine-dp0.jsonl"),
         ([str(record), str(record), "--out", out], "a RECORD is named twice"),
         ([str(record), "--out", out], "no free step's E"),
+        ([str(empty), "--out", out], "no held step's device_s"),
     ):
         with pytest.raises(SystemExit):
             fit.main(argv)

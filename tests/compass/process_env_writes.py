@@ -63,6 +63,10 @@ COMPASS_WRITES = {
         f"{_ENTRY}: a simulated vLLM API server's multiprocessing method, spawn, "
         "which vLLM reads as it starts the engine core"
     ),
+    "compass/engines/vllm/plugin.py::_serve.serve": (
+        f"{_ENTRY}: what this vLLM server was asked and its config does not say, "
+        "for the workers it starts"
+    ),
     "compass/engines/vllm/kv.py::serve_side": (
         f"{_ENTRY}: which side of a prefill-decode run this vLLM server is, for "
         "the engine core it starts"
