@@ -8,7 +8,7 @@ SGLang's layer types, so it imports no SGLang module."""
 import dataclasses
 
 from compass import engines
-from compass.cost.work import ACT, Module
+from compass.cost.work import Module
 
 LAYERS = "sglang.srt.layers."
 TYPES = engines.LayerTypes(
@@ -36,6 +36,13 @@ TYPES = engines.LayerTypes(
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
 )
+# The head counts aiter's MLA reduction takes at a value width, as SGLang's aiter
+# backend lists them (`_MLA_REDUCE_V1_HEADS`).
+REDUCE_HEADS = {
+    64: (64,),
+    128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
+    512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
+}
 
 
 def walk(
@@ -65,9 +72,17 @@ def walk(
     found = []
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "latent_attention":
-            # On a gfx95 aiter prefills in fp8 where its reduction takes the value width.
-            fp8 = gfx95 and backends[0] == "aiter" and m.dims[-1] == 128
-            m = dataclasses.replace(m, backends=backends, act="fp8" if fp8 else ACT)
+            m = dataclasses.replace(m, backends=backends)
+            # On a gfx95 aiter prefills in fp8, at the next head count its reduction
+            # takes, and in bf16 where it takes none.
+            counts = REDUCE_HEADS.get(m.dims[-1], ()) if len(m.dims) > 4 else ()
+            padded = [h for h in counts if h >= m.dims[0]][:1]
+            if gfx95 and backends[0] == "aiter" and padded:
+                m = dataclasses.replace(m, act="fp8", dims=(*m.dims, *padded))
+        elif mha and backends[0] == "aiter" and m.name.endswith("kv_b_proj"):
+            # aiter projects the context it reads from the cache. The model's own
+            # product over the new tokens, which it then drops, is not priced.
+            m = dataclasses.replace(m, whole=True)
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found

@@ -304,7 +304,8 @@ class Module:
     selection, then the indexer's context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
     prefill and decode rows alike, then the no-rope and value widths where some of
-    its prefills run over up-projected keys), `mla_attention`
+    its prefills run over up-projected keys, then the heads aiter's fp8 prefill
+    kernel runs), `mla_attention`
     (heads, the decode kernel's padded heads, latent, rope, no-rope and value
     widths, then, with its KV sharded over a decode context-parallel group of
     `ranks`, the heads its decode kernel runs for the group and, where it runs
@@ -346,7 +347,9 @@ class Module:
     head, on every row of the step, none where that samples none; `qrep` the
     decode context-parallel width a `gemm` (MLA's query projection under
     query replication) runs a decode row's query at, the group's heads, a
-    prefill row running this rank's `n / qrep` alone, 0 for none; `sparse`,
+    prefill row running this rank's `n / qrep` alone, 0 for none; `whole` that a
+    batch with a prefill runs a `gemm` over each request's whole context, the
+    cached prefix included; `sparse`,
     for a sparse MLA's `mla_attention` and `mla_up`, the top k each query
     attends, then, under a decode context-parallel group, the bound under
     which a prefill takes the "kv" transport (`_kv_transport`): its context at
@@ -379,6 +382,7 @@ class Module:
     head: bool = False
     logits: bool = False
     qrep: int = 0
+    whole: bool = False
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
@@ -403,6 +407,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
         return work
     if m.kind == "gemm":
+        if m.whole and view.prefill:
+            tokens = sum_context(view.requests)
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (
@@ -731,6 +737,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     if up and view.prefill and (backend == "aiter" or whole):
         # A row that decodes in the batch runs as a prefill of its one token.
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
+        if len(up) > 2:  # aiter's fp8 kernel runs Q, K and V tiled to these heads
+            m = dataclasses.replace(m, dims=(up[2], *m.dims[1:]))
         return _mla_attention(m, BatchView(rows))
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
