@@ -6,7 +6,7 @@ mode a family, its code-cold points where it has any."""
 import json
 
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
-from test_fit_ops import _leaf, _point, _run
+from test_fit_ops import LAYOUT, _leaf, _point, _run
 
 from compass.cost.artifacts import ArtifactStore
 from compass.cost.artifacts.publishing import op_points
@@ -32,11 +32,9 @@ def test_a_family_with_a_code_cold_point_reads_its_code_cold_points_alone():
 
     coded = _family(params, [2, 8])
     assert coded["code"] == "cold"
-    assert [p[:2] for p in coded["points"]] == [[[2, 1024], 12.0], [[8, 1024], 19.0]]
+    assert [p[:2] for p in coded["points"]] == [[[2], 12.0], [[8], 19.0]]
     held = [f for f in params["families"].values() if "code" not in f]
-    assert [[p[:2] for p in f["points"]] for f in held] == [
-        [[[2, 1024], 30.0], [[8, 1024], 36.0]]
-    ]
+    assert [[p[:2] for p in f["points"]] for f in held] == [[[[2], 30.0], [[8], 36.0]]]
     assert params["code"] == "cold"
 
 
@@ -50,7 +48,13 @@ def test_code_hot_points_fit_as_before_and_state_no_mode():
     assert sorted(len(f["points"]) for f in params["families"].values()) == [1, 2]
 
 
-def test_a_code_cold_point_is_stored_apart_from_its_code_hot_point(tmp_path):
+def test_a_code_cold_point_is_stored_apart_from_its_code_hot_point(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("compass.engines.atom.run.memory.key_fields", lambda c: LAYOUT)
+    monkeypatch.setattr(
+        "compass.engines.atom.run.step_grid.keyed", lambda c: {"level": 0}
+    )
     run, out = _run(), tmp_path / "m"
     out.mkdir()
     (out / "run.json").write_text(json.dumps(run))
@@ -66,7 +70,8 @@ def test_a_code_cold_point_is_stored_apart_from_its_code_hot_point(tmp_path):
     cold = [_point(2, 12.0) | {"code": "cold"}]
     bench.publish(store, cold_key, None, run, "measure ops", cold, out / "round0")
     (out / "ops.jsonl").rename(out / "round0" / "hot.jsonl")
-    lines = [json.loads(x) for x in (out / "round0" / "ops.jsonl").read_text().split()]
+    text = (out / "round0" / "ops.jsonl").read_text()
+    lines = [json.loads(x) for x in text.splitlines()]
 
     assert lines[0]["token"] == cold_key(*point).token()
     assert store.directory_for(hot_key(*point)).exists()
