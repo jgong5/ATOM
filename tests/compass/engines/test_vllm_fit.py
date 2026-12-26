@@ -201,17 +201,16 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
 def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     # A few percent off the line, as the rows of a real serve are.
     off = {0: 1.04, 15: 0.96, 30: 0.96, 45: 1.04, 60: 0.96, 75: 1.04, 90: 1.04}
-    record = serve(120, lone=True, off=off)
+    record = serve(180, lone=True, off=off)
     law, host, printed, rows = _fit(record, capsys)
     eager = law["decode"]["eager"]
-    assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (39, 0)
-    ((*_, furthest, price),) = _steps(rows, furthest=True)
-    assert price == pytest.approx(furthest, rel=0.05)
-    assert "eager, 39 steps for 6 coefficients:" in printed
+    assert (eager["fit"]["samples"], eager["fit"]["dropped"]) == (59, 0)
+    assert eager["coefficients"]["rows"] == pytest.approx(NARROW["rows"], rel=0.2)
+    assert "eager, 59 steps for 6 coefficients:" in printed
     # The other spans' law, not the one written, gives the cut step's held-out error.
     ((why, _, _, ms, price),) = _steps(rows)
     (error,) = [float(r[2].rstrip("%")) for r in rows if r[:2] == [why, "1"]]
-    assert error == pytest.approx(100 * (price / ms - 1), abs=10)
+    assert error == pytest.approx(100 * (price / ms - 1), abs=5)
     assert error != pytest.approx(100 * (price / ms - 1), abs=0.1)
     # A serve of decodes alone states no host law of prefills.
     assert set(host["laws"]) == {"decode"}

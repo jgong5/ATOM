@@ -89,7 +89,8 @@ def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
         36 * attention_s(launch, 32, MI308X, COSTS),
         pytest.approx(36 * 9703e-6),
     )
-    for change in ({"units": 0}, {"step_products_s": []}, {"products_s": [-1.0]}):
+    empty = [{"products_s": []}, {"step_products_s": []}]
+    for change in (*empty, {"units": 0}, {"products_s": [-1.0]}):
         with pytest.raises(ValueError, match="the operators"):
             Operators(held | change)
     del held["attention_s"]["past_end_group"]

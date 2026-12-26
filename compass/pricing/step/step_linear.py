@@ -496,10 +496,8 @@ SPLIT_ROWS = 5
 #: A mixed-form decode vector's features, where a capture rung's are `DECODE`.
 #: `EAGER_GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
 EAGER_GIVEN = ("products",)
-EAGER_DECODE = (
-    *("step", "rows", "context", "engine_context", "launched_context"),
-    *EAGER_GIVEN,
-)
+EAGER_DECODE = ("step", "rows", "context", "engine_context", "launched_context")
+EAGER_DECODE += EAGER_GIVEN
 #: The longest context, in tokens, vLLM's custom paged attention kernel takes.
 LONG_CONTEXT = 131072
 SOURCE = "step-linear"

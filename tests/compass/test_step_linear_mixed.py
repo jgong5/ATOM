@@ -21,6 +21,7 @@ from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step.accuracy import run_accuracy
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
+    EAGER_DECODE,
     EXTRAPOLATED,
     SOURCE,
     Operators,
@@ -31,10 +32,8 @@ from compass.pricing.step.step_linear_fit import fit, mark_held_out
 
 #: Seconds per unit of each feature, by the vector that prices it.
 PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
-NARROW = {"step": 6e-3, "rows": 2e-4, "context": 5e-8, "engine_context": 3e-8}
-NARROW |= {"launched_context": 1e-8, "products": 1}
-WIDE = {"step": 8e-3, "rows": 4e-5, "context": 7e-8, "engine_context": 2e-8}
-WIDE |= {"launched_context": 2e-8, "products": 1}
+NARROW = dict(zip(EAGER_DECODE, (6e-3, 2e-4, 5e-8, 3e-8, 1e-8, 1)))
+WIDE = dict(zip(EAGER_DECODE, (8e-3, 4e-5, 7e-8, 2e-8, 2e-8, 1)))
 COSTS = {
     "launch": 1e-4,
     "group": 1e-5,
@@ -43,12 +42,13 @@ COSTS = {
     "past_end_group": 4e-6,
     "returning_group": 1e-7,
 }
-#: Two layers' attention and matrix products on a card of four engines, a group each.
+#: Two layers' attention and products on two dies of two engines, a group each.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1),
     "layers": 2,
     "kv_heads": 2,
-    "engines": 4,
+    "dies": 2,
+    "engines": 2,
     "attention_s": COSTS,
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
     "step_products_s": [4e-3 + 1e-3 * (rows // 8) for rows in range(1, 65)],
@@ -76,7 +76,7 @@ def _seconds(chunks, contexts) -> float:
         seconds += c["engine_context"] * _busiest(contexts) + 4e-3 + 1e-3 * (n // 8)
         return seconds + c["launched_context"] * n * max(contexts)
     launch = (*[(1, 0)] * n, *sorted(chunks, key=lambda chunk: chunk[0]))
-    attention = attention_s(launch, 1, (1, 4, 1), tuple(COSTS.values()))
+    attention = attention_s(launch, 1, (2, 2, 1), tuple(COSTS.values()))
     rows = sum(q for q, _ in chunks) + n
     return PREFILL["step"] + PREFILL["rows"] * rows + 2 * (attention + 2e-7 * rows)
 
