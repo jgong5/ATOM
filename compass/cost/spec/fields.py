@@ -38,6 +38,8 @@ import enum
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from compass.cost.json_file import finite
+
 from .rules import Rule, SpecRefusal
 
 
@@ -368,6 +370,9 @@ def check(field: Field, value: object, path: str) -> object:
         if not isinstance(value, str) or not value.strip():
             _refuse(path, "a non-empty string", value)
         return value
+    numeric = kind in (Kind.COUNT, Kind.BYTES, Kind.QUANTITY)
+    if numeric and isinstance(value, int) and not finite(value):
+        _refuse(path, "a number a float can hold", value)
     if kind is Kind.COUNT:
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             _refuse(path, "a positive whole number", value)

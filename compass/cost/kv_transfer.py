@@ -53,8 +53,6 @@ import enum
 import math
 from dataclasses import dataclass
 
-from compass.cost.json_file import finite
-
 
 class Scope(enum.Enum):
     """Which side of the node boundary a transfer crosses.
@@ -138,13 +136,6 @@ class ServeModel:
             raise ValueError(
                 f"the {scope.value} link states some serve fields and not "
                 f"{', '.join(missing)}: a stage's serving is priced from all of them"
-            )
-        # `int` takes no infinity, so the chunk must be finite as stated.
-        stated = [f for f in got if isinstance(got[f], int) or f == "serve_chunk_bytes"]
-        if past := [f for f in stated if not finite(got[f])]:
-            raise ValueError(
-                f"the {scope.value} link's {', '.join(past)} must be a number a "
-                "float can hold"
             )
         return cls(
             chunk_bytes=int(got["serve_chunk_bytes"]),

@@ -171,10 +171,6 @@ def test_a_link_states_every_serve_field_or_none():
               "serve_gather_s": 2.5e-3, "serve_gather_one_s": 9.0e-3, "serve_stagger_s": 1.4e-3, "serve_device_wait": 0.7}
     with pytest.raises(ValueError, match="serve_stagger_s"):
         ServeModel.from_spec(_spec(**{k: v for k, v in fields.items() if k != "serve_stagger_s"}), Scope.INTER_NODE)
-    for name, v in [*((name, 10**400) for name in fields), ("serve_chunk_bytes", math.inf)]:
-        spec = SimpleNamespace(values={f"interconnect.inter_node.{k}": x for k, x in (fields | {name: v}).items()})
-        with pytest.raises(ValueError, match=f"link's {name} must be a number"):
-            ServeModel.from_spec(spec, Scope.INTER_NODE)
     model = TransferModel.from_spec(_spec(**fields), 100, Scope.INTER_NODE)
     assert model.serve == ServeModel(8388608, 8.0e9, 3.0e-4, 2.5e-3, 9.0e-3, 1.4e-3, 0.7) and model.serve.writes == 1
     with pytest.raises(ValueError, match="share of the device's backlog|fraction"):

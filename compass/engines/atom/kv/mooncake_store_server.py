@@ -261,7 +261,7 @@ def check_entry(entry) -> argparse.Namespace:
         )
 
     def positive(value) -> bool:
-        return type(value) is int and value > 0
+        return type(value) is int and value > 0 and finite(value)
 
     world = entry["world"]
     for name in TERMS:
@@ -292,11 +292,7 @@ def check_entry(entry) -> argparse.Namespace:
         )
     sizes = entry.get("capacity_by_client_run")
     if sizes is not None:
-        if not (
-            isinstance(sizes, list)
-            and sizes
-            and all(type(b) is int and b > 0 for b in sizes)
-        ):
+        if not (isinstance(sizes, list) and sizes and all(map(positive, sizes))):
             raise MooncakeStoreRefusal(
                 f"{ENTRY}.capacity_by_client_run is {sizes!r}, not a list of "
                 "positive ints"

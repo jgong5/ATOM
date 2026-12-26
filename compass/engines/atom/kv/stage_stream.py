@@ -539,7 +539,7 @@ def check_terms(entry: dict) -> dict:
         if not (
             isinstance(windows, list)
             and len(windows) == world
-            and all(isinstance(w, int) and w > 0 for w in windows)
+            and all(isinstance(w, int) and w > 0 and finite(w) for w in windows)
         ):
             raise ValueError(
                 f"{FIELD}.{kind}_window is {windows!r}, not {world} positive chunk counts"
