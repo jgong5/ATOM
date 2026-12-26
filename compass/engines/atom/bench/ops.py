@@ -4752,7 +4752,6 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                 lines.write(json.dumps(r) + "\n")
 
     # the real rows each rung's steps' MoE ran (`_real`), and a row's tokens
-    dp = config.parallel_config.data_parallel_size
     spec = config.speculative_config
     drafts = spec.num_speculative_tokens if spec else 0
     row, real = drafts + 1, defaultdict(set)
@@ -4767,10 +4766,11 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     for s in real if spec and spec.use_dspark() else ():
         tokens = row if s.verifies is None else s.verifies + 1
         for sig, (op, _) in list(graphs[s].items()):
-            rows = dp * s.tokens * drafts
-            if op.get("drafted") and _expert(op) and routed_rows(op) == rows:
-                full = s._replace(real=dp * s.tokens * tokens)
-                drafter[full][sig] = graphs[s].pop(sig)
+            if op.get("drafted") and _expert(op):
+                dp = config.parallel_config.data_parallel_size
+                if routed_rows(op) == dp * s.tokens * drafts:
+                    full = s._replace(real=dp * s.tokens * tokens)
+                    drafter[full][sig] = graphs[s].pop(sig)
     graphs |= drafter
     decodes = [
         *rungs,
@@ -4797,6 +4797,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     if routed := [
         (k, r) for k, r in done.items() if r.get("routing") or r.get("reach")
     ]:
+        dp = config.parallel_config.data_parallel_size
         for (text, context, sig), r in routed:
             shape = _shape(text)
             tokens = row if shape.verifies is None else shape.verifies + 1
