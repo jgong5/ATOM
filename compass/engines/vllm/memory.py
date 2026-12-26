@@ -102,6 +102,29 @@ IDLE_ENV = {
     "VLLM_PROCESS_NAME_PREFIX": "the title of vLLM's processes",
     "VLLM_USAGE_SOURCE": "a label of the usage report",
 }
+#: Those that leave the time of a step alone, on the device and on the host, each
+#: with why. A variable can be of one list alone: a kernel's time can change where
+#: its memory does not.
+STEP_IDLE_ENV = {
+    **{
+        f"VLLM_{label}": "a label an image is built with"
+        for label in ("BUILD_COMMIT", "BUILD_PIPELINE", "BUILD_URL", "IMAGE_TAG")
+    },
+    ESTIMATE: "whether the KV cache's size leaves room for the graphs' pool",
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "lets a max_model_len pass, itself a setting",
+    "VLLM_CHAT_TEMPLATE_RENDER_TIMEOUT": "the API server's wait for a prompt",
+    "VLLM_CONFIGURE_LOGGING": "whether vLLM sets its loggers up as it starts",
+    "VLLM_DISABLE_LOG_LOGO": "what the API server logs as it starts",
+    "VLLM_ENGINE_READY_TIMEOUT_S": "how long processes wait for each other to start",
+    "VLLM_LOOPBACK_IP": "the address an engine core's local workers meet at",
+    "VLLM_PLUGINS": "which of the installed plugins load",
+    "VLLM_PROCESS_NAME_PREFIX": "the title of vLLM's processes",
+    "VLLM_USAGE_SOURCE": "a label of the usage report",
+} | {
+    f"RAY_EXPERIMENTAL_NOSET_{device}_VISIBLE_DEVICES": "keeps Ray from choosing "
+    "the devices a worker sees; vLLM's Ray executor sets it"
+    for device in ("CUDA", "HIP", "ROCR")
+}
 #: Read off the checkpoint, where vLLM fills every other field a start cannot set
 #: from the settings and the model's config.
 UNTIED = "model_config.word_embeddings_untied_by_checkpoint"
@@ -161,10 +184,18 @@ def environment(idle) -> dict:
     takes off the value vLLM reads without them, by name, less those of `idle`."""
     from vllm.envs import compile_factors
 
-    now = compile_factors()
     with mock.patch.object(os, "environ", {}):
         default = compile_factors()
-    return {n: now[n] for n in default if n not in idle and now[n] != default[n]}
+    # `compile_factors` leaves out a value its reader cannot parse, and reads an
+    # empty list as one empty name.
+    now = dict.fromkeys(default, "unreadable") | compile_factors()
+    return {
+        n: now[n]
+        for n in default
+        if n not in idle
+        and now[n] != default[n]
+        and (now[n], default[n]) != (("",), ())
+    }
 
 
 def settings(vllm_config) -> tuple[bool, dict]:
@@ -280,7 +311,9 @@ def parts(member, source: str, extensible: bool) -> tuple[MemoryReadings, dict |
     return held, terms
 
 
-def _member(run: dict, vllm_config, coords: RankCoords, model):
+def readings(
+    run: dict, vllm_config, coords: RankCoords, model
+) -> tuple[MemoryReadings, dict | None]:
     """The `parts` of the member of the rank at `coords` in the entry of the run
     file `run` whose key is this deployment's; refused, naming the fields that
     differ, where no entry's is."""
@@ -298,13 +331,3 @@ def _member(run: dict, vllm_config, coords: RankCoords, model):
         f"{READINGS} {name}",
         bool(vllm_config.cache_config.enable_extensible_kv_cache),
     )
-
-
-def readings(run: dict, vllm_config, coords: RankCoords, model) -> MemoryReadings:
-    """The readings of the rank at `coords` in this deployment's entry of `run`."""
-    return _member(run, vllm_config, coords, model)[0]
-
-
-def after_warmup(run: dict, vllm_config, coords: RankCoords, model) -> dict | None:
-    """That rank's `AFTER_WARMUP_TERMS`, or None without the extensible KV cache."""
-    return _member(run, vllm_config, coords, model)[1]

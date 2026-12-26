@@ -2,14 +2,22 @@
 """The pit2 compass-advice scripts' pure parts (scripts/compass/pit2): a
 printed calibration command localized to a node's Store, its directory and its
 variables; a finished point's recorded run under a send-order seed, and at
-another concurrency, each into its own directory on the tree given."""
+another concurrency, each into its own directory on the tree given; and a
+SIGTERM or a Ctrl-C to either script ending the servers it runs."""
 
 import importlib.util
 import json
+import os
 import shlex
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import pytest
+
+from compass.cost import node
 
 PIT2 = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "pit2"
 
@@ -143,3 +151,47 @@ def test_a_rerun_takes_its_concurrency_and_a_point_json_of_another_directory_is_
                  lambda: rerun_points.plan("x", point, 8, tmp_path, ("t", 0))):  # fmt: skip
         with pytest.raises(ValueError, match="runs another directory"):
             make()
+
+
+@pytest.mark.parametrize(
+    "script, words, sent",
+    [
+        ("rerun_points", ["X={}:1", "Y={}:2"], signal.SIGTERM),
+        ("seed_sims", ["{}", "--seeds", "0,1"], signal.SIGTERM),
+        ("seed_sims", ["{}", "--seeds", "0,1"], signal.SIGINT),
+    ],
+)
+def test_a_signal_to_a_script_ends_every_server_it_runs(tmp_path, script, words, sent):
+    point, _ = _point(tmp_path)
+    recorded = json.loads((point / "point.json").read_text())
+    stalled = ["bash", "-c", "echo $$; exec sleep 600", str(point)]
+    recorded["ran"]["server"] = stalled
+    (point / "point.json").write_text(json.dumps(recorded))
+    out = tmp_path / "out"
+    # As a terminal starts it: a gate's script may have SIGINT ignored.
+    command = ["env", "--default-signal=INT"]
+    command += [sys.executable, PIT2 / f"{script}.py", out]
+    ran = subprocess.Popen(
+        [*command, *(w.format(point) for w in words)],
+        env=os.environ | {"PYTHONPATH": str(PIT2.parents[2])},
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    def up():
+        said = [log.read_text() for log in (out / "runs").glob("*.log")]
+        return [int(pid) for pid in said if pid]
+
+    try:
+        while len(up()) < 2 and ran.poll() is None:
+            time.sleep(0.1)
+        ran.send_signal(sent)
+        _, said = ran.communicate(timeout=60)
+    finally:
+        ran.kill()
+        if left := [group for group in up() if node._live(group)]:
+            for group in left:
+                os.killpg(group, signal.SIGKILL)
+    assert len(up()) == 2 and not left, said
+    assert f"{script}.py: stopping, for at most 30 minutes a server" in said
+    assert ran.returncode

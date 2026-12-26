@@ -107,6 +107,11 @@ def _install() -> None:
     around = functools.partial(register, HookType.AROUND)
     replace = functools.partial(register, HookType.REPLACE)
     around("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", _resolve)
+    # SGLang asks torch, which on a host with no card answers no.
+    replace(
+        "sglang.srt.utils.device.is_gfx95_supported",
+        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
+    )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -236,6 +241,7 @@ def check_server(run: dict) -> None:
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         get_disagg,
         get_parallel,
@@ -271,6 +277,12 @@ def check_server(run: dict) -> None:
                 f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
                 "pipeline stage, with no attention DP and no drafter"
             )
+    if envs.SGLANG_RUST_SERVER.get():
+        raise ValueError(
+            "SGLANG_RUST_SERVER is on: its server takes requests inside the "
+            "schedulers, past the tokenizer and the sockets a run simulates: "
+            "start SGLang with it unset"
+        )
     side = _side(run)
     dp = topology.dp_width(run, side)
     if p.dp_size != dp:
@@ -741,14 +753,19 @@ def platform() -> str | None:
     return f"{__name__}.Platform" if runfile.spec() is not None else None
 
 
+def _machine():
+    """The machine spec of the run file."""
+    from compass.cost.spec.machine import MachineSpec
+
+    return MachineSpec.from_mapping(runfile.spec()["machine"])
+
+
 @functools.cache
 def _platform() -> type:
     from sglang.srt.platforms.device_mixin import PlatformEnum
     from sglang.srt.platforms.interface import SRTPlatform
 
-    from compass.cost.spec.machine import MachineSpec
-
-    machine = MachineSpec.from_mapping(runfile.spec()["machine"])
+    machine = _machine()
     name = machine.value("device.product_name")
     memory = int(machine.value("device.memory.capacity_bytes"))
 

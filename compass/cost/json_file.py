@@ -3,14 +3,22 @@
 
 A file whose name ends in `XZ` holds its text xz-compressed, as `write_json`
 writes it; the checked-in law files are stored so. `copy_token` reads the
-token a command's readable copy of a store entry states."""
+token a command's readable copy of a store entry states. `finite` checks a
+number a document states."""
 
 import json
 import lzma
+import sys
 from pathlib import Path
 
 #: The name suffix of a file whose text is xz-compressed.
 XZ = ".xz"
+
+
+def finite(v: float) -> bool:
+    """Whether `v` is a number a float can hold, neither infinite nor nan.
+    `math.isfinite` raises on an int too large for one, which JSON can state."""
+    return abs(v) <= sys.float_info.max
 
 
 def read_json(path):

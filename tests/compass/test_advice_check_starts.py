@@ -3,7 +3,7 @@
 as this process's CPUs hold their ranks, each rank one CPU, a start wider
 than them alone; the states those of a check on one CPU; and a signal
 stopping every running start. A SIGTERM ends the start of a space with no
-budget too, and either advice command.
+budget too, and either advice command; a second signal does not leave its server.
 
 The configuration and the start stub are `test_advice_check`'s, the walk of
 the model's modules `test_advice_roofline`'s. ATOM's resolution is a
@@ -17,6 +17,7 @@ prefill TEP1, so its two pairs' starts refuse.
 import json
 import os
 import signal
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -36,6 +37,7 @@ from test_advice_reuse import law, law_file
 from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from test_memory_readings import publish_readings
 
+from compass.cost import node
 from compass.engines.atom.advice import check
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import runfile
@@ -216,3 +218,55 @@ def test_a_sigterm_during_the_backtest_ends_it_and_names_itself(
         )
 
     assert signal.getsignal(signal.SIGTERM) is earlier
+
+
+@pytest.fixture
+def sigint():
+    """Sets this process's SIGINT handler, put back after the test: a gate that
+    runs pytest in a script's background starts it with SIGINT ignored."""
+    was = signal.getsignal(signal.SIGINT)
+    yield lambda handler: signal.signal(signal.SIGINT, handler)
+    signal.signal(signal.SIGINT, was)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (signal.SIGTERM, signal.SIGTERM),
+        (signal.SIGINT, signal.SIGINT),
+        (signal.SIGINT, signal.SIGTERM),
+    ],
+)
+def test_a_second_signal_does_not_leave_the_start_the_first_ends(
+    tmp_path, monkeypatch, capfd, sigint, first, second
+):
+    sigint(signal.default_int_handler)
+    log, end, ignored = tmp_path / "start.log", node.Command.end, []
+
+    def signalled(server):
+        os.kill(os.getpid(), second)
+        said = ["sed", "-n", "s/^SigIgn:\t//p", "/proc/self/status"]
+        ignored.append(int(subprocess.check_output(said), 16))
+        end(server)
+
+    monkeypatch.setattr(node.Command, "end", signalled)
+
+    def until():
+        if log.read_text():
+            os.kill(os.getpid(), first)
+
+    command = ["bash", "-c", "echo $$; exec sleep 600"]
+    with (
+        pytest.raises((KeyboardInterrupt, SystemExit)) as stopped,
+        node.sigterm_raises("advice"),
+    ):
+        node.launched(command, {}, tmp_path / "start", until)
+
+    group = int(log.read_text())
+    if left := node._live(group):
+        os.killpg(group, signal.SIGKILL)
+    assert not left
+    assert stopped.type is (KeyboardInterrupt if first == signal.SIGINT else SystemExit)
+    # A process the stop starts does not inherit the ignoring.
+    assert not ignored[0] & (1 << signal.SIGTERM - 1 | 1 << signal.SIGINT - 1)
+    assert "a second signal is ignored" in capfd.readouterr().err

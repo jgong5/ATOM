@@ -10521,6 +10521,18 @@
    "mechanism_why": "a non-blocking read of a socket outside the run's channels raises at once and cannot park"
   },
   {
+   "id": "compass/engines/sglang/plugin.py::check_server::envs.SGLANG_RUST_SERVER.get()::queue_get#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "check_server",
+   "call": "envs.SGLANG_RUST_SERVER.get",
+   "expr": "envs.SGLANG_RUST_SERVER.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads whether SGLang's Rust server is on, from SGLang's environment, before the server starts its other processes; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/runner.py::Worker.forward_batch_generation::result.end.synchronize()::device_sync#0",
    "file": "compass/engines/sglang/runner.py",
    "symbol": "Worker.forward_batch_generation",
