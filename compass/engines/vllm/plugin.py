@@ -237,6 +237,10 @@ def _frontend(run: dict) -> None:
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
     online.BeamSearchOnlineMixin.beam_search = _no_beam_search
     label_reads.merge_async_iterators = _no_label_read
+    if "step_linear" in run:
+        from vllm.sampling_params import SamplingParams
+
+        SamplingParams._verify_args = _no_logprobs(SamplingParams._verify_args)
 
 
 def _answered(call):
@@ -415,6 +419,22 @@ def _no_label_read(*args) -> None:
         "of labels and the simulated worker returns none, so send a chat or "
         "completion request"
     )
+
+
+def _no_logprobs(verify):
+    """vLLM's check `verify` of sampling parameters, refusing output logprobs."""
+
+    @functools.wraps(verify)
+    def checked(self):
+        verify(self)
+        if self.num_logprobs is not None:
+            raise ValueError(
+                "logprobs: the run's step_linear law has no term for the GPU work of "
+                "output logprobs, so send the request without them, or price the run "
+                "by the step roofline"
+            )
+
+    return checked
 
 
 def _engine(run: dict, lp: LpId) -> None:

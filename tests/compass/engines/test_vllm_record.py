@@ -312,7 +312,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
         step({}),  # with nothing to run, which is no step of the record
         step({"b": 1}, cached=[("b", 6)], finished=["a"]),
         step({"b": 1}, cached=[("b", 7)]),
-        step({"c": 1}, new=[_new("c", 8, computed=7)], reads=True),
+        step({"c": 1}, new=[_new("c", 8, computed=7, num_logprobs=1)], reads=True),
         step({"c": 1}, cached=[("c", 8)]),
         step({"c": 1}, cached=[("c", 9)]),
         # Its launch outlasts the long kernel.
@@ -333,6 +333,8 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     assert device == pytest.approx({0: 0.010, 3: 0.010})
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
     assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8, 11)}
+    # From c's first step on, a request asked for logprobs.
+    assert [s["logprobs"] for s in steps] == [False] * 6 + [True] * 8
     assert steps[6]["read_s"] == pytest.approx(0.05)
     assert steps[12]["evicted_s"] == pytest.approx(0.04)
     assert steps[12]["elapsed_s"] == pytest.approx(0.05)
@@ -351,8 +353,14 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start):
     head, *lines = map(json.loads, file.read_text().splitlines())
     lines[1]["launch_end"] = steps[2]["now"] + 1e-4
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    # An older record's row, which does not say whether a request asked for logprobs.
+    file = recording.out / "engine-dp0.jsonl"
+    lines = list(map(json.loads, file.read_text().splitlines()))
+    del next(line for line in lines if line.get("logprobs"))["logprobs"]
+    file.write_text("".join(json.dumps(line) + "\n" for line in lines))
     late = recording.module.read(recording.out)["steps"]
     assert "E" not in late[2] and "E" in late[5]
+    assert [s["logprobs"] for s in late] == [False] * 7 + [True] * 7
 
 
 def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):

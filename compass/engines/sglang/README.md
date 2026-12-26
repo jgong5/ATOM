@@ -141,6 +141,13 @@ A request with a `beam_width` above 1, which would search over those lists, is
 refused with HTTP 400, and the server keeps serving. If it asks for a stream, it gets
 HTTP 200, then one abort event with status 400.
 
+Their GPU work is priced: where one request of a batch asks, SGLang's sampler computes
+them for every row of the batch. `roofline.logprobs` is a log over the row's fp32 logits
+and a clamp in place, each reading and writing the whole vocabulary, and, where a request
+asks for top tokens, a top-k of the most any asks for. No card has measured it, and the
+host work on the lists is not priced. It is too high for a batch whose requests all have
+`max_new_tokens: 0`, which runs no clamp, and no log unless one asks for top tokens or ids.
+
 Only chat and completion requests are priced. A request to a scoring, rerank or
 embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
 `/health` answers without asking the scheduler.

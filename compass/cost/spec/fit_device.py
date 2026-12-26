@@ -202,9 +202,10 @@ def readings(
         document, where = json.loads(body), "a store"
     origins = document["provenance"]["origins"]
     for path, value in document.items():
-        points = value if isinstance(value, list) else [[value]]
-        band = origins.get(path, {})
-        numbers = chain(*points, (band.get(end) for end in BAND))
+        points = value if isinstance(value, list) else [value]
+        listed = (p if isinstance(p, list) else [p] for p in points)
+        band = o if isinstance(o := origins.get(path), dict) else {}
+        numbers = chain(*listed, (band.get(end) for end in BAND))
         if any(isinstance(n, int) and not finite(n) for n in numbers):
             raise ValueError(
                 f"{key} as {key.token()} in {where} states, in the value or the "
