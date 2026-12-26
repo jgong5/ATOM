@@ -6,12 +6,19 @@ by its laws are matched by, and how a step's device and host seconds add up. It
 imports vLLM only through `memory.environment`."""
 
 import json
+from collections.abc import Iterable
 from operator import attrgetter
 
 from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
+
+#: The kinds of step the host law prices, each by its own coefficients.
+KINDS = ("decode", "prefill")
+#: The parts of a step's host time: before its launch, its launch, and after its
+#: end (`launch`, `charge`).
+SEGMENTS = ("E", "W_launch", "W_post")
 
 
 def _names(listed: dict[str, str]) -> frozenset[str]:
@@ -26,15 +33,16 @@ STATED = _names(
     {
         "model_config.": "dtype enforce_eager model",
         "cache_config.": "block_size cache_dtype enable_extensible_kv_cache",
-        "parallel_config.": "data_parallel_size distributed_executor_backend "
+        "parallel_config.": "_numa_bind_auto data_parallel_size "
+        "distributed_executor_backend numa_bind numa_bind_cpus numa_bind_nodes "
         "tensor_parallel_size",
         "scheduler_config.": "async_scheduling async_scheduling_depth",
         "attention_config.": "backend",
     }
 )
-#: Which steps are made, or where vLLM's processes are placed, not what a given
-#: step costs, and a KV connector's own settings, addresses among them, of which
-#: `key` states the connector and its side: a record states them all.
+#: Which steps are made, not what a given step costs, and a KV connector's own
+#: settings, addresses among them, of which `key` states the connector and its
+#: side: a record states them all.
 RECORDED = _names(
     {
         "": "kv_transfer_config",
@@ -45,7 +53,6 @@ RECORDED = _names(
         "long_prefill_token_threshold_adaptive max_num_active_seqs "
         "max_num_batched_tokens max_num_queued_reqs max_num_queued_tokens "
         "max_num_scheduled_tokens max_num_seqs",
-        "parallel_config.": "_numa_bind_auto numa_bind numa_bind_cpus numa_bind_nodes",
     }
 )
 #: The settings that cannot move a step's time, by why.
@@ -104,6 +111,11 @@ def settings(vllm_config) -> dict:
     return json.loads(json.dumps(read, default=str))
 
 
+def step_kind(tokens: Iterable[int]) -> str:
+    """The one of `KINDS` a step of requests of `tokens` tokens each is."""
+    return "prefill" if max(tokens) > 1 else "decode"
+
+
 def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> dict:
     """The key of the law `kind`, ``STEP_LINEAR_LAW`` or ``HOST_LAWS``, of the
     built `model` under `vllm_config`, at `widths` on `platform` in the image of
@@ -134,9 +146,17 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
         **keyed_platform(kind, platform),
     }
     if kind is Kind.HOST_LAWS:
+        pc = vllm_config.parallel_config
+        # Unasked, vLLM binds itself where it finds the cards' NUMA nodes, which a run
+        # without cards cannot: that binding is the recorded host's, as its CPU is.
+        auto = bool(pc._numa_bind_auto)
         stated |= {
             "host_cpu": host_cpu(),
-            "executor": vllm_config.parallel_config.distributed_executor_backend,
+            "numa_bind_auto": auto,
+            "numa_bind": bool(pc.numa_bind) and not auto,
+            "numa_bind_nodes": None if auto else pc.numa_bind_nodes,
+            "numa_bind_cpus": pc.numa_bind_cpus,
+            "executor": pc.distributed_executor_backend,
             "async_scheduling": sc.async_scheduling,
             "async_scheduling_depth": sc.async_scheduling_depth,
             "data_parallel_size": widths.dp,

@@ -133,8 +133,9 @@ that launch ends.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
-(`laws.key`), and refuses the run naming each field that differs. The host CPU is the
-host law's own and refuses nothing. The start is eager. Refused too: one law without the
+(`laws.key`), and refuses the run naming each field that differs. The host CPU, and
+whether vLLM bound itself to NUMA nodes unasked, are the host law's own and refuse
+nothing. The start is eager. Refused too: one law without the
 other, `step_roofline: true` beside them, laws with no `vllm_image`, laws of two nodes or
 of none, and a host law of another kind, segment or number of coefficients. A step of a
 kind a law has no vector for ends the run.
