@@ -325,6 +325,7 @@ ON_ROCM = " quantization is currently not supported in ROCm."
 def test_a_quantization_starts_or_is_refused_by_name(
     tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
 ):
+    pytest.importorskip("sglang")
     config = json.loads(
         Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
     )
