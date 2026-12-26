@@ -221,7 +221,9 @@ TAKES = """import os, signal, time
 from pathlib import Path
 
 def test_takes():
-    while not Path("owned").exists():
+    for _ in range(600):
+        if Path("owned").exists():
+            break
         time.sleep(0.1)
     took = []
     signal.signal(signal.SIGTERM, lambda *_: took.append(1))
@@ -263,7 +265,7 @@ def stoppable(root, takes, owns):
         for node in ast.parse(source).body
         if getattr(node, "name", None) == "pytest_sessionstart"
     )
-    (root / "tests" / "conftest.py").write_text(f"import os, signal\n\n{hook}\n")
+    (root / "tests" / "conftest.py").write_text(f"import os, signal, sys\n\n{hook}\n")
     (root / takes).write_text(TAKES)
     (root / owns).write_text(OWNS)
 
