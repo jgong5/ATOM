@@ -93,6 +93,7 @@ allocator or RCCL holds on the device, or chooses RCCL's connections, off its de
 the value the image or SGLang's launch sets, whether the environment or a configuration
 file of RCCL's sets it: `SIZING` of `compass/cost/measure.py`. It states no other:
 measure with the environment the run stands for, and SGLang's own variables as its image's.
+`compass/engines/vllm/README.md` says which readings to take again.
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
