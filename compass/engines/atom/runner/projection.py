@@ -309,8 +309,22 @@ def batch_view(
             and mode.sync is not None
             and mode.sync.max_final_requests_across_dp > 0
         ),
+        group_finals=None if dp_rank is None else group_finals(mode.sync),
         recurrent_state=kda_counts(batch, runner),
     )
+
+
+def group_finals(sync: Any) -> int | None:
+    """`BatchView.group_finals` off ATOM's DP sync, which keeps only the most
+    prompts one rank finishes: their sum over the ranks, read from the packed
+    counts `sync_dp_metadata` gathers, whose row 0 its per-rank tokens view
+    (row 4 each rank's finishing prompts). None at a step that finishes none,
+    or where those tokens view no such array."""
+    most = sync.max_final_requests_across_dp
+    counts = getattr(sync.scheduled_tokens_per_dp_rank, "base", None)
+    if not most or getattr(counts, "ndim", 0) != 2 or len(counts) < 5:
+        return None
+    return int(counts[4].sum()) if int(counts[4].max()) == most else None
 
 
 def kda_counts(batch: Any, runner: Any) -> tuple[int, ...] | None:

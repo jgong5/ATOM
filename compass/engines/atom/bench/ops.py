@@ -2,7 +2,8 @@
 """`compass measure ops`: each leaf of an `op_graph` timed alone on one device, cold.
 
     compass measure ops (--width W | --prefill T B)... [--context C] [--drafter]
-        [--reach FILE] --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
+        [--real R]... [--reach FILE] --llc-mib M --gpu G --store S --out DIR
+        -- <ATOM args>
     compass measure ops --plan RECORD [--plan RECORD]... [--reach FILE]
         --llc-mib M --gpu G --store S --out DIR -- <ATOM args>
     compass measure ops --coverage RECORD [--coverage RECORD]... --store S
@@ -30,6 +31,9 @@ its last row (`Stub._bands`). Rows the KV
 pool cannot hold at once are ragged (`point_rows`), and the point records its
 rows; under `--plan` over ragged decode steps a decode point
 the pool cannot hold refuses instead, past the first round (`RAGGED`).
+With `--real`, each `--prefill` shape's target leaves whose expert ids hold
+every row its group's MoE gathers (`padded_moe`) are timed again at each R
+of those rows real, the rest pad rows.
 
 ATOM's runner is built from ATOM's arguments on each GPU `--gpu` names, one
 rank each of the layout the arguments resolve (`ranks`), its parameters on the
@@ -71,7 +75,8 @@ table `--reach` names, which must state the run's model, routing, EP width
 and drafts or the run refuses (`Reach`), a decode point of a leaf of
 the target's that takes its layer's expert mask (`at_reach`) draws them
 within each rank's pool sized to its bin of real rows, refused at rows no
-bin holds; the count
+bin holds, and so does a prefill point stating its real rows (`--real`, EP on
+or off); the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
 `NM_OUTPUTS` slots at
@@ -1002,6 +1007,9 @@ def main(argv: list[str]) -> None:
         return print(json.dumps(_coverage_main(argv[:cut], argv[cut + 1 :]), indent=1))
     args = _parser().parse_args(argv[:cut])
     shapes = [decode(w) for w in args.width] + [prefill(*s) for s in args.prefill]
+    if args.real and (args.width or args.plan or args.drafter):
+        raise ValueError("--real times a --prefill shape's target MoE alone")
+    shapes += [s._replace(real=r) for s in shapes for r in args.real]
     if not shapes and not args.plan:
         raise ValueError("name a shape: --width or --prefill, or --plan")
     if shapes and args.plan:
@@ -1034,6 +1042,8 @@ def main(argv: list[str]) -> None:
     store = ArtifactStore(args.store)
     todo = [
         (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
+        if s.real is None
+        else padded_moe(store, config, s, args.context)
         for s in shapes
     ]
     out = Path(args.out)
@@ -1100,10 +1110,20 @@ def _parser() -> argparse.ArgumentParser:
         help="each shape's drafter graphs alone",
     )
     p.add_argument(
+        "--real",
+        type=int,
+        action="append",
+        default=[],
+        metavar="R",
+        help="with --prefill, each shape's routed MoE leaves also at R real "
+        "rows of the rows its group gathers, the rest pad rows routed to no "
+        "expert, as a prefill a token graph or a decoder tail pads runs them",
+    )
+    p.add_argument(
         "--reach",
         metavar="FILE",
         help="a reach table, at whose live reach an expert-parallel decode "
-        "point of the routed experts draws its expert ids",
+        "point of the routed experts, and a --real point's, draws its expert ids",
     )
     p.add_argument(
         "--llc-mib",
@@ -1169,6 +1189,27 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
         )
     entry = load_graph(store, key, graph_readings(config.model))
     return json.loads(entry.read_member("graph", RANK, "json"))
+
+
+def padded_moe(store, config, shape, context) -> tuple:
+    """A `--real` prefill `shape`'s points: it stating the rows its group's
+    MoE gathers, G, at its default too, so `fit ops` reads them along G;
+    `context`; and of its leaves (`leaves_at`) its target's routed leaves whose
+    ids hold those rows, which its point times at its ``real`` rows with the
+    rest pad rows, routed to no expert, as a group runs its MoE on every
+    rank's bucket of rows where it replays a token graph, or on a finishing
+    prefill's decoder tail, few of them real."""
+    dp = (
+        getattr(config, "dp_logical_size", 0)
+        or config.parallel_config.data_parallel_size
+    )
+    rows = shape.gathered or dp * shape.tokens
+    found = {
+        sig: (op, at)
+        for sig, (op, at) in leaves_at(store, config, shape).items()
+        if not op.get("drafted") and routed_rows(op) == rows
+    }
+    return shape._replace(gathered=rows), context, found
 
 
 def leaves_at(
@@ -1993,11 +2034,12 @@ class Stub:
         batch, self.real = shape, None
         if shape.real is not None:  # its MoE rows past the real ones are pad rows
             dp = self.alone or self.runner.config.parallel_config.data_parallel_size
-            moe = shape.gathered or dp * shape.tokens * (drafts + 1)
+            each = drafts + 1 if shape.phase == "decode" else 1
+            moe = shape.gathered or dp * shape.tokens * each
             self.real = shape.real, dp, moe
             if dp == 1:  # one rank's batch holds its real rows, padded to the
                 # rung: as few rows as hold them, each verifying its drafts
-                batch = shape._replace(tokens=-(-shape.real // (drafts + 1)))
+                batch = shape._replace(tokens=-(-shape.real // each))
         rows = point_rows(batch, context, pool, rule.block_size, bool(uncut), drafts)
         if rows is None:
             return refuse(f"its rows need more than the pool's {pool} KV blocks")
@@ -4453,9 +4495,12 @@ def at_reach(reach, shape, op) -> str | None:
     """The digest of the reach table `reach` where the leaf `op` draws its
     expert ids at it at `shape`: a decode point of a leaf of the target's that
     takes its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which
-    there is only under expert parallelism; else None."""
-    if reach is None or shape.phase != "decode" or op.get("drafted"):
+    there is only under expert parallelism; a prefill point of the target's
+    stating its real rows (`--real`), EP on or off; else None."""
+    if reach is None or op.get("drafted"):
         return None
+    if shape.phase != "decode":
+        return None if shape.real is None else reach.digest
     return reach.digest if isinstance(op["args"].get(EXPERT_MASK), dict) else None
 
 
@@ -4466,17 +4511,17 @@ def _reach_table() -> Reach | None:
 
 
 def _reach(runner, moe) -> Reach | None:
-    """`_reach_table`, refused where the runner's MoE layers run under expert
-    parallelism and the table states another model, routing `moe` (`_moe`),
-    EP width or drafts."""
+    """`_reach_table`, refused where the runner has MoE layers and the table
+    states another model, routing `moe` (`_moe`), EP width (1 with EP off,
+    where a `--real` point draws at it) or drafts."""
     if (reach := _reach_table()) is None:
         return None
     from compass.cost.records import _file_digest
 
     ep = sorted(
         {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
-    )
-    if ep:
+    ) or [1]
+    if moe:
         if len(moe) > 1:
             raise ValueError(
                 f"the model's MoE layers route (experts, top-k) {moe}, and a "

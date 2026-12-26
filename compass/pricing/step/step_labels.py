@@ -1548,16 +1548,17 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
-def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
-    """The steps at which some rank of `ranks`, one run's rank records as their
-    lines, finishes a prompt's prefill: its line names a request (`named`
-    holds a request whose prompt was digested whole at its final chunk)."""
-    return frozenset(
-        s["step"]
-        for lines in ranks
-        for s in lines
-        if s.get("named") and not s["is_dummy_run"]
-    )
+def group_tails(ranks: Iterable[list[dict]]) -> dict[int, int]:
+    """By step at which some rank of `ranks`, one run's rank records as their
+    lines, finishes a prompt's prefill, the prompts the ranks finish there:
+    each line names those requests (`named` holds a request whose prompt was
+    digested whole at its final chunk)."""
+    tails: Counter = Counter()
+    for lines in ranks:
+        for s in lines:
+            if s.get("named") and not s["is_dummy_run"]:
+                tails[s["step"]] += len(s["named"])
+    return dict(tails)
 
 
 def context_only(lines: list[dict]) -> bool:
@@ -2215,6 +2216,7 @@ def _label(
             group_rows=(sent or {}).get(s["step"]) if dp else None,
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
+            group_finals=(tails or {}).get(s["step"]) if dp else None,
             group_prefills=dp and s["step"] in prefills,
             prefill_duty=duties[i],
             recurrent_state=tuple(s["kda"]) if "kda" in s else None,

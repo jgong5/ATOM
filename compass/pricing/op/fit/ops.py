@@ -35,15 +35,19 @@ keyed by G only where its leaf holds them (`holds_g`): those points are
 families of their own, their integers read among themselves. Any other leaf
 runs on its own rows, as attention does, and its point is keyed as at the
 shape less its G, in one family with the leaf's points at every G and at
-none.
+none. A prefill point stating its real MoE rows (`measure ops --real`, ``R``)
+is keyed apart from the every-row points, its family's head marked ``R``
+(`_head`): its pad rows route to no expert, and its real ones drew at their
+live reach where the run gave a reach table.
 
 A family's dimensions are the shape's counts its masked integers follow, a
 decode's B always, at its T where it states one (a drafter's own leaves at the
 rows they ran, the step padded to B), ``G`` among them,
-``pad``, the pad rows of a padded decode's MoE, where some point of the family
-states its real rows (`measure ops`' ``R=``): the rows its ids route
-(`exchange.routed_rows`) less those, 0 at a point stating none, so a family
-over every rung lines its every-row points up along B, and,
+``pad``, the pad rows of a padded decode's MoE, or of a prefill's in its
+family apart, where some point of the family states its real rows (`measure
+ops`' ``R=``): the rows its ids route (`exchange.routed_rows`) less those, 0
+at a point stating none, so a family over every rung lines its every-row
+points up along B, and,
 for a kind that depends on context as `measure ops`
 decides (`exchange._dependent`, a prefill kind read as a prefill's first),
 a prefill's B and the context: a decode point's ``context``, its longest
@@ -137,12 +141,18 @@ LIMIT = 0.05
 #: The leaves a `PriceList` keeps the signatures of; past it, it forgets them.
 SIGNED = 1 << 14
 #: The dimensions a bound states by place, as `op_graph.OpGraphBackend._bound`
-#: lays them out: (phase, T, B, G, context, last, real, largest, rows, group).
+#: lays them out: (phase, T, B, G, context, last, real, largest, rows, group,
+#: finals).
 BOUND = (None, "T", "B", "G", "context")
 #: Where a bound states its rows, `op_graph.counted_rows`.
 ROWS = 8
 #: Where a bound states every rank's rows its DP group's gather sends.
 GROUP = 9
+#: Where a bound states the prompts its DP group finishes (`BatchView.group_finals`).
+FINALS = 10
+#: The rows of a finishing prompt DeepSeek-V4.1's decoder tail runs, its
+#: ``sliding_window`` (`bounded_replay.tail_width`), the real ones among them.
+TAIL = 128
 #: The held-out error a kind's reads on a path past the family's own points
 #: may show, their mean absolute error and their net error, for the list to
 #: answer on that path (`path_checks`, #5641's bar, ruled for #5878).
@@ -318,9 +328,15 @@ def family(shape: str, leaf: str, free, at=(), wide=False) -> str:
 
 def _head(shape: str, leaf: str) -> str:
     """The phase of `shape`, ``G`` after it where `leaf` holds the G `shape`
-    states (`holds_g`)."""
+    states (`holds_g`), then ``R`` where a prefill `shape` states its real MoE
+    rows (`_real_prefill`)."""
     held = holds_g(json.loads(leaf), shape_counts(shape).get("G"))
-    return shape.split()[0] + " G" * held
+    return shape.split()[0] + " G" * held + " R" * _real_prefill(shape)
+
+
+def _real_prefill(shape: str) -> bool:
+    """Whether `shape` is a prefill's stating its real MoE rows (`--real`)."""
+    return shape.startswith("prefill") and "R" in shape_counts(shape)
 
 
 def holds_g(leaf: dict, gathered: int | None) -> bool:
@@ -411,7 +427,8 @@ def fit(points) -> dict:
         routed_rows,
     )
 
-    dependent = _dependent(points)
+    # a prefill point at fewer real rows than its leaf's is not its rows' time
+    dependent = _dependent(p for p in points if not _real_prefill(p["shape"]))
     groups: dict[str, list] = {}
     free_of, families, left_out = {}, {}, []
     for p in points:
@@ -804,13 +821,13 @@ def _moe_class(head: str, leaf: dict, n: int) -> str:
 def moe_lines(families: dict) -> dict[str, list]:
     """By class (`_moe_class`), the prefill fused_moe_ families' gathered rows
     in order, each with its points' mean ns and the kernels its first point
-    launched."""
+    launched; a family of real-row points apart (`_head`) holds none."""
     held: dict = {}
     for name, f in families.items():
         if f["op"] != MOE or not name.startswith('["prefill') or not f["points"]:
             continue
         head, leaf = json.loads(name)[:2]
-        if not (n := _moe_rows(leaf)):
+        if head.endswith(" R") or not (n := _moe_rows(leaf)):
             continue
         got = held.setdefault(_moe_class(head, leaf, n), {}).setdefault(n, [])
         got += [(ns, k) for _, ns, k in f["points"]]
@@ -900,6 +917,33 @@ def _verdict(read: list) -> dict:
     return out | {"mean_error": mean, "net_error": net, "answers": ok}
 
 
+def live_rows(bound: tuple, leaf: dict) -> tuple[int, int] | None:
+    """(gathered rows, real rows) of a prefill `bound`'s MoE `leaf` where its
+    DP group runs it on more rows than its graph holds, the rest pad rows: a
+    token graph replayed, every rank at one bucket no fewer than its T
+    (`BatchView.group_rows`), the leaf holding the group's real rows, an idle
+    peer's row each among them, at every rank's bucket; a finishing prefill's
+    decoder tail, the leaf holding `TAIL` rows a request of the group's widest
+    batch on each rank, `TAIL` of them real a prompt the group finishes
+    (`FINALS`). None on the step's own rows or a pass of other rows."""
+    from compass.pricing.op.exchange import routed_rows
+
+    group = bound[GROUP] if len(bound) > GROUP else None
+    if bound[0] != "prefill" or not group:
+        return None
+    ranks, ran = len(group), routed_rows(leaf) or 0
+    real = bound[3] or ranks * bound[1]
+    if real <= ran < real + ranks:  # the step's own rows
+        bucket = group[0]
+        if len(set(group)) == 1 and bound[1] <= bucket and real < ranks * bucket:
+            return ranks * bucket, real
+        return None
+    finals = bound[FINALS] if len(bound) > FINALS else None
+    if finals and ran and ran % (ranks * TAIL) == 0:
+        return ran, min(TAIL * finals, ran)
+    return None
+
+
 class PriceList(CostSource):
     """`compass fit ops`'s params as a leaf's first source: its family queried
     at the step's count of each of its dimensions, ``context`` the bound's:
@@ -907,7 +951,12 @@ class PriceList(CostSource):
     a decode step's rows' mean context over its B in `PERMILLE` of their max,
     where the family was measured on ragged rows; ``pad`` the rows a decode's
     MoE leaf routes less the real ones the bound states, 0 where it
-    states none; ``completes`` and ``past`` whether the rows the bound states
+    states none; a prefill `MOE` its group runs on pad rows (`live_rows`), a
+    replayed token graph or a finishing decoder tail, in its family of points
+    stating real rows (`_head`) at its gathered rows, ``pad`` those less its
+    real rows and ``T`` its gathered over its ranks, priced as any other
+    leaf where that family is not held or declines it; ``completes`` and
+    ``past`` whether the rows the bound states
     last complete a compressed entry at the leaf's ratio and whether most that
     do run past it (`completion`); a collective's family
     (`exchange.exchange`) at its message bytes, MORI's at a step stating G
@@ -1007,6 +1056,9 @@ class PriceList(CostSource):
             why = "the price list keys a leaf holding G as before; refit it"
             return self.refuse(f"{kind}: {why}")
         else:
+            live = kind == MOE and phase == "prefill" and self._live(leaf, bound, sig)
+            if live:  # on its group's pad rows too
+                return self._term(kind, *live)
             # `_read`'s T, and G, which keys its family where the leaf holds it
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
             shape += "" if bound[3] is None else f" G={bound[3]}"
@@ -1046,6 +1098,25 @@ class PriceList(CostSource):
         method = Method.MEASURED if measured else Method.ESTIMATED
         why = Provenance(method, detail=detail, validated=validated)
         return CostTerm(f"op.{kind}", ns * 1e-9, why)
+
+    def _live(self, leaf: dict, bound: tuple, sig: str) -> tuple | None:
+        """`MOE`'s answer at the rows its group runs it on, pad rows among
+        them (`live_rows`), off its family of points stating real rows; None
+        where it runs its own rows or that family does not answer there."""
+        from compass.pricing.op.exchange import routed_rows
+
+        if (rows := live_rows(bound, leaf)) is None:
+            return None
+        gathered, real = rows
+        shape = f"prefill T={bound[1]} G={routed_rows(leaf)} R={real}"
+        if (name := self._family(shape, sig)) is None:
+            return None
+        at = {"T": gathered // len(bound[GROUP]), "G": gathered}
+        at |= {"B": bound[2], "pad": gathered - real, "context": bound[4]}
+        dims = self.params["families"][name]["dims"]
+        got = self._lookup(name, tuple(at[d] for d in dims), None)
+        said = f"at its group's {gathered} gathered rows, {real} of them real"
+        return None if isinstance(got, str) else (*got, said)
 
     def _answers(self, path: str, kind: str) -> bool:
         """Whether the list reads `kind` on `path` (`path_checks`): never on

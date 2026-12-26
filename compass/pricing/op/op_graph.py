@@ -783,7 +783,9 @@ class OpGraphBackend(CostBackend):
         they complete a compressed entry (`fit.ops.completion`); and a
         target's every rank's rows its DP group's gather sends
         (`BatchView.group_rows`), which the DP exchanges on RCCL are priced
-        by, a drafter's None."""
+        by, and the prompts the group finishes (`BatchView.group_finals`),
+        which a finishing prefill's decoder tail runs its MoE for, a drafter's
+        None each."""
         rung = view.graph_rows if self.padded and not draft else None
         rows = [(r.query_tokens, r.decode) for r in view.requests]
         phase, t, b = step_shape(rows, rung, self.drafts)
@@ -814,7 +816,7 @@ class OpGraphBackend(CostBackend):
         bound += (real if phase == "decode" and not draft else None,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
-        bound += (None if draft else view.group_rows,)
+        bound += (None, None) if draft else (view.group_rows, view.group_finals)
         if not width:
             return bound
         if ran == t:
