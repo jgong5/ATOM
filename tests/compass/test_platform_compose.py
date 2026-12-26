@@ -39,7 +39,7 @@ from compass.cost.spec import MachineSpec, SpecRefusal
 from compass.cost.spec import fit_device as device
 from compass.cost.spec.fields import BAND
 from compass.cost.spec.fit_device import compose
-from compass.cost.spec.layers import datasheet
+from compass.cost.spec.layers import RATIO_CURVE, datasheet
 from compass.engines.atom.drive import runfile
 from compass.pricing.step.fit import publish
 from compass.pricing.step.fit.samples import load
@@ -241,18 +241,40 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         ((FLOOR,), [10**400]),
         ((CURVE, 0), None),
         (("provenance", "origins", FLOOR), None),
+        ((BF16,), [1, 2]),
+        ((BF16,), True),
+        ((LINK,), None),
+        (("provenance", "origins", BF16), None),
+        (("provenance", "origins", BF16, "p10"), [1]),
+        ((CURVE,), []),
+        ((CURVE, -1, 1), None),
+        ((RATIO_CURVE,), [1, 2]),
     ],
-    ids=["list", "list too large", "curve point", "origin"],
+    ids=[
+        "list",
+        "list too large",
+        "curve point",
+        "origin",
+        "rate list",
+        "rate true",
+        "rate null",
+        "rate origin",
+        "rate band end",
+        "empty curve",
+        "curve rate",
+        "ratio curve",
+    ],
 )
 def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
     monkeypatch, tmp_path, at, value
 ):
     (copy,) = device.COPIES.glob("*.json")
     document = json.loads(copy.read_text())
+    document["provenance"]["origins"][RATIO_CURVE] = {"origin": "assumed"}
     reduce(getitem, at[:-1], document)[at[-1]] = value
     (tmp_path / copy.name).write_text(json.dumps(document))
     monkeypatch.setattr(device, "COPIES", tmp_path)
-    field = FLOOR if FLOOR in at else CURVE
+    field = at[2] if at[0] == "provenance" else at[0]
     with pytest.raises((SpecRefusal, ValueError), match=field):
         compose("mi355x", ArtifactStore(tmp_path / "store"), "disabled")
 
