@@ -455,6 +455,24 @@ graph: its 10 ms of calls pass the last-level cache many times over, so warm ove
 reads about 1. The card's PTL state is read and keyed as
 [#1434](https://github.com/jgong5/ATOM/issues/1434) rules.
 
+**Code cold or hot, by `--code`
+([Ruling on #5075](https://github.com/jgong5/ATOM/issues/5075#issuecomment-8083495313), #5981).**
+"Cold" above is about a leaf's data; its code is another matter. A graph of K calls of one
+leaf keeps the leaf's code in L2, while a real pass runs hundreds of different kernels and
+fetches each one's code from memory: about 286 µs a DeepSeek-V4.1 decode target pass on
+MI355X ([#5880's E6c](https://github.com/jgong5/ATOM/issues/5075#issuecomment-8075140636)).
+`--code hot`, the default, times as above. `--code cold` puts a fixed block before each call
+(`ops.py::_evicting`): one kernel over 64 MiB, which turns L2 over, then 32 small kernels,
+each with its own code. It takes off the same graph of the block alone, over at most
+`COLD_CALLS` calls, since the subtraction also removes the replay's fixed cost. A leaf
+whose call launches no kernel times 0 in either mode. Data stays cold in both. A code-cold
+point states `"code": "cold"` and is keyed apart from its code-hot point. `fit ops` keeps
+one mode per family: a family's code-cold points wherever it has any, else its code-hot
+points, and fits the list on the points it keeps alone. A code-cold family states
+`"code": "cold"`. At decode B = 16,
+context 8192, on one MI355X card, the one-stream pass in graph order less Σ code-cold time ×
+launches read +56 µs over 3,608 launches, against +385 µs for code-hot.
+
 **Each release cleared before the next capture
 ([ruling on #1932](https://github.com/jgong5/ATOM/issues/1932)).** The driver clears VRAM
 a process returns in the background, about 31 GiB/s on MI308X, and `torch.cuda.graph`
@@ -1129,7 +1147,7 @@ only, and an `op_graph` is keyed by its shape.
 | `platform_readings` | `fit device`, from probe records, or `--assume-from` another device's entry for a device never run (`05` D26) | (device, software stack, PTL state, torch) |
 | `shape_population` | Phase 0, `trace steps` | (model, workload, engine config, the pricing backend's digest) |
 | `op_graph` | Phase 1a, `trace ops`; a run's lazy trace | (**structure**, shape, source-root digest, torch): the structure's discrete key; a decode width or a prefill (T, B), with its gathered rows G when they are not `dp x T`, or `G=G` for a DP prefill's graph that holds G as a symbol (`04` D18); the torch it was traced under; and the digest of its files, each file under ATOM's and aiter's roots its process had run or read when it traced the graph, less FlyDSL's cache, with its own digest (D43). A graph traced under another torch, or a file of which reads otherwise, is a miss, which a run's lazy trace publishes its own beside ([ruling on #3124](https://github.com/jgong5/ATOM/pull/3124#issuecomment-6768936508), #3156) |
-| `op_measurement` | Phase 1b, `measure ops` | (model, platform, source-root digest, the point's digest): of its shape, context and leaf signature, and of the parallel layout for a collective leaf alone |
+| `op_measurement` | Phase 1b, `measure ops` | (model, platform, source-root digest, the point's digest): of its shape, context and leaf signature, of the parallel layout for a collective leaf alone, and of its code mode when cold |
 | `price_list` | Phase 1b, `fit ops` | **(model, parallel layout, platform, source-root digest)** — a tuple, never a path |
 | `memory_readings` | Phase 2, `measure memory`; published with every reading assumed for a device never measured; or carried by a law file, assumed (below) | (model, platform, parallel layout, engine config) |
 | `step_measurement` | Phase 1c, `measure steps` | (model, platform, engine config, source-root digest, sampling, step kind, the batch's digest) |
