@@ -18,7 +18,8 @@ off the same graph of the block alone (`_code_cold`); a code-cold point states
 FILE's lines name (shape, context and leaf, as ops.jsonl lists them), each at
 its shape and context (`_listed`), a line whose leaf no graph at its shape
 holds refused; with `--plan` and `--code cold`, the plan measures its points
-FILE names and reads every other at its code-hot point where S holds it.
+FILE names and reads every other at its code-hot point where S holds it, its
+rounds unfolding on code-hot points alone, a line no round reaches refused.
 
 Each shape names the `op_graph` `compass trace ops` published in S for the
 model and TP width ATOM's arguments resolve, and under a speculative drafter
@@ -1032,9 +1033,10 @@ def main(argv: list[str]) -> None:
     shapes = [decode(w) for w in args.width] + [prefill(*s) for s in args.prefill]
     if not shapes and not args.plan and not args.only:
         raise ValueError("name a shape: --width or --prefill, --plan or --only")
-    if shapes and args.only:
+    if args.only and (shapes or args.context is not None or args.drafter):
         raise ValueError(
-            "--only names its points' shapes; name no --width or --prefill"
+            "--only names its points' shapes, contexts and leaves; name no "
+            "--width, --prefill, --context or --drafter"
         )
     if shapes and args.plan:
         raise ValueError("--plan places every point; name no --width or --prefill")
@@ -1085,9 +1087,7 @@ def main(argv: list[str]) -> None:
         reach = _reach_table()
         run = identity(out / "engine.json", config.model, command, args.gpu)
         (out / "run.json").write_text(json.dumps(run))
-        key, held = keys(config, run), []
-        if args.code != "hot":
-            key = functools.partial(key, code=args.code)
+        key, held = keys(config, run, args.code), []
         if args.plan:
             command, atom_args = " ".join(command), argv[cut + 1 :]
             return plan(store, key, config, run, args, command, out, atom_args)
@@ -2186,6 +2186,8 @@ class Stub:
             record |= {"reach": self.reach_table.digest} if sig in self.pooled else {}
             # its text leaves a micro-batch's mark out, which `_densify` reads back
             record |= {"micro_batch": True} if shape.micro_batch else {}
+            # the run's code mode, which no band's or call's timing carries
+            record |= {"code": "cold"} if os.environ.get(CODE) == "cold" else {}
             if sig in bands:  # one record of the calls it holds
                 record |= _merged(
                     [
@@ -2578,22 +2580,12 @@ class Stub:
                     calls.append(self._reweigh(op, sig, calls[c % n], c))
             n = len(calls)
             cycle = [calls[i % n] for i in range(k)]
-            block = None
-            # a leaf whose call launched no kernel times 0 in either mode: behind
-            # the block its graph is not empty, and its difference is the noise.
-            # Else its first calls, past its occurrences as many of each
-            if coded and kernels:
-                c = min(k, COLD_CALLS)
-                cycle = cycle[: c - c % o if c > o else c]
-                if self.evict is None:
-                    self.evict = _evicting(self.runner.device)
-                cold, block = _code_cold(fn, cycle, self.evict, self.flush)
-                parts = warm = None
-            elif coded:
-                cold, parts = _timed(fn, cycle, self.flush)
-                warm = None
-            else:
-                cold, parts = _timed(fn, cycle, self.flush)
+            # code-cold: behind the block on every rank where any rank's call
+            # launched a kernel, so that each replays as many graphs
+            behind = coded and agreed(int(bool(kernels)), cpu_group(), most=True)
+            cold, parts = ([], None) if behind else _timed(fn, cycle, self.flush)
+            warm = block = None
+            if not coded:
                 # warm: call i on its cold call's occurrence's first copy
                 # (`QUERIED`), on every rank where any has several copies: a
                 # collective's ranks, each on its own rows (`_own_rows`), can
@@ -2601,10 +2593,22 @@ class Stub:
                 warm = [calls[i % n % o] for i in range(k)]
                 several = agreed(int(n > 1), cpu_group(), most=True)
                 warm = _timed(fn, warm)[0] if several and k == CALLS else None
-            # two profiles that named nothing of a call its graph timed missed it
-            if agreed(int(not kernels and any(cold)), cpu_group(), most=True):
+            # two profiles that named nothing of a call its graph timed, or that
+            # another rank's call launched a kernel of, missed it
+            missed = behind or any(cold)
+            if agreed(int(not kernels and missed), cpu_group(), most=True):
                 forward_context._forward_context = calls[0][1]
-                kernels, grids = _identity(fn, calls[0][0], timed=any(cold))[:2]
+                kernels, grids = _identity(fn, calls[0][0], timed=missed)[:2]
+            # a leaf whose call launched no kernel times 0 in either mode: behind
+            # the block its graph is not empty, and its difference is the noise.
+            # Else its first calls, past its occurrences as many of each; one
+            # its first profiles missed timed again
+            if behind or coded and agreed(int(bool(kernels)), cpu_group(), most=True):
+                c = min(k, COLD_CALLS)
+                cycle = cycle[: c - c % o if c > o else c]
+                if self.evict is None:
+                    self.evict = _evicting(self.runner.device)
+                cold, block = _code_cold(fn, cycle, self.evict, self.flush)
         finally:
             forward_context._forward_context = forward_context.ForwardContext()
         medians = statistics.median(cold), warm and statistics.median(warm)
@@ -2612,7 +2616,7 @@ class Stub:
         if op["op"] in TOPK_WORKSPACE:
             scratch["workspace_bytes"] = calls[0][0]["workspace"].nbytes
         if coded:
-            scratch |= {"code": "cold", "block_ns": block}
+            scratch["block_ns"] = block
         if isinstance(fn, _Mori) and fn.combines:  # every copy on the first's routing
             self.loads = self.loads[:1]
         return scratch | {
@@ -4672,11 +4676,7 @@ def publish(store, key, config, run: dict, command: str, results, out: Path, hel
     with (out / "ops.jsonl").open("w") as lines:
         for n, record in enumerate([*held, *results]):
             point = record["shape"], record["context"], record["leaf"]
-            # a point held or measured in its own mode; a refused one, the run's
-            code = record.get("code", "hot")
-            ran = getattr(key, "keywords", {}).get("code", "hot")
-            code = ran if "refused" in record else code
-            at = key(*point, "exchange" in record, record.get("reach"), code=code)
+            at = key(*point, "exchange" in record, record.get("reach"))
             if n >= len(held) and "refused" not in record:
                 body, every = json.dumps(record).encode(), ranks(at)
                 try:
@@ -4727,9 +4727,10 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
     table `REACH` names, where it names one (`at_reach`); each on a runner
     whose KV pool is as large as the records' (`POOL`). With `--only`, a
-    code-cold run measures FILE's points alone and reads each other point at
-    its code-hot one where the store holds it, as the run that planned FILE's
-    did."""
+    code-cold run measures FILE's points alone and lists each other point at
+    its code-hot one where the store holds it; its rounds unfold on the
+    code-hot points alone, as the run that planned FILE's did, and a FILE
+    line no round reaches is refused."""
     from compass.cost.artifacts import ArtifactRefusal
     from compass.engines.atom.capture.forward import decode
     from compass.engines.atom.runner.overrides import schedulable_ladder
@@ -4766,6 +4767,7 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     ladder = schedulable_ladder(config)
     rungs = [decode(r)._replace(verifies=v) for v in verifies for r in ladder]
     graphs, done, tried = {}, {}, set()
+    coded = {}  # with --only: FILE's points measured, or held, in the run's mode
     prefills, cached, step_tokens = set(), defaultdict(list), defaultdict(set)
     for s, line in steps:
         if s.phase == "prefill":
@@ -4833,22 +4835,19 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             found = {}
             for sig, (op, instances) in graphs[shape].items():
                 fam = _family(shape, context, op["op"], sig, dependent)[0]
-                if (
-                    (str(shape), context, sig) in done
-                    or families
-                    and fam not in families
-                ):
+                here = str(shape), context, sig
+                if here in done or here in coded or families and fam not in families:
                     continue
-                drawn = at_reach(reach, shape, op)
-                at = key(shape, context, sig, exchange(op) is not None, drawn)
-                if only is not None and (str(shape), _ctx(context), sig) not in only:
-                    # read at its code-hot point, so the rounds unfold as its run's
-                    hot = shape, context, sig, exchange(op) is not None, drawn
-                    at = key(*hot, code="hot")
-                    if store.directory_for(at).exists():
-                        done[str(shape), context, sig] = _stored(store, at, shape)
-                elif store.directory_for(at).exists():
-                    done[str(shape), context, sig] = _stored(store, at, shape)
+                drawn, ex = at_reach(reach, shape, op), exchange(op) is not None
+                if only is not None:  # its rounds unfold on code-hot points alone
+                    hot = key(shape, context, sig, ex, drawn, code="hot")
+                    if store.directory_for(hot).exists():
+                        done[here] = _stored(store, hot, shape)
+                    if (str(shape), _ctx(context), sig) not in only:
+                        continue
+                at = key(shape, context, sig, ex, drawn)
+                if store.directory_for(at).exists():
+                    (done if only is None else coded)[here] = _stored(store, at, shape)
                 else:
                     found[sig] = op, instances
             todo += [(shape, context, found)] if found else []
@@ -4860,9 +4859,9 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
             results = _measured(config, todo, args.llc_mib << 20, gpus)
         (into := out / f"round{first + n}").mkdir()
         publish(store, key, config, run, command, results, into)
-        done.update((_point(r), r) for r in results)
+        (done if only is None else coded).update((_point(r), r) for r in results)
         with (out / "plan.jsonl").open("w") as lines:
-            for r in done.values():
+            for r in (done | coded).values():
                 if "refused" not in r:  # a refused point is not in the store
                     point = r["shape"], r["context"], r["leaf"], "exchange" in r
                     at = key(*point, r.get("reach"), code=r.get("code", "hot"))
@@ -4954,9 +4953,17 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
         families = _families(done.values(), dependent)
         want = want or _densify(families, tried, step_tokens, dependent, drafts)
         want = want or _filled(families, tried, config.max_model_len)
-    kinds = Counter(r["op"] for r in done.values() if "refused" not in r)
+    listed = done | coded
+    kinds = Counter(r["op"] for r in listed.values() if "refused" not in r)
     print(json.dumps({"points per leaf kind": dict(kinds.most_common())}, indent=1))
-    print(f"{sum(kinds.values())} of {len(done)} points measured in {n} rounds")
+    print(f"{sum(kinds.values())} of {len(listed)} points measured in {n} rounds")
+    if left := sorted((only or set()) - {(s, _ctx(c), g) for s, c, g in coded}):
+        raise ValueError(
+            f"{len(left)} --only lines no round reached:\n"
+            + "\n".join(
+                f"{json.loads(g)['op']} at {s}, context {c}" for s, c, g in left
+            )
+        )
 
 
 def _coverage_main(argv: list[str], atom_args: list[str]) -> dict:
