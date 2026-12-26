@@ -255,6 +255,14 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
         load(change)
 
 
+def test_a_bound_start_refuses_a_host_law_recorded_unbound(load, started):
+    load(lambda run: run["host"]["key"].update(numa_bind_auto=True))
+    started.parallel_config.numa_bind = True
+    message = "^host.key is another engine's: numa_bind False, this run's True$"
+    with pytest.raises(ValueError, match=message):
+        load(lambda run: run["host"]["key"].update(numa_bind=False))
+
+
 def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     caplog.set_level(logging.INFO, "compass")
     worker = load()
