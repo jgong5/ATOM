@@ -16,6 +16,7 @@ order (`_masked`), and rocm-smi still lists every GPU of the node.
 """
 
 import argparse
+import ctypes
 import importlib.util
 import itertools
 import json
@@ -56,6 +57,43 @@ _ADDED: dict[int, str] = {}
 
 class GpuRefusal(Refusal):
     """A GPU the run did not have to itself, or a node preflight.sh failed on."""
+
+
+class Blocked:
+    """The tool loaded in this process: calling it reads the calling thread's
+    nanoseconds inside each timed call, in the order of `names`."""
+
+    def __init__(self, lib) -> None:
+        lib.compass_blocked_name.restype = ctypes.c_char_p
+        n = lib.compass_blocked_calls()
+        self.names = tuple(lib.compass_blocked_name(i).decode() for i in range(n))
+        self._sums = (ctypes.c_uint64 * n)()
+        self._read = lib.compass_blocked_read
+
+    def __call__(self) -> tuple[int, ...]:
+        self._read(self._sums)
+        return tuple(self._sums)
+
+    def between(self, before, after) -> dict[str, int]:
+        """The nanoseconds per call from reading `before` to reading `after`,
+        each call that blocked."""
+        return {n: b - a for n, a, b in zip(self.names, before, after) if b != a}
+
+
+def loaded() -> Blocked | None:
+    """The tool, if HIP's initialization loaded it into this process; None
+    without it. Loaded with no dispatch table hooked, it refuses: its sums would
+    read nothing blocked."""
+    try:
+        lib = ctypes.CDLL(LIBRARY, mode=os.RTLD_NOLOAD | os.RTLD_NOW)
+    except OSError:
+        return None
+    if lib.compass_blocked_calls() < 0:
+        raise RuntimeError(
+            f"{LIBRARY} is loaded but HIP handed it no dispatch table to hook; "
+            "it is loaded through ROCP_TOOL_LIBRARIES before HIP initializes"
+        )
+    return Blocked(lib)
 
 
 def add_gpu_flag(parser: argparse.ArgumentParser) -> None:

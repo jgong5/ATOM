@@ -47,8 +47,9 @@ def batch_view(so, lens: dict[str, int], graphs=((), ())) -> BatchView:
         lens.pop(req_id, None)
     for req in so.scheduled_new_reqs:
         lens[req.req_id] = len(req.prefill_token_ids)
+    # A one-token row costs a decode's time wherever it is in its prompt.
     rows = [
-        RequestShape(n, done + n, decode=done >= lens[req_id])
+        RequestShape(n, done + n, decode=n == 1 or done >= lens[req_id])
         for req_id, n, done in scheduled(so)
     ]
     decode, sizes = graphs
@@ -57,7 +58,7 @@ def batch_view(so, lens: dict[str, int], graphs=((), ())) -> BatchView:
         sizes = (*decode, *sizes)
     tokens = sum_tokens(rows)
     size = next((n for n in sizes if n >= tokens), None)
-    pure = all(r.decode for r in rows)
+    pure = all(done >= lens[req_id] for req_id, _, done in scheduled(so))
     return BatchView(
         tuple(rows),
         graph_rows=size if pure else None,
