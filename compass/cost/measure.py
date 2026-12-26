@@ -46,13 +46,14 @@ SIZING = dict(
         "NCCL_MIN_CTAS= NCCL_MAX_CTAS= NCCL_WORK_ARGS_BYTES= NCCL_NCHANNELS_PER_PEER=",
         "NCCL_MIN_P2P_NCHANNELS=1 NCCL_MAX_P2P_NCHANNELS= RCCL_SATURATE_P2P_NCHANNELS=",
         # What connects two ranks, made with the communicator, before any KV pool:
-        # RCCL's graph/paths.cc, transport/shm.cc, init.cc and misc/rocmwrap.cc.
+        # RCCL's graph/paths.cc, transport/, init.cc, misc/rocmwrap.cc and misc/msccl/.
         "NCCL_P2P_DISABLE=0 NCCL_P2P_LEVEL= NCCL_SHM_DISABLE=0 NCCL_NET_DISABLE_INTRA=1",
-        "RCCL_ENABLE_INTRANET=-2 RCCL_P2P_NET_DISABLE=1",
-        "NCCL_CUMEM_ENABLE= NCCL_RUNTIME_CONNECT=0",
-        # The topology and the graphs they connect over: graph/topo.cc and search.cc.
-        "NCCL_TOPO_FILE= NCCL_GRAPH_FILE= NCCL_RINGS= RCCL_TREES=",
-        "RCCL_MODEL_MATCHING_DISABLE=0",
+        "NCCL_P2P_USE_CUDA_MEMCPY=0 NCCL_SHM_USE_CUDA_MEMCPY=0 NCCL_SHM_MEMCPY_MODE=1",
+        "RCCL_ENABLE_INTRANET=-2 RCCL_P2P_NET_DISABLE=1 NCCL_CUMEM_ENABLE=",
+        "NCCL_RUNTIME_CONNECT=0 RCCL_MSCCL_WORK_FIFO_DEPTH=262144",
+        # The topology and what they connect over: graph/topo.cc, search.cc and MSCCL's.
+        "NCCL_TOPO_FILE= NCCL_GRAPH_FILE= NCCL_RINGS= RCCL_TREES= MSCCL_ALGO_DIR=",
+        "RCCL_MODEL_MATCHING_DISABLE=0 RCCL_MSCCL_ENABLE=1 RCCL_MSCCL_FORCE_ENABLE=0",
     )
     for entry in entries.split()
 )
