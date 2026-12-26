@@ -234,6 +234,12 @@ fi
 mvp_aiperf "$work/model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -m aiperf >aiperf.log 2>&1
 rc=$?
 ((rc == 0)) || echo "mvp: aiperf exited $rc, see $dir/aiperf.log" >&2
+# aiperf exits 0 where it cancelled requests the server never answered.
+ended=$(grep -o 'Phase profiling .* complete | completed=[0-9,]*, cancelled=[0-9,]*[0-9]' artifacts/logs/aiperf.log)
+if [[ $ended != *', cancelled=0' ]]; then
+    echo "mvp: aiperf's load ended with ${ended:-no count of its requests}, see $dir/aiperf.log" >&2
+    rc=$((rc ? rc : 1))
+fi
 # The router serves until this script stops it.
 if (($# == 2)) && ! kill -0 "${pid[router]}" >>kill.log 2>&1; then
     wait "${pid[router]}"
