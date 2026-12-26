@@ -76,9 +76,11 @@ class Serve(list):
 
 
 @pytest.fixture
-def serve(monkeypatch, recording, start):  # noqa: F811
+def serve(monkeypatch, start, request):  # noqa: F811
     """The directory of a record of `n` steps: a prefill, a mixed step, a decode of
     up to 5 rows and one of more, in turn."""
+    config = start()  # vLLM's own modules load before `recording` stands in for some
+    recording = request.getfixturevalue("recording")
 
     def execute_model(self, so):
         self.device.run(getattr(so, "device_s", 0.01))
@@ -107,7 +109,7 @@ def serve(monkeypatch, recording, start):  # noqa: F811
             so.launch_s = float(np.dot(host["W_launch"], x)) + 0.003  # 3 ms blocked
             so.device_s = slow * _device_s(took)
             steps.append(so)
-        recorded(recording, start(), steps)
+        recorded(recording, config, steps)
         return recording.out
 
     return write
