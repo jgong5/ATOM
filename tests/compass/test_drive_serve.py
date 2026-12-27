@@ -80,7 +80,7 @@ import os, sys
 from compass.engines.atom.drive import gpu, serve
 serve.SERVER = (sys.executable, sys.argv[1])
 serve.identity = lambda *args: {"identity": "planted"}
-serve.KFD = serve.Path(sys.argv[2], "kfd")
+serve.node.KFD = serve.Path(sys.argv[2], "kfd")
 gpu.PREFLIGHT = serve.Path(os.environ["PLANTED_PREFLIGHT"])
 serve.serve(sys.argv[3:], sys.argv[2], (7,))
 """
