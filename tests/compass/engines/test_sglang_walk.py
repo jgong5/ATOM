@@ -403,7 +403,7 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
 @pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
 def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
     triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
-    gqa, mha, shard, wide = (16, 4, 128), (16, 16, 128), (12, 3, 128), (32, 8, 256)
+    gqa, mha, shard, wide = (51, 3, 128), (16, 16, 128), (48, 3, 128), (32, 8, 256)
     fresh = _extend([_req("a")], [0], [8192])
     cached = _extend([_req("a")] * 64, [4096] * 64, [8] * 64)
     for dims, backends, lean, batch, graphs, kernel in (
@@ -411,6 +411,7 @@ def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
         (gqa, triton, True, cached, (), "standard"),
         (gqa, triton, None, _decode(*[16384] * 8), (), "lean"),
         (gqa, triton, None, _decode(*[16383] * 8), (), "standard"),
+        (gqa, triton, None, _decode(*[4096] * 64), (), "lean"),
         (gqa, triton, None, _decode(*[4095] * 64), (), "standard"),
         (gqa, triton, None, _decode(*[99] * 9), (16,), "lean"),
         (gqa, triton, None, _decode(*[16384] * 8), (8,), "standard"),
@@ -447,7 +448,7 @@ def test_an_unpadded_latent_decode_runs_lean_in_its_own_graph_or_by_the_flag():
         (True, 7, False),
         (False, 8, True),
     ):
-        view = project.batch_view(_decode(*[99] * rows), [8, 16], False)
+        view = project.batch_view(_decode(*[99] * rows), [7, 8, 16], False)
         work = _work(dataclasses.replace(m, lean=lean), view, 0, 0)
         assert ("fp32" in work.flops_by_format) == standard
 
