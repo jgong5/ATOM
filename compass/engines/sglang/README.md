@@ -130,10 +130,18 @@ vocabulary that has text, as a client takes an empty reply for a failed one: onl
 output's length, which the scheduler and the client set, is simulated.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
-on one MI308X, 32 decodes at 8k context take 0.0070 s where SGLang takes 0.1104 s, and
+on one MI308X, 32 decodes at 8k context take 0.0077 s where SGLang takes 0.1104 s, and
 an 8k prefill 0.714 s where it takes 2.697 s. Most of the gap is SGLang's attention
-kernels, which run far below the roofline's rates. The heads a decode pads, which its
-price leaves out (#6118), are a small part.
+kernels, which run far below the roofline's rates.
+
+On aiter SGLang also runs MLA work that it could skip:
+
+- On a gfx95 card it prefills at the next head count in its own table, which lacks
+  some that aiter takes: 12 heads run as 16. Priced.
+- Over a cached prefix it projects the new tokens' keys and values twice and drops the
+  first result, up to 131072 context tokens a batch. Not priced: for DeepSeek-V3 cut to
+  4 dense layers on MI355X, 2k tokens over 6k cached would take 0.00017 s more than
+  their 0.008452 s.
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
