@@ -194,6 +194,27 @@ def test_a_norm_as_wide_as_the_ranks_projection_is_priced_at_its_own_width():
     assert _normed(HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM) == per_head
 
 
+@pytest.mark.parametrize(
+    "q, k, heads, kv_heads",
+    [
+        ("query_layernorm", "key_layernorm", "num_heads", "num_kv_heads"),
+        ("q_layernorm", "k_layernorm", "num_local_q_heads", "num_local_kv_heads"),
+        ("q_layernorm", "k_layernorm", "num_local_heads", "num_local_kv_heads"),
+    ],
+)
+def test_a_per_head_norm_under_another_name_spans_the_ranks_projection(
+    q, k, heads, kv_heads
+):
+    # The whole model's counts, unless the rank's go by the same names.
+    counts = {"num_heads": 64, "num_kv_heads": 16, heads: 32, kv_heads: 8}
+    attn = _with(Qwen3Attention, head_dim=128, **counts)
+    # MiniMax-M3's index norm runs over heads of its own.
+    for name in (q, k, "index_q_norm"):
+        setattr(attn, name, _with(RMSNorm, 128))
+    widths = {m.name: m.dims for m in walk.walk(attn)}
+    assert widths == {q: (4096,), k: (1024,), "index_q_norm": (128,)}
+
+
 def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
     # OLMo2's at TP2: the rank holds half the heads.
     walked = _normed(2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM)

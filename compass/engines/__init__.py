@@ -165,12 +165,15 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         return Module(name, "gemm", tuple(weight.shape), fmt, ranks)
     if _is(module, *types.norms):
         width = weight.shape[0]
-        if module is getattr(parent, "q_norm", None):
-            heads = getattr(parent, "num_heads", None)
-        elif module is getattr(parent, "k_norm", None):
-            heads = getattr(parent, "num_kv_heads", None)
+        # Some attentions state the whole model's `num_heads` beside the rank's own.
+        last = name.rpartition(".")[2]
+        if last in ("q_norm", "q_layernorm", "query_layernorm"):
+            counts = "num_local_q_heads", "num_local_heads", "num_heads"
+        elif last in ("k_norm", "k_layernorm", "key_layernorm"):
+            counts = "num_local_kv_heads", "num_kv_heads"
         else:
             return Module(name, "norm", (width,))
+        heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)
         full = heads and heads * head
