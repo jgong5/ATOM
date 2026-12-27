@@ -541,6 +541,7 @@ RUN_SWITCHES = (
     "COMPASS_HOST_QUEUE",
     "COMPASS_HOST_LAUNCH_RUN",
     "COMPASS_HOST_LAUNCH_SEED",
+    "COMPASS_HOST_REST",
     "COMPASS_KV_SEND_CARD",
     "COMPASS_PREFILL_PHASE_MAX",
     "COMPASS_PREFILL_WAITS_PREVIOUS",
@@ -3646,6 +3647,7 @@ def runner(model_runner, tree) -> None:
         rapid = getattr(config, "enable_rapidserve", False)
         processor = getattr(model_runner, "tokenID_processor", None)
         launch_pool = host_launch_pool(host, config)
+        launch_run = host_launch_run(launch_pool, config, stage)
         from compass.engines.atom.runner.pp_send import event_sync_on, hold_on, kend_on
 
         model_runner.compass_host = replay or HostDeviceRecurrence(
@@ -3667,7 +3669,8 @@ def runner(model_runner, tree) -> None:
             idle_period=host.get(IDLE_GROUP_PERIOD),
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
-            launch_run=host_launch_run(launch_pool, config, stage),
+            launch_run=launch_run,
+            rest=host_rest(launch_run, stage),
             **({"price_ipc_holds": True} if hold_on() else {}),
             **({"ipc_kend": True} if kend_on() else {}),
         )
@@ -3731,6 +3734,17 @@ def host_launch_run(launch_pool: dict | None, config, stage: tuple | None):
     if not launch_run_on() or launch_pool is None or _pd_side(config) != "P":
         return None
     return Contention.load(os.environ[LAUNCH_RUN], *(stage or (0, 1)))
+
+
+def host_rest(launch_run, stage: tuple | None):
+    """`host_rest.HOST_REST`'s law for the host's work outside the launches of this
+    prefill stage, ``stage`` as `host_launch_run` takes it; None unset, and where
+    `launch_run`, the contention law of its launches, is None."""
+    from compass.engines.atom.kv.host_rest import HOST_REST, HostRest, host_rest_on
+
+    if not host_rest_on() or launch_run is None:
+        return None
+    return HostRest.load(os.environ[HOST_REST], *(stage or (0, 1)))
 
 
 def ep_width(tree) -> int:

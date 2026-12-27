@@ -541,6 +541,8 @@ class HostDeviceRecurrence:
     against 190).
     """
 
+    rest = None  # COMPASS_HOST_REST unset: no law of the host's work outside a launch
+
     def __init__(
         self,
         laws: dict,
@@ -564,6 +566,7 @@ class HostDeviceRecurrence:
         ipc_kend=False,
         additive=False,
         launch_run=None,
+        rest=None,
     ) -> None:
         if additive and stage is not None:
             raise ValueError(
@@ -610,14 +613,27 @@ class HostDeviceRecurrence:
         # term's place, None as before; `launched`, of the last launch it priced
         # its lone work (`ask`, None for one it does not price), its seconds as
         # it ran while `compass_relaunch` prices the forward again (`ran`), its
-        # number and its factor, which that second price leaves as they are.
+        # number and its factor, which that second price leaves as they are, and
+        # beside `ran` the host's work after it (`rest`, `host_rest.HOST_REST`).
         if launch_run is not None and launch_pool is None:
             raise ValueError(
                 f"the contention law prices the launch {LAUNCH_POOL} prices, and none "
                 "was handed with it"
             )
         self.launch_run = launch_run
-        self.launched = SimpleNamespace(ask=None, ran=None, no=0, z=1.0)
+        self.launched = SimpleNamespace(
+            ask=None, ran=None, no=0, z=1.0, rest=(0.0, 0.0)
+        )
+        # `host_rest.HOST_REST`: the law of the host's work outside that launch, in
+        # the place of the laws' `E`, `W_pre` and `W_post` and of `admit`, None as
+        # before; `rest_more`, what the last forward's enter took past its `enter`.
+        if rest is not None and self.skip:
+            raise ValueError(
+                "COMPASS_HOST_REST prices all of a stage's host work, and the host "
+                f"entry's skip leaves out {', '.join(sorted(self.skip))}: unset one"
+            )
+        self.rest, self.rest_more = rest, {}
+        admit = admit if rest is None else ADMISSION_IN_E
         self.admit, self.columns, self.launch = admit, columns or {}, launch
         self.paths, self.stalls = paths or {}, stalls or {}
         self.waits = frozenset(waits or ())
@@ -773,7 +789,7 @@ class HostDeviceRecurrence:
             raise CostRefused(kind, [Refusal("host", f"no law for {named}")])
         now = self.now()
         called, meta = getattr(batch, "compass_pp_host", (now, -math.inf))
-        admit_s = self.admit_s(batch)
+        admit_s = self.admit_s(batch) if self.rest is None else self._more_s(batch)
         path = getattr(batch, "compass_path", None)
         if period is None:
             deferred = getattr(batch, "compass_status_deferred", False)
@@ -795,6 +811,11 @@ class HostDeviceRecurrence:
             )
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
+        if self.rest is not None:
+            # `release` adds it: the device's times below are those of a host that
+            # does nothing after its launch.
+            after, post = sum(self.launched.rest), 0.0
+            self.segments = {**self.segments, "W_post": after}
         host = max(prepared, meta)
         # Where output is not deferred a dummy reads no token: its exit waits
         # for no output (`_exit`).
@@ -909,6 +930,45 @@ class HostDeviceRecurrence:
         self.segments = {**self.segments, "W_pre": work + end - prepared}
         return end
 
+    def _more_s(self, batch: Any) -> float:
+        """`host_rest.HOST_REST`: the seconds `batch`'s forward takes to its enter past
+        the law's `enter`, their pieces kept in `rest_more`."""
+        _, (m, _) = launch_known(batch)
+        work = getattr(batch, "compass_rest", None)
+        queue = getattr(batch, "compass_queue", None)
+        admits = getattr(batch, "compass_admitted", None)
+        self.rest_more = self.rest.more(work, m, self.launch_run, queue, admits)
+        more_s = 0.0
+        for piece_s in self.rest_more.values():  # `sum` rounds by Python's version
+            more_s += piece_s
+        return more_s
+
+    def rest_line(self, batch: Any, charge_s: float) -> dict:
+        """`host_rest.HOST_REST`: what `batch`'s cost line says of its `charge_s`,
+        which its ``host_rest``, `W_pre`, `W_inputs` and `W_launch` sum to: the
+        pieces of its `E`; the work after the launch (``post``) and after the device
+        (``after_wait``), its `W_post`; what it ``waited`` for, the device work `pp`
+        forwards back, its input's metadata, a hold or its own device; and,
+        negative, what of all this ran ``before_call``, as a later stage's host
+        works while it takes its input. On the head ``closed_s`` is what the
+        completions taken since the frame before it took, before the call too and
+        in no frame's charge."""
+        rest, seg, now = self.rest, self.segments, self.now()
+        base = "loop" if rest.head is None else "frame"
+        post, after_wait = self.launched.rest
+        early = now - getattr(batch, "compass_pp_host", (now, None))[0]
+        work = sum(seg[s] for s in (*HOST_SEGMENTS, MTP_SEGMENT))
+        said = {
+            base: rest.enter,
+            **self.rest_more,
+            "post": post,
+            "after_wait": after_wait,
+            "waited": charge_s + early - work,
+            "before_call": -early,
+        }
+        closed = {} if rest.head is None else {"closed_s": batch.compass_rest.closed}
+        return {"host_rest": said, **closed}
+
     def _law(self, kind: str) -> dict:
         """`kind`'s laws by segment, `DUMMY_KIND`'s over `decode`'s."""
         if kind == DUMMY_KIND:
@@ -935,6 +995,11 @@ class HostDeviceRecurrence:
         """The queue columns (`step_labels.queue_columns`) any law names, each to
         its saturation; none on laws fitted without the queue."""
         return self._queue
+
+    def prices_head(self) -> bool:
+        """Whether `host_rest.HOST_REST`'s law prices a head's enter, by the engine's
+        queue and by what the forward admits."""
+        return self.rest is not None and self.rest.head is not None
 
     def predicted(self, view: Any) -> dict:
         """A step's launch features by `launch`'s provider, from its
@@ -1028,6 +1093,9 @@ class HostDeviceRecurrence:
                 * (s not in self.skip)
                 for s in SEGMENTS
             }
+            if self.rest is not None:  # COMPASS_HOST_REST
+                pre = self.rest.pre[kind != "middle"]
+                seg |= {"E": self.rest.enter + admit_s, "W_pre": pre}
             if len(self._kept) >= KEPT:
                 self._kept.clear()
             self._kept[key] = seg
@@ -1072,9 +1140,12 @@ class HostDeviceRecurrence:
         """The exit less `now` of the forward `device_end` priced, its device
         work ending at `end` and its target's at `target_end`, no earlier than
         it said."""
-        now, _, output, _ = self._held
+        now, launch_end, output, _ = self._held
         self.ends.append(end)
         exit_ = self._exit(target_end, end)
+        if self.rest is not None:
+            post, after_wait = self.launched.rest
+            exit_ = max(exit_, max(launch_end, self._aux_hold) + post) + after_wait
         if output and self.last is None and not self.sync:
             self.output_end = target_end
         return exit_ - now
@@ -2730,14 +2801,18 @@ class LaunchedForward:
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
 
-    def compass_relaunch(self, launch_s: float, steps: int) -> dict[str, Any]:
+    def compass_relaunch(
+        self, launch_s: float, steps: int, post: float = 0.0, after_wait: float = 0.0
+    ) -> dict[str, Any]:
         """`contention.LAUNCH_RUN` (`connector.run_launch`): price the last forward
         again, at its call and from the state it was priced in, its launch the
-        `launch_s` seconds the engine's clock ran it for, in `steps` steps.
-        Returns the fields of its reply that follow from the launch; none on a
-        TP rank above 0, which prices nothing. Its cost line, written now, adds
-        ``launch_run``: the launch's lone work, its seconds as first priced, the
-        steps and, under a law with a ``scatter``, its factor."""
+        `launch_s` seconds the engine's clock ran it for, in `steps` steps, and
+        under `host_rest.HOST_REST` its host's work `post` seconds after it and
+        `after_wait` after its device. Returns the fields of its reply that follow
+        from the launch; none on a TP rank above 0, which prices nothing. Its cost
+        line, written now, adds ``launch_run``: the launch's lone work, its seconds
+        as first priced, the steps and, under a law with a ``scatter``, its factor;
+        and what `HostDeviceRecurrence.rest_line` says."""
         held = vars(self).pop("_relaunch", None)
         if held is None:
             return {}
@@ -2746,6 +2821,7 @@ class LaunchedForward:
         first, start = host.segments["W_launch"], host.window[0]
         vars(host).update(held["state"])
         host.now, launched.ran = (lambda: called), launch_s
+        launched.rest = post, after_wait
         try:
             charge_s = host.charge(batch, held["device_s"], held["draft_s"])
             # The start it ran from: the window's, its end less its length, rounds
@@ -2756,9 +2832,12 @@ class LaunchedForward:
             self._reply_launched(out, batch, charge_s)
             if (line := held.get("line")) is not None:
                 drawn = [launched.z] if host.launch_run.scatter else []
-                line(charge_s, charge_s, [launched.ask, first, steps, *drawn])
+                ran = {"launch_run": [launched.ask, first, steps, *drawn]}
+                if host.rest is not None:
+                    ran |= host.rest_line(batch, charge_s)
+                line(charge_s, charge_s, ran)
         finally:
-            host.now, launched.ran = now, None
+            host.now, launched.ran, launched.rest = now, None, (0.0, 0.0)
         duty.duty, duty.time = held["duty"]
         duty.add(called, called + charge_s, bool(batch.total_seqs_num_prefill))
         return vars(out)
@@ -3359,8 +3438,13 @@ class NonAllocatingRunner(
         self._reply_launched(out, batch, seconds)
         if getattr(self, "_relaunch", None) is not None:
             # COMPASS_HOST_LAUNCH_RUN: its start, lone work and factor.
-            launched = self.compass_host.launched
-            out.launch_run = out.device_window[0], launched.ask, launched.z
+            host = self.compass_host
+            out.launch_run = out.device_window[0], host.launched.ask, host.launched.z
+            if host.rest is not None:
+                # COMPASS_HOST_REST: whether the frame gives output, its target's
+                # device end, its draft's seconds and whether it waits for that too.
+                output, draft_s = batch.produces_output(), self._relaunch["draft_s"]
+                out.launch_rest = output, host.target_end, draft_s, host.own_draft
         return out
 
     def flush_deferred_output(self) -> Any:
@@ -3564,7 +3648,8 @@ def phase_wait(terms: Any, group: Any, backend: Any) -> float:
 
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     """The engine's queue before `batch` (`step_labels.queue_depths`), which a
-    `HostDeviceRecurrence` law's queue column prices; None when no law names
+    `HostDeviceRecurrence` law's queue column prices, or `host_rest.HOST_REST`'s
+    law on the head; None when no law reads
     one, or when some batch of the step carries no ``compass_arrived`` (a run
     without ``COMPASS_HOST_QUEUE=1``, `run.engine_loop`), whose forwards a
     queue column then refuses. Each rank counts its own part
@@ -3572,7 +3657,9 @@ def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     requests its earlier batches named; a dummy's, as at its last batch);
     under DP the group sums them, every rank in one all_reduce, since the
     queue is the engine's: the API server hands each request to one rank."""
-    if not isinstance(host, HostDeviceRecurrence) or not host.queue_columns():
+    if not isinstance(host, HostDeviceRecurrence):
+        return None
+    if not (host.queue_columns() or host.prices_head()):
         return None
     from compass.engines.atom.runner.projection import dp_group, is_dummy
     from compass.pricing.step.step_labels import QueueDepth
@@ -3866,7 +3953,7 @@ def _group_step_seconds(
     `refused`, the ``cost:`` reason or None; and under ``COST_WINDOW_ENV=1``,
     `window`, the forward's launch and device run where it has one. A forward
     whose launch the engine's clock runs has its line from `compass_relaunch`,
-    with `launch_run`. Above them, `forward` starts the file with
+    with `launch_run` and `host_rest`. Above them, `forward` starts the file with
     `{"version": COST_TABLE_VERSION}` as the record starts, replacing an
     earlier run's file, and keeps it open in `_cost_table` for the run.
     """
@@ -3909,7 +3996,7 @@ def _group_step_seconds(
         # Set on each step's batch (a dummy batch may be reused): only an
         # idle-group dummy's price below states it.
         batch.compass_idle_period = None
-    if isinstance(host, HostDeviceRecurrence) and host.admit != ADMISSION_IN_E:
+    if recurrence and (host.admit != ADMISSION_IN_E or host.prices_head()):
         # A block-table entry holds a block's tokens on each DCP rank.
         entry = _config_field(runner, "kv_cache_block_size") * _config_field(
             runner, "decode_context_parallel_size"
@@ -4156,10 +4243,11 @@ def _write_cost_line(
     tail: dict,
     charge_s: float,
     group_s: float,
-    launch_run: list | None = None,
+    ran: dict | None = None,
 ) -> None:
     """Append step `step`'s cost line (`_group_step_seconds`), flushed: `host`'s
-    part as it holds it, `priced`, the charge, `terms`, then `tail`."""
+    part as it holds it, `priced`, what `compass_relaunch` adds of a launch as it
+    `ran`, the charge, `terms`, then `tail`."""
     segments = {}
     if hasattr(host, "segments"):
         skipped = [s for s in host.segments if s in host.skip]
@@ -4177,8 +4265,9 @@ def _write_cost_line(
         # The P->D write tasks in service its launch priced
         # (`connector.HOST_LAUNCH_POOL`).
         **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
-        # Its launch as the clock ran it (`contention.LAUNCH_RUN`).
-        **({"launch_run": launch_run} if launch_run is not None else {}),
+        # Its launch as the clock ran it (`contention.LAUNCH_RUN`), and its host's
+        # work by piece (`host_rest.HOST_REST`).
+        **(ran or {}),
         "charge_s": charge_s,
         "group_s": group_s,
     }
