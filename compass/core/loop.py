@@ -2437,8 +2437,9 @@ class HttpChannel:
 
     With ``COMPASS_HTTP_TURN_SIZE_WEIGHT=<w>`` (`TURN_WEIGHT_ENV`; 1 when unset)
     the bytes part counts `w` times in that order, ``fixed_s + w x (body bytes +
-    jitter) x per_byte_s``: above 1, a larger body falls further behind the
-    smaller ones sent after it. It orders requests only, as a jitter does.
+    jitter) x per_byte_s``, on a new connection (below) too: above 1, a larger
+    body falls further behind the smaller ones sent after it. It orders requests
+    only, as a jitter does.
 
     With ``COMPASS_HTTP_INTAKE_ORDER=send`` (`INTAKE_ORDER_ENV`; unset or
     ``body``, the default, as above) released requests take their turns by
