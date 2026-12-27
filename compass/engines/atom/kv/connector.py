@@ -443,8 +443,8 @@ def add_store_windows(items) -> None:
         if nic is not None:
             for kind, start, end in items:
                 (nic.gets if kind == "get" else nic.puts).add(start, end)
-                if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projected stop reads the fluid
-                    stage._stop_new = -math.inf
+                if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projections read the fluid
+                    _input_seen(stage, -math.inf)
 
 
 def pd_state():
@@ -458,22 +458,55 @@ def pd_state():
     return None
 
 
+def _input_seen(stage, at: float) -> None:
+    """`NOTICE_AT_DONE`: an input of `stage`'s projections changed at `at` -- the
+    launch of a forward it priced, or ``-inf``: a write request started, a Store
+    window joined, or the stage forgot what its fluid still reads. Its projected
+    stop and its kept note (`KeptNote`) hold only while every ask whose wait they
+    read precedes it (`transfer.Projection.holds`)."""
+    stage._stop_new = min(stage._stop_new, at)
+    kept = getattr(stage, "_note", None)
+    if kept is not None:
+        kept.new = min(kept.new, at)
+
+
+class KeptNote:
+    """`pd_note` under `NOTICE_AT_DONE`: a later stage's last projected note -- its
+    time `t`, the `transfer.Projection` that gave it, the calls it told ahead less
+    those the stage ended since (`ahead`), and the earliest input since that its
+    projection read (`new`, `_input_seen`)."""
+
+    __slots__ = ("t", "proj", "ahead", "new")
+
+    def __init__(self, t: float, proj, ahead: tuple) -> None:
+        self.t, self.proj, self.ahead, self.new = t, proj, ahead, math.inf
+
+
 def pd_note(t: float):
     """`transfer.GET_NIC`: what a later stage tells the head with each note at `t`
     -- its calls ended since the last note, and those on the wire and those its
     writes in service go on to post by ``t + PD_CALLS_AHEAD_S``, were nothing new to
-    come (`transfer.project_ps`; the head replaces them at the next note) -- or None."""
+    come (`transfer.project_ps`; the head replaces them at the next note) -- or None.
+    Under `NOTICE_AT_DONE`, a note at the last projected one's time while what that
+    read holds (`transfer.Projection.holds`) tells its calls less those the stage
+    ended since: its own passes since decided them as the projection did."""
     for stage in list(_SERVING):
         nic = getattr(stage, "_nic", None)
         if nic is not None and nic.done is not None:
-            new, nic.done_new[:] = list(nic.done_new), []
+            new, nic.done_new[:] = tuple(nic.done_new), []
             jobs = [job for job, *_ in stage._jobs if job.done is None]
-            ahead = (
-                project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans, stage._pool_cap, nic)
-                if jobs
-                else nic.live()
-            )
-            return tuple(new), tuple(ahead)
+            kept = getattr(stage, "_note", None)
+            if not jobs:
+                ahead = tuple(nic.live())
+            elif kept is not None and kept.t == t and kept.proj.holds(t, kept.new, False):
+                ahead = kept.ahead = kept.ahead[len(new):]
+            else:
+                seen: list = []
+                ahead = tuple(project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans,
+                                         stage._pool_cap, nic, seen=seen))
+                if getattr(stage, "_notice", False):
+                    stage._note = KeptNote(t, seen[0], ahead)
+            return new, ahead
     return None
 
 
@@ -780,6 +813,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _call_law = None  # COMPASS_KV_CALL_GAP unset: the serial slots' calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
+    _note = None  # COMPASS_STORE_GET_NIC's last projected note (`KeptNote`), kept under NOTICE_AT_DONE
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
     # What `has_pending_work` reads of the serving queues and the write-request
     # sockets, empty on a connector built without `__init__` (main's fabric
@@ -2147,7 +2181,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._serial_tl.add(*window)
         self._serial_l0 = window[0]
         if getattr(self, "_notice", False):  # the earliest launch since the stop was projected (`Projection.holds`)
-            self._stop_new = min(self._stop_new, window[0])
+            _input_seen(self, window[0])
 
     def serial_priced(self, reply) -> None:
         """`SERIAL_SLOTS`: this stage's forward is priced: it joins the stage's
@@ -2301,7 +2335,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
-                self._stop_new = -math.inf
+                _input_seen(self, -math.inf)
             logger.info(
                 "compass: KV send pool, stage %d: transfer %s arrived at %r, "
                 "started at %r simulated s, %d of %d tasks",
@@ -2447,5 +2481,5 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._wspans.forget_before(floor)
             if getattr(self, "_nic", None) is not None:
                 if floor > self._nic.tl and getattr(self, "_notice", False):  # the fluid runs on from tl, through this
-                    self._stop_new = -math.inf
+                    _input_seen(self, -math.inf)
                 self._nic.forget_before(floor)
