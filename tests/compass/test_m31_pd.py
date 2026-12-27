@@ -416,7 +416,7 @@ def test_two_decodes_take_one_landed_write_or_are_refused(
     if tp == 4:
         assert _priced("kv_producer", **prefill) == LANDED
         return
-    with pytest.raises(ValueError, match="1474560, 1781760] B .* 1769472, 2002944] B"):
+    with pytest.raises(ValueError, match="3: 1781760} B by stage .* 3: 2002944} B"):
         _priced("kv_producer", **prefill)
 
 

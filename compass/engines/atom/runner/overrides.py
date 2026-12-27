@@ -2028,9 +2028,9 @@ def publish_planned_transfer(runner: Any) -> None:
     slot a transfer moves beside a request's blocks (`_transferred_slot`),
     the staging row a second write moves after them (`_staging_row_bytes`),
     the state image an lmcache save carries (`_saved_image_bytes`), the
-    draft's part of the entry (`_draft_block_bytes`), the runner's TP width
-    and the width its attention splits KV heads over, at the file
-    `compass_block_file` names, which
+    draft's part of the entry, which a KV builder of its own declares, the
+    runner's TP width and the width its attention splits KV heads over, at
+    the file `compass_block_file` names, which
     `run.runner` gives TP rank 0 of a prefill-decode deployment and of one that
     offloads to an lmcache server: its connector prices a transfer at them, and
     LP lmcache sizes a chunk and an image. A prefill-decode deployment is
@@ -2040,6 +2040,7 @@ def publish_planned_transfer(runner: Any) -> None:
     indexer scores in FP4, whose regions no P/D backend parses
     (`_refuse_fp4_indexer_regions`)."""
     if path := getattr(runner, "compass_block_file", None):
+        from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_entry_bytes
         from compass.engines.atom import run
 
         if run._pd_side(runner.config) is not None:
@@ -2052,20 +2053,11 @@ def publish_planned_transfer(runner: Any) -> None:
         block = plan.entry_bytes[plan.paged_class]
         image = _saved_image_bytes(runner)
         heads = 1 if runner.config.enable_dp_attention else tp
-        draft = _draft_block_bytes(runner)
+        builder = getattr(runner, "draft_kv_builder", None)
+        draft = page_entry_bytes(builder.sub_pool_specs()) if builder else 0
         run.publish_transfer(
             path, block, tp, slot, staging, after_blocks, image, heads, draft
         )
-
-
-def _draft_block_bytes(runner: Any) -> int:
-    """What the runner's draft adds to an entry of the paged class: what a KV
-    builder of its own declares there, 0 for a runner without one, whose draft,
-    if any, runs on another stage or keeps its KV in the target's rows."""
-    from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_entry_bytes
-
-    builder = getattr(runner, "draft_kv_builder", None)
-    return 0 if builder is None else page_entry_bytes(builder.sub_pool_specs())
 
 
 def _saved_image_bytes(runner: Any) -> int:
