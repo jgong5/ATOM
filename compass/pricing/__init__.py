@@ -47,6 +47,8 @@ The pieces, and the rule each exists to make structural rather than customary:
   their backends only when they build one.
 """
 
+from dataclasses import replace
+
 from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import (
     CostTerm,
@@ -92,7 +94,7 @@ def _step_roofline(entry, d):
 
     if callable(d.modules):
         return DeferredStepRoofline(lambda: built(d.modules()))
-    return built(d.modules)
+    return built(d.modules if d.eager else [replace(m, kernels=1) for m in d.modules])
 
 
 def _step_stub(entry, d):

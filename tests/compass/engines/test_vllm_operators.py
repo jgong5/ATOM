@@ -79,6 +79,7 @@ def test_the_costs_come_back_from_launches_priced_at_them():
 def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
     held = dict(zip(Operators.COUNTS, (36, 32, 8, *MI308X)))
     held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
+    held["attention_timed"] = Operators.TIMED
     held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
     held["step_products_s"] = [1e-2]
     # (query, context): a cached prompt, a longer one and three rows of one token.
@@ -152,3 +153,29 @@ def test_a_cards_dies_engines_and_units_are_read_from_kfd(monkeypatch, tmp_path)
     monkeypatch.setattr(node, "KFD", tmp_path)
     monkeypatch.setattr(node, "_nodes", lambda gpus: dict.fromkeys(gpus, 3))
     assert operators.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
+
+
+@pytest.mark.parametrize("kv, size", [(8, 128), (2, 64)])
+def test_a_launch_reads_a_cache_over_the_size_triton_compiles_by(monkeypatch, kv, size):
+    from torch.overrides import TorchFunctionMode
+
+    class Meta(TorchFunctionMode):
+        """Every tensor made is on the meta device, which allocates nothing."""
+
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            at = {"device": "meta"} if "device" in (kwargs or {}) else {}
+            return func(*args, **(kwargs or {}) | at)
+
+    launched = []
+    kernel = NS(context_attention_fwd=lambda *args, **_: launched.append(args))
+    kernels = "vllm.v1.attention.ops.prefix_prefill"
+    monkeypatch.setitem(sys.modules, kernels, kernel)
+    config = {"num_attention_heads": 32, "num_key_value_heads": kv, "head_dim": size}
+    with Meta():
+        operators.attention(config)((((700, 4096), (1, 0)), 0))()
+    keys, values, table = launched[0][5:8]
+    assert keys.shape[1:] == (kv, size // 8, 16, 8)
+    assert values.shape[1:] == (kv, size, 16)
+    assert table.shape == (2, 300)
+    # Triton compiles its loads by whether the storage is within 2**31 - 1 bytes.
+    assert all(c.untyped_storage().nbytes() > 2**31 - 1 for c in (keys, values))

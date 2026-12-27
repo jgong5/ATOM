@@ -6,7 +6,7 @@
 `StepRooflineBackend` prices a step from `Module`s, plain descriptors of one
 rank's modules that `compass.engines.atom.run.modules.walk` reads off the meta build.
 Each module's work comes from its per-rank shapes and the batch (`work`), and
-the module costs one roofline, `max(t0, F / peak, M / BW(M))`, plus the
+the module costs one roofline, `max(kernels t0, F / peak, M / BW(M))`, plus the
 collective it joins; a module whose collective runs inside its own kernel
 (`fused`) takes the collective inside that max instead. The step is the sum
 over modules, device busy time only: host time is the runner's host
@@ -388,6 +388,7 @@ class StepRooflineBackend(CostBackend):
                 f"scale-up domain of {self.domain} devices"
             )
         p = parts(work, self.machine)
+        p["floor"] *= m.kernels
         kernel = max(KERNEL, key=p.get)
         won = [kernel, "comm"] if p[COMM[0]] + p[COMM[1]] else [kernel]
         notes = [s for w in won for f in reads[w] if (s := self._stated(f))]

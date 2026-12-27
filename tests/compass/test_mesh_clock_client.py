@@ -46,11 +46,13 @@ def _relay(endpoint: str, frames: list) -> tuple[str, threading.Thread]:
             dst.shutdown(socket.SHUT_WR)
 
     def accept():
-        with (
-            listener,
-            listener.accept()[0] as router,
-            socket.create_connection((host, int(port))) as clock,
-        ):
+        with listener:
+            router, _ = listener.accept()
+            # Another process may connect first, and close without a byte.
+            while not router.recv(1, socket.MSG_PEEK):
+                router.close()
+                router, _ = listener.accept()
+        with router, socket.create_connection((host, int(port))) as clock:
             up = threading.Thread(target=pump, args=(router, clock, "router"))
             up.start()
             pump(clock, router, "clock")
@@ -105,8 +107,8 @@ def test_the_rust_router_binds_is_granted_and_is_released_a_message():
         out, _ = router.communicate(timeout=1800)
         relay.join(timeout=10)
     finally:
+        server.close()  # first: it ends the `recv` that `traffic.close` waits for
         traffic.close()
-        server.close()
     assert router.returncode == 0, out
     assert replies == [(0.75, {STREAM: [(0, 0.75)]}), (INF, {STREAM: []})]
     assert [(sender, frame.decode()) for sender, frame in frames] == [

@@ -36,7 +36,7 @@ from compass.pricing.step.step_labels import CLOCK
 
 TREE = Path(__file__).resolve().parents[2]
 PLANTED = """\
-import http.server, json, os, resource, subprocess, sys, time
+import http.server, json, os, resource, signal, subprocess, sys, time
 d = os.environ["PLANTED_DIR"]
 when, _, rc = os.environ.get("PLANTED_EXIT", "never:0").partition(":")
 argv, keep = sys.argv[1:], ("HIP_VISIBLE_DEVICES", "PYTHONPATH", "ATOM_COMPASS_RUN")
@@ -60,14 +60,21 @@ if when == "early":
 time.sleep(float(os.environ.get("PLANTED_DELAY", "0")))
 
 class Health(http.server.BaseHTTPRequestHandler):
+    answered = False
+
     def do_GET(self):
         open(d + "/answered", "w").close()
         self.send_response(200)
         self.end_headers()
+        Health.answered = True
 
 port = int(argv[argv.index("--server-port") + 1])
 server = http.server.HTTPServer(("127.0.0.1", port), Health)
-server.handle_request()
+# Another process may connect first, and ask for nothing: one limit on the whole wait.
+signal.alarm(60)
+while not Health.answered:
+    server.handle_request()
+signal.alarm(0)
 if when == "late":
     sys.exit(int(rc))
 server.serve_forever()

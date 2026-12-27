@@ -129,10 +129,11 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
+LongRoPE's rotary embedding costs a launch floor a kernel, or one if torch-compiled.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
-on one MI308X, 32 decodes at 8k context take 0.0077 s where SGLang takes 0.1104 s, and
-an 8k prefill 0.714 s where it takes 2.697 s. Most of the gap is SGLang's attention
+on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and
+an 8k prefill 0.715 s where it takes 2.697 s. Most of the gap is SGLang's attention
 kernels, which run far below the roofline's rates.
 
 On aiter SGLang also runs MLA work that it could skip:
@@ -167,6 +168,8 @@ host work on the lists is not priced. It is too high for a batch whose requests 
 
 Only chat and completion requests are priced. A request to a scoring, rerank or
 embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
+So are a transcription, `/start_profile`, `/stop_profile`, and a `/pause_generation` in
+a mode other than its default, `abort`, which would stop the run's clock.
 So is a control request that the run's traffic did not send, such as a user's
 `/flush_cache`. `/server_info` answers without asking the schedulers, so its
 `internal_states` is empty.

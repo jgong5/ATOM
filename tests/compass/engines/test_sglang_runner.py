@@ -65,6 +65,14 @@ REGISTERED = [
         "around",
     ),
     (M + "tokenizer_control_mixin.TokenizerControlMixin.get_internal_state", "replace"),
+    (M + "tokenizer_control_mixin.TokenizerControlMixin.start_profile", "replace"),
+    (M + "tokenizer_control_mixin.TokenizerControlMixin.stop_profile", "replace"),
+    (
+        "sglang.srt.entrypoints.openai.serving_transcription"
+        + ".OpenAIServingTranscription.create_transcription",
+        "replace",
+    ),
+    (M + "tokenizer_manager.TokenizerManager.pause_generation", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
@@ -644,10 +652,14 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     machine=MACHINE,
+    compiled=False,
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
     on a model whose one layer is a `layer`, served on the attention `backends`."""
-    flags = NS(deterministic=NS(enable_deterministic_inference=deterministic))
+    flags = NS(
+        deterministic=NS(enable_deterministic_inference=deterministic),
+        graph=NS(enable_torch_compile=compiled),
+    )
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
     spec = {"step_roofline": True, "machine": machine} if run else None
@@ -697,6 +709,14 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
     for on, backends in ((False, ("triton", "triton")), (True, ("unified", "triton"))):
         _initialize(runner, monkeypatch, layer=MLA, mla=True, deterministic=on)
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_the_runner_prices_a_compiled_serve_as_not_eager(runner, monkeypatch, compiled):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    _initialize(runner, monkeypatch, layer=MLA, mla=True, compiled=compiled)
+    assert built.call_args.args[1].eager is not compiled
 
 
 @pytest.mark.parametrize(

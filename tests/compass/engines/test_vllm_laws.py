@@ -45,6 +45,7 @@ DEVICE = {
     "provenance": "by hand",
     "operators": {
         **dict.fromkeys(Operators.COUNTS, 1),
+        "attention_timed": Operators.TIMED,
         "attention_s": dict.fromkeys(Operators.COSTS, 0.0) | {"returning_group": 0.1},
         "products_s": [0.005 * rows for rows in range(1, 101)],
         "step_products_s": [0.1, 0.1],
