@@ -34,6 +34,7 @@ WIDE = dict(zip(EAGER_DECODE, (6e-3, 4e-5, 4e-8, 1e-8, 1e-8, 1)))
 #: One layer on a card of four engines, each running an attention group in 10 us.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1) | {"engines": 4},
+    "attention_timed": Operators.TIMED,
     "attention_s": dict.fromkeys(Operators.COSTS, 0)
     | {"launch": 1e-3}
     | dict.fromkeys(("group", "past_end_group", "returning_group"), 1e-5),
@@ -291,6 +292,17 @@ def test_operators_timed_at_another_start_are_refused(serve, moved, message):
     record = serve(4)
     argv = [str(record), "--out", str(record / "laws"), *_operators(record, **moved)]
     with pytest.raises(ValueError, match=message):
+        fit.main(argv)
+
+
+def test_operators_that_do_not_say_how_attention_was_timed_are_refused(serve):
+    record = serve(120)
+    argv = [str(record), "--out", str(record / "laws"), *_operators(record)]
+    told = json.loads((record / "operators.json").read_text())
+    del told["operators"]["attention_timed"]
+    (record / "operators.json").write_text(json.dumps(told))
+    again = "attention_timed is None, .* again with compass.engines.vllm.operators"
+    with pytest.raises(ValueError, match=again):
         fit.main(argv)
 
 

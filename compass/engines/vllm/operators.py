@@ -13,11 +13,12 @@ kernel of the ROCm backend over one prompt of each length of `PROMPTS`, over row
 one token and over the short prompts of `PAST_END`, and the four products of a layer,
 together, at every row count to `--rows`. For the decode steps it launches all the
 products of a step of each row count to `DECODE_ROWS`, by the function vLLM's layers
-call, back to back behind a kernel that outlasts their launch: one layer's alone would
-hold the gaps between its launches. A pass takes each launch once, in an order of its
-own, as some run slow for several launches in a row; a launch's time is its median over
-the passes. One that KFD stops the queues of is dropped and taken again, as is one that
-outlasts the kernel ahead of it.
+call, back to back. They and each attention launch run behind a kernel that outlasts
+their launch, as in a step: on an idle card an attention launch takes up to 0.2 ms
+more, and one layer's products hold the gaps between them. A pass takes each launch
+once, in an order of its own, as some run slow for several launches in a row; a
+launch's time is its median over the passes. One that KFD stops the queues of is
+dropped and taken again, as is one that outlasts the kernel ahead of it.
 
 `FILE` gets the ``operators`` a law holds (`step_linear.Operators`), whose
 attention costs are fitted on those launches (`attention_costs`), the ``key`` of the
@@ -158,7 +159,10 @@ def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable
     from vllm.v1.attention.ops.prefix_prefill import context_attention_fwd
 
     heads, kv = config["num_attention_heads"], config["num_key_value_heads"]
-    size, blocks = config["head_dim"], 9000
+    size = config["head_dim"]
+    # Triton compiles a kernel's loads from a storage of up to 2 GiB another way, and
+    # a serve's KV cache is larger.
+    blocks = 2**31 // (2 * kv * size * BLOCK) + 1
     half = {"device": "cuda", "dtype": torch.bfloat16}
     query = torch.randn(most, heads, size, **half)
     key, value = (torch.randn(most, kv, size, **half) for _ in range(2))
@@ -251,8 +255,10 @@ def main(argv=None) -> None:
         return {k: statistics.median(s) for k, s in timed(*timing).items()}
 
     with torch.inference_mode():
+        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
+        ahead = partial(torch.mm, long, long)
         launch = attention(config)
-        took = median({at: launch(at) for at in LAUNCHES}, ATTENTION_PASSES)
+        took = median({at: launch(at) for at in LAUNCHES}, ATTENTION_PASSES, ahead)
         costs = attention_costs(took, heads, tuple(units.values()))
         print(f"attention costs {json.dumps(costs)}", flush=True)
         product = products(config, args.rows)
@@ -260,8 +266,7 @@ def main(argv=None) -> None:
         by_rows = median(calls, PRODUCT_PASSES)
         step = products(config, DECODE_ROWS, step=True)
         steps = {n: partial(step, n) for n in range(1, DECODE_ROWS + 1)}
-        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
-        decoding = median(steps, DECODE_PASSES, partial(torch.mm, long, long))
+        decoding = median(steps, DECODE_PASSES, ahead)
     measure._quiet(args.gpu, "after the launches")
     key = {
         "engine": "vllm",
@@ -276,6 +281,7 @@ def main(argv=None) -> None:
     }
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
     operators["kv_heads"] = config["num_key_value_heads"]
+    operators["attention_timed"] = Operators.TIMED
     operators["products_s"] = [by_rows[n] for n in calls]
     operators["step_products_s"] = [decoding[n] for n in steps]
     Operators(operators)  # refuses what no law could hold

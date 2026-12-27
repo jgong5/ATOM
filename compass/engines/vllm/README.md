@@ -143,8 +143,24 @@ recorded ones. A step without one takes the last from a decode vector, one for u
 requests and one for more. That vector's fitted terms are the step, its requests, and what
 bounds the one attention launch: the summed context, the busiest engine's, and the
 requests times the longest context, the work groups launched. A law that states no
-`operators` is refused, as is a step of more rows than they were timed at. The three runs
-that make the laws, in the image they are for:
+`operators` is refused, as is a step of more rows than they were timed at.
+
+The attention launches read KV cache tensors of over 2 GiB, as a serve's are. Triton
+compiles the loads from smaller ones another way, and the same launch then takes 3 to 8%
+less. Each is launched behind another kernel, as in a step: on an idle card it takes up to
+0.2 ms more, which `fit` would take out of the cost of a row. Over a step's 36 layers that
+is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` states the
+cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
+have to be timed again.
+
+One layer's products timed alone hold the gaps between their launches, about 2 ms a
+step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
+step of one row. So a decode step's are timed whole. A step with a prompt has too many row
+counts for that. At its thousands of rows the two ways agree within 1%, and the 2 ms are
+the same at any count, so the fit takes them out of the seconds of a step or of a row, by
+the steps it is given.
+
+The three runs that make the laws, in the image they are for:
 
     python -m compass.engines.vllm.record --gpu G --host H --image DIGEST --out DIR -- MODEL ...
     python -m compass.engines.vllm.operators --gpu G --host H --image DIGEST --model MODEL --out FILE
