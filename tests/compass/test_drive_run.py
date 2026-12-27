@@ -38,7 +38,7 @@ IDENTITY = {
 #: A planted server: it writes the record `PLANTED_RECORD` names where the
 #: driver's step record goes, answers ``/health`` once and exits.
 RECORDING = """\
-import http.server, os, shutil, sys
+import http.server, os, shutil, signal, sys
 shutil.copytree(os.environ["PLANTED_RECORD"], os.environ["ATOM_COMPASS_PARITY_RECORD"])
 
 class Health(http.server.BaseHTTPRequestHandler):
@@ -51,11 +51,11 @@ class Health(http.server.BaseHTTPRequestHandler):
 
 port = int(sys.argv[sys.argv.index("--server-port") + 1])
 server = http.server.HTTPServer(("127.0.0.1", port), Health)
-server.timeout = 60
-server.handle_timeout = lambda: sys.exit("no GET in 60 s")
-# Another process may connect first, and ask for nothing.
+# Another process may connect first, and ask for nothing: one limit on the whole wait.
+signal.alarm(60)
 while not Health.answered:
     server.handle_request()
+signal.alarm(0)
 """
 #: `RECORDING`, which first copies the summary `PLANTED_SUMMARY` names as client
 #: run 0's into the out_dir of the run file it is handed.
