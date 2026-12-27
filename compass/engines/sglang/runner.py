@@ -203,6 +203,16 @@ class _NoKV(KVCache):
 
     get_key_buffer = get_value_buffer = get_kv_buffer = set_kv_buffer = _none
 
+    def get_cpu_copy(self, *args, **kwargs):
+        raise RuntimeError(
+            "SGLang retracted a running request, as the decode server's KV pool is "
+            "full, and --disaggregation-decode-retraction-backup cpu_tensor, the "
+            "default on AMD, copies its KV to the host. A simulated run has no KV to "
+            "copy, so it ends here: give the decode server a larger KV pool "
+            "(--max-total-tokens, --mem-fraction-static) or fewer requests at once "
+            "(--max-running-requests)"
+        )
+
     def get_kv_size_bytes(self):
         return 0, 0
 
@@ -255,7 +265,7 @@ class Runner(model_runner.ModelRunner):
             self.kv_cache_dtype,
             self.use_mla_backend,
             (prefill, decode),
-            "gfx95" in self.machine.value("device.arch"),
+            *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
         )
         for m in modules:
             row = sum(m.dims[2:4])

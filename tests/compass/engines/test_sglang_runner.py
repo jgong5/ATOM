@@ -823,6 +823,7 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
 
 def _two_attentions():
     layer = nn.Module()
+    layer.dispatch_attn_forward_method = None
     layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
     layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
     return layer
@@ -925,6 +926,12 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     least = [free / (1 << 30) - (tp - 1) for free in free_bytes(readings)]
     # Only ranks that reduce do it in float32, off by less than 1e-7 of a value.
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
+
+
+def test_a_retraction_that_copies_kv_to_the_host_is_refused(runner):
+    kv = runner._NoKV(8, torch.bfloat16, layers=1, heads=1, head_dim=8)
+    with pytest.raises(RuntimeError, match="retracted.*retraction-backup cpu_tensor"):
+        kv.get_cpu_copy(torch.arange(4), mamba_indices=None, req_pool_index=None)
 
 
 def _req(asked=False, start=-1):

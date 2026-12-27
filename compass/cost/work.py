@@ -362,7 +362,8 @@ class Module:
     every row; `merged` that a `moe`'s experts are sharded over that group
     too; `backends` the attention backends SGLang runs a `latent_attention`'s
     batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference. An unclassified module's `name` says what it is.
+    deterministic inference; `upcast` that they run on a gfx1250 (`_upcast`). An
+    unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     """
 
@@ -391,6 +392,7 @@ class Module:
     pcp: int = 1
     merged: bool = False
     backends: tuple[str, str] = ("triton", "triton")
+    upcast: bool = False
     kernels: int = 1
 
 
@@ -470,7 +472,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "markov":
         return _markov(m, tokens)
     if m.kind == "latent_attention":
-        return _latent_attention(m, view)
+        return _upcast(m, view, _latent_attention(m, view))
     if m.kind == "mla_attention":
         return _mla_attention(m, view)
     if m.kind == "mla_up":
@@ -730,7 +732,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     the layer also has up-projected keys, a batch with a prefill attends those: on
     aiter every such batch, on Triton one with no cached prefix, in bf16, and any
     other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
-    multiplies in bf16, at 16 heads or more.
+    multiplies in bf16, at 16 heads or more; a batch with no cached prefix runs its flash
+    attention, at the rank's own heads over the bf16 keys the model wrote.
     Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
     Triton's, Q is read in bf16 and cast to the cache's format for its products
     with cached entries, except a decode batch's over the rope
@@ -740,7 +743,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     heads, _, latent, rope, *up = m.dims
     rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
-    whole = backend == "triton" and sum_context(rows) == q
+    fresh = sum_context(rows) == q
+    whole = backend == "triton" and fresh
     if whole:
         m = dataclasses.replace(m, act=ACT)
     if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
@@ -763,7 +767,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         return _mla_attention(m, BatchView(rows)) + Work({}, moved)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
-        heads, wide = max(heads, 16), scored * pairs
+        own, wide = q * fresh, scored * pairs
+        heads = heads if fresh else max(heads, 16)
     elif backend == "unified":
         wide = 0
     elif view.prefill:
@@ -776,6 +781,24 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         heads = -(-heads // 16) * 16
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
     return cached + Work({ACT: 2 * heads * wide})
+
+
+def _upcast(m: Module, view: BatchView, work: Work) -> Work:
+    """`work`, of `_latent_attention`, as Triton's kernels multiply on a gfx1250: Q by K
+    in bf16, the weights by V in fp32. Its Lean kernel alone keeps the cache's format:
+    unless deterministic, a decode of 8 rows, compiled or at 4096 tokens a row, runs it.
+    shortcut: SGLang's switches for Lean are not read, until a run sets one."""
+    rows, prefill = view.requests, bool(view.prefill)
+    size = view.graph_rows or len(rows) * (sum_context(rows) >= 4096 * len(rows))
+    lean = not prefill and m.backends[0] != "unified" and size >= 8
+    if not m.upcast or lean or m.backends[not prefill] == "aiter":
+        return work
+    _, _, latent, rope, *up = m.dims
+    fresh = m.backends[0] == "triton" and sum_context(rows) == sum_tokens(rows)
+    keys, values = up[:2] if up and prefill and fresh else (latent, latent)
+    each = sum(work.flops_by_format.values()) / (keys + rope + values)
+    flops = {ACT: each * (keys + rope), "fp32": each * values}
+    return dataclasses.replace(work, flops_by_format=flops)
 
 
 def _kv_transport(m: Module, rows) -> bool:

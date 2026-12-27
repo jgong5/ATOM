@@ -22,7 +22,8 @@ import compass.engines
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module, _work
+from compass.cost.spec.rules import SpecRefusal
+from compass.cost.work import UNCLASSIFIED, Module, _work, price
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -380,6 +381,50 @@ def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
         assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
 
 
+@pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
+def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(cache):
+    layer, latent, up = _up_projected(128, 128, ""), (576, 512), (192, 128)
+    triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
+    a, b = _req("a"), _req("b")
+    few, many, short = (_decode(*[n] * k) for n, k in ((8192, 4), (8192, 32), (99, 32)))
+    mixed = _extend([a, b], [0, 99], [8, 1], decoding=[b])
+    for backends, batch, graphs, pairs, widths in (
+        (triton, few, (), 4 * 8192, latent),
+        (triton, short, (), 32 * 99, latent),
+        (unified, many, (32,), 32 * 8192, latent),
+        (triton, _extend([a], [0], [8]), (), 36, up),
+        (unified, _extend([a], [0], [8]), (), 36, latent),
+        (triton, _extend([a], [92], [8]), (), 8 * 92 + 36, latent),
+        (triton, mixed, (), 36 + 100, latent),
+        # The Lean kernel and aiter's multiply as on another device.
+        (triton, many, (), 0, None),
+        (triton, short, (32,), 0, None),
+        (triton, few, (8,), 0, None),
+        (aiter, few, (), 0, None),
+    ):
+        view, works = project.batch_view(batch, graphs), []
+        for gfx1250 in (False, True):
+            modules = walk.walk(layer, cache, True, backends, gfx1250=gfx1250)
+            [m] = [m for m in modules if m.kind == "latent_attention"]
+            works.append(_work(m, view, 0, 0))
+        other, work = works
+        if widths:
+            keys, values = (2 * 128 * width * pairs for width in widths)
+            assert work.flops_by_format == {"bf16": keys, "fp32": values}
+            work = dataclasses.replace(work, flops_by_format=other.flops_by_format)
+        assert work == other
+
+
+def test_a_gfx1250s_fp32_products_are_refused_by_name():
+    """AMD states a peak of 315 TFLOPS in fp32 for MI455X (amd.com, the product page
+    of Instinct MI455X), but no probe has read the share of it a kernel reaches."""
+    path = Path(__file__).parents[1] / "machines" / "mi455-b0.json"
+    machine = MachineSpec.from_mapping(json.loads(path.read_text()))
+    m = Module("", "latent_attention", (128, 1, 512, 64), "fp8", upcast=True)
+    with pytest.raises(SpecRefusal, match="device.compute.fp32_flops"):
+        price(_work(m, project.batch_view(_decode(8192)), 0, 0), machine)
+
+
 #: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.
 UP, LATENT = 192 + 128, 2 * 512 + 64
 BOTH = {"fp8", "bf16"}
@@ -401,6 +446,7 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
     backends, gfx95, fresh, cached, decode
 ):
     layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    layer.dispatch_attn_forward_method = None
     q = {"tp_q_head_num": 128, "sliding_window_size": -1}
     mqa = {"tp_k_head_num": 1, "head_dim": 576, "v_head_dim": 512}
     mha = {"tp_k_head_num": 128, "head_dim": 192, "v_head_dim": 128}
@@ -538,10 +584,25 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(triton, view, 10, 0).bytes == size
 
 
-def test_triton_prefills_sarvams_cached_prefix_on_the_latent_kernel():
+@pytest.mark.parametrize(
+    ("backend", "cached", "ran", "read"),
+    [("triton", 0, 12, 0), ("triton", 6144, 12, 6144)]
+    + [("aiter", 0, 12, 0), ("aiter", 6144, 16, 8192)],
+)
+def test_sarvam_prefills_on_the_latent_kernel(backend, cached, ran, read):
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
-    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
-    assert (kernel.act, up.whole) == ("bf16", False)
+    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
+    view = project.batch_view(_extend([_req("a")], [cached], [2048]))
+    work, pairs = _work(kernel, view, 2048, 0), 2048 * cached + 2048 * 2049 // 2
+    fp8 = 2 * ran * LATENT * 2048 * cached * (backend == "triton")
+    flops = {"fp8": fp8, "bf16": 2 * ran * LATENT * pairs - fp8}
+    assert {"fp8": 0} | work.flops_by_format == flops
+    # Q, the output and the keys not read from the cache are in bf16.
+    keys = 2 * (cached + 2048 - read) + read
+    assert work.bytes == 2 * 2048 * ran * (576 + 512) + keys * 576
+    # The projection is over the new tokens alone.
+    flops = _work(up, view, 2048, 0).flops_by_format
+    assert flops == {"bf16": 2 * 2048 * 12 * 256 * 512}
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
