@@ -1096,22 +1096,22 @@ def _watch_simulated_tp(tree_root):
     The sentinel records every call, with the ATOM frames that made it, and
     does not call through: a run in which it fires produces a record naming
     the site rather than a number nobody can check. Both bindings are taken,
-    because `model_runner` imports the name rather than the module.
+    because `model_setup` imports the name rather than the module.
 
     **It is a forward guard, not an observation about ATOM at TP2 today.**
-    ATOM calls `apply_simulated_tp` from one place,
-    `ModelRunner._setup_device_and_distributed`, and `_build_runner` overrides
-    that method, so no capture can reach the call and the list is empty by
+    ATOM calls `apply_simulated_tp` from one place, `model_setup`'s
+    `init_model_env`. A runner reaches it only through a method `_build_runner`
+    overrides, so no capture can reach the call and the list is empty by
     construction. Replacing the sentinel's body with `raise SystemExit` leaves
     every test that runs a capture passing, and fails the one that calls both
     bindings directly. It fires only if ATOM comes to call the function
     from a path this capture does execute. That ATOM has one call site, and
-    that it is the overridden method, is held by a scan of ATOM's source in
+    that a runner reaches it so, is held by a scan of ATOM's source in
     `test_apply_simulated_tp_is_called_only_where_the_capture_does_not_go`, so
     a second caller fails there even where the sentinel cannot see it.
     """
     from atom.distributed import simulated_tp
-    from atom.model_engine import model_runner
+    from atom.model_engine import model_setup
 
     calls = []
 
@@ -1119,7 +1119,7 @@ def _watch_simulated_tp(tree_root):
         calls.append({"frames": _atom_frames(tree_root)})
 
     simulated_tp.apply_simulated_tp = sentinel
-    model_runner.apply_simulated_tp = sentinel
+    model_setup.apply_simulated_tp = sentinel
     return calls
 
 
@@ -2321,7 +2321,7 @@ def test_the_width_is_the_group_s_and_nothing_simulated_it():
     `apply_simulated_tp_calls` is the other half, and **it is a forward guard,
     not an observation about ATOM at TP2 today.** ATOM's one call site -- held
     by the source scan in the next test -- is in
-    `ModelRunner._setup_device_and_distributed`, which `_build_runner`
+    `init_model_env`, reached through a method `_build_runner`
     overrides, so the list cannot be anything but empty: a sentinel whose body
     is `raise SystemExit` leaves this test passing. It earns its place against
     the future -- an ATOM that calls the function from a path the capture does
@@ -2399,8 +2399,8 @@ def test_a_call_through_either_binding_reaches_the_sentinel():
         "    capture._declare_arch(tmpdir)\n"
         "    calls = capture._watch_simulated_tp(pathlib.Path(sys.argv[2]))\n"
         "    from atom.distributed import simulated_tp\n"
-        "    from atom.model_engine import model_runner\n"
-        "    model_runner.apply_simulated_tp(None)\n"
+        "    from atom.model_engine import model_setup\n"
+        "    model_setup.apply_simulated_tp(None)\n"
         "    simulated_tp.apply_simulated_tp(None)\n"
         "from atom import __file__ as atom_file\n"
         "assert pathlib.Path(atom_file).resolve() == pathlib.Path(sys.argv[3]), atom_file\n"
