@@ -1599,7 +1599,7 @@ class StoreShell:
         )
 
         k, req, rank = copy.rank, copy.req, self._ranks[copy.rank]
-        logger.info(
+        logger.debug(
             "compass: %s %s of %s, %d chunks: queued at %r, from %r to %r, %r s "
             "on the stream, rank %d",
             ENTRY,

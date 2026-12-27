@@ -499,6 +499,21 @@ from compass.pricing.step.tokenizer import served as served_tokenizer
 # which another engine's process imports to price a step law.
 logging.getLogger("compass").parent = logging.getLogger("atom")
 
+#: How the ATOM info records a simulated run's processes drop open: one per
+#: prefill batch (`Scheduler._build_prefill_batch`) and, under ``OFFLOAD_PROFILE``,
+#: one per offload save (the Mooncake Store worker's `_do_save_req`, run from the
+#: Store shell's lanes). An engine's clock owner writes each while the authority
+#: waits on it, and nothing reads them from a simulated run; a real run keeps them.
+DROPPED_RECORDS = ("Scheduled prefill batch:", "[OFFLOAD-SAVE-PROF]")
+
+
+def keeps_record(record: logging.LogRecord) -> bool:
+    """ATOM's logger's filter in a simulated run: False for a record
+    `DROPPED_RECORDS` opens, so no handler formats or writes it."""
+    msg = record.msg
+    return not (isinstance(msg, str) and msg.startswith(DROPPED_RECORDS))
+
+
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
 NOW_ENV, NOW_FILE = "ATOM_COMPASS_NOW", "now-{}.bin"
@@ -1081,6 +1096,9 @@ def rare_full_gc(run: dict | None) -> None:
 
 if os.environ.get(ENV):
     rare_full_gc(json.loads(Path(os.environ[ENV]).read_text()))
+    # Each engine process the run spawns, which writes both records; the API
+    # server, which names the run file after this import, writes neither.
+    logging.getLogger("atom").addFilter(keeps_record)
 
 
 def spec() -> dict | None:
