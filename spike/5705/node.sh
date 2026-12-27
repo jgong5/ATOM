@@ -4,8 +4,8 @@
 # to the lease's OS CPUs (R/cpus, written by stage). The arms: H, this head (the tip plus spike/5705/), and B, H with
 # #5703's 9527c3c3b reverted. Run RUN has its own directory R=$NV/r5705/<head>.RUN and container xingjche_5705_RUN, so
 # a second run never touches a first one's outputs. #5809's inputs on this node's NVMe are read, never written: in/
-# (the record's data, the traces), hvenv/ (the client's Python), out.c9c8c9dbf3/warm (the filled token store); its
-# build/target is the router build's cache. A step exits non-zero when any part of it fails. Steps, in order:
+# (the record's data, the traces), hvenv/ (the client's Python), out/warm (the token store #5809's fill filled, out/
+# holding the run whose laws_tip.env names the laws); its build/target is the router build's cache. A step exits non-zero when any part of it fails. Steps, in order:
 #   stage CPUS     R made: both trees, the laws store #5809's laws_tip.env names (copied, its four tokens checked),
 #                  CT started, each tree's `import atom` printed
 #   router         atomesh built in H's atom/mesh, to R/atomesh (B differs from H in compass/ and tests/ only)
@@ -17,7 +17,7 @@ set -u
 STEP=${1:?step} RUN=${2:?run}
 SRC=$(cd "$(dirname "$0")/../.." && pwd) && HEAD=$(git -C "$SRC" rev-parse --short=10 HEAD) || exit 1
 NV=/media/NVME/var/tmp/$USER/k768 CT=xingjche_5705_$RUN IMG=docker.io/rocm/atom-dev:nightly_202612151512
-R=$NV/r5705/$HEAD.$RUN RC=/k768/r5705/$HEAD.$RUN WARM=$NV/out.c9c8c9dbf3/warm LAWS=$HOME/agent_team/k768/out/c9c8c9dbf3
+R=$NV/r5705/$HEAD.$RUN RC=/k768/r5705/$HEAD.$RUN WARM=$NV/out/warm LAWS=$HOME/agent_team/k768/out/c9c8c9dbf3
 TOKENS="STEP_P=419b56cb0307 HOST_P=e3a2d2ef2948 STEP_D=145f62603aff HOST_D=f3cf1e4ce51f"
 TRACES=/share_nfs/models/datasets--semianalysisai--cc-traces-weka-062126/snapshots/23f152f6f0f9399a85901b89a6458def0ef16729/traces.jsonl
 D=/share_nfs/xingjche/c512opt B=/share_nfs/xingjche/x8p16d/b5/dsv41speed/bin M=/models/deepseek-ai/DeepSeek-V4.1-Flash-1017
@@ -31,7 +31,7 @@ cell() {  # TAG ARM CPUS TOKEN_IDS: one cell.sh in CT at ARM's tree, pinned to C
 case $STEP in
 stage)
   [ -e $R ] && { echo "stage: $R exists"; exit 1; }
-  [ -d $WARM ] && [ -d $NV/in/c512opt ] && [ -s $NV/in/traces.jsonl ] && [ -x $NV/hvenv/bin/python ] \
+  grep -qx "$TOKENS" $NV/out/laws_tip.env && [ -d $WARM ] && [ -d $NV/in/c512opt ] && [ -s $NV/in/traces.jsonl ] && [ -x $NV/hvenv/bin/python ] \
     || { echo "stage: #5809's inputs are not on this node"; exit 1; }
   mkdir -p $R/cells $NV/empty_kfd && echo "${3:?cpus}" > $R/cpus && taskset -cp "$3" $$ > /dev/null || exit 1
   for a in H B; do
