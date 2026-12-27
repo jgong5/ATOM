@@ -21,11 +21,21 @@ import logging
 import math
 import random
 import statistics
+import weakref
 from types import SimpleNamespace
 
 import pytest
+import test_pp_stage_laws
 from test_host_device_recurrence import streak  # noqa: F401
-from test_m31_kv_serve import BASE, ENVS, doc, done_at, stage
+from test_m31_kv_serve import (
+    BASE,
+    ENVS,
+    doc,
+    done_at,
+    law_file,
+    served,  # noqa: F401
+    stage,
+)
 from test_m31_pp import LAWS, TERM
 from test_parity_record import _config, _Runner
 
@@ -40,8 +50,15 @@ from compass.engines.atom.drive import bundle
 from compass.engines.atom.kv import connector, stage_stream
 from compass.engines.atom.kv.contention import KINDS, LAUNCH_RUN, SEED_ENV, Contention
 from compass.engines.atom.kv.helper_host import HELPER_HOST, SIZES, HelperHost
-from compass.engines.atom.kv.transfer import CallLaw, PSLaw, first_done
-from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.kv.transfer import (
+    CALL_GAP,
+    CALL_LAW,
+    CALL_NIC_PS,
+    CallLaw,
+    PSLaw,
+    first_done,
+)
+from compass.engines.atom.runner.overrides import LAUNCH_POOL, HostDeviceRecurrence
 from compass.engines.atom.topology import single_engine_table
 
 INF = math.inf
@@ -646,3 +663,33 @@ def test_a_run_hands_the_law_to_a_prefill_stage_and_the_call_to_its_forward(
         manager.call_func("forward", batch)
     assert batch.compass_launch_run == (pytest.approx((0.992, 0.995)), (0, 0))
     assert st._workers is manager
+
+
+def test_a_serving_stage_s_scheduler_is_built_with_the_law(clean, tmp_path, request):
+    """Stage 1 of `test_m31_kv_serve`'s three, as ATOM's factory builds it from the
+    variables, each law in one file."""
+    three = {"W_launch": {kind: [0.02] * 3 for kind in KINDS}, "gap_s": 3 * [[0.1, 1]]}
+    path = law_file(tmp_path, helper_host=doc(), **document(**three))
+    on = (connector.SEND_POOL, connector.SERIAL_SLOTS, stage_stream.LAUNCHED_ENV)
+    on += (CALL_GAP, CALL_NIC_PS, HELPER_HOST, connector.NOTICE_AT_DONE)
+    for name in (*on, connector.HOST_LAUNCH_POOL):
+        clean.setenv(name, "1")
+    for name in (CALL_LAW, LAUNCH_RUN):
+        clean.setenv(name, path)
+    clean.setattr(connector, "_SERVING", weakref.WeakSet())
+    clean.setattr(connector, "_PRICE_HOOKED", [])
+    clean.setattr(stage_stream, "PRICE_HOOKS", [])
+    st = request.getfixturevalue("served").mid
+    assert st._nic.contention == Contention.load(path, 1, 3)
+    assert stage_stream.PRICE_HOOKS[1:] == [connector._launch_priced]
+
+
+def test_a_run_s_runner_prices_a_stage_s_launches_by_the_law(clean, law_at, tmp_path):
+    kv = {"kv_connector": "compass", "kv_role": "kv_producer"}
+    built = functools.partial(test_pp_stage_laws.deployment, kv_transfer_config=kv)
+    clean.setattr(test_pp_stage_laws, "deployment", built)
+    clean.setenv(connector.HOST_LAUNCH_POOL, "1")
+    clean.setenv(LAUNCH_RUN, law_at())
+    host = {"stages": [p | {LAUNCH_POOL: TERM} for p in test_pp_stage_laws.HOST_PARTS]}
+    r = test_pp_stage_laws._installed(clean, tmp_path, 1, host=host)
+    assert r.compass_host.launch_run == Contention.load(law_at(), 1, 2)
