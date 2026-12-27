@@ -19,6 +19,8 @@ import torch
 from torch import nn
 
 import compass.engines
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
@@ -142,15 +144,29 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
     ]
 
 
-def test_a_longrope_table_is_the_plain_rotary_embeddings_work():
+@pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
+def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     LongRoPE = _cls(
         L + "rotary_embedding.phi3_long_rope_scaled_rope"
         ".Phi3LongRoPEScaledRotaryEmbedding"
     )
     tree = _qwen3_8b()
     for layer in tree.model.layers:
-        layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
-    assert walk.walk(tree) == walk.walk(_qwen3_8b())
+        rope = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=offsets)
+        layer.self_attn.rotary_emb = rope
+    decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+    before = _terms(StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b())), decode)
+
+    def built(eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    after = built(eager=True)
+    assert built(eager=False) == before
+    floor = 2 * MACHINE.value("device.kernel_floor_s")
+    assert before.pop("roofline.rotary") == pytest.approx(floor)
+    assert after.pop("roofline.rotary") == pytest.approx(kernels * floor)
+    assert after == before
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():

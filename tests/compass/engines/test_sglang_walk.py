@@ -149,14 +149,22 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
     ]
 
 
-def test_a_longrope_table_is_the_plain_rotary_embeddings_work():
+def test_an_eager_longrope_is_priced_a_floor_a_kernel():
     LongRoPE = _cls(
         L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
     )
     tree = _qwen3_8b()
     for layer in tree.model.layers:
         layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
-    assert walk.walk(tree, torch.bfloat16) == walk.walk(_qwen3_8b(), torch.bfloat16)
+    plain = walk.walk(_qwen3_8b(), torch.bfloat16)
+    eager = walk.walk(tree, torch.bfloat16)
+    decode = project.batch_view(_decode(512))
+    before = _terms(StepRooflineBackend(MACHINE, plain), decode)
+    after = _terms(StepRooflineBackend(MACHINE, eager), decode)
+    floor = 2 * MACHINE.value("device.kernel_floor_s")
+    assert before.pop("roofline.rotary") == pytest.approx(floor)
+    assert after.pop("roofline.rotary") == pytest.approx(22 * floor)
+    assert after == before
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():

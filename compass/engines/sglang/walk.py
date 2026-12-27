@@ -19,10 +19,13 @@ TYPES = engines.LayerTypes(
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
     # LongRoPE's class is no subclass of the plain one. It too reads one table row a
     # token, of the long or the short table, whose scale the build multiplied in.
-    rotary=(
-        LAYERS + "rotary_embedding.base.RotaryEmbedding",
-        LAYERS + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding",
-    ),
+    # Its kernels are gt, any, float, full_like, mul, long and add on the positions,
+    # index_select, 2 repeat, and for each of Q and K 2 mul, neg, add and 2 cat.
+    rotary={
+        LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
+        LAYERS + "rotary_embedding.rope_variant"
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22,
+    },
     attention=LAYERS + "radix_attention.RadixAttention",
     acts=(LAYERS + "activation.SiluAndMul",),
     # The logits processor samples from the LM head's output (the LM head is

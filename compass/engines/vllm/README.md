@@ -80,6 +80,7 @@ size of the graph vLLM would replay: `project.batch_view` pads it as
 graph holds runs at its own. vLLM runs the LM head outside the graph, so it is priced
 on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
+LongRoPE's rotary embedding costs a launch floor a kernel under `--enforce-eager`, else one.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
