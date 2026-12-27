@@ -301,8 +301,8 @@ named alone reads the earlier ones' there:
   step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
   term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode and a
-  whole decode by their tokens, and a streamed answer's detokenization per token. Each call
-  is alone, an encode or a whole decode on vLLM's own pool of tokenizer copies, on the text
+  whole decode by their tokens, a streamed answer's detokenization per token, and vLLM's own
+  hash of a prompt's blocks, of the size the law's key states, by its tokens. Each call is alone, an encode or a whole decode on vLLM's own pool of tokenizer copies, on the text
   aiperf makes cc-traces' prompts of, for another text's tokens take another time each. It
   prints the term's error at each length from 500 to 216,000 tokens. Run it again after
   `fit`, which writes `OUT/laws` anew;
@@ -322,24 +322,42 @@ The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, whic
 both sides are inside the same turn, for percentiles over different turns do not compare. A
 turn still running 30 s later is cancelled, and the run fails.
 
-**The laws meet the bar on one MI308X card, for one request at a time.** They were fitted to one
-recording, and one simulated run under them was compared with three real serves of seven turns
-of #5874's conversation:
+**The 10% bar is not met.** TPOT p90 is past it on five of the nine real serves below, and
+[#6315](https://github.com/jgong5/ATOM/issues/6315) owns closing it. Each serve ran the same seven
+turns of #5874's conversation, one request at a time, on the MI308X card of the one recording the
+laws were fitted to. Each error is the simulated run's, before and after the run charged `W_post`
+and the prompt's block hash ([#6225](https://github.com/jgong5/ATOM/issues/6225)). Requests/s and
+output tokens/s read the same. The last column is the real serve's time outside steps less the run's:
 
-| Serve | TTFT p90 | TPOT p90 | requests/s | output tokens/s | one-request decode steps, mean |
-|---|---|---|---|---|---|
-| 1 | -0.2% | -0.8% | -0.6% | -0.6% | +4.0% |
-| 2 | -0.2% | -1.3% | +0.2% | +0.2% | +2.4% |
-| 3 | -0.1% | +1.8% | -1.0% | -1.0% | +5.0% |
+| Serve | TTFT p90 | TPOT p90 | Both throughputs | Outside steps, ms |
+|---|---|---|---|---|
+| 1 | -0.2% → -0.1% | -0.8% → +0.0% | -0.6% → -1.0% | 1090 → 598 |
+| 2 | -0.2% → -0.2% | -1.3% → -0.4% | +0.2% → -0.3% | 1196 → 704 |
+| 3 | -0.1% → +0.0% | +1.8% → +2.7% | -1.0% → -1.5% | 957 → 465 |
+| 4, its parts stamped | +0.2% → +0.3% | +11.1% → **+12.2%** | -4.7% → -5.2% | 774 → 282 |
+| 5, as 4 with no stamps | +0.1% → +0.2% | +9.9% → **+10.9%** | -4.4% → -4.9% | 636 → 144 |
+| 6, held on the card's NUMA node | +0.1% → +0.2% | +12.5% → **+13.5%** | -5.6% → -6.1% | 696 → 204 |
+| 7, its memory on the other node | -0.1% → -0.0% | +13.5% → **+14.5%** | -5.5% → -6.0% | 851 → 359 |
+| 8, every CPU sampled | +0.1% → +0.2% | +3.1% → +4.0% | -3.5% → -4.0% | 943 → 451 |
+| 9, no other job's bursts | +0.1% → +0.2% | +19.9% → **+21.0%** | -7.7% → -8.1% | 424 → -68 |
+
+What the seven turns spend outside steps:
+
+- `W_post`, 0.2 ms a step and 0.41 s in all, and the block hash, 12 to 14 ms at 64,000 to 72,000
+  tokens and 0.08 s in all, are charged. Neither price is fitted to a serve of the table.
+- The rest of the engine core's loop, about 0.14 ms a step, is not
+  ([#6340](https://github.com/jgong5/ATOM/issues/6340)).
+- Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn of three of serves
+  4 to 9; a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn; and 70 ms of serve 7,
+  a stall its own instrument made.
 
 What the comparison leaves open:
 
-- The real decode step moves from one serve to the next. Two serves on the same card, 9 and
-  11 hours earlier, took 5 to 9% less time for it: against the same run their TPOT p90
-  reads +5.0% and +8.6%.
-- Two errors partly cancel. The run spends 1.0 to 2.1 s more than the real serve inside the steps
-  both ran, and 1.0 to 1.2 s less outside steps
-  ([#6225](https://github.com/jgong5/ATOM/issues/6225)).
+- The laws hold for the host state they were recorded in. They price a one-request step's launch
+  at 21.96 ms, and serve 9 took 18.01 ms a step. That is what puts TPOT p90 past the bar, and
+  the time not charged outside steps hides part of it.
+- Two more serves on the same card, 9 and 11 hours before serve 1, read +5.0% and +8.6% on TPOT
+  p90 before the two charges.
 - No real serve tests the step law's vector for decode steps of 6 and more requests.
 
 ## `engine_tests.sh`

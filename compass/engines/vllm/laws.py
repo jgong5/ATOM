@@ -175,12 +175,12 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
 
 
 def charge(
-    read_end: float, W_launch: float, D: float, W_post: float, end_before: float
-) -> tuple[float, float, float]:
-    """A step's launch end, its end and when its output is handed over. Its KV
-    reads end at `read_end`, its launch where it reads none; the device runs it
-    for `D` once the step before ended, at `end_before`, and it cannot end before
-    its last kernel is launched."""
+    read_end: float, W_launch: float, D: float, end_before: float
+) -> tuple[float, float]:
+    """A step's launch end and its end. Its KV reads end at `read_end`, its launch
+    where it reads none; the device runs it for `D` once the step before ended, at
+    `end_before`, and it cannot end before its last kernel is launched. Its
+    `W_post` starts when the engine core takes its output, later than its end
+    where the next step's launch holds the engine core."""
     launch_end = read_end + W_launch
-    end = max(max(read_end, end_before) + D, launch_end)
-    return launch_end, end, end + W_post
+    return launch_end, max(max(read_end, end_before) + D, launch_end)
