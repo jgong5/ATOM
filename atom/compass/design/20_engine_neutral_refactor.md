@@ -1038,9 +1038,10 @@ after that launches straight from the wait for the held step, as no step of a pl
 does, and is slower for it.
 
 Free steps also keep vLLM's own elapsed time (`IterationTimer`), which checks the two laws
-together. The serve runs concurrency 1, 2, 4, 8 and 16, each with 16 sessions of two turns.
+together. The serve runs concurrency 1, 2, 4, 8 and 16, each with 22 sessions of two turns.
 The first turns' prompts are 500, 8,000, 24,000 and 72,000 tokens in rotation, a second
-turn's is its first with 1,000 tokens more, and every answer is 300 tokens. So it holds
+turn's is its first with 1,000 tokens more, and every answer is 300 tokens. Batches of 2 to
+32 requests follow, of long and short contexts. So it holds
 prefill, decode and mixed steps, prefill behind a cached prefix, and decode steps on both
 sides of 5 rows. Its lengths enclose #5874's serve, whose first prompt had 660 tokens and
 whose longest context reached 68,309.
@@ -1214,12 +1215,13 @@ prices in one run.
 | V3 | Samples from V1's record, the host law's fit on them, and the node and cards in both laws | `compass/engines/vllm/fit.py`, `compass/pricing/step/step_linear_fit.py`, `tests/compass/engines/test_vllm_fit.py` | 235 / 120 | V1, V2 |
 | V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, each step's batch logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py`, `tests/compass/sync_sites.json` | 160 / 160 | V1, V2 |
 | V5, the scripts (#6196) | What records a serve, fits both laws, compares them with a real serve under the node warning, the PTL check and the bar, and splits the gap | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,mvp_serve.sh,README.md}` | 590 / 0 | V3, V4, #5887 |
-| V5, the laws (#5988) | The recording serve and the real serves on one MI308X card, both laws fitted, the comparison and the gap split again, held to the bar | `scripts/compass/acceptance/README.md` | 15 / 0 | #6196, #6190 |
+| V5, the laws (#5988) | The recording serve and the real serves on one MI308X card, both laws fitted, the comparison and the gap split again, held to the bar | `scripts/compass/acceptance/{README.md,vllm_laws.py}` | 20 / 0 | #6196, #6190, #6191, #6128 |
 
-V5 takes the recording serve, then `mvp_compare.sh`'s real serve of #5874's conversation, on
-one card of one node, one after the other, both with #5874's server flags. #5874's own real
-serve is not compared with the laws. `vllm_laws.sh` runs the whole, `vllm_laws.py` sends the
-recording serve's requests and splits the gap, and `mvp.sh` takes the laws into its run file.
+V5 takes the recording serve, then three real serves of #5874's conversation by
+`mvp_compare.sh`, each against one simulated run. All four run on one card of one node, one
+after the other, with #5874's server flags. #5874's own real serve is not compared with the
+laws. `vllm_laws.sh` runs the whole, `vllm_laws.py` sends the recording serve's requests and
+splits the gap, and `mvp.sh` takes the laws into its run file.
 `warm`, `warmed` and `waited` move from `mvp_compare.sh`'s embedded script to `mvp_serve.sh`,
 so that `vllm_laws.sh` warms its serve by the same code.
 
@@ -1236,7 +1238,7 @@ and #5988 closes, when they meet the bar below and, from these serves:
   matched steps, different batches, and time outside steps, which sum to it.
 
 TTFT p90, TPOT p90 and both throughput rows of `mvp_compare.sh` each have a bar, 10% of the
-real serve ([Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8082982132)).
+real serve, on each of the three ([Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8082982132)).
 The three rows of the split have none. They are #5874's with its first two
 joined, since separating kernels from launch takes a profiled serve, and with its last three
 joined as time outside steps.
