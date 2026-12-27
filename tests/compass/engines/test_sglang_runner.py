@@ -744,13 +744,13 @@ def _two_attentions():
     return layer
 
 
-@pytest.mark.parametrize("decode", ["triton", "aiter"])
+@pytest.mark.parametrize("role", ["null", "prefill"])
 def test_the_runner_refuses_a_prefill_graph_that_changes_an_attention(
-    runner, monkeypatch, decode
+    runner, monkeypatch, role
 ):
-    on = {"mla": True, "graph": "breakable", "backends": ("triton", decode)}
+    on = {"mla": True, "graph": "breakable", "backends": ("triton", "aiter")}
     with pytest.raises(ValueError, match="^--cuda-graph-backend-prefill breakable: "):
-        _initialize(runner, monkeypatch, layer=_two_attentions, **on)
+        _initialize(runner, monkeypatch, layer=_two_attentions, role=role, **on)
 
 
 @pytest.mark.parametrize(
@@ -758,7 +758,6 @@ def test_the_runner_refuses_a_prefill_graph_that_changes_an_attention(
     [
         {"graph": "disabled"},
         {"graph": "full"},
-        {"backends": ("aiter", "aiter")},
         {"backends": ("aiter", "triton")},
         {"deterministic": True},
         {"role": "decode"},

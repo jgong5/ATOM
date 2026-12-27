@@ -329,7 +329,7 @@ def check_server(run: dict, server_args) -> None:
     detokenizers = get_serving().detokenizer_worker_num
     receives = get_schedule().scheduler_recv_interval
     polls = get_disagg().disaggregation_decode_polling_interval
-    # Any dense TP size but None gathers the batch over the TP ranks.
+    # 1 lays dense layers out by rows; the TP size pads each batch to a multiple of it.
     dense = p.moe_dense_tp_size
     # The last two count passes, and an idle scheduler makes none until an event.
     for flag, value, on in (

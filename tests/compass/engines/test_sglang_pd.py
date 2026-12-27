@@ -826,7 +826,7 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
     [
         (PD, {}, []),
         (PD, {"disaggregation_mode": "decode"}, []),
-        (PD, {"moe_dense_tp_size": 1}, []),  # at TP1 it gathers nothing
+        (PD, {"moe_dense_tp_size": 1}, []),
         (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
         (
             PD | LOADS,
