@@ -125,13 +125,15 @@ def _until(cond) -> None:
         time.sleep(0.001)
 
 
-def _traffic(run, stamps: queue.Queue, before_ner, n=1) -> threading.Thread:
-    """The traffic LP: stamps `n` requests at 0, then `before_ner()`, then idles."""
+def _traffic(run, stamps, before_ner, n=1, gap=0.0) -> threading.Thread:
+    """The traffic LP: stamps `n` requests `gap` seconds apart from 0, then
+    `before_ner()`, then idles."""
 
     def body():
         rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
         rt.start_run()
-        for _ in range(n):
+        for i in range(n):
+            rt.advance_to(i * gap)
             stamps.put(rt.stamp_send(HTTP))
         before_ner()
         rt.next_event(INF)
@@ -1067,18 +1069,7 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
     reads ``http.disconnect`` at the cancel's arrival, and the cancel reaches
     no app: it is answered 204."""
     stamps = queue.Queue()
-
-    def traffic():
-        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
-        rt.start_run()
-        stamps.put(rt.stamp_send(HTTP))
-        rt.advance_to(1.0)
-        stamps.put(rt.stamp_send(HTTP))
-        rt.next_event(INF)
-        rt.close()
-
-    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
-    thread.start()
+    traffic = _traffic(run, stamps, before_ner=lambda: None, n=2, gap=1.0)
     arrival, seq = TABLE.lookahead(HTTP), 0
     cancel_at, cancel = 1.0 + arrival, 1
     loop = CompassEventLoop()
@@ -1113,7 +1104,7 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
         loop.run_until_complete(go())
         loop.run_forever()
     finally:
-        thread.join(10)
+        traffic.join(10)
     loop.close()
     assert [stamps.get(timeout=10) for _ in range(2)] == [
         (arrival, seq),
@@ -1124,6 +1115,38 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
         {"type": "http.response.start", "status": 204},
         {"type": "http.response.body", "body": b""},
     ]
+
+
+def test_a_stamped_abort_ends_its_running_request_at_the_abort_s_arrival(run):
+    """The abort is on the wire with the request it names, and is stamped a
+    second later. The channel serving that request hands the abort to the app
+    at the abort's arrival, and the request ends then."""
+    traffic = _traffic(run, queue.Queue(), before_ner=lambda: None, n=2, gap=1.0)
+    loop, aborted, ended = CompassEventLoop(), asyncio.Event(), []
+
+    async def app(scope, receive, send):
+        if scope["path"] == "/abort_request":
+            return aborted.set()
+        await aborted.wait()
+        ended.append(loop.time())
+
+    channel = HttpChannel(app, _stamp)
+
+    def ask(seq, path):
+        stamp = b"%r %d" % (seq + TABLE.lookahead(HTTP), seq)
+        scope = {"type": "http", "path": path, "headers": [(b"x-test-stamp", stamp)]}
+        return channel(scope, _no_body, None)
+
+    async def go():
+        await asyncio.gather(ask(0, "/v1/completions"), ask(1, "/abort_request"))
+
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        traffic.join(10)
+    loop.close()
+    assert ended == [1.0 + TABLE.lookahead(HTTP)]
 
 
 def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_socket():
