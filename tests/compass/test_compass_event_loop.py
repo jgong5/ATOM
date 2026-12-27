@@ -308,6 +308,8 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
         "/get_weights_by_name",
         "/start_profile",
         "/update_weights_from_disk",
+        "PUT /hicache/storage-backend",
+        "DELETE /hicache/storage-backend",
     ],
 )
 def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoint(
@@ -316,7 +318,10 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
     """While a stamped completion is released and unread, an unstamped one and
     an unstamped ``/health`` arrive. The completion is answered 400 by name and
     reaches no app; ``/health`` and the stamped completion are served; the
-    stamped one's 200 is no refusal, so it is not stamped."""
+    stamped one's 200 is no refusal, so it is not stamped. A route refused for one
+    method is served an unstamped GET in ``/health``'s place."""
+    method, _, path = path.rpartition(" ")
+    free, method = path if method else "/health", method or "POST"
     stamps, served, got = queue.Queue(), [], {}
 
     async def app(scope, receive, send):
@@ -355,10 +360,10 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
 
     def client():
         _until(lambda: server.started and released())
-        got["unstamped"] = ask("POST", path, {})
-        got["health"] = ask("GET", "/health", {})
+        got["unstamped"] = ask(method, path, {})
+        got["free"] = ask("GET", free, {})
         stamp = carriers.tracestate_with(None, arrival, seq)
-        got["stamped"] = ask("POST", path, {"tracestate": stamp})
+        got["stamped"] = ask(method, path, {"tracestate": stamp})
 
     thread = threading.Thread(target=client, name="client", daemon=True)
     thread.start()
@@ -367,12 +372,12 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
     finally:
         thread.join(10)
         traffic.join(10)
-    assert served == ["/health", path]
-    assert run.rt.refusals == [f"http:unstamped POST {path}"]
-    assert got["health"] == got["stamped"] == (200, b"ok")
+    assert served == [free, path]
+    assert run.rt.refusals == [f"http:unstamped {method} {path}"]
+    assert got["free"] == got["stamped"] == (200, b"ok")
     status, body = got["unstamped"]
     message = json.loads(body)["error"]["message"]
-    assert status == 400 and f"POST {path} carries no Compass stamp" in message
+    assert status == 400 and f"{method} {path} carries no Compass stamp" in message
     assert "traffic LP" in message
 
 

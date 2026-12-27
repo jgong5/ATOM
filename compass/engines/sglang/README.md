@@ -165,11 +165,12 @@ asks for top tokens, a top-k of the most any asks for. No card has measured it, 
 host work on the lists is not priced. It is too high for a batch whose requests all have
 `max_new_tokens: 0`, which runs no clamp, and no log unless one asks for top tokens or ids.
 
-Only chat and completion requests are priced. A request to a scoring, rerank or
-embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
-So is a control request that the run's traffic did not send, such as a user's
-`/flush_cache`. `/server_info` answers without asking the schedulers, so its
-`internal_states` is empty.
+Only chat and completion requests are priced. A request to a transcription, scoring,
+rerank or embedding endpoint is refused with HTTP 400 naming it, and the server keeps
+serving. So are `/start_profile` and `/stop_profile`, a `/pause_generation` in a mode
+other than its default, `abort`, and a control request that the run's traffic did not
+send, such as a user's `/flush_cache`. `/server_info` answers without asking the
+schedulers, so its `internal_states` is empty.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the

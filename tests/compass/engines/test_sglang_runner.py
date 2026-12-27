@@ -65,6 +65,14 @@ REGISTERED = [
         "around",
     ),
     (M + "tokenizer_control_mixin.TokenizerControlMixin.get_internal_state", "replace"),
+    (M + "tokenizer_control_mixin.TokenizerControlMixin.start_profile", "replace"),
+    (M + "tokenizer_control_mixin.TokenizerControlMixin.stop_profile", "replace"),
+    (
+        "sglang.srt.entrypoints.openai.serving_transcription"
+        + ".OpenAIServingTranscription.create_transcription",
+        "replace",
+    ),
+    (M + "tokenizer_manager.TokenizerManager.pause_generation", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),

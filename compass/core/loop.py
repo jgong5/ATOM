@@ -1917,6 +1917,9 @@ GENERATION_PATHS = frozenset(
         "/dump_expert_distribution_record",
         "/get_hicache_l3_cache_layout",
         "/hicache/storage-backend/clear",
+        # A route whose other methods ask no scheduler is named with each that does.
+        "PUT /hicache/storage-backend",
+        "DELETE /hicache/storage-backend",
         "/release_memory_occupation",
         "/resume_memory_occupation",
         "/get_weights_by_name",
@@ -2680,7 +2683,9 @@ class HttpChannel:
             and rt is not None
             and rt.in_run
             and scope["type"] == "http"
-            and scope["path"] in GENERATION_PATHS
+            and not GENERATION_PATHS.isdisjoint(
+                (scope["path"], f"{scope['method']} {scope['path']}")
+            )
         ):
             return await _refuse_unstamped(rt, scope["method"], scope["path"], send)
         if got is not None:

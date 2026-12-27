@@ -70,6 +70,9 @@ DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 #: `compass.cost.measure.run` says.
 MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
 LOADS = MANAGERS + "load_snapshot."
+SERVED_ONLY = (
+    "a simulated run prices chat and completion requests only, so send one of those"
+)
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
 )
@@ -165,6 +168,17 @@ def _install() -> None:
         MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin.get_internal_state",
         _no_internal_state,
     )
+    for route in ("start_profile", "stop_profile"):
+        replace(
+            MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin." + route,
+            _refuse(f"/{route}: a simulated run has no device to profile"),
+        )
+    replace(
+        OPENAI
+        + "serving_transcription.OpenAIServingTranscription.create_transcription",
+        _refuse("/v1/audio/transcriptions: " + SERVED_ONLY),
+    )
+    around(MANAGERS + "tokenizer_manager.TokenizerManager.pause_generation", _pause)
     if ROUTER_S in run:
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
@@ -755,10 +769,28 @@ async def _handle_request(orig, self, request, raw_request):
     job = type(self)._convert_to_internal_request
     if f"{job.__module__}.{job.__qualname__}" in REQUEST_JOBS:
         return await orig(self, request, raw_request)
-    return self.create_error_response(
-        f"{raw_request.url.path}: a simulated run prices chat and completion "
-        "requests only, so send one of those"
-    )
+    return self.create_error_response(f"{raw_request.url.path}: {SERVED_ONLY}")
+
+
+def _refuse(why: str):
+    """A hook whose route answers HTTP 400 with `why` and sends the schedulers nothing."""
+
+    async def refuse(*args, **kwargs):
+        from fastapi import HTTPException
+
+        raise HTTPException(400, why)
+
+    return refuse
+
+
+async def _pause(orig, self, obj) -> None:
+    if obj.mode != "abort":
+        # The scheduler's loop would spin without idling, which holds the run's clock.
+        await _refuse(
+            f"/pause_generation: mode {obj.mode!r} stops the scheduler, and the "
+            "run's clock with it, so send mode 'abort'"
+        )()
+    await orig(self, obj)
 
 
 def _on_idle(orig, self, deadline=lambda: math.inf) -> None:

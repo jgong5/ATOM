@@ -6,7 +6,7 @@ sockets to channels its LP holds in the adapter's topology, and a scheduler
 past TP rank 0 installs no runtime. Under a load-aware dispatch method the
 ranks' loads cross real zmq sockets to the controller, on channels. Every
 scheduler refuses a beam search, and the HTTP server an endpoint that is neither
-chat nor completion.
+chat nor completion, a profile, and a pause that stops the schedulers.
 
 SGLang is in no gate image, so the modules the hooks read are stand-ins:
 `get_parallel` with the rank's coordinates, and the loads' address and shared
@@ -20,6 +20,7 @@ import sys
 import types
 from unittest import mock
 
+import fastapi
 import pytest
 import zmq
 
@@ -181,6 +182,44 @@ def test_only_chat_and_completion_requests_are_served(registered, module, name, 
     hook = registered[base + "handle_request"]
     reply = asyncio.run(hook(handle_request, serving, None, raw))
     assert (reply == "served") is served and (served or reply.startswith("/v1/x: "))
+
+
+CONTROL = plugin.MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin."
+
+
+@pytest.mark.parametrize(
+    "target, route",
+    [
+        (CONTROL + "start_profile", "/start_profile"),
+        (CONTROL + "stop_profile", "/stop_profile"),
+        (
+            plugin.OPENAI
+            + "serving_transcription.OpenAIServingTranscription.create_transcription",
+            "/v1/audio/transcriptions",
+        ),
+    ],
+)
+def test_a_route_a_run_cannot_serve_is_refused_by_name(registered, target, route):
+    with pytest.raises(fastapi.HTTPException) as refused:
+        asyncio.run(registered[target](mock.Mock()))
+    assert refused.value.status_code == 400
+    assert refused.value.detail.startswith(route + ": ")
+
+
+@pytest.mark.parametrize("mode", ["abort", "in_place", "retract"])
+def test_only_a_pause_that_aborts_reaches_the_manager(registered, mode):
+    manager = plugin.MANAGERS + "tokenizer_manager.TokenizerManager."
+    pause = registered[manager + "pause_generation"]
+    orig, obj = mock.AsyncMock(), types.SimpleNamespace(mode=mode)
+    if mode == "abort":
+        asyncio.run(pause(orig, "manager", obj))
+        orig.assert_awaited_once_with("manager", obj)
+        return
+    with pytest.raises(
+        fastapi.HTTPException, match=f"/pause_generation: mode '{mode}'"
+    ):
+        asyncio.run(pause(orig, "manager", obj))
+    orig.assert_not_called()
 
 
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
