@@ -169,12 +169,14 @@ def show(d):
                 top, low = g[:, :2 * n], g[:, 2 * (n + 60):]
                 out.append((low[:, 0, :, 0] - top[..., 0].max(1)).mean() * (10 - 2 * n) / 120)  # from the last start of the first groups to the first past the stream
             print(f"{2 * n} groups of {q - 128} rows an engine", *(f"{x:.2f}" for x in out), sep=" | ")
-    print("control 2: the same groups on every engine, sd in us of their time: in all | an engine's own over all passes | a group's from pass to pass")
+    print("control 2: the same groups on every engine, sd in us of their time: in all | an engine's own over all passes | a group's from pass to pass | each die's own, us, and the share of the engines' own variance the dies hold")
     for i, (r, _) in enumerate(SAME):
         g = groups(z, f"same {i}")[:, :5]
         t = g[..., 1] - g[..., 0]
         off = t - t.mean(2, keepdims=True)
-        print(f"{len(r)} x {r[0]}, {t.mean():.1f} us | {off.std():.2f} | {off.mean((0, 1)).std():.2f} | {(off - off.mean(0)).std():.2f}")
+        own = off.mean((0, 1))
+        die = own.reshape(4, 4).mean(0)  # engines go round the four dies
+        print(f"{len(r)} x {r[0]}, {t.mean():.1f} us | {off.std():.2f} | {own.std():.2f} | {(off - off.mean(0)).std():.2f} |", *die.round(2), f"| {die.var() / own.var():.0%}")
     print("pairs on one unit, us of the older and the younger (rows: the older)", *FEW + LONG, sep=" | ")
     for a in FEW + LONG:
         row = []
