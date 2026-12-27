@@ -269,14 +269,14 @@ def test_the_mixed_form_refuses_what_it_cannot_hold(law):
         StepLinearLaw(both)
 
 
-def test_a_decode_vector_states_how_far_the_other_columns_hold_each(law):
-    one_length = _run(1, ("narrow", "wide"))
-    for sample in one_length:
+def test_a_decode_vector_states_how_far_the_other_columns_hold_each():
+    samples = _run(1, ("narrow", "wide"))
+    for sample in samples[::2]:  # one length a step for `eager` alone
         contexts = [r.context_tokens for r in sample.view.decode]
         object.__setattr__(sample, "view", _view([], contexts[:1] * len(contexts)))
-    tied = fit(one_length, FORM)[0]
-    for key, vector in law["decode"].items():
-        assert set(vector["fit"]["vif"]) == set(EAGER_DECODE[1:5])
-        for column in ("context", "launched_context"):
-            assert vector["fit"]["vif"][column] < 1000
-            assert tied["decode"][key]["fit"]["vif"][column] > 1000
+    decode = fit(samples, FORM)[0]["decode"]
+    tied, apart = (decode[k]["fit"]["vif"] for k in ("eager", "eager_wide"))
+    assert set(tied) == set(apart) == set(EAGER_DECODE[1:5])
+    for column in ("context", "launched_context"):
+        assert 1000 < tied[column] <= 1 / np.finfo(float).eps
+        assert apart[column] < 1000

@@ -1242,8 +1242,8 @@ def _vif(points, features, columns) -> dict:
     """Each of `columns`' variance inflation factor over `points`, the rows a
     vector of `features`, the intercept first, was fitted on: the column's
     variance over its residual's on the other columns and an intercept,
-    `1 / (1 - R^2)`, infinite where they hold it exactly. A column that does
-    not vary has none."""
+    `1 / (1 - R^2)`, 4.5e15 at most, where they hold it exactly: JSON has no
+    infinity. A column that does not vary has none."""
     x = np.asarray(points, dtype=np.float64)[:, 1:]
     out = {}
     for f in columns:
@@ -1253,7 +1253,7 @@ def _vif(points, features, columns) -> dict:
         spread = float(((x[:, j] - x[:, j].mean()) ** 2).sum())
         residual = float(((x[:, j] - fitted) ** 2).sum())
         if spread > 0:
-            out[f] = spread / residual if residual > 0 else math.inf
+            out[f] = spread / max(residual, spread * np.finfo(float).eps)
     return out
 
 
