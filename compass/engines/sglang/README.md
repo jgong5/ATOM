@@ -196,6 +196,20 @@ A shorter prefill may hide less. A held prefill was not measured, nor was
 `--sleep-on-idle` a real idle server also wakes about 15 us later than one that spins, by a
 [ZMQ loopback probe](https://github.com/jgong5/ATOM/pull/6040#issuecomment-8091871559).
 
+A run also leaves out a wait on `aiter`, an inefficiency of SGLang's that Compass does not
+price: launching a prefill waits for the step before it to end. SGLang pads the KV indices
+with `masked_fill_`, given the value as a tensor, and PyTorch reads that value on the host;
+in a [control](https://github.com/jgong5/ATOM/pull/6149) a fill that reads nothing there does
+not wait. As read on the serve above, the launch returns about 39 ms after that step ends.
+[Computed](https://github.com/jgong5/ATOM/issues/6144) from its records and the control's
+prefill times, not read, a real serve is later than a run by:
+
+- 11 to 12 ms after a decode and 39 to 40 ms after a prefill, both medians, in sending that
+  step's result.
+- About 29 ms behind a long prefill and 11 to 12 ms behind a decode in ending a prefill of one
+  new token, which is shorter than its launch; none at 200 tokens. The device loses this time
+  at each such prefill, so it adds up.
+
 The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
 carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
