@@ -244,7 +244,7 @@ def vector_registers(library: bytes) -> int:
     object's metadata, a MessagePack map with its keys in order."""
     of = rb"\.name(?:\xd9.|\xda..|[\xa0-\xbf])(_Z\w+).*?\.vgpr_count(?:\xcc(.)|([\0-\x7f]))"
     read = re.findall(of, library, re.DOTALL)
-    counts = [(a or b)[0] for name, a, b in read if REDUCE.encode() not in name]
+    counts = [(a or b)[0] for name, a, b in read if b"_reduce_kernel" not in name]
     if not counts or min(counts) != max(counts):
         raise ValueError(
             f"the decode kernel's library states {counts} vector registers"

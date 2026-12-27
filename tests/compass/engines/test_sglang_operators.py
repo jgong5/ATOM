@@ -240,3 +240,15 @@ def test_a_kernel_of_other_vector_registers_is_refused(command, build, registers
     command.held[build] = registers
     with pytest.raises(ValueError, match=f"{build}.*{registers}"):
         command.main()
+
+
+def test_the_vector_registers_are_the_attention_kernels():
+    def kernel(name, count):
+        named = b"\xd9" + bytes([len(name)]) + name
+        return b"\xa5.name" + named + b"\xa7.symbol\xab.vgpr_count" + count
+
+    attention = kernel(b"_Z39paged_attention_ll4mi_QKV_mfma16_kernelILi0E", b"\xcc\xa0")
+    reduce = kernel(b"_Z35paged_attention_ll4mi_reduce_kernelI14__hip_bfloat16", b"w")
+    assert operators.vector_registers(attention + reduce) == 160
+    with pytest.raises(ValueError, match=r"states \[\]"):
+        operators.vector_registers(reduce)
