@@ -267,11 +267,9 @@ class StepCost:
         return tuple((t.name, t.seconds, str(t.provenance)) for t in _every(self))
 
 
-#: The treatment of a DP dummy forward that replays no graph beside a peer
-#: holding a request, priced 0 s.
 #: The most segments a rank's step states to its DP group (`exchange_waits`):
 #: a finishing V4.1-Flash prefill meets 80 exchanges, 161 segments.
-SEGMENTS = 512
+SEGMENTS = 510
 
 
 class GroupRefused(ValueError):
@@ -279,25 +277,28 @@ class GroupRefused(ValueError):
 
 
 def exchange_waits(
-    segments: Mapping[int, Sequence[float]], idle: Iterable[int] = ()
+    segments: Mapping[int, Sequence[float]],
+    idle: Iterable[int] = (),
+    tail: bool = False,
 ) -> dict[int, float]:
     """By rank, what each rank of a DP group waits beyond its own seconds when
     the group meets at each of its exchanges (lockstep Ruling, #5075): the sum
     over segments of the largest rank's seconds, each exchange's own price
     among them, less the rank's own sum. `segments` are each rank's
-    (`StepCost.segments`), `idle` the DP dummies.
+    (`StepCost.segments`), `idle` the DP dummies, `tail` whether some rank
+    finishes a prompt (`BatchView.group_tail`).
 
-    The group meets the exchanges of its rank that meets the most of them, a
-    rank that finishes a prompt where one does. A rank whose graph skips the
-    finishing layers joins their exchanges with nothing to run; a dummy, whose
-    graph holds them, runs only as many as that rank. Ranks that meet more
-    than two numbers of exchanges, or a rank stating no segments, raise
-    `GroupRefused`."""
+    The group meets the exchanges of its rank that meets the most of them.
+    Where `tail` holds, a rank whose graph skips the finishing layers joins
+    their exchanges with nothing to run; a dummy, whose graph holds them,
+    runs only as many as the rank that meets the most. Ranks that are not
+    dummies meeting two numbers of exchanges with no `tail`, or more than two
+    with one, or a rank stating no segments, raise `GroupRefused`."""
     if any(not s or len(s) % 2 == 0 for s in segments.values()):
         raise GroupRefused("a rank of the DP group states no segments")
     met, idle = {rank: len(s) // 2 for rank, s in segments.items()}, set(idle)
     busy = {met[rank] for rank in met if rank not in idle} or set(met.values())
-    if len(busy) > 2:
+    if len(busy) > (2 if tail else 1):
         raise GroupRefused(
             f"the DP group's ranks meet {sorted(met.values())} exchanges"
         )
@@ -309,6 +310,8 @@ def exchange_waits(
     return {rank: top - fold_seconds(s) for rank, s in segments.items()}
 
 
+#: The treatment of a DP dummy forward that replays no graph beside a peer
+#: holding a request, priced 0 s.
 EAGER_DP_DUMMY = "eager DP dummy"
 #: The treatment of a decode that replays no graph while a DP peer prefills, 0 s.
 EAGER_DECODE_BESIDE_PREFILL = "eager decode beside prefill"

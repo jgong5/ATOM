@@ -214,7 +214,9 @@ def run_accuracy(
         ):
             segments = {i: c.segments for i, c in costs.items()}
             try:
-                waits = exchange_waits(segments, {i for i in mine if mine[i].dp_dummy})
+                idle = {i for i in mine if mine[i].dp_dummy}
+                tail = any(v.group_tail for v in mine.values())
+                waits = exchange_waits(segments, idle, tail)
             except GroupRefused as why:
                 band = _band(
                     key, max((r[1] for r in group.values()), key=lambda c: c[1])

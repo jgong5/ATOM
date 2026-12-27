@@ -3451,7 +3451,8 @@ def exchange_wait(segments: Any, group: Any, view: Any) -> tuple[float, str | No
 
     `segments` are the rank's (`StepCost.segments`, none for a refused step),
     `group` the DP group of a step some rank prefills, or None, which waits on
-    nothing; `view` says whether the rank is a dummy.
+    nothing; `view` says whether the rank is a dummy and whether some rank of
+    the group finishes a prompt (`BatchView.group_tail`).
     Every rank's segments reach every rank in one `all_gather` on `group`, so
     each prices the group as `run_accuracy` does. Every rank of the group
     calls it at the same steps."""
@@ -3461,7 +3462,9 @@ def exchange_wait(segments: Any, group: Any, view: Any) -> tuple[float, str | No
         return 0.0, None
     row = np.zeros(SEGMENTS + 2)
     stated = len(segments) if len(segments) <= SEGMENTS else 0
-    row[:2] = stated, bool(getattr(view, "dp_dummy", False))
+    # one row of `shm_collectives.ROW` bytes: its count, then its flags
+    dummy, tail = (bool(getattr(view, k, False)) for k in ("dp_dummy", "group_tail"))
+    row[:2] = stated, dummy + 2 * tail
     row[2 : 2 + stated] = segments[:stated]
     rows = shm_collectives.gathered(group, row, np.float64)
     if rows is None:  # on gloo
@@ -3470,8 +3473,9 @@ def exchange_wait(segments: Any, group: Any, view: Any) -> tuple[float, str | No
         torch.distributed.all_gather(got, t, group)
         rows = torch.stack(got).numpy()
     each = {r: tuple(x[2 : 2 + int(x[0])]) for r, x in enumerate(rows)}
+    idle = {r for r, x in enumerate(rows) if int(x[1]) & 1}
     try:
-        waits = exchange_waits(each, {r for r, x in enumerate(rows) if x[1]})
+        waits = exchange_waits(each, idle, any(int(x[1]) & 2 for x in rows))
     except GroupRefused as why:
         return 0.0, f"exchange waits: {why}"
     return waits[group.rank()], None

@@ -6,11 +6,20 @@ group's exchanges, of the largest rank's seconds."""
 
 import pytest
 from test_dp_step_max import dp_group, prefill, runner
+from test_op_graph import GATHER, SCATTER, SECOND, backend, g, leaf, t
 from test_step_linear_eager_vector import DP, _records, _steps
 
 from compass.cost.base import Granularity
-from compass.cost.cost import CostTerm, GroupRefused, StepCost, exchange_waits
+from compass.cost.cost import (
+    SEGMENTS,
+    CostTerm,
+    GroupRefused,
+    StepCost,
+    exchange_waits,
+)
 from compass.cost.provenance import Method, Provenance
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.atom.runner import shm_collectives
 from compass.pricing.op import op_graph
 from compass.pricing.step.accuracy import run_accuracy
 from compass.pricing.step.step_linear_fit import _runs, label_records
@@ -54,7 +63,7 @@ def test_two_ranks_meet_at_each_exchange():
 
 def test_a_rank_skipping_the_finishing_layers_joins_their_exchanges_alone():
     finishing, middle = (0.1, EX, 0.2, EX, 0.05), (0.3, EX, 0.1)
-    waits = exchange_waits({0: finishing, 1: middle})
+    waits = exchange_waits({0: finishing, 1: middle}, tail=True)
     assert sum(middle) + waits[1] == pytest.approx(0.3 + EX + 0.2 + EX + 0.05)
     # No rank finishes: a dummy, whose graph holds the finishing layers, runs none.
     waits = exchange_waits({0: middle, 1: finishing}, idle={1})
@@ -66,6 +75,40 @@ def test_any_other_mismatch_and_a_rank_stating_no_segments_refuse():
         exchange_waits({0: (1.0,), 1: (1.0, EX, 1.0), 2: (1.0, EX, 1.0, EX, 1.0)})
     with pytest.raises(GroupRefused, match="no segments"):
         exchange_waits({0: (0.1, EX, 0.2), 1: ()})
+    # Two numbers of exchanges with no rank finishing a prompt do not meet.
+    with pytest.raises(GroupRefused, match=r"meet \[0, 1\]"):
+        exchange_waits({0: (0.1, EX, 0.2), 1: (0.3,)})
+
+
+@pytest.mark.parametrize("join", ["max", "resource_bound"])
+def test_a_middle_rank_and_one_whose_exchanges_sit_in_regions_meet_alike(join):
+    """A middle layer's exchanges at top level beside a decode layer's inside
+    a two-stream region, priced by its longer branch (three GEMMs) or as one
+    block: both cut twice, the region's price before its exchanges, and the
+    group charges the largest of each segment."""
+    gather = leaf(GATHER, [[2, 8]], x=t([1, 8]))
+    scatter = leaf(SCATTER, [[1, 8]], x=t([2, 8]))
+    top = {"seq": [g(1, 8, 8), gather, g(1, 8, 8), scatter, g(1, 8, 8)]}
+    region = {"par": [{"seq": [gather, scatter]}, {"seq": [g(1, 8, 8)] * 3}]}
+    hidden = {"seq": [g(1, 8, 8), region | {"join": join}, g(1, 8, 8)]}
+    rows = (RequestShape(4, 4, False),)
+    view = BatchView(
+        rows, moe_routed_rows=8, group_prefills=True, produces_output=False
+    )
+    middle = backend(top, machine=SECOND).price(view)
+    decode = backend(hidden, machine=SECOND).price(view)
+
+    assert middle.segments == (1, 1, 1, 1, 1)
+    assert decode.segments[1:] == (0, 0, 0, 1)
+    assert sum(decode.segments) == pytest.approx(decode.target_seconds)
+    waits = exchange_waits({0: middle.segments, 1: decode.segments})
+    top_s = max(1, decode.segments[0]) + 1 + 1 + 1 + 1
+    assert decode.target_seconds + waits[1] == pytest.approx(top_s)
+
+
+def test_a_rank_s_segments_fit_one_shared_memory_row():
+    # its count, its flags and SEGMENTS segments, float64 (`exchange_wait`)
+    assert (SEGMENTS + 2) * 8 <= shm_collectives.ROW
 
 
 def test_a_step_s_segments_cut_at_the_dp_group_s_exchanges_alone():
