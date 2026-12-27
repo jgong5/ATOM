@@ -230,7 +230,7 @@ def test_every_launch_is_behind_the_kernel_that_only_reads(command):
     ahead = defaultdict(set)
     for key, kernel in command.launched:
         ahead[key[0] if isinstance(key, tuple) else "products"].add(kernel)
-    assert ahead.pop("step") == ahead.pop("alone") == {"12 GB read"}
+    assert ahead.pop("step") == ahead.pop("alone") == {"40 GB read"}
     assert {"prompt", "rate", "products"} < {*ahead}
     assert all(kernels == {"1 GB read"} for kernels in ahead.values())
 
