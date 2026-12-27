@@ -346,6 +346,61 @@ class LPRuntime:
         )
         # Each event's observers, in registration order (`observe`).
         self.observers: dict[str, list] = {e: [] for e in (START, STEP, HAND_IN)}
+        # D3.9 (`compass.engines.atom.topology`'s `serve_lead`, `pipeline_lead`
+        # and `relay_floor`), each checked here, where a send is stamped:
+        # - per standing channel out (`ChannelTable.mark_standing`), the
+        #   function whose value it promises with each clock call
+        #   (`standing_fns`), and the least arrival of a message opening sends
+        #   on it released since its last promise was told (`opened_since`);
+        # - per floor group (`ChannelTable.mark_floor_group`), the function
+        #   whose value, a time or None for none, it states with each TAR and
+        #   NER (`group_floor_fns`), and the floors in force (`group_floors`),
+        #   each voided by a trigger of its group released to it;
+        # - per pipeline channel with a least send (`ChannelTable.mark_least_sends`),
+        #   the starts of the forwards whose send on it is still to come
+        #   (`forward_starts`, `forward_began`) and, per input channel with a
+        #   least past it, the arrivals released and not yet answered;
+        # - `answer_floor(ch)`, set by an LP whose sends on `ch` answer a
+        #   released message no sooner than a declared least: the earliest
+        #   departure it allows now, or None.
+        self.standing_fns: dict = {}
+        # Per channel in, a function called with each message on it as it is
+        # released, `(channel, seq)`.
+        self.release_hooks: dict = {}
+        self.opened_since: dict[str, float] = {}
+        self.group_floor_fns: dict = {}
+        self.group_floors: dict[str, float] = {}
+        self.forward_starts: list[float] = []
+        self.answer_floor = None
+        self._opening: dict[str, list[str]] = {}
+        self._group_triggers: dict[str, list[str]] = {}
+        self._covered_group: dict[str, str] = {}
+        self._inputs: dict[str, list[tuple[str, float]]] = {}
+        self._input_arrivals: dict[str, list[float]] = {}
+        for c in table.channels_from(me):
+            if getattr(table, "standing", lambda _: False)(c.name):
+                self.promised[c.name] = table.standing_at(c.name)
+                into, _ = table.opened_by(c.name)
+                if into:
+                    self.opened_since[c.name] = math.inf
+                for name in into:
+                    self._opening.setdefault(name, []).append(c.name)
+            for name, least in getattr(table, "least_after", lambda _: {})(
+                c.name
+            ).items():
+                self._inputs.setdefault(c.name, []).append((name, least))
+                self._input_arrivals.setdefault(name, [])
+        self._counts_forwards = any(
+            getattr(table, "least_send", lambda _: 0.0)(c.name) > 0.0
+            for c in table.channels_from(me)
+        )
+        for group, (covered, triggers) in getattr(table, "floor_groups", lambda _: {})(
+            me
+        ).items():
+            for name in covered:
+                self._covered_group[name] = group
+            for name in triggers:
+                self._group_triggers.setdefault(name, []).append(group)
 
     @property
     def idle_calls(self) -> int | None:
@@ -396,6 +451,13 @@ class LPRuntime:
         waits for no reply carries it now, but not while a next-event request
         is out, a park is due, messages sent ahead are unreached or a round
         granted ahead is unreported. Returns whether it went now."""
+        if ch in self.opened_since or self.table.standing(ch):
+            bound = self._standing_bound(ch)
+            if t < bound:
+                self._refuse(
+                    f"promise on standing {ch} at {t}, below the bound {bound} "
+                    "it stands at: a standing bound never falls"
+                )
         self.promises[ch] = t
         if not at_once or (
             self.asked
@@ -406,6 +468,67 @@ class LPRuntime:
             return False
         self._ca_send("PROMISE", self.now, math.inf)
         return True
+
+    def _standing_bound(self, ch: str) -> float:
+        """The bound standing channel `ch` stands at: its promise told, and
+        the least arrival opening sends on it released since, plus their least."""
+        bound = self.promised.get(ch, -math.inf)
+        since = self.opened_since.get(ch, math.inf)
+        if since < math.inf:
+            bound = min(bound, since + self.table.opened_by(ch)[1])
+        return bound
+
+    def forward_began(self) -> None:
+        """The clock owner begins a forward whose pipeline send is still to
+        come (`ChannelTable.mark_least_sends`)."""
+        if self._counts_forwards:
+            self.forward_starts.append(self.now)
+
+    def _check_send(self, ch: str, departure: float) -> None:
+        """Refuse, by name and before anything is sent, a send on `ch`
+        leaving at `departure` that breaks a bound this LP declared: its
+        promise, a standing bound, a floor group's floor in force, its least
+        past the forward that makes it or the input it answers, or
+        `answer_floor`'s."""
+        bound = self.promised.get(ch, -math.inf)
+        if ch in self.opened_since:
+            bound = self._standing_bound(ch)
+        if departure < bound:
+            self._refuse(
+                f"stamp_send on {ch} at {departure}, before its promise {bound}, "
+                "on which other LPs may stand"
+            )
+        group = self._covered_group.get(ch)
+        if group is not None and departure < self.group_floors.get(group, -math.inf):
+            self._refuse(
+                f"stamp_send on {ch} leaving at {departure}, below its floor "
+                f"group {group!r}'s floor {self.group_floors[group]} with no "
+                "trigger released"
+            )
+        least = self.table.least_send(ch) if hasattr(self.table, "least_send") else 0.0
+        if least > 0.0 and self.forward_starts:
+            began = self.forward_starts.pop(0)
+            if departure < began + least * (1 - 1e-9) - 1e-12:
+                self._refuse(
+                    f"stamp_send on {ch} leaving at {departure}, {departure - began} s "
+                    f"after its forward began at {began}, under the least send {least}"
+                )
+        for name, after in self._inputs.get(ch, ()):
+            arrivals = self._input_arrivals[name]
+            if arrivals:
+                a = arrivals.pop(0)
+                if departure < a + after * (1 - 1e-9) - 1e-12:
+                    self._refuse(
+                        f"stamp_send on {ch} leaving at {departure}, {departure - a} s "
+                        f"after the {name} it answers arrived at {a}, under its least {after}"
+                    )
+        if self.answer_floor is not None:
+            floor = self.answer_floor(ch)
+            if floor is not None and departure < floor * (1 - 1e-12) - 1e-12:
+                self._refuse(
+                    f"stamp_send on {ch} leaving at {departure}, before {floor}, the "
+                    "least its input allows"
+                )
 
     def _lowering(self) -> bool:
         """A promise made since the last request lies below the one told: the
@@ -467,10 +590,10 @@ class LPRuntime:
             why = f"stamp_send on {ch} while a next-event request is out"
             self.refusals.append(f"clock:{why}")
             raise RuntimeError(f"{self.me}: {why}, so no time can be given to it")
-        if self.now < self.promised.get(ch, -math.inf):
-            why = f"stamp_send on {ch} at {self.now}, before its promise {self.promised[ch]}"
-            self.refusals.append(f"clock:{why}")
-            raise RuntimeError(f"{self.me}: {why}, on which other LPs may stand")
+        # Each bound reads the departure, the arrival less the lookahead, as
+        # `ClockAuthority._register` does: a send may be stamped before it leaves.
+        lookahead = self.table.lookahead(ch)
+        self._check_send(ch, self.now if at is None else at - lookahead)
         with self.lock:
             seq = self.next_seq[ch]
             self.next_seq[ch] = seq + 1
@@ -825,9 +948,17 @@ class LPRuntime:
             self.sent_reach = math.inf
         steps, self.steps = self.steps, []
         self.calls += 1
+        # Each standing channel's bound, with every clock call (D3.9).
+        for ch, fn in self.standing_fns.items():
+            t = fn()
+            if t != self.promises.get(ch, self.promised.get(ch)):
+                self.promise(ch, t)
         # The promises made since bind the sends logged after this request.
         promises, self.promises = self.promises, {}
         self.promised.update(promises)
+        for ch in promises:  # what it opened before is covered now
+            if ch in self.opened_since:
+                self.opened_since[ch] = math.inf
         # The send floor stated with a TAR or NER (`floor_fn`), past promises.
         floor = None
         if self.floor_fn is not None and kind in ("TAR", "NER"):
@@ -835,16 +966,25 @@ class LPRuntime:
         elif kind == "TAR":  # a decode member's idle floor rides one TAR
             floor, self.step_floor = self.step_floor, None
         floored = floor is not None
+        # Each floor group's floor, with a TAR or NER (D3.9).
+        floors = []
+        if kind in ("TAR", "NER") and self.group_floor_fns:
+            for group, fn in self.group_floor_fns.items():
+                value = fn()
+                if value is not None:
+                    floors.append((group, float(value)))
+            self.group_floors = dict(floors)
         # Every time a float, as `stamp_send` logs them.
-        extra = (
-            (steps, bool(ahead)) if steps or ahead or rounds or promises or floored else ()
-        )
-        if rounds or promises or floored:
+        more = rounds or promises or floored or floors
+        extra = (steps, bool(ahead)) if steps or ahead or more else ()
+        if more:
             extra += ([float(r) for r in rounds],)
-        if promises or floored:
+        if promises or floored or floors:
             extra += ([(ch, float(p)) for ch, p in promises.items()],)
-        if floored:
-            extra += (float(floor),)
+        if floored or floors:
+            extra += (float(floor) if floored else None,)
+        if floors:
+            extra += (floors,)
         self.conn.send((kind, float(t), log, float(t_daemon), *extra))
 
     def _own_step(self, kind: str, t: float, G: float) -> None:
@@ -911,6 +1051,15 @@ class LPRuntime:
                     self.n_released += 1
                     if self.on_trigger is not None and ch in self.trigger_chs:
                         self.on_trigger(ch, seq)
+                    for standing in self._opening.get(ch, ()):
+                        since = self.opened_since[standing]
+                        self.opened_since[standing] = min(since, a)
+                    for group in self._group_triggers.get(ch, ()):
+                        self.group_floors.pop(group, None)
+                    if ch in self._input_arrivals:
+                        self._input_arrivals[ch].append(a)
+                    if ch in self.release_hooks:
+                        self.release_hooks[ch](ch, seq)
                     if seq not in self.arrived[ch]:
                         self.unread[ch].add(seq)
                     if seq not in self.handled[ch]:
@@ -1595,7 +1744,11 @@ class RelayQueue:
         table, finish = rt.table, wsock.ch.replace(":output#", ":finish#")
         outs = [c.name for c in table.channels_from(rt.me)]
         self.finish_ch = finish if finish != wsock.ch and finish in outs else None
-        if self.finish_ch is not None and table.promising(self.finish_ch):
+        if (
+            self.finish_ch is not None
+            and table.promising(self.finish_ch)
+            and not table.standing(self.finish_ch)  # a later stage's, never sent
+        ):
             rt.finish_ch = self.finish_ch
 
     @staticmethod

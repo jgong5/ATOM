@@ -1329,6 +1329,24 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
             self.rt.on_trigger = lambda ch, seq: self.unsettled.add((ch, seq))
             self.rt.floor_fn = self.send_floor
             part("settle_at_send")()
+        # D3.9's relay floor (`topology.RELAY_FLOOR`): the finishes released
+        # whose relays may still come, and whether the clock call being made
+        # is the selector's, at the loop's idle point (`relay_floor`). And a
+        # decode frontend's relayed requests' arrivals, by trigger, which its
+        # sends to its engine answer no sooner than their least intake
+        # (`answer_floor`).
+        self.relay_open: set = set()
+        self.selecting = False
+        self.relay_arrivals: dict = {}
+        groups = self.rt.table.floor_groups(self.rt.me)
+        if "relay" in groups:
+            for name in groups["relay"][1]:
+                self.rt.release_hooks[name] = lambda ch, seq: self.relay_open.add(
+                    (ch, seq)
+                )
+            self.rt.group_floor_fns["relay"] = self.relay_floor
+        if getattr(self.rt.table, "sender_checked", False):
+            self.rt.answer_floor = self.answer_floor
         self.stopped = None  # the signal that stopped the run, by name
         # After the run's end: uvicorn's server it asked to exit, and what a
         # stop signal then did, ``{"signal", "cancelled"}`` (`stop_run`).
@@ -1358,6 +1376,43 @@ class CompassEventLoop(asyncio.SelectorEventLoop):
 
     def settle(self, key) -> None:
         self.unsettled.discard(key)
+
+    def relay_floor(self) -> float:
+        """D3.9's floor on this prefill frontend's relays: ``+inf`` while no
+        finish released to it may still be relayed, else its clock. A finish
+        is through once its output thread handled it and the loop, at its
+        idle point (the selector's clock call), holds nothing that could
+        still run its handler: no posted callback, frame or station job."""
+        if not self.relay_open:
+            return math.inf
+        if self.selecting:
+            station = self.executor.station
+            post = CompassEventLoop._post
+            busy = (
+                self.frames
+                or (station is not None and station.unresolved())
+                or not self.executor.idle()
+                or any(
+                    not h._cancelled and getattr(h._callback, "__func__", None) is post
+                    for h in self._scheduled
+                )
+            )
+            handled = self.rt.handled
+            if not busy and all(seq in handled[ch] for ch, seq in self.relay_open):
+                self.relay_open.clear()
+                return math.inf
+        return self.rt.now
+
+    def answer_floor(self, ch: str) -> float | None:
+        """The earliest this decode frontend's send on `ch` may leave in the
+        task serving a relayed request: the relay's arrival plus the least
+        intake its LP declares from it to `ch`; None elsewhere."""
+        key = _TRIGGER.get()
+        arrival = self.relay_arrivals.get(key)
+        if arrival is None:
+            return None
+        delay = self.rt.table.reaction_delay(key[0], ch)
+        return arrival + delay if delay < math.inf else None
 
     def time(self) -> float:
         if self.ended is None:
@@ -1847,11 +1902,20 @@ class CompassSelector(selectors.DefaultSelector):
                 # step below its ceiling, which waits on nothing.
                 if not hasattr(rt.conn, "fileno") or rt.ahead:
                     end = rt.now
-                    if self._granted(end, rt.next_event(t, t_daemon)):
+                    loop.selecting = True
+                    try:
+                        g = rt.next_event(t, t_daemon)
+                    finally:
+                        loop.selecting = False
+                    if self._granted(end, g):
                         return super().select(0)
                     continue
                 self.end = rt.now
-                rt.ask_next_event(t, t_daemon)
+                loop.selecting = True
+                try:
+                    rt.ask_next_event(t, t_daemon)
+                finally:
+                    loop.selecting = False
             waiting = select.poll()
             for fd in (self, rt.conn):
                 waiting.register(fd, select.POLLIN)
@@ -2702,6 +2766,8 @@ class HttpChannel:
             arrival, seq = got
             rt.check_arrival(ch, arrival, seq)
             trigger = _TRIGGER.set((ch, seq))
+            if relay_in is not None and rt.answer_floor is not None:
+                loop.relay_arrivals[ch, seq] = arrival
             jitter = 0.0 if relay_in is not None else _intake_jitter(scope)
             wake, ready = loop.create_future(), loop.create_future()
             # Its body leaves the socket as it comes, not at its turn.
@@ -2816,6 +2882,18 @@ class HttpChannel:
                             > (fixed + self.intake_b(nbytes)) * (1 + 1e-9) + 1e-12
                         )
                         self.intake_end = loop.time()
+                    if (
+                        relay_in is not None
+                        and cancelled is None
+                        and rt.table.decode_lead
+                    ):
+                        # Under a decode lead a relayed request's intake
+                        # charges at least the least intake declared, an
+                        # intake outside its bytes included, so its sends
+                        # never beat that delay, whatever the wall order (D3.9).
+                        least = self._cancel_s(rt, relay_in)
+                        if loop.time() < arrival + least:
+                            charge(arrival + least - loop.time())
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
             finally:
@@ -2866,6 +2944,7 @@ class HttpChannel:
                     (loop.time(), seq, self.pool_marks.pop((ch, seq))[1])
                 )
             if got is not None and rt is not None and rt.loop is not None:
+                rt.loop.relay_arrivals.pop((ch, seq), None)
                 rt.loop.settle((ch, seq))
                 for key in rt.loop.cancel_waits.pop(seq, ()):
                     rt.loop.settle(key)

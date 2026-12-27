@@ -3034,6 +3034,35 @@ def _end_step_at_a_stop() -> None:
         )
 
 
+def _finish_floor(rt, transport, tokens) -> None:
+    """D3.9's floor on a pipeline head's finishes (`topology.PIPELINE_LEAD`):
+    ``+inf`` while every report released to it on `tokens` is through, else
+    its clock. The head finishes a request only as it postprocesses such a
+    report (`PPEngineCoreProc._collect_pp_completions`); a report it took is
+    through once it asks for the next one or its step loop reaches its idle
+    point, its finishes put by then."""
+    state = {"taken": 0, "through": 0}
+    recv = transport.recv_completion
+
+    def recv_completion(*args, **kwargs):
+        state["through"] = state["taken"]
+        got = recv(*args, **kwargs)
+        if got is not None:
+            state["taken"] += 1
+        return got
+
+    def through(_rt) -> None:
+        state["through"] = state["taken"]
+
+    def floor() -> float:
+        released = sum(len(rt.released[c]) for c in tokens)
+        return math.inf if released <= state["through"] else rt.now
+
+    transport.recv_completion = recv_completion
+    rt.observe(clock.STEP, through)
+    rt.group_floor_fns["finish"] = floor
+
+
 def _end_steps_at_a_stop(engine_core) -> None:
     """A stop met inside a step of `engine_core` ends it (`_end_step_at_a_stop`)
     as ``schedule`` returns, before the batch is counted or sent to a stage, as a
@@ -3058,6 +3087,9 @@ def _end_steps_at_a_stop(engine_core) -> None:
     transport = getattr(engine_core, "pp_transport", None)
     if transport is not None:
         transport.recv_completion = ending(transport.recv_completion)
+        groups = rt.table.floor_groups(rt.me)
+        if "finish" in groups:  # `topology.FINISH_GROUP`
+            _finish_floor(rt, transport, groups["finish"][1])
     scheduler = getattr(engine_core, "scheduler", None)
     workers = engine_core.runner_mgr
     call = workers.call_func
@@ -3065,6 +3097,9 @@ def _end_steps_at_a_stop(engine_core) -> None:
     def dispatching(func_name, *args, **kwargs):
         if func_name in FORWARD_CALLS:
             _end_step_at_a_stop()
+        if func_name == "forward" and rt.in_run:
+            # The start a pipeline send's least is checked from (D3.9).
+            rt.forward_began()
         try:
             return call(func_name, *args, **kwargs)
         except rt.RunEnded:

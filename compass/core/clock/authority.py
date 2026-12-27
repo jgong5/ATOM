@@ -501,9 +501,26 @@ class ClockAuthority:
             and (
                 channels.declares(j)
                 or lead
-                and any(channels.promising(c.name) for c in channels.channels_from(j))
+                and (
+                    any(channels.promising(c.name) for c in channels.channels_from(j))
+                    or bool(channels.floor_groups(j))
+                )
             )
         )
+        # Standing promises and floor groups are a decode lead's
+        # (`compass.engines.atom.topology`, D3.9).
+        standing = [
+            c.name
+            for j in self._ids
+            for c in channels.channels_from(j)
+            if channels.standing(c.name)
+        ]
+        grouped_floors = [j for j in self._ids if channels.floor_groups(j)]
+        if (standing or grouped_floors) and not lead:
+            raise ValueError(
+                "standing promises and floor groups are a decode lead's terms, "
+                "and this table declares no lead"
+            )
         self._from = {
             i: tuple(
                 (j, far(j, i) - PATH_SLACK_S)
@@ -543,6 +560,36 @@ class ClockAuthority:
             )
             for i in self._ids
         }
+        # A send floor (`on_request`'s `floor`) covers an LP's channels into an
+        # engine LP; a message on a channel into it from no engine LP voids it.
+        self._covered = {
+            i: dict.fromkeys(
+                c.name for c in channels.channels_from(i)
+                if c.target.name.startswith("engine")
+            )
+            for i in self._ids
+        }
+        self._triggers = {
+            i: dict.fromkeys(
+                c.name for c in channels.channels_into(i)
+                if not c.source.name.startswith("engine")
+            )
+            for i in self._ids
+        }
+        # Under `PP_QUIET`: the downstream stages, whose floor (a quiet one,
+        # ``+inf``) covers every channel out and is voided by any message in;
+        # dicts with None values, read for membership as the ones above. None
+        # on a run with no pipeline (`quiet_stages`): there the switch is a no-op.
+        self._pp_quiet = quiet_stages(self._ids, pp_quiet)
+        # Under `NER_WIDE`: the engine LPs answering their own NERs past the
+        # ceiling (none unless set).
+        self._ner_wide = ner_wide_lps(channels, self._ids, ner_wide)
+        # An LP with members states its floor as a whole (`on_request`), and
+        # it covers and is voided as a quiet stage's is.
+        grouped = (channels.registry.require(lp) for lp in members or ())
+        for i in (*self._pp_quiet, *grouped):
+            self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
+            self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))
         # Under a decode lead, each such LP's channels out in groups that share
         # a start (`_starts_of`): (the promising channel, or None, and per
         # inbound class that provokes them, (class, least delay)); for each
@@ -561,6 +608,41 @@ class ClockAuthority:
         self._least = None
         self._live, self._woke, self._timer, self._busy = {}, {}, {}, {}
         self._promise = {}  # promising channel -> its promise
+        # Under D3.9's keys a send floor in force raises a group it covers
+        # under the lead too (`_starts_of`), as `_raised` raises a plain term.
+        self._lead_floors = channels.sender_checked
+        # The standing channels, whose promise never falls and whose group
+        # starts at it (`_starts_of`); each at its table's promise until its
+        # sender makes one.
+        self._standing = dict.fromkeys(standing)
+        for name in standing:
+            if channels.standing_at(name) > -math.inf:
+                self._promise[name] = channels.standing_at(name)
+        # A standing channel some channels in open sends on: -> (those
+        # channels, their least), and the least arrival on them released to
+        # its sender since its last promise there, which that promise did
+        # not cover (`_standing_start`).
+        self._opened = {
+            name: channels.opened_by(name)
+            for name in standing
+            if channels.opened_by(name)[0]
+        }
+        self._rsince = dict.fromkeys(self._opened, math.inf)
+        self._opened_of = {}  # sender -> [(standing channel, its opening channels)]
+        for name, (into, _) in self._opened.items():
+            src = channels.channel(name).source
+            self._opened_of.setdefault(src, []).append((name, into))
+        # Floor groups (`ChannelTable.mark_floor_group`): LP -> group -> its
+        # triggers; each covered channel -> (its LP, its group); and LP ->
+        # group -> the floor in force, stated with its latest TAR or NER and
+        # voided by a trigger released to it.
+        self._gtriggers = {j: {} for j in grouped_floors}
+        self._gcovered = {}
+        for j in grouped_floors:
+            for group, (covered, triggers) in channels.floor_groups(j).items():
+                self._gtriggers[j][group] = triggers
+                self._gcovered.update(dict.fromkeys(covered, (j, group)))
+        self._gfloor = {}
         for j in declaring if lead else ():
             self._groups[j] = self._grouped(j)
             self._live[j], self._woke[j], self._timer[j] = {}, True, -math.inf
@@ -600,36 +682,6 @@ class ClockAuthority:
                 for j in self._groups
                 if j != i
             )
-        # A send floor (`on_request`'s `floor`) covers an LP's channels into an
-        # engine LP; a message on a channel into it from no engine LP voids it.
-        self._covered = {
-            i: dict.fromkeys(
-                c.name for c in channels.channels_from(i)
-                if c.target.name.startswith("engine")
-            )
-            for i in self._ids
-        }
-        self._triggers = {
-            i: dict.fromkeys(
-                c.name for c in channels.channels_into(i)
-                if not c.source.name.startswith("engine")
-            )
-            for i in self._ids
-        }
-        # Under `PP_QUIET`: the downstream stages, whose floor (a quiet one,
-        # ``+inf``) covers every channel out and is voided by any message in;
-        # dicts with None values, read for membership as the ones above. None
-        # on a run with no pipeline (`quiet_stages`): there the switch is a no-op.
-        self._pp_quiet = quiet_stages(self._ids, pp_quiet)
-        # Under `NER_WIDE`: the engine LPs answering their own NERs past the
-        # ceiling (none unless set).
-        self._ner_wide = ner_wide_lps(channels, self._ids, ner_wide)
-        # An LP with members states its floor as a whole (`on_request`), and
-        # it covers and is voided as a quiet stage's is.
-        grouped = (channels.registry.require(lp) for lp in members or ())
-        for i in (*self._pp_quiet, *grouped):
-            self._covered[i] = dict.fromkeys(c.name for c in channels.channels_from(i))
-            self._triggers[i] = dict.fromkeys(c.name for c in channels.channels_into(i))
         self._floor = {}  # LP -> its send floor in force
         # LP with members -> member -> the floor its latest TAR or NER stated, or None
         self._stated = {}
@@ -817,6 +869,7 @@ class ClockAuthority:
         rounds=(),
         promises=(),
         floor=None,
+        floors=(),
     ) -> list:
         """Register `lp`'s send log, record its request, and grant what is due.
 
@@ -838,6 +891,10 @@ class ClockAuthority:
         steps have not reached is one it has not seen yet: the floor in force
         is no later than its arrival. A member states its own, and the LP's is
         in force while every member's latest TAR or NER states one.
+        `floors` are a TAR's or NER's ``(group, t)``, each a floor on one of
+        `lp`'s floor groups (`ChannelTable.mark_floor_group`): no message on
+        its channels departs before `t` until one of its triggers is released
+        to `lp`; a group it leaves out has none.
         Returns the replies made due, as ``(lp, G, released)`` in the order
         issued, where ``released`` maps each channel into that LP to its newly
         released ``(seq, arrival)`` pairs; a member's reply is addressed
@@ -944,6 +1001,11 @@ class ClockAuthority:
                 self._floor.pop(lp, None)
             else:
                 self._floor[lp] = floor
+            self._state_floors(lp, member, floors)
+        elif floors:
+            raise ValueError(
+                f"{lp} stated floor groups with {kind}; only a TAR or NER does"
+            )
         timeline = self.timeline
         if timeline is not None and getattr(timeline, "reads_sent", True):
             self._sent[lp] += map(tuple, log)
@@ -1001,6 +1063,17 @@ class ClockAuthority:
         if refusal is not None:
             raise ClockAbort(refusal, self.lp_table())
         before = self._promise.get(name, -math.inf)
+        if name in self._standing:
+            least = self._opened.get(name, ((), 0.0))[1]
+            bound = min(before, self._rsince.get(name, math.inf) + least)
+            if at < bound:
+                raise ClockAbort(
+                    f"{lp} promised {at} on standing {name}, below the bound "
+                    f"{bound} it stood at: a standing bound never falls",
+                    self.lp_table(),
+                )
+            if name in self._rsince:  # what it opened since is covered now
+                self._rsince[name] = math.inf
         self._promise[name] = at
         self._starts.pop(lp, None)
         if at >= before or before <= self._clock_of(lp, member):
@@ -1023,6 +1096,37 @@ class ClockAuthority:
                 f"below a clock or ceiling already resting on it: {named}",
                 self.lp_table(),
             )
+
+    def _state_floors(self, lp: LpId, member, floors) -> None:
+        """`lp`'s floor groups' floors as its TAR or NER states them, each
+        no later than a trigger of its group sent ahead of `lp` and not yet
+        reached; a group it leaves out has none from now on."""
+        groups = self._gtriggers.get(lp)
+        if not floors:
+            if groups is not None and self._gfloor.pop(lp, None) is not None:
+                self._starts.pop(lp, None)
+            return
+        if member is not None:
+            raise ValueError(
+                f"{lp}: member {member} stated floor groups; an LP with members "
+                "states none"
+            )
+        if groups is None:
+            raise ValueError(
+                f"{lp} stated floor groups {[g for g, _ in floors]}, and declares none"
+            )
+        ahead, stated = self._ahead.get(lp, {}), {}
+        for group, at in floors:
+            if group not in groups:
+                raise ValueError(
+                    f"{lp} stated a floor on {group!r}, no floor group of its"
+                )
+            at = _seconds(at, False, "the floor of {}", lp)
+            for name in groups[group]:
+                at = min([at, *ahead.get(name, {}).values()])
+            stated[group] = at
+        self._gfloor[lp] = stated
+        self._starts.pop(lp, None)
 
     def _wait(self, lp: LpId, kind: str, t: float, daemon: float) -> None:
         """`lp` waits in `kind`, asking `t` with daemon deadline `daemon`."""
@@ -1199,6 +1303,16 @@ class ClockAuthority:
                 f"{channel.lookahead_s}: the promise was broken"
             )
         elif (
+            (g := self._gcovered.get(name)) is not None
+            and (h := self._gfloor.get(lp, _EMPTY).get(g[1])) is not None
+            and a < h + channel.lookahead_s
+        ):
+            raise ClockAbort(
+                f"{name} seq {seq} arrives at {a}, below {lp}'s floor {h} on "
+                f"its group {g[1]!r} plus the lookahead {channel.lookahead_s}",
+                self.lp_table(),
+            )
+        elif (
             name in self._covered[lp]
             and (h := self._floor.get(lp)) is not None
             and a < h + channel.lookahead_s
@@ -1301,9 +1415,10 @@ class ClockAuthority:
 
     def _grouped(self, j: LpId, channels: bool = False) -> list:
         """`j`'s channels out in groups that share a start: per group, (the
-        channel, if it is promising, else None, and per class of `j`'s
-        inbound channels that provokes it, (class, least delay)); with
-        `channels`, each group's channels instead. In channel-name order."""
+        channel, if it is promising, else None, per class of `j`'s inbound
+        channels that provokes it, (class, least delay), and its floor group,
+        or else whether a send floor of `j`'s covers it); with `channels`,
+        each group's channels instead. In channel-name order."""
         table, groups = self._channels, {}
         for c in table.channels_from(j):
             provoked = []
@@ -1311,7 +1426,13 @@ class ClockAuthority:
                 delay = table.reaction_delay(names[0], c.name)
                 if delay < math.inf:
                     provoked.append((k, delay))
-            key = (c.name if table.promising(c.name) else None, tuple(provoked))
+            key = (
+                c.name if table.promising(c.name) else None,
+                tuple(provoked),
+                table.floor_group_of(c.name)
+                or self._lead_floors
+                and c.name in self._covered[j],
+            )
             groups.setdefault(key, []).append(c)
         return list(groups.values() if channels else groups)
 
@@ -1324,7 +1445,7 @@ class ClockAuthority:
                 (
                     out.lookahead_s + table.reach(out.name, i)
                     for out in table.channels_from(c.target)
-                    if table.reacts(c.name, out.name)
+                    if table.reacts(c.name, out.name) and not table.standing(out.name)
                 ),
                 default=math.inf,
             )
@@ -1342,6 +1463,10 @@ class ClockAuthority:
         if starts is not None:
             return starts
         cfirst, promise, starts = self._cfirst[j], self._promise, []
+        # A standing group starts at its promise, never below N (`_standing`);
+        # a floor group in force no sooner than its floor lowered to its
+        # earliest unreleased trigger (`_floor_start`).
+        standing, floors = self._standing, self._gfloor.get(j)
         # Of an LP that answers calls in pairs, whether each group has a call
         # unanswered: its own events send on no other.
         paired = self._paired_groups.get(j)
@@ -1354,11 +1479,19 @@ class ClockAuthority:
             own = min(self._target[j], self._daemon[j])
             if paired is not None:  # its daemon deadline sends nothing
                 own = self._target[j]
-            for g, (name, provoked) in enumerate(self._groups[j]):
+            for g, (name, provoked, group) in enumerate(self._groups[j]):
+                if name in standing:
+                    starts.append(self._standing_start(j, name, self._nv[j]))
+                    continue
                 s = own if paired is None or answering[g] else math.inf
                 for k, delay in provoked:
                     if cfirst[k] + delay < s:  # noqa: PLR1730 - as in `_lbts`
                         s = cfirst[k] + delay
+                if floors is not None and group in floors:
+                    s = max(s, self._floor_start(j, group, floors[group]))
+                elif group is True and (h := self._floor.get(j)) is not None:
+                    # A send floor in force, as `_raised` reads it (D3.9).
+                    s = max(s, min(h, self._trigger_pending(j)))
                 if name is not None and promise.get(name, -math.inf) > s:
                     s = promise[name]
                 starts.append(s)
@@ -1370,7 +1503,10 @@ class ClockAuthority:
             # past its clock; in TAR, its grant releases it.
             n, live = self._nv[j], self._live[j]
             held = n if self._woke[j] else max(n, self._timer[j])
-            for g, (name, provoked) in enumerate(self._groups[j]):
+            for g, (name, provoked, group) in enumerate(self._groups[j]):
+                if name in standing:
+                    starts.append(self._standing_start(j, name, n))
+                    continue
                 s = held if paired is None or answering[g] else math.inf
                 for k, delay in provoked:
                     if k in live and n < s:
@@ -1379,11 +1515,47 @@ class ClockAuthority:
                         s = cfirst[k] + delay
                 if s < n:  # noqa: PLR1730
                     s = n
+                if floors is not None and group in floors:
+                    s = max(s, self._floor_start(j, group, floors[group]))
+                elif group is True and (h := self._floor.get(j)) is not None:
+                    # A send floor in force, as `_raised` reads it (D3.9).
+                    s = max(s, min(h, self._trigger_pending(j)))
                 if name is not None and promise.get(name, -math.inf) > s:
                     s = promise[name]
                 starts.append(s)
         self._starts[j] = starts
         return starts
+
+    def _standing_start(self, j: LpId, name: str, n: float) -> float:
+        """The earliest `j` sends on its standing channel `name`, `n` its N:
+        no sooner than its promise; where messages in open sends on it, the
+        least of that promise, the least arrival of such a message released
+        since it or not yet released, and `j`'s clock (a message not yet
+        registered arrives no sooner), each of the two plus the least; and
+        never below `n`."""
+        p = self._promise.get(name, -math.inf)
+        opened = self._opened.get(name)
+        if opened is not None:
+            into, least = opened
+            first = min(self._rsince[name], self._now[j])
+            pending = self._undelivered
+            for c in into:
+                for a in pending[c].values():
+                    if a < first:  # noqa: PLR1730
+                        first = a
+            p = min(p, first + least) if p > -math.inf else p
+        return max(n, p)
+
+    def _floor_start(self, j: LpId, group: str, floor: float) -> float:
+        """The earliest `j` sends on its floor group `group` under `floor`:
+        the floor, lowered to the earliest unreleased trigger of the group."""
+        pending = self._undelivered
+        least = floor
+        for name in self._gtriggers[j][group]:
+            for a in pending[name].values():
+                if a < least:  # noqa: PLR1730
+                    least = a
+        return least
 
     def _declared_term(self, j: LpId, d: float, reach: tuple[float, ...]) -> float:
         """The term in another LP's LBTS of `j`, which declares its reactions,
@@ -1753,6 +1925,19 @@ class ClockAuthority:
                 if msgs:
                     live[cls[name][1]] = None
         self._tfirst.pop(i, None)
+        for name, into in self._opened_of.get(i, ()):
+            # What opens sends on it, released: no promise covers it yet.
+            for c in into:
+                for _, a in released.get(c, ()):
+                    if a < self._rsince[name]:  # noqa: PLR1730
+                        self._rsince[name] = a
+        if (floors := self._gfloor.get(i)) is not None:
+            # A trigger it is given voids its group's floor.
+            triggers = self._gtriggers[i]
+            for group in [
+                g for g in floors if any(released.get(n) for n in triggers[g])
+            ]:
+                del floors[group]
         if (i in self._floor or i in self._stated) and any(
             msgs for name, msgs in released.items() if name in self._triggers[i]
         ):
@@ -2058,6 +2243,7 @@ class ClockAuthority:
         self._tar_wide.clear()
         self._floor.clear()
         self._stated.clear()
+        self._gfloor.clear()
         clocks, grants = tuple(self._now.items()), dict(self.grants)
         diagnostics = self.diagnostics - self._diagnosed
         served = dict(self.requests_served)

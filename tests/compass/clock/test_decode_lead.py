@@ -142,15 +142,19 @@ def test_a_decode_lead_adds_promising_cancel_and_finish_channels():
     assert all(table.promising(n) for n in [CANCEL, *finishes])
     assert not table.promising(OUTPUT) and not table.promising("traffic->router:http")
     assert CANCEL not in plain._channels and FINISH not in plain._channels
-    with pytest.raises(ValueError, match="no router_in_s"):
-        prefill_decode_table(
-            admission_s=FLOOR,
-            ipc_s=IPC,
-            stream_s=FLOOR,
-            router_s=ROUTER_S,
-            kv_write_req_s=1e-4,
-            decode_lead=LEAD,
-        )
+    # Without LP router (D3.9) traffic's cancels go to frontend-P's own URL on
+    # http, which relays none: no cancel channel, and traffic promises nothing.
+    bare = prefill_decode_table(
+        admission_s=FLOOR,
+        ipc_s=IPC,
+        stream_s=FLOOR,
+        router_s=ROUTER_S,
+        kv_write_req_s=1e-4,
+        decode_lead=LEAD,
+    )
+    assert bare.decode_lead and LpId("router") not in bare.registry.ids()
+    assert not [c for c in bare._channels if kind_of(c) == "cancel"]
+    assert not any(bare.promising(c.name) for c in bare.channels_from(LpId("traffic")))
 
 
 def test_the_lps_declare_the_lead_s_delays_and_promising_channels():

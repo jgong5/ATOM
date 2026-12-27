@@ -36,7 +36,16 @@ and an inbound kind it leaves out provokes every kind at 0. `reach` and
 `reaction_distance` follow the declarations, `reach` adding each intermediate
 receiver's delay. A channel out of an LP may be marked
 *promising*: its sender may promise no send on it before a time
-(`ClockAuthority`).
+(`ClockAuthority`). A promising channel may be *standing* (`mark_standing`):
+its promise never falls, so no send on it precedes the promise whatever
+provoked it, and `reach` takes no path out on it: its sender's term there
+stands for every such send. An LP may name *floor groups* of its channels out
+(`mark_floor_group`), each with its own triggers into it: with each TAR or NER
+it may state a floor per group, no send on the group's channels before it
+until one of the group's triggers is released to it. A pipeline channel may
+carry a *least send* (`mark_least_sends`): no send on it leaves sooner than
+that many seconds after the forward that makes it began, which its sender
+checks.
 """
 
 import heapq
@@ -87,10 +96,29 @@ class ChannelTable:
         self._promising: dict[str, None] = {}
         # Whether its LPs' declarations are a decode lead's (ATOM's adapter's
         # `compass.engines.atom.topology.mark_decode_lead`), whose terms follow
-        # them in every state (`ClockAuthority`).
+        # them in every state (`ClockAuthority`); and whether each of its
+        # declared delays is also checked where its send is stamped (D3.9),
+        # a decode frontend's least intake among them.
         self.decode_lead = False
+        self.sender_checked = False
         # The LPs that answer calls in pairs (`mark_paired`), an ordered set.
         self._paired: dict[LpId, None] = {}
+        # The standing channels (`mark_standing`) -> the promise each stands
+        # at before its sender makes one, -inf for none.
+        self._standing: dict[str, float] = {}
+        # Standing channel -> (the channels into its sender whose messages
+        # open sends on it, the least past their arrival) (`mark_standing`).
+        self._opened: dict[str, tuple[tuple[str, ...], float]] = {}
+        # LP -> floor group -> (its channels out, its triggers in); and each
+        # covered channel -> its group (`mark_floor_group`).
+        self._floor_groups: dict[
+            LpId, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]
+        ] = {}
+        self._group_of: dict[str, str] = {}
+        # Channel -> its least send past its forward's start (`mark_least_sends`).
+        self._least_send: dict[str, float] = {}
+        # Channel -> input channel -> its sends' least past that input's arrival.
+        self._least_after: dict[str, dict[str, float]] = {}
 
     def declare(
         self,
@@ -265,6 +293,132 @@ class ChannelTable:
         """Whether the sender on `name` may promise no send on it before a time."""
         return name in self._promising
 
+    def mark_standing(
+        self,
+        *names: str,
+        at: float = -math.inf,
+        opened_by=(),
+        least: float = 0.0,
+    ) -> None:
+        """Mark each channel named, all out of one LP, as promising and
+        standing: no send on it precedes the bound its sender stands at,
+        whatever provoked it, and `reach` takes no path out on it. The bound
+        is the sender's promise, which covers what it holds open; with
+        `opened_by`, channels into the sender each message on which opens
+        sends no sooner than `least` past its arrival, also the least such
+        arrival not covered by a promise yet, plus `least`. A promise is
+        refused below that bound, so the bound never falls. Before its sender
+        promises, it stands at `at`: ``+inf`` for a channel its sender never
+        sends on."""
+        if math.isnan(at):
+            raise ValueError(f"a standing promise of {names} at NaN")
+        if not (math.isfinite(least) and least >= 0.0):
+            raise ValueError(
+                f"a standing channel's least {least!r} is not finite seconds >= 0"
+            )
+        senders = {self.channel(n).source for n in names}
+        opened_by = tuple(opened_by)
+        for name in opened_by:
+            if self.channel(name).target not in senders or len(senders) != 1:
+                raise ValueError(
+                    f"{name} opens sends on {names}, and goes into none of their sender"
+                )
+        self.mark_promising(*names)
+        self._standing.update(dict.fromkeys(names, float(at)))
+        for name in names:
+            self._opened[name] = (opened_by, float(least))
+        self._reach.clear()
+
+    def opened_by(self, name: str) -> tuple[tuple[str, ...], float]:
+        """Standing channel `name`'s opening channels and their least: ``((), 0)``
+        where none opens sends on it."""
+        return self._opened.get(name, ((), 0.0))
+
+    def standing(self, name: str) -> bool:
+        """Whether `name`'s promise never falls (`mark_standing`)."""
+        return name in self._standing
+
+    def standing_at(self, name: str) -> float:
+        """The promise standing channel `name` holds before its sender makes one."""
+        return self._standing[name]
+
+    def mark_floor_group(self, lp: LpId, group: str, covered, triggers) -> None:
+        """Name `group` of `lp`'s channels out, `covered`, whose floor `lp` may
+        state with each TAR or NER: no send on them before it until a message
+        on one of `triggers`, channels into `lp`, is released to it. A channel
+        is covered by one group at most."""
+        self.registry.require(lp)
+        covered, triggers = tuple(covered), tuple(triggers)
+        for name in covered:
+            if self.channel(name).source != lp:
+                raise ValueError(
+                    f"{lp}'s floor group {group!r} covers {name}, not out of it"
+                )
+            if self._group_of.get(name, group) != group:
+                raise ValueError(
+                    f"{name} is covered by {lp}'s floor groups "
+                    f"{self._group_of[name]!r} and {group!r}"
+                )
+        for name in triggers:
+            if self.channel(name).target != lp:
+                raise ValueError(
+                    f"{lp}'s floor group {group!r} is voided by {name}, not into it"
+                )
+        if not covered:
+            raise ValueError(f"{lp}'s floor group {group!r} covers no channel")
+        self._floor_groups.setdefault(lp, {})[group] = (covered, triggers)
+        self._group_of.update(dict.fromkeys(covered, group))
+
+    def floor_groups(
+        self, lp: LpId
+    ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+        """`lp`'s floor groups: name -> (covered channels, triggers)."""
+        return self._floor_groups.get(lp, {})
+
+    def floor_group_of(self, name: str) -> str | None:
+        """The floor group covering channel `name`, or None."""
+        return self._group_of.get(name)
+
+    def mark_least_sends(self, sends: dict, after=None) -> None:
+        """Declare, per channel, the least seconds from the start of the
+        forward that makes a send on it to that send; and with `after`, per
+        channel, ``{input channel: least}``, the least seconds from the
+        arrival of the input each send on it answers, the sends and the inputs
+        taken in order. Its sender checks both (`LPRuntime.stamp_send`)."""
+
+        def checked(name, least):
+            if not (math.isfinite(least) and least >= 0.0):
+                raise ValueError(
+                    f"the least send on {name} is {least!r}; it is a finite number "
+                    "of seconds and not negative"
+                )
+            return float(least)
+
+        for name, least in sends.items():
+            self.channel(name)
+            self._least_send[name] = checked(name, least)
+        for name, inputs in (after or {}).items():
+            source = self.channel(name).source
+            for into, least in inputs.items():
+                if self.channel(into).target != source:
+                    raise ValueError(
+                        f"{name} answers {into}, which goes into another LP"
+                    )
+                self._least_after.setdefault(name, {})[into] = checked(name, least)
+
+    def reactions_of(self, lp: LpId) -> dict[str, dict[str, float]]:
+        """A copy of `lp`'s declared reactions, empty where it declares none."""
+        return {k: dict(v) for k, v in self._reactions.get(lp, {}).items()}
+
+    def least_after(self, name: str) -> dict[str, float]:
+        """The inputs each send on `name` answers, and its least past each."""
+        return self._least_after.get(name, {})
+
+    def least_send(self, name: str) -> float:
+        """The least seconds from a forward's start to its send on `name`, 0
+        where none is declared."""
+        return self._least_send.get(name, 0.0)
+
     def reach(self, name: str, target: LpId) -> float:
         """The least lookahead from a message on `name`, at its receiver, to a
         message arriving at `target`, over the sends each receiver's reactions
@@ -293,6 +447,10 @@ class ChannelTable:
         while heap:
             d, out = heapq.heappop(heap)
             if d > dist[out]:
+                continue
+            if out in self._standing:
+                # Its promise stands for every send on it: its sender's own
+                # term covers whatever provokes one, and a chain ends there.
                 continue
             via = d + self._channels[out].lookahead_s
             for into in self.channels_into(self._channels[out].source):

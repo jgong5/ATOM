@@ -111,8 +111,11 @@ from compass.core.runfile import (
     DECODE_IDLE_FLOOR,
     IDS_BY_REF,
     LOCAL_GRANTS,
+    PIPELINE_LEAD,
     RARE_FULL_GC,
+    RELAY_FLOOR,
     SELECT_SERVE,
+    SERVE_LEAD,
     STORE_PAIRED,
     WIDE_LOCAL_GRANTS,
 )
@@ -193,6 +196,9 @@ def add_arguments(parser) -> None:
         parser.add_argument(flag, action=argparse.BooleanOptionalAction)
     parser.add_argument("--stream-bypass", action="store_true")
     parser.add_argument("--decode-lead", action="store_true")
+    # D3.9's keys beside a pipelined prefill, each riding the decode lead.
+    for flag in ("--serve-lead", "--pipeline-lead", "--relay-floor"):
+        parser.add_argument(flag, action="store_true")
     # Unset: on with the decode lead and a Store entry.
     parser.add_argument("--store-paired", action=argparse.BooleanOptionalAction)
     parser.add_argument(
@@ -388,6 +394,9 @@ def _built(
             else args.store_paired
         ),
         DECODE_IDLE_FLOOR: args.decode_idle_floor,
+        SERVE_LEAD: args.serve_lead,
+        PIPELINE_LEAD: args.pipeline_lead,
+        RELAY_FLOOR: args.relay_floor,
         IDS_BY_REF: args.ids_by_ref is True,
         SELECT_SERVE: args.select_serve,
         RARE_FULL_GC: args.rare_full_gc,
