@@ -158,6 +158,9 @@ host work on the lists is not priced. It is too high for a batch whose requests 
 
 Only chat and completion requests are priced. A request to a scoring, rerank or
 embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
+So is a control request that the run's traffic did not send, such as a user's
+`/flush_cache`. `/server_info` answers without asking the schedulers, so its
+`internal_states` is empty.
 
 Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the
@@ -273,8 +276,7 @@ authority's endpoint at an address both servers, the router and the benchmark
 client reach. The KV messages do not use the bootstrap port. A prefill server's
 DP controller dispatches by `follow_bootstrap_room`, SGLang's default there; a
 decode server's by the run file's `load_balance_method`. `/health` and `/server_info`, which `atomesh`
-reads as it registers a server, answer without asking the schedulers, so
-`/server_info`'s `internal_states` is empty.
+reads as it registers a server, answer without asking the schedulers.
 
 `kv.py` stands in for the transfer backend. No KV moves: a request's write
 starts at prefill's last send, takes the time `compass/cost/kv_transfer.py`

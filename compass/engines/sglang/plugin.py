@@ -159,17 +159,16 @@ def _install() -> None:
         _no_beam_search,
     )
     around(OPENAI + "serving_base.OpenAIServingBase.handle_request", _handle_request)
+    # A router or a user reads `/server_info` with no stamp, so a request to the
+    # scheduler can have no time: the answer takes none.
+    replace(
+        MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin.get_internal_state",
+        _no_internal_state,
+    )
     if ROUTER_S in run:
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
-        # The router reads each server's shape before the run's first event, when
-        # a request to the scheduler can have no time, so the answer takes none.
-        replace(
-            MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin"
-            ".get_internal_state",
-            _no_internal_state,
-        )
     else:
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
