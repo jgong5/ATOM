@@ -345,6 +345,9 @@ class LPRuntime:
         # do, were no message to come, and what the last poll passed would keep.
         self.quiet: list = []
         self.poll_s = math.inf  # the loop's KV poll interval
+        # `calls` after a KV poll whose wait ended at its own poll, nothing
+        # released: a pass from it that makes no clock call left no work.
+        self.dry_from = None
         self.trigger_chs = frozenset(
             c.name for c in table.channels_into(me)
             if not c.source.name.startswith("engine")
@@ -685,14 +688,18 @@ class LPRuntime:
     def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
         """Wait from the KV poll at `poll` to the first poll past every `until`,
         stepped as the loop steps them, each the last plus `poll_s`; then tell
-        each `skipped` the last poll the wait passed."""
-        step, until = self.poll_s, min(u(self.now) for u, _ in self.quiet)
-        tick = poll
-        while tick < until:
-            tick += step
+        each `skipped` the last poll the wait passed. Only from a pass that
+        followed a quiet poll (`dry_from`): one that took a message may leave
+        its idle drain work, which the next poll dispatches."""
+        step, tick, n = self.poll_s, poll, self.n_released
+        if self.dry_from == self.calls:
+            until = min(u(self.now) for u, _ in self.quiet)
+            while tick < until:
+                tick += step
         G = self._next_stops(
             tick if t == poll else t, tick if t_daemon == poll else t_daemon
         )
+        self.dry_from = self.calls if G == tick and n == self.n_released else None
         last, p = None, poll
         while p < tick and p < G < math.inf:
             last, p = p, p + step

@@ -2085,7 +2085,7 @@ class StoreShell:
     def skipped(self, t: float) -> None:
         """A KV poll passed at `t`: where it would have decided steps up to,
         for a late note's count; it decided none."""
-        if "late_notes" in self.counts:
+        if "late_notes" in self.__dict__.get("counts", ()):  # an inert shell has none
             self._decided = t - stage_stream.NOTE_MARGIN_S
 
     def offload_statistics(self) -> dict:

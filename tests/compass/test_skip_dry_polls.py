@@ -14,7 +14,8 @@ defends, each against every poll run:
   the poll grid among them, and the metrics are pushed at the same instants.
 * **The Store.** A copy's next step on the stage stream is the shell's instant.
 * **What is no poll.** A sleep one interval long is not passed, nor is a poll
-  where a KV model cannot say when.
+  where a KV model cannot say when, nor the first after a pass that did
+  anything, whose idle drain may owe work.
 """
 
 import itertools
@@ -248,6 +249,10 @@ def test_the_store_s_instant_is_a_copy_s_next_step_on_the_stage_stream():
     assert shell.quiet_until(1.0) == 1.0
     shell.skipped(1.1)
     assert shell._decided == 1.1 - stage_stream.NOTE_MARGIN_S
+    inert = object.__new__(StoreShell)  # a later stage's: ATOM's half answers the rest
+    inert.__dict__.update(_inert=True, _inner=SimpleNamespace())
+    inert.skipped(1.1)
+    assert inert.quiet_until(1.0) == math.inf
 
 
 # --- what is no poll ----------------------------------------------------------
@@ -261,12 +266,13 @@ def test_a_sleep_one_poll_long_is_not_passed(monkeypatch):
 
     clock.sleep(STEP, None)
     clock.idle(lambda: rt.now + STEP)  # the pass made a clock call: no wait
+    clock.idle(lambda: rt.now + STEP)  # after a pass that did anything: every poll
     clock.idle(lambda: rt.now + STEP)
 
-    first = STEP + STEP  # the poll the loop's next pass would ask, then on
+    first = STEP + STEP + STEP  # the poll the loop's next pass would ask, then on
     while first < 0.5:
         first += STEP
-    assert [r[1] for r in rt.conn.asked] == [STEP, first]
+    assert [r[1] for r in rt.conn.asked] == [STEP, STEP + STEP, first]
 
 
 def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):
