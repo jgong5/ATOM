@@ -9,6 +9,7 @@
 #   record     a recorded serve (compass.engines.vllm.record) of vllm_laws.py's load
 #   operators  the operators' launches, timed alone on the card, about an hour
 #   fit        both laws, and their held-out errors and elapsed-time check
+#   tokenizer  the tokenizer, timed on this host's CPUs, into the host law
 #   compare    mvp_compare.sh vllm tp1 under them
 #   split      its gap, by where the seconds are
 #
@@ -31,9 +32,9 @@ root=$(cd "$here/../../.." && pwd)
 : "${MODEL:?MODEL names Qwen3-8B's directory, weights included}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 : "${GPUS:?GPUS names the card, as HIP_VISIBLE_DEVICES}" "${OUT:?OUT names the directory of the results}"
 [[ $GPUS =~ ^[0-9]+$ ]] || { echo "vllm_laws: GPUS=$GPUS is not one card" >&2; exit 2; }
-(($#)) || set -- record operators fit compare split
+(($#)) || set -- record operators fit tokenizer compare split
 for stage; do
-    [[ " record operators fit compare split " == *" $stage "* ]] || { sed -n '6,14s/^# //p' "$0" >&2; exit 2; }
+    [[ " record operators fit tokenizer compare split " == *" $stage "* ]] || { sed -n '6,15s/^# //p' "$0" >&2; exit 2; }
 done
 model=$(readlink -f -- "$MODEL")
 mkdir -p "$OUT"
@@ -79,6 +80,7 @@ operators() {
     mvp_smi "$rec" python3 -m compass.engines.vllm.operators --gpu "$gpu" --model "$model" "${at[@]}" --out "$out/operators.json"
 }
 fit() { mvp_smi "$rec" python3 -m compass.engines.vllm.fit "$out/record" --operators "$out/operators.json" --out "$out/laws"; }
+tokenizer() { mvp_smi "$rec" python3 "$here/vllm_laws.py" tokenizer "$model" "$out/laws" "$(hostname)"; }
 compare() {
     # The card's state beside the real serve; the recorder writes the recorded one's.
     mvp_smi "$rec" python3 "$here/vllm_laws.py" card "$gpu" "$out/card.json" &
