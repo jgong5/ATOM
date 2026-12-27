@@ -172,6 +172,15 @@ several request counts to 5 and past it, one or two requests with a long context
 short ones, at more than one place in the batch, and all of one length. It must also reach
 the simulated serve's request counts and contexts, or that serve's steps are extrapolated.
 
+`fit` prints, under `vif`, how far the other columns already hold each fitted column of a
+decode vector: 1 where they say nothing of it, `Infinity` where they give it exactly. It
+refuses none. A serve recorded as above gave `context`, `engine_context` and
+`launched_context` 1.5 to 11. In the hundreds, the serve's contexts moved together and
+these columns take each other's cost, so the law can be far off on another load. `rows`
+does not tell a bad serve: up to 5 requests it was 204 on that one, as the products'
+seconds rise with the requests. A column that never varied has no factor, and is under
+`equal` in the vector's `hull`.
+
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A
 step with a request of more than one token is a `prefill`, any other a `decode`. The

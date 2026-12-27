@@ -255,7 +255,9 @@ and the rest by the rows, its decode steps in two vectors by their row count
 (`decode_key`), their matrix products given too, and each vector on steps one side of
 `LONG_CONTEXT`. No step is
 dropped as an outlier, nor so called warm: where nearly every step has one row,
-those of more are the outliers. It takes no other option and no drafted sample.
+those of more are the outliers. A decode vector states, under `fit.vif`, the variance
+inflation factor of each column solved for (`_vif`). It takes no other option and no
+drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
@@ -4403,6 +4405,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["moe_column"] = figures
             carried = [f for f in OPT_IN if f in features]
             carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
+            carried += EAGER_DECODE[1:5] * (form == MIXED_FORM and k != "prefill")
             if carried:
                 vector["fit"]["vif"] = _vif(points, list(features), carried)
             if rowmod_k:
