@@ -228,13 +228,14 @@ def serve(out, model, load):
 
 # --- the tables, on a CPU
 
-TERMS = ["launch", "padded row", "launched group", "started partition, last to end", "token, last to end", "token, any"]
+TERMS = ["launch", "launched group, an engine", "started partition, last chain", "token, last chain", "token, any"]
 
 
-def columns(ctx, size, parts=None, dies=DIES, units=UNITS):
-    """The six terms of one launch. The grid is (rows, partitions, 8 heads), rows fastest, and its groups go to the 16 shader engines in turn, so row r's partition p of head h
+def columns(ctx, size, parts=None, dies=DIES, units=UNITS, start=PARTITION):
+    """The five terms of one launch. The grid is (rows, partitions, 8 heads), rows fastest, and its groups go to the 16 shader engines in turn, so row r's partition p of head h
     is on engine e = (r + size * p + size * partitions * h) mod 16, on die e mod 4. A die starts its groups in that order, one a compute unit: a group whose engine is full holds
-    back every later one of its die. The started partitions and the tokens are those along the chain that ends last. dies=16, units=1 leaves the engines apart: the busiest one's totals."""
+    back every later one of its die. A chain is groups each of which starts when the one before it ends; the last chain is the one that ends last when a group lasts `start` tokens
+    more than it reads, an assumed number that only picks the chain. Each group and token along it counts once. dies=16, units=1 leaves the engines apart: the busiest one's totals, a group there costing a fifth of a unit's."""
     parts, last, end = parts or buckets(max(ctx)), [(0, 0, 0)] * dies, (0, 0, 0)
     work = sorted((p, r, min(PARTITION, c - PARTITION * p)) for r, c in enumerate(ctx + [1] * (size - len(ctx))) for p in range(-(-c // PARTITION)))
     free = [[(0, 0, 0)] * units for _ in range(ENGINES)]
@@ -242,10 +243,10 @@ def columns(ctx, size, parts=None, dies=DIES, units=UNITS):
         for p, r, tokens in work:
             e = (r + size * p + size * parts * h) % ENGINES
             at = last[e % dies] = max(last[e % dies], free[e][0])
-            done = at[0] + units * (PARTITION + tokens), at[1] + units, at[2] + units * tokens  # a start costs about what 256 tokens do; it only picks the chain
+            done = at[0] + start + tokens, at[1] + 1, at[2] + tokens
             heapq.heapreplace(free[e], done)
             end = max(end, done)
-    return [1, size, size * parts * KV_HEADS / ENGINES, *end[1:], sum(ctx) + size - len(ctx)]
+    return [1, size * parts * KV_HEADS / ENGINES, *end[1:], sum(ctx) + size - len(ctx)]
 
 
 def fitted(X, us, whole):
@@ -256,7 +257,7 @@ def fitted(X, us, whole):
         rest = A[:, i] - others @ np.linalg.lstsq(others, A[:, i], rcond=None)[0]
         return ((A[:, i] - A[:, i].mean()) ** 2).sum() / (rest ** 2).sum()
     W = X / whole[:, None]
-    return np.linalg.lstsq(W, us / whole, rcond=None)[0], [vif(X[:, 1:], i - 1) if i else 0 for i in range(6)], [vif(W, i) for i in range(6)]
+    return np.linalg.lstsq(W, us / whole, rcond=None)[0], [vif(X[:, 1:], i - 1) if i else 0 for i in range(len(TERMS))], [vif(W, i) for i in range(len(TERMS))]
 
 
 def off(e):
@@ -277,14 +278,19 @@ def show(where):
     for kind, c, change, ms in cases:
         us.append((mid(ms) - products[len(c)]) / LAYERS * 1e3)
         print(f"| {kind} | {len(c)} | {', '.join(f'{len(list(g))} x {v}' for v, g in itertools.groupby(c))} | {change or ''} | {us[-1]:.1f} |")
-    forms, keep = {"engines apart": dict(dies=ENGINES, units=1), "in order on a die": {}}, [i for i, r in enumerate(cases) if r[0] not in ("page order", "eager")]
+    forms, tried = {"engines apart": dict(dies=ENGINES, units=1), "in order on a die": {}}, {f"in order, a start picked as {s} tokens": dict(start=s) for s in (0, 128, 512, 1024)}
+    keep = [i for i, r in enumerate(cases) if r[0] not in ("page order", "eager")]
     eager, us = [(r, u) for r, u in zip(cases, us) if r[0] == "eager"], np.array(us)[keep]
-    for form, k in forms.items():
+    for form, k in (forms | tried).items():
         X = np.array([columns(cases[i][1], len(cases[i][1]), cases[i][2].get("parts"), **k) for i in keep], float)
         vector[form, "alone"] = fitted(X, us, us)
-        print(f"## The kernel alone, of a launch, {form}:", off(X @ vector[form, "alone"][0] / us - 1))
+        e = X @ vector[form, "alone"][0] / us - 1
+        print(f"## The kernel alone, of a launch, {form}:", off(e), "| at 100 us or more:", off(e[us >= 100]))
+        if form in tried: continue
         print("   the turn-on-a-die cases, read and priced us:", *(f"{u:.0f}/{v:.0f}" for i, u, v in zip(keep, us, X @ vector[form, "alone"][0]) if cases[i][0] == "turn on a die"))
         print("   the eager cases, read and priced us:", *(f"{len(r[1])} x {r[1][0]}: {u:.0f}/{columns(r[1], len(r[1]), **k) @ vector[form, 'alone'][0]:.0f}" for r, u in eager))
+    part = {(len(cases[i][1]), cases[i][1][0]): u for i, u in zip(keep, us) if cases[i][0] == "part-filled partition"}
+    print("## A start in tokens, from one token more and then 255 more:", *(f"{n} rows at {c}: {(part[n, c + 1] - part[n, c]) / (part[n, d] - part[n, c + 1]) * (d - c - 1) - 1:.0f}" for n in (16, 32) for c, d in ((768, 1024), (1024, 1280))))
     print("## Controls: device ms from the replay or the eager body to the sampled token\n| rows, longest |", " | ".join(f"{h}{', held' * d}{w and ', no ' + w}" for h, d, w in TREATMENTS), "|\n" + "|---" * 7 + "|")
     took, given, stopped = {}, {}, 0
     for r in read("controls"):
@@ -301,20 +307,29 @@ def show(where):
         used = [r for r in rows if not r["stopped"]]
         size = np.array([min(s for s in SIZES if s >= len(r["contexts"])) for r in used])
         ms = np.array([r["ms"]["run-end"] + r["ms"]["end-done"] for r in used])
-        data[load] = size, ms, {form: np.array([columns(r["contexts"], int(s), **k) for r, s in zip(used, size)], float) for form, k in forms.items()}, np.array([given[s] for s in size])
+        data[load] = size, ms, {form: np.array([columns(r["contexts"], int(s), **k) for r, s in zip(used, size)], float) for form, k in (forms | tried).items()}, np.array([given[s] for s in size])
         print(f"## {load} serve: {len(used)} steps, {len(rows) - len(used)} left out for a stop, contexts {min(min(r['contexts']) for r in used)} to {max(max(r['contexts']) for r in used)}, launch p50 {mid(r['launch_ms'] for r in used):.2f} ms")
         prompt[load] = np.array([r["launch_ms"] < 2 for r in used])
     size, ms, X, base = data["fit"]
-    for form in forms: vector[form, "fit serve"] = fitted(X[form], (ms - base) / LAYERS * 1e3, ms / LAYERS * 1e3)
-    print("## The terms, us a launch\n| term |", " | ".join(f"{', '.join(k)} | VIF | VIF, weighted" for k in vector), "|\n" + "|---" * 13 + "|")
-    for i, term in enumerate(TERMS): print(f"| {term} |", " | ".join(f"{b[i]:.5f} | {v[i]:.1f} | {w[i]:.1f}" for b, v, w in vector.values()), "|")
+    for form in forms | tried: vector[form, "fit serve"] = fitted(X[form], (ms - base) / LAYERS * 1e3, ms / LAYERS * 1e3)
+    print("## The terms, us a launch; a group and a token along the chain, not a fifth of one\n| term |", " | ".join(f"{', '.join(k)} | VIF | VIF, weighted" for k in vector if k[0] in forms), "|\n" + "|---" * 13 + "|")
+    for i, term in enumerate(TERMS): print(f"| {term} |", " | ".join(f"{b[i]:.5f} | {v[i]:.1f} | {w[i]:.1f}" for k, (b, v, w) in vector.items() if k[0] in forms), "|")
+    pick = "in order on a die"
+    X = np.array([columns(cases[i][1], len(cases[i][1]), cases[i][2].get("parts")) for i in keep], float)
+    e = X @ vector[pick, "fit serve"][0] / us - 1
+    print("## The kernel alone, of a launch, by the fit serve vector:", off(e), "| at 100 us or more:", off(e[us >= 100]))
+    print("   the eager cases, read and priced us:", *(f"{len(r[1])} x {r[1][0]}: {u:.0f}/{columns(r[1], len(r[1])) @ vector[pick, 'fit serve'][0]:.0f}" for r, u in eager))
     for load in data:
         size, ms, X, base = data[load]
         for (form, name), (b, _, _) in vector.items():
+            if form in tried and load != "second": continue
             e = (base + X[form] @ b * LAYERS / 1e3) / ms - 1
             print(f"## {load} serve, {form}, {name} vector, whole steps: all {len(e)}:", off(e))
+            if form in tried:
+                print("  its start and token:", *(f"{x:.5f}" for x in b[2:4]))
+                continue
             print(f"  the {sum(prompt[load])} launched within 2 ms:", off(e[prompt[load]]))
-            if name == "fit serve":
+            if form == pick:
                 for s in sorted(set(size)): print(f"  graph of {s:2d}, {sum(size == s):4d} steps, {ms[size == s].min():5.1f} to {ms[size == s].max():5.1f} ms:", off(e[size == s]))
 
 
