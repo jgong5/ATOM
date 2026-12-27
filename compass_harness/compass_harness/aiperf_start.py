@@ -47,6 +47,25 @@ A miss whose decode ends after this instant waits for the clock (`due`): a
 credit of a later instant that reaches its worker before that end runs before
 it too, one that comes after does not.
 
+With ``connect_waits`` in the parameters (default off), a request that opens a
+connection leaves when its worker's run of credits ends. A worker sends on one
+aiohttp pool (``create_tcp_connector``), which hands out an open idle connection
+without suspending, so the request's body leaves right after its
+``request_start_ns``. With none idle the connect suspends: the loop first takes
+every credit already waiting, each to its own start, and only then do the
+connects complete and those bodies leave, at the last start of the run. (The
+loop takes ten credits a pass and a connect takes five passes, so in a run of
+more than fifty the first of those bodies leave before its end, which this does
+not model.) A worker keeps the connections it opened, as many as it ever had
+requests in flight at once: aiperf's keep-alive is 300 s, and the count here
+closes none. So the rule moves the first burst, where every request opens one,
+and later only a worker's requests beyond its earlier peak. The harness records
+such a request from that departure on, real aiperf from the request's own
+start. On 11 calibration records of MiniMax-M3.1 the order in which a first
+instant's requests reach the prefill server follows the real start stamps to a
+rank correlation of 0.80 without the rule and 0.94 with it; two records of one
+client seed agree to 0.97.
+
 per kind (``root``: agent depth 0; ``fa``: a flat agent chain, ``<trace>::fa:NNN``;
 ``other``: any other child) and hit or miss. MB = 1e6 bytes: the body its worker
 reports, the conversation's serialized size in aiperf's memory-map index. The
@@ -160,6 +179,8 @@ class Params:
     release_gap_s: float = 0.0
     #: a session miss's decode holds the loop and its rest yields (module docstring)
     miss_yield: bool = False
+    #: a request that opens a connection waits for its worker's run to end (docstring)
+    connect_waits: bool = False
 
     @classmethod
     def load(cls, path) -> "Params":
@@ -178,17 +199,18 @@ class Params:
                 cost[kind, miss] = (a, b, conv)
         gap = float(d["gap_s"])
         release = d.get("release_gap_s")
-        yields = d.get("miss_yield", False)
-        if not isinstance(yields, bool):
-            raise ValueError(  # noqa: TRY004 - a refusal, as its other fields'
-                f"{path}: miss_yield {yields!r} is no bool"
-            )
+        switches = {k: d.get(k, False) for k in ("miss_yield", "connect_waits")}
+        for name, on in switches.items():
+            if not isinstance(on, bool):
+                raise ValueError(  # noqa: TRY004 - a refusal, as its other fields'
+                    f"{path}: {name} {on!r} is no bool"
+                )
         p = cls(
             gap,
             float(d["post_s_per_mb"]),
             cost,
             gap if release is None else float(release),
-            yields,
+            **switches,
         )
         for v in (
             p.gap_s,
@@ -393,11 +415,17 @@ class StartModel:
         self.sessions: dict[int, set] = {}  # worker -> the correlation ids it holds
         self.worker_of: dict[tuple, int] = {}  # key -> worker, until returned
         self.issue_free = -math.inf  # when the next credit can leave
-        # miss_yield: worker -> heap of (decode end, n, key, rest, body MB) of the
-        # misses decoded but not started; the last `place`'s new ones, (key, end)
+        # miss_yield: worker -> heap of (decode end, n, key, rest, body MB, opens a
+        # connection) of the misses decoded but not started; the last `place`'s
+        # new ones, (key, end)
         self.owners: dict[int, list] = {}
         self._n = itertools.count()
         self.last_deferred: list[tuple] = []
+        # connect_waits: worker -> the connections it has opened; its last start;
+        # the requests started there that wait for one until its run ends
+        self.opened: dict[int, int] = {}
+        self.last_start: dict[int, float] = {}
+        self.connecting: dict[int, list] = {}
 
     @classmethod
     def from_env(cls) -> "StartModel | None":
@@ -411,7 +439,9 @@ class StartModel:
         any earlier miss whose decode ended before a later credit reached its
         worker. Under `miss_yield` a miss whose decode outlasts the instant is
         not among them; ``last_deferred`` lists those, ``(key, decode end)``,
-        for `due`."""
+        for `due`. Under `connect_waits` a request that opens a connection is
+        given its worker's last start instead of its own, and while its worker
+        still decodes a miss it waits for that `due` too."""
         p, out = self.params, []
         self.last_deferred = []
         issue = max(now, self.issue_free)
@@ -420,6 +450,10 @@ class StartModel:
             if self.owners.get(w):
                 out += self._finish(w, issue)
             self.worker_of[key] = w
+            in_use = self.router.in_flight[w]  # this request's included
+            opens = p.connect_waits and in_use > self.opened.get(w, 0)  # none idle
+            if opens:
+                self.opened[w] = in_use
             held = self.sessions.setdefault(w, set())
             miss = s.correlation not in held
             held.add(s.correlation)
@@ -433,36 +467,52 @@ class StartModel:
                 self.free[w] = end = begin + decode  # the decode holds the loop
                 heapq.heappush(
                     self.owners.setdefault(w, []),
-                    (end, next(self._n), key, p.rest(kind, body_mb), body_mb),
+                    (end, next(self._n), key, p.rest(kind, body_mb), body_mb, opens),
                 )
                 self.last_deferred.append((key, end))
             else:
                 start = begin + p.service(kind, miss, body_mb, conv_mb)
                 self.free[w] = start + p.post_s_per_mb * body_mb
-                out.append((key, start))
+                self._started(w, key, start, opens, out)
             issue += p.release_gap_s if released else p.gap_s
         self.issue_free = issue
-        return out
+        return out + self._connected()
+
+    def _started(self, w: int, key, start: float, opens: bool, out: list) -> None:
+        """`key` starts on worker `w` at `start`, and leaves then unless it
+        `opens` a connection (`_connected`)."""
+        self.last_start[w] = start
+        if opens:
+            self.connecting.setdefault(w, []).append(key)
+        else:
+            out.append((key, start))
+
+    def _connected(self) -> list[tuple]:
+        """The started requests that open a connection, on each worker with no
+        miss left to decode: its run is over, and they leave at its last start."""
+        over = [w for w in self.connecting if not self.owners.get(w)]
+        return [(k, self.last_start[w]) for w in over for k in self.connecting.pop(w)]
 
     def _finish(self, w: int, t: float) -> list[tuple]:
         """The misses on worker `w` whose decode ended by `t`: each starts after
         what the worker took meanwhile, plus its rest."""
         out, heap = [], self.owners[w]
         while heap and heap[0][0] <= t:
-            end, _, key, rest, body_mb = heapq.heappop(heap)
+            end, _, key, rest, body_mb, opens = heapq.heappop(heap)
             start = max(end, self.free.get(w, -math.inf)) + rest
             self.free[w] = start + self.params.post_s_per_mb * body_mb
-            out.append((key, start))
+            self._started(w, key, start, opens, out)
         return out
 
     def due(self, now: float) -> list[tuple]:
         """Every miss whose decode ended by `now` (all, with ``math.inf``), as
-        ``(key, start)``, worker by worker in decode-end order."""
+        ``(key, start)``, worker by worker in decode-end order, then what waited
+        for a connection behind them (`_connected`)."""
         out = []
         for w in list(self.owners):
             if self.owners[w]:
                 out += self._finish(w, now)
-        return out
+        return out + self._connected()
 
     def returned(self, key) -> None:
         """`key`'s credit is back with aiperf (its final event, error or cancel)."""
