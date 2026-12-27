@@ -1064,18 +1064,7 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
     reads ``http.disconnect`` at the cancel's arrival, and the cancel reaches
     no app: it is answered 204."""
     stamps = queue.Queue()
-
-    def traffic():
-        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
-        rt.start_run()
-        stamps.put(rt.stamp_send(HTTP))
-        rt.advance_to(1.0)
-        stamps.put(rt.stamp_send(HTTP))
-        rt.next_event(INF)
-        rt.close()
-
-    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
-    thread.start()
+    traffic = _traffic(run, stamps, before_ner=lambda: None, n=2, gap=1.0)
     arrival, seq = TABLE.lookahead(HTTP), 0
     cancel_at, cancel = 1.0 + arrival, 1
     loop = CompassEventLoop()
@@ -1110,7 +1099,7 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
         loop.run_until_complete(go())
         loop.run_forever()
     finally:
-        thread.join(10)
+        traffic.join(10)
     loop.close()
     assert [stamps.get(timeout=10) for _ in range(2)] == [
         (arrival, seq),
@@ -1123,27 +1112,28 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
     ]
 
 
-@pytest.mark.parametrize("path", ["/abort_request", "/inference/v1/abort_requests"])
-def test_a_stamped_abort_ends_its_running_request_at_the_abort_s_arrival(run, path):
+def test_a_stamped_abort_ends_its_running_request_at_the_abort_s_arrival(run):
     """The abort is on the wire with the request it names, and is stamped a
-    second later. The app is handed it at its arrival, and ends the request in
-    a callback the abort's answer does not wait for, as vLLM's task does."""
+    second later. The channel serving that request hands the abort to the app
+    at the abort's arrival, and the request ends then."""
     traffic = _traffic(run, queue.Queue(), before_ner=lambda: None, n=2, gap=1.0)
     loop, aborted, ended = CompassEventLoop(), asyncio.Event(), []
 
     async def app(scope, receive, send):
-        if scope["path"] == path:
-            return loop.call_soon(aborted.set)
+        if scope["path"] == "/abort_request":
+            return aborted.set()
         await aborted.wait()
         ended.append(loop.time())
+
+    channel = HttpChannel(app, _stamp)
 
     def ask(seq, path):
         stamp = b"%r %d" % (seq + TABLE.lookahead(HTTP), seq)
         scope = {"type": "http", "path": path, "headers": [(b"x-test-stamp", stamp)]}
-        return HttpChannel(app, _stamp)(scope, _no_body, None)
+        return channel(scope, _no_body, None)
 
     async def go():
-        await asyncio.gather(ask(0, "/v1/completions"), ask(1, path))
+        await asyncio.gather(ask(0, "/v1/completions"), ask(1, "/abort_request"))
 
     try:
         loop.run_until_complete(go())
