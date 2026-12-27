@@ -253,7 +253,7 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         (("provenance", "origins", BF16, "p10"), [1]),
         ((CURVE,), []),
         ((CURVE, -1, 1), None),
-        ((RATIO_CURVE,), [1, 2]),
+        ((RATIO_CURVE,), [[1, 2, 3]]),
         (("provenance",), GONE),
         (ORIGINS, GONE),
         ((*ORIGINS, FLOOR), GONE),
