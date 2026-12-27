@@ -167,6 +167,8 @@ if image:
     # refuses them for a run at others. This image is the run's own, so its stack is.
     work = os.path.dirname(out)
     step, host = (json.load(open(f"{work}/laws/{n}.json")) for n in ("step_linear", "host"))
+    if "tokenizer" not in host:
+        sys.exit("mvp: host.json has no tokenizer term, run vllm_laws.sh tokenizer after fit")
     for key in (step["vllm_key"], host["key"]):
         key |= {f: platform[f] for f in ("software_stack", "torch")}
     del spec["step_roofline"]

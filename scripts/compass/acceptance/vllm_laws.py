@@ -261,7 +261,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     from aiperf.common.tokenizer import Tokenizer
     from aiperf.config.dataset.content import PromptConfig
     from aiperf.dataset.generator.coding_content import CodingContentGenerator
-    from vllm.tokenizers import get_tokenizer
+    from vllm.config.model import DEFAULT_RENDERER_NUM_WORKERS
+    from vllm.tokenizers import get_tokenizer, hf
     from vllm.v1.engine.detokenizer import IncrementalDetokenizer
 
     from compass.cost import json_file
@@ -275,10 +276,13 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     random_generator.init(SEED)
     texts = CodingContentGenerator(PromptConfig(), Tokenizer.from_pretrained(model))
     tok, calls, streamed = get_tokenizer(model), {"encode": [], "decode": []}, []
+    # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
+    hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
+    pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
 
     def timed(call, given):
         began = time.perf_counter()
-        got = call(given)
+        got = pool.submit(call, given).result()
         return got, time.perf_counter() - began
 
     # As vLLM's renderer asks, which always sets a limit.
