@@ -288,6 +288,9 @@ def test_a_ptl_watch_names_each_change_from_when_its_file_exists(
     monkeypatch.setattr(drive, "PTL_POLL_S", 0.01)
     read_marked(monkeypatch, tmp_path / "read")
     ready = tmp_path / "server.json"
+    with drive.ptl_changes(gpus, ready):
+        pass
+    assert not (tmp_path / "read").exists()
     with drive.ptl_changes(gpus, ready) as changes:
         for path in enable:
             path.write_text("disabled\n")
