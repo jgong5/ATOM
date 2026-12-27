@@ -78,6 +78,10 @@ way or unanswered.
 *What-ifs* are the keys of one registry, which `run.json` records and every grader refuses,
 `host.skip` set by `--host-skip` (`23` D162, D165).
 
+**Revised 2026-12-27 by the owner's ruling on [#6212](https://github.com/jgong5/ATOM/issues/6212):**
+under the key `pp_one_process`, off by default, D3.8 runs a prefill pipeline's stages as one
+LP in one process, one stage at a time, its step table the four-process run's.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -247,6 +251,9 @@ neither hook reaches. Keeping uvloop would take process-wide syscall interceptio
 (`LD_PRELOAD` over `clock_gettime` and `epoll_wait`), which is not an additive change at
 an existing site. No fidelity is lost: the frontend's service times come from the model,
 not from the wall clock.
+
+**One departure, under a key** (#6212, the owner's ruling of 2026-12-27): `pp_one_process`
+runs a prefill pipeline's stage engine cores in one process, as threads of one LP (D3.8).
 
 Rationale: the design principle is explicit that ATOM's api server and scheduling
 modules are reused and only the model layer and its dependencies are replaced. Option A
@@ -460,7 +467,7 @@ one LP:
 | lmcache MP server (`ATOM_KV_OFFLOAD=lmcache_mp`) | 1 process | **1** (`lmcache`) | Its cached chunks decide later hits for every engine that reaches it, so it is a Compass stand-in on the real channels (D6.1). |
 | Mooncake Store master (`mooncake_store`, on `dsv41/dev`) | 1 process, and its owners | **1** (`mooncake_store`) | Its objects, leases and eviction decide what every prefill rank sharing the Store is told, so it is a Compass stand-in; each rank's copies are priced in its own engine (D6.2). |
 | RapidServe (`--enable-rapidserve`) | 2 EngineCores on the same devices | **2** (`engine-P`, `engine-D`) | Each runs its own scheduler and step loop, and no collective joins them: they exchange only `prefill_done` and `block_assignment` over ZMQ, each taken by a handler thread (`compass/engines/atom/topology.py::_rapidserve`). Sharing the devices is a cost question, not a time domain. This holds only without `--disagg-constrained`: with it, decode writes its decode-token count to shared memory and prefill reads it on wall time, off every channel, to pick its CU split, so `run/__init__.py::frontend` refuses the combination. |
-| PP stages | N EngineCores | **N** | The collapse does not cover them either. |
+| PP stages | N EngineCores | **N**, or **1** under D3.8's key | The collapse does not cover them either; D3.8 runs them one at a time in one process. |
 
 LP counts for the milestones (`16` D95):
 
@@ -2016,6 +2023,279 @@ per-request cancels, a ceiling for an LP with members, input points, every per-s
 Acceptance: paired short cells at 8 CPUs a cell, the key on against off, client metrics
 identical and a wall gain of at least 18%; wall per simulated second and the LPs'
 parallelism each way. A client metric that moves points at decision 8 first.
+
+---
+
+## D3.8. A prefill pipeline's stages in one process
+
+**Status:** designed 2026-12-27 for [#6212](https://github.com/jgong5/ATOM/issues/6212), under
+the run-file key `pp_one_process` (`13`), off by default. Design only: no code until the owner
+and jgong5 have read it. It departs from D1 (no process removed) for one key. #6212 asked
+whether a simulated prefill pipeline may run its stages as one LP in one process, each
+stage keeping ATOM's own engine code, though ATOM runs them as processes; the owner ruled on
+2026-12-27, as #6212's body carries, that it may be tried if it keeps the simulation causal
+(no LP receives an event earlier than its own clock) and deterministic (two runs of one input
+byte-identical, one of them under other CPU load). Decisions 6 and 7 state how.
+
+### Problem
+
+K2P's prefill, MiniMax-M3.1 1P1D on K2's inputs, is `-tp 1 -pp 4`: four engine processes,
+each an LP (`compass/engines/atom/topology.py::_pipeline`). A stage's cycle through the head
+is `meta#pp<k>` and `kv_status` or `tokens`, 2 x `ipc_s`, 113.5 us on K2P's laws, so each
+grant's ceiling sits about 48 us past it (the median over every pipeline grant of #5855's
+traces) and almost every stage event is a call to the authority: 0.78 to 1.45 million
+pipeline calls in a profiling phase. [#5855](https://github.com/jgong5/ATOM/issues/5855)'s
+`route.py` bounds what one process removes at 4.7% to 9.4% of a phase's critical path, 3.1%
+to 9.0% beyond what skipping idle polls takes (`pp_merge` and `pp_out`): the pipeline's
+sockets, authority serving and LP side of each call, its hand-offs and its stages' idle
+wakes. That bound takes every stage call out. One process keeps a call wherever a stage
+event lies past the pipeline LP's own ceiling, and it puts the stages' LP work in series.
+This section designs the process and projects both.
+
+### Scenarios
+
+**A pipeline step with the key on.** One process holds the four engine cores; the authority
+sees one LP and the channels that leave it:
+
+```text
+frontend-P      request, control#dp<k> -->  +------ one process, LP engine-P-pp -------+
+                <-- output#dp<k>            | pp0 (head)  pp1  pp2  pp3: threads        |
+engine-D        kv_write_req ------------>  | one turn: the least (next event, stage)   |
+                <-- kv_write_done           | meta#pp<k>, tokens, kv_status, pp_data,   |
+mooncake_store  <-- lookup, transfer -->    | pp_ack: released here at t_send + L       |
+                                            +--- workers: a process each, as today ----+
+pp0 TAR(t0+d0) -> turn to pp1 at t0+L: meta, pp_data -> pp1 TAR(...) -> pp2 -> ...
+each event below the LP's ceiling: answered in the process, its row kept under the stage's name
+the least event past it: NER (TAR when every stage waits in TAR) to the authority, one call
+```
+
+**An outside message into a stage.** Engine-D's `kv_write_req` to stage 2 under `kv_serve`
+arrives at `a`. The authority's grant to the LP releases it at `a`; the LP hands it to stage
+2 when the turn reaches `a`, after every stage event before `a` and before stage 2's own
+event at `a` (`(arrival, channel, seq)`), as stage 2's own grant would have.
+
+**The key off, or no pipeline.** Nothing changes: a stage keeps its process and its LP.
+None of #4921's five control cells runs a pipeline (`EngineCore.run_engine` builds
+`PPEngineCoreProc` only above pipeline width 1), so the key reaches none of them.
+
+**A defect: a message into a stage below its clock.** An in-process release finds an arrival
+below the receiving stage's last release: the straggler check aborts the run, as D1's
+detector (1) does at the authority's boundary.
+
+**The checks.** At one tree, a run with the key and one without give byte-identical step
+tables and client records; two runs with the key, one of them untimed beside other CPU load,
+do too.
+
+### Decisions
+
+1. **One LP for the pipeline, its stages kept by name.** The four engine cores are one LP,
+   `<engine>-pp`; each stage keeps its own LP name for its channels and its step-table rows,
+   and the authority maps the stage names to the one LP. Basis: principle, D3's partition
+   rule 2 (activities that overlap in simulated time with durations are events on one
+   owner's list or separate LPs); code, `topology.py::_pipeline`. Rejected: the stage LPs
+   kept under a pipeline-local authority (D3.1's node CA): every stage call is still served,
+   in process, so only its socket goes, at the cost of D3.1's two-level protocol.
+2. **One stage runs at a time.** Each stage's engine core runs as ATOM runs it, on its own
+   thread. The stage whose next event is least, by `(time, stage index)`, holds the
+   pipeline's turn; the others wait inside their clock calls. A stage's event is answered as
+   the authority answers that LP's request: TAR at its target or an earlier arrival on an
+   offering channel; NER at the least of its target, its daemon deadline held to the
+   essential horizon, and its earliest unreleased arrival. Basis: principle, make illegal
+   states unrepresentable (two stage loops never interleave on the state their process
+   shares); code, D3.4 (thread scheduling inside an LP is irrelevant only while one thread
+   moves at a time under the delivery rules). Rejected: stage threads free under the GIL,
+   each with a grant rule of its own: it keeps the overlap of their worker waits, but
+   determinism then rests on every shared global being found, a silent failure (README,
+   finding 3), and it adds GIL convoys.
+3. **The turn holder calls the authority.** The LP has one `LPRuntime`; whichever stage
+   holds the turn makes its calls, and `LPRuntime._require_owner` checks the turn, not a
+   fixed thread. An event at or past the LP's ceiling is a call: NER for the least event over
+   the stages, TAR for the least target when every stage waits in TAR, with the LP's send log
+   and the stages' rows since its last call. A stage's send floor (`COMPASS_PP_QUIET`) joins
+   the LP's only when every stage states one. Basis: code, `LPRuntime._require_owner` (D3's
+   I3 and I4), `LPRuntime._own_step`. Rejected: a dedicated owner thread the stages hand
+   their calls to: two thread switches per call on the critical path.
+4. **The channels between stages leave the authority, not their stamps.** `meta#pp<k>`,
+   `tokens`, `kv_status`, `pp_data#dp0` and `pp_ack#dp0` are released inside the LP, each
+   stamped `t_send + L(ch)` from the same channel table and handed in `(arrival, channel,
+   seq)` order when the turn reaches it; the straggler check runs on every in-LP release.
+   ATOM's PP sockets (`pp_transport.py::PPStageTransport`) stay as they are, now between
+   threads. `StageSends` keeps its pricing (`runner/pp_send.py`: carriers, rendezvous,
+   gloo's wake, the IPC ring) and hands its frames to the next stage's `StageSends` in the
+   process, not through the workers' PP CPU group (`02` D10). Basis: #6212's Build (priced
+   as the PP link prices it now); D3.1 (an in-process form keeps the stamp and the released
+   set). Rejected: replacing ATOM's PP sockets with in-process queues: a syscall a message
+   saved for one more ATOM hook point.
+5. **Per run, with the step table kept.** `pp_one_process` joins `runfile.PER_RUN`, the keys
+   that change how many calls a run makes and not its schedule. The LP records each stage's
+   replies, the messages handed to it and its sends under the stage's name, as the
+   authority's timeline takes them (`ClockAuthority._record`) and replays an own step under
+   local grants (`ClockAuthority._replay`); the pipeline LP's own grants are not rows.
+   So the step table of a run with the key is byte-identical to the four-process run's.
+   What moves: the process count, the grant counts, and the wall. Basis: code,
+   `compass/core/step_table.py` (a row is one event of one LP in virtual time),
+   `runfile.PER_RUN`. Rejected: a configuration key with a step table of its own: then only
+   client records would show the stages kept their times.
+6. **Causality (the owner's first condition).** Outside the LP, D3's grant rule holds as for
+   any LP: the pipeline LP's term is its least stage event, its sends are logged before its
+   next call, and `BackdatedEvent` and the straggler check stay on. Inside, a stage runs only
+   when its event is the least in the LP and below the ceiling, and every message carries a
+   positive lookahead, so no stage takes a hand-off before its own clock. A release below the
+   receiving stage's clock raises `Straggler` by name (`LPRuntime._straggler`: channel, seq,
+   arrival, stage) and counts in `DetectorState.stragglers`, which every run in the
+   acceptance ends at 0.
+7. **Determinism (the second).** The turn is a function of virtual state alone: the least
+   `(time, stage index)`, releases in `(arrival, channel, seq)`, the authority's order
+   already total (D3.4). No wall race picks the next stage. The checks: decision 5's
+   identity at one tree, and two runs with the key byte-identical, one of them untimed beside
+   other CPU load.
+8. **One process, started by one patch.** A Compass bootstrap patch on
+   `engine_core_mgr.py::launch_engine_core`, applied only when Compass runs and the key is
+   on: stage 0's launch returns one process that runs every stage's
+   `EngineCore.run_engine` on its own thread; the other stages' launches return a stand-in
+   whose start, join and terminate follow it. Each stage's workers stay its own processes.
+   Compass-off and key-off runs are byte-identical. Basis: the overlay's project rule (few
+   ATOM hook points); principle 1. Rejected: an in-process mode in ATOM's `CoreManager`,
+   D1's option A.
+9. **What the stages share is bound per stage or refused.** Compass's runtime becomes per
+   thread under the key (`compass/core/runtime.py::installed`, which `time_shim` and
+   `zmq_shim` read), inherited by the threads a stage starts. ATOM's process globals on the
+   engine path each hold one value for every stage, are bound per stage by the same patch,
+   or are refused at start: `config.py::_current_atom_config`,
+   `forward_context.py::get_kvconnector`'s scheduler-side global, `scheduler.py`'s
+   `_MAX_PENDING_OFFLOAD`, `observability/tracing.py`'s provider. Decision 5's identity
+   checks the audit; review does not. Rejected: trusting the stages share
+   nothing: a shared global moves a time and says nothing.
+10. **The key.** `pp_one_process`, `false` by default, in the run file, so per deployment.
+    Refused by name without a prefill pipeline, with `decode_lead` (it declares reactions on
+    each stage LP, `topology.mark_decode_lead`), and on a real run. It goes on for a
+    deployment only once that deployment's own timed pair, on against off, is faster by more
+    than its line. Basis: code, the run-file keys `decode_lead` and `store_paired`
+    (`compass/engines/atom/run/__init__.py`); principle, two-way doors; `13` D79 (no
+    environment level). Rejected: an environment switch beside `COMPASS_PP_QUIET`: the key
+    changes the run's LP set.
+11. **The GIL and the turn (the guard).** Between stage loops the GIL waits nothing, as one
+    runs at a time; what remains is helper threads (each stage's input and output threads,
+    its workers' reply readers) waking while a stage holds it. The price moves to the turn:
+    a stage waits while another works, where four processes ran them side by side. From
+    #5855's traces, the pipeline LPs' on-path LP work had other pipeline LPs working beside
+    it for 16.9 s (c128) and 17.5 s (c160) of a profiling phase without idle polls, and 94.3 s
+    and 42.1 s with them. That is the first-order cost of the turn at four stages, about
+    proportional to how often stages work together; the code task measures, per stage, the
+    turn's wait and the GIL's (from the turn's hand-off to the stage thread running) on K2P
+    and GLM-5.2's PP4 cell, and a deployment's key stays off where they eat its saving.
+12. **After the idle-poll fix.** The code task depends on
+    [#6213](https://github.com/jgong5/ATOM/issues/6213). Without it the stages' 1 ms polls
+    stay LP work in one process and take turns with the head's: projected a loss below.
+
+### Projection
+
+From #5855's traces (c128 and c160 at cbc774a235 on mi355-gpu-44, c128 r2 at 39025cc330 on
+mi355-gpu-55),
+through `route.py`'s own projection: each point's timed client wall at c4d0c03241 (#5824),
+less #5813's cut, then each measure's share of the traced phase; aiperf 0.12's workload.
+`route.py`'s bound takes every pipeline call's communication out. The estimate lays the four
+pipeline LPs' calls on one simulated timeline: a call whose grant lies below the last kept
+call's grant plus the LP's cycle through an outside LP (`C`, frontend-P's `output` and
+`request`, 113.5 us) is answered in the process, and its on-path transports and authority
+queue and serve go; its LP work stays. Add the LP side of those calls in the same share and
+the whole hand-off bucket. The turn's first-order cost is decision 11's. Measured by the
+design PR's `pp1proc.py` (its Evidence), which runs `crit.py`'s walk unchanged.
+
+```text
+Real over simulated, client wall           before  route.py bound  estimate  estimate less turn
+c128  tip (#5813), idle polls kept          1.12        1.20         1.17         1.07
+      tip + idle-poll fix (#6213)           1.52        1.62         1.56         1.52
+      drafted fixes, idle polls kept        1.30        1.41         1.37         1.24
+      drafted fixes + idle-poll fix         1.88        2.03         1.94         1.88
+c160  tip (#5813), idle polls kept          0.90        0.95         0.92         0.89
+      tip + idle-poll fix (#6213)           1.07        1.13         1.09         1.07
+      drafted fixes, idle polls kept        1.34        1.45         1.39         1.31
+      drafted fixes + idle-poll fix         1.74        1.90         1.80         1.75
+drafted fixes: Store get pricing, KV projection, #5814, head logging (#5855's table)
+```
+
+```text
+Seconds of the traced phase (share)    bound            estimate         of it: comm + clock + hand-off   turn, first order
+with the idle-poll fix
+c128 warmup  (278.7 s)              21.7  (7.8%)      9.8  (3.5%)       5.0 + 0.2 +  4.6                 6.5  (2.3%)
+c128 profiling (896.3 s)            36.7  (4.1%)     14.3  (1.6%)       6.9 + 0.4 +  7.0                16.9  (1.9%)
+c160 warmup  (339.2 s)              22.8  (6.7%)      9.5  (2.8%)       5.4 + 0.3 +  3.8                 7.5  (2.2%)
+c160 profiling (1152.6 s)           47.2  (4.1%)     19.6  (1.7%)       7.0 + 0.5 + 12.1                17.5  (1.5%)
+idle polls kept
+c128 warmup                         25.2  (9.0%)     11.6  (4.2%)       6.8 + 0.2 +  4.6                12.8  (4.6%)
+c128 profiling                      61.0  (6.8%)     41.2  (4.6%)      33.7 + 0.5 +  7.0                94.3 (10.5%)
+c160 warmup                         28.5  (8.4%)     11.8  (3.5%)       7.7 + 0.3 +  3.8                16.2  (4.8%)
+c160 profiling                      54.2  (4.7%)     28.1  (2.4%)      15.4 + 0.6 + 12.1                42.1  (3.7%)
+```
+
+The pipeline LP keeps 64% (c128) and 75% (c160) of the pipeline's non-idle calls in a
+profiling phase, 51% and 64% of all of them; `C` at 1 ms raises the estimate's
+communication from 6.9 to 9.9 s (c128) and from 7.0 to 11.2 s (c160). c128 r2's profiling
+phase gives 6.3 s of merged communication and 17.3 s of pipeline LP work side by side,
+against c128's 6.9 and 18.1. Read as bounds: the estimate's ceiling ignores an
+outside LP's term below `G + C`, which only keeps more calls; the hand-off bucket holds the
+worker's `pp_recv_posted` call, which stays; and the turn's cost is first order, the work it
+moves possibly landing in slack or pushing more. The projection's verdict: with the idle-poll
+fix one process gains about what its turn costs, 1.88 to 1.88-1.94 at c128 and 1.74 to
+1.75-1.80 at c160, against `route.py`'s 2.03 and 1.90; without it, a loss.
+
+### Simpler alternative
+
+Keep four processes and move only the `pp_data` and `pp_ack` frames between the stage loops,
+in place of the workers' PP CPU group: the hand-off bucket, 3.8 to 12.1 s a phase, about half
+of the estimate with the idle-poll fix, with no turn. It fails #6212's goal (the other hand-offs
+still cross a socket and the authority), and it is the cheaper measurement of the same
+saving: an open question for the owner and jgong5.
+
+### Low confidence
+
+None among the decisions. The projection's limits are stated beside it; the prototype the owner
+allowed measures them.
+
+### Dependencies
+
+- Spike [#5855](https://github.com/jgong5/ATOM/issues/5855), PR #5882 at c260b2cebe, closed
+  unmerged ([handoff](https://github.com/jgong5/ATOM/issues/5855#issuecomment-8085218303)):
+  its traces, `crit.py` and `route.py`, which this projection reruns unchanged.
+- [#6213](https://github.com/jgong5/ATOM/issues/6213), the idle-poll fix: the code task
+  depends on it (decision 12).
+- [#4921](https://github.com/jgong5/ATOM/issues/4921)'s control cells, `spike/cells/<CELL>.sh` on
+  `task-4921` at 2890659183, and GLM-5.2's PP4 cell as #6212 names it (under
+  `~/compass_dash/glm52/` on AAC).
+
+No sync issue: ROCm/ATOM has no in-process pipeline either; the clock is Compass's own.
+
+### Summary
+
+The deliverable: a prefill pipeline's stages as one LP in one process under `pp_one_process`,
+built first as the prototype the owner allowed, on a branch, after #6213 lands. Out of scope:
+a pipeline at DP above 1, `decode_lead` under the key, a pipeline-local authority, ATOM's PP
+sockets, `StageSends`' pricing. One code task:
+
+- `compass/core/runtime.py`: the turn, the stage views and their in-LP releases with the
+  straggler check, the runtime per thread.
+- `compass/core/clock/authority.py`, `channels.py`: one LP for the stage names, the stages'
+  rows recorded under their names, no inter-stage channel at the authority.
+- `compass/engines/atom/topology.py`: the pipeline LP's table; the key's refusals.
+- `compass/engines/atom/run/__init__.py`: the key and the bootstrap patch on
+  `launch_engine_core`, the per-stage binding of decision 9.
+- `compass/engines/atom/runner/pp_send.py`: frames handed between `StageSends` in the process.
+- `compass/core/runfile.py`: `PER_RUN`. `tests/compass/`: an in-LP straggler refused; a stage
+  global left unbound refused at start; the key's refusals; on a two-stage fake pipeline, the
+  step table with the key equal to the one without.
+
+Acceptance:
+- K2P c128: step table and client records byte-identical with the key and without at one
+  tree; two runs with the key byte-identical, one of them untimed beside other CPU load;
+  `DetectorState.stragglers` 0 in every run.
+  GLM-5.2's PP4 cell the same; its PP3 cell runs (it has only a step roofline law).
+- The turn's and the GIL's waits per stage on K2P and GLM-5.2's PP4 cell, beside the
+  estimate's saving.
+- K2P c128 and c160 and GLM-5.2's PP4 cell timed with the key against without, base and head
+  alternating; the key goes on for a deployment only where it is faster by more than its
+  line. #4921's five cells no slower than their line, the protocol in
+  [#6212](https://github.com/jgong5/ATOM/issues/6212)'s *Other models*.
 
 ---
 
@@ -4484,6 +4764,7 @@ Ordered by how much they could cost.
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
 | D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
+| D3.8 | Under the key `pp_one_process`, off by default and per run, a prefill pipeline's stage engine cores run in one process as one LP, one stage at a time by `(time, stage index)`, each kept by name in the step table; the channels between stages are released in the LP with their stamps and the straggler check; one Compass patch on `launch_engine_core` starts the process; after the idle-poll fix only, and on for a deployment only where its timed pair is faster | 2026-12-27 (#6212) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time; on a gRPC run ATOM's gRPC servicer joins that loop, its wire keeping its own thread (`23` D176) | 2026-09-28; revised 2026-12-23 |

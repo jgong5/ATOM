@@ -75,6 +75,9 @@ refused** (revised 2026-09-28 and 2026-09-30, #443):
   K5; [`15` D91](15_parallelism_support.md#d91-pp--the-only-strategy-that-adds-logical-processes),
   Q3). The runner gains the two methods that loop calls to move one `pp_data` or `pp_ack`
   frame over the PP CPU group; only the stage loop's hooks call them, never ATOM.
+  Under [`01` D3.8](01_execution_and_time_model.md#d38-a-prefill-pipelines-stages-in-one-process)'s
+  key the stage loops share one process and hand those frames to each other there, so
+  neither method is called.
 - The runner defines and refuses by name the worker methods the profiler and RL
   control commands reach, listed in [`01`'s table](01_execution_and_time_model.md#control-commands), as
   [`01` D5](01_execution_and_time_model.md#d5-timers-clock-reads-and-control-commands)
