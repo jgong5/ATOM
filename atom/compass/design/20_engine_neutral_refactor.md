@@ -982,8 +982,8 @@ time was read under the profiler and has no unprofiled check. Prefill kernels to
 3.6 times their roofline price and decode's 1.3 times, for a cause not known. The step law
 measures the seconds and scales no roofline price.
 
-**The host time is the eager mode's own work.** With `enforce_eager`, which the MVP's worker
-requires, vLLM launches a decode step's kernels one by one, near 500 a step. In #5874's
+**The host time is the eager mode's own work.** With `enforce_eager`, vLLM
+launches a decode step's kernels one by one, near 500 a step. In #5874's
 trace the last kernel of a decode step ends as its launch returns, and no blocking HIP call
 falls inside a launch. The 13.350 s is therefore the launch loop, vLLM's intended work in
 this mode, and the host law prices it. A serve with compiled graphs launches otherwise,
@@ -1093,7 +1093,7 @@ field.
 | PTL state | yes | no |
 | TP width, attention backend, KV connector and its side | yes | yes |
 | vLLM's environment variables off their default | yes | yes |
-| Host CPU, executor class, `async_scheduling` and its depth, DP width | no | yes |
+| Host CPU, NUMA settings, executor class, `async_scheduling` and its depth, `disable_log_stats`, DP width | no | yes |
 
 The card model, stack, torch and PTL state come from `keyed_platform(kind, platform)`, as
 `memory.key` takes them, so `matrix.py` puts PTL in the step law's key and not in the host
@@ -1180,15 +1180,14 @@ forward, the CPU's cache state and the host's jitter are not modelled. A step ki
 fitted vector aborts the run. It does not fall back to the roofline, which would mix two
 prices in one run.
 
-**Code tasks.** Lines are `line_count.py` code / test lines. No issue is opened for them
-before the owner has reviewed the list, and W27 does not wait for them.
+**Code tasks.** Lines are `line_count.py` code / test lines. W27 does not wait for them.
 
 | # | Task | File set | Code / test | Depends on |
 |---|---|---|---|---|
-| V1 | First the check of held steps, on one MI308X card. Then the recording worker, the engine core's stamps, the laws' key with the platform read at the serve, the node and cards in the record, and one-token rows as decode | `compass/engines/vllm/{record,plugin,project}.py`, `HOOKS.md`, `tests/compass/engines/{test_vllm_record,test_vllm_walk}.py` | 330 / 155 | this design, #5899 |
+| V1 | First the check of held steps, on one MI308X card. Then the recording worker, the engine core's stamps, the laws' key with the platform read at the serve, the node and cards in the record, and one-token rows as decode | `compass/engines/vllm/{record,plugin,project,laws}.py`, `HOOKS.md`, `compass/cost/node.py`, `compass/engines/atom/parity/blocked.py`, `tests/compass/engines/{test_vllm_record,test_vllm_walk}.py`, `tests/compass/sync_sites.json` | 330 / 155 | this design, #5899 |
 | V2 | The mixed vector and the eager decode vectors, in the law and its fit | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `tests/compass/test_step_linear_mixed.py` | 185 / 135 | this design |
 | V3 | Samples from V1's record, the host law's fit on them, and the node and cards in both laws | `compass/engines/vllm/fit.py`, `compass/pricing/step/step_linear_fit.py`, `tests/compass/engines/test_vllm_fit.py` | 235 / 120 | V1, V2 |
-| V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, each step's batch logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py` | 160 / 160 | V1, V2 |
+| V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, each step's batch logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py`, `tests/compass/sync_sites.json` | 160 / 160 | V1, V2 |
 | V5 | The recording serve and a real serve on one MI308X card, both laws fitted, `mvp_compare.sh` run under them with its node warning and PTL check, and the gap split again | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,mvp_serve.sh,README.md}` | 305 / 0 | V3, V4, #5887 |
 
 V5 takes the recording serve, then `mvp_compare.sh`'s real serve of #5874's conversation, on
@@ -1210,7 +1209,9 @@ these two serves:
 - the gap over the turns both sides finish is split by phase into three rows, time inside
   matched steps, different batches, and time outside steps, which sum to it.
 
-No row has a bar, as `mvp_compare.sh` has none. The three rows are #5874's with its first two
+TTFT p90, TPOT p90 and both throughput rows of `mvp_compare.sh` each have a bar, 10% of the
+real serve ([Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8082982132)).
+The three rows of the split have none. They are #5874's with its first two
 joined, since separating kernels from launch takes a profiled serve, and with its last three
 joined as time outside steps.
 
@@ -1401,7 +1402,7 @@ the rest. The others:
 | `drive/reuse` | 316 | `GATE`: `pricing/step/accuracy.py` |
 | `drive/serve` | 273 | `RUN_JSON`: `records`; `POLL_S`, `STOP_GRACE_S`, `_stop_signals`, `_stop`, `_kfd`, `_live`: `node`; `DEPLOY_PORTS`: `tools/drive/serve.py` |
 | `parity/__init__` | 683 | `TRANSFERS`, `ROUTES`, `read`, `prefill_transfer_ids`, with W15's `ARRIVALS`: `records`; `compare`, `compare_routes`, `transfers`, `TIMESTAMPS`, `_request_ranks`: `tools/parity/__init__.py` |
-| `parity/blocked` | 33: `Blocked`, `loaded` | `LIBRARY`: `node`; `build`, `SOURCE`, with `blocked.cpp`: `tools/parity/blocked.py` |
+| `parity/blocked` | none | `LIBRARY`, `Blocked`, `loaded`: `node`; `build`, `SOURCE`, with `blocked.cpp`: `tools/parity/blocked.py` |
 | `parity/client_run` | none | `response_id`, with W15's `RAW`: `records`; the export writer (`write`, `records`, `arguments`, `given` and their names): `tools/parity/client_run.py` |
 | `parity/served` | none | all, W15's `served` and what it reads: `records` |
 | `report/extrapolation` | none | `of_run` and its tally, `FIELD`, `REFUSED`: `cost/extrapolation.py`; `main`, `USAGE`: `tools/report/extrapolation.py` |
