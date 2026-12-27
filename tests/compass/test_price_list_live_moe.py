@@ -42,6 +42,9 @@ def _at(rows, shape, ns, context=None):
 #: `--real` points at G 512 and 1024, 100 us and 0.2 us a real row.
 ROWS = [_at(g, f"prefill T={g // 4} B=1 G={g}", 1e3 * g) for g in (256, 512, 2048)]
 ROWS += [_at(1024, "prefill T=256 B=1 G=1024", 1024e3, c) for c in (None, 4096)]
+ROWS += [_at(1024, "prefill T=256 B=2 G=1024", 2048e3)]  # it moves with its rows
+#: Every-row points at the buckets 256 and 512, G at its default.
+ROWS += [_at(4 * t, f"prefill T={t} B=1", 4e3 * t) for t in (256, 512)]
 LIVE = [
     _at(g, f"prefill T={g // 4} B=1 G={g} R={r}", 100e3 + 200 * r)
     for g in (512, 1024)
@@ -49,24 +52,31 @@ LIVE = [
 ]
 
 
-def _us(points, rows, t, g, group, finals=None):
-    """The price, in us, of `_moe(rows)` at a prefill of `t` tokens whose group
-    of four gathers `g` real rows, each rank sending `group` rows."""
+def _us(points, rows, t, g, group, finals=None, real=None, b=1):
+    """The price, in us, of `_moe(rows)` at a prefill of `t` tokens over `b`
+    rows whose group of four gathers `g` rows, each rank sending `group` rows;
+    `real` the group's real gathered rows a replayed graph's bound states."""
     params = fit_ops.fit(points)
     fit_ops.held_out(params)
-    bound = ("prefill", t, 1, g, 0, 0, None, None, (), group, finals)
+    bound = ("prefill", t, b, g, 0, 0, real, None, (), group, finals)
     got = fit_ops.PriceList(params).price((_moe(rows), bound, None))
     return got if isinstance(got, Refusal) else got.seconds * 1e6
 
 
-def test_a_replayed_graph_s_moe_reads_its_live_points_at_every_rank_s_bucket():
-    # 300 real rows of the 1024 four ranks' buckets of 256 gather
-    assert _us(ROWS + LIVE, 300, 75, 300, (256,) * 4) == pytest.approx(160)
-    # where the group pads none, a list holding no --real point, or one whose
-    # points stop below 4 x 512: at its own rows
-    assert _us(ROWS + LIVE, 300, 75, 300, (75, 75, 75, 75)) == pytest.approx(300)
-    assert _us(ROWS, 300, 75, 300, (256,) * 4) == pytest.approx(300)
-    assert _us(ROWS + LIVE, 300, 75, 300, (512,) * 4) == pytest.approx(300)
+def test_a_replayed_graph_s_moe_reads_its_live_points_at_its_bucket():
+    # its recorded part at the bucket of 256: the 1024 rows four ranks' buckets
+    # gather, 300 of them the group's real ones, on one row or two
+    for b in (1, 2):
+        assert _us(ROWS + LIVE, 1024, 256, None, (256,) * 4, real=300, b=b) == (
+            pytest.approx(160)
+        )
+    # a list holding no --real point, one whose points stop below 4 x 512, and
+    # a step's own rows: at every row
+    assert _us(ROWS, 1024, 256, None, (256,) * 4, real=300) == pytest.approx(1024)
+    assert _us(ROWS + LIVE, 2048, 512, None, (512,) * 4, real=300) == (
+        pytest.approx(2048)
+    )
+    assert _us(ROWS + LIVE, 512, 128, 512, (128,) * 4) == pytest.approx(512)
 
 
 def test_a_finishing_tail_reads_128_real_rows_a_prompt_it_finishes():
@@ -80,8 +90,14 @@ def test_a_finishing_tail_reads_128_real_rows_a_prompt_it_finishes():
 
 def test_live_points_are_a_family_apart_over_gathered_and_pad_rows():
     params = fit_ops.fit(ROWS + LIVE)
-    by_head = {json.loads(n)[0]: f["dims"] for n, f in params["families"].items()}
-    assert by_head == {"prefill G": ["G"], "prefill G R": ["G", "pad"]}
+    dims = {(json.loads(n)[0], *f["dims"]) for n, f in params["families"].items()}
+    # the every-row points move with their rows, the default-G ones apart;
+    # the --real ones, at one B and context, read neither
+    assert dims == {
+        ("prefill", "B"),
+        ("prefill G", "B", "G"),
+        ("prefill G R", "G", "pad"),
+    }
 
 
 def test_group_tails_counts_the_prompts_the_group_finishes_at_each_step():

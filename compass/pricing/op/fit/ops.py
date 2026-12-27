@@ -541,6 +541,8 @@ def fit(points) -> dict:
                     dims += ["completes", "past"]
                     at_p["completes"], at_p["past"] = completion(p["rows"], ratio)
             dims += ["context"] if moves else []
+            if _real_prefill(p["shape"]):  # measured at one B and context
+                dims = [d for d in dims if d not in ("B", "context")]
             if len({tuple(n.get(d) for d in dims) for n in ns}) > 1:
                 left_out.append(
                     {"shape": p["shape"], "op": p["op"], "why": _either(ns)}
@@ -919,24 +921,27 @@ def _verdict(read: list) -> dict:
 
 def live_rows(bound: tuple, leaf: dict) -> tuple[int, int] | None:
     """(gathered rows, real rows) of a prefill `bound`'s MoE `leaf` where its
-    DP group runs it on more rows than its graph holds, the rest pad rows: a
-    token graph replayed, every rank at one bucket no fewer than its T
-    (`BatchView.group_rows`), the leaf holding the group's real rows, an idle
-    peer's row each among them, at every rank's bucket; a finishing prefill's
-    decoder tail, the leaf holding `TAIL` rows a request of the group's widest
-    batch on each rank, `TAIL` of them real a prompt the group finishes
-    (`FINALS`). None on the step's own rows or a pass of other rows."""
+    DP group runs it on pad rows: a replayed token graph's recorded part, its
+    bound at the bucket stating the group's real gathered rows (``real``,
+    `op_graph.OpGraphBackend._bound`), the leaf holding every rank's bucket of
+    rows; a step at its own rows stating none, where its group's
+    `BatchView.group_rows` are one bucket past them, at every rank's bucket
+    (a mixed step's); a finishing prefill's decoder tail, the leaf holding
+    `TAIL` rows a request of the group's widest batch on each rank, `TAIL` of
+    them real a prompt the group finishes (`FINALS`). None else."""
     from compass.pricing.op.exchange import routed_rows
 
     group = bound[GROUP] if len(bound) > GROUP else None
     if bound[0] != "prefill" or not group:
         return None
-    ranks, ran = len(group), routed_rows(leaf) or 0
-    real = bound[3] or ranks * bound[1]
-    if real <= ran < real + ranks:  # the step's own rows
+    ranks, ran, real = len(group), routed_rows(leaf) or 0, bound[6]
+    if real is not None and ran == ranks * bound[1]:  # a replay's recorded part
+        return (ran, real) if real < ran else None
+    own = bound[3] or ranks * bound[1]
+    if real is None and own <= ran < own + ranks:  # the step's own rows
         bucket = group[0]
-        if len(set(group)) == 1 and bound[1] <= bucket and real < ranks * bucket:
-            return ranks * bucket, real
+        if len(set(group)) == 1 and bound[1] <= bucket and own < ranks * bucket:
+            return ranks * bucket, own
         return None
     finals = bound[FINALS] if len(bound) > FINALS else None
     if finals and ran and ran % (ranks * TAIL) == 0:

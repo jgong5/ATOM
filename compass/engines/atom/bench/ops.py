@@ -1664,7 +1664,9 @@ class Stub:
         live |= workspace
         live |= _bound("plan", plan, set(), device)
         passes, running = _passes(fc), getattr(fc.context, "running_tokens", None)
-        if running in passes or len(passes) < (1 if plan is None else 3):
+        # a --real point times its MoE alone, on its group's gathered rows
+        alike = running in passes and self.real is None
+        if alike or len(passes) < (1 if plan is None else 3):
             rows = sorted(k for k in passes if k is not None)
             raise PassRows(f"its passes run {rows} rows and its forward {running}")
         lives = {
@@ -3038,7 +3040,9 @@ def _keyed(args, path) -> str:
 
 
 class PassRows(ValueError):
-    """A step whose passes run rows of one count: a leaf's rows tell no pass."""
+    """A step whose passes run rows of one count: a leaf's rows tell no pass.
+    A point stating its real MoE rows (`--real`) is not one: its leaves are
+    its routed ones, on the rows its group gathers (`padded_moe`)."""
 
 
 def _passes(fc) -> dict:
