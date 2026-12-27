@@ -112,8 +112,9 @@ attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_
 `--enable-two-batch-overlap`, a KV cache off the device (`--enable-hierarchical-cache`,
 `--enable-lmcache`, `--enable-flexkv`, `--enable-hisparse`,
 `--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
-or `--disaggregation-decode-retraction-backup host_pool`) and the attention backend
-`fa3`, whose package SGLang's ROCm image lacks, and runs only with the run file's
+or `--disaggregation-decode-retraction-backup host_pool`), the attention backend
+`fa3`, whose package SGLang's ROCm image lacks, and prefills of Sarvam's MLA models on the
+attention backend `aiter`, which has no kernel for them, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
