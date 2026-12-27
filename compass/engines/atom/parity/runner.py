@@ -2,7 +2,8 @@
 """ATOM's own runner, recording each step: what the frontend names on a real run
 with the parity record's variable set.
 
-Kept apart from the package because importing `ModelRunner` needs a driver.
+Kept apart from the package because importing `ModelRunner` needs a driver or
+a declared arch (`drive.on_arch.declare`).
 """
 
 import time

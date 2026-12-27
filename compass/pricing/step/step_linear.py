@@ -608,7 +608,8 @@ class Operators:
     in place of the group's and its own tiles', and one's that returns at once.
     `products_s` lists a layer's products' seconds at each row count from 1, and
     `step_products_s` those of all the products of a step without a prompt, launched
-    back to back. `layers`, `heads`, `kv_heads` and the card's `dies`, `engines` and
+    back to back. `attention_timed` is `TIMED`: launches timed another way give other
+    costs. `layers`, `heads`, `kv_heads` and the card's `dies`, `engines` and
     `units` are counts."""
 
     COUNTS = ("layers", "heads", "kv_heads", "dies", "engines", "units")
@@ -616,6 +617,8 @@ class Operators:
         *("launch", "group", "own_tile", "cached_tile"),
         *("past_end_group", "returning_group"),
     )
+    #: How `attention_s`' launches were timed.
+    TIMED = "over a KV cache of more than 2 GiB, each launch behind another kernel"
 
     def __init__(self, spec: Mapping) -> None:
         costs, self.products = spec.get("attention_s") or {}, spec.get("products_s")
@@ -623,6 +626,11 @@ class Operators:
         for name in self.COUNTS:
             if type(spec.get(name)) is not int or spec[name] < 1:
                 raise ValueError(f"the operators' {name} is {spec.get(name)!r}")
+        if (timed := spec.get("attention_timed")) != self.TIMED:
+            raise ValueError(
+                f"the operators' attention_timed is {timed!r}, not {self.TIMED!r}: time "
+                "them again with compass.engines.vllm.operators, and fit the law on them"
+            )
         if set(costs) != {*self.COSTS} or not (self.products and self.step_products):
             raise ValueError(
                 f"the operators state attention_s {sorted(costs)}, not "

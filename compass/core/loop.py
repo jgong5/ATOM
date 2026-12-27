@@ -1896,6 +1896,43 @@ GENERATION_PATHS = frozenset(
         "/invocations",
         "/api/chat",
         "/api/generate",
+        "/inference/v1/generate",
+        "/inference/v1/abort_requests",
+        "/abort_requests",
+        "/v1/audio/transcriptions",
+        # SGLang's control routes, whose schedulers answer them.
+        "/abort_request",
+        "/flush_cache",
+        "/freeze_gc",
+        "/open_session",
+        "/close_session",
+        "/set_internal_state",
+        "/slow_down",
+        "/pause_generation",
+        "/continue_generation",
+        "/start_profile",
+        "/stop_profile",
+        "/start_expert_distribution_record",
+        "/stop_expert_distribution_record",
+        "/dump_expert_distribution_record",
+        "/get_hicache_l3_cache_layout",
+        "/hicache/storage-backend/clear",
+        "/release_memory_occupation",
+        "/resume_memory_occupation",
+        "/get_weights_by_name",
+        "/weights_checker",
+        "/begin_weight_update",
+        "/end_weight_update",
+        "/plugin_weight_update",
+        "/init_weights_update_group",
+        "/destroy_weights_update_group",
+        "/init_weights_send_group_for_remote_instance",
+        "/send_weights_to_remote_instance",
+        "/update_weight_version",
+        "/update_weights_from_disk",
+        "/update_weights_from_distributed",
+        "/update_weights_from_ipc",
+        "/update_weights_from_tensor",
         # SGLang reads its Vertex AI route from the same variable.
         os.environ.get("AIP_PREDICT_ROUTE", "/vertex_generate"),
     )
@@ -2331,7 +2368,8 @@ class HttpChannel:
     time, and a client whose send stalls on an unread socket past its
     ``TCP_USER_TIMEOUT`` (aiperf's default is 30 s) drops the connection. The
     app gets the received body again from its ``receive``, as one message
-    (`_one_message`).
+    (`_one_message`). A stamped WebSocket is rejected at its turn and named in the log:
+    its messages carry no stamp.
 
     Released requests take their turns in the order their bodies are in, the
     real frontend reading every socket at once: each one's arrival plus its own
@@ -2637,7 +2675,7 @@ class HttpChannel:
                 scope[RELAYED_JSON] = (body, decoded)
             extra = part("inline_extra")(body)
         else:
-            got = self.stamp(scope) if scope["type"] == "http" else None
+            got = self.stamp(scope) if scope["type"] != "lifespan" else None
         if (
             got is None
             and rt is not None
@@ -2791,6 +2829,13 @@ class HttpChannel:
                 await send({"type": "http.response.start", "status": 204})
                 await send({"type": "http.response.body", "body": b""})
                 return
+            if scope["type"] == "websocket":
+                loop.settle((ch, seq))
+                _TRIGGER.reset(trigger)
+                why = f"stamped WebSocket {scope['path']!r}"
+                rt.refusals.append(f"http:{why}")
+                logger.error("%s: %s rejected: its messages have no stamp", rt.me, why)
+                return await send({"type": "websocket.close"})
             hangup = self.hangups[seq] = asyncio.Event()
             inner = receive
 

@@ -169,10 +169,14 @@ def sgl(monkeypatch, tmp_path):
         ),
         schedule=NS(scheduler_recv_interval=1),
         serving=NS(
-            skip_server_warmup=True, tokenizer_worker_num=1, detokenizer_worker_num=1
+            skip_server_warmup=True,
+            tokenizer_worker_num=1,
+            detokenizer_worker_num=1,
+            grpc_port=None,
         ),
         spec=NS(speculative_algorithm=None),
         overlap=NS(enable_two_batch_overlap=False),
+        prefill_graph=NS(backend="disabled"),
         kernel=NS(attention_backend="triton"),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
@@ -220,7 +224,10 @@ def sgl(monkeypatch, tmp_path):
         + "runtime_context": {
             "attention_backends": lambda: (ctx.kernel.attention_backend,) * 2,
             "get_disagg": lambda: ctx.disagg,
-            "get_exec": lambda: NS(overlap=ctx.overlap),
+            "get_exec": lambda: NS(
+                overlap=ctx.overlap,
+                graph=NS(cuda_graph_config=NS(prefill=ctx.prefill_graph)),
+            ),
             "get_parallel": lambda: ctx.parallel,
             "get_schedule": lambda: ctx.schedule,
             "get_serving": lambda: ctx.serving,
@@ -811,6 +818,7 @@ def _serve(sgl, run, server):
                 sgl.serving,
                 sgl.spec,
                 sgl.overlap,
+                sgl.prefill_graph,
                 sgl.kernel,
             )
             if hasattr(c, name)
@@ -825,7 +833,7 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
     "run, server, use_zmq",
     [
         (PD, {}, []),
-        (PD, {"disaggregation_mode": "decode"}, []),
+        (PD, {"disaggregation_mode": "decode", "backend": "breakable"}, []),
         (PD, {"moe_dense_tp_size": 1}, []),
         (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
         (
@@ -899,6 +907,13 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
+        ({}, {"grpc_port": 50051}, "--grpc-port 50051:"),
+        ({}, {"backend": "breakable"}, "--cuda-graph-backend-prefill breakable:"),
+        (
+            SINGLE,
+            {"disaggregation_mode": "null", "backend": "full"},
+            "--cuda-graph-backend-prefill full:",
+        ),
         ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
         ({}, {"attention_backend": "fa3"}, "backend fa3: .*--attention-backend triton"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),

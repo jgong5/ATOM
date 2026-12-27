@@ -159,17 +159,16 @@ def _install() -> None:
         _no_beam_search,
     )
     around(OPENAI + "serving_base.OpenAIServingBase.handle_request", _handle_request)
+    # A router or a user reads `/server_info` with no stamp, so a request to the
+    # scheduler can have no time: the answer takes none.
+    replace(
+        MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin.get_internal_state",
+        _no_internal_state,
+    )
     if ROUTER_S in run:
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
-        # The router reads each server's shape before the run's first event, when
-        # a request to the scheduler can have no time, so the answer takes none.
-        replace(
-            MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin"
-            ".get_internal_state",
-            _no_internal_state,
-        )
     else:
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
@@ -364,6 +363,19 @@ def check_server(run: dict, server_args) -> None:
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "
             "schedulers, past the tokenizer and the sockets a run simulates: "
             "start SGLang with it unset"
+        )
+    if (port := get_serving().grpc_port) is not None:
+        raise ValueError(
+            f"--grpc-port {port}: its server hands requests to the tokenizer past the "
+            "HTTP server a run simulates: start SGLang without it"
+        )
+    graph = get_exec().graph.cuda_graph_config.prefill.backend
+    # A decode server runs no prefill.
+    if graph != "disabled" and mode != "decode":
+        raise ValueError(
+            f"--cuda-graph-backend-prefill {graph}: SGLang pads a prefill to the size of "
+            "a graph it captured, and a run prices the prefill's own tokens: start "
+            "SGLang with it disabled"
         )
     if get_exec().overlap.enable_two_batch_overlap:
         raise ValueError(

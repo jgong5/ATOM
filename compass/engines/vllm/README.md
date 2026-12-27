@@ -64,9 +64,10 @@ memory, less the readings' `peak_torch`, `non_torch` and graph pool, or
 `measure_kv_cache_bytes` over the memory the readings hold as free after warmup, and
 each rank reports its blocks as a real worker does. Each step is priced by the step roofline
 (`walk.py` reads the model's modules, `project.py` the scheduler output's rows);
-its sampled tokens are all 0. The engine core charges the step on its LP's
-clock once, at the price the output rank's reply carries, whatever the TP
-width. The authority's `step_table.txt` records each step.
+its sampled tokens are all the first of the vocabulary that has text, as a client takes
+an empty reply for a failed one, or 0 under `--skip-tokenizer-init`. The engine core
+charges the step on its LP's clock once, at the price the output rank's reply carries,
+whatever the TP width. The authority's `step_table.txt` records each step.
 
 A TP or DP serve takes its width as vLLM's own flags, `-tp 2` or
 `-dp 2 --api-server-count 1`. A TP serve's workers talk over shared memory, so
@@ -96,7 +97,8 @@ switch kernels.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
-HTTP server the adapter hooks), `--headless` and `--data-parallel-multi-port-external-lb`
+HTTP server the adapter hooks), `VLLM_SERVER_DEV_MODE` on (the adapter simulates none of
+the development routes it adds), `--headless` and `--data-parallel-multi-port-external-lb`
 (neither leaves one API server that holds every engine core), an API server count below 1,
 a local DP size below the DP size, several API servers, a MoE model's DP (its ranks step in
 lockstep waves, which the topology does not declare), `--kv-offloading-size` (no KV
@@ -141,8 +143,24 @@ recorded ones. A step without one takes the last from a decode vector, one for u
 requests and one for more. That vector's fitted terms are the step, its requests, and what
 bounds the one attention launch: the summed context, the busiest engine's, and the
 requests times the longest context, the work groups launched. A law that states no
-`operators` is refused, as is a step of more rows than they were timed at. The three runs
-that make the laws, in the image they are for:
+`operators` is refused, as is a step of more rows than they were timed at.
+
+The attention launches read KV cache tensors of over 2 GiB, as a serve's are. Triton
+compiles the loads from smaller ones another way, and the same launch then takes 3 to 8%
+less. Each is launched behind another kernel, as in a step: on an idle card it takes up to
+0.2 ms more, which `fit` would take out of the cost of a row. Over a step's 36 layers that
+is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` states the
+cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
+have to be timed again.
+
+One layer's products timed alone hold the gaps between their launches, about 2 ms a
+step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
+step of one row. So a decode step's are timed whole. A step with a prompt has too many row
+counts for that. At its thousands of rows the two ways agree within 1%, and the 2 ms are
+the same at any count, so the fit takes them out of the seconds of a step or of a row, by
+the steps it is given.
+
+The three runs that make the laws, in the image they are for:
 
     python -m compass.engines.vllm.record --gpu G --host H --image DIGEST --out DIR -- MODEL ...
     python -m compass.engines.vllm.operators --gpu G --host H --image DIGEST --model MODEL --out FILE
@@ -150,7 +168,8 @@ that make the laws, in the image they are for:
 
 The recorded serve's request count, longest and mean context must vary apart: steps of
 several request counts to 5 and past it, one or two requests with a long context among
-short ones, at more than one place in the batch, and all of one length.
+short ones, at more than one place in the batch, and all of one length. It must also reach
+the simulated serve's request counts and contexts, or that serve's steps are extrapolated.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A
@@ -188,7 +207,8 @@ The worker logs `compass laws predict node and cards:`, that `node` and the host
 `numa_bind_auto` once, and on every run, laws or not, `compass step batch:` and each
 request's id, tokens and tokens computed before, as JSON, once a step. A request that
 asks for output logprobs has a fourth value, the top tokens it asks for, -1 for the whole
-vocabulary.
+vocabulary. A step priced outside the range its law was fitted on also logs
+`compass step extrapolated:` and the price's source.
 
 A step law has no term for the GPU work of output logprobs. A run with one refuses a
 request that asks for them with HTTP 400, and the server keeps serving. `fit` refuses a
