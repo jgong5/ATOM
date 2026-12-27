@@ -285,6 +285,9 @@ def _decode(ids, skip_special_tokens):
         (True, 3, "eager", True),
         (False, 3, "inductor", True),
         (False, 1, "inductor", False),
+        (False, 0, "aot_eager", True),
+        (False, 1, "aot_eager", None),  # refused
+        (True, 2, "aot_eager", None),
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
@@ -320,6 +323,11 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
         config.compilation_config.cudagraph_mode = NS(name="FULL_DECODE_ONLY")
 
     config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
+    if eager is None:
+        message = "^--compilation-config backend aot_eager: .* inductor, .*, or eager$"
+        with pytest.raises(ValueError, match=message):
+            worker.load_model()
+        return
     worker.load_model()
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
