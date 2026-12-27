@@ -28,9 +28,9 @@ for and then withdrawn, or a pacing timer aiperf pulls earlier, would.
 Once aiperf has finished (`finish`), every clock wait still pending is a timer
 it left armed, such as a trace's idle cap from the trace's last return, 300 s
 under ``client.sh --agentx``. A real client's event loop drops such timers as
-it ends. The traffic LP cancels them and asks only for ``+inf``. Asking for
-them would raise the essential horizon to the last of them, and every LP's
-daemon deadlines would run on to it.
+it ends. The traffic LP asks for none of them, only for ``+inf``, and that
+grant cancels them. Asking for them would raise the essential horizon to the
+last of them, and every LP's daemon deadlines would run on to it.
 
 The requests aiperf sends at one instant are stamped together at the end of
 the hold, when it has sent them all, before the clock call. aiperf sends them
@@ -845,20 +845,10 @@ class TrafficLP:
                 self._subscribers += 1
 
     def finish(self) -> None:
-        """aiperf has run every phase: ask for nothing but the ``+inf`` grant,
-        its waits left pending dropped (`_drop_waits`)."""
+        """aiperf has run every phase: ask for nothing but the ``+inf`` grant.
+        A wait still pending is not asked for, and that grant cancels it."""
         self._finishing = True
         self._changed.set()
-
-    def _drop_waits(self) -> None:
-        """Cancel every clock wait still pending, in the order asked: each task
-        waiting on one ends there, its callback never run."""
-        waits = list(self._waiters)
-        self._waiters.clear()
-        self._plain.clear()
-        self._deadlines.clear()
-        for fut in waits:
-            fut.cancel()
 
     # ---- the owner ----
 
@@ -918,14 +908,14 @@ class TrafficLP:
     async def _own(self) -> None:
         while True:
             await self._settle()
-            if self._finishing:
-                self._drop_waits()
             if not (self.open or self._waiters or self._finishing):
                 self._changed.clear()
                 await self._changed.wait()
                 continue
             t, deadline = self._earliest(self._plain), self._earliest(self._deadlines)
-            if not self.open:
+            if self._finishing:  # a wait left pending asks for nothing (`finish`)
+                t = deadline = math.inf
+            elif not self.open:
                 t, deadline = min(t, deadline), math.inf
             elif t >= deadline:  # asked for once the deadline has fired
                 t = math.inf
@@ -1055,6 +1045,11 @@ class TrafficLP:
         self.rt.close()
         for task in self._tasks:
             task.cancel()
+        # The waits aiperf left pending (`finish`), in the order asked: each
+        # task waiting on one ends there, its callback never run.
+        waits, self._waiters = self._waiters, {}
+        for fut in waits:
+            fut.cancel()
         self._pub.close(linger=0)
         self._pull.close(linger=0)
         if self.open:

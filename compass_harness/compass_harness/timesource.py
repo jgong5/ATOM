@@ -54,9 +54,9 @@ class ClockTimer:
 
     Its clock wait is withdrawn on ``cancel``, so a dropped timer never asks
     the clock for time; ``cancel`` leaves the task waiting to end itself. One
-    still pending when aiperf finishes ends cancelled, its callback never run
-    (`TrafficLP.finish`). A ``phase_deadline`` asks for its time as one
-    (`TrafficLP.wait`).
+    still pending when aiperf finishes ends cancelled at the ``+inf`` grant,
+    its callback never run (`TrafficLP.finish`). A ``phase_deadline`` asks for
+    its time as one (`TrafficLP.wait`).
     """
 
     def __init__(self, delay: float, callback, phase_deadline: bool = False) -> None:
