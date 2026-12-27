@@ -30,10 +30,11 @@ cell() {  # TAG ARM CPUS TOKEN_IDS: one cell.sh in CT at ARM's tree, pinned to C
 [ "$STEP" = stage ] || taskset -cp "$(cat $R/cpus)" $$ > /dev/null || exit 1
 case $STEP in
 stage)
+  taskset -cp "${3:?cpus}" $$ > /dev/null || exit 1
   [ -e $R ] && { echo "stage: $R exists"; exit 1; }
   grep -qx "$TOKENS" $NV/out/laws_tip.env && [ -d $WARM ] && [ -d $NV/in/c512opt ] && [ -s $NV/in/traces.jsonl ] && [ -x $NV/hvenv/bin/python ] \
     || { echo "stage: #5809's inputs are not on this node"; exit 1; }
-  mkdir -p $R/cells $NV/empty_kfd && echo "${3:?cpus}" > $R/cpus && taskset -cp "$3" $$ > /dev/null || exit 1
+  mkdir -p $R/cells $NV/empty_kfd && echo "$3" > $R/cpus || exit 1
   for a in H B; do
     mkdir -p $R/$a && cp -a "$(dirname "$(dirname "$SRC")")/$a/ATOM" $R/$a/ATOM && git -C $R/$a/ATOM log --oneline -1 \
       && [ -z "$(git -C $R/$a/ATOM status --porcelain)" ] || { echo "stage: tree $a"; exit 1; }
