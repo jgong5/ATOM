@@ -28,11 +28,13 @@ from compass.cost import node
 
 #: The recording's sessions: SESSIONS at each concurrency, of two turns, whose first
 #: prompts take PROMPTS' tokens in rotation and whose second adds ADDED new ones.
-CONCURRENCY, SESSIONS, PROMPTS = (1, 2, 4, 8, 16), 16, (500, 8000, 24000, 72000)
+CONCURRENCY, SESSIONS, PROMPTS = (1, 2, 4, 8, 16), 22, (500, 8000, 24000, 72000)
 ADDED, ANSWER = 1000, 300
 #: Then STREAMS' texts, one at a time, and `mixes`, each of COUNTS requests whose contexts
-#: are starts of those texts. Each decodes DECODES tokens.
-COUNTS, DECODES = (6, 8, 11, 16, 24, 32), 17
+#: are starts of those texts. Each decodes DECODES tokens. The sessions hold few steps of 3
+#: or 5 requests, and at 1, 2 and 4 the step law cannot tell its two attention columns
+#: apart: the counts up to 5 are taken often enough that it can.
+COUNTS, DECODES = (6, 8, 11, 16, 24, 32) + (2, 3, 4, 5) * 6, 22
 STREAMS = [84000] * 2 + [36000] * 2 + [10000] * 32
 SEED = 5988
 
@@ -68,8 +70,8 @@ def check(gpus: str, host: str) -> None:
 
 def mixes(rng: random.Random) -> list[list[tuple[int, int]]]:
     """Each call's (stream, tokens) in its batch's order: per count, one long context
-    first and one last among short ones, two inside, contexts of one length, short and
-    long, and lengths spread evenly in the logarithm."""
+    first and one last among short ones, two inside (one, up to 3 requests), contexts of
+    one length, short and long, and lengths spread evenly in the logarithm."""
     calls, short = [], range(4, len(STREAMS))
     for count in COUNTS:
         for longs, places in ((1, [0]), (1, [count - 1]), (2, [1, count // 2])):
