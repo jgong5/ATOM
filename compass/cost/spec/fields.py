@@ -401,8 +401,8 @@ def check(field: Field, value: object, path: str) -> object:
                     f"`{path}` goes from {points[-1][1]!r} {held} at "
                     f"{points[-1][0]} B to {rate!r} {held} at {size} B, which is "
                     "not monotone in bytes",
-                    "list the points by rising size, each attaining at least "
-                    "the bandwidth of the smaller transfer before it",
+                    "list the points by rising size, each at least the value "
+                    "of the smaller transfer before it",
                 )
             points.append([size, rate])
         return tuple(points)

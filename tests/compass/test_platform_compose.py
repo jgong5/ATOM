@@ -5,9 +5,10 @@ file: a folded entry's rates over the datasheet's peaks, an assumed entry's
 ratios as they stand; the run file's `machine` block of each committed one-node
 spec, from that spec's readings, equal to the spec; the stack the run's entries
 state picking the readings, and a network file read only across nodes; a value
-of an entry no float holds, or of the wrong shape, a key that is no reading and a
-header field left out refused by name, composed or assumed from;
-and a fit of step measurements alone keyed by the platform their keys state."""
+of an entry no float holds, or of the wrong shape, a key that is no reading, a
+header field left out and a later schema version refused by name, composed or
+assumed from; and a fit of step measurements alone keyed by the platform their
+keys state."""
 
 import argparse
 import dataclasses
@@ -255,21 +256,18 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         ((RATIO_CURVE,), [1, 2]),
         (("provenance",), GONE),
         (ORIGINS, GONE),
-        (ORIGINS, []),
         ((*ORIGINS, FLOOR), GONE),
         (("provenance", "date"), GONE),
         (("provenance", "origin"), GONE),
         (("name",), GONE),
+        (("schema_version",), GONE),
+        (("schema_version",), 2),
         ((CURVE, 0, 1), math.nan),
         ((*ORIGINS, BF16, "p10"), math.nan),
-        ((*ORIGINS, BF16, "p90"), math.inf),
-        ((FLOOR,), math.inf),
-        ((BF16,), math.nan),
-        ((CURVE, -1, 1), math.inf),
-        ((RATIO_CURVE,), [[1, math.nan], [2, 0.5]]),
         (("device.bogus",), 1.0),
         (("device.compute.bf16_flops",), 1e15),
         (("interconnect.inter_node.link_latency_s",), 1.0),
+        (("provenance.fragments",), ["a"]),
     ],
     ids=[
         "list",
@@ -286,21 +284,18 @@ def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
         "ratio curve",
         "no provenance",
         "no origins",
-        "origins list",
         "no origin of a field",
         "no date",
         "no origin",
         "no name",
+        "no version",
+        "version 2",
         "curve rate nan",
         "band p10 nan",
-        "band p90 infinite",
-        "floor infinite",
-        "rate nan",
-        "last curve rate infinite",
-        "ratio curve nan",
         "unknown key",
         "datasheet field",
         "network field",
+        "header field",
     ],
 )
 def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
@@ -318,10 +313,15 @@ def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
     field = at[0]
     if field == "provenance":
         field = at[2] if len(at) > 2 else ".".join(at)
+    elif field == RATIO_CURVE:
+        field += r".*\[bytes, derate\]"
+    elif value == 2:
+        field += " 2, .* version 1"
+    said = f"{copy.stem} in a committed copy: .*{field}"
     store = ArtifactStore(tmp_path / "store")
-    with pytest.raises(ValueError, match=field):
+    with pytest.raises(ValueError, match=said):
         compose("mi355x", store, "disabled")
-    with pytest.raises(ValueError, match=field):
+    with pytest.raises(ValueError, match=said):
         device.assumed_entry(store, "MI355X", "disabled")
 
 

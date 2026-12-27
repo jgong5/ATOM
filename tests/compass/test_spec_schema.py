@@ -49,7 +49,7 @@ import pytest
 
 from compass.cost import spec as spec_package
 from compass.cost.spec import MachineSpec, SpecRefusal
-from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Field, Kind, check
+from compass.cost.spec.fields import FIELDS, SCHEMA, SCHEMA_VERSION, Kind, check
 from compass.cost.spec.rules import DEPLOYMENT_OWNED, Rule
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -846,13 +846,8 @@ def test_a_number_no_float_holds_is_refused_naming_its_field():
     for named, edited in cases.items():
         what = refusal_from(edited).what
         assert f"`{named}` holds 1000" in what and "a finite number" in what
-    assert MachineSpec.from_mapping(written(TWIN, 5)).value(TWIN) == 5  # as stated
-
-
-def test_a_malformed_derate_curve_is_told_what_its_points_hold():
-    for value in ([1, 2], [[1, 2, 3]]):
-        with pytest.raises(SpecRefusal, match=r"write a .*\[bytes, derate\] point"):
-            check(Field("a.curve", Kind.DERATE_CURVE), value, "a.curve")
+    stated = 5
+    assert MachineSpec.from_mapping(written(TWIN, stated)).value(TWIN) is stated
 
 
 def test_a_block_written_as_a_scalar_is_refused():
