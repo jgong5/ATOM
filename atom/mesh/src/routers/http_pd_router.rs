@@ -2732,7 +2732,12 @@ impl PDRouter {
         headers: Option<HeaderMap>,
         decode_guard: impl Send + Unpin + 'static,
     ) -> Response {
-        let (stream, decode_guard) = crate::compass_router::stream(stream, decode_guard);
+        // A failure's body is no decode stream, with no event to hold or end it.
+        let (stream, decode_guard) = if status.is_success() {
+            crate::compass_router::stream(stream, decode_guard)
+        } else {
+            (stream.boxed(), Some(decode_guard))
+        };
         // Poll the upstream only when the downstream asks for data. Dropping the
         // response also drops the upstream, including while it is idle.
         let stream = futures_util::stream::unfold(
@@ -3513,12 +3518,9 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let pool = PreparePoolRuntime::new(
-            crate::config::RouterConfig::default()
-                .resolved_prepare_pool()
-                .unwrap(),
-        )
-        .unwrap();
+        let mut pool_config = crate::config::RouterConfig::default();
+        pool_config.prepare_pool.queue_timeout_ms = pool_config.prepare_pool.prepare_timeout_ms;
+        let pool = PreparePoolRuntime::new(pool_config.resolved_prepare_pool().unwrap()).unwrap();
         let config = crate::config::RouterConfig {
             policy: crate::config::PolicyConfig::RoundRobin,
             mode: crate::config::RoutingMode::PrefillDecode {
@@ -3689,12 +3691,9 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let pool = PreparePoolRuntime::new(
-            crate::config::RouterConfig::default()
-                .resolved_prepare_pool()
-                .unwrap(),
-        )
-        .unwrap();
+        let mut pool_config = crate::config::RouterConfig::default();
+        pool_config.prepare_pool.queue_timeout_ms = pool_config.prepare_pool.prepare_timeout_ms;
+        let pool = PreparePoolRuntime::new(pool_config.resolved_prepare_pool().unwrap()).unwrap();
         let config = crate::config::RouterConfig {
             mode: crate::config::RoutingMode::PrefillDecode {
                 prefill_urls: vec![],

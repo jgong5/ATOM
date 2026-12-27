@@ -14,10 +14,10 @@ as `drive` or `drive/gpu`. The census is computed from the tree it runs on
 (`--root`, by default this script's own tree), read with `ast` alone.
 
 A definition is a top-level function, class or name assignment. It is
-ATOM-bound when it imports `atom` (the four `atom.utils` clock shims aside),
-reads a name bound from `atom` or from a fixed adapter module, or reads an
-ATOM-bound definition. A read is a bare name, or an attribute chain off an
-imported module; an import a module only re-exports is followed.
+ATOM-bound when it imports `atom`, reads a name bound from `atom` or from a
+fixed adapter module, or reads an ATOM-bound definition. A read is a bare name,
+or an attribute chain off an imported module; an import a module only re-exports
+is followed.
 
 Its readers are the package's code that reads it: a definition, a module's
 other top-level code, a module's ``if __name__ == "__main__":`` block (on the
@@ -45,8 +45,6 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-#: The `atom` modules that are the core layer's clock shims.
-SHIMS = ("clock", "compass_loop", "time_shim", "zmq_shim")
 ADAPTER = "compass.engines.atom"
 LOW = ("compass.core", "compass.cost", "compass.pricing")
 RECORDS = "compass/cost/records.py"
@@ -83,10 +81,7 @@ BELOW = {
 
 
 def is_atom(name):
-    if name != "atom" and not name.startswith("atom."):
-        return False
-    shim = any(name.startswith(f"atom.utils.{s}") for s in SHIMS)
-    return not shim and not name.startswith("atom.compass")
+    return name == "atom" or name.startswith("atom.")
 
 
 class Module:
@@ -221,13 +216,7 @@ class Census:
         self._classify()
 
     def _commands(self):
-        """The modules the CLI's `COMMANDS` names, by their names in `compass`."""
-        alias = {}
-        moved = self.root / "atom/compass/moved.py"
-        if moved.exists():
-            for node in ast.parse(moved.read_text()).body:
-                if isinstance(node, ast.Assign) and node.targets[0].id == "MOVED":
-                    alias = ast.literal_eval(node.value)
+        """The modules the CLI's `COMMANDS` names."""
         cli = self.mods.get("compass.tools.cli")
         for node in cli.tree.body if cli else ():
             if (
@@ -235,7 +224,7 @@ class Census:
                 and getattr(node.targets[0], "id", "") == "COMMANDS"
             ):
                 for value in ast.literal_eval(node.value).values():
-                    yield alias.get(value[0], value[0]).removesuffix(".__main__")
+                    yield value[0].removesuffix(".__main__")
 
     def fixed(self, m):
         return (m == ADAPTER or m.startswith(ADAPTER + ".")) and m not in self.tool

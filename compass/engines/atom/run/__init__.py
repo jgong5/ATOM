@@ -398,6 +398,7 @@ import gc
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -451,6 +452,7 @@ from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
 from compass.cost.device_time_factor import SIDES
+from compass.cost.json_file import finite
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,
@@ -491,6 +493,11 @@ from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
 from compass.pricing.step.tokenizer import fingerprint as tokenizer_fingerprint
 from compass.pricing.step.tokenizer import served as served_tokenizer
+
+# Every process of an ATOM run imports this module, so the engine-neutral core's
+# logger takes the level and console handler of ATOM's in each. Not in the package,
+# which another engine's process imports to price a step law.
+logging.getLogger("compass").parent = logging.getLogger("atom")
 
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
@@ -599,17 +606,12 @@ KNOT_KEYS = ("knot_bytes", "per_byte_hi_s")
 STREAM_TERM = "http_stream"
 #: The kinds of call a ``tokenizer`` term prices, each 0 s where it is absent.
 TOKENIZER_KINDS = ("encode", "encode_batch", "decode", "segment")
-#: Compass source the host-law key leaves out, by path under the package: all
-#: of it (None), or the top-level names (def, class or assigned) only a simulated
-#: run reaches, with the comments above each and the module docstring. A path
-#: outside the package, from its directory, names a file a real run executes,
-#: which the key takes in too, less the names given.
+#: Compass source the host-law key leaves out, by path from ATOM's package
+#: directory: the top-level names (def, class or assigned) only a simulated run
+#: reaches, with the comments above each and the module docstring. A path
+#: outside the package names a file a real run executes, which the key takes in
+#: too, less the names given.
 COMPASS_ONLY = {
-    "compass": None,
-    "utils/compass_loop.py": None,
-    "utils/clock.py": None,
-    "utils/time_shim.py": None,
-    "utils/zmq_shim.py": None,
     "../compass/core/runtime.py": {
         *("DIAG_S", "job", "current_job_time", "install", "Straggler", "_Wakeup"),
         "served_clock",
@@ -1269,6 +1271,12 @@ def _check_host(path, host: dict) -> None:
             f"{LAUNCH_POOL}, the send-pool term COMPASS_HOST_LAUNCH_POOL=1 prices, "
             f"and {' and '.join(RETIRED_HOST_TERMS)}, which nothing prices"
         )
+    for field, value in host.items():
+        if _past_float(value):
+            raise ValueError(
+                f"{path}: host's {field} is {value!r}; it holds an integer too large "
+                "for a float"
+            )
     if LAUNCH_POOL in host:
         try:
             launch_pool_entry(host[LAUNCH_POOL])
@@ -1364,6 +1372,16 @@ def _check_host(path, host: dict) -> None:
         )
 
 
+def _past_float(value) -> bool:
+    """Whether `value` is, or as a list or mapping holds, an integer too large
+    for a float."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return any(map(_past_float, value))
+    return isinstance(value, int) and not finite(value)
+
+
 def _rate(term, kind: str) -> bool:
     """Whether `term` is a valid ``tokenizer`` term's `kind` (`_check_host`)."""
     if kind == "decode" and isinstance(term, dict) and "tokens" in term:
@@ -1389,7 +1407,7 @@ def _knot(term: dict) -> bool:
     return (
         all(k in term for k in KNOT_KEYS)
         and type(knot) in (int, float)
-        and math.isfinite(knot)
+        and finite(knot)
         and knot > 0
     )
 
@@ -1400,10 +1418,7 @@ def _seconds(term, required: set, optional: set = frozenset()) -> bool:
     return (
         isinstance(term, dict)
         and required <= term.keys() <= required | optional
-        and all(
-            type(v) in (int, float) and math.isfinite(v) and v >= 0
-            for v in term.values()
-        )
+        and all(type(v) in (int, float) and finite(v) and v >= 0 for v in term.values())
     )
 
 
@@ -3258,7 +3273,7 @@ def p_wake() -> dict | None:
         held = json.loads(path.read_text())
         params = {k: held.get(k) for k in P_WAKE_KEYS}
         for k, v in params.items():
-            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            if not isinstance(v, (int, float)) or not finite(v) or v < 0:
                 raise ValueError(
                     f"{P_WAKE_ENV}={value!r}: {k} {v!r} is not a non-negative number"
                 )
@@ -4060,7 +4075,17 @@ def _tracer(model: str, tp: int, atom_args: tuple, arch: str):
     return tmpdir, Tracer(model, tp, tmpdir.name, atom_args, arch)
 
 
-def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
+def uncommitted() -> bool:
+    """Whether this process's ATOM or aiter tree holds uncommitted files: a
+    trace from it may run but not publish (`_trace`)."""
+    from compass.cost.artifacts import roots_for
+
+    return any(r.dirty for r in roots_for({"atom": "atom", "aiter": "aiter"}))
+
+
+def _trace(
+    root: str, atom_args, arch: str, shape, symbolic=False, command=None
+) -> dict:
     """Trace `shape` as `compass trace ops` traces a record's step, a prefill
     as one forward, or with `symbolic` a DP prefill's graphs that hold G
     (`forward.Tracer.symbolic`, which raises `forward.PerG` where they
@@ -4070,8 +4095,9 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     at `root`, one another engine of the run published first aside. From a
     tree with uncommitted files, which may run but not publish, return each
     graph by its structure and shape instead, as `capture.graph.to_json`
-    writes it; else return an empty dict."""
-    from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule, roots_for
+    writes it; else return an empty dict. Each entry states `command`, by
+    default a run's lazy trace of the shape."""
+    from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule
     from compass.engines.atom.capture.forward import symbolic_shape
     from compass.engines.atom.drive.runfile import _engine_args, engine_only
     from compass.pricing.op.capture import publish
@@ -4080,8 +4106,8 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     engine, kept = _engine_args(atom_args), engine_only(atom_args)
     store, tp = ArtifactStore(root), engine.tensor_parallel_size
     what = symbolic_shape(shape) if symbolic else shape
-    command = f"compass run: a lazy trace of {what}"
-    dirty = any(r.dirty for r in roots_for({"atom": "atom", "aiter": "aiter"}))
+    command = command or f"compass run: a lazy trace of {what}"
+    dirty = uncommitted()
     unpublished = {}
     _, tracer = _tracer(engine.model, tp, tuple(kept), arch)
     graphs = tracer.symbolic(shape) if symbolic else tracer.trace([shape], [shape])
@@ -4955,12 +4981,10 @@ def atom_digest(root: Path | None = None) -> str:
 def atom_text(path: Path, relative: Path) -> bytes | None:
     """The bytes of ATOM's file at `path`, `relative` under its package, as
     `atom_digest` takes them: less the names `COMPASS_ONLY` leaves out; None
-    for a file it leaves out whole and for `INSTALL_WRITTEN`."""
+    for `INSTALL_WRITTEN`."""
     if relative == INSTALL_WRITTEN:
         return None
     skip = next((v for k, v in COMPASS_ONLY.items() if relative.is_relative_to(k)), ())
-    if skip is None:
-        return None
     lines = path.read_bytes().splitlines(keepends=True)
     tree = ast.parse(b"".join(lines)) if skip else None
     doc = tree.body[0] if tree and ast.get_docstring(tree) is not None else None

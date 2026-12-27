@@ -4,12 +4,17 @@
 file: a folded entry's rates over the datasheet's peaks, an assumed entry's
 ratios as they stand; the run file's `machine` block of each committed one-node
 spec, from that spec's readings, equal to the spec; the stack the run's entries
-state picking the readings, and a network file read only across nodes; and a
-fit of step measurements alone keyed by the platform their keys state."""
+state picking the readings, and a network file read only across nodes; a value
+of an entry no float holds, or of the wrong shape, a key that is no reading and a
+header field left out refused by name, composed or assumed from;
+and a fit of step measurements alone keyed by the platform their keys state."""
 
 import argparse
 import dataclasses
 import json
+import math
+from functools import reduce
+from operator import getitem
 from pathlib import Path
 
 import platforms
@@ -17,6 +22,7 @@ import pytest
 from test_fit_device import (  # noqa: F401  the nodes fixture
     BF16,
     CURVE,
+    FLOOR,
     LINK,
     fit,
     nodes,
@@ -32,8 +38,10 @@ from test_memory_readings import DOCUMENT
 from compass.cost.artifacts import ArtifactStore
 from compass.cost.artifacts.keys import NO_PTL
 from compass.cost.spec import MachineSpec, SpecRefusal
+from compass.cost.spec import fit_device as device
+from compass.cost.spec.fields import BAND
 from compass.cost.spec.fit_device import compose
-from compass.cost.spec.layers import datasheet
+from compass.cost.spec.layers import RATIO_CURVE, datasheet
 from compass.engines.atom.drive import runfile
 from compass.pricing.step.fit import publish
 from compass.pricing.step.fit.samples import load
@@ -54,6 +62,9 @@ AT_B = {
     "torch": "2.10.0",
 }
 B = "rocm 7.2.4 / aiter 9205e1059 / rccl 2.22.3 / torch 2.10.0"
+ORIGINS = ("provenance", "origins")
+#: The value of an edit that takes its key out.
+GONE = object()
 
 
 def parsed(tmp_path, *flags):
@@ -202,6 +213,116 @@ def test_entries_that_state_two_stacks_refuse_naming_each(tmp_path):
             parsed(tmp_path, "--step-linear", step, "--stack", other, *flags),
             ArtifactStore(tmp_path / "store"),
         )
+
+
+@pytest.mark.parametrize(
+    "at", [(BF16,), (BF16, "p10"), (FLOOR, "p90"), (CURVE, 0, 0), (CURVE, -1, 1)]
+)
+def test_an_integer_too_large_for_a_float_is_refused_by_its_field(
+    nodes, monkeypatch, tmp_path, at  # noqa: F811
+):
+    token, _ = nodes("host-a", "0,1")
+    fold = device.fold
+
+    def too_large(records):
+        values, origins = fold(records)
+        held = origins if at[-1] in BAND else values
+        reduce(getitem, at[:-1], held)[at[-1]] = 10**400
+        return values, origins
+
+    monkeypatch.setattr(device, "fold", too_large)
+    fit(tmp_path, token)
+    monkeypatch.setattr(device, "COPIES", tmp_path / "fit0")
+    for root, where in (("store", "a store"), ("empty", "a committed copy")):
+        with pytest.raises(ValueError, match=f"in {where}: .*{at[0]}.* finite"):
+            compose("mi355x", ArtifactStore(tmp_path / root), "disabled")
+
+
+@pytest.mark.parametrize(
+    "at, value",
+    [
+        ((FLOOR,), [1, 2]),
+        ((FLOOR,), [10**400]),
+        ((CURVE, 0), None),
+        (("provenance", "origins", FLOOR), None),
+        ((BF16,), [1, 2]),
+        ((BF16,), True),
+        ((LINK,), None),
+        (("provenance", "origins", BF16), None),
+        (("provenance", "origins", BF16, "p10"), [1]),
+        ((CURVE,), []),
+        ((CURVE, -1, 1), None),
+        ((RATIO_CURVE,), [1, 2]),
+        (("provenance",), GONE),
+        (ORIGINS, GONE),
+        (ORIGINS, []),
+        ((*ORIGINS, FLOOR), GONE),
+        (("provenance", "date"), GONE),
+        (("provenance", "origin"), GONE),
+        (("name",), GONE),
+        ((CURVE, 0, 1), math.nan),
+        ((*ORIGINS, BF16, "p10"), math.nan),
+        ((*ORIGINS, BF16, "p90"), math.inf),
+        ((FLOOR,), math.inf),
+        ((BF16,), math.nan),
+        ((CURVE, -1, 1), math.inf),
+        ((RATIO_CURVE,), [[1, math.nan], [2, 0.5]]),
+        (("device.bogus",), 1.0),
+        (("device.compute.bf16_flops",), 1e15),
+        (("interconnect.inter_node.link_latency_s",), 1.0),
+    ],
+    ids=[
+        "list",
+        "list too large",
+        "curve point",
+        "origin",
+        "rate list",
+        "rate true",
+        "rate null",
+        "rate origin",
+        "rate band end",
+        "empty curve",
+        "curve rate",
+        "ratio curve",
+        "no provenance",
+        "no origins",
+        "origins list",
+        "no origin of a field",
+        "no date",
+        "no origin",
+        "no name",
+        "curve rate nan",
+        "band p10 nan",
+        "band p90 infinite",
+        "floor infinite",
+        "rate nan",
+        "last curve rate infinite",
+        "ratio curve nan",
+        "unknown key",
+        "datasheet field",
+        "network field",
+    ],
+)
+def test_a_value_of_the_wrong_shape_is_refused_by_its_field(
+    monkeypatch, tmp_path, at, value
+):
+    (copy,) = device.COPIES.glob("*.json")
+    document = json.loads(copy.read_text())
+    document["provenance"]["origins"].setdefault(at[0], {"origin": "assumed"})
+    held = reduce(getitem, at[:-1], document)
+    held[at[-1]] = value
+    if value is GONE:
+        del held[at[-1]]
+    (tmp_path / copy.name).write_text(json.dumps(document))
+    monkeypatch.setattr(device, "COPIES", tmp_path)
+    field = at[0]
+    if field == "provenance":
+        field = at[2] if len(at) > 2 else ".".join(at)
+    store = ArtifactStore(tmp_path / "store")
+    with pytest.raises(ValueError, match=field):
+        compose("mi355x", store, "disabled")
+    with pytest.raises(ValueError, match=field):
+        device.assumed_entry(store, "MI355X", "disabled")
 
 
 def test_only_a_run_across_nodes_reads_a_network_file(tmp_path):

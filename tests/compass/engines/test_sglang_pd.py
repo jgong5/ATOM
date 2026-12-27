@@ -24,9 +24,11 @@ import threading
 import types
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest import mock
 
 import pytest
 import torch
+from test_sglang_memory import entry, image, server_args  # noqa: F401 - a fixture
 from test_sglang_runner import runner  # noqa: F401 - a fixture
 from torch import nn
 
@@ -35,10 +37,10 @@ from compass.core import runtime as clock
 from compass.core.clock import NER, ClockAuthority, LpId
 from compass.core.clock_transport import connect, serve
 from compass.core.loop import SEND_FLOOR_ENV
-from compass.cost.artifacts.naming import Topology, member_name
+from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.kv_transfer import SERVE_FIELDS
-from compass.cost.memory.readings import MemoryRefusal
 from compass.engines.sglang import plugin, topology
+from compass.engines.sglang.memory import IMAGE_ON
 
 ROOT = Path(__file__).resolve().parents[3]
 MACHINE = json.loads((ROOT / "tests/compass/machines/mi355x-node1.json").read_text())
@@ -67,6 +69,36 @@ ITEM_LENS, PAGES = [1 << 26] * 4, 10
 LINK = MACHINE["interconnect"]["intra_node"]
 WRITE_S = LINK["link_latency_s"] + sum(ITEM_LENS) * PAGES / (
     LINK["link_bandwidth_bytes_per_s"] * LINK["derate"]
+)
+
+
+class Field(NS):
+    """A stand-in for a variable of SGLang's registry."""
+
+    def get(self):
+        return type(self.default)(int(os.environ.get(self.name, self.default)))
+
+    def _resolve_default(self):
+        return self.default
+
+
+#: Five of the registry's variables, at SGLang's defaults; the image sets the last two so.
+REGISTRY = {
+    name: Field(name=name, default=default)
+    for name, default in {
+        "SGLANG_USE_AITER": False,
+        "SGLANG_USE_AITER_UNIFIED_ATTN": False,
+        "SGLANG_ROPE_CACHE_ALIGN": 128,
+        "SGLANG_DISAGGREGATION_QUEUE_SIZE": 4,
+        "SGLANG_INT4_WEIGHT": False,
+        "SGLANG_ROCM_DISABLE_LINEARQUANT": False,
+    }.items()
+}
+#: SGLang's settings under which its prefill loop polls for a step's result.
+POLLS = (
+    "SGLANG_ENABLE_DISAGG_PREFILL_CONTINUOUS_INPUT_POLLING",
+    "SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING",
+    "SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING",
 )
 
 
@@ -118,7 +150,11 @@ def sgl(monkeypatch, tmp_path):
             tp_size=1,
             dp_rank=None,
             dp_size=1,
+            nnodes=1,
             pp_size=1,
+            dcp_size=1,
+            attn_cp_size=1,
+            enable_layernorm_sp=False,
             attn_dp_size=1,
             attn_dp_enabled=False,
             load_balance_method=None,
@@ -128,9 +164,15 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_transfer_backend="mooncake",
             disaggregation_enable_kv_checksum=False,
             disaggregation_decode_allocation_policy="early",
+            disaggregation_decode_polling_interval=1,
         ),
-        serving=NS(skip_server_warmup=True),
+        schedule=NS(scheduler_recv_interval=1),
+        serving=NS(
+            skip_server_warmup=True, tokenizer_worker_num=1, detokenizer_worker_num=1
+        ),
         spec=NS(speculative_algorithm=None),
+        overlap=NS(enable_two_batch_overlap=False),
+        kernel=NS(attention_backend="triton"),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
     bases = ("Manager", "Sender", "Receiver", "BootstrapServer")
@@ -160,18 +202,26 @@ def sgl(monkeypatch, tmp_path):
         },
         srt
         + "environ": {
-            "envs": NS(
+            "envs": type("Envs", (NS,), REGISTRY)(
                 SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release,
                 SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=NS(get=lambda: BOOTSTRAP_S),
                 SGLANG_DISAGGREGATION_WAITING_TIMEOUT=NS(get=lambda: WAITING_S),
                 SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION=NS(set=health.append),
                 SGLANG_LOAD_SNAPSHOT_USE_ZMQ=NS(set=ctx.use_zmq.append),
+                SGLANG_RUST_SERVER=NS(get=lambda: False),
+                **{
+                    name: NS(get=lambda name=name: os.environ.get(name) == "1")
+                    for name in POLLS
+                },
             )
         },
         srt
         + "runtime_context": {
+            "attention_backends": lambda: (ctx.kernel.attention_backend,) * 2,
             "get_disagg": lambda: ctx.disagg,
+            "get_exec": lambda: NS(overlap=ctx.overlap),
             "get_parallel": lambda: ctx.parallel,
+            "get_schedule": lambda: ctx.schedule,
             "get_serving": lambda: ctx.serving,
             "get_spec": lambda: ctx.spec,
         },
@@ -187,6 +237,8 @@ def sgl(monkeypatch, tmp_path):
         module = types.ModuleType(name)
         module.__dict__.update(names)
         monkeypatch.setitem(sys.modules, name, module)
+    for name in IMAGE_ON:
+        monkeypatch.setenv(name, "1")
     monkeypatch.setattr(runfile, "spec", lambda: ctx.run)
     monkeypatch.setattr(clock, "_installed", None)
     ctx.kv = importlib.import_module("compass.engines.sglang.kv")
@@ -271,7 +323,7 @@ def transfer(sgl, monkeypatch):
                 for mgr in p.managers[1:]:
                     mgr.settle()
                 prefill(p)
-                plugin._on_idle_pd(lambda self: None, None)
+                plugin._on_idle_pd(lambda self: None, NS(prefill_delayer=None))
 
         def decode_loop(d, decode):
             while d.rt.now < INF:
@@ -372,6 +424,22 @@ def test_decode_succeeds_at_the_priced_end_with_prefill_s_row(sgl, transfer, tp,
     metric = p.legs[0].get_transfer_metric()
     assert metric.transfer_latency_s == pytest.approx(WRITE_S)
     assert metric.transfer_total_bytes == sum(ITEM_LENS) * PAGES
+
+
+def test_a_pass_that_holds_a_prefill_does_not_wait(transfer):
+    times = []
+
+    def prefill(side):
+        if not times:
+            # SGLang's delayer has a state from a pass that held to the release.
+            for state in ("held", "held", None):
+                scheduler = NS(prefill_delayer=NS(_curr_state=state))
+                plugin._on_idle_pd(lambda self: None, scheduler)
+                times.append(side.rt.now)
+        _send(side)
+
+    transfer(prefill, _receive)
+    assert times == [0.0, 0.0, HOP]
 
 
 def _abort_at(when, rank=0):
@@ -706,23 +774,24 @@ def registered(sgl, monkeypatch):
 def _publish(registered, role="tokenizer"):
     hook, kind = registered["sglang.srt.runtime_context.publish"]
     assert kind == "around"
-    return hook(lambda args, *, role: (args, role), "server_args", role=role)
+    p = sys.modules["sglang.srt.runtime_context"].get_parallel()
+    args = server_args(dp_size=p.dp_size, tp_size=p.tp_size)
+    return hook(lambda given, *, role: (given is args, role), args, role=role)
 
 
-PD = {"on_refusal": "abort", "step_roofline": True, "memory_readings": [READINGS]}
+(MEMBER,) = READINGS["members"].values()
+HELD = entry(server_args(), MEMBER)
+PD = {"on_refusal": "abort", "step_roofline": True, "memory_readings": [HELD]}
 SINGLE = PD | dict.fromkeys(("router_s", "router_in_s", "kv_write_req_s", "kv_link"))
 DP2 = {
     "data_parallel_size": 2,
-    "memory_readings": [
-        {
-            "members": {
-                member_name("readings", rank, "json"): member
-                for rank in Topology(dp=2, tp=1).ranks()
-                for member in READINGS["members"].values()
-            }
-        }
-    ],
+    "memory_readings": [entry(server_args(dp_size=2), MEMBER)],
 }
+
+
+def _taken_at(**fields):
+    """A run file whose readings were taken at another key, of `fields`."""
+    return {"memory_readings": [HELD | {"key": HELD["key"] | fields}]}
 
 
 def _serve(sgl, run, server):
@@ -734,7 +803,15 @@ def _serve(sgl, run, server):
     for name, value in server.items():
         (context,) = [
             c
-            for c in (sgl.parallel, sgl.disagg, sgl.serving, sgl.spec)
+            for c in (
+                sgl.parallel,
+                sgl.disagg,
+                sgl.schedule,
+                sgl.serving,
+                sgl.spec,
+                sgl.overlap,
+                sgl.kernel,
+            )
             if hasattr(c, name)
         ]
         setattr(context, name, value)
@@ -787,9 +864,9 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
 def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zmq):
     _serve(sgl, run, server)
     assert sgl.use_zmq == []
-    assert _publish(registered) == ("server_args", "tokenizer")
+    assert _publish(registered) == (True, "tokenizer")
     # The main process alone sets it: every other inherits its environment.
-    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+    assert _publish(registered, "scheduler") == (True, "scheduler")
     assert sgl.use_zmq == use_zmq
 
 
@@ -799,8 +876,27 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"disaggregation_mode": "null"}, "--disaggregation-mode null: .*router_s"),
         (SINGLE, {}, "--disaggregation-mode prefill: the run file states no router_s"),
         ({}, {"pp_size": 2}, "--pp-size 2:"),
+        ({}, {"dcp_size": 2}, "--dcp-size 2:"),
+        ({}, {"attn_cp_size": 2}, "--attn-cp-size 2:"),
+        ({}, {"nnodes": 2}, "--nnodes 2:"),
+        ({}, {"enable_layernorm_sp": True}, "--enable-layernorm-sp True:"),
+        ({}, {"tokenizer_worker_num": 2}, "--tokenizer-worker-num 2:"),
+        # Refused before the readings, which this run file has none of.
+        (
+            {"memory_readings": []},
+            {"detokenizer_worker_num": 2},
+            "--detokenizer-worker-num 2:",
+        ),
+        ({}, {"scheduler_recv_interval": 2}, "--scheduler-recv-interval 2:"),
+        (
+            {},
+            {"disaggregation_decode_polling_interval": 2},
+            "--disaggregation-decode-polling-interval 2:",
+        ),
         ({}, {"attn_dp_size": 2, "attn_dp_enabled": True}, "--attn-dp-size 2:"),
         ({}, {"speculative_algorithm": "EAGLE"}, "--speculative-algorithm EAGLE:"),
+        ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
+        ({}, {"attention_backend": "fa3"}, "backend fa3: .*--attention-backend triton"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
         (
             {"prefill_data_parallel_size": 2},
@@ -872,9 +968,16 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({"on_refusal": "mark"}, {}, "on_refusal abort"),
         ({"on_refusal": None}, {}, "on_refusal abort"),
         ({"step_linear": {}}, {}, "prices them by the step roofline"),
-        ({"memory_readings": None}, {}, "carries 0 memory_readings entries"),
-        ({"memory_readings": [READINGS] * 2}, {}, "carries 2 memory_readings entries"),
-        ({}, {"tp_size": 2}, r"memory_readings\[0\] "),
+        ({"memory_readings": None}, {}, "the run file carries no readings"),
+        ({}, {"tp_size": 2}, r"item 0 carries differ in tp\."),
+        (_taken_at(model="sha256:0"), {}, r"item 0 carries differ in model\."),
+        (_taken_at(ptl="enabled"), {}, r"item 0 carries differ in ptl\."),
+        (
+            {"memory_readings": [entry(server_args(dtype="float16"), MEMBER)]},
+            {},
+            r"item 0 carries differ in engine_config\.dtype\.",
+        ),
+        ({"memory_readings": [READINGS]}, {}, r"differ in .*engine_config\.engine"),
         *(
             (
                 {},
@@ -912,10 +1015,10 @@ def test_a_server_a_run_does_not_simulate_is_refused_by_name(
     sgl, registered, run, server, match
 ):
     _serve(sgl, PD | run, server)
-    with pytest.raises((ValueError, MemoryRefusal), match=match):
+    with pytest.raises((ValueError, ArtifactRefusal), match=match):
         _publish(registered)
     # The processes the main one would start next leave the refusal to it.
-    assert _publish(registered, "scheduler") == ("server_args", "scheduler")
+    assert _publish(registered, "scheduler") == (True, "scheduler")
 
 
 @pytest.mark.parametrize(
@@ -927,6 +1030,64 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
     _serve(sgl, PD, {})
     monkeypatch.setenv(name, value)
     with pytest.raises(ValueError, match=f"{name} is set"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("SGLANG_USE_AITER", "0"),
+        ("SGLANG_USE_AITER", None),
+        ("SGLANG_USE_AITER_UNIFIED_ATTN", "1"),
+        ("SGLANG_ROPE_CACHE_ALIGN", "4096"),
+        ("HSA_NO_SCRATCH_RECLAIM", None),
+        ("SGLANG_DISAGGREGATION_QUEUE_SIZE", "1"),
+        ("HIP_FORCE_DEV_KERNARG", None),
+        # Outside SGLang's registry.
+        ("SGLANG_USE_AITER_AR", "false"),
+        ("AITER_ENABLE_FMHA_OPUS", "1"),
+        ("ROCM_QUICK_REDUCE_DTYPE", "1"),
+    ],
+)
+def test_a_variable_off_the_image_s_is_refused_by_name(
+    sgl, registered, monkeypatch, name, value
+):
+    _serve(sgl, PD, {})
+    for allowed in {
+        "SGLANG_ROPE_CACHE_ALIGN": "128",
+        "AITER_FORCE_A8W4": "1",
+        "AITER_GPU_ARCHS": "gfx950",
+        "AITER_LOG_LEVEL": "WARNING",
+        "SGLANG_DISAGGREGATION_WAITING_TIMEOUT": "60",
+    }.items():
+        monkeypatch.setenv(*allowed)
+    _publish(registered)
+    monkeypatch.delenv(name, raising=False)
+    if value is not None:
+        monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=f"^{name}: not as"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize("mode", ["prefill", "decode"])
+@pytest.mark.parametrize("name", POLLS)
+def test_only_a_prefill_server_refuses_to_poll_while_a_step_runs(
+    sgl, registered, monkeypatch, name, mode
+):
+    _serve(sgl, PD, {"disaggregation_mode": mode})
+    monkeypatch.setenv(name, "1")
+    if mode == "decode":  # it never reads the setting
+        _publish(registered)
+        return
+    with pytest.raises(ValueError, match=f"{name} is on"):
+        _publish(registered)
+
+
+@pytest.mark.parametrize("run, mode", [(SINGLE, "null"), (PD, "prefill")])
+def test_a_rust_server_is_refused_by_name(sgl, registered, run, mode):
+    _serve(sgl, run, {"disaggregation_mode": mode})
+    sgl.kv.envs.SGLANG_RUST_SERVER = NS(get=lambda: True)
+    with pytest.raises(ValueError, match="SGLANG_RUST_SERVER is on"):
         _publish(registered)
 
 
@@ -995,6 +1156,14 @@ def test_general_hands_sglang_the_stand_ins(sgl, registered):
     state, kind = registered[control + "get_internal_state"]
     assert kind == "replace" and asyncio.run(state(None)) == []
     assert sgl.health == [False]
+
+
+def test_an_idle_pass_does_not_call_the_idle_sleeper(registered):
+    slept = []
+    scheduler = NS(idle_sleeper=NS(maybe_sleep=lambda: slept.append(True)))
+    target = "sglang.srt.managers.scheduler.Scheduler.maybe_sleep_on_idle"
+    sleep, kind = registered[target]
+    assert (kind, sleep(scheduler), slept) == ("replace", None, [])
 
 
 def test_each_server_takes_the_lps_of_its_side(sgl):
@@ -1093,26 +1262,39 @@ def test_the_table_refuses(more, match):
         topology.channel_table(run)
 
 
+@pytest.mark.parametrize("page, pages", [(1, 101), (8, 13)])
+# K and V of 36 layers, 8 heads of 128 two-byte values a token; under MLA one
+# buffer a layer, a latent of 256 and a rope of 32.
+@pytest.mark.parametrize("mla, buffers, token", [(False, 72, 2048), (True, 36, 576)])
 def test_the_pool_states_the_page_bytes_and_heads_of_its_config(
-    runner, monkeypatch  # noqa: F811 - the fixture
+    runner, monkeypatch, page, pages, mla, buffers, token  # noqa: F811 - the fixture
 ):
+    schedule = NS(page_size=page)
+    monkeypatch.setattr(runner, "get_schedule", lambda: schedule, raising=False)
     single = NS(world_size=1, cpu_group=None)
     parallel = NS(dp_size=1, dp_rank=None, tp_size=1, tp_rank=0, world_group=single)
     monkeypatch.setattr(runner, "get_parallel", lambda: parallel)
     r = runner.Runner()
-    r.run = {"memory_readings": [READINGS]}
+    r.server_args = server_args()
+    r.run = {"machine": MACHINE, "memory_readings": [HELD]}
     r.machine = runner.MachineSpec.from_mapping(MACHINE)
     r.model, r.kv_cache_dtype = nn.Linear(8, 8, device="meta"), torch.bfloat16
     r.model_config = NS(
         context_len=64, head_dim=128, get_num_kv_heads=lambda tp_size: 8 // tp_size
     )
+    r.use_mla_backend = mla
+    if mla:
+        r.model_config.kv_lora_rank, r.model_config.qk_rope_head_dim = 256, 32
     r.layer_info = NS(end_layer=36)
     config = NS(max_total_num_tokens=100, max_running_requests=4)
-    r.kv_cache_configurator = NS(_resolve_memory_pool_config=lambda before: config)
+    pools = mock.Mock(_resolve_memory_pool_config=lambda before: config)
+    r.kv_cache_configurator = pools
     r.init_kv_cache_configurator = r.init_ngram_embedding_manager = lambda *a: None
     r.alloc_memory_pool()
     pointers, lens, page_bytes = r.token_to_kv_pool.get_contiguous_buf_infos()
     assert r.token_to_kv_pool.head_num == 8
-    # K and V of 36 layers: 8 heads of 128 two-byte values a token.
-    assert page_bytes == [2048] * 72 and len(pointers) == 72
-    assert lens == [101 * 2048] * 72
+    assert page_bytes == [page * token] * buffers and len(pointers) == buffers
+    assert lens == [pages * page * token] * buffers
+    built = pools._build_token_to_kv_pool_allocator
+    assert r.token_to_kv_pool_allocator is built.return_value
+    assert built.call_args.kwargs["token_to_kv_pool"] is r.token_to_kv_pool

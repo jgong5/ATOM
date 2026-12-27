@@ -22,10 +22,12 @@ from compass.core import runtime as clock
 from compass.core.carriers import (
     answer_header,
     answer_stamp,
+    relay_carried,
     sse_stamp,
     tracestate_jitter,
     tracestate_stamp,
     tracestate_with,
+    with_relay_stamp,
 )
 from compass.core.clock import LpId
 from compass.core.loop import HttpChannel
@@ -174,10 +176,21 @@ class TestTracestate:
             with pytest.raises(ValueError, match="^malformed compass tracestate entry"):
                 read(f"{VENDORS},compass={value}")
 
-    @pytest.mark.parametrize("jitter", [-1.0, float("nan"), float("inf")])
+    @pytest.mark.parametrize(
+        "jitter",
+        [-1.0, float("nan"), float("inf"), pytest.param(10**400, id="past-a-float")],
+    )
     def test_writing_a_jitter_that_is_no_count_of_bytes_is_refused(self, jitter):
         with pytest.raises(ValueError, match="no finite count of bytes"):
             tracestate_with(None, 1.5, 3, jitter)
+
+
+def test_a_relay_service_too_large_for_a_float_is_refused_by_name():
+    body = b'{"kv_transfer_params": {"compass": "a:1.0;s:0", "compass_relay_s": %d}}'
+    with pytest.raises(ValueError, match="malformed compass_relay_s 10+;"):
+        relay_carried(body % 10**400)
+    with pytest.raises(ValueError, match="relay service 10+ is no finite seconds"):
+        with_relay_stamp(body, lambda: (1.0, 0), 10**400)
 
 
 class TestSseComment:

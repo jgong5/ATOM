@@ -151,6 +151,7 @@ def test_a_law_states_seconds_per_byte_for_known_kinds():
     for bad in (
         {"seconds_per_byte": {"save": 1e-12}},
         {"seconds_per_byte": {"load": -1.0}},
+        {"seconds_per_byte": {"load": 10**400}},
         {"load": LOAD},
     ):
         base["prefill"][cc.LAW_KEY] = bad

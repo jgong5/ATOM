@@ -198,16 +198,16 @@ flowchart LR
 
 ### 9. Nothing stops working (A3)
 
-The move lands with `atom.compass` an alias: `import atom.compass.backends.step_linear`
-returns the module object `compass.pricing.step.step_linear`, so every test and
-`mock.patch("atom.compass....")` target still resolves (D124). The CPU gate runs on every
+The move landed with `atom.compass` an alias of the moved modules, so every test and
+`mock.patch` target on an old name resolved while the tasks rewrote the names (D124). The
+alias is gone: an old name raises `ModuleNotFoundError`. The CPU gate runs on every
 landing batch; the last task runs it on the tip against `68b7adb8f`.
 
 ```mermaid
 flowchart LR
-    A["import atom.compass.backends.step_linear"] --> B["the alias's finder, the move table"]
-    B --> C["compass.pricing.step.step_linear, the same module object"]
-    C --> D["mock.patch on the old name patches the moved module"]
+    A["the move, with atom.compass an alias"] --> B["each task rewrites the old names it touches"]
+    B --> C["the last old names rewritten, the alias deleted"]
+    C --> D["import atom.compass.run raises ModuleNotFoundError"]
     E["the last task: gate_cpu.sh on the tip and on 68b7adb8f"] --> F["GATE_CPU_RC=0, or only the expected failures"]
     D --> F
 ```
@@ -316,6 +316,51 @@ sequenceDiagram
     SD->>T: stream through frontend-D
 ```
 
+### 15. vLLM's two laws, from a recording serve to a run file (D134)
+
+A real serve of the pinned image runs on one card with a recording worker. Held steps
+label the device's time and free steps the host's, and each law is fitted on its own
+labels. A run file carries both.
+
+```mermaid
+flowchart TD
+    A["vllm serve on a real card, eager, no profiler, --worker-cls the recording worker"] --> B["each step's rows as project.batch_view reads them"]
+    B --> C["held step: a long kernel queued ahead"]
+    B --> D["free step: nothing queued ahead"]
+    C --> E["label D, the device's time"]
+    D --> F["labels E, W_launch and W_post, the host's time"]
+    E --> G["step law: prefill, mixed and decode vectors"]
+    F --> H["host law: decode and prefill kinds"]
+    D --> I["vLLM's own elapsed time checks the two laws together"]
+    G --> I
+    H --> I
+    G --> J["run file: the step law and the host entry, each with its key and its node"]
+    H --> J
+    J --> K["simulated vllm serve: a setting that differs from a key is refused by name"]
+    K --> L["mvp_compare.sh: a real serve at another PTL state stops, one on another node or card gets a warning naming both"]
+```
+
+### 16. A vLLM decode step that reads KV, priced by both laws (D134)
+
+The read holds the launch, and the launch holds the output where it outlasts the device.
+A step without a read goes straight from `execute_model` to its launch.
+
+```mermaid
+sequenceDiagram
+    participant C as engine core
+    participant L as launch, in the worker
+    participant K as KV read
+    participant G as device
+    C->>L: execute_model, E after the schedule began and once the launch before has returned
+    L->>K: the step's reads, before the forward
+    K->>L: read_end, the last block has arrived
+    L->>G: kernels launched one by one over W_launch
+    G->>G: runs D from read_end, or from when the step before is done, the later
+    L->>C: launch_end, sample_tokens returns
+    G->>C: output ready once the device is done and launch_end has passed
+    C->>C: W_post, then the tokens go to the frontend
+```
+
 ---
 
 ## D124. The package, its distribution and the move-only PR
@@ -331,7 +376,7 @@ compass/
   engines/                L3  atom/  vllm/  sglang/
   tools/                  L4
   RFC.md
-atom/compass/__init__.py  the alias, nothing else beside design/
+atom/compass/design/      the design documents, nothing else
 compass_harness/          its own distribution, unchanged in place
 ```
 
@@ -341,7 +386,7 @@ L0 to L2 (torch, numpy, scipy, pyzmq, msgspec) and owns no console script. A toy
 layout installed as a wheel and as an editable install into a fresh virtualenv
 (container, 2026-12-14). ATOM's root `pyproject.toml` adds `compass` and `compass.*` to
 its `packages.find`, so `pip install -e .` and the `compass` console script
-(`atom.compass.cli:main`, resolved through the alias) are unchanged.
+(`compass.tools.cli:main`) are unchanged.
 *Rejected:* `atom` depending on a `compass` distribution: no index holds it, so the
 repository's own `pip install -e .` would fail to resolve.
 
@@ -395,7 +440,7 @@ performs the move with `git mv`, and rewrites:
   import rewrite #4810's second Ruling allows;
 - every repository path naming a moved file in a file outside `atom/compass/` (scanners,
   gate selection, gate trigger lists, tests reading data files, scripts and skills), by
-  the same table. A path has no alias, and without this the gate goes red at the move.
+  the same table. No alias serves a path, and without this the gate goes red at the move.
   The [Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180)
   (Q1) settles it: these rewrites are script-generated like the import rewrites, so they
   count no code line, and the reviewer reruns the script for them too.
@@ -403,14 +448,13 @@ performs the move with `git mv`, and rewrites:
 The reviewer reruns the script on the PR's base and compares the result with the PR byte
 for byte.
 
-**The alias.** `atom/compass/__init__.py` sets `sys.modules["atom.compass"]` to `compass`
-and installs a meta path finder holding the move's table: asked for an old dotted name,
-it imports the new module and returns that same object, so `import`, `importlib` and
-`mock.patch` on an old name reach the moved module, and `python -m atom.compass.<old>`
-runs the new file. A test holds all three. `atom/utils/clock.py`,
-`compass_loop.py`, `time_shim.py` and `zmq_shim.py` keep their names the same way when
-their tasks move them. Tests, scripts and the ATOM runtime keep `atom.compass` names
-until the task that touches them (#4810's second Ruling).
+**The alias served the migration and is gone.** From the move until every caller used a
+`compass` name, `atom.compass` was a `sys.modules` alias whose finder returned the moved
+module for an old one, and four `atom/utils` modules kept the clock's old names the same
+way, so tests, scripts and the ATOM runtime moved to the new names in the tasks that
+touched them (#4810's second Ruling). The owner ruled its deletion on 2026-12-21 (#5219):
+no module resolves under `atom.compass`, whose directory holds the design documents, and
+one name reaches each module.
 
 **What does not move.** `atom/compass/design/` stays, so the overlay's `design_entry`
 and every brief citing a design document keep their paths; no acceptance item needs it
@@ -513,7 +557,7 @@ outside the contracts; W4 removes its `atom` imports (D127).
 |---|---|
 | `atom/utils/clock.py` (`LPRuntime`, the wrapped sockets and queues) | `compass/core/runtime.py` |
 | the engine-neutral part of `atom/utils/compass_loop.py` (`CompassEventLoop`, `HttpChannel`) | `compass/core/loop.py` |
-| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity, the API server's executor job names and periodic timers, the shipped admit parameters' directory, `--timeout-keep-alive` and its default, the early-handoff header) | `compass/engines/atom/loop.py`, registered with the loop; an engine without an early handoff registers no header. L0 logs to its own `compass` logger, which ATOM's adapter package (`compass/engines/atom/__init__.py`), imported by every ATOM process, hangs under ATOM's `atom` logger |
+| its ATOM parts (front-end fast paths, the intake and relay terms it reads from `run`, `stamp_router_conn`, the handoff references, `engine_core_mgr`, parity, the API server's executor job names and periodic timers, the shipped admit parameters' directory, `--timeout-keep-alive` and its default, the early-handoff header) | `compass/engines/atom/loop.py`, registered with the loop; an engine without an early handoff registers no header. L0 logs to its own `compass` logger, which the run package (`compass/engines/atom/run/__init__.py`), imported by every process of an ATOM run, hangs under ATOM's `atom` logger |
 | `atom/utils/time_shim.py`, `atom/utils/zmq_shim.py` | `compass/core/time_shim.py`, `compass/core/zmq_shim.py` (D128) |
 | `run.spec` (its checks of the keys every engine reads; ATOM's keys stay checked in `run.spec`), `run.ENV`, `run.CLOCK_ENV` (`atom/compass/run/__init__.py`) | `compass/core/runfile.py` |
 
@@ -621,10 +665,10 @@ loaded in it and the reads that must stay real (the `DIAG_S` stall diagnostic).
 **The scan.** `compass/tools/clock_scan.py`, grown from `tests/compass/clock_source.py`,
 parses an engine's source tree and reports each real clock read that is outside the
 adapter's listed modules, or in a form the installer cannot reach (a default argument, a
-class attribute, `functools.partial`: the blind spots `clock_source.py` names), and not
-on the adapter's allow-list with its reason. A calendar read counts when it is given no
-time, unless made through a listed module's `time`; `datetime.date.today` always counts.
-It prints `UNHOOKED_TIME_READS=<n>`;
+class attribute, an argument of a call such as `functools.partial`, a side of an `or`, an
+`and` or a conditional), and not on the adapter's allow-list with its reason. A calendar read
+counts when it is given no time, unless made through a listed module's `time`;
+`datetime.date.today` always counts. It prints `UNHOOKED_TIME_READS=<n>`;
 `tests/compass/test_clock_source_lint.py` keeps its checks over ATOM by calling it.
 *Rejected:* a runtime trap on real clock reads, which sees only the paths a run executes.
 
@@ -867,6 +911,7 @@ The contract each part keeps, so an adapter is held to it rather than to ATOM's 
 `compass_harness`; each engine's defaults; the step roofline; no speculative decoding,
 EP or quantization. *Revised (2026-12-23, #5533, owner's ruling):* P/D joins M4, one
 prefill and one decode instance, each side in one of the three layouts, as D182 decides.
+*Revised (2026-12-25, #5465):* vLLM leaves the step roofline for two laws of its own, below.
 
 **Images and branches**, read 2026-12-14:
 
@@ -902,6 +947,275 @@ socket several LPs share is not such a change; L0 carries it (D133).
 **Containers.** `scripts/compass/acceptance/mvp_env.sh <engine>` starts the pinned
 image with no GPU device, installs `compass` and `compass_harness` editable from the tree
 and aiperf at the harness's pinned commit.
+
+### vLLM's step law and host law
+
+*Revised (2026-12-25, #5465, [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)):*
+vLLM gets a step law for device time and a host law, both measured on one serve of vLLM.
+Until they land its steps keep the step roofline, and no constant is fitted meanwhile.
+#4814's acceptance does not wait for them.
+
+**What they close.** [#5874's split](https://github.com/jgong5/ATOM/issues/5874#issuecomment-8067941919)
+of a real serve against the simulated one, Qwen3-8B TP1 on one MI308X card:
+
+| Real minus simulated, s | TTFT | Decode | Both | Closed by |
+|---|---|---|---|---|
+| Step price | 16.715 | 2.543 | 19.258 | TTFT: the step law. Decode: the host law's `W_launch` |
+| Host inside a step | 0.003 | 13.350 | 13.353 | the host law's `W_launch` |
+| Different batches | 0 | 0 | 0 | nothing to close |
+| Host between steps | 0.021 | 0.478 | 0.499 | the host law's `E` and `W_post` |
+| Frontend and transfer | 0.662 | −0.005 | 0.657 | neither law |
+| A missing record | 0 | 0 | 0 | nothing to close |
+| Gap | 17.401 | 16.366 | 33.767 | 33.110 by the two laws, 0.657 by neither |
+
+The step law corrects decode's device time too, but those steps end with their launch, so
+their price moves with the host law alone. The table assigns seconds to laws; what the laws
+leave is known once they are fitted.
+
+The split is one run, with no spread. It ran one request at a time, so it holds no mixed
+step and no decode step of several rows. It is also one node's:
+[#5900](https://github.com/jgong5/ATOM/pull/5900)'s real serves took 32.15 s to the first
+token of the 63,737-token prompt that took 23.86 s here, on another node of the same card
+model. The cause is not proven. The nodes' PTL states are a candidate, which
+[#5901](https://github.com/jgong5/ATOM/issues/5901) looks into. The split's decode kernel
+time was read under the profiler and has no unprofiled check. Prefill kernels took 1.6 to
+3.6 times their roofline price and decode's 1.3 times, for a cause not known. The step law
+measures the seconds and scales no roofline price.
+
+**The host time is the eager mode's own work.** With `enforce_eager`, which the MVP's worker
+requires, vLLM launches a decode step's kernels one by one, near 500 a step. In #5874's
+trace the last kernel of a decode step ends as its launch returns, and no blocking HIP call
+falls inside a launch. The 13.350 s is therefore the launch loop, vLLM's intended work in
+this mode, and the host law prices it. A serve with compiled graphs launches otherwise,
+stays refused, and would need its own laws. A blocking call inside a launch, if a recording
+shows one, is left out of the label and reported, since Compass does not model an engine's
+stalls.
+
+**What records a step.** A real serve of the pinned image, eager, without a profiler and
+warmed as `mvp_compare.sh` warms its real servers, whose `--worker-cls` is a recording
+subclass of vLLM's own worker. For each step it writes the rows as `project.batch_view`
+reads them, so a mixed step is recorded as one, and one of two labels. Every rank takes the
+same kind of step, by step index in threes: a held step, the step behind it, a free step.
+
+- **Held steps give the device time.** The worker queues one long kernel ahead of the step,
+  sized at start to run 100 ms on that card, so that the step's own kernels wait for it and
+  then run back to back. `D` is the time between a device event after that kernel and one
+  after the step's last. At TP2 a one-element all-reduce follows the long kernel, so that
+  the ranks leave it together. A step whose first event completed before its launch returned
+  is cut: ATOM's launch-exposed cut (`09`), which without holding would take every decode
+  step of #5874's serve but those behind a prefill. A step that reads KV is not held.
+- **Free steps give the host time.** `E` runs from the start of `Scheduler.schedule` to the
+  worker's `execute_model`; `W_launch` from there to `sample_tokens`' return; `W_post` from
+  the output's arrival to its hand-over to the frontend. On a step that reads KV, the time in
+  the connector's `start_load_kv` is cut from `W_launch`, which so starts at the read's end.
+  The wait for the output is in none of them, and time in blocking HIP calls elsewhere comes
+  out through `compass/tools/parity/blocked.cpp`. The step after a held one runs behind it,
+  so it gives no label.
+
+Free steps also keep vLLM's own elapsed time (`IterationTimer`), which checks the two laws
+together. The serve runs concurrency 1, 2, 4, 8 and 16, each with 16 sessions of two turns.
+The first turns' prompts are 500, 8,000, 24,000 and 72,000 tokens in rotation, a second
+turn's is its first with 1,000 tokens more, and every answer is 300 tokens. So it holds
+prefill, decode and mixed steps, prefill behind a cached prefix, and decode steps on both
+sides of 5 rows. Its lengths enclose #5874's serve, whose first prompt had 660 tokens and
+whose longest context reached 68,309.
+
+**Holding a step works in the data at hand.** #5874's trace, taken under the profiler, has
+five decode steps that vLLM itself queued behind a prefill. All 496 kernels of each were
+still waiting when its last launch returned, and no launch call took over 0.13 ms:
+
+| Prompt tokens in the step before | Kernels, ms | First start to last end, ms |
+|---|---|---|
+| 660 | 5.81 | 5.85 |
+| 14,585 | 8.86 | 8.90 |
+| 1,682 | 8.87 | 8.91 |
+| 1,484 | 9.06 | 9.10 |
+| 1,110 | 9.13 | 9.16 |
+
+V1 opens with the part the trace cannot show, a hold by a kernel that is not vLLM's and no
+profiler. One TP1 request of 2,000 prompt tokens and 121 output tokens gives 120 decode
+steps in threes, 40 held and 40 free. The script that runs it stays out of the tree, and
+V1's PR states its three figures. If any passes its bound, V1 stops there and escalates,
+before the rest of the recorder is written:
+
+| V1 stops if | Bound | Where the bound comes from |
+|---|---|---|
+| A launch waits for the held queue | The long kernel has ended when the last launch returns, in more than 2 of the 40 held steps | A launch that waits returns only once that kernel ends, at 100 ms. One that does not wait returned its step's last launch at most 31 ms after entry in the five steps above, and a whole decode step takes about 19 ms without the profiler |
+| `D` does not repeat | `D` is over 5% from the median of the 40, in more than 2 of them | In the trace, none of the 1,251 decode steps has a kernel time over 3.1% from its turn's median |
+| `D` is the launch time | The median `D` is over 0.75 of the free steps' median `W_launch` | A step that is not held ends with its launch, a ratio of 0.99 in the trace. A held one should give its 8.7 ms of kernels over about 19 ms, 0.45 |
+
+The first two allow 2 steps for the host's own stalls: one decode step in the trace took over
+100 ms to launch, with nothing held. The profiler slows the launches, to about 27 ms a step
+from 19 ms, so the trace's launch times are high for V1's serve, and the third bound compares
+with that serve's own. A single launch call gets no bound: 9 decode steps of the trace have
+one over 1 ms with nothing held.
+
+The five held steps' kernels took 1.4 to 3.1% longer than their turn's median, so a held `D`
+may read that much high. The laws do not correct it, and V3's elapsed-time check includes it.
+
+*Rejected:* vLLM's iteration log alone, whose time includes the host's gaps and whose
+workload fields are sums that do not give each row's context; a profiled window, which
+slows the host and whose kernel times carry the profiler's own error; and only the decode
+steps a serve queues behind a prefill, which are the first of each answer, so they come one
+a request and hardly cover the contexts and row counts the vectors are fitted over.
+
+**The step law's form.** `StepLinearLaw`, its non-negative solver, hulls and held-out errors
+are reused. A step is priced by the kernels it runs, read in v0.35.0's
+`chunked_prefill_paged_decode` and `rocm_unquantized_gemm_impl`:
+
+| Step | Kernels | Terms |
+|---|---|---|
+| Prefill rows only | prompt attention, the body over all tokens, and paged attention, which finds no row to compute | ATOM's prefill vector: 1, tokens, Σ N_Q², Σ N_Q·cached |
+| Mixed | the same, paged attention computing the decode rows | the same with every row's token in `tokens`, plus the decode rows and their Σ context |
+| Decode rows only | paged attention, the body on `wvSplitK` for up to 5 rows | 1, rows, Σ context; one vector for up to 5 rows, one for more |
+
+So a mixed step is priced whole by one vector, fitted on prefill and mixed steps together.
+Adding a prefill price to a decode price would count the body's fixed cost twice, and would
+price the decode rows' body on kernels a mixed step does not run. A one-token prompt row
+counts as a decode row, as vLLM's kernels take it: `project.batch_view`, which both the
+record and the simulated step read, marks every one-token row as decode. A vector's records
+stay on one side of 131,072 tokens of the batch's longest context, past which vLLM leaves
+its custom paged attention kernel. ATOM's laws, without the two added terms, still refuse a
+mixed step. Graph rungs and padding do not apply to an eager step.
+
+**The host law's form.** `fit_host`'s solver and its features (step, tokens, rows) are
+reused, with the kinds `decode` and `prefill`. A mixed step is `prefill`: every step with a
+prompt row launches both attention kernels. Its launch provider and its other segments read
+ATOM's runner and are left out. Jitter and waits for another request stay out, as in `09`.
+
+**Each law's key.** A run whose settings differ from a law's key is refused, naming the
+field.
+
+| Key | Step law | Host law |
+|---|---|---|
+| Model, dtype, KV cache dtype, block size, `enforce_eager` | yes | yes |
+| vLLM image digest, card model, ROCm stack, torch | yes | yes |
+| PTL state | yes | no |
+| TP width, attention backend, KV connector and its side | yes | yes |
+| vLLM's environment variables off their default | yes | yes |
+| Host CPU, executor class, `async_scheduling` and its depth, DP width | no | yes |
+
+The card model, stack, torch and PTL state come from `keyed_platform(kind, platform)`, as
+`memory.key` takes them, so `matrix.py` puts PTL in the step law's key and not in the host
+law's ([ruling](https://github.com/jgong5/ATOM/issues/1434#issuecomment-6245078946)). The
+recorder and `mvp_compare.sh`, for its real serve, read PTL with `node._ptl`, which refuses
+cards that disagree. A simulated run states its machine's, and `mvp.sh` builds that at PTL
+`disabled`. V5 therefore serves on cards that read `disabled`: `vllm_laws.sh` checks them
+before it serves, and changes no card's state. `mvp_compare.sh` reads its cards before either
+run, and stops where they differ from the step law's.
+
+That machine's stack and torch are MI355X's, so `mvp.sh` states the run's in the laws, as it
+does in the memory readings. The image digest is what holds two stacks apart: `vllm_laws.sh`
+reads it with `docker inspect` and passes it to the recorder, and `mvp.sh` writes its own
+container's into the run file. Partition mode and power cap are not in the key. ATOM keys
+neither, and the same ruling found them equal on the hosts it compared.
+
+The host CPU tells two host laws apart and refuses no run. The simulated side takes it from
+the law, as `refuse_unfitted_host` does, and compares the row's other fields. DP width is not
+in the step law's key, since a dense model's DP ranks step alone.
+
+The environment variables are all that vLLM's `envs.compile_factors()` returns, since a switch
+such as `VLLM_ROCM_USE_SKINNY_GEMM` or `VLLM_BATCH_INVARIANT` changes the kernels within one
+image. A hand-picked part would silently miss a switch that a later vLLM adds. The rule is
+the memory readings' key's: a variable off its default is in the key, unless listed with a
+reason as unable to change what is measured. One function applies it from the list it is
+given, which [#5899](https://github.com/jgong5/ATOM/issues/5899) adds to
+`compass/engines/vllm/memory.py`. The laws pass it their own list, since a switch can change
+a kernel's time and leave memory alone. A setting in vLLM's config that is off its default and
+in no row is refused by name, by `memory.key`'s own check (`_moved`) with the laws' list.
+
+A KV connector is in the key because vLLM drops its ROCm attention backend under one. The
+image digest covers vLLM, torch and ROCm. `max_model_len`, `max_num_batched_tokens`,
+`max_num_seqs`, `long_prefill_token_threshold` and the scheduler's other limits change which
+steps are made, not what a given step costs. The law file records them, and the hull marks a
+step outside the measured range `EXTRAPOLATED`.
+
+**The node is stated, not keyed.** The record names the node its serve ran on (`host`) and its
+cards' PCI buses, and both laws carry them into the run file. `host` is the docker host's name,
+since `socket.gethostname()` in the container gives the container's id. `vllm_laws.sh` (V5)
+runs on the docker host and passes its `hostname` to V1's recorder, which does not start
+without it. `mvp_compare.sh` (V5) runs there too and compares its own `hostname`. A
+simulated serve prices by the laws whatever node it stands for, and its worker logs which
+node and cards they predict. `mvp_compare.sh`, which sets a real serve beside it, prints a
+warning naming both sides where the real one ran on another node or card: that difference is
+then no measure of the laws. No ratio carries a law from one node to another; the other node
+gets its own serve.
+
+This is a warning and not a refusal because no key of ATOM's laws names a node or a card. They
+refuse another card model, stack or torch, and the step law another PTL state. A run predicts
+the host its laws timed from any machine (`09` D54), and `validate.cost` states the cards
+beside a residual (README, principle 12). A simulated run also has no node of its own to
+compare. ATOM's laws print no warning either, but the gap between the two nodes above, over a
+third, is too large to leave unsaid. If #5901 finds that a setting causes it, that setting
+joins the key of each law whose time it moves. PTL is in the step law's already.
+
+*Rejected:* the node in the key. It would refuse every run that does not repeat the
+recording node's name, which a user can only copy from the law.
+
+**How the two add up.** `plugin.py`'s `_charge` runs `01` D4's recurrence, with the engine
+core's own order of calls:
+
+```
+launch     = max(now + E, launch_end of the step before)
+read_end   = the last end of the step's KV reads, started at launch; launch if it has none
+launch_end = read_end + W_launch
+end        = max(max(read_end, end of the step before) + D, launch_end)
+```
+
+The output is ready at `end`, and `W_post` follows. An executor that runs its worker in the
+engine core holds the engine core until `launch_end`; the others do not. vLLM waits for a
+step's reads inside `execute_model`, before the forward, so a read moves both the launch and
+the device's start. It counts once either way: the step ends at `read_end` plus `W_launch`
+or at `read_end` plus `D`. Reads that vLLM orders after its compute stream start no earlier
+than the end of the step before, as today. No wait is measured: the device's wait for the
+host and the host's wait for the device both come out of `max`, once each. A decode step
+ends at `launch_end` and a long prefill at its start plus `D`. The accepted error is on a
+step where some kernels wait for their launch and others do not, which `max` prices as if
+all did or none. V3 reports it, with no bar: the free steps' elapsed time less the
+recurrence's, for decode and prefill.
+
+**What neither law covers.** The frontend and transfer's 0.657 s: a run file's `tokenizer`
+term prices the tokenizer's part where stated, and the rest stays unpriced. The first cold
+forward, the CPU's cache state and the host's jitter are not modelled. A step kind with no
+fitted vector aborts the run. It does not fall back to the roofline, which would mix two
+prices in one run.
+
+**Code tasks.** Lines are `line_count.py` code / test lines. No issue is opened for them
+before the owner has reviewed the list, and W27 does not wait for them.
+
+| # | Task | File set | Code / test | Depends on |
+|---|---|---|---|---|
+| V1 | First the check of held steps, on one MI308X card. Then the recording worker, the engine core's stamps, the laws' key with the platform read at the serve, the node and cards in the record, and one-token rows as decode | `compass/engines/vllm/{record,plugin,project}.py`, `HOOKS.md`, `tests/compass/engines/{test_vllm_record,test_vllm_walk}.py` | 330 / 155 | this design, #5899 |
+| V2 | The mixed vector and the eager decode vectors, in the law and its fit | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `tests/compass/test_step_linear_mixed.py` | 185 / 135 | this design |
+| V3 | Samples from V1's record, the host law's fit on them, and the node and cards in both laws | `compass/engines/vllm/fit.py`, `compass/pricing/step/step_linear_fit.py`, `tests/compass/engines/test_vllm_fit.py` | 235 / 120 | V1, V2 |
+| V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, each step's batch logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py` | 160 / 160 | V1, V2 |
+| V5 | The recording serve and a real serve on one MI308X card, both laws fitted, `mvp_compare.sh` run under them with its node warning and PTL check, and the gap split again | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,mvp_serve.sh,README.md}` | 305 / 0 | V3, V4, #5887 |
+
+V5 takes the recording serve, then `mvp_compare.sh`'s real serve of #5874's conversation, on
+one card of one node, one after the other, both with #5874's server flags. #5874's own real
+serve is not compared with the laws. `vllm_laws.sh` runs the whole, `vllm_laws.py` sends the
+recording serve's requests and splits the gap, and `mvp.sh` takes the laws into its run file.
+`warm`, `warmed` and `waited` move from `mvp_compare.sh`'s embedded script to `mvp_serve.sh`,
+so that `vllm_laws.sh` warms its serve by the same code.
+
+The split matches the two sides step by step. The simulated side's batches come from V4, whose
+worker logs `project.scheduled` once a step. The real side's come from vLLM's iteration log,
+which `MVP_SERVER_ARGS` turns on. vLLM prints an iteration once a later one runs, so
+`mvp_compare.sh` sends its real server one last request after aiperf. V5 is done when, from
+these two serves:
+
+- both laws are fitted, with their held-out errors and V3's elapsed-time check printed;
+- the node warning stays silent on this pair, and prints on it once the law's `host` is edited;
+- `mvp_compare.sh` runs on this pair, and stops naming `ptl` once the step law's is edited;
+- the gap over the turns both sides finish is split by phase into three rows, time inside
+  matched steps, different batches, and time outside steps, which sum to it.
+
+No row has a bar, as `mvp_compare.sh` has none. The three rows are #5874's with its first two
+joined, since separating kernels from launch takes a profiled serve, and with its last three
+joined as time outside steps.
+
+V5 fits Qwen3-8B at TP1. TP2, DP2 x TP1 and each side of a prefill-decode pair differ in
+key, so each keeps the step roofline until it has its own serve.
 
 ## D135. The acceptance scripts
 
@@ -1024,7 +1338,7 @@ calls into: the ATOM part when it reads anything ATOM-bound, else the tools part
 one of #4814's tasks adds counts as one the tree has: D126's recorder reads
 `detect/determinism.py`, the only such reader in this design; that module moves whole,
 because `compare_step_tables` parses the text `StepTable` writes. Tests and scripts are not
-readers; they follow the code they name (*Old names*, below).
+readers; they follow the code they name.
 
 **Cohesion settles the definitions free of ATOM** (agent-team `principles.md`, *High
 cohesion, low coupling*: what changes together lives together). One the ATOM part reads
@@ -1063,31 +1377,6 @@ in the JIT library), since A2 imports every `compass.cost` module with torch alo
 part: a definition that did would be ATOM-bound. The ATOM part imports its L1 part, the
 CLI and the L4 tools that run ATOM import the ATOM part, and no L3 module imports an L4
 part, which `compass-layers` checks.
-
-**Old names.** Each split task adds alias entries (D124): an old module name resolves to
-the part holding the module's entry point, its `__main__` block or the `main` the CLI
-dispatches to, so `python -m` and the CLI still run it by that name; a module with
-neither resolves to its ATOM part where there is one, else its tools part, else its L1
-part. Four exceptions. The first three ([Ruling on #5200](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)):
-`atom.compass.drive.gpu`, `atom.compass.drive.bundle` and `atom.compass.advice.check`
-resolve to their tools parts, because at their ATOM parts the finder would also map
-`compass.tools.drive.gpu`, `compass.tools.drive.bundle` and `compass.tools.advice.check`
-there, hiding those tools modules. Old-name imports of what those ATOM parts keep
-(`gpu`'s `quiet`, `bundle`'s `deploy`, `check`'s `check` and `serving`) break; W30
-rewrites the tests that made them to the ATOM part's new name.
-The fourth goes the other way ([Ruling on #5238](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)):
-`atom.compass.parity.blocked` resolves to its ATOM part, though its `__main__` is in the
-tools part, because at the tools part the finder would also map
-`compass.engines.atom.parity.blocked` there, hiding `Blocked` and `loaded`, which
-`parity/runner.py` imports. `python -m atom.compass.parity.blocked` no longer builds the
-library; the tree's scripts run `compass.tools.parity.blocked`. The old names are
-temporary: #5219 deletes the alias and `moved.py`, so a short-lived
-exception beats renaming either part. Where the part an old name resolves to imports the
-L1 definitions it reads at module level, an old
-`from atom.compass.<module> import <name>` of those still works. Any other moved
-definition, and a patch target on one, has no alias: the task rewrites those test and
-script lines to the new module, import lines and patch targets only, as #4810's second
-Ruling has tests and scripts change names in the task that touches their layer.
 
 **The parts at `e9e71dc48`**, in definition lines. These modules keep every definition:
 `bench/{engine,ragged,ranks,replay,routing,window}`, `detect/scenario`,
@@ -1411,6 +1700,10 @@ SGLang's `fake` ends every transfer at once and carries no metadata.
 
 ## Low confidence
 
+- **D134: vLLM's held steps.** Five steps queued behind a prefill ran back to back in
+  #5874's trace. They had one row each, at TP1 and under the profiler. A hold by a kernel of
+  the recorder's own, a mixed or many-row step, and TP2's all-reduce are not tried. V1's
+  opening check settles the first and can stop the task.
 - **D132: `build_arch` for ATOM on H100.** A8 checks `roofline_nogpu.sh --device h100`,
   and A4 defines that script as ATOM's. Pricing ATOM's module list on a device ATOM does
   not run on reads A8 as a test of the device schema, which is what A8's text checks.
@@ -1514,7 +1807,7 @@ take an MI308X node.
 
 | # | Decision | Date |
 |---|---|---|
-| D124 | Compass becomes the top-level package `compass/` in five layers and its own distribution (`compass/pyproject.toml`, package dir `.`), ATOM's `pyproject.toml` also packaging it; one held move-only PR moves every file of `atom/compass` but `design/` to its layered path by a script-derived table, a tool module going to the ATOM adapter when it imports `atom` or an adapter module imports it, then split (D138); it rewrites the moved package's imports and the repository paths naming moved files (Ruling on #4816, Q1), and leaves `atom.compass` a `sys.modules` alias whose finder returns the moved module objects. | 2026-12-14 (#4815) |
+| D124 | Compass becomes the top-level package `compass/` in five layers and its own distribution (`compass/pyproject.toml`, package dir `.`), ATOM's `pyproject.toml` also packaging it; one held move-only PR moves every file of `atom/compass` but `design/` to its layered path by a script-derived table, a tool module going to the ATOM adapter when it imports `atom` or an adapter module imports it, then split (D138); it rewrites the moved package's imports and the repository paths naming moved files (Ruling on #4816, Q1), and left `atom.compass` a `sys.modules` alias whose finder returned the moved module objects. Revised: the alias served the migration and is deleted with its table; no old name resolves. | 2026-12-14 (#4815); revised 2026-12-21 ([#5219](https://github.com/jgong5/ATOM/issues/5219)) |
 | D125 | Layers L0 core, L1 cost, L2 pricing, L3 engines, L4 tools; `artifacts` in L1 (Ruling on #4816, Q2); contracts `compass-layers`, `compass-no-atom` (direct imports), `compass-pricing-independent`, `compass-engines-independent` (Ruling on #4816), `compass-tools-acyclic` and `compass-drive-not-validate` in `pyproject.toml`, run by a test the task gate selects for any change under `compass/`, landed after the move with shrinking ignore lists, each class of their lines owned by a task. | 2026-12-14 (#4815) |
 | D126 | L0 takes the LP runtime, the engine-neutral event loop, the shims and run-file reading; `LPRuntime.observe` gives three lifecycle events, and ATOM's metrics sampler is one observer; the recording authority and its step table move to L0, ATOM keeping its summaries in a subclass, and an MVP run's authority is the process `python -m compass.tools.authority`. | 2026-12-14 (#4815) |
 | D127 | Each LP's channel table and its members come from its engine's adapter, chosen by the run file's `engine`; `compass_harness` depends only on `compass`. | 2026-12-14 (#4815) |
@@ -1524,9 +1817,9 @@ take an MI308X node.
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
 | D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) |
-| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling) |
+| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. Revised: vLLM's steps are priced by a step law and a host law measured on one serve of vLLM, a mixed step by one vector, and by the step roofline until they land. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling); revised 2026-12-25 ([#5465](https://github.com/jgong5/ATOM/issues/5465), [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |
-| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: the old names `atom.compass.drive.gpu` and `.bundle` resolve to their tools parts, exceptions to the Old names rule until #5219 deletes the alias. Revised: the old name `atom.compass.parity.blocked` resolves to its ATOM part, a third exception, since at its tools part the finder would hide the ATOM part. Revised: `atom.compass.advice.check` resolves to its tools part, as `drive.gpu` does. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4868](https://github.com/jgong5/ATOM/issues/4868), [Ruling](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |
+| D138 | Each of the 44 tool modules the move sends to the ATOM adapter splits per definition: ATOM-bound by #4832's census rule, or read by ATOM's part and nothing else, readers counting the CLI's `importlib` dispatch, `__main__` blocks and the readers #4814's tasks add (cohesion), stays; the rest leaves for `cost/records.py`, `cost/node.py`, `cost/extrapolation.py` or a D136 destination when the ATOM part or L2 reads it, else for `compass/tools/`; `scripts/compass/split_census.py` computes it; cut into W28 to W30 by subpackage, `detect/determinism` going to L0 in W32 (Ruling on #4816). Revised: `parity/busy.py`'s `floored` stays in ATOM's part, read by ATOM's feature provider. Revised: `bench/measure`'s `grid_plan`, `read_inputs`, `_read` and `AGAINST` leave for `pricing/step/fit/steps.py`, not `records`, since they read L2's step plan (D136). Revised: a split module's old name went with the alias, and with it the rule and its exceptions for the part it resolved to. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)); revised 2026-12-21 ([#4832](https://github.com/jgong5/ATOM/issues/4832), [Ruling](https://github.com/jgong5/ATOM/pull/5200#issuecomment-7896553869)); revised 2026-12-21 ([#4868](https://github.com/jgong5/ATOM/issues/4868), [Ruling](https://github.com/jgong5/ATOM/pull/5238#issuecomment-7902688897)); revised 2026-12-21 ([#4869](https://github.com/jgong5/ATOM/issues/4869)) |
 | D182 | P/D on the vLLM and SGLang adapters, one instance a side, each side TP1, TP2 or DP2 x TP1 with equal TP: vLLM's `MoRIIOConnector` READ under atomesh `--backend vllm --vllm-kv-connector moriio-read`, its `validate_decode_kv` past DP1, SGLang's `mooncake` under atomesh `sglang` with run-seeded room ids, the command lines the real run's; Compass stands in for the transfer engine only, through vLLM's connector registry with `MoRIIOConnectorScheduler` kept and the transfer group built in the worker's `initialize_from_config`, and through a REPLACE of SGLang's `get_kv_class` whose bootstrap server serves nothing and whose Manager fills `prefill_info_table` from the run file, each engine's abort of a transfer in flight kept (vLLM's release notice alone, Mooncake's deferred decode KV release); `prefill_decode_table`'s router and rank-pair half in L0 `compass/core/clock/pd.py`, the link model in L1 `compass/cost/kv_transfer.py` with ATOM's fitted laws left in the adapter and refused; #5408's Dual half an M4 task, the rest #5541. | 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling) |

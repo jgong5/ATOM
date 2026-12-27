@@ -10,38 +10,48 @@ core charges the step on the engine LP's clock (`plugin._charge`), once whatever
 the TP width, since only the output rank's reply, which carries the price, reaches
 the engine core.
 
-A step's tokens are all 0: the output vLLM detokenizes is not the model's,
-and only its length, which the scheduler and the client set, is simulated.
+A step's tokens are all 0, each of logprob 0.0 and rank 1: the output vLLM
+detokenizes is not the model's, and only its length, which the scheduler and the
+client set, is simulated.
 Under async scheduling vLLM asks a step's output only when its batch queue is
 full or the step is the last one scheduled, so a step dispatched while the one
 before still runs finishes after it, as on the device.
 """
 
+import json
 import logging
 import math
 import sys
 from dataclasses import dataclass
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
+import numpy as np
 import torch
+from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import set_current_vllm_config
+from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.utils.torch_utils import set_default_torch_dtype
-from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, ModelRunnerOutput
+from vllm.v1.attention.backend import AttentionCGSupport
+from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, LogprobsLists, ModelRunnerOutput
+from vllm.v1.worker import extensible_kv_cache
 from vllm.v1.worker.gpu.attn_utils import get_kv_cache_layer_configs
+from vllm.v1.worker.gpu.cudagraph_utils import has_compiled_submodule
 from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
-from compass.cost.artifacts.naming import RankCoords, Topology, member_name
+from compass.cost.artifacts import Kind, machine_platform
+from compass.cost.artifacts.keys import differ
 from compass.cost.deployment import Deployment
+from compass.cost.json_file import finite
 from compass.cost.memory import graph_pool
-from compass.cost.memory.readings import MemoryReadings, ModelTerms, device_readings
+from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, project, walk
+from compass.engines.vllm import kv, laws, memory, project, walk
 from compass.engines.vllm.topology import width
 
 logger = logging.getLogger("compass")
@@ -49,9 +59,8 @@ logger = logging.getLogger("compass")
 #: The kernel module vLLM's attention backend imports where a KV connector is
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
-
-#: The run file's carried memory readings, as ATOM's run reads them.
-READINGS = "memory_readings"
+#: The run-file key of the step law, which prices a run with the host laws.
+STEP_LAW = "step_linear"
 
 
 @dataclass(slots=True)
@@ -63,15 +72,21 @@ class Priced(ModelRunnerOutput):
 
 def refuse_unsimulated(vllm_config, run) -> None:
     """Raise unless `Worker` simulates the engine `vllm_config` describes under
-    the run file `run`."""
+    the run file `run`, whether or not it reads its KV cache's size."""
     pc, sc = vllm_config.parallel_config, vllm_config.speculative_config
-    eager = vllm_config.model_config.enforce_eager
-    if pc.pipeline_parallel_size != 1 or sc is not None or not eager:
+    pp = pc.pipeline_parallel_size
+    pcp, dcp = pc.prefill_context_parallel_size, pc.decode_context_parallel_size
+    if (pp, pcp, dcp) != (1, 1, 1) or sc is not None:
         raise ValueError(
-            f"PP {pc.pipeline_parallel_size}, enforce_eager {eager}, "
-            f"speculative {sc is not None}: "
-            "the vLLM worker simulates eager TP and DP over one pipeline "
-            "stage, with no drafter"
+            f"PP {pp}, speculative {sc is not None}, PCP {pcp}, DCP {dcp}: the "
+            "vLLM worker simulates TP and DP over one pipeline stage, with no "
+            "context parallelism and no drafter"
+        )
+    mode = vllm_config.compilation_config.cudagraph_mode.name
+    if mode not in project.MODES:
+        raise ValueError(
+            f"cudagraph_mode {mode}: the vLLM worker prices a step at its graph's "
+            f"size only under {', '.join(project.MODES)}"
         )
     if run is None:
         raise RuntimeError(f"{__name__}.Worker simulates a run: set {runfile.ENV}")
@@ -80,15 +95,91 @@ def refuse_unsimulated(vllm_config, run) -> None:
             "the run file marks refused steps; the vLLM worker writes no run "
             "summary to mark them in, so it runs only with on_refusal abort"
         )
-    if priced_key(run) is not None:
+    priced = priced_key(run)
+    if priced not in (None, STEP_LAW):
         raise ValueError(
-            f"the run file prices its steps from {priced_key(run)}; the "
-            "vLLM worker prices them by the step roofline alone"
+            f"the run file prices its steps from {priced}; the vLLM worker prices "
+            f"them by the step roofline, or by {STEP_LAW} and the host laws"
+        )
+    if (priced is None) == bool((run.get("host") or {}).get("laws")):
+        raise ValueError(
+            f"the run file states one of {STEP_LAW} and host.laws without the "
+            "other; the vLLM worker prices a step by both"
+        )
+    if priced and run.get("step_roofline"):
+        raise ValueError(
+            f"the run file states step_roofline beside {STEP_LAW}, and would price "
+            "by it each step the law refuses; state one of them"
+        )
+    if priced and not run.get("vllm_image"):
+        raise ValueError(
+            "the run file states no vllm_image, the digest of this container's "
+            "image, which its laws' keys are compared with"
+        )
+    # vLLM raises on a format it has no loader for as it loads; no weight loads here.
+    get_model_loader_cls(vllm_config.load_config)
+    # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
+    memory.settings(vllm_config)
+    # The laws' keys state these variables.
+    if not priced and (switched := memory.environment(memory.STEP_IDLE_ENV)):
+        raise ValueError(
+            f"{', '.join(switched)}: set off vLLM's default, which may change the "
+            "kernels a step runs or its time, and the vLLM worker prices vLLM's "
+            "default alone; start vLLM without it"
         )
 
 
+def refuse_unfitted(run, vllm_config, widths, model) -> None:
+    """Raise unless the run file `run`'s two laws were fitted on the engine
+    `vllm_config` describes at `widths`, with the built `model`, on one node, and
+    its host laws are what `plugin._charge` reads. The host CPU and, but for a run
+    that asks for none, a NUMA binding vLLM took unasked are the laws' own: they
+    predict the host they timed, from any."""
+    platform = machine_platform(MachineSpec.from_mapping(run["machine"]))
+    step, host = run[STEP_LAW], run["host"]
+    for name, kind, theirs in (
+        (f"{STEP_LAW}.vllm_key", Kind.STEP_LINEAR_LAW, step.get("vllm_key") or {}),
+        ("host.key", Kind.HOST_LAWS, host.get("key") or {}),
+    ):
+        ours = laws.key(kind, vllm_config, platform, widths, run["vllm_image"], model)
+        if kind is Kind.HOST_LAWS:
+            ours["host_cpu"] = theirs.get("host_cpu")
+            if laws.asked()["numa_bind"] is not False:
+                ours["numa_bind_auto"] = theirs.get("numa_bind_auto")
+        if fields := differ(ours, theirs):
+            raise ValueError(
+                f"{name} is another engine's: "
+                + ", ".join(
+                    f"{f} {theirs.get(f)!r}, this run's {ours.get(f)!r}" for f in fields
+                )
+            )
+    node = step.get("node") or {}
+    if not (node.get("host") and node.get("cards")) or node != host.get("node"):
+        raise ValueError(
+            f"{STEP_LAW}.node is {node!r} and host.node {host.get('node')!r}: both "
+            "laws state the one node they were measured on, its host and its cards"
+        )
+    for kind, segments in host["laws"].items():
+        if (
+            kind not in laws.KINDS
+            or not isinstance(segments, dict)
+            or set(segments) != set(laws.SEGMENTS)
+            or not all(
+                isinstance(law, list)
+                and len(law) == 3
+                and all(finite(c) and c >= 0 for c in law)
+                for law in segments.values()
+            )
+        ):
+            raise ValueError(
+                f"host.laws.{kind} is {segments!r}: state decode and prefill, each "
+                f"{', '.join(laws.SEGMENTS)} as three finite coefficients of at "
+                "least 0, on the step, its tokens and its rows"
+            )
+
+
 class Worker(WorkerBase):
-    """One rank's worker of an eager engine, at any TP and DP width."""
+    """One rank's worker, eager or with CUDA graphs, at any TP and DP width."""
 
     def init_device(self) -> None:
         self.run = runfile.spec()
@@ -102,6 +193,7 @@ class Worker(WorkerBase):
             backend="gloo",
         )
         self.lens: dict[str, int] = {}
+        self.asks: dict[str, int] = {}  # as `project.batch_view` keeps both
 
     def load_model(self, *, load_dummy_weights: bool = False) -> None:
         # The layers hold the kernel and no step runs one, so a name stands for it.
@@ -134,9 +226,19 @@ class Worker(WorkerBase):
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=True,
+            eager=self.model_config.enforce_eager,
         )
         self.backend = build_backend(self.run, deployment)
+        # vLLM settles the mode as it builds the KV cache: a model it does not
+        # compile has no piecewise graph.
+        cc = self.vllm_config.compilation_config
+        cc.resolve_cudagraph_mode_and_sizes(
+            AttentionCGSupport.ALWAYS,
+            None,
+            piecewise_capture_available=is_breakable_cudagraph_enabled(cc)
+            or has_compiled_submodule(self.model),
+        )
+        self.graphs = project.graph_sizes(self.vllm_config)
 
     def get_model(self):
         return self.model
@@ -144,42 +246,44 @@ class Worker(WorkerBase):
     def get_kv_cache_layer_configs(self):
         return get_kv_cache_layer_configs(self.vllm_config)
 
-    def member(self) -> str:
-        """The readings member of this worker's rank."""
-        pc = self.parallel_config
-        dp, tp = width(self.run, kv.side(self.run)), pc.tensor_parallel_size
-        coords = RankCoords(
-            Topology(dp=dp, tp=tp), dp=pc.data_parallel_index, tp=self.rank
-        )
-        return member_name("readings", coords, "json")
+    def extensible_kv_cache_unsupported_reason(self) -> None:
+        """None: a reason would have vLLM turn that cache off."""
 
     def determine_available_memory(self) -> int:
         """`kv_cache_memory_bytes` where it is set, else vLLM's request less the
-        readings' ``peak_torch`` and ``non_torch``; eager, nothing is reserved
-        for graphs."""
+        readings' ``peak_torch``, ``non_torch`` and graph pool, which vLLM
+        measured and an eager start has none of. It is the capacity an
+        extensible KV cache reserves, sized in `compile_or_warm_up_model`."""
+        dp = width(self.run, kv.side(self.run))
+        coords = memory.rank_coords(self.vllm_config, dp, self.rank)
+        # Not in `load_model`: vLLM settles the block size, which the laws' keys
+        # state, once that returns.
+        if STEP_LAW in self.run:
+            refuse_unfitted(self.run, self.vllm_config, coords.topology, self.model)
+            if coords.dp == coords.tp == 0:
+                host = self.run["host"]
+                bound = {"numa_bind_auto": host["key"].get("numa_bind_auto")}
+                node = json.dumps(host["node"] | bound)
+                logger.info("compass laws predict node and cards: %s", node)
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
-        entries = self.run.get(READINGS) or []
-        if len(entries) != 1:
-            raise ValueError(
-                f"the run file carries {len(entries)} {READINGS} entries; the "
-                "vLLM worker sizes its KV cache from exactly one, its deployment's"
-            )
-        member = self.member()
-        memory = MemoryReadings.from_member(
-            entries[0]["members"].get(member), f"{READINGS}[0] {member}"
+        held, self.after_warmup = memory.readings(
+            self.run, self.vllm_config, coords, self.model
         )
         readings = device_readings(
             self.machine,
-            memory=memory,
+            memory=held,
             tp_width=self.parallel_config.tensor_parallel_size,
-            model=ModelTerms.from_tree(self.model, activations=memory.activations()),
+            model=ModelTerms.from_tree(self.model, activations=held.activations()),
+            # ATOM's estimate, not vLLM's: the pool is taken off below.
             cudagraph_overhead=graph_pool.reserves(enforce_eager=True),
         )
-        logger.info("%s", readings)
+        pool = graph_pool.predicts(held)
+        logger.info("%s\n%s", readings, pool)
         util = self.cache_config.resolved_gpu_memory_utilization
-        requested = math.ceil(readings.total.total * util)
-        return requested - readings.peak_torch.total - readings.non_torch.total
+        self.requested = requested = math.ceil(readings.total.total * util)
+        taken = readings.peak_torch.total + readings.non_torch.total
+        return requested - taken - (pool.total if pool else 0)
 
     def initialize_from_config(self, kv_cache_config) -> None:
         # No cache is allocated: the scheduler's block table is the KV state. A
@@ -190,12 +294,39 @@ class Worker(WorkerBase):
         kv_transfer_state.ensure_kv_transfer_initialized(
             self.vllm_config, kv_cache_config
         )
+        self.kv_cache_config = kv_cache_config
 
     def get_kv_connector_handshake_metadata(self) -> None:
         return None  # no KV moves, so a peer has nothing to connect to
 
     def compile_or_warm_up_model(self) -> CompilationTimes:
-        return CompilationTimes(0.0, 0.0)
+        """Nothing is warmed up: an extensible KV cache gets the blocks vLLM fits in
+        the memory the readings hold as free after warmup."""
+        if not self.cache_config.enable_extensible_kv_cache:
+            return CompilationTimes(0.0, 0.0)
+        terms = dict(self.after_warmup)
+        # The cache's buffer is device memory, of which its sizing reads this alone.
+        buffer = SimpleNamespace(granularity=terms.pop("granularity"))
+        extensible_kv_cache.ExtensibleTensor = lambda *_, **__: buffer
+        cache = extensible_kv_cache.ExtensibleKVCache(
+            self.kv_cache_config,
+            torch.device("cpu"),
+            self.cache_config.get_resolved_kv_cache_layout(),
+        )
+        blocks = cache.blocks_within(
+            extensible_kv_cache.measure_kv_cache_bytes(
+                requested_memory=self.requested, **terms
+            )
+        )
+        logger.info(
+            "%d KV cache blocks fit in the memory the readings hold after warmup, %s",
+            blocks,
+            self.after_warmup,
+        )
+        return CompilationTimes(0.0, 0.0, num_kv_blocks=blocks)
+
+    def extend_kv_cache(self, num_blocks: int) -> None:
+        """No cache is allocated, so none grows."""
 
     def get_supported_tasks(self):
         return ("generate",)
@@ -205,15 +336,39 @@ class Worker(WorkerBase):
 
     def execute_model(self, scheduler_output):
         """Price the step; its output is `sample_tokens`'."""
+        # vLLM's multiprocess executor raises a refusal once `sample_tokens` gives None.
+        self.step = None
         if scheduler_output.total_num_scheduled_tokens == 0:
             return EMPTY_MODEL_RUNNER_OUTPUT
-        view = project.batch_view(scheduler_output, self.lens)
+        for new in scheduler_output.scheduled_new_reqs:
+            for name in ("prompt_logprobs", "prompt_logprob_token_ids"):
+                if getattr(new.sampling_params, name) is not None:
+                    raise ValueError(
+                        f"{name}: request {new.req_id} asks for its prompt's logprobs, "
+                        "and the vLLM worker prices no LM head over a prompt's rows"
+                    )
+        view = project.batch_view(scheduler_output, self.lens, self.asks, self.graphs)
+        if self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0:
+            rows = project.scheduled(scheduler_output)
+            rows = [(*r, self.asks[r[0]]) if r[0] in self.asks else r for r in rows]
+            logger.info("compass step batch: %s", json.dumps(rows))
+        law = getattr(self.backend, "law", None)
+        if law and not law.mixed and view.prefill and view.decode:
+            raise ValueError(
+                f"{STEP_LAW} has no prefill vector over decode rows, which a step "
+                "mixing prefill and decode rows is priced by"
+            )
         sampled = [
             [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
         ]
+        n = len(sampled)
         self.step = Priced(
             list(scheduler_output.num_scheduled_tokens),
             sampled,
+            # A row a request, which vLLM reads for those that ask for logprobs.
+            logprobs=LogprobsLists(
+                np.zeros((n, 1), int), np.zeros((n, 1)), np.ones(n, int)
+            ),
             seconds=self.backend.price(view).seconds,
         )
         return None

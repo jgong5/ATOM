@@ -43,6 +43,7 @@ simulated seconds in ns plus `EPOCH_NS`.
 import math
 import os
 import re
+import sys
 from typing import Any
 
 import msgspec
@@ -145,7 +146,7 @@ def tracestate_with(
     """
     if tracestate_stamp(header) is not None:
         raise ValueError(f"tracestate {header!r} already has a compass entry")
-    if jitter is not None and not (math.isfinite(jitter) and jitter >= 0):
+    if jitter is not None and not 0 <= jitter <= sys.float_info.max:
         raise ValueError(f"intake jitter {jitter!r} is no finite count of bytes >= 0")
     entry = f"compass=a:{arrival!r};s:{seq}"
     if jitter is not None:
@@ -335,7 +336,7 @@ def _relay_entry(entry, value) -> tuple[tuple[float, int] | None, float]:
         return stamp, 0.0
     # A JSON number, not a bool or a string of one.
     seconds = value if type(value) in (int, float) else math.nan
-    if not (math.isfinite(seconds) and seconds >= 0):
+    if not 0 <= seconds <= sys.float_info.max:
         raise ValueError(
             f"malformed {RELAY_SERVICE} {value!r}; expected finite seconds >= 0"
         )
@@ -347,7 +348,7 @@ def with_relay_stamp(body: bytes, stamp, service_s: float | None = None) -> byte
     and with `service_s` there under `RELAY_SERVICE` when given; `body`
     itself, and `stamp` not called, when it has no such object. Every other
     value keeps its JSON text."""
-    if service_s is not None and not (math.isfinite(service_s) and service_s >= 0):
+    if service_s is not None and not 0 <= service_s <= sys.float_info.max:
         raise ValueError(f"relay service {service_s!r} is no finite seconds >= 0")
     try:
         doc = _MEMBERS.decode(body)

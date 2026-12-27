@@ -15,7 +15,7 @@ TYPES = engines.LayerTypes(
     linear=LAYERS + "linear.LinearBase",
     row=LAYERS + "linear.RowParallelLinear",
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
-    rotary=LAYERS + "rotary_embedding.base.RotaryEmbedding",
+    rotary=(LAYERS + "rotary_embedding.base.RotaryEmbedding",),
     attention=LAYERS + "attention.attention.Attention",
     acts=(LAYERS + "activation.SiluAndMul",),
     # The logits processor samples from the LM head's output (the LM head is

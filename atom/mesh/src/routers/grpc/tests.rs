@@ -1768,7 +1768,8 @@ mod i_atom_refusals {
     /// Each request's status and error code through `route_inference` when one `runtime`
     /// worker serves "m" beside an ATOM worker of model "a", and how many were dispatched.
     async fn answers(runtime: RuntimeType) -> (Vec<(StatusCode, String)>, usize) {
-        let config = RouterConfig::default();
+        let mut config = RouterConfig::default();
+        config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
         let pool = PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap()).unwrap();
         let ctx = Arc::new(
             AppContext::from_config(config, 5, pool.handle())

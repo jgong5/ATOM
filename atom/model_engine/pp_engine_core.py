@@ -29,7 +29,8 @@ from atom.model_engine.engine_core import (
 )
 from atom.model_engine.scheduler import ScheduledBatch
 from atom.observability import tracing
-from atom.utils import clock, envs
+from atom.utils import envs
+from compass.core import runtime as clock
 
 logger = logging.getLogger("atom")
 

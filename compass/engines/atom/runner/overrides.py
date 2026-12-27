@@ -1073,6 +1073,24 @@ def schedulable_ladder(config: Any) -> list[int]:
     return sorted(s for s in config.capture_sizes if s <= bound)
 
 
+def replay_ladder(runner: Any) -> tuple[np.ndarray, bool]:
+    """The `capture_sizes_np` and `tbo_decode_graphs` `capture_cudagraph`
+    leaves a runner that captures graphs to dispatch its steps by: the
+    `schedulable_ladder`, refused when empty, as ATOM's capture asserts, and
+    the TBO decode graphs as the base's capture sets them."""
+    config = runner.config
+    ladder = schedulable_ladder(config)
+    if not ladder:
+        bound = min(config.max_num_seqs, config.max_num_batched_tokens)
+        raise RunnerRefusal(
+            f"no cudagraph capture size in {config.capture_sizes} is "
+            f"schedulable at bound {bound}; ATOM's capture refuses to "
+            "start this deployment, so there is no ladder to price"
+        )
+    tbo = config.enable_tbo_decode and not runner._tr_hybrid_active()
+    return np.asarray(ladder, dtype=np.int32), tbo
+
+
 def state_prefill_buckets(runner: Any) -> tuple[int, ...]:
     """State, recording none, the prefill token-graph buckets ATOM's capture
     records (`ModelRunner._record_prefill_graphs`): `ATOM_TOKEN_GRAPH_SIZES`
@@ -2242,14 +2260,21 @@ def designed_prices(
     view `projection.batch_view`'s under the `forward_mode` the step takes,
     which on a DP side runs the group's collective, so every rank of the group
     walks the same steps in the same order; its price `_step_cost`'s, or its
-    refusal. Each entry names its step's rows, query tokens and context. No
-    graph is captured yet, so each step runs eagerly. The group's running
-    tokens, which `forward_mode` settles in place, are put back after."""
+    refusal. Each entry names its step's rows, query tokens and context.
+    `get_num_blocks` runs this before `capture_cudagraph`, so a runner that
+    captures graphs walks the steps on the dispatch capture sets
+    (`replay_ladder`): a decode of b rows at the least ladder size holding b,
+    eagerly past the widest, as every step of an eager runner. That dispatch
+    and the group's running tokens, which `forward_mode` settles in place,
+    are put back after."""
     from compass.cost.resolver import CostRefused
     from compass.engines.atom.runner.projection import batch_view, forward_mode
 
     _refuse_other_stage(runner, backend)
     held = runner.running_tokens_per_dp_rank.copy()
+    dispatch = runner.capture_sizes_np, runner.tbo_decode_graphs
+    if not runner.enforce_eager:
+        runner.capture_sizes_np, runner.tbo_decode_graphs = replay_ladder(runner)
     prices = {}
     try:
         for c in sorted(workload, key=int):
@@ -2272,6 +2297,7 @@ def designed_prices(
                 prices[c].append(entry)
     finally:
         runner.running_tokens_per_dp_rank[:] = held
+        runner.capture_sizes_np, runner.tbo_decode_graphs = dispatch
     return prices
 
 
@@ -3014,18 +3040,8 @@ class NonAllocatingRunner(
         runs at all. Replacing it anyway is the point: a runner must not depend
         on a caller-side flag to stay off the device.
         """
-        self.capture_sizes = schedulable_ladder(self.config)
-        if not self.capture_sizes:
-            bound = min(self.config.max_num_seqs, self.config.max_num_batched_tokens)
-            raise RunnerRefusal(
-                f"no cudagraph capture size in {self.config.capture_sizes} is "
-                f"schedulable at bound {bound}; ATOM's capture refuses to "
-                "start this deployment, so there is no ladder to price"
-            )
-        self.capture_sizes_np = np.asarray(self.capture_sizes, dtype=np.int32)
-        self.tbo_decode_graphs = (
-            self.config.enable_tbo_decode and not self._tr_hybrid_active()
-        )
+        self.capture_sizes_np, self.tbo_decode_graphs = replay_ladder(self)
+        self.capture_sizes = self.capture_sizes_np.tolist()
         if hasattr(self, "drafter") and not self._tr_hybrid_active():
             from atom.utils.forward_context import request_bucket
 

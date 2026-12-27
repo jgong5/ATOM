@@ -121,13 +121,14 @@ def test_a_params_file_is_read_from_it(monkeypatch, tmp_path):
         monkeypatch.setenv(compass_run.P_WAKE_ENV, value)
         assert compass_run.p_wake() == cal1
     bad = [cal1 | {"phase2_s": -1e-4}, cal1 | {"probe_s": "0"}, {"probe_s": 0.0}]
+    bad.append(cal1 | {"probe_s": 10**400})
     for i, held in enumerate(bad):
         (tmp_path / f"bad{i}.json").write_text(json.dumps(held))
     for value in [str(tmp_path / f"bad{i}.json") for i in range(len(bad))] + [
         "no/such.json"
     ]:
         monkeypatch.setenv(compass_run.P_WAKE_ENV, value)
-        with pytest.raises(ValueError, match=compass_run.P_WAKE_ENV):
+        with pytest.raises(ValueError, match=f"{compass_run.P_WAKE_ENV}=.*(_s |no )"):
             compass_run.p_wake()
 
 

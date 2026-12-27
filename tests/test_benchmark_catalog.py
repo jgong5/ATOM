@@ -582,6 +582,14 @@ def test_agentic_dispatch_replay_preserves_profile(tmp_path, monkeypatch, profil
 
     monkeypatch.setattr("build_agentic_benchmark_matrix.resolve_run_image", resolve)
 
+    commit = "c" * 40
+
+    def git(command, **kwargs):
+        assert command == ["git", "rev-parse", "HEAD"]
+        return commit + "\n"
+
+    monkeypatch.setattr("build_agentic_benchmark_matrix.subprocess.check_output", git)
+
     output = tmp_path / "github-output"
     config_dir = tmp_path / "config"
     monkeypatch.setenv("EVENT_NAME", "workflow_dispatch")
@@ -603,7 +611,7 @@ def test_agentic_dispatch_replay_preserves_profile(tmp_path, monkeypatch, profil
     assert dispatch["profile"] == profile
     assert dispatch["dry_run"] == "true"
     assert all(isinstance(value, str) for value in dispatch.values())
-    assert dispatch["atom_commit"]
+    assert dispatch["atom_commit"] == commit
     assert dispatch["image"] == pinned
     assert "atom-agentic-benchmark.yaml" in (config_dir / "README.md").read_text()
 

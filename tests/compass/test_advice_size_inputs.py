@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 from test_advice_replay import _one_chain
+from test_mooncake_store_lp import _entry
 from test_mooncake_store_pp import _pp_entry
 
 import compass.cost
@@ -297,6 +298,12 @@ def test_the_store_and_a_cpu_tier_are_read_in_tokens(tmp_path):
     pooled = {"mooncake_store": str(tmp_path / "pooled.json")}
     got = inputs(at, MACHINE, pooled, point(), [])
     assert got["store"].value == pytest.approx(700 * 0.5 / (5 / 256))
+    # A size no float holds is refused by its field.
+    for name in ("capacity_bytes", "chunk_bytes"):
+        entry = _entry(master=master, **{name: 10**400})
+        (tmp_path / "pooled.json").write_text(json.dumps(entry))
+        with pytest.raises(SizeRefusal, match=f"Store: mooncake_store.{name} is 10"):
+            inputs(at, MACHINE, pooled, point(), [])
 
 
 def test_with_no_pd_admission_the_decode_admits_freely_and_needs_no_network(tmp_path):

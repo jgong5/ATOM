@@ -33,8 +33,8 @@ from test_capture_v41_draft_ctx_dummy import P_ARGS
 from test_capture_v41_flash import CONFIG
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from atom.compass.artifacts import ArtifactStore, Kind, Topology
-from atom.compass.capture import driverless
+from compass.cost.artifacts import ArtifactStore, Kind, Topology
+from compass.engines.atom.capture import driverless
 
 MONO = "atom.models.deepseek_v41.mono"
 LAUNCH = f"{MONO}.launch"
@@ -68,7 +68,7 @@ MAX_MODEL_LEN = 65536
 #: The current stream every launch is handed.
 STREAM = "the current stream"
 #: The test again in a process that declares gfx950 before aiter loads.
-ON_ARCH = ("-m", "atom.compass.drive.on_arch", "gfx950", "-m", "pytest")
+ON_ARCH = ("-m", "compass.engines.atom.drive.on_arch", "gfx950", "-m", "pytest")
 
 
 def _own_process(request):

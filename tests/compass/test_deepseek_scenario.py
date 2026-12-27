@@ -28,15 +28,18 @@ import pathlib
 
 import pytest
 import test_dp_slice
-from capabilities import capability
 from test_dp_slice import (  # noqa: F401
-    MAX_TOKENS,
     device_classes_put_back,
     run_dp_slice,
 )
-from test_moe_scenario import LEVELS, ONE_RANK, _terms, walked
-
-from compass.engines.atom.detect.scenario import check_run
+from test_moe_scenario import (
+    LEVELS,
+    ONE_RANK,
+    _cases,
+    _meets_every_scenario_check,
+    _terms,
+    walked,
+)
 
 TP4 = ["-tp", "4", "--kv-cache-dtype", "fp8"]
 #: Each form's server flags.
@@ -62,15 +65,7 @@ FORMS = {
 }
 
 
-@pytest.fixture(
-    scope="module",
-    params=[
-        pytest.param((form, level), marks=capability(form, level), id=f"{form}-{level}")
-        for form in FORMS
-        for level in LEVELS
-    ],
-)
-def runs(request, tmp_path_factory):
+def _runs(request, tmp_path_factory):
     """The form, the level and the form's two runs at that level."""
     form, level = request.param
     name = FORMS[form][0]
@@ -90,29 +85,32 @@ def runs(request, tmp_path_factory):
     return form, level, done
 
 
-def test_each_model_meets_every_scenario_check(runs):
-    """At level 1, the level-0 case's checks but one: the engine's
-    hand-computed timeline, `check_run`'s records, which it computes only for a
-    constant step stub, from that stub's prefill and decode costs. There the
-    model's attention and its routed experts are among the terms the roofline
-    priced."""
+@pytest.fixture(scope="module", params=_cases(["deepseek_v4"]))
+def deepseek_v4_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=_cases(["mla"]))
+def mla_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+def _meets_every_check_and_prices_its_terms(runs):
+    """`_meets_every_scenario_check`, and at level 1 the model's attention and
+    its routed experts are among the terms the roofline priced."""
+    _meets_every_scenario_check(runs)
     form, level, done = runs
-    run = done[0]
-    print(
-        f"\n{form} at level {level}: {run['summary']['schedule']['seconds_by_method']}"
-    )
-    print(run["table"])
-    records = {"engine": run["out"] / "parity"} if level == 0 else None
-    failed = check_run(
-        [r["out"] for r in done],
-        MAX_TOKENS,
-        [line for _, line in run["events"]],
-        records,
-    )
-    assert not failed, "\n".join(failed)
     if level == 1:
-        terms = _terms(run)
+        terms = _terms(done[0])
         assert FORMS[form][2] | {"roofline.moe"} <= terms, sorted(terms)
+
+
+def test_deepseek_v4_meets_every_scenario_check(deepseek_v4_runs):
+    _meets_every_check_and_prices_its_terms(deepseek_v4_runs)
+
+
+def test_mla_meets_every_scenario_check(mla_runs):
+    _meets_every_check_and_prices_its_terms(mla_runs)
 
 
 # --- without a run ------------------------------------------------------------

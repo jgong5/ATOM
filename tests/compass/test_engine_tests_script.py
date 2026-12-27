@@ -6,8 +6,8 @@ ran and every test passed, and removes the containers it started and no other.
 
 The script runs as it is, copied into a planted tree with one test file an
 engine, which pytest really runs. `mvp_env.sh` there and `docker` on PATH are
-stubs: a container is a file under `containers`, named by its id, and `docker
-exec` runs its command on this host.
+stubs: a container is a file under `containers`, named by its id, which holds the
+arguments of its `docker run`, and `docker exec` runs its command on this host.
 """
 
 import os
@@ -28,12 +28,14 @@ DOCKER = f"""#!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")/../containers"
 case "$1 $2" in
-"run -d") # --name NAME --cidfile FILE ...
-    touch "id_$4" && echo "id_$4" >"$6" ;;
+"run -d") # --name NAME ...
+    printf '%s\\n' "$@" >"id_$4" ;;
+"ps -aq") # --filter label=KEY=VALUE, or label=KEY for any value
+    grep -lx -- "${{4#label=}}\\(=.*\\)\\?" * || true ;;
 "exec -w") # DIR -e VAR=VALUE NAME python3 ...
     [ -e "id_$6" ] && cd "$3" && export "$5" && shift 7 && exec "{sys.executable}" "$@" ;;
-"rm -f") # ID
-    kill -TERM $PPID && kill -HUP $PPID && rm "$3" ;;
+"rm -f") # ID ...
+    shift 2 && kill -TERM $PPID && kill -HUP $PPID && rm "$@" ;;
 esac
 """
 START = 'docker run -d --name "$MVP_CONTAINER" $MVP_RUN_ARGS\n'
@@ -75,10 +77,11 @@ def planted(tmp_path, engine="vllm", start=START, tests=PASSES):
         (tmp_path / f"tree/tests/compass/engines/test_{name}_x.py").write_text(text)
     for name in ("containers/other", "model/config.json", "model/tokenizer.json"):
         (tmp_path / name).touch()
+    (tmp_path / "containers/other").write_text("compass_engine_tests=another-run\n")
 
 
-def run(tmp_path, stop=None):
-    """The script's exit code and output, sent `stop` once a test has started."""
+def run(tmp_path, stop=None, kill=os.kill):
+    """The script's exit code and output, sent `stop` by `kill` once `started` is there."""
     env = {**os.environ, "MODEL": str(tmp_path / "model")}
     env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
     script = tmp_path / "tree" / ACCEPTANCE / "engine_tests.sh"
@@ -98,7 +101,7 @@ def run(tmp_path, stop=None):
             assert proc.poll() is None and time.monotonic() < deadline
             time.sleep(0.05)
         if stop:
-            proc.send_signal(stop)
+            kill(proc.pid, stop)
         rc = proc.wait(timeout=60)
     finally:
         try:
@@ -106,7 +109,8 @@ def run(tmp_path, stop=None):
         except ProcessLookupError:
             pass
     out = (tmp_path / "log").read_text()
-    assert out.splitlines()[-1] == f"ENGINE_TESTS_RC={rc}", out
+    # A signal the script does not trap kills it, after its last line.
+    assert out.splitlines()[-1] == f"ENGINE_TESTS_RC={1 if rc < 0 else rc}", out
     return rc, out
 
 
@@ -121,6 +125,15 @@ def test_both_engines_passing_is_0(tmp_path):
     assert out.count("= 1 passed in ") == 2
     assert containers(tmp_path) == ["other"]
     assert not (tmp_path / "tree/.pytest_cache").exists()
+
+
+def test_the_callers_run_arguments_are_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("MVP_RUN_ARGS", "--init")
+    kept = '[[ " $MVP_RUN_ARGS " = *" --init "* ]] || exit 1\n'
+    planted(tmp_path, start=kept + START)
+    rc, out = run(tmp_path)
+    assert rc == 0, out
+    assert containers(tmp_path) == ["other"]
 
 
 @pytest.mark.parametrize("engine", ["vllm", "sglang"])
@@ -163,8 +176,18 @@ def test_a_container_of_the_name_already_there_is_kept(tmp_path):
     assert kept.startswith("id_") and "vllm" in kept and other == "other"
 
 
-@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
-def test_a_stopped_run_is_not_0_and_removes_its_container(tmp_path, stop):
+@pytest.mark.parametrize(
+    "stop, code",
+    [
+        (signal.SIGTERM, 143),
+        (signal.SIGINT, 143),
+        (signal.SIGHUP, 143),
+        (signal.SIGUSR1, 143),
+        (signal.SIGALRM, 143),
+        (signal.SIGUSR2, -signal.SIGUSR2),  # not trapped
+    ],
+)
+def test_a_stopped_run_is_not_0_and_removes_its_container(tmp_path, stop, code):
     # Runs until its container is removed, then pytest prints its summary.
     until_removed = f"""
 import glob, time
@@ -175,8 +198,32 @@ def test_it():
 """
     planted(tmp_path, tests=until_removed)
     rc, out = run(tmp_path, stop)
-    assert rc == 143, out
+    assert rc == code, out
     assert "= 1 passed in " in out
+    assert containers(tmp_path) == ["other"]
+
+
+@pytest.mark.parametrize(
+    "stop, kill",
+    [
+        (signal.SIGTERM, os.killpg),  # as `timeout` does, `docker run` included
+        (signal.SIGUSR1, os.kill),
+        (signal.SIGALRM, os.kill),
+    ],
+)
+def test_a_container_made_after_the_stop_is_removed(tmp_path, stop, kill):
+    # Docker makes the container in its own process, stopped or not.
+    late = f"""setsid -f bash -c 'sleep 1; {START.strip()}; touch "{tmp_path}/made"'
+touch "{tmp_path}/started"
+sleep 2
+"""
+    planted(tmp_path, start=late)
+    rc, out = run(tmp_path, stop, kill)
+    assert rc == 143, out
+    deadline = time.monotonic() + 60
+    while not (tmp_path / "made").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
     assert containers(tmp_path) == ["other"]
 
 

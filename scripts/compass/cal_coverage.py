@@ -16,6 +16,8 @@ vector's own hull, the law's fit; with them, in the hull `step_linear_fit._hull`
 gives the points of the populations' steps for that vector: each RUN a record or
 a simulated run's directory (its `steps/dp*.jsonl`, a dry run's shapes), its steps
 A to B only when given. A decode rung no population reached holds nothing.
+A step on the other side of `step_linear.LONG_CONTEXT` from its vector's is in no
+hull, as LAW prices it: it is counted not held, and adds a population no point.
 
 Per RECORD, per vector, its steps and seconds and the share of each held; a step
 the law refuses, and one only eager decodes beside a prefilling peer run (priced
@@ -82,14 +84,16 @@ def steps(run: str):
 class Points(StepLinearBackend):
     """A step's priced rank's target vector and hull point."""
 
-    def _priced(self, law, vector, kind, counts, what):
+    def _priced(self, law, vector, kind, counts, what, across=False):
         target = kind in ("prefill", EAGER_KIND, "decode")
         if not what and target and self.got is None:
-            self.got = (vector, tuple(counts[i] for i in vector.axes))
-        return super()._priced(law, vector, kind, counts, what)
+            point = tuple(counts[i] for i in vector.axes)
+            self.got = (vector.name, None) if across else (vector, point)
+        return super()._priced(law, vector, kind, counts, what, across)
 
     def step(self, views: dict):
-        """(vector or why none, point) of the step whose ranks are `views`."""
+        """(vector, point) of the step whose ranks are `views`; for one no hull
+        may hold, (the row it is counted under, None)."""
         priced, terms = {}, {}
         for r, view in views.items():
             self.got = None

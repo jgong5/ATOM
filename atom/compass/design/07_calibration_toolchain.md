@@ -600,7 +600,11 @@ a GIL wait
   rendered on the loop's thread make bursts.
   Its `recv` stretches stay in: the transport parses the request's own body as the read
   awaits it, and on a loaded loop serves other streams there too
-  ([#2919](https://github.com/jgong5/ATOM/issues/2919)). `fixed_s` is the mean, over every
+  ([#2919](https://github.com/jgong5/ATOM/issues/2919)). On a server that streams, a request
+  during whose intake the loop sent an SSE event is not lone, a burst ends at a gap holding
+  one, and a busy period holding one is not given: `http_stream` prices those events. A
+  decode side's pool job runs on a pool thread while the loop takes other work, so its wall
+  stays out of the request's seconds ([#5622](https://github.com/jgong5/ATOM/issues/5622)). `fixed_s` is the mean, over every
   burst's later requests in the records, of the loop's CPU time from the mark before each
   to its own, less that `per_byte_s` times its body; none is dropped, so a
   fresh server's cold gap stays in, and the report gives the values' p10 and p90

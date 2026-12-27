@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The fabric terms (`atom.compass.kv.fabric`): the NIC model's processor
+"""The fabric terms (`compass.engines.atom.kv.fabric`): the NIC model's processor
 sharing, the Store owner model's windows, the CAL-anchor identities and the
 refusals of a run with no topology (wuhuikx/LLM-Booster#752).
 
@@ -13,9 +13,9 @@ import random
 
 import pytest
 
-from atom.compass.clock import LpId
-from atom.compass.kv import fabric
-from atom.compass.kv.fabric import (
+from compass.core.clock import LpId
+from compass.engines.atom.kv import fabric
+from compass.engines.atom.kv.fabric import (
     Fabric,
     FabricRefusal,
     Fluid,
@@ -635,7 +635,7 @@ def test_a_run_whose_engines_the_topology_misses_is_refused():
         fabric.add_fabric(table_for(2, 2), entry, 2, 4, 0.000106)
 
 
-def test_an_entry_with_no_topology_or_no_store_is_refused():
+def test_an_entry_with_no_topology_or_no_store_or_a_get_past_a_float_is_refused():
     run = run_file(CAL, True, False)
     del run["fabric"]["topology"]
     with pytest.raises(FabricRefusal, match="no topology"):
@@ -647,6 +647,10 @@ def test_an_entry_with_no_topology_or_no_store_is_refused():
     run = run_file({k: v for k, v in CAL.items() if k != "store"}, False, True)
     with pytest.raises(FabricRefusal, match="no Store owners"):
         fabric.check_entry(run)
+    run = run_file(CAL, True, False)
+    run["fabric"]["get_s"] = 10**400
+    with pytest.raises(FabricRefusal, match="get_s 10+: int too large"):
+        fabric.check_entry(run)
 
 
 def test_a_chunked_run_takes_no_term_that_prices_decodes_posts():
@@ -654,7 +658,7 @@ def test_a_chunked_run_takes_no_term_that_prices_decodes_posts():
     link and decode posts none, so the NIC model, and the Store model where it
     moves anything (decode's egress), would price nothing: each is refused by
     name. The Store model on the CAL moves nothing and stays the identity."""
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     for doc, nic, store in ((CAL, True, False), (C2R2, False, True)):
         run = run_file(doc, nic, store)
@@ -671,7 +675,7 @@ def test_an_early_handoff_run_takes_no_term_that_prices_decodes_posts():
     """An early handoff's writes are chunked sends too (`kv_early_handoff`):
     the NIC model and the Store model's egress are refused as under
     ``kv_chunked``."""
-    from atom.compass import run as compass_run
+    from compass.engines.atom import run as compass_run
 
     for doc, nic, store in ((CAL, True, False), (C2R2, False, True)):
         run = {**run_file(doc, nic, store), compass_run.KV_EARLY_HANDOFF: True}
@@ -697,6 +701,40 @@ def test_a_store_model_benched_at_another_chunk_is_refused():
         Model(top(CAL), PARAMS, LINK, {"chunk_bytes": 1000}, "dsv41")
     with pytest.raises(FabricRefusal, match="no Store model"):
         Model(top(CAL), PARAMS, LINK, STORE, "kimi")
+
+
+@pytest.mark.parametrize(
+    "value, said",
+    [(math.inf, "finite"), (math.nan, "finite"), (0, "positive"), (-1, "positive")],
+)
+def test_a_store_model_s_chunk_not_finite_or_positive_is_refused_by_name(value, said):
+    doc = copy.deepcopy(PARAMS_DOC)
+    doc["store"]["models"]["dsv41"]["chunk_bytes"] = value
+    with pytest.raises(FabricRefusal, match=f"'dsv41': chunk_bytes must be {said}"):
+        Params.from_mapping(doc).store_model(
+            "dsv41", 422400 if said == "finite" else value
+        )
+
+
+@pytest.mark.parametrize(
+    "table, field",
+    [
+        (lambda d: d["link"]["solo_ratio"], "own_nic"),
+        (lambda d: d["link"]["caps_bytes_per_s"], "nic_tx"),
+        (lambda d: d["store"], "owner_tx_bytes_per_s"),
+        (lambda d: d["store"], "mixed_tx_bytes_per_s"),
+        (lambda d: d["store"], "requester_rx_bytes_per_s"),
+        (lambda d: d["store"]["pair_bytes_per_s_by_loaders"], "1"),
+        (lambda d: d["store"]["pair_bytes_per_s_by_loaders"], str(10**400)),
+        (lambda d: d["store"]["models"]["dsv41"], "cal_scale"),
+    ],
+)
+def test_a_parameter_past_a_float_is_refused_by_name(table, field):
+    doc = copy.deepcopy(PARAMS_DOC)
+    table(doc)[field] = 10**400
+    name = "pair_bytes" if field[0] == "1" else field.removesuffix("_bytes_per_s")
+    with pytest.raises(FabricRefusal, match=f"{name}.* 10+: int too large"):
+        Model(top(CAL), Params.from_mapping(doc), LINK, STORE, "dsv41")
 
 
 def test_the_pair_cap_follows_the_bench_points():

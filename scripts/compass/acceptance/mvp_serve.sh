@@ -8,17 +8,21 @@
 # Sourced on the docker host (mvp_width alone) and in the engine's container.
 
 # mvp_width ENGINE CONFIG: sets width, the engine's flags for CONFIG, and dp
-# and tp; exits 2 with the caller's usage for a pair it does not name.
+# and tp; exits 2 with the caller's usage for a pair it does not name. vLLM is
+# eager with its extensible KV cache off, but for its default starts.
 # shellcheck disable=SC2034 # read by the caller
 mvp_width() {
+    local eager=(--enforce-eager --no-enable-extensible-kv-cache)
+    [[ $2 != default* ]] || eager=()
     case $1:$2 in
-    vllm:tp1 | sglang:tp1) width=() dp=1 tp=1 ;;
-    vllm:tp2) width=(--tensor-parallel-size 2) dp=1 tp=2 ;;
-    vllm:dp2) width=(--data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    vllm:tp1 | vllm:default) width=("${eager[@]}") dp=1 tp=1 ;;
+    vllm:tp2 | vllm:default_tp2) width=("${eager[@]}" --tensor-parallel-size 2) dp=1 tp=2 ;;
+    vllm:dp2 | vllm:default_dp2) width=("${eager[@]}" --data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    sglang:tp1) width=() dp=1 tp=1 ;;
     sglang:tp2) width=(--tp-size 2) dp=1 tp=2 ;;
     sglang:dp2) width=(--dp-size 2) dp=2 tp=1 ;;
     *)
-        echo "usage: $0 vllm|sglang tp1|tp2|dp2${usage_pd:-}" >&2
+        echo "usage: $0 vllm|sglang tp1|tp2|dp2${usage_pd:-}, or $0 vllm default|default_tp2|default_dp2" >&2
         exit 2
         ;;
     esac
@@ -34,7 +38,7 @@ mvp_server() {
     shift 3
     if [ "$engine" = vllm ]; then
         VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 exec setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
-            --enforce-eager --max-model-len "$mvp_context" "$@"
+            --max-model-len "$mvp_context" "$@"
     else
         SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 exec setsid \
             python3 -m sglang.launch_server --model-path "$model" --host 127.0.0.1 --port "$port" \
@@ -95,7 +99,8 @@ mvp_router() {
 
 # mvp_up WAIT_S READY NAME...: waits until the command READY succeeds. Fails,
 # naming it and its exit code, once a process of NAME... leaves (its pid is
-# pid[NAME], its log NAME.log here), and after WAIT_S seconds.
+# pid[NAME], its log NAME.log here), and after WAIT_S seconds, naming late, the
+# process READY waits for, where it sets that.
 mvp_up() {
     local wait_s=$1 ready=$2 i name gone=
     shift 2
@@ -111,7 +116,7 @@ mvp_up() {
         ! "$ready" || return 0
         sleep 1
     done
-    echo "mvp: not every one of $* in $PWD is up after $i s" >&2
+    echo "mvp: not every one of $* in $PWD is up after $i s${late:+: $late is not}" >&2
     return 1
 }
 

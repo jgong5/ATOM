@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .fields import BAND, BY_PATH, PROPERTIES, SCHEMA, check, field_at
+from .fields import BAND, BY_PATH, PROPERTIES, SCHEMA, Field, Kind, check, field_at
 from .machine import (
     MachineSpec,
     _check_domain,
@@ -176,6 +176,22 @@ def _read(kind: str, fields: tuple, directory: Path, name_or_path) -> Layer:
 def stack_of(fields: Mapping) -> str:
     """The stack and torch a key's `fields` state, as `--stack` names them."""
     return f"{fields['software_stack']} / torch {fields['torch']}"
+
+
+def check_readings(document: Mapping) -> None:
+    """Refuse, by its path, what a readings entry's `document` leaves out of its
+    header, states that is no reading, or holds against the schema."""
+    found, at = {}, "provenance.origins"
+    _walk({k: document.get(k) for k in READINGS_HEADER}, "", found)
+    for path in ("schema_version", "name", "provenance.date", "provenance.origin", at):
+        check(BY_PATH[path], found.get(path), path)
+    own = dict.fromkeys(RATES, Kind.QUANTITY) | {RATIO_CURVE: Kind.DERATE_CURVE}
+    for path in (p for p in document if p not in READINGS_HEADER):
+        field = Field(path, own[path]) if path in own else field_at(path)
+        if field is None or path in HEADER + DATASHEET + NETWORK:
+            raise SpecRefusal(Rule.LAYER, f"`{path}` is no reading", "leave it out")
+        check(BY_PATH[at], {path: found[at].get(path)}, at)
+        check(field, document[path], path)
 
 
 def composed(

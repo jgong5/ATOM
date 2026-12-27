@@ -106,9 +106,9 @@ Take each field from what the user asks for:
 | `machine` | `device`, the target's datasheet under `compass/cost/devices/` (`mi355x`); `ptl`, what `cat /sys/bus/pci/devices/*/ptl/ptl_enable` prints on the target, `disabled` where it finds no file; `network`, the link a P/D candidate's KV moves over, when its sides are on two nodes or it is xPyD: a file under `compass/cost/networks/` named without `.json`, or a network file's absolute path, such as the link a record's own KV writes were fitted to; `stack`, left out until a search refuses, listing the store's several readings, then the one the user runs |
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
-| `backend` | left out, for step linear laws; `step_roofline` only when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)) |
+| `backend` | left out, for step linear laws; `step_roofline` when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)), and for the pass before a budget search's step linear one ([A budget search](#a-budget-search-budget), Bounded calibration) |
 | `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
-| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)) |
+| `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate or a `budget` may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)); `{}` bounds nothing |
 | `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
 Then the configurations. One dimension whose values are whole configurations, as
@@ -164,7 +164,8 @@ real-run command. Copy its server command into blocks by these rules.
   laws pricing the Store's lookups and copies. Every point of the candidate runs
   with that file, each deployment starting its own Store at a port it draws, so
   the block gives the Store no address. A budget space's `common` may name one
-  entry a prefill world ([A budget search](#a-budget-search-budget)).
+  entry a prefill world or a prefill layout
+  ([A budget search](#a-budget-search-budget)).
 - **ATOM's in-process LMCache tier**, on a configuration whose instances offload
   through it (`ATOM_KV_OFFLOAD=lmcache`), is the block's `lmcache_offload`: the
   absolute path of the file holding the `lmcache_offload` entry that `compass run
@@ -313,7 +314,8 @@ it has ended, so the simulation prints nothing until its last point ends:
    makes what each coverage report lacks. Nothing is recommended.
 
 Ctrl-C stops every point; a finished point keeps its run, and the next search
-takes up the rest.
+takes up the rest. A second Ctrl-C is ignored while they stop: a server still up
+30 minutes after the first is killed.
 
 ### Each candidate's state
 
@@ -678,15 +680,18 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   `dimensions`, `exclude`, a block's `deployment`, `topology` or
   `per_concurrency`, a `workload.select` other than `agentx`, and more GPUs
   than the nodes of the machine's device hold. `slo` may be left out.
-- **A Store entry a prefill world.** `common.mooncake_store` takes one path,
-  or an object from a prefill world to an entry's absolute path, such as
-  `{"1": ..., "2": ..., "4": ...}`. A prefill layout's world is 1 under
-  attention DP, else its TP, times its PP; each pair takes its world's
-  entry, which `OUT/candidates.json` names, and a world the object leaves
-  out gives its pairs none, so their start is refused as the Store's
-  [trap](#traps) says. Refused by name: an empty object, a key not a world
-  from 1, a relative path, an entry whose `world` is not its key, and the
-  object anywhere but a budget space's `common`.
+- **A Store entry a prefill world or layout.** `common.mooncake_store` takes
+  one path, or an object from a prefill world or a prefill layout's name to
+  an entry's absolute path, such as `{"1": ..., "2": ..., "4": ...,
+  "TP4": ...}`. A prefill layout's world is 1 under attention DP, else its
+  TP, times its PP. Each pair takes its prefill layout's entry, else its
+  world's, which `OUT/candidates.json` names; with neither it has none, so
+  its start is refused as the Store's [trap](#traps) says. A layout whose
+  ranks plan other chunks than its world's entry states takes an entry of
+  its own: the layouts planning one chunk form share one. Refused by name:
+  an empty object, a key neither a world from 1 nor a prefill layout's name
+  `--layouts` lists, a relative path, an entry whose `world` is not its
+  key's, and the object anywhere but a budget space's `common`.
 - **The layouts.** Each side's widths in ATOM's words: TP 1, 2, 4 or 8,
   attention TP or DP, MoE TP or EP, PP 1, 2, 4 or 8, on the prefill side PCP
   1, 2, 4 or 8, DCP over TP's divisors, and `ATOM_M3_INDEXER_CP=1`, an
@@ -719,7 +724,8 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   starts nothing.
 - **The bounds.** Per concurrency one cell judges every deployment of every
   started pair that the budget's nodes place, and prints `the margins in
-  force:`, each `<name> <value>: worst <worst>, <where>; <source>`. Only a
+  force:`, each `<name> <value>: worst <worst>, <where>; <source>; client
+  aiperf <version>` (the roofline's `no client`). Only a
   deployment within the stability margin s, its binding check's ratio at most
   1 + s, is walked or bounded; one past it reads `past 1 + s, <1 + s>:
   <check> <ratio>`. B\* is the most throughput per GPU among the simulated
@@ -734,27 +740,53 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   estimate's bound reads `its bound <b> at most B*, <point>'s: closed-loop
   <b1>, estimate <b3>`. Below c = 64 (`bounds.BOUNDED_FROM`) neither bound
   skips anything: after its margins the cell prints `below c = 64, ...,
-  neither the closed-loop nor the estimate's bound skips anything`.
-- **The walk.** Rounds of three open deployments, each within 1 + s, not
-  simulated, its bound above B\* or with no B\* yet, the highest estimated
-  throughput per GPU first, until none is open. After a round in which no
-  simulated point meets the SLO, and while none does, a round takes first
-  the open deployments holding a side no deployment taken holds, one taken
-  earlier in the round counting, each why naming its level and `tries
-  <side>, ...`, then the rest in that order. A side is a role, its layout
-  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. A
-  simulated point past a bound of its own prints `<point> passed its
-  <bound> bound: ...`, and each skip resting on that bound reads
-  `, unproven`. With no deployment within 1 + s, the first round takes
-  three of the deployments no other beats, and later ones B\*'s
-  one-smaller deployments.
+  neither the closed-loop nor the estimate's bound skips anything`. Nor do
+  they where a simulated point ran another client than the margins'
+  (*Margins*, below): `no bound under aiperf <version>, the margins'
+  <version>: neither ...`, or `no bound with <point> stating no aiperf
+  version, ...`.
+- **The walk.** Rounds of up to three open deployments, each within 1 + s,
+  not simulated, its bound above B\* or with no B\* yet, until none is open.
+  Round 1 takes the three with the highest estimated throughput per GPU,
+  each why reading `level <G>, the estimate's three`. Each later round takes
+  one level's: first those holding a side no deployment taken holds, one
+  taken earlier in the round counting, each why ending `tries <side>, ...`,
+  then the rest, each in the estimate's order. A side is a role, its layout
+  and its instance count, such as `P TP1.PP4 x1` or `D DEP4 x1`. While no
+  simulated point meets the SLO the level climbs: of the n open levels
+  above the greatest taken, the one at place ceil(n / r) from the lowest, r
+  the rounds the ceiling leaves, so the largest level is tried within the
+  ceiling (`the climb: <n> open levels above level <G>, <r> rounds left`;
+  with none above, the largest open level). Once one meets, rounds go down
+  from the least level holding a meeting point, to the greatest open level
+  below it (`the descent below level <G>, the least meeting`); with none,
+  the open deployments in the estimate's order. A simulated point past a
+  bound of its own prints `<point> passed its <bound> bound: ...`, and each
+  skip resting on that bound reads `, unproven`. With no deployment within
+  1 + s, the first round takes three of the deployments no other beats, and
+  later ones B\*'s one-smaller deployments.
 - **The ceiling.** A cell simulates at most 12 points. Stopped there with a
   deployment still open, it prints `the walk stopped at the 12-point
   ceiling: each open deployment is not proven`, each such one reading `open
-  at the 12-point ceiling, not proven: its bound <b>`, below c = 64 `no
-  bound below c = 64; estimated <e> a GPU`. Where no simulated
-  point meets the SLO, one left open there may still meet it: the walk took
-  each side it had not tried first, not every deployment.
+  at the 12-point ceiling, not proven: its bound <b>`, or where no bound
+  holds `no bound below c = 64; estimated <e> a GPU` (or `no bound under
+  aiperf <version>, ...`). Then it lists each open deployment with its
+  bound, highest first (where no bound holds, its estimate),
+  and each level's line, `level <G>: <n> simulated, <m> met, <k> open,
+  bounds <low> to <high>`. Where no simulated point meets the SLO, one left
+  open there may still meet it: the walk tried each level's untried sides
+  first, not every deployment.
+- **No GPU limit.** `gpus` and `nodes` are required, so a search with no limit
+  takes a budget of whole nodes and widens it until no larger one can win. The
+  closed-loop bound falls as G grows, so once the step linear cell's largest
+  level reads `skipped` with no `, unproven` after it, no larger G can beat B\*.
+  A skip ending `, unproven` proves nothing, nor does the step roofline cell's,
+  whose B\* is not the laws'. Until such a skip, double both and search the wider
+  space into a new OUT, after its own step roofline search into a new ROOF_OUT,
+  as another budget is another space. Below c = 64, or under another client than
+  the margins' (*The bounds*, above), no level is ever skipped, so widening never
+  ends: the user names the largest budget, and its best found is not proven.
+  Nor is it where the walk stops at its ceiling with a deployment open.
 - **What it writes.** `OUT/sizing.json` holds each cell by concurrency, no
   metric: each pair's inputs and judged rows, the levels, each round's
   points and why, each simulated deployment's layouts, counts, GPUs of the
@@ -774,16 +806,24 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   prices lowered by its margin:`, each layout `open` first, highest bound
   first, each with its pair's command to calibrate on the user's yes (step
   3); then `no bound`, with why ROOF_OUT holds no start of a pair; `bounded
-  out`, at most B\*; and `past 1 + s`, with its least binding ratio. Below
-  c = 64 a layout within 1 + s reads `open, no bound below c = 64, at
-  <point>`. A
+  out`, at most B\*; and `past 1 + s`, with its least binding ratio. Where
+  no bound holds a layout within 1 + s reads `open, no bound below c = 64,
+  at <point>` (or `no bound under aiperf <version>, ...`). A
   layout lacking a law that pairs with nothing within the budget gets no
   line. Refused by name: with `--layouts`, on a space with no budget or on
   the step roofline, and where ROOF_OUT's search is not on the step
   roofline, its expansion differs from SPACE's but in `backend`, or its
   `layouts.json` states another head.
 - **Margins.** `bounds.MARGINS` in `compass/tools/advice/bounds.py` holds
-  each, its worst case and its source. A space's `margins`, from
+  each, its worst case, its source and its client, the aiperf version its
+  points' exports state (`aiperf_version` in each run's
+  `artifacts/profile_export_aiperf.json`), none for the roofline's, which
+  compares step prices alone. The closed-loop and the estimate's margins
+  hold only for their client's points: a cell holding a simulated point of
+  another version, or one whose export states none, skips nothing by either
+  bound, as below c = 64, until margins measured on that client
+  (`python -m compass.tools.advice.margins`) replace them. The stability
+  margin holds under any client. A space's `margins`, from
   `closed-loop`, `estimate`, `stability` or `roofline` to a number, widens
   that one, its source then naming the space; another name, a value
   narrower than the code's, a roofline margin of 1 or more, or `margins`
@@ -807,9 +847,12 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
 which takes it through these steps in order, and keeps these rules:
 
-1. Fill the space file from what the user asks for and the recipes or real-run
-   arguments they name (step 1). Each value it cannot take from them is a
-   question to the user.
+1. Ask which search the user wants, unless their words settle it: listed
+   configurations (`dimensions`), the best within a GPU count, or the best with
+   no limit (both a `budget`). Then fill the space file from what the user asks
+   for and the recipes or real-run arguments they name (step 1). Each value it
+   cannot take from them is a question to the user, but for the layouts and
+   counts a budget search generates.
 2. Run `compass advice SPACE OUT` and report each candidate's state as printed.
 3. For each command step 3 runs, show the user the command and its GPU time:
    the cards it names, times its expected time as printed, `unknown` while it
@@ -818,7 +861,12 @@ which takes it through these steps in order, and keeps these rules:
    `compass advice SPACE OUT` again later, or in a new session, with the same
    SPACE and OUT.
 5. Report the result table as printed, each point with its SLO mark, with no
-   judgement of its own and no point picked: the user chooses.
+   judgement of its own. Of listed configurations it picks none: the user
+   chooses. Of a budget search it recommends the cell's last line under step
+   linear laws, the best found, and says which layouts stayed open; where none
+   meets the SLO, that line names the lowest TTFT p90, which is no
+   recommendation. A step roofline result is an ideal-case reference, never the
+   recommendation.
 
 ## Traps
 

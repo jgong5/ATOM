@@ -24,7 +24,7 @@ import compass.engines
 from compass.core import runfile
 from compass.core import runtime as clock
 from compass.core.clock import LpId
-from compass.cost.artifacts.naming import RankCoords, Topology, member_name
+from compass.cost.artifacts.naming import RankCoords, Topology
 from compass.engines.vllm import kv, plugin
 from compass.engines.vllm.topology import engines
 
@@ -369,11 +369,20 @@ def test_a_table_with_no_such_side_is_refused(run, match):
         compass.engines.topology({"engine": "vllm"} | run)
 
 
-def _args(role="kv_producer", dp=1, connector=kv.CONNECTOR, path=None, mode="READ"):
+def _args(
+    role="kv_producer",
+    dp=1,
+    connector=kv.CONNECTOR,
+    path=None,
+    mode="READ",
+    offload=None,
+):
     config = NS(
         kv_role=role, kv_connector=connector, kv_connector_module_path=path, mode=mode
     )
-    return NS(kv_transfer_config=config, data_parallel_size=dp)
+    return NS(
+        kv_transfer_config=config, data_parallel_size=dp, kv_offloading_size=offload
+    )
 
 
 def test_a_server_takes_its_side_from_its_role(monkeypatch):
@@ -388,18 +397,51 @@ def test_a_server_takes_its_side_from_its_role(monkeypatch):
 @pytest.mark.parametrize(
     "run, args, match",
     [
-        (_run(), NS(kv_transfer_config=None), "kv_role"),
+        (_run(), NS(kv_transfer_config=None, kv_offloading_size=None), "kv_role"),
         (_run(), _args("kv_both"), "kv_role"),
         (_run(), _args(connector="NixlConnector"), "kv_connector MoRIIO"),
         (_run(), _args(path="mine"), "no kv_connector_module_path"),
         (_run(2), _args(), "states 2: serve at its DP width"),
         ({}, _args(), "no router_s"),
         (_run(), _args(mode="WRITE"), "WRITE mode"),
+        (_run(), _args(offload=1.0), "--kv-offloading-size"),
+        (
+            {},
+            NS(kv_transfer_config=None, kv_offloading_size=0.0),
+            "--kv-offloading-size",
+        ),
     ],
 )
 def test_a_server_of_no_side_is_refused(run, args, match):
     with pytest.raises(ValueError, match=match):
         kv.serve_side(run, args)
+
+
+@pytest.mark.parametrize(
+    "flag, rust, match",
+    [
+        ({"grpc": True}, False, "^--grpc: "),
+        ({}, True, "^VLLM_USE_RUST_FRONTEND is on: "),
+        ({"headless": True}, False, "^--headless: "),
+        (
+            {"data_parallel_multi_port_external_lb": True},
+            False,
+            "^--data-parallel-multi-port-external-lb: ",
+        ),
+        ({"api_server_count": 0}, False, "^--api-server-count 0 "),
+        ({"api_server_count": -1}, False, "^--api-server-count -1 "),
+        (
+            {"data_parallel_size": 2, "data_parallel_size_local": 1},
+            False,
+            "^--data-parallel-size-local 1 is below 2: ",
+        ),
+        ({"data_parallel_size_local": -1}, False, "^--data-parallel-size-local -1 "),
+    ],
+)
+def test_a_server_the_adapter_does_not_hook_is_refused(monkeypatch, flag, rust, match):
+    monkeypatch.setattr(sys.modules["vllm.envs"], "VLLM_USE_RUST_FRONTEND", rust)
+    with pytest.raises(ValueError, match=match):
+        kv.serve_side({}, NS(**flag, kv_transfer_config=None, kv_offloading_size=None))
 
 
 def test_a_server_with_no_notice_address_is_refused():
@@ -470,7 +512,7 @@ def test_unequal_tp_is_refused(side):
 
 @pytest.fixture
 def vllm(monkeypatch):
-    """vLLM's connector modules, as far as `kv.standin` reaches them."""
+    """vLLM's modules, as far as `kv` reaches them."""
 
     class Base:
         def __init__(self, vllm_config, role, kv_cache_config):
@@ -508,6 +550,7 @@ def vllm(monkeypatch):
             MoRIIOMode=Mode, get_moriio_mode=lambda config: Mode[config.mode]
         ),
         "vllm.distributed.kv_transfer.kv_connector.factory": factory,
+        "vllm.envs": NS(VLLM_USE_RUST_FRONTEND=False),
         "vllm.v1.outputs": NS(
             KVConnectorOutput=lambda finished_sending: NS(**locals())
         ),
@@ -589,10 +632,25 @@ def test_the_worker_reads_its_sides_member_and_builds_its_connector(
     monkeypatch.setenv(kv.SIDE, "D")
     worker = runner.Worker()
     worker.run, worker.rank = _run(1, decode_data_parallel_size=2), 0
-    worker.vllm_config = NS()
-    worker.parallel_config = NS(tensor_parallel_size=1, data_parallel_index=1)
-    coords = RankCoords(Topology(dp=2, tp=1), dp=1, tp=0)
-    assert worker.member() == member_name("readings", coords, "json")
+    worker.model, worker.cache_config = None, NS(kv_cache_memory_bytes=None)
+    widths = NS(
+        pipeline_parallel_size=1,
+        prefill_context_parallel_size=1,
+        tensor_parallel_size=1,
+        data_parallel_index=1,
+    )
+    worker.vllm_config = NS(parallel_config=widths)
+
+    class Read(Exception):
+        """The rank's readings are read."""
+
+    def readings(run, vllm_config, coords, model):
+        raise Read(coords)
+
+    monkeypatch.setattr(runner.memory, "readings", readings)
+    with pytest.raises(Read) as read:
+        worker.determine_available_memory()
+    assert read.value.args == (RankCoords(Topology(dp=2, tp=1), dp=1, tp=0),)
     worker.initialize_from_config("cache")
     built.assert_called_once_with(worker.vllm_config, "cache")
     assert worker.get_kv_connector_handshake_metadata() is None

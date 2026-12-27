@@ -22,19 +22,22 @@ end or request's timeout. `check_server` refuses the settings a run does not
 simulate, in SGLang's main process before it starts another. `platform`, a
 ``sglang.srt.platforms`` entry, names `Platform`, an out-of-tree SGLang platform
 answering the run's device from its machine spec, so a simulated run needs no
-driver. An error in `general`, or a registered hook SGLang does not apply, stops
-the process it happens in. Without a run file (`compass.core.runfile.ENV`) both
-return at once and SGLang runs as it would.
+driver; the server's arguments resolve as on that GPU. An error in `general`, or
+a registered hook SGLang does not apply, stops the process it happens in.
+Without a run file (`compass.core.runfile.ENV`) both return at once and SGLang
+runs as it would.
 """
 
+import contextlib
 import functools
 import inspect
 import math
+import os
 import threading
 import traceback
 
 import compass.engines
-from compass.core import hooks, runfile
+from compass.core import hooks, runfile, time_shim
 from compass.core import runtime as clock
 from compass.core.clock.identity import LpId
 from compass.engines.sglang import topology
@@ -52,10 +55,20 @@ REQUEST_JOBS = frozenset(
         + "serving_completions.OpenAIServingCompletion._convert_to_internal_request",
     }
 )
+#: The ``tokenizer`` term's kinds a run charges: the prompt encodes and the
+#: decodes of the API server, the detokenizer's decodes of the output, and the
+#: scheduler's of a request's last ids, which it checks for a stop string.
+TOKENIZER_KINDS = ("encode", "encode_batch", "decode", "decode_batch")
+#: The values of ``TOKENIZERS_PARALLELISM`` the tokenizers library reads as off,
+#: in any case.
+PARALLELISM_OFF = frozenset({"", "off", "false", "f", "no", "n", "0"})
 #: The tokenizer manager's wait for a shutdown signal, which wakes every 5 s:
 #: a timer that does not keep the run alive.
 DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 
+#: What `compass.engines.sglang.measure` tells each rank of the start it makes, as
+#: `compass.cost.measure.run` says.
+MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
 LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
@@ -79,13 +92,18 @@ def _install() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
+        if MEASURE_ENV in os.environ:
+            _measure()
         return
+    from sglang.srt.environ import envs
     from sglang.srt.managers import io_struct
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
     # A pickled frame goes out on pyzmq's own socket, past its channel's stamp:
     # a run's sockets carry SGLang's msgpack frames, whatever the environment.
     io_struct._USE_PICKLE_IPC = False
+    # A probe has no send time to give the scheduler, so `/health` sends it nothing.
+    envs.SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION.set(False)
 
     targets = set()
 
@@ -96,6 +114,21 @@ def _install() -> None:
     HookRegistry.apply_hooks = _apply_hooks(HookRegistry, targets)
     around = functools.partial(register, HookType.AROUND)
     replace = functools.partial(register, HookType.REPLACE)
+    around("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", _resolve)
+    # SGLang asks torch, which on a host with no card answers no.
+    replace(
+        "sglang.srt.utils.device.is_gfx95_supported",
+        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
+    )
+    # A host with no card has no capability, which SGLang compares with a scheme's.
+    replace(
+        "sglang.srt.utils.device.get_device_capability",
+        lambda device_id=0: _machine().value("device.capability"),
+    )
+    around(
+        "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        _verify_quantization,
+    )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
     # The server's own GC freeze after warmup is no request of the run's traffic:
@@ -111,20 +144,27 @@ def _install() -> None:
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
     )
-    around(MANAGERS + "scheduler.Scheduler.__init__", _lp(run, _scheduler))
+    around(
+        MANAGERS + "scheduler.Scheduler.__init__",
+        _lp(run, _scheduler, functools.partial(_scheduler_wired, run)),
+    )
     replace(
         MANAGERS + "scheduler.Scheduler.init_tp_model_worker", _init_tp_model_worker
     )
+    # The idle pass waits on the LP's clock, not in --sleep-on-idle's poll.
+    replace(MANAGERS + "scheduler.Scheduler.maybe_sleep_on_idle", lambda self: None)
+    around(MANAGERS + "prefill_delayer._State.__init__", _delay_start)
+    replace(
+        "sglang.srt.beam_search.coordinator.BeamCoordinator.validate_and_init",
+        _no_beam_search,
+    )
+    around(OPENAI + "serving_base.OpenAIServingBase.handle_request", _handle_request)
     if ROUTER_S in run:
-        from sglang.srt.environ import envs
-
         around("sglang.srt.disaggregation.utils.get_kv_class", _kv_class)
         around(MANAGERS + "scheduler.Scheduler.ingest_requests", _ingest)
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle_pd)
-        # The router asks each server's health and shape as it registers it,
-        # before the run's first event: no time can be given to a request to
-        # the scheduler, so neither answer takes one.
-        envs.SGLANG_ENABLE_HEALTH_ENDPOINT_GENERATION.set(False)
+        # The router reads each server's shape before the run's first event, when
+        # a request to the scheduler can have no time, so the answer takes none.
         replace(
             MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin"
             ".get_internal_state",
@@ -134,7 +174,7 @@ def _install() -> None:
         around(MANAGERS + "scheduler.Scheduler.on_idle", _on_idle)
     around(
         MANAGERS + "detokenizer_manager.DetokenizerManager.__init__",
-        _lp(run, _detokenizer, _detokenizer_wired),
+        _lp(run, _detokenizer, functools.partial(_detokenizer_wired, run)),
     )
     around(CONTROLLER_INIT, _lp(run, _controller, _controller_wired))
     replace(
@@ -147,6 +187,18 @@ def _install() -> None:
         replace(LOADS + "ZmqShmLoadSnapshotReader._poll", _poll_loads)
         around(MANAGERS + "scheduler.Scheduler.publish_load_snapshot", _publish_load)
     around(MANAGERS + "tokenizer_manager.TokenizerManager.__init__", _frontend(run))
+
+
+def _measure() -> None:
+    """A measuring start's one hook: each rank writes its memory readings as it
+    sizes its KV pool."""
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from compass.engines.sglang.measure import record
+
+    target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
+    HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {target})
+    HookRegistry.register(target, record, hook_type=HookType.AROUND)
 
 
 def _apply_hooks(registry, targets: set[str]):
@@ -174,6 +226,48 @@ def _side(run: dict) -> str:
     return SIDES[get_disagg().disaggregation_mode]
 
 
+def _resolve(orig, server_args) -> None:
+    """SGLang's arguments, resolved as on the GPU a run models: for the device
+    "cpu" it picks a CPU server's attention backend and graph sizes, and from
+    them another `mem_fraction_static`. The tensors then stay on the host."""
+    from sglang.srt.arg_groups import model_override_base
+    from sglang.srt.arg_groups.model_overrides import gemma4
+    from sglang.srt.arg_groups.overrides import declare_resolution
+    from sglang.srt.configs import model_config
+    from sglang.srt.platforms.rocm import RocmSRTPlatform
+    from sglang.srt.runtime_context import override_platform
+
+    # An out-of-tree platform answers one backend for every model.
+    model_override_base.current_platform = RocmSRTPlatform()
+    gemma4.current_platform = RocmSRTPlatform()
+    # It imports `is_hip`, which asks torch, by name: no platform reaches it.
+    model_config.is_hip = lambda: True
+    declare_resolution(server_args, "compass", device="cuda")
+    with override_platform(is_hip=True):
+        orig(server_args)
+    declare_resolution(server_args, "compass", device="cpu")
+
+
+def _verify_quantization(orig, config) -> None:
+    """SGLang's check of a model's quantization, with what the quantization
+    modules asked of the card as they loaded, before this plugin, answered by the
+    run's machine: whether `mxfp4` is a method, and what `mxfp4` and `mxfp8` run
+    on. Every process that loads a model makes the check before the load."""
+    from sglang.srt.layers import quantization
+    from sglang.srt.layers.quantization import fp8, mxfp4
+    from sglang.srt.utils.device import is_gfx95_supported
+
+    gfx95 = is_gfx95_supported()
+    mxfp4._is_hip = fp8._is_hip = True
+    fp8._is_gfx95_supported = gfx95
+    fp8._mxfp8_to_block_fp8_required = not gfx95 or fp8.get_bool_env_var(
+        "SGLANG_FORCE_MXFP8_BLOCK_CONVERT"
+    )
+    if gfx95:
+        quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
+    orig(config)
+
+
 def _publish(run: dict):
     """SGLang's `publish`, which each process calls once its settings are
     resolved. The main process, whose role is ``tokenizer``, calls it before it
@@ -184,7 +278,7 @@ def _publish(run: dict):
     def publish(orig, *args, role: str, **kwargs):
         context = orig(*args, role=role, **kwargs)
         if role == "tokenizer":
-            check_server(run)
+            check_server(run, args[0])
             if topology.load_aware(run):
                 from sglang.srt.environ import envs
 
@@ -195,16 +289,20 @@ def _publish(run: dict):
     return publish
 
 
-def check_server(run: dict) -> None:
-    """Refuse, by its name, a setting of this server or of the run file that the
-    adapter does not simulate.
+def check_server(run: dict, server_args) -> None:
+    """Refuse, by its name, a setting of this server, whose arguments are
+    `server_args`, or of the run file that the adapter does not simulate.
 
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
+        attention_backends,
         get_disagg,
+        get_exec,
         get_parallel,
+        get_schedule,
         get_serving,
         get_spec,
     )
@@ -212,7 +310,8 @@ def check_server(run: dict) -> None:
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
     from compass.cost.registry import priced_key
-    from compass.engines.sglang.memory import rank_readings
+    from compass.engines.sglang.memory import environment, rank_readings
+    from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
     if (mode in SIDES) != (ROUTER_S in run):
@@ -226,16 +325,53 @@ def check_server(run: dict) -> None:
             )
         )
     drafter = get_spec().speculative_algorithm
+    tokenizers = get_serving().tokenizer_worker_num
+    detokenizers = get_serving().detokenizer_worker_num
+    receives = get_schedule().scheduler_recv_interval
+    polls = get_disagg().disaggregation_decode_polling_interval
+    # The last two count passes, and an idle scheduler makes none until an event.
     for flag, value, on in (
+        ("--nnodes", p.nnodes, p.nnodes != 1),
         ("--pp-size", p.pp_size, p.pp_size != 1),
+        ("--dcp-size", p.dcp_size, p.dcp_size != 1),
+        ("--attn-cp-size", p.attn_cp_size, p.attn_cp_size != 1),
+        ("--enable-layernorm-sp", p.enable_layernorm_sp, p.enable_layernorm_sp),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
+        ("--tokenizer-worker-num", tokenizers, tokenizers != 1),
+        ("--detokenizer-worker-num", detokenizers, detokenizers != 1),
+        ("--scheduler-recv-interval", receives, receives > 1),
+        ("--disaggregation-decode-polling-interval", polls, polls != 1),
     ):
         if on:
             raise ValueError(
-                f"{flag} {value}: the SGLang adapter simulates TP and DP over one "
-                "pipeline stage, with no attention DP and no drafter"
+                f"{flag} {value}: the SGLang adapter simulates TP and DP on one node "
+                "over one pipeline stage, with no attention DP, context or sequence "
+                "parallelism and no drafter, a scheduler that receives and polls on "
+                "every pass, and one tokenizer and one detokenizer process"
             )
+    if moved := environment(envs):
+        raise ValueError(
+            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
+            "and memory are the image's: start SGLang with it as the image has it"
+        )
+    if envs.SGLANG_RUST_SERVER.get():
+        raise ValueError(
+            "SGLANG_RUST_SERVER is on: its server takes requests inside the "
+            "schedulers, past the tokenizer and the sockets a run simulates: "
+            "start SGLang with it unset"
+        )
+    if get_exec().overlap.enable_two_batch_overlap:
+        raise ValueError(
+            "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
+            "overlapping halves, which the SGLang runner does not price"
+        )
+    if "fa3" in attention_backends():
+        raise ValueError(
+            "attention backend fa3: SGLang's ROCm image lacks its package, sgl_fa3, so "
+            "a real server fails to start on it; --enable-deterministic-inference "
+            "picks it where none is named: add --attention-backend triton"
+        )
     side = _side(run)
     dp = topology.dp_width(run, side)
     if p.dp_size != dp:
@@ -252,6 +388,8 @@ def check_server(run: dict) -> None:
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
+    if stated_term(run, TOKENIZER_KINDS, "SGLang") is not None:
+        _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
     if run.get("on_refusal", "mark") != "abort":
@@ -265,13 +403,92 @@ def check_server(run: dict) -> None:
             "SGLang runner prices them by the step roofline alone"
         )
     for r in range(dp * p.tp_size):
-        rank_readings(
-            run, dp=dp, tp=p.tp_size, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size
-        )
+        rank_readings(run, server_args, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size)
     if side:
         from compass.engines.sglang import kv
 
         kv.check(run)
+
+
+def _tokenizer_term(run: dict) -> dict | None:
+    """The run file's ``tokenizer`` term, which `check_server` has checked."""
+    return (run.get("host") or {}).get("tokenizer")
+
+
+def _check_tokenizer(run: dict, serving) -> None:
+    """Refuse a stated ``tokenizer`` term, or a setting of `serving`, under
+    which a run would not charge the server's tokenizer by the term."""
+    if (backend := _tokenizer_term(run).get("backend")) != "fast":
+        raise ValueError(
+            f"the run file's host tokenizer.backend is {backend!r}: the SGLang "
+            "adapter charges the calls of a fast tokenizer alone"
+        )
+    for on, setting, why in (
+        (
+            serving.skip_tokenizer_init,
+            "--skip-tokenizer-init",
+            "the server loads no tokenizer to charge",
+        ),
+        (
+            serving.enable_dynamic_batch_tokenizer,
+            "--enable-dynamic-batch-tokenizer",
+            "it encodes on a thread of its own, which holds no LP's clock",
+        ),
+        (
+            serving.tokenizer_backend != "huggingface",
+            f"--tokenizer-backend {serving.tokenizer_backend}",
+            "the term's fast backend is the tokenizers library",
+        ),
+    ):
+        if on:
+            raise ValueError(
+                f"{setting}: {why}, so run without it or state no host tokenizer"
+            )
+
+
+def _price_tokenizer(run: dict, tok) -> None:
+    """Charge the calls SGLang makes from now on of `tok`, a tokenizer this
+    process loaded, by the run file's ``tokenizer`` term; none stated, nothing.
+    Its ``encode`` stays its own: SGLang splits no long prompt of a tokenizer
+    whose ``encode`` is replaced."""
+    from compass.core import loop
+    from compass.pricing.step.tokenizer import served
+
+    term = served(run, _tokenizer_term(run), tok)
+    if term is None:
+        return
+    rust = tok._tokenizer
+    rust.encode_batch = loop.wrap_encode_batch(
+        rust.encode_batch, term.get("encode"), term.get("encode_batch")
+    )
+    tok.decode = loop.wrap_batch_decode(
+        tok.decode, term.get("decode"), term.get("decode_batch")
+    )
+
+
+def _price_from_startup(run: dict, manager, router) -> None:
+    """`_price_tokenizer` of the tokenizer manager `manager`'s tokenizer as the
+    startup of `router`'s app ends: SGLang encodes probes in it, inside the run.
+    There too SGLang's split of long prompts is set on, or off where
+    ``TOKENIZERS_PARALLELISM`` is, in place of its timing of the first one."""
+    startup = router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app):
+        async with startup(app) as state:
+            from sglang.srt.entrypoints.openai import parallel_prompt_encode
+
+            if not hasattr(parallel_prompt_encode, "_parallel_ok"):
+                raise RuntimeError(
+                    f"{parallel_prompt_encode.__name__} has no _parallel_ok: a run "
+                    "sets it, or this host's speed decides whether long prompts split"
+                )
+            _price_tokenizer(run, manager.tokenizer)
+            on = os.environ.get("TOKENIZERS_PARALLELISM", "true").lower()
+            parallel_prompt_encode._parallel_ok = on not in PARALLELISM_OFF
+            yield state
+
+    router.lifespan_context = lifespan
 
 
 def _lp(run: dict, wiring, wired=lambda manager, rt: None):
@@ -279,7 +496,8 @@ def _lp(run: dict, wiring, wired=lambda manager, rt: None):
     its sockets, and starts the run once they are open. `wiring(run,
     port_args)` is the LP and the channel kind of each address its sockets
     open, or None where the process holds no clock; `wired(manager, rt)` wraps
-    the sockets whose channels no address names."""
+    the sockets whose channels no address names, and the tokenizer of
+    the scheduler or the detokenizer."""
 
     def init(orig, self, server_args, port_args, *args, **kwargs):
         named = wiring(run, port_args)
@@ -322,14 +540,20 @@ def _scheduler(run: dict, port_args):
     return LpId(topology.schedulers(run, side)[r]), endpoints
 
 
+def _scheduler_wired(run: dict, scheduler, rt: clock.LPRuntime) -> None:
+    # None is loaded under --skip-tokenizer-init, which a stated term refuses.
+    _price_tokenizer(run, scheduler.tokenizer)
+
+
 def _detokenizer(run: dict, port_args):
     lp = topology.lp(DETOKENIZER, _side(run))
     return LpId(lp), {port_args.tokenizer_ipc_name: "output"}
 
 
-def _detokenizer_wired(manager, rt: clock.LPRuntime) -> None:
+def _detokenizer_wired(run: dict, manager, rt: clock.LPRuntime) -> None:
     # Every DP rank's scheduler sends its outputs to the one socket it binds.
     manager.recv_from_scheduler.wrap(rt, _into(rt))
+    _price_tokenizer(run, manager.tokenizer)
 
 
 def _controller(run: dict, port_args):
@@ -504,12 +728,39 @@ def _init_tp_model_worker(self) -> None:
     )
 
 
+def _no_beam_search(self, req, recv_req) -> str:
+    return (
+        "beam_width: the simulated worker returns one token a row and no "
+        "other to search over, so send the request without it"
+    )
+
+
+async def _handle_request(orig, self, request, raw_request):
+    job = type(self)._convert_to_internal_request
+    if f"{job.__module__}.{job.__qualname__}" in REQUEST_JOBS:
+        return await orig(self, request, raw_request)
+    return self.create_error_response(
+        f"{raw_request.url.path}: a simulated run prices chat and completion "
+        "requests only, so send one of those"
+    )
+
+
 def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
     orig(self)
+    # The delayer counts the passes it holds a prefill for, so none of them waits.
+    delayer = self.prefill_delayer
+    if delayer is not None and delayer._curr_state is not None:
+        return
     # The scheduler's loop never blocks: an idle pass waits on its LP's clock,
     # and after the run it waits for the harness to stop it.
     if clock.idle(deadline):
         threading.Event().wait()
+
+
+def _delay_start(orig, self, **fields) -> None:
+    # The class binds its real default clock before the hooks reach its module,
+    # which subtracts this start from the run's clock.
+    orig(self, **{"start_time": time_shim.perf_counter()} | fields)
 
 
 # `kv` imports SGLang's transfer modules, which import the hooked ones: each
@@ -590,6 +841,8 @@ def _frontend(run: dict):
         http = clock.channel_of(rt, "http")
         self.recv_from_detokenizer.wrap(rt, tuple(c for c in _into(rt) if c != http))
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
+        if _tokenizer_term(run) is not None:
+            _price_from_startup(run, self, http_server.app.router)
         rt.start_run()
 
     return init
@@ -608,14 +861,19 @@ def platform() -> str | None:
     return f"{__name__}.Platform" if runfile.spec() is not None else None
 
 
+def _machine():
+    """The machine spec of the run file."""
+    from compass.cost.spec.machine import MachineSpec
+
+    return MachineSpec.from_mapping(runfile.spec()["machine"])
+
+
 @functools.cache
 def _platform() -> type:
     from sglang.srt.platforms.device_mixin import PlatformEnum
     from sglang.srt.platforms.interface import SRTPlatform
 
-    from compass.cost.spec.machine import MachineSpec
-
-    machine = MachineSpec.from_mapping(runfile.spec()["machine"])
+    machine = _machine()
     name = machine.value("device.product_name")
     memory = int(machine.value("device.memory.capacity_bytes"))
 
@@ -635,9 +893,6 @@ def _platform() -> type:
 
         def get_device_total_memory(self, device_id: int = 0) -> int:
             return memory
-
-        def get_default_attention_backend(self) -> str:
-            return "torch_native"
 
     return Platform
 

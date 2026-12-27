@@ -52,6 +52,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from compass.cost.json_file import finite
 from compass.cost.memory import graph_pool
 from compass.cost.memory.terms import Reading, Term, spec_term
 from compass.cost.provenance import Method
@@ -190,12 +191,12 @@ class MemoryReadings:
             elif whole:
                 # An engine that warms up nothing reads no activations.
                 warm = name == "warmup_tokens" and member["activation_bytes"] != 0
-                whole = value >= warm
+                whole = value >= warm and finite(value)
             if not (whole or (value is None and name == "cudagraph_pool_bytes")):
                 raise MemoryRefusal(
                     f"{source} holds {name} {value!r}, which is no reading",
-                    "a reading is a whole number of bytes, or of warmup tokens, "
-                    "and the record a log's sha256",
+                    "a reading is a whole number a float can hold, of bytes or of "
+                    "warmup tokens, and the record a log's sha256",
                 )
         return cls(dict(member), source)
 
