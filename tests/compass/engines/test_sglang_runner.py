@@ -724,6 +724,7 @@ def _initialize(
     mla=False,
     backends=("triton", "triton"),
     deterministic=False,
+    lean=None,
     machine=MACHINE,
     side="null",
 ):
@@ -732,6 +733,7 @@ def _initialize(
     on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
+        kernel=NS(enable_lean_attention=lean),
         graph=NS(
             cuda_graph_config=NS(decode=NS(backend="full")),
             disable_cuda_graph_padding=False,
@@ -788,6 +790,14 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
     for on, backends in ((False, ("triton", "triton")), (True, ("unified", "triton"))):
         _initialize(runner, monkeypatch, layer=MLA, mla=True, deterministic=on)
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
+
+
+def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    for lean in (None, True, False):
+        _initialize(runner, monkeypatch, layer=MLA, mla=True, lean=lean)
+        assert [m.lean for m in built.call_args.args[1].modules] == [lean]
 
 
 def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(
@@ -1060,7 +1070,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     worker = runner.Worker(
         enable_overlap=False, tokenizer=tokenizer, model_config=config
     )
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4], compiled={})
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4], compiled={}, pads=True)
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
         forward_mode=NS(is_decode=lambda: True),
@@ -1114,7 +1124,7 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     rt, seconds = _lp(2.0), iter([0.25, 0.5, 0.0, 1.0])
     worker = runner.Worker(enable_overlap=True, tokenizer=None)
     backend = NS(price=lambda view: NS(seconds=next(seconds)))
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={})
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={}, pads=True)
     first = _launch(worker)
     assert rt.now == 2.0
     rt.now = 2.125  # host work the first step outlasts
@@ -1174,7 +1184,7 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     worker = runner.Worker.__new__(runner.Worker)
     worker.enable_overlap = True
     backend = NS(price=lambda view: NS(seconds=1.0))
-    worker._model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={})
+    worker._model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={}, pads=True)
     s = mock.MagicMock(gracefully_exit=False, last_batch=None)
     s.pause_state.paused = False
     s.should_process_last_batch_early.return_value = False
@@ -1216,7 +1226,7 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     [
         ({}, [4, 8]),
         ({"backend": "disabled"}, ()),
-        ({"unpadded": True}, ()),
+        ({"unpadded": True}, [4, 8]),
     ],
 )
 def test_the_runner_keeps_the_graphs_a_decode_pads_to(
@@ -1231,4 +1241,4 @@ def test_the_runner_keeps_the_graphs_a_decode_pads_to(
     monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: ([4, 8], []))
     r = runner.Runner()
     r.init_cuda_graphs()
-    assert r.graphs == graphs
+    assert (r.graphs, r.pads) == (graphs, "unpadded" not in setup)

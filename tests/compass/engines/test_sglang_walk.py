@@ -386,15 +386,23 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
     layer, latent, up = _up_projected(128, 128, ""), (576, 512), (192, 128)
     triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
     a, b = _req("a"), _req("b")
-    few, many, short = (_decode(*[n] * k) for n, k in ((8192, 4), (8192, 32), (99, 32)))
+    few, many, short = (
+        _decode(*[n] * k) for n, k in ((8192, 7), (4096, 8), (4095, 32))
+    )
     mixed = _extend([a, b], [0, 99], [8, 1], decoding=[b])
     for backends, batch, graphs, pairs, widths in (
-        (triton, few, (), 4 * 8192, latent),
-        (triton, short, (), 32 * 99, latent),
-        (unified, many, (32,), 32 * 8192, latent),
+        (triton, few, (), 7 * 8192, latent),
+        (triton, short, (), 32 * 4095, latent),
+        (unified, many, (32,), 8 * 4096, latent),
         (triton, _extend([a], [0], [8]), (), 36, up),
         (unified, _extend([a], [0], [8]), (), 36, latent),
-        (triton, _extend([a], [92], [8]), (), 8 * 92 + 36, latent),
+        (
+            triton,
+            _extend([a] * 8, [4096] * 8, [8] * 8),
+            (),
+            8 * (8 * 4096 + 36),
+            latent,
+        ),
         (triton, mixed, (), 36 + 100, latent),
         # The Lean kernel and aiter's multiply as on another device.
         (triton, many, (), 0, None),
@@ -413,6 +421,59 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
             assert work.flops_by_format == {"bf16": keys, "fp32": values}
             work = dataclasses.replace(work, flops_by_format=other.flops_by_format)
         assert work == other
+
+
+@pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
+def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
+    triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
+    gqa, mha, shard, wide = (51, 3, 128), (16, 16, 128), (48, 3, 128), (32, 8, 256)
+    fresh = _extend([_req("a")], [0], [8192])
+    cached = _extend([_req("a")] * 64, [4096] * 64, [8] * 64)
+    for dims, backends, lean, batch, graphs, kernel in (
+        (gqa, triton, True, fresh, (), "standard"),
+        (gqa, triton, True, cached, (), "standard"),
+        (gqa, triton, None, _decode(*[16384] * 8), (), "lean"),
+        (gqa, triton, None, _decode(*[16383] * 8), (), "standard"),
+        (gqa, triton, None, _decode(*[4096] * 64), (), "lean"),
+        (gqa, triton, None, _decode(*[4095] * 64), (), "standard"),
+        (gqa, triton, None, _decode(*[99] * 9), (16,), "lean"),
+        (gqa, triton, None, _decode(*[16384] * 8), (8,), "standard"),
+        (mha, triton, None, _decode(*[16384] * 2), (), "lean"),
+        (mha, triton, None, _decode(*[16383] * 2), (), "standard"),
+        (shard, triton, None, _decode(*[65536] * 8), (), "lean"),
+        (shard, triton, None, _decode(*[65535] * 8), (), "standard"),
+        (shard, triton, None, _decode(*[65536] * 8), (16,), "standard"),
+        (gqa, triton, True, _decode(99), (), "lean"),
+        (gqa, triton, False, _decode(*[99] * 16), (16,), "standard"),
+        (wide, triton, True, _decode(99), (), "standard"),
+        ((32, 8, 288), triton, True, _decode(99), (), "lean"),
+        (gqa, unified, True, _decode(99), (), "standard"),
+        (gqa, aiter, None, fresh, (), "aiter"),
+    ):
+        view, works = project.batch_view(batch, graphs), []
+        for on in (False, True):
+            modules = walk.walk(_qwen3_8b(1), cache, False, backends, False, on, lean)
+            [m] = [m for m in modules if m.kind == "attention"]
+            works.append(_work(dataclasses.replace(m, dims=dims), view, 0, 0))
+        other, work = works
+        formats = {"standard": ("bf16", "fp32"), "lean": (m.fmt,), "aiter": ("bf16",)}
+        [flops], formats = other.flops_by_format.values(), formats[kernel]
+        flops = dict.fromkeys(formats, flops / len(formats))
+        assert work == dataclasses.replace(other, flops_by_format=flops)
+
+
+def test_an_unpadded_latent_decode_runs_lean_in_its_own_graph_or_by_the_flag():
+    m = Module("", "latent_attention", (128, 1, 512, 64), "fp8", upcast=True)
+    for lean, rows, standard in (
+        (None, 7, True),
+        (None, 8, False),
+        (None, 9, True),
+        (True, 7, False),
+        (False, 8, True),
+    ):
+        view = project.batch_view(_decode(*[99] * rows), [7, 8, 16], False)
+        work = _work(dataclasses.replace(m, lean=lean), view, 0, 0)
+        assert ("fp32" in work.flops_by_format) == standard
 
 
 def test_a_gfx1250s_fp32_products_are_refused_by_name():
