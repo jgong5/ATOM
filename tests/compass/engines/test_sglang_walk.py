@@ -499,6 +499,24 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(triton, view, 10, 0).bytes == size
 
 
+def test_a_chunked_triton_prefill_costs_a_launch_floor_for_each_kernel():
+    layer = _up_projected(12, 128, "fp8_e4m3")
+    floor = MACHINE.value("device.kernel_floor_s")
+    # 256 requests take 512 tokens a chunk each, so 131000 cached ones take 256 chunks.
+    reqs = [_req(str(n)) for n in range(256)]
+    lens = [131000] + [100] * 255, [16] + [1] * 255
+    view = project.batch_view(_extend(reqs, *lens, decoding=reqs[1:]))
+    short = project.batch_view(_extend(reqs[:1], [131072], [16]))
+    for backend, chunks in (("triton", 256), ("aiter", 0)):
+        found = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
+        # Four kernels a chunk and the new tokens' own; a projection a chunk and theirs.
+        assert [_work(m, view, 271, 0).launches for m in found] == [4 * chunks, chunks]
+        assert [_work(m, short, 16, 0).launches for m in found] == [0, 0]
+        if chunks:
+            terms = _terms(StepRooflineBackend(MACHINE, found), view)
+            assert list(terms.values()) == pytest.approx([1025 * floor, 257 * floor])
+
+
 def test_triton_prefills_sarvams_cached_prefix_on_the_latent_kernel():
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
     kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
