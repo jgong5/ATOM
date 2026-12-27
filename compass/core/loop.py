@@ -1897,8 +1897,11 @@ GENERATION_PATHS = frozenset(
         "/api/chat",
         "/api/generate",
         "/inference/v1/generate",
+        "/inference/v1/abort_requests",
+        "/abort_requests",
         "/v1/audio/transcriptions",
         # SGLang's control routes, whose schedulers answer them.
+        "/abort_request",
         "/flush_cache",
         "/freeze_gc",
         "/open_session",
