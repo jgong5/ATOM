@@ -234,7 +234,8 @@ class Worker(WorkerBase):
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=not (compiled or stock),
+            # The compile backend `eager` runs the graph it traces op by op.
+            eager=not (compiled or stock) or cc.backend == "eager",
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not
