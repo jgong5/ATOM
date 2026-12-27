@@ -7,7 +7,7 @@ by that bound. A real start holds the drafter, the forward buffers and the
 builder's own there besides the load; `compass measure memory` reads it where
 the builder does, the run's member carries it, and a host start answers it.
 ATOM's `_page_bound` is run from its source: importing the backend needs a
-driver.
+driver or a declared arch (`drive.on_arch.declare`).
 """
 
 import ast

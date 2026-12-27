@@ -19,6 +19,7 @@ TYPES = engines.LayerTypes(
     # token, of the short or the long table, whose scale the build multiplied in.
     # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
     # and 2 cat; the long table's positions take full_like and add first.
+    # Inductor fuses them all, with the copies into the attention's inputs, into one.
     rotary={
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"

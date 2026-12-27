@@ -300,6 +300,50 @@ def test_the_runner_prices_at_the_decode_graphs_sglang_captures(tmp_path):
     ]
 
 
+#: Prints what SGLang's own app, set up by the adapter, answers a `/health` probe
+#: under a root path, starting and up, without the server's API key and with it.
+HEALTH = """
+import asyncio
+import sys
+from unittest import mock
+from sglang.srt.managers.tokenizer_manager import ServerStatus, TokenizerManager
+from sglang.srt.runtime_context import publish
+from sglang.srt.server_args import prepare_server_args
+args = prepare_server_args(["--model-path", sys.argv[1], "--api-key", "k"])
+publish(args, role="tokenizer")
+TokenizerManager.__init__ = lambda *_: None
+from sglang.srt.plugins import load_plugins
+load_plugins()
+import compass.engines
+from fastapi.testclient import TestClient
+from sglang.srt.entrypoints import http_server
+from compass.core import runtime
+compass.engines.runtime = runtime.channel_of = mock.MagicMock()
+manager = TokenizerManager.__new__(TokenizerManager)
+manager.recv_from_detokenizer, manager.gracefully_exit = mock.Mock(), False
+manager.is_generation, manager.generate_request = True, mock.Mock()
+manager.last_receive_tstamp, manager.rid_to_state = 0, {}
+manager.__init__(args, mock.Mock())
+http_server.set_global_state(mock.Mock(tokenizer_manager=manager))
+asyncio.set_event_loop_policy(None)  # not uvloop, whose loop needs an LP clock
+client = TestClient(http_server.app, root_path="/prefix")
+for manager.server_status in (ServerStatus.Starting, ServerStatus.Up):
+    for key in ("", "Bearer k"):
+        reply = client.get("/prefix/health", headers={"Authorization": key})
+        print("health", reply.status_code, manager.generate_request.called)
+"""
+
+
+def test_health_answers_without_a_generation_under_a_root_path(tmp_path):
+    out = _under_a_run(tmp_path, HEALTH)
+    assert [x.split()[1:] for x in out if x.startswith("health")] == [
+        ["401", "False"],
+        ["503", "False"],
+        ["401", "False"],
+        ["200", "False"],
+    ]
+
+
 #: Resolves a server with each set of flags that only a gfx950 card serves, then
 #: asks as a scheduler does, whose process imports its modules before the plugins.
 GFX950 = """
@@ -652,13 +696,15 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     machine=MACHINE,
-    compiled=False,
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
     on a model whose one layer is a `layer`, served on the attention `backends`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        graph=NS(enable_torch_compile=compiled),
+        graph=NS(
+            cuda_graph_config=NS(decode=NS(backend="full")),
+            disable_cuda_graph_padding=False,
+        ),
     )
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
@@ -673,6 +719,7 @@ def _initialize(
     r.model_config = NS(num_hidden_layers=1, num_attention_layers=1, hidden_size=8)
     r.configure_kv_cache_dtype = lambda: setattr(r, "kv_cache_dtype", torch.bfloat16)
     r.initialize()
+    return r
 
 
 @pytest.mark.parametrize(
@@ -711,12 +758,35 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
 
 
-@pytest.mark.parametrize("compiled", [False, True])
-def test_the_runner_prices_a_compiled_serve_as_not_eager(runner, monkeypatch, compiled):
-    built = mock.Mock()
-    monkeypatch.setattr(runner, "build_backend", built)
-    _initialize(runner, monkeypatch, layer=MLA, mla=True, compiled=compiled)
-    assert built.call_args.args[1].eager is not compiled
+def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(
+    runner, monkeypatch
+):
+    rope = {"__module__": "sglang.srt.layers.rotary_embedding.rope_variant"}
+    rope = type("Phi3LongRoPEScaledRotaryEmbedding", (nn.Module,), rope)
+    rope.rotary_dim = 128
+
+    def build(run, d):
+        kernels = d.modules[0].kernels if d.eager else 1
+        return NS(price=lambda view: NS(seconds=kernels))
+
+    monkeypatch.setattr(runner, "build_backend", build)
+    sizes = [2, 3, 8], [2, 3]  # the graphs SGLang captures, and those it compiles
+    monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: sizes)
+    r = _initialize(runner, monkeypatch, layer=rope)
+    r.init_cuda_graphs()
+    worker = runner.Worker(enable_overlap=False, tokenizer=None)
+    worker.model_runner, priced = r, []
+    for rows in (1, 3, 8, 9):
+        r.rt, worker.last = NS(now=0.0, advance_to=priced.append), 0.0
+        worker.forward_batch_generation(
+            NS(
+                forward_mode=NS(is_decode=lambda: True),
+                seq_lens_cpu=[5] * rows,
+                reqs=[_req()] * rows,
+                return_logprob=False,
+            )
+        )
+    assert priced == [2, 3, 22, 22]
 
 
 @pytest.mark.parametrize(
@@ -909,7 +979,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     worker = runner.Worker(
         enable_overlap=False, tokenizer=tokenizer, model_config=config
     )
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4])
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4], compiled={})
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
         forward_mode=NS(is_decode=lambda: True),
@@ -963,7 +1033,7 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     rt, seconds = _lp(2.0), iter([0.25, 0.5, 0.0, 1.0])
     worker = runner.Worker(enable_overlap=True, tokenizer=None)
     backend = NS(price=lambda view: NS(seconds=next(seconds)))
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=())
+    worker.model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={})
     first = _launch(worker)
     assert rt.now == 2.0
     rt.now = 2.125  # host work the first step outlasts
@@ -1023,7 +1093,7 @@ def test_sglangs_overlap_loop_reads_each_result_at_its_steps_end(loop):
     worker = runner.Worker.__new__(runner.Worker)
     worker.enable_overlap = True
     backend = NS(price=lambda view: NS(seconds=1.0))
-    worker._model_runner = NS(rt=rt, backend=backend, graphs=())
+    worker._model_runner = NS(rt=rt, backend=backend, graphs=(), compiled={})
     s = mock.MagicMock(gracefully_exit=False, last_batch=None)
     s.pause_state.paused = False
     s.should_process_last_batch_early.return_value = False

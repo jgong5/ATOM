@@ -367,6 +367,8 @@ from __future__ import annotations
 import copy
 import functools
 import heapq
+import itertools
+import math
 from collections.abc import Mapping, Sequence
 
 from compass.cost import features as step_features
@@ -561,6 +563,7 @@ def attention_s(
     card: tuple[int, int, int],
     costs: tuple[float, ...],
     tiles: int = 0,
+    share: int = 1,
 ) -> float:
     """The seconds one launch of vLLM's prefill attention kernel takes over
     `prompts`, each request's (query tokens, cached tokens) in its launch's order,
@@ -573,28 +576,44 @@ def attention_s(
     in turn; a die starts its groups in order, each once a unit of its engine is free,
     so one that waits holds up those behind it. A group reads its prompt's cache, in
     turns of `TURN` tokens, and its own tiles up to the group's, none past the
-    prompt's end; one of a request of one token returns."""
-    launch, group, own, cached, past_end, returning = costs
+    prompt's end; one of a request of one token returns.
+
+    Each `share` heads read one KV head's cache, and a die's own cache holds the last
+    `held` tiles of it. A group that starts within them of the one before it on that
+    cache takes `cached` a tile, or until that one's end if it catches up with it. Any
+    other waits for memory, `alone` a tile more, and `first` more on the launch's first
+    read."""
+    launch, group, own, cached, past_end, returning, alone, first, held = costs
     dies, engines, units = card
-    held: list[float] = []
-    for tile in range(max(tiles, -(-max(q for q, _ in prompts) // TILE))):
-        row = [
-            (
-                (group + own * (tile + 1) if tile * TILE < query else past_end)
-                + cached * -(-cache // TURN) * TURN / TILE
-                if query > 1
-                else returning
-            )
-            for query, cache in prompts
-        ]
-        held += row * heads
+    grid = max(tiles, -(-max(q for q, _ in prompts) // TILE))
+    work = []
+    for tile in range(grid):
+        row = []
+        for query, cache in prompts:
+            inside = tile * TILE < query
+            begin, last = (group, own * (tile + 1)) if inside else (past_end, 0)
+            turns = -(-cache // TURN) * TURN / TILE
+            row.append((begin, turns, last) if query > 1 else (returning, 0, 0))
+        work += row * heads
+    caches = [(h // share, r) for h in range(heads) for r in range(len(prompts))] * grid
+    unread = math.inf, math.inf, cached + alone + first
     end = 0.0
     for die in range(dies):
         free, start = [[0.0] * units for _ in range(engines)], 0.0
-        for i, seconds in enumerate(held[die::dies]):
-            engine = free[i % engines]
+        reads = {}  # each cache's last read: its start, its end, its seconds a tile
+        groups = zip(itertools.cycle(free), caches[die::dies], work[die::dies])
+        for engine, cache, (begin, turns, last) in groups:
             start = max(start, engine[0])
-            heapq.heapreplace(engine, start + seconds)
+            read = begin = start + begin
+            if turns:
+                since, ahead, tile = reads.get(cache, unread)
+                # shortcut: a group's own tiles fill that cache too; count them when a long
+                # prompt over a short cache is priced off the card's time
+                if begin - since > held * (cached + alone):
+                    ahead, tile = math.inf, cached + alone
+                read = min(begin + turns * tile, max(begin + turns * cached, ahead))
+                reads[cache] = begin, read, tile
+            heapq.heapreplace(engine, read + last)
         end = max(end, *map(max, free))
     return launch + end
 
@@ -605,7 +624,10 @@ class Operators:
 
     `attention_s` states `COSTS`: a launch's own seconds, a work group's, one's for
     each of its own tiles and each cached tile it reads, one's past its prompt's end,
-    in place of the group's and its own tiles', and one's that returns at once.
+    in place of the group's and its own tiles', one's that returns at once, what a
+    cached tile takes more from memory, and more yet on the launch's first read, and
+    the tiles of a prompt's cache a die's cache holds. The last three are 0 in a law
+    fitted before they were told apart.
     `products_s` lists a layer's products' seconds at each row count from 1, and
     `step_products_s` those of all the products of a step without a prompt, launched
     back to back. `attention_timed` is `TIMED`: launches timed another way give other
@@ -616,6 +638,7 @@ class Operators:
     COSTS = (
         *("launch", "group", "own_tile", "cached_tile"),
         *("past_end_group", "returning_group"),
+        *("cached_tile_alone", "cached_tile_first", "held_tiles"),
     )
     #: How `attention_s`' launches were timed.
     TIMED = "over a KV cache of more than 2 GiB, each launch behind another kernel"
@@ -631,6 +654,8 @@ class Operators:
                 f"the operators' attention_timed is {timed!r}, not {self.TIMED!r}: time "
                 "them again with the engine's operators command, and fit the law on them"
             )
+        if set(costs) == {*self.COSTS[:6]}:
+            costs = dict.fromkeys(self.COSTS, 0.0) | costs
         if set(costs) != {*self.COSTS} or not (self.products and self.step_products):
             raise ValueError(
                 f"the operators state attention_s {sorted(costs)}, not "
@@ -655,7 +680,8 @@ class Operators:
             (r.query_tokens, r.context_tokens - r.query_tokens) for r in requests
         )
         launch = tuple(sorted(prompts, key=lambda prompt: prompt[0]))
-        attention = attention_s(launch, self.heads, self.card, self.costs)
+        share = self.heads // self.kv_heads
+        attention = attention_s(launch, self.heads, self.card, self.costs, share=share)
         return self.layers * attention, self.layers * self.products[rows - 1]
 
     def decode_counts(self, decode) -> tuple[float, ...]:
