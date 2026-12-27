@@ -340,6 +340,11 @@ class LPRuntime:
         self.on_stop = None
         self.stop_every = math.inf
         self.n_released = 0  # messages released so far (`next_event` under `stop_fn`)
+        # A KV-polling engine's loop and KV models (`run.skip_dry_polls`), each
+        # ``(until, skipped)``: the earliest instant a poll may find anything to
+        # do, were no message to come, and what the last poll passed would keep.
+        self.quiet: list = []
+        self.poll_s = math.inf  # the loop's KV poll interval
         self.trigger_chs = frozenset(
             c.name for c in table.channels_into(me)
             if not c.source.name.startswith("engine")
@@ -663,7 +668,41 @@ class LPRuntime:
         time, and calls `on_stop` there, and after a grant that released a
         message; it returns only where the call it stands for would: at `t`,
         the daemon deadline or a release.
+
+        A KV poll, at `idle` or a socket poll, one `poll_s` on, waits for the
+        first poll past every `quiet` instant (`_past_dry_polls`); the caller
+        is read from its frame, as `idle` is in `atom_digest`.
         """
+        poll = self.now + self.poll_s
+        if self.quiet and (t == poll or (t == math.inf and t_daemon == poll)):
+            import sys
+
+            polls = idle.__code__, WrappedSocket.poll.__code__, owner_poll.__code__
+            if sys._getframe(1).f_code in polls:
+                return self._past_dry_polls(t, t_daemon, poll)
+        return self._next_stops(t, t_daemon)
+
+    def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
+        """Wait from the KV poll at `poll` to the first poll past every `until`,
+        stepped as the loop steps them, each the last plus `poll_s`; then tell
+        each `skipped` the last poll the wait passed."""
+        step, until = self.poll_s, min(u(self.now) for u, _ in self.quiet)
+        tick = poll
+        while tick < until:
+            tick += step
+        G = self._next_stops(
+            tick if t == poll else t, tick if t_daemon == poll else t_daemon
+        )
+        last, p = None, poll
+        while p < tick and p < G < math.inf:
+            last, p = p, p + step
+        if last is not None:
+            for _, skipped in self.quiet:
+                skipped(last)
+        return G
+
+    def _next_stops(self, t: float, t_daemon: float) -> float:
+        """`next_event` with no poll passed."""
         if self.stop_fn is None:
             return self._next_event(t, t_daemon)
         while True:

@@ -1,0 +1,231 @@
+# SPDX-License-Identifier: MIT
+"""An idle engine's KV polls that can find nothing are passed (#6213).
+
+While KV work is pending, ATOM's loop polls it every `KV_IDLE_DRAIN_INTERVAL_S`
+and a simulated one asks the clock authority each time. A poll before the
+earliest instant its loop or a KV model can act on finds nothing, so the wait
+goes on to the first poll past it, stepped as the loop steps them. What it
+defends, each against every poll run:
+
+* **A transfer.** A real prefill `Scheduler` and its connector free a request's
+  blocks at the same poll, every poll's instant one of the loop's own.
+* **The loop.** ATOM's idle drain runs at the same passes, a metrics push off
+  the poll grid among them, and the metrics are pushed at the same instants.
+* **The Store.** A copy's next step on the stage stream is the shell's instant.
+* **What is no poll.** A sleep one interval long is not passed, nor is a poll
+  where a KV model cannot say when.
+"""
+
+import itertools
+import math
+from types import SimpleNamespace
+
+import pytest
+from aiter_stub import stubbed_aiter
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import stage_stream
+from compass.engines.atom.kv.mooncake_store import StoreShell
+from test_kv_remote_prefill import (  # noqa: F401  (the geometry fixture)
+    KV,
+    PEAKS,
+    SEND,
+    TABLE,
+    admitted,
+    connector,
+    geometry,
+    model_for,
+    prefilled,
+    runtime,
+    scheduler_with,
+)
+
+from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+
+with stubbed_aiter():
+    from atom.model_engine import engine_core
+    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as STEP
+
+_PAIRS = itertools.count()
+
+
+class Grants:
+    """The clock authority with one LP: each request is granted its target or
+    its daemon deadline, whichever is first, or `message`'s arrival before
+    both, releasing it once."""
+
+    def __init__(self, message=None):
+        self.asked, self.message = [], message
+
+    def send(self, request):
+        self.asked.append(request)
+
+    def recv(self):
+        _, t, _, t_daemon = self.asked[-1][:4]
+        G = min(t, t_daemon)
+        if self.message is not None and self.message[2] <= G:
+            ch, seq, a = self.message
+            self.message = None
+            return a, {ch: [(seq, a)]}
+        return G, {}
+
+
+# --- a transfer ---------------------------------------------------------------
+
+
+def _prefill_frees(geometry, monkeypatch, seq_factory, skip):
+    """A prefill whose decode asks for its write at ``SEND + L``, its loop
+    idle until the write is done: each poll's instant, the last its free."""
+    address = f"inproc://skip-dry-polls-{next(_PAIRS)}"
+    model, rt_p, rt_d = (
+        model_for(geometry, PEAKS[0]),
+        runtime("engine-P"),
+        runtime("engine-D"),
+    )
+    p = connector(rt_p, monkeypatch, model, kv_role="kv_producer", address=address)
+    d = connector(rt_d, monkeypatch, model, kv_role="kv_consumer", address=address)
+    pd = SimpleNamespace(
+        model=model, rt_p=rt_p, rt_d=rt_d, p=scheduler_with(p), d=scheduler_with(d)
+    )
+    (x,) = prefilled(pd, 1, 1.0)
+    admitted(pd, [x], seq_factory, SEND)
+    (sent,) = rt_d.send_log
+    rt_p.conn = Grants((KV, 0, sent[2]))
+    if skip:  # the loop's own next act a quarter second on, as a metrics push
+        rt_p.poll_s = STEP
+        rt_p.quiet = [
+            (p.quiet_until, p.skipped),
+            (lambda now: now + 0.25, lambda t: None),
+        ]
+    monkeypatch.setattr(clock, "_installed", rt_p)
+    polls = []
+    while x.id in pd.p.deferred_free_blocks:
+        clock.idle(lambda: rt_p.now + STEP)
+        pd.p._update_from_kv_xfer_finished(KVConnectorOutput())
+        polls.append(rt_p.now)
+    return polls
+
+
+def test_a_prefill_frees_its_blocks_at_the_same_poll(
+    geometry, monkeypatch, seq_factory
+):
+    every = _prefill_frees(geometry, monkeypatch, seq_factory, skip=False)
+    passed = _prefill_frees(geometry, monkeypatch, seq_factory, skip=True)
+
+    assert passed[-1] == every[-1]
+    assert set(passed) <= set(every), "a poll at an instant the loop never polls at"
+    assert len(passed) < len(every) / 20
+
+
+# --- the loop -----------------------------------------------------------------
+
+
+def _core(rt, pushes):
+    """What `skip_dry_polls` and ATOM's idle drain read of an engine with KV
+    work pending and nothing to run, its one KV model's write due at 0.0347."""
+    model = SimpleNamespace(quiet_until=lambda now: 0.0347, skipped=lambda t: None)
+    stats = SimpleNamespace(throughput_enabled=False, throughput_log_interval_steps=0)
+    return SimpleNamespace(
+        scheduler=SimpleNamespace(
+            kv_connector=model, waiting=[], running=[], engine_stats=stats
+        ),
+        utility_handler=SimpleNamespace(push_metrics=lambda: pushes.append(rt.now)),
+        kv_transfer_enabled=True,
+        _is_engine_held=lambda: False,
+        _next_idle_kv_drain=0.0,
+        _dispatch_idle_offload_work=lambda dispatch_new=True: None,
+        _poll_kv_transfer_progress=lambda: None,
+    )
+
+
+def _drive(monkeypatch, skip, end=0.04):
+    """ATOM's loop with nothing to run (`EngineCore.busy_loop`): the metrics
+    push, the idle point, the idle drain; each pass's instant and whether it
+    drained, and the pushes."""
+    rt, pushes = LPRuntime(LpId("engine-P"), TABLE, Grants()), []
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    monkeypatch.setattr(engine_core, "monotonic", lambda: rt.now)
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "0.0105")  # off the poll grid
+    core = _core(rt, pushes)
+    if skip:
+        compass_run.skip_dry_polls(core)
+        assert len(rt.quiet) == 2
+    passes, next_push = [], 0.0
+    while rt.now < end:
+        if rt.now >= next_push:
+            next_push = rt.now + 0.0105
+            core.utility_handler.push_metrics()
+        clock.idle(lambda: rt.now + STEP, next_push)
+        due = core._next_idle_kv_drain
+        engine_core.EngineCore._advance_idle_kv_transfer(core)
+        passes.append((rt.now, core._next_idle_kv_drain != due))
+    return passes, pushes
+
+
+def test_the_idle_drain_and_the_metrics_run_at_the_same_passes(monkeypatch):
+    every, every_pushes = _drive(monkeypatch, skip=False)
+    passed, pushes = _drive(monkeypatch, skip=True)
+
+    assert pushes == every_pushes and len(pushes) == 4
+    assert set(passed) <= set(every), "a pass the loop never makes, or drains differently"
+    assert {p for p in every if p[0] >= 0.0347} <= set(passed), "a poll missed from the due"
+    assert len(passed) < len(every) / 2
+
+
+# --- the Store ----------------------------------------------------------------
+
+
+def test_the_store_s_instant_is_a_copy_s_next_step_on_the_stage_stream():
+    copies = stage_stream.StreamCopies(
+        [{"load": 1, "save": 1}],
+        [stage_stream.StageTimeline()],
+        {"load": 0.0, "save": 0.0},
+    )
+    shell = object.__new__(StoreShell)
+    shell.__dict__.update(
+        _stage=copies, _held=None, _offered=[], counts={"late_notes": 0}
+    )
+    assert shell.quiet_until(1.0) == math.inf
+    copies.queue(stage_stream.Copy(0, "load", "r", 1.0, [(0.2, 0.01, 0.0)], 8))
+    assert shell.quiet_until(1.0) == pytest.approx(1.2)
+    copies.advance(1.2 - stage_stream.NOTE_MARGIN_S - 1e-9)  # the last poll before it
+    assert shell.quiet_until(1.0) == pytest.approx(1.2) and not copies.done()
+    shell._offered.append(None)
+    assert shell.quiet_until(1.0) == 1.0
+    shell.skipped(1.1)
+    assert shell._decided == 1.1 - stage_stream.NOTE_MARGIN_S
+
+
+# --- what is no poll ----------------------------------------------------------
+
+
+def test_a_sleep_one_poll_long_is_not_passed(monkeypatch):
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    rt.poll_s, rt.quiet = STEP, [(lambda now: 0.5, lambda t: None)]
+
+    clock.sleep(STEP, None)
+    clock.idle(lambda: rt.now + STEP)  # the pass made a clock call: no wait
+    clock.idle(lambda: rt.now + STEP)
+
+    first = STEP + STEP  # the poll the loop's next pass would ask, then on
+    while first < 0.5:
+        first += STEP
+    assert [r[1] for r in rt.conn.asked] == [STEP, first]
+
+
+def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = _core(rt, [])
+    core.scheduler.kv_connector = SimpleNamespace(
+        _connectors=[core.scheduler.kv_connector, object()]
+    )
+
+    compass_run.skip_dry_polls(core)
+
+    assert rt.quiet == [] and rt.poll_s == math.inf

@@ -751,6 +751,15 @@ class SimulatedKVConnector(KVConnectorBase):
         return set(), set()
 
 
+#: What a connector's KV poll settles on the clock alone (`quiet_until`): a
+#: report held back, a write request queued, a write served or waiting for the
+#: send pool, a chunked send, admission or allocation.
+CLOCK_WORK = (
+    "_snapshot _failed_snapshot _queued _jobs _pool_waiting _sends _notices "
+    "_reads _relay _undo _waiting _pins _early"
+).split()
+
+
 #: Set to N (opt-in; unset or 1: one poll behind), a decode connector reports a
 #: finished receive N polls after the first whose clock reached it
 #: (`SimulatedKVConnectorScheduler.process_completions`): MiniMax-M3.1's D ran a
@@ -2121,6 +2130,25 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or any(nic.busy() for nic in self._nics.values())
             or any(s.poll(0) for s in self._done_socks.values())
         )
+
+    def quiet_until(self, now: float) -> float:
+        """When a KV poll may first find anything to do here, were no message to
+        come (`LPRuntime.quiet`): a transfer or a failed receive's report due;
+        ``now`` while anything else waits on the clock (`CLOCK_WORK`), a NIC's
+        or LP fabric's writes, or a write request or notice released unread."""
+        unread = (self._socks if self.is_producer else self._done_socks).values()
+        if (
+            any(getattr(self, name) for name in CLOCK_WORK)
+            or any(self._held)
+            or self._fabric_mode is not None
+            or any(nic.busy() for nic in self._nics.values())
+            or any(s.poll(0) for s in unread)
+        ):
+            return now
+        return min((*self._due.values(), *self._failed.values()), default=math.inf)
+
+    def skipped(self, t: float) -> None:
+        """A KV poll passed at `t` would have kept nothing here."""
 
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------
 
