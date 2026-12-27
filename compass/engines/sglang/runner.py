@@ -51,6 +51,7 @@ from sglang.srt.model_loader.loader import _get_quantization_config, _initialize
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.runtime_context import (
     attention_backends,
+    get_disagg,
     get_exec,
     get_parallel,
     get_schedule,
@@ -267,12 +268,20 @@ class Runner(model_runner.ModelRunner):
             (prefill, decode),
             "gfx95" in self.machine.value("device.arch"),
         )
+        # A P/D decode server prefills nothing.
+        aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"
         for m in modules:
             row = sum(m.dims[2:4])
             if m.kind == "latent_attention" and "aiter" in m.backends and row != 576:
                 raise ValueError(
                     "attention backend aiter: its latent attention kernel takes only "
                     f"576-element rows, and this model's are {row}"
+                )
+            # Sarvam's: aiter raises on its rows, or runs a kernel of other widths on them.
+            if aiter and m.kind == "latent_attention" and len(m.dims) == 4:
+                raise ValueError(
+                    f"{type(self.model).__name__}: attention backend aiter has no "
+                    "kernel for its prefills; set --prefill-attention-backend triton"
                 )
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:

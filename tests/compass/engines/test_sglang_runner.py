@@ -680,7 +680,7 @@ MLA = type(
         "tp_k_head_num": 1,
     },
 )
-#: DeepSeek-V3's, of the rows aiter's latent kernel takes.
+#: DeepSeek-V3's and Sarvam's, of the rows aiter's latent kernel takes.
 WIDE = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
 
 
@@ -696,9 +696,11 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     machine=MACHINE,
+    side="null",
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`, served on the attention `backends`."""
+    on a model whose one layer is a `layer`, served on the attention `backends`
+    on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
         graph=NS(
@@ -708,6 +710,7 @@ def _initialize(
     )
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
+    monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=side))
     spec = {"step_roofline": True, "machine": machine} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
@@ -816,14 +819,38 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
     with pytest.raises(ValueError, match=refused):
         _initialize(runner, monkeypatch, layer=model, mla=True, backends=backends)
     built.assert_not_called()
-    _initialize(runner, monkeypatch, layer=WIDE, mla=True, backends=backends)
+    _initialize(runner, monkeypatch, layer=_two_attentions, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
     assert m.backends == backends
 
 
+@pytest.mark.parametrize("machine", [MACHINE, MI308X], ids=["gfx950", "gfx942"])
+def test_the_runner_refuses_sarvams_prefills_on_aiter(runner, monkeypatch, machine):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    on = {"layer": _sarvam, "mla": True, "machine": machine}
+    refused = "^Sequential: .* backend aiter .* --prefill-attention-backend triton$"
+    for decode, side in (("aiter", "null"), ("triton", "null"), ("aiter", "prefill")):
+        with pytest.raises(ValueError, match=refused):
+            _initialize(
+                runner, monkeypatch, backends=("aiter", decode), side=side, **on
+            )
+    built.assert_not_called()
+    # A decode server prefills nothing.
+    for prefill, side in (("triton", "null"), ("aiter", "decode")):
+        _initialize(runner, monkeypatch, backends=(prefill, "aiter"), side=side, **on)
+        [m] = built.call_args.args[1].modules
+        assert m.backends == (prefill, "aiter")
+
+
 def _two_attentions():
-    layer = nn.Module()
+    layer = _sarvam()
     layer.dispatch_attn_forward_method = None
+    return layer
+
+
+def _sarvam():
+    layer = nn.Module()
     layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
     layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
     return layer
