@@ -109,8 +109,12 @@ A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill` `breakable` or `full`
 except on a P/D decode server, `--disaggregation-decode-polling-interval` other than 1, DP
 attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_GRPC_PORT`,
-`--enable-two-batch-overlap` and the attention backend `fa3`, whose package SGLang's ROCm
-image lacks, and runs only with the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
+`--enable-two-batch-overlap`, a KV cache off the device (`--enable-hierarchical-cache`,
+`--enable-lmcache`, `--enable-flexkv`, `--enable-hisparse`,
+`--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
+or `--disaggregation-decode-retraction-backup host_pool`) and the attention backend
+`fa3`, whose package SGLang's ROCm image lacks, and runs only with the run file's
+`on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
@@ -129,7 +133,7 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
-LongRoPE's rotary embedding costs a launch floor a kernel, or one if torch-compiled.
+LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
 on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and

@@ -328,8 +328,10 @@ real serve and +13.2% on a second. They are not accepted until
 the comparison leaves untested:
 
 - 8.7% of the recording's free one-request steps launch slowly, in over 26 ms, against 1.4% and
-  2.1% of the real serves' steps. The cause is open in
-  [#6190](https://github.com/jgong5/ATOM/issues/6190).
+  2.1% of the real serves' steps. The recorder held every third step, and the host launched each
+  free step straight from its wait for the held one, which makes a launch more often slow
+  ([#6190](https://github.com/jgong5/ATOM/issues/6190)). The recorder now leaves a step between
+  the two. The laws here were fitted to a record made before that.
 - With the tokenizer charged, the first real serve still spends 0.39 s of TTFT and 0.40 s of
   decode outside steps, over seven turns, that the simulated one does not. The second spends
   0.25 s and 0.26 s. The cause is open in [#6225](https://github.com/jgong5/ATOM/issues/6225).

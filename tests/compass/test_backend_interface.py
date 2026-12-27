@@ -6,7 +6,8 @@ rather than the scheduled batch object, and the value of that choice is only
 real if the package stays free of engine imports. So it is asserted by reading
 the sources rather than trusted: a package that imports the engine is testable
 only where the engine imports, which on this project means a machine with a
-driver, which is where a cheap test stops being run.
+driver or a process with a declared arch (`drive.on_arch.declare`), which is
+where a cheap test stops being run.
 
 The scan reads every module the package held before it moved into the
 layered `compass/` package, each at its new place, except those now under
