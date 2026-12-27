@@ -797,6 +797,8 @@ def run_launch(rt, stage, reply) -> None:
     priced = stage._workers.call_func("compass_relaunch", ran, steps, wait_out=True)
     for name, value in priced.items():
         setattr(reply, name, value)
+    # The clock can be past its exit: a call decided since the last stop may end the
+    # launch sooner than that stop projected.
     reply.predicted_s = max(0.0, called + reply.predicted_s - rt.now)
     stage._serial_tl.amend(*window_of(reply))
     launch[1], stage._stop_at = t, None

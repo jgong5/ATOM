@@ -353,17 +353,24 @@ def launching(monkeypatch, law, arrivals):
     hooks = [st.serial_priced, connector._launch_priced]
     monkeypatch.setattr(stage_stream, "PRICE_HOOKS", hooks)
     r = priced_by(law, lambda: rt.now)
-    workers = SimpleNamespace(call_func=lambda f, *a, wait_out: getattr(r, f)(*a))
+
+    def call_func(name, *args, wait_out):
+        fields = getattr(r, name)(*args)
+        st.again = rt.now, fields["predicted_s"]
+        return fields
 
     def forward(batch):
-        tasks = connector.pd_tasks(rt.now)
-        known = connector.launch_called(rt.now, workers)
+        at, tasks = rt.now, connector.pd_tasks(rt.now)
+        known = connector.launch_called(at, SimpleNamespace(call_func=call_func))
         reply = r.forward(
             called(batch, compass_pd_tasks=tasks, compass_launch_run=known)
         )
         st.launch = reply.launch_run
         stage_stream.on_reply(reply)
         rt.advance_to(rt.now + reply.predicted_s)
+        # It leaves its last price after its call, if the clock is not past that.
+        ran_to, again = st.again
+        assert rt.now == pytest.approx(max(ran_to, at + again), abs=1e-9)
         return reply
 
     return st, rt, forward
