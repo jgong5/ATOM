@@ -154,6 +154,7 @@ def sgl(monkeypatch, tmp_path):
             pp_size=1,
             dcp_size=1,
             attn_cp_size=1,
+            moe_dense_tp_size=None,
             enable_layernorm_sp=False,
             attn_dp_size=1,
             attn_dp_enabled=False,
@@ -825,6 +826,7 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
     [
         (PD, {}, []),
         (PD, {"disaggregation_mode": "decode"}, []),
+        (PD, {"moe_dense_tp_size": 1}, []),
         (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
         (
             PD | LOADS,
@@ -878,6 +880,8 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
         ({}, {"pp_size": 2}, "--pp-size 2:"),
         ({}, {"dcp_size": 2}, "--dcp-size 2:"),
         ({}, {"attn_cp_size": 2}, "--attn-cp-size 2:"),
+        ({}, {"tp_size": 2, "moe_dense_tp_size": 1}, "--moe-dense-tp-size 1:"),
+        ({}, {"tp_size": 2, "moe_dense_tp_size": 2}, "--moe-dense-tp-size 2:"),
         ({}, {"nnodes": 2}, "--nnodes 2:"),
         ({}, {"enable_layernorm_sp": True}, "--enable-layernorm-sp True:"),
         ({}, {"tokenizer_worker_num": 2}, "--tokenizer-worker-num 2:"),

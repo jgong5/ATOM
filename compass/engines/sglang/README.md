@@ -106,6 +106,8 @@ has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does n
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--tokenizer-worker-num`, `--detokenizer-worker-num`, `--nnodes`, `--dcp-size`,
 `--attn-cp-size`, `--scheduler-recv-interval` or `--pp-size` above 1, `--enable-layernorm-sp`,
+`--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill breakable` on Triton
+for a model with DeepSeek's two attentions a layer,
 `--disaggregation-decode-polling-interval` other than 1, DP attention, speculative
 decoding, `SGLANG_RUST_SERVER`, `--enable-two-batch-overlap` and the attention backend
 `fa3`, whose package SGLang's ROCm image lacks, and runs only with

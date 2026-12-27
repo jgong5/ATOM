@@ -329,12 +329,15 @@ def check_server(run: dict, server_args) -> None:
     detokenizers = get_serving().detokenizer_worker_num
     receives = get_schedule().scheduler_recv_interval
     polls = get_disagg().disaggregation_decode_polling_interval
+    # 1 lays dense layers out by rows; the TP size pads each batch to a multiple of it.
+    dense = p.moe_dense_tp_size
     # The last two count passes, and an idle scheduler makes none until an event.
     for flag, value, on in (
         ("--nnodes", p.nnodes, p.nnodes != 1),
         ("--pp-size", p.pp_size, p.pp_size != 1),
         ("--dcp-size", p.dcp_size, p.dcp_size != 1),
         ("--attn-cp-size", p.attn_cp_size, p.attn_cp_size != 1),
+        ("--moe-dense-tp-size", dense, p.tp_size > 1 and dense is not None),
         ("--enable-layernorm-sp", p.enable_layernorm_sp, p.enable_layernorm_sp),
         ("--attn-dp-size", p.attn_dp_size, p.attn_dp_enabled),
         ("--speculative-algorithm", drafter, drafter is not None),
@@ -347,8 +350,9 @@ def check_server(run: dict, server_args) -> None:
             raise ValueError(
                 f"{flag} {value}: the SGLang adapter simulates TP and DP on one node "
                 "over one pipeline stage, with no attention DP, context or sequence "
-                "parallelism and no drafter, a scheduler that receives and polls on "
-                "every pass, and one tokenizer and one detokenizer process"
+                "parallelism, no TP size of its own for dense layers and no drafter, a "
+                "scheduler that receives and polls on every pass, and one tokenizer and "
+                "one detokenizer process"
             )
     if moved := environment(envs):
         raise ValueError(
