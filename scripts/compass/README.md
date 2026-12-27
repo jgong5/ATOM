@@ -1223,7 +1223,8 @@ c=1, 4 and 16 three each over traces 0 to 255 for 3600 s at ATOM 82df6c583
 spans bodies of 1,547 to 971,174 bytes. The decode side renders no chat template, so its requests
 are timed from the app call to the engine send ([#3229](https://github.com/jgong5/ATOM/issues/3229)),
 and its term spans the relayed bodies, which carry the prompt's ids, of 3,593 to 2,195,990 bytes. A
-body outside its side's range is refused and charged nothing.
+body outside its side's range is charged by the term all the same and listed under the run
+summary's `extrapolated_intakes` ([Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)).
 
 `scripts/compass/laws/deepseek-v4-pro-tp8-mtp3-mi355x-crs005-{prefill,decode}.json.xz` and
 `deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-{prefill,decode}.json.xz` hold host laws alone, one per
@@ -1247,7 +1248,8 @@ the cell's nine graded rounds, c=1, 4 and 16 three each over traces 0 to 255 for
 2753926ba, whose decode sides ran on crsuse2-m2m-v3-004 or -034 in place of -013, the same EPYC
 9575F host CPU the laws' key states ([refit](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7231351386)). The
 prefill side's spans bodies of 1,547 to 971,174 bytes and the decode side's relayed bodies of
-3,593 to 2,195,990, in both cells; a body outside its side's range is refused and charged nothing.
+3,593 to 2,195,990, in both cells; a body outside its side's range is charged by the term and
+listed under `extrapolated_intakes`, as the TP8 laws' is.
 
 `scripts/compass/laws/deepseek-v4.1-flash-tp4-dspark5-mi455-a0.json.xz` is DeepSeek-V4.1-Flash's
 law for cell B of [#2138](https://github.com/jgong5/ATOM/issues/2138), TP4 with the routed
@@ -1741,8 +1743,9 @@ list, Runs and Grading steps, with these differences:
   host terms with no step linear law: the op-level backend prices every device step. Each
   side's `http_intake` spans the bodies the cell's real rounds over traces 0 to 255 sent
   (above). A simulated relayed body runs 50 to 54 bytes over the real one, so a decode-side
-  intake above 2,195,990 bytes stays refused, and `validate` grades no run that refused one
-  ([#3919](https://github.com/jgong5/ATOM/issues/3919)).
+  intake can lie above 2,195,990 bytes ([#3919](https://github.com/jgong5/ATOM/issues/3919)):
+  it is charged by the term and listed under `extrapolated_intakes`, not refused
+  ([Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)).
 
 ### The MTP cells under the op-level backend
 
