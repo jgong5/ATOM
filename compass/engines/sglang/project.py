@@ -36,8 +36,9 @@ def batch_view(batch, graphs=(), padded=True) -> BatchView:
     a smaller batch runs in one."""
     if batch.forward_mode.is_decode():
         rows = tuple(RequestShape(1, int(n), decode=True) for n in batch.seq_lens_cpu)
-        size = next((n for n in graphs if n >= len(rows)), None)
-        size = size if padded or size == len(rows) else None
+        size = next(
+            (n for n in graphs if n == len(rows) or padded and n > len(rows)), None
+        )
         return BatchView(
             rows,
             graph_rows=size,
