@@ -646,13 +646,17 @@ def _initialize(
     machine=MACHINE,
     graph="disabled",
     role="null",
+    compiled=False,
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
     on a model whose one layer is a `layer`, served on the attention `backends`
     with the prefill graph `graph`, by a server of the disaggregation `role`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        graph=NS(cuda_graph_config=NS(prefill=NS(backend=graph))),
+        graph=NS(
+            cuda_graph_config=NS(prefill=NS(backend=graph)),
+            enable_torch_compile=compiled,
+        ),
     )
     monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=role))
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
@@ -704,6 +708,14 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
     for on, backends in ((False, ("triton", "triton")), (True, ("unified", "triton"))):
         _initialize(runner, monkeypatch, layer=MLA, mla=True, deterministic=on)
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
+
+
+@pytest.mark.parametrize("compiled", [False, True])
+def test_the_runner_prices_a_compiled_serve_as_not_eager(runner, monkeypatch, compiled):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    _initialize(runner, monkeypatch, layer=MLA, mla=True, compiled=compiled)
+    assert built.call_args.args[1].eager is not compiled
 
 
 @pytest.mark.parametrize(
