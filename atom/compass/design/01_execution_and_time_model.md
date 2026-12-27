@@ -498,7 +498,8 @@ constraints.
    loop; a DP group's LP has one per rank (below). Only the owner calls TAR/NER (below); every other thread is transport (receives into a
    queue, or relays sends the owner registered) or a handler running on a message the
    owner released. Activities that overlap in simulated time and each have a duration
-   are either events on the owner's timer list or separate LPs.
+   are either events on the owner's timer list or separate LPs. Under D3.8's key a prefill
+   pipeline's LP has one owner per stage, one at a time by its turn: a stated departure.
 3. **LPs interact only through timestamped channels.** A cross-process shared-memory or
    collective interaction is out of model if it touches only replaced code or hardware
    scheduling; otherwise it is a channel with lookahead > 0, or its two sides are one LP.
@@ -2030,12 +2031,18 @@ parallelism each way. A client metric that moves points at decision 8 first.
 
 **Status:** designed 2026-12-27 for [#6212](https://github.com/jgong5/ATOM/issues/6212), under
 the run-file key `pp_one_process` (`13`), off by default. Design only: no code until the owner
-and jgong5 have read it. It departs from D1 (no process removed) for one key. #6212 asked
+and jgong5 have read it. Under one key it departs from three rules: D1 (no process removed);
+D3's partition rule 2 (one clock owner per LP process), as four stage loops own one LP's
+clock in turn (decision 3); and `15` D91 and D93 (an engine is one LP per PP stage), as a
+pipeline is one LP. The owner's and jgong5's read settles all three; decisions 6 and 7 hold
+every run to the owner's conditions. #6212 asked
 whether a simulated prefill pipeline may run its stages as one LP in one process, each
 stage keeping ATOM's own engine code, though ATOM runs them as processes; the owner ruled on
 2026-12-27, as #6212's body carries, that it may be tried if it keeps the simulation causal
 (no LP receives an event earlier than its own clock) and deterministic (two runs of one input
-byte-identical, one of them under other CPU load). Decisions 6 and 7 state how.
+byte-identical, one of them under other CPU load). Decisions 6 and 7 state how. Whether it is
+worth building is `low` (*Low confidence*), and what to build first is the owner's: a ruling
+request on #6212.
 
 ### Problem
 
@@ -2078,6 +2085,28 @@ event at `a` (`(arrival, channel, seq)`), as stage 2's own grant would have.
 None of #4921's five control cells runs a pipeline (`EngineCore.run_engine` builds
 `PPEngineCoreProc` only above pipeline width 1), so the key reaches none of them.
 
+**Start and stop.** Decision 8 walked from frontend-P's `CoreManager` to its end:
+
+```text
+start  CoreManager.__init__ launches every engine, then starts them, in stage order
+  launch_engine_core(stage k), k = 0..3 -> the patch: stand-in k keeps stage k's arguments
+  stand-in 0 .start()                   -> spawn one process with all four stages' arguments
+  stand-in 1..3 .start()                -> nothing: that process holds them
+one process, main thread: _setup_engine_process once, as engine-P-pp: title, orphan reaping
+  (against the frontend's thread, as a stage process now), GC; SIGINT ignored;
+  SIGTERM -> every stage's own handler slot
+  thread pp<k>: EngineCore.run_engine(config k), each as a stage process runs it now
+    signal.signal from init_exit_handler, Compass's READY or engine_loop -> slot k, last wins
+    AsyncIOProcManager spawns stage k's workers from thread pp<k>, its NOW file under a lock
+    READY to the frontend
+stop   the +inf grant to the LP returns in every stage's waiting call; the turn orders nothing
+  CoreManager.close: SHUTDOWN to each stage -> pp<k>'s loop ends -> engine.exit() joins
+    its workers -> thread pp<k> returns
+  main thread: all four returned -> exit 0
+  past the deadline: a stand-in's .terminate() -> SIGTERM -> every stage's slot -> exit
+  a stage thread raises -> main thread runs every stage's slot -> exit 1, as a stage process
+```
+
 **A defect: a message into a stage below its clock.** An in-process release finds an arrival
 below the receiving stage's last release: the straggler check aborts the run, as D1's
 detector (1) does at the authority's boundary.
@@ -2091,8 +2120,11 @@ do too.
 1. **One LP for the pipeline, its stages kept by name.** The four engine cores are one LP,
    `<engine>-pp`; each stage keeps its own LP name for its channels and its step-table rows,
    and the authority maps the stage names to the one LP. Basis: principle, D3's partition
-   rule 2 (activities that overlap in simulated time with durations are events on one
-   owner's list or separate LPs); code, `topology.py::_pipeline`. Rejected: the stage LPs
+   principle (as few LPs as its rules allow) and its rule 3 (the stages still meet only
+   through stamped channels, decision 4); code, `topology.py::_pipeline`. It departs from
+   rule 2, one clock owner per LP process, as four stage loops own the LP's clock in turn
+   (decision 3), and from `15` D91 and D93, whose engine counts one LP per stage; the owner's
+   and jgong5's read settles both (Status). Rejected: the stage LPs
    kept under a pipeline-local authority (D3.1's node CA): every stage call is still served,
    in process, so only its socket goes, at the cost of D3.1's two-level protocol.
 2. **One stage runs at a time.** Each stage's engine core runs as ATOM runs it, on its own
@@ -2149,41 +2181,93 @@ do too.
    already total (D3.4). No wall race picks the next stage. The checks: decision 5's
    identity at one tree, and two runs with the key byte-identical, one of them untimed beside
    other CPU load.
-8. **One process, started by one patch.** A Compass bootstrap patch on
-   `engine_core_mgr.py::launch_engine_core`, applied only when Compass runs and the key is
-   on: stage 0's launch returns one process that runs every stage's
-   `EngineCore.run_engine` on its own thread; the other stages' launches return a stand-in
-   whose start, join and terminate follow it. Each stage's workers stay its own processes.
-   Compass-off and key-off runs are byte-identical. Basis: the overlay's project rule (few
-   ATOM hook points); principle 1. Rejected: an in-process mode in ATOM's `CoreManager`,
-   D1's option A.
+8. **One process, started and stopped by one patch** (the scenario *Start and stop*). A
+   Compass bootstrap patch on `engine_core_mgr.py::launch_engine_core`, applied only when
+   Compass runs and the key is on, gives each stage a stand-in that keeps its arguments.
+   `CoreManager.__init__` launches every engine before it starts one, so the first
+   stand-in's `start` spawns one process with every stage's; the others start nothing.
+   Every stand-in's `join`, `is_alive`, `terminate`, `kill` and `close` act on that process,
+   which `CoreManager.close` and `is_healthy` read. Its main thread does
+   `EngineCore._setup_engine_process`'s work once, as the pipeline (a stage thread only names
+   its stage, decision 9), then runs each stage's `EngineCore.run_engine` on a thread of its
+   own and joins them. Each stage's workers stay its own processes. Compass-off and key-off
+   runs are byte-identical.
+   - **Signals.** `signal.signal` raises ValueError off the main thread, and a stage reaches
+     it three ways: `atom/utils/__init__.py::init_exit_handler`, from `EngineCore.__init__`
+     and `AsyncIOProcManager.__init__`; and Compass's `run._ignoring_sigterm_from_ready` and
+     `run.engine_loop`, which set ATOM's handler aside from READY until the engine hands in.
+     On a stage thread the patch makes `signal.signal` set and return that stage's slot, the
+     last set winning as in a process of its own. The main thread's one SIGTERM handler runs
+     each stage's slot, and SIGINT stays ignored. None of the three callers changes.
+   - **Orphan reaping.** `enable_orphan_reaping` arms `PR_SET_PDEATHSIG`, which fires when
+     the creating thread exits. The process arms it once on its main thread, against the
+     frontend's thread, as a stage process does now. A stage's workers are spawned from its
+     thread and die with it. Its thread returns only after `engine.exit()` has joined them
+     (`run_engine`'s `finally`); one that raises takes them down as a stage process's exit
+     does. The main thread then runs every stage's slot and exits 1, as that process would.
+   Basis: the overlay's project rule (few ATOM hook points); principle 1; code, the callers
+   above. Rejected: an in-process mode in ATOM's `CoreManager`, D1's option A; and patching
+   ATOM's two callers of `init_exit_handler`, which leaves Compass's own two.
 9. **What the stages share is bound per stage or refused.** Compass's runtime becomes per
-   thread under the key (`compass/core/runtime.py::installed`, which `time_shim` and
-   `zmq_shim` read), inherited by the threads a stage starts. ATOM's process globals on the
-   engine path each hold one value for every stage, are bound per stage by the same patch,
-   or are refused at start: `config.py::_current_atom_config`,
-   `forward_context.py::get_kvconnector`'s scheduler-side global, `scheduler.py`'s
-   `_MAX_PENDING_OFFLOAD`, `observability/tracing.py`'s provider. Decision 5's identity
-   checks the audit; review does not. Rejected: trusting the stages share
-   nothing: a shared global moves a time and says nothing.
-10. **The key.** `pp_one_process`, `false` by default, in the run file, so per deployment.
-    Refused by name without a prefill pipeline, with `decode_lead` (it declares reactions on
-    each stage LP, `topology.mark_decode_lead`), and on a real run. It goes on for a
-    deployment only once that deployment's own timed pair, on against off, is faster by more
-    than its line. Basis: code, the run-file keys `decode_lead` and `store_paired`
-    (`compass/engines/atom/run/__init__.py`); principle, two-way doors; `13` D79 (no
-    environment level). Rejected: an environment switch beside `COMPASS_PP_QUIET`: the key
-    changes the run's LP set.
+   thread under the key (`compass/core/runtime.py::installed`, which `time_shim`,
+   `zmq_shim`, `datetime_shim` and `loop` read): a stage thread, and each thread it starts,
+   reads its stage's view of the one LP. Everything below holds one value a process today;
+   under the key the patch binds it per stage, unless said otherwise:
+   - set on the runtime by a stage's install: `pp_send.install`'s `holds_work` and
+     `_quiet_polls`' `floor_fn`; `connector._hook_stops`'s `stop_fn`, `on_stop` and
+     `stop_every`; `run._end_steps_at_a_stop`'s `receive`. Each goes on the stage's view;
+   - Compass's module state: `kv/stage_stream.py`'s `_NOTES`, `_HELD`, `_READ`, `_SENT`,
+     `_WINDOWS_OUT`, `_PRICED` and `PRICE_HOOKS`; `kv/connector.py`'s `_CONSUMERS`,
+     `_CHUNKED`, `_SERVING`, `DEVICE_WATCHERS` and `_PRICE_HOOKED`, each told of every
+     forward any engine in the process returns (`connector.forward_returned`);
+     `kv/mooncake_store.py::_ANSWERED_AT`; `run`'s `_member` and `_sigterm_at_ready`;
+   - the environment a stage's workers start with: `run.NOW_ENV`, its clock file, which
+     `run.engine` sets around the engine's construction. Each stage spawns its workers
+     under one lock, with its own value;
+   - ATOM's, each one value for every stage, bound per stage or refused at start:
+     `config.py::_current_atom_config`, `forward_context.py::get_kvconnector`'s
+     scheduler-side global, `scheduler.py`'s `_MAX_PENDING_OFFLOAD`,
+     `observability/tracing.py`'s provider, `EngineCore._process_name`.
+   What every stage sets alike stays one: `hooks.install`'s module hooks and
+   `mooncake_store.substitute`'s registry entries. A test in the code task lists every
+   module-level container and `global` under `compass/engines/atom/` and fails on one this
+   list neither binds nor names as one a process; decision 5's identity checks ATOM's side.
+   Rejected: trusting the stages share nothing: a shared global moves a time and says
+   nothing (`forward_returned` would tell each stage of every stage's forward).
+10. **The key.** `pp_one_process`, `false` by default, per run (decision 5). A bundle leaves a
+    per-run key out (`drive/bundle.py::LEFT_OUT`) and its replay takes it from the user
+    (`bundle.DEPLOY_USERS`). So a deployment that turns it on records that in `13`'s row of
+    the key, with its timed pair, and whatever runs that deployment passes
+    `--pp-one-process` (`drive/runfile.py`). It goes on for a deployment only once that
+    deployment's own timed pair, on against off, is faster by more than its line. Refused by
+    name without a prefill pipeline and on a real run. Also refused with `decode_lead` and
+    with [#6216](https://github.com/jgong5/ATOM/issues/6216)'s P-to-D declarations: both
+    follow `topology.mark_decode_lead`, which marks every `engine-P*` LP, stages included,
+    and under the key the stages are no LPs. Composing them would chain the stages'
+    reactions through the in-LP lookaheads: a design of its own, if both prove faster. So
+    #6216's projection stacks on *Projection*'s `before` column (1.88 and 1.74 with every
+    fix), not on `route.py`'s bound (2.03, 1.90), which takes out every pipeline call. Basis: code, the run-file keys
+    `decode_lead` and `store_paired` (`compass/engines/atom/run/__init__.py`), `LEFT_OUT`;
+    principle, two-way doors; `13` D79 (no environment level). Rejected: an environment
+    switch beside `COMPASS_PP_QUIET`: the key changes the run's LP set.
 11. **The GIL and the turn (the guard).** Between stage loops the GIL waits nothing, as one
     runs at a time; what remains is helper threads (each stage's input and output threads,
     its workers' reply readers) waking while a stage holds it. The price moves to the turn:
     a stage waits while another works, where four processes ran them side by side. From
     #5855's traces, the pipeline LPs' on-path LP work had other pipeline LPs working beside
     it for 16.9 s (c128) and 17.5 s (c160) of a profiling phase without idle polls, and 94.3 s
-    and 42.1 s with them. That is the first-order cost of the turn at four stages, about
-    proportional to how often stages work together; the code task measures, per stage, the
-    turn's wait and the GIL's (from the turn's hand-off to the stage thread running) on K2P
-    and GLM-5.2's PP4 cell, and a deployment's key stays off where they eat its saving.
+    and 42.1 s with them. That is the first-order cost of the turn at four stages.
+    **By stage count.** That cost sums, over each on-path stage hop, the other stages' work
+    inside it: at c128 the head's hops had 5.5 s of it, stages 1 to 3 2.3, 3.4 and 5.7 s.
+    With each stage working as K2P's do, it scales with the other stages' count, n - 1:
+    at three stages about two thirds of the four-stage figure (11 s at c128, 12 s at c160),
+    at two about a third (6 s at both). The saving shrinks with the count too, with fewer
+    stage calls to merge and n - 1 hand-offs, so at first order the count does not move the
+    verdict below. The GIL's wait grows with the helper threads that can wake while a stage
+    holds it, so with n - 1 as well. GLM-5.2's PP3 cell has no traces; these are
+    expectations, which the code task measures. Per stage, the turn's wait and the GIL's
+    (from the turn's hand-off to the stage thread running) on K2P and GLM-5.2's PP4 and
+    PP3 cells; a deployment's key stays off where they eat its saving.
 12. **After the idle-poll fix.** The code task depends on
     [#6213](https://github.com/jgong5/ATOM/issues/6213). Without it the stages' 1 ms polls
     stay LP work in one process and take turns with the head's: projected a loss below.
@@ -2243,15 +2327,26 @@ fix one process gains about what its turn costs, 1.88 to 1.88-1.94 at c128 and 1
 ### Simpler alternative
 
 Keep four processes and move only the `pp_data` and `pp_ack` frames between the stage loops,
-in place of the workers' PP CPU group: the hand-off bucket, 3.8 to 12.1 s a phase, about half
-of the estimate with the idle-poll fix, with no turn. It fails #6212's goal (the other hand-offs
-still cross a socket and the authority), and it is the cheaper measurement of the same
-saving: an open question for the owner and jgong5.
+in place of the workers' PP CPU group: it saves the hand-off bucket and adds no turn. At first
+order it is ahead. In a profiling phase with the idle-poll fix it saves 7.0 s (c128) and
+12.1 s (c160), where one process's estimate less its turn nets 14.3 - 16.9 = -2.6 s and
+19.6 - 17.5 = +2.1 s; both are upper bounds, the bucket holding the worker's
+`pp_recv_posted`. It fails #6212's goal, one process: the other hand-offs still cross a socket
+and the authority. Whether to build it first, instead of one process, or neither, is what to
+build, so it is the owner's: the ruling request on #6212.
 
 ### Low confidence
 
-None among the decisions. The projection's limits are stated beside it; the prototype the owner
-allowed measures them.
+- **Whether one process is worth building** (decisions 2, 3 and 11, and the projection's
+  verdict): `low`. Its estimate less turn moves 1.88 to 1.88 at c128 and 1.74 to 1.75 at
+  c160, a gain no timed pair could tell from its line. That estimate is itself an upper
+  bound: `C` ignores an outside LP's term below `G + C`, the hand-off bucket keeps
+  `pp_recv_posted`, and nothing prices the turn's own thread hand-off, the cost decision 3
+  holds against an owner thread. The prototype the 12-27 ruling allows settles it: on K2P
+  c128 and c160 with the idle-poll fix, per stage, the turn's wait, the GIL's wait from the
+  turn's hand-off to the stage thread running, and the count of hand-offs, against the
+  estimate's saving; then the timed pair. Whether to spend it is in the ruling request on
+  #6212.
 
 ### Dependencies
 
@@ -2268,30 +2363,38 @@ No sync issue: ROCm/ATOM has no in-process pipeline either; the clock is Compass
 
 ### Summary
 
-The deliverable: a prefill pipeline's stages as one LP in one process under `pp_one_process`,
-built first as the prototype the owner allowed, on a branch, after #6213 lands. Out of scope:
-a pipeline at DP above 1, `decode_lead` under the key, a pipeline-local authority, ATOM's PP
-sockets, `StageSends`' pricing. One code task:
+The deliverable, if the owner's ruling on #6212 keeps it: a prefill pipeline's stages as one
+LP in one process under `pp_one_process`, built first as the prototype the owner allowed, on a
+branch, after #6213 lands. Out of scope: a pipeline at DP above 1, `decode_lead` and #6216's
+declarations under the key, a pipeline-local authority, ATOM's PP sockets, `StageSends`'
+pricing. One code task:
 
 - `compass/core/runtime.py`: the turn, the stage views and their in-LP releases with the
   straggler check, the runtime per thread.
 - `compass/core/clock/authority.py`, `channels.py`: one LP for the stage names, the stages'
   rows recorded under their names, no inter-stage channel at the authority.
 - `compass/engines/atom/topology.py`: the pipeline LP's table; the key's refusals.
-- `compass/engines/atom/run/__init__.py`: the key and the bootstrap patch on
-  `launch_engine_core`, the per-stage binding of decision 9.
-- `compass/engines/atom/runner/pp_send.py`: frames handed between `StageSends` in the process.
-- `compass/core/runfile.py`: `PER_RUN`. `tests/compass/`: an in-LP straggler refused; a stage
-  global left unbound refused at start; the key's refusals; on a two-stage fake pipeline, the
-  step table with the key equal to the one without.
+- `compass/engines/atom/run/__init__.py`: the key; the bootstrap patch on
+  `launch_engine_core`, its stand-ins and the stages' signal slots (decision 8); `_member`,
+  `_sigterm_at_ready` and `NOW_ENV`'s spawn lock per stage (decision 9).
+- `compass/engines/atom/kv/stage_stream.py`, `kv/connector.py`, `kv/mooncake_store.py`: their
+  module state per stage (decision 9).
+- `compass/engines/atom/runner/pp_send.py`: frames handed between `StageSends` in the process;
+  `holds_work` and `floor_fn` on the stage's view.
+- `compass/core/runfile.py`: `PER_RUN`. `compass/engines/atom/drive/runfile.py`:
+  `--pp-one-process`.
+- `tests/compass/`: an in-LP straggler refused; a stage global left unbound refused at start;
+  decision 9's listing of module state; the key's refusals; a two-stage fake pipeline started
+  and stopped, a stage that raises included, and its step table with the key equal to the one
+  without.
 
 Acceptance:
 - K2P c128: step table and client records byte-identical with the key and without at one
   tree; two runs with the key byte-identical, one of them untimed beside other CPU load;
   `DetectorState.stragglers` 0 in every run.
   GLM-5.2's PP4 cell the same; its PP3 cell runs (it has only a step roofline law).
-- The turn's and the GIL's waits per stage on K2P and GLM-5.2's PP4 cell, beside the
-  estimate's saving.
+- The turn's and the GIL's waits per stage, with the count of turn hand-offs, on K2P and
+  GLM-5.2's PP4 and PP3 cells, beside the estimate's saving.
 - K2P c128 and c160 and GLM-5.2's PP4 cell timed with the key against without, base and head
   alternating; the key goes on for a deployment only where it is faster by more than its
   line. #4921's five cells no slower than their line, the protocol in
@@ -4764,7 +4867,7 @@ Ordered by how much they could cost.
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
 | D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
-| D3.8 | Under the key `pp_one_process`, off by default and per run, a prefill pipeline's stage engine cores run in one process as one LP, one stage at a time by `(time, stage index)`, each kept by name in the step table; the channels between stages are released in the LP with their stamps and the straggler check; one Compass patch on `launch_engine_core` starts the process; after the idle-poll fix only, and on for a deployment only where its timed pair is faster | 2026-12-27 (#6212) |
+| D3.8 | Under the key `pp_one_process`, off by default and per run, a prefill pipeline's stage engine cores run in one process as one LP, one stage at a time by `(time, stage index)`, each kept by name in the step table; the channels between stages are released in the LP with their stamps and the straggler check; one Compass patch on `launch_engine_core` starts and stops the process, each stage's signal handlers and module state bound per stage; it departs from D3's partition rule 2 and `15` D91 and D93, named; refused with `decode_lead` and #6216's declarations; after the idle-poll fix only, and on for a deployment only where its timed pair is faster; whether it is worth building is `low`, and what to build first is the owner's ruling on #6212 | 2026-12-27 (#6212) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time; on a gRPC run ATOM's gRPC servicer joins that loop, its wire keeping its own thread (`23` D176) | 2026-09-28; revised 2026-12-23 |
