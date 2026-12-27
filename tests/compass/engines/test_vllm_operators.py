@@ -240,8 +240,6 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
     import torch
     from torch.overrides import TorchFunctionMode
 
-    from compass.cost import measure
-
     late, product_s = 0.2e-3, 1e-6
     card, price = NS(now=0.0, idle=True), functools.cache(attention_s)
 
@@ -276,32 +274,28 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
         def elapsed_time(self, end):
             return 1e3 * (end.at - self.at)
 
-    class Card(TorchFunctionMode):
-        """`card` runs the products; random tensors allocate nothing."""
+    class NoCard(TorchFunctionMode):
+        """Random tensors allocate nothing, and the others are on the host."""
 
         def __torch_function__(self, func, types, args=(), kwargs=None):
-            if func is torch.mm:
-                return launch(1)
-            if func is torch.nn.functional.linear:
-                return product(*args)
             at = "meta" if func is torch.randn else "cpu"
             at = {"device": at} if "device" in (kwargs or {}) else {}
             return func(*args, **(kwargs or {}) | at)
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    for name, kernel in (
-        ("vllm.v1.attention.ops.prefix_prefill", {"context_attention_fwd": attention}),
-        ("vllm.model_executor.layers.utils", {"rocm_unquantized_gemm_impl": product}),
-    ):
-        monkeypatch.setitem(sys.modules, name, NS(**kernel))
+    monkeypatch.setattr(torch, "mm", lambda *_: launch(1))
+    monkeypatch.setattr(torch.nn.functional, "linear", product)
+    ops, layers = "vllm.v1.attention.ops", "vllm.model_executor.layers"
+    kernels = NS(context_attention_fwd=attention, rocm_unquantized_gemm_impl=product)
+    monkeypatch.setitem(sys.modules, f"{ops}.prefix_prefill", kernels)
+    monkeypatch.setitem(sys.modules, f"{layers}.utils", kernels)
     record = NS(_card=lambda gpu: gpu)  # the module itself imports vLLM
     monkeypatch.setattr("compass.engines.vllm.record", record, raising=False)
-    monkeypatch.setattr(node, "KFD", tmp_path)
-    monkeypatch.setattr(node, "kfd_pid", lambda: "7")
+    monkeypatch.setattr(node, "kfd_pid", lambda: "none")
     monkeypatch.setattr(node, "hip_visible", lambda gpus: "0")
     monkeypatch.setattr(node, "_device", lambda gpus: [{"bus": "80"}])
-    monkeypatch.setattr(measure, "_platform", lambda gpus: defaultdict(str))
-    monkeypatch.setattr(measure, "_quiet", lambda gpus, when: None)
+    monkeypatch.setattr("compass.cost.measure._platform", lambda gpus: defaultdict(str))
+    monkeypatch.setattr("compass.cost.measure._quiet", lambda gpus, when: None)
     units = dict(zip(("dies", "engines", "units"), MI308X))
     monkeypatch.setattr(operators, "card_counts", lambda gpu: units)
     monkeypatch.setattr(operators, "held_tiles", lambda gpu, config: COSTS[-1])
@@ -314,7 +308,7 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
     (tmp_path / "config.json").write_text(json.dumps(config))
     out = tmp_path / "operators.json"
     flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--rows", "2"]
-    with Card():
+    with NoCard():
         operators.main([*flags, "--model", str(tmp_path), "--out", str(out)])
 
     law = Operators(json.loads(out.read_text())["operators"])
