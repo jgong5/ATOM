@@ -29,6 +29,7 @@ would.
 
 import asyncio
 import collections
+import contextlib
 import dataclasses
 import functools
 import json
@@ -400,7 +401,19 @@ def _coordinator(**kwargs) -> None:
     from vllm.v1.engine import coordinator
 
     coordinator.zmq = _CoordinatorZmq(coordinator.zmq, rt)
-    coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+    with _gives_reason(rt):
+        coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+
+
+@contextlib.contextmanager
+def _gives_reason(rt: clock.LPRuntime):
+    """An error out of a process's loop told to the clock before it leaves: vLLM then
+    stops the server, and with it this process."""
+    try:
+        yield
+    except Exception as error:
+        rt.fail(error)
+        raise
 
 
 class _CoordinatorZmq:
@@ -504,6 +517,7 @@ def _engine(run: dict, lp: LpId) -> None:
         relayed.wait()  # the output thread reads the relay, not the queue it replaced
         return outputs(self, *args)
 
+    @_gives_reason(rt)
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
         transfers = None
