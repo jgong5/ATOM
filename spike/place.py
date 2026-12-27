@@ -2,8 +2,8 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """Spike #6148: which compute unit runs each group of SGLang's prompt attention, how two groups share one, and the price that follows, on one MI308X.
-place.py patch CK, then build, make the kernel that records its groups; record OUT.npz and attention OUT.jsonl measure; `show DIR` prints the tables from DIR/rec.npz and DIR/attention.jsonl, on a CPU. KFD_GPU is the card's KFD id."""
-import collections, glob, heapq, json, os, random, statistics, sys
+place.py patch CK, then build, make the kernel that records its groups; record rec.npz, record random.npz 5 random and attention attention.jsonl measure; `show DIR` prints the tables from those three in DIR, on a CPU. KFD_GPU is the card's KFD id."""
+import collections, glob, heapq, json, multiprocessing, os, random, statistics, sys
 
 import numpy as np
 
@@ -138,10 +138,10 @@ def groups(waves):
     return np.stack((start - start.min(), end - start.min(), w[:, 0, 3] & 15, hw >> 12 & 15, hw >> 8 & 15), 1).astype(np.int32)
 
 
-def record(out, passes=6):
-    """The groups of #6148's own launches, and each launch's time with and without the record. The random sets of the exit are not among them."""
+def record(out, passes=6, which="own"):
+    """The groups of #6148's own launches, or of the exit's random ones, and each launch's time with and without the record. The price was stated and read before the random ones were recorded."""
     call = caller()
-    reqs = [r for r, _ in KNOWN["requests"]] + RACE + SWAP + MISSED + drawn(40, 6148)
+    reqs = drawn() + drawn(seed=61420) if which == "random" else [r for r, _ in KNOWN["requests"]] + RACE + SWAP + MISSED + drawn(40, 6148)
     made = {(i, r): call(q, 0, r) for i, q in enumerate(reqs) for r in (False, True)}
     t = timed({k: c for k, (c, _) in made.items()}, int(passes), lambda k: groups(made[k][1]) if k[1] else None)
     np.savez_compressed(out, reqs=json.dumps(reqs), **{f"{i}_{n}": g for (i, r), l in t.items() for n, (_, g) in enumerate(l) if r},
@@ -167,8 +167,8 @@ def work(req, maxq=0):
     return np.array(w, float), m
 
 
-def walk(us, speed):
-    """us at which a die ends its groups, us (groups, engines) each alone. They start in launch order, each on the next unit of its engine, in turn, with one of its 2 places free; speed: of the older and the younger of two groups on a unit."""
+def walk(us, speed, where=None):
+    """us at which a die ends its groups, us (groups, engines) each alone. They start in launch order, each on the next unit of its engine, in turn, with one of its 2 places free, or on the one `where` says; speed: of the older and the younger of two groups on a unit."""
     engines, todo = us.shape[1], us.ravel().tolist()
     units, at, plan, last, ends, t, n = [[] for _ in range(5 * engines)], [0.0] * 5 * engines, [0] * 5 * engines, [4] * engines, [], 0.0, 0
     def change(u, add=()):
@@ -179,7 +179,8 @@ def walk(us, speed):
     while True:
         while n < len(todo):
             e = n % engines
-            free = next((p for d in range(1, 6) if len(units[5 * e + (p := (last[e] + d) % 5)]) < 2), None)
+            turn = [(last[e] + d) % 5 for d in range(1, 6)] if where is None else [where[n]]
+            free = next((p for p in turn if len(units[5 * e + p]) < 2), None)
             if free is None: break
             change(5 * e + free, todo[n:n + 1])
             last[e], n = free, n + 1
@@ -195,18 +196,27 @@ def price(req, cost, speed, spread, maxq=0, draws=15):
     return [cost[m][0] + max(walk(x, speed) for x in np.maximum(us + spread * w[:, :1, None] * random_.normal(size=(len(w), 4, 4)), 0.1).transpose(1, 0, 2)) for _ in range(draws)]
 
 
-def costs(rows, speed, spread):
+def costs(pool, rows, speed, spread):
     """{query tile: us of (launch, group, query row, key tile, more if checked by pixel, returning group)}, least squares of the relative error on the KNOWN launches."""
     out, step = {}, np.array([0.5, 0.1, 0.004, 0.1, 0.1, 0.05])
     for m in (128, 64):
         l, n = [(r, q, us) for r, q, us in rows if tile(r, q) == m], slice(0, 6) if m == 128 else slice(1, 5)
         c = np.array([5, 2.5, 0.08, 9.6, 1.6, 0.5]) if m == 128 else out[128].copy()  # never two groups a unit: its launch cannot be told from its group, and is the other's
         for _ in range(4):
-            f = [np.array([np.mean(price(r, {m: c + d}, speed, spread, q, 5)) / us for r, q, us in l]) for d in np.vstack((np.zeros(6), np.diag(step)[n]))]
+            tries = [c + d for d in np.vstack((np.zeros(6), np.diag(step)[n]))]
+            f = np.mean(pool.starmap(price, [(r, {m: x}, speed, spread, q, 5) for x in tries for r, q, _ in l]), 1).reshape(len(tries), -1) / [us for *_, us in l]
             c[n] += step[n] * np.linalg.lstsq(np.stack([x - f[0] for x in f[1:]], 1), 1 - f[0], rcond=None)[0]
             c = np.maximum(c, 0.002)
         out[m] = c
     return out
+
+
+def span(req, g, cost, speed, spread):
+    """us from a launch's first start to its last end: recorded, priced, and priced on the units the record gives."""
+    w, m = work(req)
+    us = (w @ cost[m][1:])[:, None] + spread * w[:, :1] * np.random.default_rng(0).normal(size=(len(w), 16))
+    unit = np.stack([np.unique(x, return_inverse=True)[1] for x in g[:, 4].reshape(-1, 16).T], 1)
+    return [g[:, 1].max() / 100, *(max(walk(np.maximum(us[:, k::4], 0.1), speed, u and unit[:, k::4].ravel().tolist()) for k in range(4)) for u in (None, True))]
 
 
 def show(d):
@@ -246,20 +256,27 @@ def show(d):
     rows = [(k, [tuple(x) for x in r], q, 1e3 * np.array(t)) for k, r, q, t in map(json.loads, open(f"{d}/attention.jsonl"))]
     fitted = [(r, q, med(t)) for k, r, q, t in rows if k in KNOWN]
     even = (one / young,) * 2  # what the same pair takes, shared evenly
-    price_of = {}
+    price_of, pool = {}, multiprocessing.Pool(8)
     for name, s in (("equal", even), ("by age", speed)):
-        c = costs(fitted, s, spread)
+        c = costs(pool, fitted, s, spread)
         print(f"\n{name}: us of launch, group, query row, key tile, more if checked by pixel, returning group:", {m: x.round(3).tolist() for m, x in c.items()})
-        got = price_of[name] = [price(r, c, s, spread, q) for _, r, q, _ in rows]
+        got = price_of[name] = pool.starmap(price, [(r, c, s, spread, q) for _, r, q, _ in rows])
         for kind in dict.fromkeys(k for k, *_ in rows):
             e = [[abs(f(p) / f(t) - 1) * 100 for (k, _, _, t), p in zip(rows, got) if k == kind] for f in (np.mean, np.median)]
-            print(f"{kind}: {len(e[0])} launches, off by p50, p90, largest, %: means", *np.percentile(e[0], [50, 90, 100]).round(1), "| medians", *np.percentile(e[1], [50, 90, 100]).round(1))
+            print(f"{kind}: {len(e[0])} launches, off by p50, p90, largest, %: means", *np.percentile(e[0], [50, 90, 100]).round(1), "| medians", *np.percentile(e[1], [50, 90, 100]).round(1), "| all together %+.1f" % (100 * (np.mean([np.mean(p) for (k, *_), p in zip(rows, got) if k == kind]) / np.mean([np.mean(t) for k, _, _, t in rows if k == kind]) - 1)))
     print("\nswap, us: read | priced equal | priced by age")
     for (k, r, _, t), a, b in zip(rows, *price_of.values()):
         if k == "swap": print(r, f"| {med(t):.0f} ({min(t):.0f} to {max(t):.0f}) | {med(a):.0f} | {med(b):.0f}")
     print("\nthe four launches, and all random ones more than 10% off by means: read | priced by age, median (range)")
     for (k, r, _, t), b in zip(rows, price_of["by age"]):
         if "random" in k and (r in MISSED or abs(np.mean(b) / np.mean(t) - 1) > 0.1): print(k, r, f"| {med(t):.0f} ({min(t):.0f} to {max(t):.0f}) | {med(b):.0f} ({min(b):.0f} to {max(b):.0f}) | {100 * (np.mean(b) / np.mean(t) - 1):+.1f}% by means")
+    z = np.load(f"{d}/random.npz")
+    reqs = [[tuple(x) for x in r] for r in json.loads(str(z["reqs"]))]
+    got = np.mean([pool.starmap(span, [(r, z[f"{i}_{p}"], c, speed, spread) for i, r in enumerate(reqs)]) for p in range(5)], 0)
+    print("\nspan of the recorded random launches of 100 us and more, by age, off by p50, p90, largest, %: units in turn | the units recorded")
+    for s, l in ((6142, slice(0, 120)), (61420, slice(120, 240))):
+        x = got[l][got[l, 0] >= 100]
+        print(f"random {s}: {len(x)} launches", *("| " + " ".join(map(str, np.percentile(abs(x[:, j] / x[:, 0] - 1) * 100, [50, 90, 100]).round(1))) for j in (1, 2)))
 
 
 if __name__ == "__main__":
