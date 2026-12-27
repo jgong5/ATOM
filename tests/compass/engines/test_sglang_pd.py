@@ -166,6 +166,8 @@ def sgl(monkeypatch, tmp_path):
             disaggregation_enable_kv_checksum=False,
             disaggregation_decode_allocation_policy="early",
             disaggregation_decode_polling_interval=1,
+            disaggregation_decode_enable_offload_kvcache=False,
+            disaggregation_decode_retraction_backup=None,
         ),
         schedule=NS(scheduler_recv_interval=1),
         serving=NS(
@@ -175,6 +177,13 @@ def sgl(monkeypatch, tmp_path):
             grpc_port=None,
         ),
         spec=NS(speculative_algorithm=None),
+        memory=NS(
+            enable_hierarchical_cache=False,
+            enable_lmcache=False,
+            enable_flexkv=False,
+            enable_hisparse=False,
+            enable_unified_cache_external_linker=False,
+        ),
         overlap=NS(enable_two_batch_overlap=False),
         prefill_graph=NS(backend="disabled"),
         kernel=NS(attention_backend="triton"),
@@ -228,6 +237,7 @@ def sgl(monkeypatch, tmp_path):
                 overlap=ctx.overlap,
                 graph=NS(cuda_graph_config=NS(prefill=ctx.prefill_graph)),
             ),
+            "get_memory": lambda: ctx.memory,
             "get_parallel": lambda: ctx.parallel,
             "get_schedule": lambda: ctx.schedule,
             "get_serving": lambda: ctx.serving,
@@ -817,6 +827,7 @@ def _serve(sgl, run, server):
                 sgl.schedule,
                 sgl.serving,
                 sgl.spec,
+                sgl.memory,
                 sgl.overlap,
                 sgl.prefill_graph,
                 sgl.kernel,
@@ -835,6 +846,7 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
         (PD, {}, []),
         (PD, {"disaggregation_mode": "decode", "backend": "breakable"}, []),
         (PD, {"moe_dense_tp_size": 1}, []),
+        (PD, {"disaggregation_decode_retraction_backup": "cpu_tensor"}, []),
         (PD | DP2, {"dp_size": 2, "load_balance_method": "follow_bootstrap_room"}, []),
         (
             PD | LOADS,
@@ -915,6 +927,19 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
             "--cuda-graph-backend-prefill full:",
         ),
         ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
+        # Refused before the readings, whose refusal says to measure with the option.
+        *(
+            ({"memory_readings": []}, {name: value}, f"--{name.replace('_', '-')}:")
+            for name, value in (
+                ("enable_hierarchical_cache", True),
+                ("enable_lmcache", True),
+                ("enable_flexkv", True),
+                ("enable_hisparse", True),
+                ("enable_unified_cache_external_linker", True),
+                ("disaggregation_decode_enable_offload_kvcache", True),
+                ("disaggregation_decode_retraction_backup", "host_pool"),
+            )
+        ),
         ({}, {"attention_backend": "fa3"}, "backend fa3: .*--attention-backend triton"),
         ({}, {"dp_size": 2}, "--dp-size 2: .* prefill_data_parallel_size is 1"),
         (
