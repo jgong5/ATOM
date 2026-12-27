@@ -12,10 +12,11 @@ wiring its sockets to its channels. A rank's schedulers past TP rank 0 open no
 socket and step on the input rank 0 broadcasts each pass, so they join its LP
 and hold no clock; one that fails connects to say so. The schedulers build the
 simulated worker (`runner.Worker`); the scheduler and the controller idle on
-their LP's clock. Under a load-aware dispatch method the ranks' loads reach the controller over SGLang's ZMQ
-transport, on channels, in place of its shared memory; a prefill server, whose
-controller reads no loads, keeps the shared memory. A server of a
-prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
+their LP's clock. Under a load-aware dispatch method the ranks' loads
+reach the controller over SGLang's ZMQ transport, on channels, in
+place of its shared memory; a prefill server, whose controller reads
+no loads, keeps the shared memory. A server of a prefill-decode run
+takes the LPs of its side from ``--disaggregation-mode``, and
 its transfer backend's classes are `kv`'s: each scheduler takes the KV messages
 the clock released after each intake, and idles no later than its next write's
 end or request's timeout. `check_server` refuses the settings a run does not
