@@ -940,6 +940,12 @@ def _beside_pipeline(run: dict, lead) -> dict:
         from compass.engines.atom.kv.transfer import least_notice_s
 
         out["serve_notice"] = least_notice_s(run)
+        if out["serve_notice"] <= 0.0:
+            raise ValueError(
+                f"the run file's {SERVE_LEAD} declares the least notice its "
+                "serving model states, 0 here: a law mode's least reads the "
+                "call law, which the run file carries as kv_call_law"
+            )
     if keys[PIPELINE_LEAD]:
         if _pp(run, "P") < 2:
             raise ValueError(
@@ -947,7 +953,9 @@ def _beside_pipeline(run: dict, lead) -> dict:
             )
         from compass.engines.atom.runner.overrides import least_pipeline_sends
 
-        out["stage_sends"] = tuple(least_pipeline_sends(run))
+        # Only the kinds its host laws price: a refused forward's send that
+        # beats the bound is refused where it is stamped (D3.9 decision 15).
+        out["stage_sends"] = tuple(least_pipeline_sends(run, refused_end=True))
     return out
 
 

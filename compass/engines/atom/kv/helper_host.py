@@ -90,10 +90,17 @@ class HelperHost:
     def load(cls, path: str) -> HelperHost:
         """The ``helper_host`` object of the call law's file at `path` (with its ``law``'s K / c1 / c2)."""
         with open(path) as f:
-            doc = json.load(f)
+            return cls.from_doc(json.load(f), path)
+
+    @classmethod
+    def from_doc(cls, doc, where: str) -> HelperHost:
+        """The ``helper_host`` object of `doc`, a call law file's content, as `load` reads it; `where` names it in a
+        refusal (the file, or the run file's ``kv_call_law``: `transfer.least_notice_s`)."""
         hh = doc.get("helper_host") if isinstance(doc, dict) else None
         if not isinstance(hh, dict):
-            raise ValueError(f"{path} holds no 'helper_host' object: {HELPER_HOST}=1 reads its tables there")
+            raise ValueError(  # noqa: TRY004 - a refusal of a law
+                f"{where} holds no 'helper_host' object: {HELPER_HOST}=1 reads its tables there"
+            )
         return cls(hh, doc.get("law") or {})
 
     def _m(self, kind: str, m: float) -> float:
@@ -120,6 +127,14 @@ class HelperHost:
         """The per-call gap (s) at `m` (the base law's shape, the refit's g0 / g1)."""
         x = self._m("gap", m)
         return self.g0 + self.g1 * (self.c1 * x + self.c2 * x * x) / self.k
+
+    def least(self, name: str, calls: int | None = None) -> float:
+        """``serve_lead`` (D3.9 decision 3): the least of table `name` (``head_excess_s``, ``tail_a_s``) over every m
+        bin, at a write of `calls` calls or, with None, at every size (`transfer.serve_least_notice_s`). Every m a
+        lookup reads falls in a bin, `m_fixed`'s too. The least gap is `gap` at m 1: m is at least 1 where it is read
+        (`transfer.settle_ps`), and the gap rises with m (g1, the base law's c1 and c2 at least 0)."""
+        rows = self.tabs[name]
+        return min(rows[size_of(calls)]) if calls is not None else min(min(rows[s]) for s in SIZES)
 
     def __repr__(self) -> str:
         return f"HelperHost(m_fixed={self.m_fixed!r}, g0={self.g0!r}, g1={self.g1!r}, bins={self.bins!r})"

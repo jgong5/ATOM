@@ -316,6 +316,11 @@ FORWARD_KINDS = ("decode", "prefill", "middle")
 DUMMY_KIND = "dummy"
 #: The kinds a host entry's laws and columns may name.
 HOST_LAW_KINDS = (*FORWARD_KINDS, DUMMY_KIND)
+#: The least law features ``(1, tokens, seqs)`` of a forward that sends down a
+#: pipeline: a stage forwards only a batch holding a request
+#: (`PPEngineCoreProc._pp_head_step`, `_downstream_busy_loop`), each request
+#: scheduled at least one token.
+SENDING_SHAPE = (1, 1, 1)
 #: `admit` for a host entry fitted before admissions were priced apart, whose
 #: `E` laws hold them: they cost nothing on top.
 ADMISSION_IN_E = (0.0, 0.0, 0.0)
@@ -400,15 +405,23 @@ def launch_pool_entry(entry: Any, cap: Any = None) -> dict:
         )
     c1, c2 = entry.get("c1_s"), entry.get("c2_s")
     seconds = [c1, c2, *base.values()]
-    if any(not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in seconds):
+    if any(
+        not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0 for v in seconds
+    ):
         raise ValueError(
             f"the host laws' {LAUNCH_POOL} states c1_s {c1!r}, c2_s {c2!r} and "
             f"W_launch {base!r}; each is seconds, not negative"
         )
-    out = {"W_launch": {k: float(v) for k, v in base.items()}, "c1_s": float(c1), "c2_s": float(c2)}
+    out = {
+        "W_launch": {k: float(v) for k, v in base.items()},
+        "c1_s": float(c1),
+        "c2_s": float(c2),
+    }
     if cap is not None:
         if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
-            raise ValueError(f"the send pool caps the tasks at {cap!r}, not a positive whole number")
+            raise ValueError(
+                f"the send pool caps the tasks at {cap!r}, not a positive whole number"
+            )
         out["cap"] = cap
     return out
 
@@ -458,6 +471,28 @@ def admitted(batch: Any, seen: set, tokens_per_entry: int) -> tuple[int, int, in
             cached += hit
         seen.add(r)
     return n, uncached, cached
+
+
+def _least_linear(coefficients) -> float:
+    """The least of law coefficients on ``(1, tokens, seqs)`` over a forward
+    that sends down a pipeline (`SENDING_SHAPE`); -inf where tokens or seqs
+    takes one below 0, which a batch large enough drives below any bound."""
+    if any(c < 0 for c in coefficients[1:]):
+        return -math.inf
+    return float(np.dot(coefficients, SENDING_SHAPE))
+
+
+def _least_columns(columns: dict, queue: dict) -> float:
+    """The least a segment's launch columns `columns`, feature to coefficient,
+    add: a queue column's value lies from 0 to its saturation in `queue`
+    (`step_labels.queue_columns`), the only column a pipeline stage's
+    `HostDeviceRecurrence` keeps (the head's); any other has no least."""
+    least = 0.0
+    for feature, c in columns.items():
+        if feature not in queue:
+            return -math.inf
+        least += min(0.0, c * queue[feature])
+    return least
 
 
 class HostDeviceRecurrence:
@@ -587,14 +622,18 @@ class HostDeviceRecurrence:
         # `pool_tasks`, the write tasks in service the last forward's launch
         # priced, None where it priced none.
         if launch_pool is not None and not isinstance(launch_pool, dict):
-            raise ValueError(f"the host laws' {LAUNCH_POOL} is {launch_pool!r}, not a mapping")
+            raise ValueError(
+                f"the host laws' {LAUNCH_POOL} is {launch_pool!r}, not a mapping"
+            )
         if launch_pool is not None and launch_pool.get("cap") is None:
             raise ValueError(
                 f"{LAUNCH_POOL} prices a launch by the write tasks in service up to "
                 "the run's send pool, and none was handed with it"
             )
         self.launch_pool = (
-            None if launch_pool is None else launch_pool_entry(launch_pool, launch_pool["cap"])
+            None
+            if launch_pool is None
+            else launch_pool_entry(launch_pool, launch_pool["cap"])
         )
         self.pool_tasks = None
         self.admit, self.columns, self.launch = admit, columns or {}, launch
@@ -614,7 +653,9 @@ class HostDeviceRecurrence:
         from compass.pricing.step.step_labels import queue_columns
 
         queue_stated = bool(
-            queue_columns({f for v in self.columns.values() for c in v.values() for f in c})
+            queue_columns(
+                {f for v in self.columns.values() for c in v.values() for f in c}
+            )
         )
         if queue_stated and stage is not None and stage[0] > 0:
             kept = {
@@ -660,6 +701,7 @@ class HostDeviceRecurrence:
                 "the host laws adopt launch columns, and a pipeline stage posts "
                 "its receive at a prepare end `pp_recv_posted` prices without them"
             )
+        self.stage = stage
         ring = 2 if stage is None else stage[1]
         self.ends = collections.deque([-math.inf] * ring, maxlen=ring)  # n-ring..n-1
         self.last = None if stage is None else stage[0] == stage[1] - 1
@@ -791,7 +833,8 @@ class HostDeviceRecurrence:
             holds, rx, tx = [], hold.get("rx"), hold.get("tx")
             copy_free, retire = hold.get("copy_free", -math.inf), hold.get("retire", {})
             if rx is not None:
-                before = max(queued_end, copy_free)  # this frame's kernels not queued yet
+                # this frame's kernels not queued yet
+                before = max(queued_end, copy_free)
                 rx, held = reap(rx, prepared, before, holds, "rx")
                 start = max(start, held)
                 if retire.get("rx"):
@@ -825,7 +868,9 @@ class HostDeviceRecurrence:
         # there for the device to run all it queued, its own forward included);
         # one that makes it after its launch leaves no earlier than it (`_exit`).
         # Under `pp_send.HOLD` the holds above price it instead.
-        self.ipc_synced = getattr(batch, "compass_ipc_sync", None) if self.ipc_sync else None
+        self.ipc_synced = (
+            getattr(batch, "compass_ipc_sync", None) if self.ipc_sync else None
+        )
         if self.ipc_synced == "launch" and not self.ipc_hold:
             launch_end = max(launch_end, self.target_end)
         self._held = now, launch_end, output, post
@@ -839,6 +884,118 @@ class HostDeviceRecurrence:
         # (`kv.transfer.DeviceQueue`).
         self.window = (start, launch_end, self.target_end - device_s, end)
         return end
+
+    def least_send_s(self, refused_end: bool = False) -> float:
+        """The least seconds from a forward's call on this pipeline stage to
+        the stamp of its pipeline send, ``pp_data`` or the last stage's
+        ``tokens``, and on a stage past the head from the arrival of the
+        ``pp_data`` input it takes: the least over its forwards' kinds of the
+        terms below, each at its least over a forward that sends
+        (`SENDING_SHAPE`), from its laws alone; 0 where that has no least or
+        falls below 0.
+
+        `device_end` starts the host at the call (a later stage's
+        ``compass_pp_host``, taken as `pp_send.StageSends.receive` starts,
+        else `now`) and starts its launch no sooner than ``E``, the head's
+        admissions (`admit_s`), ``W_pre`` and `MTP_SEGMENT` past it
+        (`prepare_end` adds the last whatever `mtp` says); the launch ends
+        ``W_launch`` later, the `launch_pool` constant for a kind it states
+        (`_launch_pool`, whose task terms are not negative). On a stage past
+        the head the launch also starts no sooner than its input's metadata
+        arrival less `PP_RECV_SEGMENT`, and that arrival is no sooner than
+        the input's own (`pp_send.recv_done`: each gloo part arrives a
+        carrier latency or a rendezvous past the send, and the channel's
+        lookahead is the least latency), so its launch ends ``W_launch``
+        less ``W_recv`` past its input. Every wait, hold and synchronize on
+        the way only delays that end. A stage before the last returns at it
+        (`release` less ``W_post``, `PipelineFrames._pp_send`) and then sends
+        (`pp_send.StageSends`), its ``W_post`` charged after the send; the
+        last returns ``W_post`` past it (`_exit`) and reports after its
+        return (`PPEngineCoreProc._downstream_busy_loop`). `clock.charge`
+        also moves the clock by `OUT_SEGMENT` before the call returns: it
+        counts where it may be negative, never as a gain, as ATOM runs that
+        loop after the send.
+
+        A coefficient below 0 on tokens or seqs drives its segment, and the
+        sum its kind takes it in, below any bound: the bound is then 0. Every
+        kind of `FORWARD_KINDS`, and `DUMMY_KIND` where the laws state it,
+        bounds it: a forward of a kind whose law lacks a segment it runs is
+        refused and charged 0 there (`_group_step_seconds`), unless the
+        refusal ends the run: with `refused_end` (``on_refusal`` ``abort``,
+        `compass_abort`) such a forward never replies, so never sends, and
+        its kind bounds nothing. With an `idle_period`, whose idle-group
+        dummy launches at once (`idle_period_end`), 0. Never below 0: a send
+        is stamped at or past its call, as `LPRuntime.advance_to` moves no
+        clock back. Refused off a pipeline stage, which sends down none."""
+        if self.stage is None:
+            raise ValueError(
+                "a forward on one stage sends down no pipeline, and this "
+                "recurrence charges no pipeline stage"
+            )
+        if self.idle_period is not None:
+            return 0.0
+        out = any(OUT_SEGMENT in v for v in self.laws.values())
+        kinds = FORWARD_KINDS + ((DUMMY_KIND,) if DUMMY_KIND in self.laws else ())
+        least = math.inf
+        for kind in kinds:
+            law, columns = self._law(kind), self._columns(kind)
+            ran = HOST_SEGMENTS[: 3 if kind == "middle" else 4]
+            ran += (PP_RECV_SEGMENT,) if self.recv else ()
+            ran += (OUT_SEGMENT,) if out else ()
+            if (
+                refused_end
+                and self.laws
+                and any(s not in {*law, *self.skip} for s in ran)
+            ):
+                continue  # `device_end` refuses it, and the refusal ends the run
+            terms = {s: self._least_term(law, columns, s) for s in SEGMENTS}
+            pool = self.launch_pool
+            if pool and kind in pool["W_launch"] and "W_launch" not in self.skip:
+                terms["W_launch"] = (np.array([pool["W_launch"][kind], 0.0, 0.0]), 0.0)
+            launch = terms["W_launch"]
+            before = [terms[s] for s in ("E", "W_pre", MTP_SEGMENT)] + [launch]
+            chains = [
+                (
+                    sum(c for c, _ in before),
+                    sum(k for _, k in before) + self._least_admit(),
+                )
+            ]
+            if self.recv:  # past the input: ``W_recv`` taken at its most
+                recv = terms[PP_RECV_SEGMENT][0]
+                most = -math.inf if columns.get(PP_RECV_SEGMENT) else 0.0
+                chains.append((launch[0] - recv, launch[1] + most))
+            post = terms["W_post"] if self.last else (np.zeros(3), 0.0)
+            tails = [post]
+            if out:
+                loop = terms[OUT_SEGMENT]
+                tails.append((post[0] + loop[0], post[1] + loop[1]))
+            for c, k in chains:
+                for tail_c, tail_k in tails:
+                    least = min(least, _least_linear(c + tail_c) + k + tail_k)
+        return 0.0 if least == math.inf else max(0.0, least)
+
+    def _least_term(self, law: dict, columns: dict, s: str) -> tuple:
+        """Segment `s`'s coefficients on ``(1, tokens, seqs)`` in `law`, 0
+        where it states none, and the least its `columns` add
+        (`_least_columns`); both 0 where `s` is skipped, and a malformed
+        law's coefficients have no least."""
+        if s in self.skip:
+            return np.zeros(3), 0.0
+        coefficients = np.asarray(law.get(s, (0.0, 0.0, 0.0)), dtype=float)
+        if coefficients.shape != (len(SENDING_SHAPE),):
+            return np.zeros(3), -math.inf
+        return coefficients, _least_columns(columns.get(s, {}), self._queue)
+
+    def _least_admit(self) -> float:
+        """The least `admit_s` adds to a forward's ``E``: 0 on a stage that
+        receives its input, with ``E`` skipped or with no `admit`; else 0 for a
+        forward that admits none, and for one that admits, the first
+        coefficient, its other features, tokens and parked tokens, at least 0
+        and without bound (`step_labels.admit_x`, `admit_park_x`)."""
+        if self.recv or not self.admit or "E" in self.skip:
+            return 0.0
+        first, *rest = self.admit
+        return -math.inf if any(c < 0 for c in rest) else min(0.0, float(first))
 
     def _launch_pool(self, batch: Any, kind: str, start: float) -> int | None:
         """`connector.HOST_LAUNCH_POOL`: set `segments`' `W_launch` to the
@@ -1036,7 +1193,8 @@ class HostDeviceRecurrence:
         released = launch_end
         if self.ipc_synced == "exit" and not self.ipc_hold:
             released = max(released, target_end)
-        if self.ipc_hold:  # `pp_send.HOLD`: the last stage's finish_aux add, after run_model
+        # `pp_send.HOLD`: the last stage's finish_aux add, after run_model
+        if self.ipc_hold:
             released = max(released, self._aux_hold)
         if self.sync:
             released = max(launch_end, end)
@@ -1047,6 +1205,96 @@ class HostDeviceRecurrence:
             if self.own_draft:  # its own draft ids, read once its draft ends
                 return max(released + post, end)
         return released + post
+
+
+def least_pipeline_sends(run: dict, refused_end: bool | None = None) -> tuple[float, ...]:
+    """Each prefill pipeline stage's least send (D3.9's ``pipeline_lead``):
+    for stage ``k`` of the run file `run`'s prefill pipeline
+    (`topology._pp`), the least seconds from a forward's call on it, and on
+    a stage past the head from the arrival of the input it takes, to its
+    pipeline send's stamp, as the `HostDeviceRecurrence` its runner builds
+    states it (`HostDeviceRecurrence.least_send_s`), read from the run file
+    alone so every process reads the same.
+
+    A stage's host laws are its part of a host entry fitted for this
+    pipeline, one whose key's engine states its ``pipeline_parallel_size``
+    (every entry where none does), as `run.stage_host` reads it: the entry's
+    part under ``stages``, else the entry as it is; the least over such
+    entries. It holds whether ``COMPASS_HOST_LAUNCH_POOL`` is on or off,
+    which no run file states: the lesser of the bound under the laws' own
+    ``W_launch`` and, where the part states `LAUNCH_POOL`, the bound under
+    its constants (the switch refuses a part stating none, or a malformed
+    one, `run.host_launch_pool`). A part's `cost.IDLE_GROUP_PERIOD` counts
+    only above one DP rank, where an idle group can step (`cost.idle_group`).
+    A run file whose ``on_refusal`` is ``abort`` ends at a forward its host
+    laws refuse, before it sends; so does any run with `refused_end`, which
+    ``pipeline_lead`` gives, its sender refusing a refused forward's send
+    that beats the bound (`LPRuntime.stamp_send`, D3.9 decision 15). 0 for every stage at one stage, under a
+    ``replay``, which runs no host laws, or with none, and for a stage whose
+    part its runner would refuse."""
+    from compass.engines.atom.topology import _pp
+
+    pp = _pp(run, "P")
+    host = run.get("host") or []
+    entries = [e for e in (host if isinstance(host, list) else [host]) if e]
+    ours = [
+        e
+        for e in entries
+        if ((e.get("key") or {}).get("engine") or {}).get("pipeline_parallel_size")
+        == pp
+    ]
+    entries = ours or entries
+    if pp < 2 or "replay" in run or not entries:
+        return (0.0,) * pp
+    return tuple(
+        min(_least_entry_send(run, e, k, pp, refused_end) for e in entries)
+        for k in range(pp)
+    )
+
+
+def _least_entry_send(
+    run: dict, entry: dict, k: int, pp: int, refused_end: bool | None = None
+) -> float:
+    """`least_pipeline_sends` of stage `k` of `pp` under the host entry
+    `entry` of the run file `run`."""
+    from compass.cost.cost import IDLE_GROUP_PERIOD
+    from compass.engines.atom.topology import _dp
+    from compass.pricing.step.launch import PATHS
+    from compass.pricing.step.stage_parts import host_part
+
+    try:
+        part = (
+            host_part(entry, pp, k, "run file's host laws")
+            if "stages" in entry
+            else entry
+        )
+    except ValueError:
+        return 0.0  # its runner refuses it (`run.stage_host`)
+    pools = [None]
+    if (pool := part.get(LAUNCH_POOL)) is not None:
+        try:
+            pools.append(launch_pool_entry(pool, 1))  # its least reads no cap
+        except ValueError:
+            pass  # the switch on refuses it: only its laws' launch runs
+    least = math.inf
+    for launch_pool in pools:
+        try:
+            host = HostDeviceRecurrence(
+                part.get("laws", {}),
+                part.get("skip", ()),
+                lambda: 0.0,
+                (k, pp),
+                admit=part.get("admit", ADMISSION_IN_E),
+                columns=part.get("columns"),
+                paths=part.get(PATHS),
+                idle_period=part.get(IDLE_GROUP_PERIOD) if _dp(run, "P") > 1 else None,
+                launch_pool=launch_pool,
+            )
+        except ValueError:
+            return 0.0  # its runner refuses it
+        ends = run.get("on_refusal") == "abort" if refused_end is None else refused_end
+        least = min(least, host.least_send_s(ends))
+    return least
 
 
 def _prefill_waits() -> bool:
@@ -2919,8 +3167,17 @@ class NonAllocatingRunner(
                     f"{KV_BLOCKS}={pinned}: the readings size the pool at {sized} "
                     "blocks; a pin may only lower it to the real record's count"
                 )
-            logger.info("%s=%d: the KV pool at %d blocks, not the %d sized", KV_BLOCKS, pinned, pinned, sized)
-            entries = {k: pinned if int(v) == sized else v for k, v in dict(reply.get("pool_entries") or {}).items()}
+            logger.info(
+                "%s=%d: the KV pool at %d blocks, not the %d sized",
+                KV_BLOCKS,
+                pinned,
+                pinned,
+                sized,
+            )
+            entries = {
+                k: pinned if int(v) == sized else v
+                for k, v in dict(reply.get("pool_entries") or {}).items()
+            }
             reply = {**reply, "num_kvcache_blocks": pinned, "pool_entries": entries}
         from compass.engines.atom import run
 
@@ -3595,7 +3852,9 @@ def first_compiles(runner: Any, view: Any, got: dict) -> float:
             # The record's earlier points' builds (`flydsl_signature.seed`).
             seen |= flydsl_signature.read_seed(path, selector)
         vars(runner)["_built_signatures"] = seen
-    new = [x for x in flydsl_signature.signatures(selector, view.requests) if x not in seen]
+    new = [
+        x for x in flydsl_signature.signatures(selector, view.requests) if x not in seen
+    ]
     seen.update(new)
     return sum(got["first_s"][f] for f, _ in new)
 
@@ -3651,7 +3910,14 @@ def _step_cost(runner: Any, backend: CostBackend, batch: Any, view: Any) -> Any:
     # A pipeline stage that runs no drafter (`StepLinearLaw.no_drafter`, under the law's draft_stage) prices
     # no draft, and none is missing.
     bare = getattr(getattr(backend, "law", None), "no_drafter", False)
-    if spec and drafts and not cost.draft_terms and not in_kv and not dummy and not bare:
+    if (
+        spec
+        and drafts
+        and not cost.draft_terms
+        and not in_kv
+        and not dummy
+        and not bare
+    ):
         name = type(backend).__name__
         raise CostRefused(batch, [Refusal(name, "prices no draft")])
     return cost
@@ -3946,12 +4212,18 @@ def _group_step_seconds(
         # target's device end, which bounds what its launch queues (a drafter's
         # passes are queued after it).
         vars(runner)["_device_target"] = host.target_end
-    if isinstance(host, HostDeviceRecurrence) and getattr(host, "ipc_holds", None) is not None:
+    if (
+        isinstance(host, HostDeviceRecurrence)
+        and getattr(host, "ipc_holds", None) is not None
+    ):
         # COMPASS_PP_IPC_HOLD=1: its holds and its stage's lists after them.
         vars(runner)["_ipc_hold"] = (tuple(host.ipc_holds), host.ipc_hold_lists)
     elif "_ipc_hold" in vars(runner):
         del vars(runner)["_ipc_hold"]
-    if isinstance(host, HostDeviceRecurrence) and getattr(host, "kernels_end", None) is not None:
+    if (
+        isinstance(host, HostDeviceRecurrence)
+        and getattr(host, "kernels_end", None) is not None
+    ):
         # COMPASS_PP_IPC_HOLD_KEND=1: its kernel-launch end.
         vars(runner)["_device_kend"] = host.kernels_end
     elif "_device_kend" in vars(runner):
@@ -4023,10 +4295,18 @@ def _group_step_seconds(
         # Where it made an interprocess event, priced (`pp_send.EVENT_SYNC`).
         **({"ipc_sync": host.ipc_synced} if getattr(host, "ipc_synced", None) else {}),
         # Its PP IPC event-destroy holds, (start, end, site) (`pp_send.HOLD`).
-        **({"ipc_holds": [list(h) for h in host.ipc_holds]} if getattr(host, "ipc_holds", None) else {}),
+        **(
+            {"ipc_holds": [list(h) for h in host.ipc_holds]}
+            if getattr(host, "ipc_holds", None)
+            else {}
+        ),
         # The P->D write tasks in service its launch priced
         # (`connector.HOST_LAUNCH_POOL`).
-        **({"pool_tasks": host.pool_tasks} if getattr(host, "pool_tasks", None) is not None else {}),
+        **(
+            {"pool_tasks": host.pool_tasks}
+            if getattr(host, "pool_tasks", None) is not None
+            else {}
+        ),
         "charge_s": charge_s,
         "group_s": group_s,
     }

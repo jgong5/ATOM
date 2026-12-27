@@ -226,6 +226,13 @@ def _runtime(lp, table):
     return rt
 
 
+def _release(rt, ch, seq, a):
+    """Release message `seq` on `ch`, arriving at `a`, as handled already: a
+    thread channel's release waits for its handler, which no test runs."""
+    rt.handled[ch].add(seq)
+    rt._step_through(max(rt.now, a), {ch: [(seq, a)]})
+
+
 def test_a_later_stage_s_finish_is_refused_where_it_is_stamped():
     table = _k2p(**ALL)
     rt = _runtime(P1, table)
@@ -242,7 +249,7 @@ def test_a_standing_promise_below_its_bound_is_refused_and_one_opened_since_stan
     rt.promised[done] = 1.0
     with pytest.raises(RuntimeError, match="never falls"):
         rt.promise(done, 0.5)
-    rt._step_through(0.2, {req: [(0, 0.2)]})
+    _release(rt, req, 0, 0.2)
     rt.promise(done, 0.2 + NOTICE)
     # A notice stamped early leaves at its arrival less the lookahead.
     lookahead = table.lookahead(done)
@@ -262,7 +269,7 @@ def test_a_group_floor_rides_each_tar_and_is_voided_by_its_trigger():
     assert (floor, floors) == (None, [(RELAY_GROUP, INF)])
     with pytest.raises(RuntimeError, match="floor group"):
         rt.stamp_send(relay)
-    rt._step_through(0.0, {finish: [(0, 0.0)]})
+    _release(rt, finish, 0, 0.0)
     rt.stamp_send(relay)
 
 
@@ -275,13 +282,13 @@ def test_a_pipeline_send_under_its_least_past_its_forward_or_its_meta_is_refused
     with pytest.raises(RuntimeError, match="after its forward began"):
         rt.stamp_send(pipe)
     behind = table.least_after(pipe)[meta]
-    rt._step_through(0.0, {meta: [(0, 0.0)]})
+    _release(rt, meta, 0, 0.0)
     rt.now = 0.01
     rt.forward_began()
     rt.now = 0.01 + SENDS[1]  # past its forward's least, short of its meta's
     with pytest.raises(RuntimeError, match=f"under its least {behind}"):
         rt.stamp_send(pipe)
-    rt._step_through(0.0, {meta: [(1, 0.0)]})
+    _release(rt, meta, 1, 0.0)
     rt.now = behind
     rt.forward_began()
     rt.now = behind + SENDS[1]
