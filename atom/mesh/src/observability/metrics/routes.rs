@@ -155,11 +155,11 @@ mod tests {
                 panic!("expected output destructor panic");
             }
         }
+        let mut pool_config = crate::config::RouterConfig::default();
+        pool_config.prepare_pool.queue_timeout_ms = pool_config.prepare_pool.prepare_timeout_ms;
         let mut pool = PreparePoolRuntime::new(PoolConfig {
             workers: 1,
-            ..crate::config::RouterConfig::default()
-                .resolved_prepare_pool()
-                .unwrap()
+            ..pool_config.resolved_prepare_pool().unwrap()
         })
         .unwrap();
         let context = Arc::new(

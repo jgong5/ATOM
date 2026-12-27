@@ -17,6 +17,7 @@ import dataclasses
 import importlib
 import importlib.machinery
 import os
+import signal
 import sys
 import types
 from itertools import count
@@ -102,6 +103,64 @@ def pytest_configure(config):
     # Compass's driver-run hooks (see their import above).
     if not config.pluginmanager.is_registered(driver_run_skips):
         config.pluginmanager.register(driver_run_skips, "compass_driver_run_skips")
+
+
+def pytest_sessionstart(session):
+    """In a Compass gate, a SIGTERM exits the running test, whose teardown runs,
+    and ends the session. The gate sends it again until this process ends
+    (scripts/compass/_lib.sh, compass_gate_stops); a later one changes nothing."""
+    if "COMPASS_GATE_STOPS" not in os.environ:
+        return
+    pid = os.getpid()
+
+    def stop(signum, frame):
+        if os.getpid() != pid:  # a child a test forked
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+        elif not session.shouldstop:
+            # Stops the session even where the test catches the exit.
+            session.shouldstop = "SIGTERM"
+            # The gate's slot kills it 60 s after this signal, and the session's end can
+            # take 10 s (below): end a teardown that hangs at 40 s, whatever SIGALRM
+            # handler the test has set.
+            signal.signal(signal.SIGALRM, signal.SIG_DFL)
+            signal.alarm(40)
+            if not os.environ.get("PYTEST_CURRENT_TEST", "").endswith("(teardown)"):
+                # Not a KeyboardInterrupt: unittest runs no cleanup past one.
+                raise SystemExit("SIGTERM")
+
+    # Python drops an exit raised in a callback, as around a fork, and goes on: raise it
+    # again at the next line of the code that the callback interrupted.
+    def dropped(args, report=sys.unraisablehook):
+        report(args)
+        if getattr(args.exc_value, "code", None) == "SIGTERM":
+            sys._getframe(1).f_trace = again
+            sys.settrace(lambda *_: None)
+
+    def again(*_):
+        sys.settrace(None)
+        if os.getpid() == pid:
+            raise SystemExit("SIGTERM")
+
+    sys.unraisablehook = dropped
+    signal.signal(signal.SIGTERM, stop)
+    # Python drops a signal a forked child gets before it runs: hold SIGTERM until then.
+    mask, term = signal.pthread_sigmask, {signal.SIGTERM}
+    os.register_at_fork(
+        before=lambda: mask(signal.SIG_BLOCK, term),
+        after_in_parent=lambda: mask(signal.SIG_UNBLOCK, term),
+        after_in_child=lambda: mask(signal.SIG_UNBLOCK, term),
+    )
+
+    # A test can leave a handler of its own, which would take every later SIGTERM.
+    class Again:
+        @staticmethod
+        def pytest_runtest_logstart():
+            signal.signal(signal.SIGTERM, stop)
+
+    session.config.pluginmanager.register(Again)
+    # An interrupted test can leave a thread the exit would wait for: end it then.
+    session.config.add_cleanup(lambda: session.shouldstop and signal.alarm(10))
 
 
 # ── 3. MockConfig ──────────────────────────────────────────────────────────

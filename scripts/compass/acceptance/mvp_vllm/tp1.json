@@ -1,0 +1,29 @@
+{
+ "key": {
+  "decode_context_parallel_size": 1,
+  "device": "MI308X gfx942",
+  "dp": 1,
+  "enable_dp_attention": false,
+  "enable_expert_parallel": false,
+  "engine_config": "{\"attention_backend\": [\"ROCM_ATTN\"], \"block_size\": 16, \"cudagraph_mode\": \"NONE\", \"dtype\": \"torch.bfloat16\", \"engine\": \"vllm\", \"kv_cache_dtype\": \"auto\", \"max_model_len\": 262144, \"max_num_batched_tokens\": 16384, \"max_num_seqs\": 1024}",
+  "model": "sha256:98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803",
+  "pcp": 1,
+  "pp": 1,
+  "ptl": "disabled",
+  "software_stack": "rocm 10.1.0 / aiter 0.1.30.post2 / rccl 2.30.7",
+  "torch": "2.13.0+rocm10.1.0",
+  "tp": 1
+ },
+ "members": {
+  "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json": {
+   "activation_bytes": 1694517760,
+   "allocator_retained_after_load_bytes": 52520384,
+   "capacity_bytes": 206141652992,
+   "cudagraph_pool_bytes": null,
+   "driver_and_collective_reserve_bytes": 121634816,
+   "persistent_forward_buffer_bytes": 739586048,
+   "record": "sha256:dfbdf9be25639598643c6d645d07ae1a94c47a44725031904d3445c357445ea0",
+   "warmup_tokens": 16384
+  }
+ }
+}

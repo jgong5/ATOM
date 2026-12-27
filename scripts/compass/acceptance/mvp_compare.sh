@@ -6,12 +6,17 @@
 # mvp_compare.sh vllm|sglang tp1|tp2|dp2|pd [tp1|tp2|dp2|dp1dp2]: mvp.sh's
 # simulated run of the engine serving Qwen3-8B, then the same serve for real on
 # the GPUs GPUS names, with the same image, engine flags and aiperf workload;
-# their TTFT p90, TPOT p90 and throughputs printed side by side. No threshold.
+# their TTFT p90, TPOT p90 and throughputs printed side by side.
 #
 # `pd` compares mvp.sh's prefill and decode servers behind atomesh, at the
 # layout the third argument names, or at the four in turn, each printing its own
 # table and line. It takes mvp.sh's ATOMESH, and the real vLLM pair moves its KV by
 # RDMA over the host's NICs, the SGLang pair between its GPUs.
+#
+# `vllm tp1` takes mvp.sh's LAWS. The real serve's card must then read the PTL state of the
+# step law's key, and a warning names both nodes where it is not the card the laws were
+# recorded on. Each metric's error is printed beside its bar, 10%, and one past it, or NaN, exits 3.
+# Without LAWS there is no threshold.
 #
 # MVP_SERVER_ARGS, a word list, is added to the real servers' flags alone: what
 # this host needs to serve, such as a KV pool its NIC can register.
@@ -46,6 +51,7 @@ if [ "$config" = pd ]; then
     case $layout in
     dp1dp2) sides=(tp1 dp2) ;;
     '') sides=(tp2 tp2) ;; # all four: as many GPUs as the widest takes
+    default*) sides=('') ;; # no pair starts by default: mvp_width's usage line
     *) sides=("$layout" "$layout") ;;
     esac
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
@@ -59,6 +65,7 @@ for side in "${sides[@]}"; do
 done
 : "${MODEL:?MODEL names Qwen3-8B's directory, weights included}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 : "${GPUS:?GPUS names the GPUs of the real serve, as HIP_VISIBLE_DEVICES}"
+[ -z "${LAWS:-}" ] || [ "$engine $config" = "vllm tp1" ] || { echo "mvp_compare: LAWS are of vllm tp1, not of $engine $config" >&2; exit 2; }
 IFS=, read -ra held <<<"$GPUS"
 ((${#held[@]} >= cards)) || { echo "mvp_compare: $config${layout:+ $layout} takes $cards GPUs, and GPUS names ${#held[@]}" >&2; exit 2; }
 model=$(readlink -f -- "$MODEL")
@@ -77,9 +84,9 @@ name=${MVP_CONTAINER:-compass_mvp_$engine}
 gpu=${MVP_GPU_CONTAINER:-${name}_$kind}
 run_in() { docker exec -w / "$gpu" "$@"; }
 
-[ -n "$(docker ps -aq --filter "name=^${gpu}\$")" ] ||
-    MVP_CONTAINER=$gpu MVP_RUN_ARGS="--device /dev/kfd --device /dev/dri --group-add video --ulimit core=0 -v $model:$model:ro $pair_args ${MVP_RUN_ARGS:-}" \
-        "$here/mvp_env.sh" "$engine"
+[ -z "${LAWS:-}" ] || { rocm=$(readlink -f /opt/rocm); pair_args="-v $rocm:$rocm:ro"; }
+# shellcheck disable=SC2086 # pair_args is a word list
+mvp_gpu "$engine" "$gpu" "$model" $pair_args
 run_in python3 -m pip uninstall -q -y compass-harness compass-sim
 run_in python3 -c 'import importlib.util as u, sys; sys.exit(u.find_spec("compass") is not None or u.find_spec("compass_harness") is not None)' ||
     { echo "mvp_compare: $gpu still imports compass" >&2; exit 92; }
@@ -91,6 +98,7 @@ r = c.get("rope_scaling") or {}
 sys.exit(r.get("factor", 1) * r.get("original_max_position_embeddings", c["max_position_embeddings"]) < int(sys.argv[2]))' "$model" "$mvp_context" ||
     { echo "mvp_compare: the rope in $model/config.json covers fewer than $mvp_context positions" >&2; exit 2; }
 
+[ -z "${LAWS:-}" ] || mvp_smi "$gpu" python3 "$here/vllm_laws.py" check "$GPUS" "$(hostname)" <"$LAWS/step_linear.json"
 MVP_CONTAINER=$name OUT=$out/sim "$here/mvp.sh" "$engine" "$config" "$layout"
 sim=$out/sim/run1/artifacts/profile_export_aiperf.json
 
@@ -112,7 +120,7 @@ serve=$(
 set -u
 . "$1/scripts/compass/_lib.sh"
 . "$1/scripts/compass/acceptance/mvp_serve.sh"
-engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
+root=$1 engine=$2 dir=$3 model=$4 work=$5 wait_s=$6 duration=$7
 IFS=, read -ra gpus <<<"$8"
 shift 8
 mkdir "$dir" && cd "$dir"
@@ -167,80 +175,13 @@ if (($# == 2)); then
     routing() { curl -sf --max-time 10 "http://127.0.0.1:$port/v1/models" >>kill.log 2>&1; }
     mvp_up "$wait_s" routing router "${servers[@]}" || exit 1
 fi
-# warm ADDRESS MODEL RANKS SECONDS PASS: sends the server at ADDRESS each prompt once for
-# each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
-# kernel at the first prefill of many tokens and one at the first of a single
-# token, as the repeated prompt leaves. The Triton kernels that copy the indices of
-# a prefill's KV slots build once for slots at an even place in the free list and
-# once at an odd one, where 65 prompt tokens and 9 new ones, the last without a
-# slot, put the second prompt. A prefill server has no new ones, and takes a prompt
-# twice where decode has two ranks, which leaves an even place: "warm" grows by 3
-# tokens a pass, so that a later pass copies new tokens from an odd one. No chat
-# prompt starts with these. A chat request takes top_k and top_p from the model's
-# generation_config.json, and the first to set them loads PyTorch's sort, clamp, min,
-# max, bitwise and scatter kernels: these are the values of Qwen3-8B, the one model
-# served here.
-# SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
-# vLLM's attention builds one kernel for prompts of 256 tokens or more, and past 512
-# tokens of context one for each count of segments, 8 to 128, it splits the context
-# into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
-# fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176.
-warm() {
-    local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
-    if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
-    for prompt in "${prompts[@]}"; do
-        curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
-            -d "{\"model\": \"$2\", \"prompt\": \"$(printf "${prompt% *} %.0s" $(seq "${prompt#* }"))\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
-    done
-}
-# warmed: whether every rank took the prompts of warm: each rank of the one SGLang
-# server or its prefill, by its log, the long one, one again, and new tokens from an
-# even and from an odd place of its free list; and each of both vLLM servers, by its
-# count of prompt tokens, in one pass: warm's come to 47506 at the first and to 3 more
-# at each later one. A sum over passes could hide a prompt a rank never took. An SGLang
-# prefill takes them at random, not in turn: its rank comes from the bootstrap room,
-# which atomesh draws.
-warmed() {
-    local i rc=0
-    if [ "$engine" = sglang ]; then
-        awk -v ranks="${dps[${servers[0]}]}" -v decoded=$(($# == 1 ? 8 : 0)) '/Prefill batch/ {
-            rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : ""
-            match($0, /#new-token: [0-9]+/)
-            new = substr($0, RSTART + 12, RLENGTH - 12) + 0
-            if (new > 1 && new <= 8192 && new % 16) at[rank, place[rank] % 2] = 1
-            place[rank] += new + decoded
-            again[rank] += new == 1
-            long[rank] += new > 8192
-        } END { for (rank in place) n += ((rank, 0) in at) && ((rank, 1) in at) && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
-        return
-    fi
-    for i in "${!servers[@]}"; do
-        # Every server is read after every pass, so that a rank's last two lines are one pass apart.
-        curl -sf -m 10 --retry 5 "http://127.0.0.1:${ports[i]}/metrics" | grep '^vllm:prompt_tokens_total' >>"${servers[i]}.tokens" ||
-            { echo "mvp_compare: ${servers[i]} gave no count of prompt tokens, see its log in $dir" >&2; exit 1; }
-        awk -v ranks="${dps[${servers[i]}]}" '{ gain[$1] = $2 - last[$1]; last[$1] = $2; pass[$1]++ }
-            END { for (rank in gain) n += gain[rank] >= 47503 + 3 * pass[rank]; exit n < ranks }' "${servers[i]}.tokens" || rc=1
-    done
-    return $rc
-}
-waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
-if [ "$engine" = sglang ] || (($# == 2)); then
-    for ((i = 0; i < 20; i++)); do
-        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
-            { echo "mvp_compare: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
-        ! warmed "$@" || break
-    done
-    ((i < 20)) || { echo "mvp_compare: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
-fi
-# The services aiperf starts must be children of its CLI process, which the
-# default start method of Python 3.14 (forkserver) breaks; compass-harness sets
-# fork in a simulated run.
-mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c 'import multiprocessing, sys
-multiprocessing.set_start_method("fork")
-from aiperf.cli import app
-sys.argv[0] = "aiperf"
-app()' >aiperf.log 2>&1
+mvp_warm "$@"
+mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c "$COMPASS_REAL_AIPERF" \
+    "$root/compass_harness/compass_harness/session_ids.py" >aiperf.log 2>&1
 rc=$?
+# vLLM logs a step only once a later one has run: one more request, after the load's.
+[ -z "$LAWS" ] || curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
+    -d "{\"model\": \"$model\", \"prompt\": \"last\", \"max_tokens\": 9}" >>warm.log 2>&1 || rc=1
 stop
 for s in "${!pid[@]}"; do
     waited "${pid[$s]}" "$wait_s" || { echo "mvp_compare: $s in $dir is up $wait_s s after it was stopped" >&2; exit 1; }
@@ -249,14 +190,14 @@ exit $rc
 EOF
 )
 rc=0
-run_in env MVP_SERVER_ARGS="${MVP_SERVER_ARGS:-}" bash -c "$serve" serve "$root" \
+run_in env LAWS="${LAWS:-}" MVP_SERVER_ARGS="${MVP_SERVER_ARGS:-}" bash -c "$serve" serve "$root" \
     "$engine" "$work/run" "$model" "$work" "${WAIT_S:-600}" "${DURATION_S:-60}" "$GPUS" "${sides[@]}" || rc=$?
 docker cp -q "$gpu:$work/run" "$out/real"
 [ $rc = 0 ] || { echo "mvp_compare: the real run exited $rc, see $out/real" >&2; exit $rc; }
 
 # The metrics compass.tools.validate.runs grades (END_TO_END); a stat missing
 # from either export, or a failed request on either side, fails the comparison.
-docker exec -i -w / "$gpu" python3 - "$work/sim.json" "$work/run/artifacts/profile_export_aiperf.json" <<'EOF'
+docker exec -i -w / "$gpu" python3 - "$work/sim.json" "$work/run/artifacts/profile_export_aiperf.json" "${LAWS:+0.1}" <<'EOF'
 import json, sys
 
 END_TO_END = {
@@ -265,12 +206,20 @@ END_TO_END = {
     "request throughput": ("request_throughput", "avg"),
     "output token throughput": ("output_token_throughput", "avg"),
 }
-sim, real = (json.load(open(path)) for path in sys.argv[1:])
-print(f"{'metric':<24} {'simulated':>12} {'real':>12}  unit")
+sim, real = (json.load(open(path)) for path in sys.argv[1:3])
+bar, missed = float(sys.argv[3] or 0), []
+print(f"{'metric':<24} {'simulated':>12} {'real':>12}  unit" + (f"; error, bar {bar:.0%}" if bar else ""))
 for name, (key, stat) in END_TO_END.items():
-    print(f"{name:<24} {sim[key][stat]:>12.4g} {real[key][stat]:>12.4g}  {real[key].get('unit', '')}")
+    row = f"{name:<24} {sim[key][stat]:>12.4g} {real[key][stat]:>12.4g}  {real[key].get('unit', '')}"
+    if bar:
+        error = sim[key][stat] / real[key][stat] - 1
+        past = not abs(error) <= bar  # a NaN error is past it too
+        missed += [name] * past
+        row += f"; {error:+.1%}" + ", past it" * past
+    print(row)
 errors = {side: n for side, export in (("simulated", sim), ("real", real))
           if (n := export.get("error_request_count", {}).get("avg"))}
 if errors:
     sys.exit(f"mvp_compare: requests failed, by side: {errors}")
+sys.exit(3 if missed else 0)
 EOF

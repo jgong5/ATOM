@@ -15,7 +15,16 @@ TYPES = engines.LayerTypes(
     linear=LAYERS + "linear.LinearBase",
     row=LAYERS + "linear.RowParallelLinear",
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
-    rotary=LAYERS + "rotary_embedding.base.RotaryEmbedding",
+    # LongRoPE's class is no subclass of the plain one. It too reads one table row a
+    # token, of the short or the long table, whose scale the build multiplied in.
+    # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
+    # and 2 cat; the long table's positions take full_like and add first.
+    # Inductor fuses them all, with the copies into the attention's inputs, into one.
+    rotary={
+        LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
+        LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 15 + 2 * rope.use_long_rope,
+    },
     attention=LAYERS + "attention.attention.Attention",
     acts=(LAYERS + "activation.SiluAndMul",),
     # The logits processor samples from the LM head's output (the LM head is

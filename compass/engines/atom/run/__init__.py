@@ -216,10 +216,9 @@ the characters its stored-prefix search compared, and a ``decode`` in their plac
 ``fixed_s`` alone over ``tokens``, the ``[lo, hi]``
 token counts outside which a decode is refused and charged 0 s; ``http_intake``,
 ``fixed_s`` and ``per_byte_s``, with ``idle_s`` optional and ``bytes``, the
-``[lo, hi]`` body bytes it was fitted over, outside which an intake is refused
-and charged 0 s, but for a body above ``hi`` and at most ``hi`` times the
-factor `INTAKE_EXTRAP_ENV` states, which is priced by the term and handed in
-as extrapolated (`http_intake_extrap`); a prefill-decode run's prefill entry's ``relay``,
+``[lo, hi]`` body bytes it was fitted over, outside which an intake is priced
+by the term all the same and handed in as extrapolated
+(`intake_extrapolated`); a prefill-decode run's prefill entry's ``relay``,
 ``fixed_s`` and ``per_byte_s``, with ``bytes`` optional, the time a response
 takes from prefill's server to decode's app call through the router, whose
 part past ``router_s`` decode's API server loop serves each relayed response,
@@ -398,6 +397,7 @@ import gc
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -451,6 +451,7 @@ from compass.cost.artifacts import Reading, provenance
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.device_time_factor import KEY as DEVICE_TIME_FACTOR
 from compass.cost.device_time_factor import SIDES
+from compass.cost.json_file import finite
 from compass.cost.records import (
     ATOM_PY,
     DP_WAKE,
@@ -491,6 +492,11 @@ from compass.pricing.step.ingress import check as check_ingress
 from compass.pricing.step.ingress import stated as stated_ingress
 from compass.pricing.step.tokenizer import fingerprint as tokenizer_fingerprint
 from compass.pricing.step.tokenizer import served as served_tokenizer
+
+# Every process of an ATOM run imports this module, so the engine-neutral core's
+# logger takes the level and console handler of ATOM's in each. Not in the package,
+# which another engine's process imports to price a step law.
+logging.getLogger("compass").parent = logging.getLogger("atom")
 
 #: The file an engine LP's clock is mapped from, for its model runner workers;
 #: by its hand-in name in the out_dir.
@@ -534,7 +540,6 @@ RUN_SWITCHES = (
     "COMPASS_HOST_QUEUE",
     "COMPASS_PREFILL_PHASE_MAX",
     "COMPASS_PREFILL_WAITS_PREVIOUS",
-    "COMPASS_INTAKE_HULL_EXTRAP",
     "COMPASS_DP_DUMMY_NO_DRAFT",
     "COMPASS_REPLAY_STALLS",
     "COMPASS_TOKENIZER_GIL",
@@ -546,6 +551,7 @@ RUN_SWITCHES = (
     "COMPASS_HTTP_INTAKE_UVLOOP",
     "COMPASS_HTTP_INTAKE_UVLOOP_CONN",
     "COMPASS_HTTP_INTAKE_UVLOOP_STEPS",
+    "COMPASS_HTTP_TURN_SIZE_WEIGHT",
     "COMPASS_HTTP_ADMIT",
     "COMPASS_LP_PLACE",
     "COMPASS_ROUTER_POOL",
@@ -1264,6 +1270,12 @@ def _check_host(path, host: dict) -> None:
             f"{LAUNCH_POOL}, the send-pool term COMPASS_HOST_LAUNCH_POOL=1 prices, "
             f"and {' and '.join(RETIRED_HOST_TERMS)}, which nothing prices"
         )
+    for field, value in host.items():
+        if _past_float(value):
+            raise ValueError(
+                f"{path}: host's {field} is {value!r}; it holds an integer too large "
+                "for a float"
+            )
     if LAUNCH_POOL in host:
         try:
             launch_pool_entry(host[LAUNCH_POOL])
@@ -1359,6 +1371,16 @@ def _check_host(path, host: dict) -> None:
         )
 
 
+def _past_float(value) -> bool:
+    """Whether `value` is, or as a list or mapping holds, an integer too large
+    for a float."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        return any(map(_past_float, value))
+    return isinstance(value, int) and not finite(value)
+
+
 def _rate(term, kind: str) -> bool:
     """Whether `term` is a valid ``tokenizer`` term's `kind` (`_check_host`)."""
     if kind == "decode" and isinstance(term, dict) and "tokens" in term:
@@ -1384,7 +1406,7 @@ def _knot(term: dict) -> bool:
     return (
         all(k in term for k in KNOT_KEYS)
         and type(knot) in (int, float)
-        and math.isfinite(knot)
+        and finite(knot)
         and knot > 0
     )
 
@@ -1395,10 +1417,7 @@ def _seconds(term, required: set, optional: set = frozenset()) -> bool:
     return (
         isinstance(term, dict)
         and required <= term.keys() <= required | optional
-        and all(
-            type(v) in (int, float) and math.isfinite(v) and v >= 0
-            for v in term.values()
-        )
+        and all(type(v) in (int, float) and finite(v) and v >= 0 for v in term.values())
     )
 
 
@@ -1629,15 +1648,18 @@ def publish_transfer(
     slot_after_blocks: bool = False,
     image_bytes: int = 0,
     heads_tp: int | None = None,
+    draft_bytes: int = 0,
 ) -> None:
     """Write one paged KV block's bytes, the state slot a transfer moves beside
     a request's blocks, or after them, the staging row it moves in a second
     write, and the state image an lmcache save carries, as a runner at TP `tp`
     planned them, where `_planned_transfer` and `_lmcache_plan` read them.
     `heads_tp`, `tp` when None, is the width its attention splits KV heads
-    over: 1 under DP attention."""
+    over: 1 under DP attention. `draft_bytes` is the draft's part of the
+    block's bytes."""
     planned = {
         "block_bytes": int(block_bytes),
+        "draft_bytes": int(draft_bytes),
         "tp": tp,
         "heads_tp": tp if heads_tp is None else int(heads_tp),
         "slot_bytes": int(slot_bytes),
@@ -1695,6 +1717,38 @@ def _rank_writes(planned: dict, prefill: list[str]) -> dict:
     return out
 
 
+def landed_blocks(planned: dict, p: str, d: str) -> dict[int, int]:
+    """By stage of prefill `p`, the bytes one of its blocks lands on the ranks
+    of `d`, a decode at a wider TP, between them, where ATOM lands the write.
+    Each rank takes its heads of a region split by head and the whole of any
+    other, so a region lands at `d`'s TP times what one rank holds of it. The
+    target's layers and the draft, which the last stage alone holds, mix the
+    two kinds differently, so each lands by a factor of its own; the target's
+    is its layers' mean, exact where all are alike (MiniMax-M3.1). Refused,
+    naming both, where one side alone holds a draft: ATOM lands no region the
+    other side lacks (`pair_units`)."""
+
+    def held(u: str, key: str) -> int:
+        return sum(s[key] for s in planned[u].values())
+
+    draft, d_draft = held(p, "draft_bytes"), held(d, "draft_bytes")
+    if bool(draft) != bool(d_draft):
+        raise ValueError(
+            f"{p} plans {draft} B of a draft's KV in a block and {d} {d_draft} B: "
+            "ATOM lands a draft's KV only where both sides hold it"
+        )
+    tp, target = planned[d][0]["tp"], held(p, "block_bytes") - draft
+    target_lands = tp * (held(d, "block_bytes") - d_draft) / target
+    draft_lands = tp * d_draft / draft if draft else 0.0
+    return {
+        k: round(
+            (s["block_bytes"] - s["draft_bytes"]) * target_lands
+            + s["draft_bytes"] * draft_lands
+        )
+        for k, s in planned[p].items()
+    }
+
+
 def _planned_transfer(config) -> tuple:
     """One transfer model per prefill stage, each pricing the block, the state
     slot and the staging row that stage's runner planned, once every engine of
@@ -1715,7 +1769,8 @@ def _planned_transfer(config) -> tuple:
     (`staging_config.minimax_landing_admitted`: its MiniMax landing switch
     ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without decode context
     parallelism), a decode at a wider TP than the prefill's lands it instead,
-    its TP times its block per prefill block, each stage's write rounded to
+    its TP times its block per prefill block, each stage's write what its own
+    layers and a draft on it land (`landed_blocks`), rounded to
     the byte. A prefill above TP1 into a decode at another TP is refused
     after those checks: a write between TP sizes is priced only from a TP1
     prefill, the one producer ATOM's connector cuts KV heads from."""
@@ -1742,7 +1797,7 @@ def _planned_transfer(config) -> tuple:
     # ATOM's own MiniMax P/D landing, where the engine's Mooncake connector
     # admits it for this engine's config: it, not the rank-by-rank writes,
     # prices a wider decode's block.
-    landing, lands = 1.0, minimax_landing_admitted(config)
+    landed, lands = None, minimax_landing_admitted(config)
     received = {} if lands else _rank_writes(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
@@ -1760,6 +1815,8 @@ def _planned_transfer(config) -> tuple:
                 and key == "block_bytes"
                 and u not in prefill
                 and tp_u > tp_p
+                # Refuses a draft on one side by name, whatever the blocks' bytes.
+                and (own := landed_blocks(planned, prefill[0], u))
                 and tp_u * sum(b) >= sum(first) > sum(b)
             ):
                 # Where ATOM lands: a decode at a wider TP than
@@ -1767,16 +1824,15 @@ def _planned_transfer(config) -> tuple:
                 # decodes, as ATOM's landing does): each decode rank takes its own
                 # block, its head slice of each sharded region and each
                 # replicated region whole, so the wire carries the decode's TP
-                # times its block per prefill block, each prefill stage its
-                # share of it.
-                scale = tp_u * sum(b) / sum(first)
-                if landing not in (1.0, scale):
+                # times its block per prefill block, each prefill stage what
+                # its own layers and draft land of it.
+                if landed not in (None, own):
                     raise ValueError(
-                        f"{u} lands a prefill block at {scale:.4f} its bytes and "
-                        f"another decode at {landing:.4f}: one prefill prices one "
+                        f"{u} lands a prefill block at {own} B by stage and "
+                        f"another decode at {landed} B: one prefill prices one "
                         "write"
                     )
-                landing = scale
+                landed = own
                 continue
             if b != first if u in prefill else sum(b) != sum(first):
                 (a, x), (c, y) = (
@@ -1819,19 +1875,15 @@ def _planned_transfer(config) -> tuple:
             # Written rank by rank, each stage's write carries its block's
             # share of what the decode ranks receive (`_rank_writes`): a stage
             # whose split and whole regions stand in another ratio than the
-            # others' is priced at the mean. Where ATOM lands, its block at the
-            # landing's scale. Its whole block otherwise.
-            (
-                round(s["block_bytes"] * landing)
-                if lands
-                else s["block_bytes"] * wire // whole
-            ),
+            # others' is priced at the mean. Where ATOM lands, what its own
+            # layers and draft land. Its whole block otherwise.
+            landed[k] if landed else s["block_bytes"] * wire // whole,
             scope,
             s["slot_bytes"],
             s["staging_bytes"],
             s["slot_after_blocks"],
         )
-        for _, s in sorted(stages.items())
+        for k, s in sorted(stages.items())
     )
     if (models[0].serve is not None) != bool(run.get(KV_SERVE, False)):
         raise ValueError(
@@ -3253,7 +3305,7 @@ def p_wake() -> dict | None:
         held = json.loads(path.read_text())
         params = {k: held.get(k) for k in P_WAKE_KEYS}
         for k, v in params.items():
-            if not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            if not isinstance(v, (int, float)) or not finite(v) or v < 0:
                 raise ValueError(
                     f"{P_WAKE_ENV}={value!r}: {k} {v!r} is not a non-negative number"
                 )
@@ -4055,7 +4107,17 @@ def _tracer(model: str, tp: int, atom_args: tuple, arch: str):
     return tmpdir, Tracer(model, tp, tmpdir.name, atom_args, arch)
 
 
-def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
+def uncommitted() -> bool:
+    """Whether this process's ATOM or aiter tree holds uncommitted files: a
+    trace from it may run but not publish (`_trace`)."""
+    from compass.cost.artifacts import roots_for
+
+    return any(r.dirty for r in roots_for({"atom": "atom", "aiter": "aiter"}))
+
+
+def _trace(
+    root: str, atom_args, arch: str, shape, symbolic=False, command=None
+) -> dict:
     """Trace `shape` as `compass trace ops` traces a record's step, a prefill
     as one forward, or with `symbolic` a DP prefill's graphs that hold G
     (`forward.Tracer.symbolic`, which raises `forward.PerG` where they
@@ -4065,8 +4127,9 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     at `root`, one another engine of the run published first aside. From a
     tree with uncommitted files, which may run but not publish, return each
     graph by its structure and shape instead, as `capture.graph.to_json`
-    writes it; else return an empty dict."""
-    from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule, roots_for
+    writes it; else return an empty dict. Each entry states `command`, by
+    default a run's lazy trace of the shape."""
+    from compass.cost.artifacts import ArtifactRefusal, ArtifactStore, Rule
     from compass.engines.atom.capture.forward import symbolic_shape
     from compass.engines.atom.drive.runfile import _engine_args, engine_only
     from compass.pricing.op.capture import publish
@@ -4075,8 +4138,8 @@ def _trace(root: str, atom_args, arch: str, shape, symbolic=False) -> dict:
     engine, kept = _engine_args(atom_args), engine_only(atom_args)
     store, tp = ArtifactStore(root), engine.tensor_parallel_size
     what = symbolic_shape(shape) if symbolic else shape
-    command = f"compass run: a lazy trace of {what}"
-    dirty = any(r.dirty for r in roots_for({"atom": "atom", "aiter": "aiter"}))
+    command = command or f"compass run: a lazy trace of {what}"
+    dirty = uncommitted()
     unpublished = {}
     _, tracer = _tracer(engine.model, tp, tuple(kept), arch)
     graphs = tracer.symbolic(shape) if symbolic else tracer.trace([shape], [shape])
@@ -4809,70 +4872,34 @@ def http_stream() -> float | None:
 
 def http_intake_hull() -> tuple[float, float] | None:
     """The body bytes, ``(lo, hi)``, the ``http_intake`` term `http_intake`
-    reads was fitted over, outside which `HttpChannel` refuses a request's
-    intake, but for a body `http_intake_extrap` allows; None on a real run,
-    with no term, or a term stating none."""
+    reads was fitted over, outside which `HttpChannel` charges a request's
+    intake by the term all the same and hands it in as extrapolated; None on
+    a real run, with no term, or a term stating none."""
     term = _intake_term() or {}
     return tuple(term["bytes"]) if "bytes" in term else None
 
 
-#: A run's switch, a factor of at least 1 (e.g. ``1.10``): a body above the
-#: ``http_intake`` term's hull, ``bytes``' ``hi``, and at most ``hi`` times the
-#: factor, is priced by the term, ``fixed_s + bytes x per_byte_s``, linear in
-#: bytes as the HTTP body read and JSON parse it prices are, and handed in as
-#: extrapolated (`intake_extrapolated`), not refused. Unset, or a body inside
-#: the hull, changes nothing; a body past the factor, or below ``lo``, is refused
-#: as before.
-INTAKE_EXTRAP_ENV = "COMPASS_INTAKE_HULL_EXTRAP"
 #: The hand-in section, and the run summary's key, that lists them.
 EXTRAPOLATED_INTAKES = "extrapolated_intakes"
 #: This frontend's extrapolated intakes, in the order they were charged.
 _extrapolated_intakes: list[dict] = []
 
 
-def http_intake_extrap() -> float | None:
-    """The factor `INTAKE_EXTRAP_ENV` states, a finite number of at least 1;
-    None unset or empty, or on a real run. Raises on any other value, so a
-    mistyped switch stops the run rather than leaving it off."""
-    value = os.environ.get(INTAKE_EXTRAP_ENV, "")
-    if not value or spec() is None:
-        return None
-    try:
-        factor = float(value)
-    except ValueError:
-        factor = math.nan
-    if not (math.isfinite(factor) and factor >= 1.0):
-        raise ValueError(
-            f"{INTAKE_EXTRAP_ENV}={value}: it takes a factor of at least 1 on the "
-            "http_intake hull's top, e.g. 1.10"
-        )
-    return factor
-
-
 def intake_extrapolated(
-    lp: str,
-    nbytes: int,
-    hull: tuple[float, float],
-    factor: float,
-    at: float,
-    charged_s: float,
+    lp: str, nbytes: int, hull: tuple[float, float], at: float, charged_s: float
 ) -> None:
-    """Note that `lp`'s frontend priced an `nbytes` body past its http_intake
-    hull `hull` by the term, under `factor`, at its LP time `at`, for
-    `charged_s` seconds; `_frontend_hand_in` hands the notes in under
+    """Note that `lp`'s frontend priced an `nbytes` body outside its
+    http_intake hull `hull` by the term, at its LP time `at`, for `charged_s`
+    seconds, with how far past the top (``overshoot_pct``) or under the bottom
+    (``undershoot_pct``) it lies; `_frontend_hand_in` hands the notes in under
     `EXTRAPOLATED_INTAKES`."""
     lo, hi = hull
-    _extrapolated_intakes.append(
-        {
-            "frontend": lp,
-            "bytes": nbytes,
-            "hull": [lo, hi],
-            "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
-            "factor": factor,
-            "at": at,
-            "charged_s": charged_s,
-        }
-    )
+    note = {"frontend": lp, "bytes": nbytes, "hull": [lo, hi]}
+    if nbytes > hi:
+        note["overshoot_pct"] = round(100.0 * (nbytes / hi - 1.0), 4)
+    else:
+        note["undershoot_pct"] = round(100.0 * (1.0 - nbytes / lo), 4)
+    _extrapolated_intakes.append(note | {"at": at, "charged_s": charged_s})
 
 
 def _intake_term() -> dict | None:
@@ -5447,7 +5474,7 @@ def frontend_done(llm_engine) -> bool:
 def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     """Hand in the frontend's executor's refused jobs and its refused clock
     calls, and the signal that stopped it, if one did; under
-    `EXTRAPOLATED_INTAKES` the intakes it priced past its hull, if it did
+    `EXTRAPOLATED_INTAKES` the intakes it priced outside its hull, if it did
     (`intake_extrapolated`): they are not refusals; and at the finish, under
     ``teardown``, a stop signal that came after the run's end and the requests
     it cancelled (`CompassEventLoop.stop_run`)."""
@@ -5688,8 +5715,8 @@ def _summary(
     }
     if load_wait:
         summary["load_wait"] = load_wait
-    # The intakes priced past their hull under `INTAKE_EXTRAP_ENV`, beyond those
-    # in `since`: flagged, not refusals, so they leave coverage_report alone.
+    # The intakes priced outside their hull, beyond those in `since`: flagged,
+    # not refusals, so they leave coverage_report alone.
     intakes = [
         e
         for n, h in hand_ins.items()
@@ -5698,9 +5725,12 @@ def _summary(
         ]
     ]
     if intakes:
+        above = [e["overshoot_pct"] for e in intakes if "overshoot_pct" in e]
+        below = [e["undershoot_pct"] for e in intakes if "undershoot_pct" in e]
         summary[EXTRAPOLATED_INTAKES] = {
             "count": len(intakes),
-            "max_overshoot_pct": max(e["overshoot_pct"] for e in intakes),
+            "max_overshoot_pct": max(above, default=None),
+            "max_undershoot_pct": max(below, default=None),
             "by_frontend": dict(Counter(e["frontend"] for e in intakes)),
         }
     return summary

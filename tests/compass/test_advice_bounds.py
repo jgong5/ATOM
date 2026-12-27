@@ -3,11 +3,13 @@
 within 12 GPUs on 2 nodes, its rows carried as fixture rows (`M31_C64`): at
 B* 59,505 the closed-loop bound skips levels 9 to 12, the estimate's bound
 level 8's 1P2D and its 1P4D at ratio 1.18, and twenty stay open, more than
-the 12-point ceiling; a deployment at ratio 1.20 is past 1 + s; a level-6
+the 12-point ceiling, which lists each by its bound and each level's
+counts; a deployment at ratio 1.20 is past 1 + s; a level-6
 point meeting at 75,000 ends the walk after its first plan; a point above
 its bound marks the skips resting on that bound unproven. One concurrency
 lower, at c = 63, neither bound skips anything: the walk takes the
-estimate's order to the ceiling, and the cell's lines say so.
+estimate's order to the ceiling, and the cell's lines say so, each
+deployment open there with its estimate.
 
 `M31_C64` is #5032's 12-GPU search's output at 589b8cea1, its c = 64 cell
 rebuilt at d6fb8e3c8 as `compass advice` builds it (`__main__._searches`,
@@ -17,7 +19,7 @@ replay's lanes at c = 64, seed 42. Each test states its margins.
 """
 
 import pytest
-from test_advice_cell import BUDGET, _cell, _keys, _margins, _plain
+from test_advice_cell import AIPERF, BUDGET, _cell, _keys, _margins, _plain
 
 from compass.tools.advice import bounds, replay, results
 
@@ -115,18 +117,20 @@ def _rows() -> dict:
     return stated
 
 
-def _walked(meets_at: float, margins: dict = CASE, lanes=LANES):
+def _walked(meets_at: float, margins: dict = CASE, lanes=LANES, client=AIPERF):
     """The case's cell under `margins` and `lanes`, its first round's third
     point meeting the SLO at `meets_at`, each other point missing at 50,000 a
-    GPU, walked to its end: the cell, its outcomes and its rounds after the
-    first."""
+    GPU, each run by `client`, walked to its end: the cell, its outcomes and
+    its rounds after the first."""
     cell = _cell(_rows(), lanes, BUDGET, margins=margins)
     first = _keys(cell.plan())
-    outcomes = {k: (False, 50e3) for k in first} | {first[2]: (True, meets_at)}
+    outcomes = {k: (False, 50e3, client) for k in first} | {
+        first[2]: (True, meets_at, client)
+    }
     later = []
     while taken := cell.plan(outcomes):
         later.append(taken)
-        outcomes |= {k: (False, 50e3) for k in _keys(taken)}
+        outcomes |= {k: (False, 50e3, client) for k in _keys(taken)}
     return cell, outcomes, later
 
 
@@ -137,22 +141,26 @@ def test_the_closed_loop_bound_and_a_deployment_s_bounds_under_stated_margins():
     assert held == pytest.approx((64_274, 53_851, 1.18), abs=1)
     assert held.least == held.estimate
     assert bounds.within(1.19, CASE) and not bounds.within(1.20, CASE)
-    roofline = CASE | {"roofline": bounds.Margin(0.2, "stated", "a test", "a test")}
+    roofline = CASE | {"roofline": CASE["roofline"]._replace(value=0.2)}
     mu, itl = bounds.lowered(1e5, [0.01, 0.02], roofline)
     assert (mu, itl) == pytest.approx((1.25e5, [0.008, 0.016]))
 
 
-def test_at_b_star_59505_b1_skips_levels_9_to_12_b3_level_8_s_1p2d_and_1p4d():
+def test_at_b_star_59505_b1_skips_levels_9_to_12_b3_level_8_s_1p2d_and_1p4d(
+    tmp_path,
+):
     cell, outcomes, later = _walked(59_505.0)
 
     assert cell.levels == [6, 8, 9, 10, 11, 12]
-    # Twenty open at B*: level 6's eight and level 8's twelve 1P1D. The walk
-    # takes twelve, three a round, then stops at the ceiling.
+    # Twenty open at B*: level 6's eight and level 8's twelve 1P1D. B* meets
+    # at level 6, the least, so the walk takes the estimate's order, twelve,
+    # three a round, then stops at the ceiling.
     assert [len(r) for r in [cell.rounds[0], *later]] == [3, 3, 3, 3]
+    assert {t.why.split(", ")[-1] for r in later for t in r} == {"the estimate's order"}
     assert len(cell.planned()) == 12 and cell.plan(outcomes) == ()
     record = _plain(cell.record(outcomes))
     best = "TP1.PP4-DP2-mtp-1p1d-c64"
-    assert record["best"] == best and record["ceiling"] == 12
+    assert record["best"] == best and record["ceiling"]["points"] == 12
     skipped = {r["gpus"]: r for r in record["skipped_levels"]}
     assert sorted(skipped) == [9, 10, 11, 12]
     assert skipped[9] == {
@@ -188,6 +196,24 @@ def test_at_b_star_59505_b1_skips_levels_9_to_12_b3_level_8_s_1p2d_and_1p4d():
     assert not [r for r in left if r["gpus"] in (5, 7) and r not in past]
     assert record["violations"] == []
     assert record["margins"]["stability"]["value"] == 0.19
+    # The ceiling's lines: level 8's eight 1P1D open, highest bound first,
+    # then each level's counts.
+    said = _said(cell, outcomes, tmp_path)
+    at = said.index(
+        "the walk stopped at the 12-point ceiling: each open deployment is not proven"
+    )
+    assert said[at + 1] == f"  8 open, each bound above B*, {best}'s, highest first:"
+    listed = said[at + 2 : at + 10]
+    assert listed[0] == "    TP1.PP4-TEP4-mtp-1p1d-c64, level 8: 63,621"
+    assert listed[-1] == "    TEP1.PP4-DP4-mtp-1p1d-c64, level 8: 63,125"
+    assert {p.split(",")[0].strip() for p in listed} == {
+        r["point"] for r in opened if r["gpus"] == 8
+    }
+    assert said[at + 10 : at + 16] == [
+        "  level 6: 8 simulated, 1 met, none open",
+        "  level 8: 4 simulated, none met, 8 open, bounds 63,125 to 63,621",
+        *(f"  level {g}: none simulated, none open" for g in (9, 10, 11, 12)),
+    ]
 
 
 def test_a_deployment_at_ratio_1_20_is_skipped_past_1_plus_s():
@@ -217,7 +243,7 @@ def test_a_deployment_at_ratio_1_20_is_skipped_past_1_plus_s():
 def test_a_level_6_point_meeting_at_75000_ends_the_walk_and_a_bound_passed_marks_its_skips(
     meets_at, estimate, passed, unproven
 ):
-    margins = CASE | {"estimate": bounds.Margin(estimate, "stated", "a test", "a test")}
+    margins = CASE | {"estimate": CASE["estimate"]._replace(value=estimate)}
     cell, outcomes, later = _walked(meets_at, margins)
 
     # B* at 75,000 passes level 8's B1 x 1.048, 64,274, and every bound left
@@ -253,8 +279,9 @@ def _said(cell, outcomes: dict, out) -> list[str]:
             "slo_mark": "met" if met else "missed",
             "refusal": None,
             "throughput per GPU": got,
+            "client": client,
         }
-        for k, (met, got) in outcomes.items()
+        for k, (met, got, client) in outcomes.items()
     ]
     return results.cells({cell.concurrency: cell}, {"rows": rows}, out)
 
@@ -291,6 +318,19 @@ def test_at_c_64_both_bounds_skip_and_below_it_neither(tmp_path, concurrency):
     assert "bounds" not in held and held["estimate"] == pytest.approx(52_149.4)
     assert said[6] == cut
     assert any(line.endswith("; estimated 52,149 a GPU") for line in said)
+    at = said.index(
+        "the walk stopped at the 12-point ceiling: each open deployment is not proven"
+    )
+    # Each deployment within 1 + s not simulated is open, by its estimate.
+    assert said[at + 1] == (
+        "  140 open, no bound below c = 64, each with its estimate, highest first:"
+    )
+    assert said[at + 2] == "    TP1.PP4-TEP4-mtp-1p1d-c63, level 8: 52,449"
+    assert said[at + 142 : at + 145] == [
+        "  level 6: 8 simulated, 1 met, none open",
+        "  level 8: 4 simulated, none met, 18 open, estimates 44,395 to 52,449",
+        "  level 9: none simulated, 8 open, estimates 41,255 to 41,255",
+    ]
 
 
 @pytest.mark.parametrize("concurrency, state", [(64, "bounded out"), (63, "open")])
@@ -313,3 +353,69 @@ def test_a_layout_lacking_a_law_is_bounded_out_at_c_64_and_open_below_it(
             f"  decode DEP4: open, no bound below c = 64, at {one['point']}; its"
             f" pair {pair}, missing a law:"
         )
+
+
+#: Why neither bound skips at c = 64 where the points ran another client than
+#: the margins' `AIPERF`, or the first point states none.
+UNBOUND = {
+    "0.12.0": f"under aiperf 0.12.0, the margins' {AIPERF}",
+    None: f"with TP1.PP4-DEP2-mtp-1p1d-c64 stating no aiperf version, the margins'"
+    f" {AIPERF}",
+}
+
+
+@pytest.mark.parametrize("client", list(UNBOUND), ids=["aiperf 0.12.0", "none"])
+def test_a_cell_whose_points_ran_another_client_or_state_none_skips_nothing(
+    tmp_path, client
+):
+    cell, outcomes, later = _walked(75_000.0, client=client)
+
+    # As below c = 64: the walk takes the estimate's order to the ceiling, and
+    # B* past its estimate's bound marks nothing.
+    unbound = UNBOUND[client]
+    record = _plain(cell.record(outcomes))
+    assert [len(r) for r in [cell.rounds[0], *later]] == [3, 3, 3, 3]
+    assert not record["bounded"] and record["unbound"] == unbound
+    assert record["skipped_levels"] == record["violations"] == []
+    whys = {r["why"] for r in record["not_simulated"]}
+    opened = f"open at the 12-point ceiling, not proven: no bound {unbound}"
+    assert {w for w in whys if not w.startswith("past 1 + s")} == {opened}
+    said = _said(cell, outcomes, tmp_path)
+    assert said[1:7] == [
+        "the margins in force:",
+        *(
+            f"  {k} {m.value:g}: worst stated, a test; a test; client aiperf {AIPERF}"
+            for k, m in CASE.items()
+            if k != "roofline"
+        ),
+        "  roofline 0: worst stated, a test; a test; no client",
+        (
+            f"no bound {unbound}: neither the closed-loop nor the estimate's bound"
+            " skips anything"
+        ),
+    ]
+    at = said.index(
+        "the walk stopped at the 12-point ceiling: each open deployment is not proven"
+    )
+    assert said[at + 1] == (
+        f"  140 open, no bound {unbound}, each with its estimate, highest first:"
+    )
+
+
+def test_a_layout_lacking_a_law_is_open_where_the_cell_s_points_ran_another_client():
+    # At c = 64 under the margins' client D DEP4 is bounded out at B* 75,000.
+    cell = _cell(_rows(), LANES, margins=CASE)
+    pair, best = "TP1.PP4-DEP4-mtp", ("TP1.PP4-DP2-mtp", (1, 1))
+    states = {pair: {"state": "missing a law", "why": [], "made_by": ["calibrate"]}}
+    lack = results.Lacking(cell, {}, {pair: {"decode": "DEP4"}}, states, BUDGET)
+
+    (one,) = results._unlaid(
+        lack, cell.named(best), 75_000.0, {best: (True, 75_000.0, "0.12.0")}
+    )
+
+    assert (one["state"], one["point"]) == ("open", f"{pair}-1p1d-c64")
+    assert "bound" not in one
+    assert results._unlaid_lines([one])[1] == (
+        f"  decode DEP4: open, no bound {UNBOUND['0.12.0']}, at {one['point']}; its"
+        f" pair {pair}, missing a law:"
+    )

@@ -83,6 +83,13 @@ def test_the_get_law_file_and_the_refusal(clean, tmp_path):
     p.write_text(json.dumps({"law": {"store_get_solo_bytes_per_s": [5, 4], "store_get_chunk_bytes": [2, 1],
                                      "store_get_floor_s_per_chunk": [0.5, 0.5]}}))
     assert GetNicLaw.load(str(p)) == GetNicLaw(LAW.store_get_solo_bytes_per_s, LAW.store_get_chunk_bytes, (0.5, 0.5))
+    held = json.loads(p.read_text())["law"]
+    for name, row in held.items():
+        p.write_text(json.dumps({"law": held | {name: [row[0], 10**400]}}))
+        with pytest.raises(ValueError, match=f"{name} is an integer too large"):
+            GetNicLaw.load(str(p))
+        p.write_text(json.dumps({"law": held | {name: [row[0], math.inf]}}))
+        assert getattr(GetNicLaw.load(str(p)), name)[1] == math.inf  # as stated
     with pytest.raises(ValueError, match="same stages"):
         GetNicLaw((5.0,), (2.0, 1.0))
     with pytest.raises(ValueError, match="positive"):
@@ -295,6 +302,7 @@ def test_the_owner_law_and_its_refusals(clean, tmp_path):
         mooncake_store.put_owner_law(2)
     for i, bad in enumerate([{"a_s_per_byte": {"R": 1e-10, "S": 0, "O": 0}},
                              {"a_s_per_byte": {"R": math.nan, "S": 0, "O": 0, "N": 0}},
+                             {"a_s_per_byte": {"R": 10**400, "S": 0, "O": 0, "N": 0}},
                              {"a_s_per_byte": {"R": True, "S": 0, "O": 0, "N": 0}}, {"numa_of_rank": [0, 0, 1, -1]}]):
         d = tmp_path / f"b{i}"
         d.mkdir()

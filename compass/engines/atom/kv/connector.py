@@ -184,6 +184,7 @@ from atom.kv_transfer.disaggregation.base import (
 )
 from atom.kv_transfer.disaggregation.types import ConnectorMetadata
 from compass.core.switches import switch_on
+from compass.cost.json_file import finite
 from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
@@ -865,9 +866,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._chunked = bool(kv_config.get("enable_chunked_transfer", False)) or (
             self._answers is not None
         )
-        self._admission_timeout_s = float(
-            kv_config.get("chunked_admission_timeout_s", CHUNKED_ADMISSION_TIMEOUT_S)
+        timeout = kv_config.get(
+            "chunked_admission_timeout_s", CHUNKED_ADMISSION_TIMEOUT_S
         )
+        if isinstance(timeout, int) and not finite(timeout):
+            raise ValueError(
+                f"chunked_admission_timeout_s is {timeout}, not a number a float can hold"
+            )
+        self._admission_timeout_s = float(timeout)
         self._reads: dict = {}  # prefill: transfer id -> (pair, blocks, a)
         self._waiting: dict = {}  # prefill: request -> its admission deadline
         # Prefill under early handoff: an early request allocates before

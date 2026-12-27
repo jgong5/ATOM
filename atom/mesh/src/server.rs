@@ -755,7 +755,7 @@ async fn serve_with_prepare_pool(
         app
     };
 
-    let listener = std::net::TcpListener::bind(http_address).map_err(|error| {
+    let listener = bind_http_listener(http_address).map_err(|error| {
         io::Error::new(
             error.kind(),
             format!("HTTP listener {http_address}: {error}"),
@@ -820,6 +820,27 @@ async fn serve_with_prepare_pool(
     http.await?;
 
     Ok(())
+}
+
+/// The accept backlog the HTTP listener asks for; the kernel caps it at
+/// `net.core.somaxconn` (4096 by default since Linux 5.4).
+const HTTP_LISTEN_BACKLOG: u32 = 65535;
+
+/// The HTTP listener at `address`, bound as `std::net::TcpListener::bind` binds
+/// it (`SO_REUSEADDR`) but with `HTTP_LISTEN_BACKLOG` for std's 128. A client that
+/// opens a concurrency's worth of connections at once overflows 128: the kernel
+/// then drops the handshakes past the full accept queue, and the client sees
+/// those connections reset. Needs a Tokio runtime.
+// Temporary: goes once ROCm/ATOM's fix for jgong5/ATOM#5852 is merged here.
+pub fn bind_http_listener(address: std::net::SocketAddr) -> io::Result<std::net::TcpListener> {
+    let socket = if address.is_ipv4() {
+        tokio::net::TcpSocket::new_v4()?
+    } else {
+        tokio::net::TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    socket.listen(HTTP_LISTEN_BACKLOG)?.into_std()
 }
 
 async fn serve_http(

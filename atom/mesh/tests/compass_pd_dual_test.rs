@@ -175,7 +175,7 @@ async fn run(which: String, clock_loop: &Handle) {
     write_frame(&mut sock, json!({"kind": "JOINED", "now": 0.0, "seqs": {}})).await;
     read_frame(&mut sock).await;
 
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Sglang,
         // With one worker a side it draws no number: only room ids are drawn.
         policy: PolicyConfig::RoundRobin,
@@ -188,6 +188,7 @@ async fn run(which: String, clock_loop: &Handle) {
         },
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();
@@ -290,7 +291,7 @@ async fn run(which: String, clock_loop: &Handle) {
     );
     // `whole`'s decode stream has ended by now; its load waits for the turn. This
     // outlasts the second a failure waits before it ends the run.
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(loads(), [1, 2], "`whole` is at both and `early` at decode");
     let rest = json!({
         "frontend-P->router:relay": [[2, 1.75]],

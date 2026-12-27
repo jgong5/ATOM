@@ -9,33 +9,52 @@ by SGLang's own arithmetic over its rank's memory readings, and charges each
 step what the run's backend prices off the scheduled batch on its DP rank's LP
 clock; a rank past TP rank 0 steps with its rank 0, which charges the step
 once. It touches no device: the pools are CPU bookkeeping with no KV buffer,
-and there is no attention backend and no graph.
+there is no attention backend, and no graph is captured, only its size kept to
+price a decode step at.
 
-A step's tokens are all 0: the output SGLang detokenizes is not the model's,
-and only its length, which the scheduler and the client set, is simulated.
+Under SGLang's overlap schedule the scheduler launches a step before it reads
+the last one's result. A step runs after the one before it on the device, and
+its result is ready when the clock reaches its end; until then the clock is the
+scheduler's. Without that schedule the clock is at the step's end when its
+launch returns.
+
+A step's tokens are all one id that has text, each of logprob 0.0: a client takes a
+reply with no text for a failed one. The output SGLang detokenizes is not the
+model's, and only its length, which the scheduler and the client set, is simulated.
 """
 
 import logging
+import math
+from dataclasses import dataclass
 from unittest import mock
 
 import torch
 from sglang.srt.configs.load_config import LoadConfig
+from sglang.srt.environ import envs
 from sglang.srt.layers.logits_processor import LogitsProcessorOutput
 from sglang.srt.managers import tp_worker
 from sglang.srt.managers.utils import GenerationBatchResult
 from sglang.srt.mem_cache import kv_cache_configurator
-from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.memory_pool import KVCache, ReqToTokenPool
 from sglang.srt.model_executor import model_runner
 from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
+)
+from sglang.srt.model_executor.runner.base_cuda_graph_runner import (
+    get_batch_sizes_to_capture,
 )
 from sglang.srt.model_loader.loader import _get_quantization_config, _initialize_model
 from sglang.srt.model_loader.utils import set_default_torch_dtype
-from sglang.srt.runtime_context import get_parallel
+from sglang.srt.runtime_context import (
+    attention_backends,
+    get_exec,
+    get_parallel,
+    get_schedule,
+)
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
 from compass.core import runfile
@@ -66,8 +85,45 @@ def _least(nbytes: int, distributed: bool, cpu_group) -> float:
     return free.item() / GIB
 
 
+@dataclass
+class _End:
+    """A step's end at `t` on `rt`, in place of the device event that SGLang waits
+    for before it reads the step's result."""
+
+    rt: clock.LPRuntime
+    t: float
+
+    def synchronize(self) -> None:
+        if self.t > self.rt.now:
+            self.rt.advance_to(self.t)
+
+
+class Priced(GenerationBatchResult):
+    """A step's result, ready at its `end`: None on a rank that holds no clock."""
+
+    end = None
+
+    def copy_to_cpu(self, *args, **kwargs) -> None:
+        """SGLang's copy, which only the overlap schedule makes, after it sets the
+        event that this replaces."""
+        super().copy_to_cpu(*args, **kwargs)
+        if self.end is not None:
+            self.copy_done = self.end
+
+
 class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
+
+    last = -math.inf  # the end of the last step launched
+    token = 0  # the id of every sampled token
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.tokenizer is not None:
+            decode, ids = self.tokenizer.decode, range(self.model_config.vocab_size)
+            self.token = next(
+                i for i in ids if decode([i], skip_special_tokens=True).strip()
+            )
 
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
@@ -79,29 +135,64 @@ class Worker(tp_worker.TpModelWorker):
     def forward_batch_generation(self, batch, *args, **kwargs) -> GenerationBatchResult:
         runner = self.model_runner
         rt = runner.rt
-        if rt is not None:
-            seconds = runner.backend.price(project.batch_view(batch)).seconds
-            if seconds > 0:
-                rt.advance_to(rt.now + seconds)
-        return GenerationBatchResult(
-            logits_output=LogitsProcessorOutput(next_token_logits=None),
-            next_token_ids=torch.zeros(len(batch.reqs), dtype=torch.int64),
+        for r in batch.reqs:
+            # Where only output logprobs are asked, the start is the prompt's end or -1.
+            if r.return_logprob and 0 <= r.logprob_start_len < len(r.origin_input_ids):
+                raise ValueError(
+                    f"logprob_start_len {r.logprob_start_len}: request {r.rid} asks for "
+                    "its prompt's logprobs, and the SGLang runner prices no LM head "
+                    "over a prompt's rows"
+                )
+        if not batch.forward_mode.is_decode():
+            starts = batch.extend_logprob_start_lens
+            for r, length, start in zip(batch.reqs, batch.extend_lens, starts):
+                if r.return_logprob and length - start > 1:
+                    raise ValueError(
+                        f"return_logprob: request {r.rid} was retracted, and its new "
+                        f"prefill reads the LM head over {length - start} rows, of which "
+                        "the SGLang runner prices one"
+                    )
+        n = len(batch.reqs)
+        result = Priced(
+            logits_output=LogitsProcessorOutput(
+                next_token_logits=None,
+                next_token_logprobs=torch.zeros(n),
+                # A request that decodes in an extend batch has SGLang check for this.
+                input_token_logprobs=torch.zeros(0),
+            ),
+            next_token_ids=torch.full((n,), self.token),
             can_run_cuda_graph=False,
         )
+        if rt is not None:
+            view = project.batch_view(batch, runner.graphs)
+            # A step of no compiled size is eager.
+            backend = runner.compiled.get(view.graph_rows, runner.backend)
+            seconds = backend.price(view).seconds
+            self.last = max(rt.now, self.last) + seconds
+            result.end = _End(rt, self.last)
+            if not self.enable_overlap:
+                result.end.synchronize()
+        return result
 
 
 class _NoKV(KVCache):
     """The KV cache the allocator is built over: its size, and no buffer."""
 
     def __init__(
-        self, size: int, dtype: torch.dtype, layers: int, heads: int, head_dim: int
+        self,
+        size: int,
+        dtype: torch.dtype,
+        layers: int,
+        heads: int,
+        head_dim: int,
+        latent: int = 0,
     ) -> None:
         # KVCache.__init__ is not called: it sets up device memory pools.
-        self.size, self.page_size = size, 1
+        self.size, self.page_size = size, get_schedule().page_size
         self.dtype = self.store_dtype = dtype
         self.device = "cpu"
         self.layer_num, self.start_layer, self.end_layer = layers, 0, layers
-        self.head_num, self.head_dim = heads, head_dim
+        self.head_num, self.head_dim, self.latent = heads, head_dim, latent
         self.mem_usage = 0
         self.cpu_offloading_chunk_size = 8192
         self.layer_transfer_counter = None
@@ -112,14 +203,27 @@ class _NoKV(KVCache):
 
     get_key_buffer = get_value_buffer = get_kv_buffer = set_kv_buffer = _none
 
+    def get_cpu_copy(self, *args, **kwargs):
+        raise RuntimeError(
+            "SGLang retracted a running request, as the decode server's KV pool is "
+            "full, and --disaggregation-decode-retraction-backup cpu_tensor, the "
+            "default on AMD, copies its KV to the host. A simulated run has no KV to "
+            "copy, so it ends here: give the decode server a larger KV pool "
+            "(--max-total-tokens, --mem-fraction-static) or fewer requests at once "
+            "(--max-running-requests)"
+        )
+
     def get_kv_size_bytes(self):
         return 0, 0
 
     def get_contiguous_buf_infos(self):
-        """SGLang's K, then V, buffer of each layer, at no address: its size, and
-        its bytes a page, which a prefill-decode transfer is priced on."""
-        page = self.page_size * self.head_num * self.head_dim * self.dtype.itemsize
-        pages, buffers = self.size // self.page_size + 1, 2 * self.layer_num
+        """SGLang's K, then V, buffer of each layer, or under MLA its one buffer of
+        latent and rope, at no address: its size, and its bytes a page, which a
+        prefill-decode transfer is priced on."""
+        width = self.latent or self.head_num * self.head_dim
+        page = self.page_size * width * self.dtype.itemsize
+        pages = self.size // self.page_size + 1
+        buffers = self.layer_num if self.latent else 2 * self.layer_num
         return [0] * buffers, [pages * page] * buffers, [page] * buffers
 
 
@@ -153,7 +257,23 @@ class Runner(model_runner.ModelRunner):
             start_layer=0, end_layer=n, num_effective_layers=n
         )
         self.configure_kv_cache_dtype()
-        modules = walk.walk(self.model, self.kv_cache_dtype)
+        prefill, decode = attention_backends()
+        if get_exec().deterministic.enable_deterministic_inference:
+            prefill = "unified"
+        modules = walk.walk(
+            self.model,
+            self.kv_cache_dtype,
+            self.use_mla_backend,
+            (prefill, decode),
+            *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
+        )
+        for m in modules:
+            row = sum(m.dims[2:4])
+            if m.kind == "latent_attention" and "aiter" in m.backends and row != 576:
+                raise ValueError(
+                    "attention backend aiter: its latent attention kernel takes only "
+                    f"576-element rows, and this model's are {row}"
+                )
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -161,24 +281,31 @@ class Runner(model_runner.ModelRunner):
                 + ", ".join(unmatched)
                 + "; the SGLang runner refuses the run"
             )
-        self.backend = build_backend(
-            self.run,
-            Deployment(
-                machine=self.machine,
-                modules=modules,
-                hidden=self.model_config.hidden_size,
-                eager=True,
-            ),
-        )
+        self.modules, self.backend = modules, self._backend(modules)
         self.decode_cuda_graph_runner = None
         self.attn_backend = None
 
+    def _backend(self, modules):
+        # As eager, compiled or not, so that each module costs the kernels it counts.
+        hidden = self.model_config.hidden_size
+        d = Deployment(machine=self.machine, modules=modules, hidden=hidden, eager=True)
+        return build_backend(self.run, d)
+
     def load_model(self):
         config = self.model_config
-        with set_default_torch_dtype(config.dtype), torch.device("meta"):
-            self.model = _initialize_model(
-                config, LoadConfig(), _get_quantization_config(config, LoadConfig())
+        quant = _get_quantization_config(config, LoadConfig())
+        if not getattr(quant, "is_checkpoint_fp8_serialized", True):
+            raise ValueError(
+                f"--quantization {config.quantization}: SGLang converts the "
+                "weights to fp8 after loading them, which the SGLang runner does not price"
             )
+        # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
+        # switch does, so the meta build holds the buffers the rank does.
+        rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
+        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
+            self.model = _initialize_model(config, LoadConfig(), quant)
+            # As SGLang's own load ends: the table grown past the context.
+            reserve_rope_cache_for_long_sequences(self.model, config)
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype
@@ -192,8 +319,7 @@ class Runner(model_runner.ModelRunner):
         p = get_parallel()
         memory = rank_readings(
             self.run,
-            dp=p.dp_size,
-            tp=p.tp_size,
+            self.server_args,
             dp_rank=p.dp_rank or 0,
             tp_rank=p.tp_rank,
         )
@@ -231,20 +357,27 @@ class Runner(model_runner.ModelRunner):
             device="cpu",
             enable_memory_saver=False,
         )
+        model_config, latent = self.model_config, 0
+        if self.use_mla_backend:
+            latent = model_config.kv_lora_rank + model_config.qk_rope_head_dim
         self.token_to_kv_pool = _NoKV(
             self.max_total_num_tokens,
             self.kv_cache_dtype,
             self.layer_info.end_layer,
-            self.model_config.get_num_kv_heads(p.tp_size),
-            self.model_config.head_dim,
+            model_config.get_num_kv_heads(p.tp_size),
+            model_config.head_dim,
+            latent,
         )
-        self.token_to_kv_pool_allocator = TokenToKVPoolAllocator(
-            size=self.max_total_num_tokens,
-            dtype=self.kv_cache_dtype,
-            device="cpu",
-            kvcache=self.token_to_kv_pool,
-            need_sort=False,
-        )
+        pools = self.kv_cache_configurator
+        # SGLang's paged allocator warms up any GPU it sees, which this run must not.
+        with mock.patch.object(torch.cuda, "is_available", lambda: False):
+            self.token_to_kv_pool_allocator = pools._build_token_to_kv_pool_allocator(
+                sizes=pools._derive_pool_sizes(config=config),
+                token_to_kv_pool=self.token_to_kv_pool,
+                is_compressed_kv_model=False,
+                req_to_token_pool=self.req_to_token_pool,
+                token_to_kv_pool_allocator=None,
+            )
         self.init_ngram_embedding_manager()
 
     def init_attention_backends(self):
@@ -253,3 +386,15 @@ class Runner(model_runner.ModelRunner):
     def init_cuda_graphs(self, capture_decode_cuda_graph: bool = True):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
+        graph = get_exec().graph
+        # An unpadded graph is its batch's own size, so a step states none.
+        if (
+            graph.cuda_graph_config.decode.backend == "disabled"
+            or graph.disable_cuda_graph_padding
+        ):
+            self.graphs, self.compiled = (), {}
+            return
+        self.graphs, sizes = get_batch_sizes_to_capture(self)
+        self.compiled = {
+            n: self._backend(walk.compiled(self.modules, n)) for n in sizes
+        }

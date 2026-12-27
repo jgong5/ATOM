@@ -66,6 +66,7 @@ finish() {
     [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
     # A process the signal killed leaves its last output line unended.
     [ -z "$STOP" ] || echo
+    compass_gate_ends
     if [ "$1" -eq 0 ]; then
         printf 'GATE_TARGETED_RC=0 PASSED\n'
     else
@@ -74,10 +75,10 @@ finish() {
     exit "$1"
 }
 # On a SIGTERM to this shell alone the running tests end and leave their reports.
-# On any SIGTERM no others start. The trap must not wait: it also runs while this
-# shell reads a pipe, whose writer ends only once it is read.
-STOP=
-trap STOP=1 TERM
+# On any SIGTERM no others start (_lib.sh, compass_gate_stops). The trap must not
+# wait: it also runs while this shell reads a pipe, whose writer ends only once it
+# is read.
+compass_gate_stops
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 for arg in "$@"; do
@@ -132,6 +133,7 @@ done < <(sort -u <<<"$CHANGED" | sed -n 's|^atom/mesh/||p')
 if [ "${#MESH_TESTS[@]}" -gt 0 ]; then
     compass_cargo_probe "$MESH" ||
         finish 96 "this change needs atomesh's cargo tests and they cannot run here ($WHY); see scripts/compass/README.md; nothing was run"
+    [ -z "$STOP" ] || finish 143
     printf 'mesh:   cargo test %s\n' "${MESH_TESTS[*]}"
     (cd "$MESH" && cargo test "${MESH_TESTS[@]}" -- "${MESH_SKIP[@]}") 2>&1 ||
         finish $? "cargo test failed in atom/mesh; no test file under tests/ was run"
@@ -310,7 +312,8 @@ print(os.path.expanduser(os.path.expandvars(path)))
             if [ "$j" -eq 0 ]; then
                 run_tests "${DEALT[@]}"
             else
-                (LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
+                # Its trap keeps this shell until its pytest has ended.
+                (trap STOP=1 TERM; LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
                 PIDS[j]=$!
             fi
         done

@@ -88,15 +88,23 @@ def _runs(request, tmp_path_factory):
     return form, level, done
 
 
-# Each half of FORMS has its own fixture and tests: the CPU gate keeps the tests
-# of one fixture in one process, and all the forms take as long as a whole one.
-@pytest.fixture(scope="module", params=_cases(list(FORMS)[:2]))
-def first_runs(request, tmp_path_factory):
+@pytest.fixture(scope="module", params=_cases(["ep"]))
+def ep_runs(request, tmp_path_factory):
     return _runs(request, tmp_path_factory)
 
 
-@pytest.fixture(scope="module", params=_cases(list(FORMS)[2:]))
-def last_runs(request, tmp_path_factory):
+@pytest.fixture(scope="module", params=_cases(["ep_dp"]))
+def ep_dp_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=_cases(["tbo"]))
+def tbo_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=_cases(["pure_dp"]))
+def pure_dp_runs(request, tmp_path_factory):
     return _runs(request, tmp_path_factory)
 
 
@@ -151,20 +159,36 @@ def _runs_as_its_flags_say(runs):
     assert ("roofline.tbo" in terms) == (form == "tbo"), sorted(terms)
 
 
-def test_each_first_form_meets_every_scenario_check(first_runs):
-    _meets_every_scenario_check(first_runs)
+def test_ep_meets_every_scenario_check(ep_runs):
+    _meets_every_scenario_check(ep_runs)
 
 
-def test_each_first_form_runs_as_its_flags_say(first_runs):
-    _runs_as_its_flags_say(first_runs)
+def test_ep_runs_as_its_flags_say(ep_runs):
+    _runs_as_its_flags_say(ep_runs)
 
 
-def test_each_last_form_meets_every_scenario_check(last_runs):
-    _meets_every_scenario_check(last_runs)
+def test_ep_dp_meets_every_scenario_check(ep_dp_runs):
+    _meets_every_scenario_check(ep_dp_runs)
 
 
-def test_each_last_form_runs_as_its_flags_say(last_runs):
-    _runs_as_its_flags_say(last_runs)
+def test_ep_dp_runs_as_its_flags_say(ep_dp_runs):
+    _runs_as_its_flags_say(ep_dp_runs)
+
+
+def test_tbo_meets_every_scenario_check(tbo_runs):
+    _meets_every_scenario_check(tbo_runs)
+
+
+def test_tbo_runs_as_its_flags_say(tbo_runs):
+    _runs_as_its_flags_say(tbo_runs)
+
+
+def test_pure_dp_meets_every_scenario_check(pure_dp_runs):
+    _meets_every_scenario_check(pure_dp_runs)
+
+
+def test_pure_dp_runs_as_its_flags_say(pure_dp_runs):
+    _runs_as_its_flags_say(pure_dp_runs)
 
 
 # --- without a run ------------------------------------------------------------

@@ -5,6 +5,8 @@
 off SGLang's model built on the meta device by `compass.engines.walk` over
 SGLang's layer types, so it imports no SGLang module."""
 
+import dataclasses
+
 from compass import engines
 from compass.cost.work import Module
 
@@ -15,7 +17,15 @@ TYPES = engines.LayerTypes(
     linear=LAYERS + "linear.LinearBase",
     row=LAYERS + "linear.RowParallelLinear",
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
-    rotary=LAYERS + "rotary_embedding.base.RotaryEmbedding",
+    # LongRoPE's class is no subclass of the plain one. It too reads one table row a
+    # token, of the long or the short table, whose scale the build multiplied in.
+    # Its kernels are gt, any, float, full_like, mul, long and add on the positions,
+    # index_select, 2 repeat, and for each of Q and K 2 mul, neg, add and 2 cat.
+    rotary={
+        LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
+        LAYERS + "rotary_embedding.rope_variant"
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22,
+    },
     attention=LAYERS + "radix_attention.RadixAttention",
     acts=(LAYERS + "activation.SiluAndMul",),
     # The logits processor samples from the LM head's output (the LM head is
@@ -29,16 +39,77 @@ TYPES = engines.LayerTypes(
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
 )
+# The head counts SGLang's aiter backend pads a prefill to at a value width: its own
+# table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
+REDUCE_HEADS = {
+    64: (64,),
+    128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
+    512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
+}
 
 
-def walk(tree, kv_dtype=None) -> list[Module]:
+def compiled(modules, rows) -> list[Module]:
+    """`modules` as SGLang launches them in a decode it compiled at a graph size of
+    `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
+    two rows, one ahead of them for the test of the positions both read (from the code
+    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
+    most = 3 if rows > 2 else 2
+    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+
+
+def walk(
+    tree,
+    kv_dtype=None,
+    mla=False,
+    backends=("triton", "triton"),
+    gfx95=False,
+    gfx1250=False,
+) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
-    keeps on the runner, not the layer (None: the attention is unclassified)."""
+    keeps on the runner, not the layer (None: the attention is unclassified).
+    Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
+    `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
+    is `Module.backends`. A model that builds two attentions a layer runs one of
+    them a step, `attn_mqa` over the latent or `attn_mha` over up-projected keys:
+    they are one module. A layer without `dispatch_attn_forward_method`, which alone
+    picks `attn_mha` on these backends, runs `attn_mqa` every step (Sarvam's)."""
+    two = "attn_mha", "dispatch_attn_forward_method"
+    layers = [m for m in tree.modules() if all(hasattr(m, n) for n in two)]
+    mha = {m.attn_mqa: m.attn_mha for m in layers}
 
     def attention(layer):
         if layer.sliding_window_size != -1:
             return None
-        return (layer.tp_q_head_num, layer.tp_k_head_num, layer.head_dim), kv_dtype
+        heads = layer.tp_q_head_num, layer.tp_k_head_num
+        size, latent = layer.head_dim, layer.v_head_dim
+        if mla:
+            rope, up = size - latent, mha.get(layer)
+            widths = (up.head_dim - rope, up.v_head_dim) if up else ()
+            return (*heads, latent, rope, *widths), kv_dtype, "latent_attention"
+        return ((*heads, size), kv_dtype) if latent == size else None
 
-    return engines.walk(tree, TYPES, attention)
+    # On a gfx95 Triton prefills over a cached prefix in dense fp8 at this shape alone,
+    # where `--kv-cache-dtype` names the format (`_can_use_triton_dense_fp8_prefill`).
+    shape = (12, 1, 512, 64, 128, 128), kv_dtype, "latent_attention"
+    asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
+    dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
+    found = []
+    for m in engines.walk(tree, TYPES, attention):
+        if m.kind == "latent_attention":
+            m = dataclasses.replace(m, backends=backends, upcast=gfx1250)
+            # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
+            # table, and in bf16 where that has none.
+            counts = REDUCE_HEADS.get(m.dims[-1], ()) if len(m.dims) > 4 else ()
+            padded = [h for h in counts if h >= m.dims[0]][:1]
+            if dense:
+                m = dataclasses.replace(m, act="fp8")
+            elif gfx95 and backends[0] == "aiter" and padded:
+                m = dataclasses.replace(m, act="fp8", dims=(*m.dims, *padded))
+        elif mha and (dense or backends[0] == "aiter") and m.name.endswith("kv_b_proj"):
+            # Either projects the context it reads from the cache. The model's own product
+            # over the new tokens, which aiter then drops, is not priced.
+            m = dataclasses.replace(m, whole=True)
+        if not m.name.endswith("attn_mha"):
+            found.append(m)
+    return found

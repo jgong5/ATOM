@@ -132,6 +132,7 @@ from fractions import Fraction
 import numpy as np
 
 from compass.cost.hull import Hull
+from compass.cost.json_file import as_float
 from compass.cost.shape import (
     BatchView,
     RequestShape,
@@ -255,10 +256,13 @@ class _Linear:
                 f"coefficients for {sorted(coefficients)}, and the recipe's "
                 f"features are {list(features)}"
             )
-        values = [float(member["intercept"])]
-        values += [float(coefficients[f]) for f in features]
+        values = [as_float(member["intercept"])]
+        values += [as_float(coefficients[f]) for f in features]
         if not all(math.isfinite(v) for v in values):
-            raise ValueError("an intercept or coefficient that is not finite")
+            raise ValueError(
+                "an intercept or coefficient that is not finite: "
+                f"{member['intercept']!r}, {coefficients}"
+            )
         self.intercept, *self.coefficients = values
 
     def __call__(self, view: BatchView, x: tuple[float, ...]) -> float:
@@ -289,13 +293,15 @@ class _Band:
     """A factor per band."""
 
     def __init__(self, member: Mapping, features: tuple[str, ...]) -> None:
-        self.values = {_spelled(k): float(v) for k, v in member["values"].items()}
+        self.values = {_spelled(k): as_float(v) for k, v in member["values"].items()}
         if len(self.values) != len(member["values"]):
             raise ValueError("a band held as both <lo>- and <lo>+")
         if not self.values:
             raise ValueError("no band")
         if any(map(_bad, self.values.values())):
-            raise ValueError("a band factor that is not positive and finite")
+            raise ValueError(
+                f"a band factor that is not positive and finite: {member['values']}"
+            )
 
     def __call__(self, view: BatchView, x: tuple[float, ...]) -> float:
         key = band(view)
@@ -328,7 +334,7 @@ class _Kind:
         for name, weight in fitted["selected"].items():
             try:
                 member = fitted["members"][name]
-                if _bad(float(weight)):
+                if _bad(as_float(weight)):
                     raise ValueError(f"weight {weight} is not positive and finite")
                 if member["form"] not in FORMS:
                     raise ValueError(

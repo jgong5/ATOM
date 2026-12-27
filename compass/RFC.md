@@ -299,7 +299,8 @@ it stood in a small file under the later file's name. Every case that stays pass
 exceptions:
 
 - `test_kv_budget_engine.py`, `test_cctraces_sim_smoke.py` and one case of `test_drive_gpu.py`
-  skip where no GPU driver is found, so they did not run.
+  skip where no GPU driver is found, so they did not run. The first now declares an arch and
+  runs without a driver.
 - Two cases of `test_loop_post_order.py` are marked as expected to fail, and they do.
 - `test_pp_launch_send.py`, `test_pp_recv_wake.py`, `test_pp_send_allgather.py`,
   `test_pp_send_parts.py` and `test_pp_stream_holds.py` each leave a stand-in module behind.

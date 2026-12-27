@@ -57,22 +57,40 @@ adapter's simulated worker with no GPU, twice: each time the run's authority
 compass-harness, at concurrency 1 with every trajectory starting at its first
 turn, as `roofline_nogpu.sh` drives ATOM. The run is one client run, so every
 process leaves at its end, once the step table is written. `DIGESTS_EQUAL` is 1
-when both runs wrote the same step table, by sha256.
+when both runs wrote the same step table, by sha256. A run in which aiperf cancelled
+a request the server never answered fails, with aiperf's counts.
 
-The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json` with
-`roofline_nogpu/readings.json`), for the engine and with `on_refusal` `abort`,
-since neither adapter writes a run summary to mark a refused step in. Those
-readings are TP1's: each rank of a TP2 or DP2 serve takes a copy. A server
+The run file is `roofline_nogpu.sh`'s (`roofline_nogpu/mi308x.json`), for the
+engine and with `on_refusal` `abort`, since neither adapter writes a run summary
+to mark a refused step in. It carries the readings measured on the engine, one file
+a width: `mvp_sglang/`, which `pd` servers share, or `mvp_vllm/`, with one more a
+width of a `pd` server and one a `default` start. They are stated at the run's
+machine; readings measured on another device are refused. A server
 takes a context of 262144 tokens, past Qwen3-8B's 40960, so no turn of a trace
 is refused.
 
 `MODEL` is Qwen3-8B's directory; its files but the weights are copied into the
-container. `TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
+container. Both engines' readings are of one `config.json`, which
+`compass/engines/vllm/README.md` says how to make; another is refused by `model`.
+`TRACES` is cc-traces-256k's `traces.jsonl`. `SESSIONS` (default
 1) and `DURATION_S` (default 60) are aiperf's as in `roofline_nogpu.sh`;
 `WAIT_S` (default 600) is how long a server has to start, aiperf has past
 `DURATION_S`, and each process has to leave once aiperf has. `OUT` (default a new temporary directory) gets
 `clock_scan.txt` and each run's directory, `run1` and `run2`, with its run
 file, logs, aiperf's artifacts and step table.
+
+vLLM serves `tp1`, `tp2` and `dp2` with `--enforce-eager
+--no-enable-extensible-kv-cache`. `mvp.sh vllm default` serves at TP1 with neither,
+as vLLM starts by default, `default_tp2` at TP2 and `default_dp2` at DP2: vLLM then
+captures graphs, and sizes its extensible KV cache after warmup. Both runs'
+`server.log` states the KV cache size vLLM settles on.
+`mvp_compare.sh` takes these too. A `pd` pair takes none of them.
+
+`LAWS`, for `vllm tp1` alone, is a directory with a step law and a host law,
+`step_linear.json` and `host.json`, as `vllm_laws.sh` leaves them. The run then prices
+vLLM's steps by them instead of by the roofline. The run file states the digest of the
+container's image, and a law fitted in another image or on other server flags is refused. The
+tokenizer costs what the `tokenizer` term of `host.json` states, and a law without one is refused.
 
 ### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -121,7 +139,7 @@ GPUS=2,3 MVP_CONTAINER=my_sglang MODEL=... TRACES=... scripts/compass/acceptance
 ```
 
 Prints a table of TTFT p90, TPOT p90, request throughput and output token
-throughput, simulated beside real, then `MVP_COMPARE_RC=<rc>`. No threshold.
+throughput, simulated beside real, then `MVP_COMPARE_RC=<rc>`. No threshold without `LAWS`.
 
 Run it on the docker host of an MI308X node. It first runs `mvp.sh` with the
 same arguments; its `run1` is the simulated side. Then it serves Qwen3-8B for
@@ -131,11 +149,14 @@ makes when it is absent, with the GPUs and `MODEL` mounted. `compass` and
 `compass_harness` are uninstalled from it, so neither the engine nor aiperf
 loads them and aiperf runs on the wall clock. The serve takes `mvp.sh`'s engine
 flags and the same traces, and aiperf takes `mvp.sh`'s arguments, so the two
-sides differ only in the worker, the clock and SGLang's warm-up. The metrics are the ones
+sides differ only in the worker, the clock and the real server's warm-up. Both send the
+same prompts and session ids (`_lib.sh`'s `COMPASS_REAL_AIPERF`). The metrics are the ones
 `compass.tools.validate.runs` grades; a stat missing from either export, or a
 failed request on either side, fails the run.
 
-Before aiperf starts, the real SGLang server is warmed; the real vLLM server is not.
+Before aiperf starts, the real server is warmed. vLLM's takes its pair's prompts and
+check, below; past 131072 tokens of context its decode still builds a kernel in a
+measured request. SGLang's is warmed in passes.
 A pass sends three short prompts, two of them the same, and one of over 8192 tokens,
 each once per DP rank. They build SGLang's attention kernels (about two minutes in a
 new container) and the Triton kernels that copy KV slot indices, and load the kernel
@@ -161,6 +182,13 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 `DURATION_S` and `WAIT_S` are `mvp.sh`'s. `OUT` (default a new temporary
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
+
+Under `mvp.sh`'s `LAWS`, for `vllm tp1` alone, the table states each metric's error and the
+script exits 3 where one is past its bar, 10%. Before either run it reads the real serve's
+card with the host's rocm-smi. It stops, naming `ptl`, where the card's PTL state is not the
+step law's. It prints a warning naming both nodes where the laws were recorded on another
+node or card, since the errors then hold the two cards' difference. The real server gets one
+more request after the load, because vLLM logs a step only once a later one has run.
 
 ### `mvp_compare.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -225,6 +253,9 @@ export MVP_RUN_ARGS="-v <driver file>:<driver file>:ro -v <driver library>:<its 
 export MVP_SERVER_ARGS="--kv-cache-memory-bytes 17179869184 --max-model-len 114688"
 ```
 
+The simulated pair refuses `mvp.sh`'s readings under that `PYTORCH_ALLOC_CONF`, so make
+its container by `mvp_env.sh vllm` before the exports.
+
 The simulated pair keeps `mvp.sh`'s KV pool and context whatever
 `MVP_SERVER_ARGS` says. That is a fair comparison only while the load fits both
 pools: at the default `SESSIONS` and `DURATION_S` the requests take about 89
@@ -245,6 +276,68 @@ made before that branch had it must be removed and made again. The other three
 layouts do not need it. At `dp1dp2` the prefill server also sees decode's GPUs,
 after its own, and uses only its own: HIP lets a process open the second GPU's KV
 pool only when it sees two GPUs.
+
+## `vllm_laws.sh [record|operators|fit|tokenizer|compare|split]...`
+
+```
+GPUS=5 OUT=<directory> DURATION_S=87 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
+  scripts/compass/acceptance/vllm_laws.sh
+```
+
+Prints each stage's output, then `VLLM_LAWS_RC=<rc>`: 0, 3 where a metric is past
+`mvp_compare.sh`'s bar, or the code of the stage that failed.
+
+Run it on the docker host of an MI308X node, with the host's ROCm at `/opt/rocm`. It fits
+vLLM's step law and host law at TP1 on the one card `GPUS` names, and compares a run they
+price with a real serve on that card. `OUT` gets each stage's result and log, and a stage
+named alone reads the earlier ones' there:
+
+- `record` serves Qwen3-8B on `mvp_compare.sh`'s flags under vLLM's recorder
+  (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
+  at the head of `vllm_laws.py`: sessions of two turns at each concurrency, then single
+  completions and batches of long and short contexts;
+- `operators` times the operators' launches alone on the card, about an hour;
+- `fit` fits both laws into `OUT/laws`, and prints their held-out errors and the check of a
+  step's elapsed time;
+- `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
+  term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode and a
+  whole decode by their tokens, and a streamed answer's detokenization per token. Each call
+  is alone, an encode or a whole decode on vLLM's own pool of tokenizer copies, on the text
+  aiperf makes cc-traces' prompts of, for another text's tokens take another time each. It
+  prints the term's error at each length from 500 to 216,000 tokens. Run it again after
+  `fit`, which writes `OUT/laws` anew;
+- `compare` runs `mvp_compare.sh vllm tp1` under them into `OUT/compare`, and samples the
+  card beside its real serve into `OUT/card.json`;
+- `split` divides the seconds between the two sides, over the turns both finished, into time
+  inside the steps both ran, different batches and time outside steps, for TTFT and for
+  decode. It names each turn in which KFD stopped the card's queues.
+
+No other process may use the card from the first stage to the last, and its PTL state,
+partitions and power cap must stay as they are: `OUT/record/node.json` and `OUT/card.json`
+state them for the two serves. `vllm_laws.sh` changes none of them.
+
+The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, which
+`mvp_env.sh` makes when it is absent. `MODEL`, `TRACES`, `DURATION_S`, `WAIT_S`,
+`MVP_CONTAINER` and `MVP_RUN_ARGS` are `mvp_compare.sh`'s. Give `DURATION_S` a value at which
+both sides are inside the same turn, for percentiles over different turns do not compare. A
+turn still running 30 s later is cancelled, and the run fails.
+
+**The laws fitted so far miss the bar.** On the recording's card, TPOT p90 reads +9.5% on one
+real serve and +13.2% on a second. They are not accepted until
+[#5988](https://github.com/jgong5/ATOM/issues/5988) closes. What is known of the gap, and what
+the comparison leaves untested:
+
+- 8.7% of the recording's free one-request steps launch slowly, in over 26 ms, against 1.4% and
+  2.1% of the real serves' steps. The recorder held every third step, and the host launched each
+  free step straight from its wait for the held one, which makes a launch more often slow
+  ([#6190](https://github.com/jgong5/ATOM/issues/6190)). The recorder now leaves a step between
+  the two. The laws here were fitted to a record made before that.
+- With the tokenizer charged, the first real serve still spends 0.39 s of TTFT and 0.40 s of
+  decode outside steps, over seven turns, that the simulated one does not. The second spends
+  0.25 s and 0.26 s. The cause is open in [#6225](https://github.com/jgong5/ATOM/issues/6225).
+- The real serve runs one request at a time.
+- No real serve and no held-out error tests the step law's vector for decode steps of 6 and
+  more requests.
 
 ## `engine_tests.sh`
 

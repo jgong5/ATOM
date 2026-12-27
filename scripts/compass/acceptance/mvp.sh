@@ -9,6 +9,10 @@
 # aiperf under compass-harness, twice; then the step tables compared and the
 # engine's installed source scanned for clock reads the adapter does not hook.
 #
+# vLLM serves tp1, tp2 and dp2 eager with its extensible KV cache off. `mvp.sh
+# vllm default|default_tp2|default_dp2` is vLLM's own start at TP1, TP2 or DP2:
+# graphs, and that cache on.
+#
 # `pd` serves a prefill and a decode server behind atomesh, both at the width
 # the third argument names, or at DP1 and DP2 for `dp1dp2`; without one, the
 # four in turn, each printing its own line, and exits 0 only when all did. A
@@ -19,14 +23,20 @@
 # Runs on the docker host. The container is MVP_CONTAINER (default
 # compass_mvp_<engine>), made by mvp_env.sh when absent; one present must
 # import compass and compass_harness from this tree. The run file is roofline_nogpu.sh's, from
-# roofline_nogpu/mi308x.json and roofline_nogpu/readings.json, for the engine.
+# roofline_nogpu/mi308x.json, for the engine, with the readings measured on the
+# engine at each server's width, mvp_<engine>/<config>.json; vLLM's of a pd server
+# are mvp_vllm/<width>_pd.json.
 #
 # Takes MODEL (Qwen3-8B's directory; its config.json and tokenizer are copied
-# in, no weights), TRACES (cc-traces-256k's traces.jsonl), SESSIONS (default
+# in, no weights; the config.json must be the one the readings were measured
+# with, see the vLLM README), TRACES (cc-traces-256k's traces.jsonl), SESSIONS (default
 # 1), DURATION_S (aiperf's --benchmark-duration, default 60), WAIT_S (seconds
 # a server has to start, aiperf has past DURATION_S, and each process to leave
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
+# `vllm tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
+# and host.json of `python -m compass.engines.vllm.fit`, which then price each step, and the
+# tokenizer by the term vllm_laws.sh adds to host.json.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
@@ -47,6 +57,7 @@ if [ "$config" = pd ]; then
     case $layout in
     dp1dp2) sides=(tp1 dp2) ;;
     '') sides=(tp1 tp1) ;;
+    default*) sides=('') ;; # no pair starts by default: mvp_width's usage line
     *) sides=("$layout" "$layout") ;;
     esac
 fi
@@ -58,6 +69,7 @@ done
 : "${MODEL:?MODEL names Qwen3-8B's directory}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
+[ -z "${LAWS:-}" ] || [ "$engine $config" = "vllm tp1" ] || { echo "mvp: LAWS are of vllm tp1, not of $engine $config" >&2; exit 2; }
 name=${MVP_CONTAINER:-compass_mvp_$engine}
 if [ "$config" = pd ]; then
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
@@ -112,35 +124,55 @@ tar -C "$MODEL" --exclude='*.safetensors' --exclude='*.bin' --exclude='*.pt' --e
 head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$name" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 
-docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$here/roofline_nogpu/readings.json" \
-    "$engine" "$tp" "$work/run.json" "${dps[@]}" <<'EOF'
-import json, sys, tempfile
+# The engine's own readings, a file per width: vLLM's under pd are apart.
+readings=() pair=
+[ "$engine $config" != "vllm pd" ] || pair=_pd
+for side in "${sides[@]}"; do
+    file=$here/mvp_$engine/$side$pair.json
+    [[ " ${readings[*]} " == *" $file "* ]] || readings+=("$file")
+done
+image=
+[ -z "${LAWS:-}" ] || { docker cp -q "$LAWS" "$name:$work/laws"; image=$(mvp_image "$name"); }
+docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$engine" "$work/run.json" \
+    "$image" "${#dps[@]}" "${dps[@]}" "${readings[@]}" <<'EOF'
+import json, os, sys, tempfile
 
 from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
-from compass.cost.artifacts.naming import Topology, member_name
 from compass.cost.spec.fit_device import assumed_entry
 from compass.cost.spec.layers import composed, datasheet
 
-template, readings, engine, tp, out, *dps = sys.argv[1:]
+template, engine, out, image, sides, *rest = sys.argv[1:]
+dps, readings = rest[: int(sides)], rest[int(sides) :]
 spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
     key, document, _, where = assumed_entry(ArtifactStore(empty), "MI355X", "disabled")
 machine = composed(datasheet(spec.pop("device")), key, document, source=where)
-held = json.load(open(readings))
-held["key"] |= keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
-# The readings are TP1's; each rank of a wider serve, or of a pair's servers,
-# takes a copy of them.
-(member,) = held["members"].values()
-ranks = [r for dp in dps for r in Topology(dp=int(dp), tp=int(tp)).ranks()]
-held["members"] = {member_name("readings", rank, "json"): member for rank in ranks}
+# The readings stand for the run's device, whatever stack they were measured on.
+platform = keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
+carried = [json.load(open(path)) | {"law": path} for path in readings]
+for held in carried:
+    if held["key"]["device"] != platform["device"]:
+        sys.exit(f"mvp: {held['law']} was measured on {held['key']['device']}, not {platform['device']}")
+    held["key"] |= platform
 spec |= {
     "engine": engine,
     # Neither adapter writes a run summary to mark a refused step in.
     "on_refusal": "abort",
     "data_parallel_size": int(dps[0]),
     "machine": machine.echo(),
-    "memory_readings": [held | {"law": readings}],
+    "memory_readings": carried,
 }
+if image:
+    # The laws state the card and the PTL state they were fitted at, and the worker
+    # refuses them for a run at others. This image is the run's own, so its stack is.
+    work = os.path.dirname(out)
+    step, host = (json.load(open(f"{work}/laws/{n}.json")) for n in ("step_linear", "host"))
+    if "tokenizer" not in host:
+        sys.exit("mvp: host.json has no tokenizer term, run vllm_laws.sh tokenizer after fit")
+    for key in (step["vllm_key"], host["key"]):
+        key |= {f: platform[f] for f in ("software_stack", "torch")}
+    del spec["step_roofline"]
+    spec |= {"step_linear": step, "host": host, "vllm_image": image}
 if len(dps) == 2:
     # The hops are stated, not measured.
     spec |= {
@@ -219,6 +251,12 @@ fi
 mvp_aiperf "$work/model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -m aiperf >aiperf.log 2>&1
 rc=$?
 ((rc == 0)) || echo "mvp: aiperf exited $rc, see $dir/aiperf.log" >&2
+# aiperf exits 0 where it cancelled requests the server never answered.
+ended=$(grep -o 'Phase profiling .* complete | completed=[0-9,]*, cancelled=[0-9,]*[0-9]' artifacts/logs/aiperf.log)
+if [[ $ended != *', cancelled=0' ]]; then
+    echo "mvp: aiperf's load ended with ${ended:-no count of its requests}, see $dir/aiperf.log" >&2
+    rc=$((rc ? rc : 1))
+fi
 # The router serves until this script stops it.
 if (($# == 2)) && ! kill -0 "${pid[router]}" >>kill.log 2>&1; then
     wait "${pid[router]}"

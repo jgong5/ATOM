@@ -15,7 +15,7 @@ aiperf mints them in its timing manager, a service process. A simulated run
 binds this module in every aiperf process through ``compass_harness.REBIND``,
 as plugin discovery imports the package. A real run's aiperf, where importing
 ``compass_harness`` would pace it on a simulated clock, loads this file by path
-before its CLI (``client.sh``, ``cctraces_sim.sh``) and calls ``bind_by_fork``;
+before its CLI (``_lib.sh``'s ``COMPASS_REAL_AIPERF``) and calls ``bind_by_fork``;
 so it imports neither.
 """
 

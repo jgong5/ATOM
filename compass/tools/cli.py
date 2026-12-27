@@ -24,6 +24,10 @@ COMMANDS = {
         "compass.engines.atom.capture",
         "steps traced with no device, an op_graph per shape",
     ),
+    "trace prewarm": (
+        "compass.engines.atom.run.prewarm",
+        "earlier runs' step shapes the store lacks, traced ahead of a run",
+    ),
     "measure steps": (
         "compass.engines.atom.bench.measure",
         "batches replayed or planned, measured on the bench [GPU]",

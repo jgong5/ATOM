@@ -3,8 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's walker and projection, without vLLM: Qwen3-8B's layer types as
 fixture classes named as vLLM's are, on the meta device; scheduler outputs as
-plain namespaces, priced by the step roofline; and the adapter, which imports
-no vLLM module.
+plain namespaces, priced by the step roofline at the CUDA graph vLLM would replay,
+which the engine's own dispatch picks where vLLM is installed; and the adapter,
+which imports no vLLM module.
 """
 
 import json
@@ -18,8 +19,10 @@ import torch
 from torch import nn
 
 import compass.engines
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
-from compass.cost.shape import BatchView, RequestShape
+from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED, Module
 from compass.engines.vllm import project, walk
@@ -141,6 +144,31 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
     ]
 
 
+@pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
+def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
+    LongRoPE = _cls(
+        L + "rotary_embedding.phi3_long_rope_scaled_rope"
+        ".Phi3LongRoPEScaledRotaryEmbedding"
+    )
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        rope = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=offsets)
+        layer.self_attn.rotary_emb = rope
+    decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+    before = _terms(StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b())), decode)
+
+    def built(eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    after = built(eager=True)
+    assert built(eager=False) == before
+    floor = 2 * MACHINE.value("device.kernel_floor_s")
+    assert before.pop("roofline.rotary") == pytest.approx(floor)
+    assert after.pop("roofline.rotary") == pytest.approx(kernels * floor)
+    assert after == before
+
+
 def test_a_row_linear_that_reduces_joins_its_tp_group():
     layer = _layer()
     layer.self_attn.o_proj.tp_size = 2
@@ -162,9 +190,13 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
-def _new(req_id, prompt, computed=0):
+def _new(req_id, prompt, computed=0, **asked):
+    params = NS(**{"logprobs": None, "num_logprobs": None} | asked)
     return NS(
-        req_id=req_id, prefill_token_ids=[0] * prompt, num_computed_tokens=computed
+        req_id=req_id,
+        prefill_token_ids=[0] * prompt,
+        num_computed_tokens=computed,
+        sampling_params=params,
     )
 
 
@@ -181,54 +213,201 @@ def _so(new=(), cached=(), finished=(), **scheduled):
 
 def test_projection_keeps_prefill_lengths_across_steps():
     lens = {}
-    # a: a chunked prefill of 10; b: a 3-token prompt with 1 cached.
-    first = _so(new=[_new("a", 10), _new("b", 3, computed=1)], a=6, b=2)
-    assert project.batch_view(first, lens) == BatchView(
-        (RequestShape(6, 6, decode=False), RequestShape(2, 3, decode=False)),
+    # a: a chunked prefill of 10; b: a 3-token prompt with 2 cached,
+    # whose one token costs what a decode's does.
+    first = _so(new=[_new("a", 10), _new("b", 3, computed=2)], a=6, b=1)
+    assert project.batch_view(first, lens, {}) == BatchView(
+        (RequestShape(6, 6, decode=False), RequestShape(1, 3, decode=True)),
         produces_output=True,
     )
-    assert project.scheduled(first) == [("a", 6, 0), ("b", 2, 1)]
+    assert project.scheduled(first) == [("a", 6, 0), ("b", 1, 2)]
     second = _so(cached=[("a", 6), ("b", 3)], a=4, b=1)
-    assert project.batch_view(second, lens).requests == (
+    assert project.batch_view(second, lens, {}).requests == (
         RequestShape(4, 10, decode=False),
         RequestShape(1, 4, decode=True),
     )
     third = _so(cached=[("a", 10)], finished=["b"], a=1)
-    assert project.batch_view(third, lens).requests == (
+    assert project.batch_view(third, lens, {}).requests == (
         RequestShape(1, 11, decode=True),
     )
     assert lens == {"a": 10}
 
 
-def test_a_chunk_short_of_its_prompt_produces_no_output():
-    view = project.batch_view(_so(new=[_new("a", 10)], a=4), {})
-    assert not view.produces_output
+def test_a_step_with_one_asking_request_states_every_rows_logprobs():
+    lens, asks = {}, {}
+
+    def logprobs(*new, cached=(), finished=(), **rows):
+        so = _so(new=new, cached=cached, finished=finished, **rows)
+        return project.batch_view(so, lens, asks).logprobs
+
+    assert logprobs(_new("a", 4), a=4) is None
+    # b asks for its top 5, c for chosen token ids alone.
+    b = _new("b", 4, logprobs=5, num_logprobs=5)
+    asked = logprobs(b, cached=[("a", 4)], a=1, b=4)
+    assert asked == Logprobs(2, project.LOGPROB_PASSES, top=5)
+    c = _new("c", 4, num_logprobs=2)
+    # b is not of this step, though it still runs.
+    asked = logprobs(c, cached=[("a", 5)], a=1, c=4)
+    assert asked == Logprobs(2, project.LOGPROB_PASSES)
+    assert logprobs(cached=[("a", 6)], finished=["b", "c"], a=1) is None
+    assert asks == {}
+    # d asks for the whole vocabulary, more than e's 5.
+    every = _new("d", 4, logprobs=-1, num_logprobs=VOCAB)
+    five = _new("e", 4, logprobs=5, num_logprobs=5)
+    assert logprobs(every, five, d=4, e=4).top == -1
 
 
 def _terms(roofline, view) -> dict[str, float]:
     return {t.name: t.seconds for t in roofline.price(view).terms}
 
 
+def test_a_step_of_middle_chunks_runs_the_lm_head_on_one_row_a_chunk():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
+
+    def step(prompt, **scheduled):
+        lens = {}
+        so = _so(new=[_new(r, prompt) for r in scheduled], **scheduled)
+        view = project.batch_view(so, lens, {})
+        return _terms(roofline, view), project.sampled(so, lens)
+
+    # The same rows cost the same, whether or not they reach their prompt's end.
+    for rows in ({"a": 512}, {"a": 512, "b": 512}):
+        chunks, sampled = step(1024, **rows)
+        assert chunks == step(512, **rows)[0]
+        assert chunks["roofline.lm_head"] > 0
+        assert not any(sampled)
+
+
 def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
     lens = {}
     prefill = _terms(
-        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens)
+        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens, {})
     )
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
     assert prefill.keys() == {f"roofline.{k}" for k in kinds}
     assert all(s > 0 for s in prefill.values())
     # A decode's attention reads the context the projection carried over.
-    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens))
-    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens)
+    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens, {}))
+    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens, {})
     assert near["roofline.attention"] < _terms(roofline, far)["roofline.attention"]
-    # A chunk short of its prompt samples nothing, so runs no LM head.
-    chunk = project.batch_view(_so(new=[_new("b", 1024)], b=512), lens)
-    assert _terms(roofline, chunk).get("roofline.lm_head", 0) == 0
     tree = _qwen3_8b(layers=1)
     tree.model.extra = _cls("vllm.model_executor.layers.mystery.Mystery")()
     with pytest.raises(CostRefused, match="Mystery at model.extra"):
         StepRooflineBackend(MACHINE, walk.walk(tree)).price(far)
+
+
+def _engine(mode, cc=NS, seqs=100, **settings):
+    """A vLLM config of `seqs` requests whose graphs go up to 64 rows."""
+    sizes = {
+        "cudagraph_mode": NS(name=mode),
+        "decode_cudagraph_capture_request_sizes": [1, 2, 4, 8, 16, 32, 100],
+        "prefill_cudagraph_capture_token_sizes": [1, 2, 4, 8, 16, 128, 512],
+        "max_cudagraph_capture_size": 512,
+        "max_decode_cudagraph_capture_tokens": 64,
+    }
+    return NS(
+        compilation_config=cc(**sizes | settings),
+        scheduler_config=NS(max_num_seqs=seqs),
+        model_config=NS(max_model_len=4096),
+        parallel_config=NS(tensor_parallel_size=1, data_parallel_size=1),
+    )
+
+
+def _step(rows, new=0, computed=0):
+    """The projected inputs of a step of `rows` decodes and, where `new` is not
+    zero, a prompt's last `new` tokens over its `computed` ones."""
+    lens = {f"r{i}": 512 for i in range(rows)}
+    step = dict.fromkeys(lens, 1) | ({"p": new} if new else {})
+    prompt = [_new("p", computed + new, computed)] if new else []
+    return _so(new=prompt, cached=[(r, 512) for r in lens], **step), lens
+
+
+@pytest.mark.parametrize(
+    "mode, step, graph_rows, graph_tokens",
+    [
+        ("FULL_AND_PIECEWISE", _step(5), 8, None),
+        # Past the decode graphs, a decode takes a graph any step may run in.
+        ("FULL_AND_PIECEWISE", _step(65), 128, None),
+        ("FULL_DECODE_ONLY", _step(33), 64, None),
+        ("FULL_DECODE_ONLY", _step(65), None, None),
+        ("PIECEWISE", _step(33), 128, None),
+        ("NONE", _step(5), None, None),
+        ("FULL_AND_PIECEWISE", _step(5, new=200), None, 512),
+        ("FULL_AND_PIECEWISE", _step(0, new=513), None, None),
+        ("FULL_DECODE_ONLY", _step(5, new=200), None, None),
+        # A prompt's one token runs as a decode over a cached context alone.
+        ("FULL_DECODE_ONLY", _step(4, new=1, computed=16), None, 8),
+        ("FULL_DECODE_ONLY", _step(4, new=1), None, None),
+    ],
+)
+def test_a_step_states_the_graph_it_replays(mode, step, graph_rows, graph_tokens):
+    view = project.batch_view(*step, {}, project.graph_sizes(_engine(mode)))
+    assert (view.graph_rows, view.graph_tokens) == (graph_rows, graph_tokens)
+
+
+def test_the_widest_decode_graph_is_of_max_num_seqs():
+    graphs = project.graph_sizes(_engine("FULL_DECODE_ONLY", seqs=6))
+    assert project.batch_view(*_step(5), {}, graphs).graph_rows == 6
+
+
+def test_the_step_roofline_prices_a_step_at_its_graph():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
+    graphs = project.graph_sizes(_engine("FULL_AND_PIECEWISE"))
+    per_token = ("embedding", "gemm", "norm", "act")
+
+    def terms(step, graphs=((), ())):
+        priced = _terms(roofline, project.batch_view(*step, {}, graphs))
+        return [priced[f"roofline.{k}"] for k in per_token], priced
+
+    for real, full in [
+        (_step(33), _step(64)),
+        (_step(0, new=200), _step(0, new=512)),
+        # Every row one token, one of them a prompt's last.
+        (_step(130, new=1, computed=16), _step(512)),
+    ]:
+        padded, all_padded = terms(real, graphs)
+        eager, all_eager = terms(real)
+        assert padded == terms(full)[0]
+        assert all(p > e for p, e in zip(padded, eager))
+        # Attention runs over the real rows, and vLLM's LM head on those it samples.
+        for kind in ("roofline.attention", "roofline.lm_head"):
+            assert all_padded[kind] == all_eager[kind]
+
+
+@pytest.mark.parametrize("mode", project.MODES)
+def test_the_graphs_are_those_vllm_dispatches(mode, monkeypatch):
+    cudagraph_utils = pytest.importorskip("vllm.v1.worker.gpu.cudagraph_utils")
+    from vllm.config.compilation import CompilationConfig, CUDAGraphMode
+    from vllm.v1.worker.utils import get_uniform_decode_token_count
+
+    monkeypatch.setattr(
+        cudagraph_utils, "get_pp_group", lambda: NS(is_first_rank=1, is_last_rank=1)
+    )
+    # Making the pool and capturing need a device; dispatching needs neither.
+    pool = NS(get_global_graph_pool=lambda: None)
+    monkeypatch.setattr(cudagraph_utils, "current_platform", pool)
+    vllm_mode = CUDAGraphMode[mode]
+    config = _engine(mode, CompilationConfig, cudagraph_mode=vllm_mode)
+    manager = cudagraph_utils.CudaGraphManager(config, None, vllm_mode, {1: 100})
+    manager._graphs_captured = True
+    graphs = project.graph_sizes(config)
+
+    decodes = [(_step(n), n, 1) for n in range(1, 101)]
+    mixed = [
+        (_step(n, new=q, computed=c), n + 1, q)
+        for n in (0, 1, 4, 63, 64, 99)
+        for q in (1, 2, 100, 513)
+        for c in (0, 16)
+    ]
+    for (so, lens), reqs, longest in decodes + mixed:
+        view = project.batch_view(so, lens, {}, graphs)
+        tokens = sum(so.num_scheduled_tokens.values())
+        # `GPUModelRunner.gather_batch_req_state`: one new token over a context.
+        eligible = longest == 1 and all(c for _, _, c in project.scheduled(so))
+        uniform = get_uniform_decode_token_count(reqs, tokens, longest, eligible)
+        picked = manager.dispatch(reqs, tokens, uniform, 0)
+        assert (view.graph_rows or view.graph_tokens or tokens) == picked.num_tokens
 
 
 def test_the_adapter_is_complete_and_imports_no_vllm():

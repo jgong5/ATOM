@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""Fit vLLM's step law and host law from recorded serves.
+
+    python -m compass.engines.vllm.fit RECORD [RECORD ...] --out LAWS \\
+        --operators FILE
+
+RECORD is a directory `compass.engines.vllm.record` wrote. FILE is what
+`compass.engines.vllm.operators` wrote on the same card and start: the seconds of
+attention and of the matrix products, from which the step law prices every step.
+LAWS is a new directory, given two files, each the run file's entry of its name:
+
+  step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
+                     the held steps' device seconds less the operators', with its
+                     `vllm_key`, its `node`, the records' `settings`, `host_fit`,
+                     the host law's own report, and `operators_run`, the rest of FILE
+  host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
+                     over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
+                     on the free steps; a step with a prefill row is `prefill`,
+                     and a kind lacking a segment is left out
+
+Records under two keys, or of two nodes or cards, are refused. A kind or segment
+with too few steps is named under `unfitted` and gets no price. No step is dropped
+for its time. One the step law leaves out is printed with its tokens, seconds and
+price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
+So is a step near a stop of the queues, which neither law is fitted on, a free one by
+its `W_launch` and any other by its elapsed time, and each fitted vector's step
+furthest from the law, where a bad reading shows.
+
+It prints both laws, their held-out errors and the free steps' elapsed time less
+what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
+starts at a held step, whose kernels run a little longer than a free step's; no
+law corrects it, so the difference holds it.
+"""
+
+from compass.cost.shape import BatchView
+from compass.engines.vllm import laws
+from compass.pricing.step import serve_fit, step_linear_fit
+
+FORM = {"form": step_linear_fit.MIXED_FORM}
+
+
+def _kind(view: BatchView) -> str:
+    return laws.step_kind([r.query_tokens for r in view.requests])
+
+
+def main(argv=None) -> None:
+    serve_fit.main(argv, __doc__, FORM, "vllm_key", laws.KINDS, _kind, laws.charge)
+
+
+if __name__ == "__main__":
+    main()

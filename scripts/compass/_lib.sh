@@ -443,6 +443,33 @@ compass_env() {
     export AITER_LOG_LEVEL=${AITER_LOG_LEVEL:-WARNING}
 }
 
+# A gate's SIGTERM: this shell sets STOP, and each pytest process ends its
+# session after its test's teardown (tests/conftest.py, COMPASS_GATE_STOPS). A
+# test can take the signal itself, so a SIGTERM to the gate's process group is
+# sent to it again until the gate ends, by a shell in the group: one to the gate
+# alone does not reach that shell, and the running tests end.
+compass_gate_stops() {
+    export COMPASS_GATE_STOPS=1
+    STOP=
+    trap STOP=1 TERM
+    (
+        trap STOP=1 TERM
+        # A pipe nothing is written to: a read of it sleeps without a process.
+        exec 3<> <(:)
+        while kill -0 $$; do
+            [ -z "$STOP" ] || kill -TERM 0
+            read -rt 1 -u 3
+        done
+    ) >/dev/null 2>&1 &
+    RESEND=$!
+    disown # so that a bare `wait` does not wait for it
+}
+
+# End that shell, before the verdict.
+compass_gate_ends() {
+    while kill -KILL "$RESEND" 2>/dev/null; do :; done
+}
+
 # Assert that `atom` resolves under the tree being exercised, before trusting
 # any result -- never after. The failure this catches has cost days: a prior run
 # resolved `atom` to a non-git snapshot of a different branch, 72 files
@@ -633,7 +660,8 @@ compass_pack() {
 # compass_own SUFFIX BASETEMP: sets OWN to the caller's pytest arguments, ARGS,
 # with SUFFIX appended to a --junitxml or --basetemp path, so pytest processes
 # that run at once each write their own: a shared one is overwritten or cleared
-# by every process. Without a caller's --basetemp, OWN carries
+# by every process. A --basetemp first loses its trailing slashes, which would
+# put the suffixed path inside it. Without a caller's --basetemp, OWN carries
 # --basetemp=BASETEMP, a short path of the process's own: under one shared root
 # pytest numbers each running session's directory, ten or more of them add a
 # digit, and a test's ZMQ ipc path under tmp_path then passes the socket path
@@ -642,6 +670,7 @@ compass_own() {
     local a prev= own=
     OWN=()
     for a in "${ARGS[@]}"; do
+        case "$prev $a" in "--basetemp "*[!/]*/ | *" --basetemp="*[!/]*/) a=${a%"${a##*[!/]}"} ;; esac
         case $prev in --junitxml | --junit-xml | --basetemp) a=$a$1 ;; esac
         case $a in --junitxml=* | --junit-xml=* | --basetemp=*) a=$a$1 ;; esac
         case $a in --basetemp | --basetemp=*) own=1 ;; esac

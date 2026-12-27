@@ -1199,8 +1199,9 @@ fn event_stamp(event: &[u8], from: &str) -> Option<(usize, String)> {
 /// traffic. The terminal event drops `guard`, the decode load, before it
 /// counts as handled. A task of its own reads it to its end, so a client
 /// that hangs up loses only the forwarding. A stream cut off, or ended with no
-/// stamped `[DONE]`, before its request ends ends the run, naming it. Without
-/// the clock: the stream as is, and the guard.
+/// stamped `[DONE]`, before its request ends ends the run, naming it: an
+/// unstamped `[DONE]`, which would end the client's reply, does before it goes
+/// on. Without the clock: the stream as is, and the guard.
 pub fn stream<S, G>(
     upstream: S,
     guard: G,
@@ -1227,10 +1228,22 @@ where
     tokio::spawn(async move {
         let (mut upstream, mut buf, mut guard) = (upstream.boxed(), Vec::new(), Some(guard));
         let mut done = false;
+        let unended = |request| {
+            format!(
+                "request {request} failed in its decode's stream from {from}: \
+                 it ended with no stamped [DONE]"
+            )
+        };
         while let Some(event) = next_event(&mut upstream, &mut buf).await {
             let event = match event {
                 Ok(event) if event.ends_with(b"\n\n") => {
-                    done |= terminal(&event) && event_stamp(&event, &from).is_some();
+                    if terminal(&event) && event_stamp(&event, &from).is_none() {
+                        let placed = request.filter(|r| lp.requests.lock().contains_key(r));
+                        if let Some(request) = placed {
+                            blame(unended(request)).await;
+                        }
+                    }
+                    done |= terminal(&event);
                     match lp.restamp(event, &mut guard, &from, request).await {
                         Some(event) => event,
                         None => continue,
@@ -1263,11 +1276,7 @@ where
         }
         let placed = request.filter(|r| lp.requests.lock().contains_key(r));
         if let (Some(request), false) = (placed, done) {
-            blame(format!(
-                "request {request} failed in its decode's stream from {from}: \
-                 it ended with no stamped [DONE]"
-            ))
-            .await
+            blame(unended(request)).await
         }
     });
     let forwarded = tokio_stream::wrappers::UnboundedReceiverStream::new(forwarded);

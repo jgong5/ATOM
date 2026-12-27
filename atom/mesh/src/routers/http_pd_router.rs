@@ -3518,12 +3518,9 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let pool = PreparePoolRuntime::new(
-            crate::config::RouterConfig::default()
-                .resolved_prepare_pool()
-                .unwrap(),
-        )
-        .unwrap();
+        let mut pool_config = crate::config::RouterConfig::default();
+        pool_config.prepare_pool.queue_timeout_ms = pool_config.prepare_pool.prepare_timeout_ms;
+        let pool = PreparePoolRuntime::new(pool_config.resolved_prepare_pool().unwrap()).unwrap();
         let config = crate::config::RouterConfig {
             policy: crate::config::PolicyConfig::RoundRobin,
             mode: crate::config::RoutingMode::PrefillDecode {
@@ -3694,12 +3691,9 @@ mod tests {
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let pool = PreparePoolRuntime::new(
-            crate::config::RouterConfig::default()
-                .resolved_prepare_pool()
-                .unwrap(),
-        )
-        .unwrap();
+        let mut pool_config = crate::config::RouterConfig::default();
+        pool_config.prepare_pool.queue_timeout_ms = pool_config.prepare_pool.prepare_timeout_ms;
+        let pool = PreparePoolRuntime::new(pool_config.resolved_prepare_pool().unwrap()).unwrap();
         let config = crate::config::RouterConfig {
             mode: crate::config::RoutingMode::PrefillDecode {
                 prefill_urls: vec![],

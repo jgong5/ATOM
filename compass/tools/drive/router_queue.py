@@ -26,15 +26,15 @@ import os
 from pathlib import Path
 
 from compass.core.clock.channels import hop
+from compass.core.runfile import ROUTER_QUEUE as ENTRY  # noqa: F401  read by deploy.sh
+from compass.core.runfile import ROUTER_QUEUE_FIELDS as FIELDS
 
 ENV = "COMPASS_ROUTER_QUEUE"
 ROUTER_QUEUE_PARAMS_ENV = "COMPASS_ROUTER_QUEUE_PARAMS"
 MODE_ENV = "COMPASS_ROUTER_QUEUE_MODE"
-ENTRY = "router_queue"
 PARAMS_FILE = (
     Path(__file__).parents[2] / "cost" / "networks" / "atomesh-router-queue-b3.json"
 )
-FIELDS = ("workers", "request_s", "relay_s", "chunk_s", "prepare", "mode")
 
 
 def build_entry(run: dict, environ=None) -> dict | None:
