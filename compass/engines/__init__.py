@@ -164,13 +164,17 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         ranks = types.row_ranks(module) if row else 1
         return Module(name, "gemm", tuple(weight.shape), fmt, ranks)
     if _is(module, *types.norms):
-        heads = 1
-        # A per-head norm runs over every head of its projection.
+        width = weight.shape[0]
         if module is getattr(parent, "q_norm", None):
             heads = getattr(parent, "num_heads", None)
         elif module is getattr(parent, "k_norm", None):
             heads = getattr(parent, "num_kv_heads", None)
-        return heads and Module(name, "norm", (weight.shape[0] * heads,))
+        else:
+            return Module(name, "norm", (width,))
+        # It runs over the rank's projection, one head or all of it at a time.
+        head = getattr(parent, "head_dim", width)
+        full = heads and heads * head
+        return Module(name, "norm", (full,)) if full and width in (head, full) else None
     for cls, kernels in types.rotary.items():
         if _is(module, cls):
             return Module(name, "rotary", (module.rotary_dim,), kernels=kernels(module))

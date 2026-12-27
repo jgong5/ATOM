@@ -178,6 +178,29 @@ def test_a_row_linear_that_reduces_joins_its_tp_group():
     assert by_name["mlp.down_proj"].ranks == 1
 
 
+def _normed(q: int, k: int) -> list[Module]:
+    """The walk of `_layer` with norms `q` and `k` wide, its `head_dim` stated."""
+    layer = _layer()
+    attn = layer.self_attn
+    attn.head_dim = HEAD_DIM
+    attn.q_norm, attn.k_norm = _with(RMSNorm, q), _with(RMSNorm, k)
+    return walk.walk(layer, torch.bfloat16)
+
+
+def test_a_norm_as_wide_as_the_ranks_projection_is_priced_at_its_own_width():
+    per_head = walk.walk(_layer(), torch.bfloat16)
+    assert _normed(HEAD_DIM, HEAD_DIM) == per_head
+    # OLMo2's: one weight over every head.
+    assert _normed(HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM) == per_head
+
+
+def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
+    # OLMo2's at TP2: the rank holds half the heads.
+    walked = _normed(2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM)
+    odd = [m for m in walked if m.name.endswith("q_norm") or m.name.endswith("k_norm")]
+    assert odd == [Module("RMSNorm at self_attn.q_norm", UNCLASSIFIED)]
+
+
 def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     tree = _qwen3_8b(layers=1)
     Mystery = _cls(L + "mystery.Mystery")
@@ -561,22 +584,39 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(triton, view, 10, 0).bytes == size
 
 
-@pytest.mark.parametrize(
-    ("backend", "cached", "ran", "read"),
-    [("triton", 0, 12, 0), ("triton", 6144, 12, 6144)]
-    + [("aiter", 0, 12, 0), ("aiter", 6144, 16, 8192)],
-)
-def test_sarvam_prefills_on_the_latent_kernel(backend, cached, ran, read):
+@pytest.mark.parametrize(("weight", "up"), [("bfloat16", 1), ("float8_e4m3fn", 2)])
+def test_a_chunked_triton_prefill_costs_a_launch_floor_for_each_kernel(weight, up):
+    layer = _up_projected(12, 128, "fp8_e4m3")
+    layer.kv_b_proj.to(getattr(torch, weight))
+    floor = MACHINE.value("device.kernel_floor_s")
+    # 256 requests take 512 tokens a chunk each, so 131000 cached ones take 256 chunks.
+    reqs = [_req(str(n)) for n in range(256)]
+    lens = [131000] + [100] * 255, [16] + [1] * 255
+    view = project.batch_view(_extend(reqs, *lens, decoding=reqs[1:]))
+    short = project.batch_view(_extend(reqs[:1], [131072], [16]))
+    for backend, chunks in (("triton", 256), ("aiter", 0)):
+        found = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
+        # Four attention kernels a chunk and `up` of the projection, past the first.
+        past = [4 * chunks, up * chunks]
+        assert [_work(m, view, 271, 0).launches for m in found] == past
+        assert [_work(m, short, 16, 0).launches for m in found] == [0, 0]
+        if chunks:
+            terms = _terms(StepRooflineBackend(MACHINE, found), view)
+            floors = [(1 + n) * floor for n in past]
+            assert list(terms.values()) == pytest.approx(floors)
+
+
+@pytest.mark.parametrize("cached", [0, 6144])
+def test_sarvam_prefills_on_the_latent_kernel(cached):
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
-    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
+    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
     view = project.batch_view(_extend([_req("a")], [cached], [2048]))
     work, pairs = _work(kernel, view, 2048, 0), 2048 * cached + 2048 * 2049 // 2
-    fp8 = 2 * ran * LATENT * 2048 * cached * (backend == "triton")
-    flops = {"fp8": fp8, "bf16": 2 * ran * LATENT * pairs - fp8}
+    fp8 = 2 * 12 * LATENT * 2048 * cached
+    flops = {"fp8": fp8, "bf16": 2 * 12 * LATENT * pairs - fp8}
     assert {"fp8": 0} | work.flops_by_format == flops
     # Q, the output and the keys not read from the cache are in bf16.
-    keys = 2 * (cached + 2048 - read) + read
-    assert work.bytes == 2 * 2048 * ran * (576 + 512) + keys * 576
+    assert work.bytes == 2 * 2048 * 12 * (576 + 512) + (2 * 2048 + cached) * 576
     # The projection is over the new tokens alone.
     flops = _work(up, view, 2048, 0).flops_by_format
     assert flops == {"bf16": 2 * 2048 * 12 * 256 * 512}

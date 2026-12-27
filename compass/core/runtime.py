@@ -781,6 +781,19 @@ class LPRuntime:
                 "finished the run"
             )
 
+    def fail(self, error: BaseException) -> None:
+        """Tell the clock the error this process is about to end on, which every
+        other LP's `ClockAbort` then carries. It takes no reply, so it may follow
+        a request still out; the first end of a run stands. The text is cut well
+        inside a frame, and a lone surrogate escaped, which not every peer reads."""
+        import traceback  # here, not at the top: it would move `atom_digest`
+
+        text = "".join(traceback.format_exception_only(error)).strip()[:20_000]
+        with contextlib.suppress(OSError):  # the clock may be gone already
+            self.conn.send(
+                ("FAILED", text.encode("utf-8", "backslashreplace").decode())
+            )
+
     def _require_owner(self, what: str) -> None:
         me = threading.current_thread()
         if me is not self.owner:

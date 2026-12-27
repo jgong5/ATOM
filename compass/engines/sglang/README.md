@@ -47,6 +47,13 @@ processes, with an error naming every such target. An error in the adapter's
 `general` entry, such as an invalid run file, ends the server the same way, with
 its traceback; SGLang alone would log it and serve on without the hooks.
 
+A run can also refuse midway, such as where a prefill has no price. The process
+that refuses tells the clock why before SGLang kills its server, and every other
+process of the run, the authority and the traffic client among them, ends on
+`ClockAbort: <LP> ended the run: <error>`, such as `scheduler-D ended the run:
+RuntimeError: ...`. The refused server's log has the traceback. A server that ends
+without an error leaves `<LP> closed its connection`.
+
 A DP run dispatches by the run file's `load_balance_method`: `round_robin`,
 SGLang's default except on a prefill server, or `total_requests` or
 `total_tokens`, which pick a rank from the loads the schedulers publish. A server
@@ -112,15 +119,16 @@ attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_
 `--enable-two-batch-overlap`, a KV cache off the device (`--enable-hierarchical-cache`,
 `--enable-lmcache`, `--enable-flexkv`, `--enable-hisparse`,
 `--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
-or `--disaggregation-decode-retraction-backup host_pool`) and the attention backend
-`fa3`, whose package SGLang's ROCm image lacks, and runs only with the run file's
+or `--disaggregation-decode-retraction-backup host_pool`), the attention backend
+`fa3`, whose package SGLang's ROCm image lacks, and prefills of Sarvam's MLA models on the
+attention backend `aiter`, which has no kernel for them, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
 In each process the run file's `machine` says, by its `device.arch` and
-`device.capability`, whether the card is a gfx95 and which quantization schemes
-it runs: the host may have no card.
+`device.capability`, whether the card is a gfx95 or a gfx1250 and which
+quantization schemes it runs: the host may have no card.
 SGLang resolves the server's arguments as on an AMD GPU: its own ROCm branch
 picks each model's default attention backend, it scales `mem_fraction_static` by
 its own factor for `aiter` where the context is over 8192, and an operator's

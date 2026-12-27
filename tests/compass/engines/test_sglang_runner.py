@@ -36,6 +36,8 @@ from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.work import Module, _work
 from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
@@ -51,6 +53,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
+    ("sglang.srt.utils.device.is_gfx1250_supported", "replace"),
     ("sglang.srt.utils.device.get_device_capability", "replace"),
     (
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
@@ -75,9 +78,11 @@ REGISTERED = [
     (M + "tokenizer_manager.TokenizerManager.pause_generation", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
+    (M + "scheduler.Scheduler.run_event_loop", "around"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
     (M + "detokenizer_manager.DetokenizerManager.__init__", "around"),
+    (M + "detokenizer_manager.DetokenizerManager.event_loop", "around"),
     (M + "tokenizer_manager.TokenizerManager.__init__", "around"),
 ]
 #: The registrations whose hook is a function of the plugin's, by name.
@@ -220,6 +225,8 @@ def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[s
         "bound_s": 600.0,
         "machine": json.loads(path.read_text()),
     }
+    # An MI455X file states no product name, and a start without one is refused.
+    run["machine"]["device"].setdefault("product_name", machine)
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -393,6 +400,28 @@ def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
 ):
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
+
+
+#: The kernel aiter decodes a latent attention by, asked as a scheduler does.
+GFX1250 = """
+import torch
+from sglang.srt.layers.attention import aiter_triton_mla as mla
+from sglang.srt.plugins import load_plugins
+load_plugins()
+print("start", mla.is_gfx1250_supported(), mla.resolve_aiter_mla_decode_backend(
+    "auto", use_mla=True, input_dtype=torch.bfloat16, dcp_world_size=1, qk_rope_head_dim=64
+))
+"""
+
+
+@pytest.mark.parametrize(
+    ("machine", "start"),
+    [("mi455-b0", "start True triton"), ("mi355x-node1", "start False asm")],
+)
+def test_a_gfx1250_machine_alone_decodes_by_aiters_triton_kernel(
+    tmp_path, machine, start
+):
+    assert start in _under_a_run(tmp_path, GFX1250, machine=machine)
 
 
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
@@ -680,7 +709,7 @@ MLA = type(
         "tp_k_head_num": 1,
     },
 )
-#: DeepSeek-V3's, of the rows aiter's latent kernel takes.
+#: DeepSeek-V3's and Sarvam's, of the rows aiter's latent kernel takes.
 WIDE = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
 
 
@@ -696,9 +725,11 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     machine=MACHINE,
+    side="null",
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`, served on the attention `backends`."""
+    on a model whose one layer is a `layer`, served on the attention `backends`
+    on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
         graph=NS(
@@ -708,6 +739,7 @@ def _initialize(
     )
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
+    monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=side))
     spec = {"step_roofline": True, "machine": machine} if run else None
     monkeypatch.setattr(runfile, "spec", lambda: spec)
     monkeypatch.setattr(clock, "installed", lambda: object() if rt else None)
@@ -816,14 +848,56 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
     with pytest.raises(ValueError, match=refused):
         _initialize(runner, monkeypatch, layer=model, mla=True, backends=backends)
     built.assert_not_called()
-    _initialize(runner, monkeypatch, layer=WIDE, mla=True, backends=backends)
+    _initialize(runner, monkeypatch, layer=_two_attentions, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
     assert m.backends == backends
 
 
+@pytest.mark.parametrize(
+    ("heads", "asm", "tile"), [(4, 16, 16), (40, 40, 64), (128, 128, 128)]
+)
+def test_on_a_gfx1250_aiter_multiplies_a_tile_of_heads_and_loads_the_ranks(
+    heads, asm, tile
+):
+    decode, extend = (BatchView((RequestShape(1, 100, d),)) for d in (True, False))
+    dims, on = (heads, 1, 512, 64), ("aiter", "aiter")
+    m = Module("", "latent_attention", dims, "fp8", backends=on)
+    gfx1250 = dataclasses.replace(m, upcast=True)
+    for module, run, read in ((m, asm, asm), (gfx1250, tile, heads)):
+        work = _work(module, decode, 1, 1)
+        assert work.flops_by_format == {"bf16": 217600 * run, "fp8": 0}
+        # Q, the cache's entries and the output.
+        assert work.bytes == 576 * (2 * read + 100) + 2 * 512 * read
+    assert _work(gfx1250, extend, 1, 1) == _work(m, extend, 1, 1)
+
+
+@pytest.mark.parametrize("machine", [MACHINE, MI308X], ids=["gfx950", "gfx942"])
+def test_the_runner_refuses_sarvams_prefills_on_aiter(runner, monkeypatch, machine):
+    built = mock.Mock()
+    monkeypatch.setattr(runner, "build_backend", built)
+    on = {"layer": _sarvam, "mla": True, "machine": machine}
+    refused = "^Sequential: .* backend aiter .* --prefill-attention-backend triton$"
+    for decode, side in (("aiter", "null"), ("triton", "null"), ("aiter", "prefill")):
+        with pytest.raises(ValueError, match=refused):
+            _initialize(
+                runner, monkeypatch, backends=("aiter", decode), side=side, **on
+            )
+    built.assert_not_called()
+    # A decode server prefills nothing.
+    for prefill, side in (("triton", "null"), ("aiter", "decode")):
+        _initialize(runner, monkeypatch, backends=(prefill, "aiter"), side=side, **on)
+        [m] = built.call_args.args[1].modules
+        assert m.backends == (prefill, "aiter")
+
+
 def _two_attentions():
-    layer = nn.Module()
+    layer = _sarvam()
     layer.dispatch_attn_forward_method = None
+    return layer
+
+
+def _sarvam():
+    layer = nn.Module()
     layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
     layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
     return layer

@@ -28,7 +28,9 @@ every bound address's slot, waiting or not, and answers every later request.
 Any other exception from the authority, or while framing a reply, ends the run
 the same way, as a `ClockAbort` that names it; its table is empty when the LP
 table cannot be read or framed. So does the end of a bound socket connection,
-as a `ClockAbort` naming its address: no finish can come without it. A resigned
+as a `ClockAbort` naming its address: no finish can come without it. An LP whose
+process ends on an error sends it first (`wire.FAILED`), and the run ends the same
+way with that text; the close that follows changes nothing. A resigned
 client's connection is no longer bound, and its end ends nothing.
 
 Frames and closes reach the serve side as bytes: a carrier hands it encoded
@@ -63,6 +65,7 @@ from compass.core.runtime import DIAG_S
 from .wire import (
     _GRANT_EXTRAS,
     BIND,
+    FAILED,
     GRANT,
     PROMISE,
     REFUSALS,
@@ -153,11 +156,13 @@ class _Server:
         """Serve one request of the serving process's own LP, bound to
         `address` by `_HereConnection`: the message tuple a frame of it
         decodes to (`_here_request`), not the frame."""
-        self._serve(address, _here_request(*self._request(address, message)), None)
+        if self._request(address, message)[0] != FAILED:
+            message = _here_request(*message)
+        self._serve(address, message, None)
 
     def _request(self, address, message: tuple) -> tuple:
         """`message`, sent by `address`; refused unless it is a request."""
-        if message[0] not in REQUESTS:
+        if message[0] not in (*REQUESTS, FAILED):
             raise MalformedMessage(
                 f"{address} sent {message[0]}; a bound connection sends only "
                 + ", ".join(REQUESTS)
@@ -176,8 +181,9 @@ class _Server:
         self._watch.join()
 
     def _serve(self, address, request, slot) -> None:
-        """Serve one request, or the close of the connection replying through
-        `slot` when `request` is None, and put each reply in its slot."""
+        """Serve one request, `address`'s failure, or the close of the connection
+        replying through `slot` when `request` is None, and put each reply in its
+        slot."""
         lp, member = address if isinstance(address, tuple) else (address, None)
         with self._lock:
             if self._closed_at.is_set():
@@ -186,13 +192,15 @@ class _Server:
             self._unasked.discard(lp)
             self._quiet = bool(self._unasked)
             replies, resigned = [(address, self._ended)], []
-            if request is None:
+            if request is None or request[0] == FAILED:
                 replies = []
-                if self._ended is None and self._slots.get(address) is slot:
+                why = "closed its connection, so the run ends here"
+                if request is not None:
+                    why = f"ended the run: {request[1]}"
+                bound = self._slots.get(address)
+                if self._ended is None and bound and slot in (None, bound):
                     name = f"{lp} member {member}" if member else f"{lp}"
-                    self._ended = self._ending(
-                        f"{name} closed its connection, so the run ends here"
-                    )
+                    self._ended = self._ending(f"{name} {why}")
                     replies = [(i, self._ended) for i in list(self._slots)]
             elif self._ended is None:
                 kind, t, log, t_daemon, *steps_ahead_rounds = request
