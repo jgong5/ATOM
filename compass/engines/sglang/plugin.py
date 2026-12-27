@@ -10,9 +10,9 @@ constructed: the tokenizer manager's (``frontend``), the detokenizer's, the
 data-parallel controller's, and each data-parallel rank's scheduler's, each
 wiring its sockets to its channels. A rank's schedulers past TP rank 0 open no
 socket and step on the input rank 0 broadcasts each pass, so they join its LP
-and hold no clock. The schedulers build the simulated worker (`runner.Worker`);
-the scheduler and the controller idle on their LP's clock. Under a load-aware
-dispatch method the ranks' loads reach the controller over SGLang's ZMQ
+and hold no clock; one that fails connects to say so. The schedulers build the
+simulated worker (`runner.Worker`); the scheduler and the controller idle on
+their LP's clock. Under a load-aware dispatch method the ranks' loads reach the controller over SGLang's ZMQ
 transport, on channels, in place of its shared memory; a prefill server, whose
 controller reads no loads, keeps the shared memory. A server of a
 prefill-decode run takes the LPs of its side from ``--disaggregation-mode``, and
@@ -35,6 +35,7 @@ import math
 import os
 import threading
 import traceback
+from socket import setdefaulttimeout
 
 import compass.engines
 from compass.core import hooks, runfile, time_shim
@@ -715,14 +716,27 @@ def _poll_loads(self) -> None:
             )
 
 
+def _past_rank_0(run: dict) -> clock.LPRuntime:
+    """The runtime of a scheduler past TP rank 0, which held no clock, for its
+    error alone: a member of its rank 0's LP, named by its TP rank."""
+    from sglang.srt.runtime_context import get_parallel
+
+    p = get_parallel()
+    lp = LpId(topology.schedulers(run, _side(run))[p.dp_rank or 0])
+    # The clock answers a bind: one that hangs must not keep the error from the log.
+    setdefaulttimeout(10)
+    return compass.engines.runtime(lp, run, f"TP rank {p.tp_rank}")
+
+
 def _gives_reason(loop, self) -> None:
     """A manager's event `loop`, an error in it told to the clock before it leaves:
     SGLang's process entry then kills the server, and with it this process."""
     try:
         loop(self)
     except Exception as error:
-        if rt := clock.installed():  # none past TP rank 0
-            rt.fail(error)
+        # The error leaves whether or not the clock is there to take it.
+        with contextlib.suppress(OSError, ValueError):
+            (clock.installed() or _past_rank_0(runfile.spec())).fail(error)
         raise
 
 
