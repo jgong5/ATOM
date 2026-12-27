@@ -378,7 +378,7 @@ def fitted(price, took, names, costs, steps) -> np.ndarray:
         costs = np.maximum(costs, least)
     tied = np.diag(np.linalg.inv(slope.T @ slope)) * (slope**2).sum(0)
     for name, cost, by in zip(names, costs, tied):
-        low = ", held at the least a cost may be" * (cost == least)
+        low = ", held at the least a cost may be" if cost == least else ""
         print(f"{name}: {in_us(cost)} us{low}, variance inflation {by:.1f}")
     return costs
 
@@ -398,14 +398,17 @@ def prompt_costs(us: Mapping, speeds: Sequence[float], spread: float) -> dict:
             walk = Prompt(of(costs))
             return np.array([walk.seconds(r, HEADS, most) for r, most in launches])
 
-        took = np.array([us["prompt", *launch] for launch in launches])
+        took = np.array([us[("prompt", *launch)] for launch in launches])
         return fitted(price, took, *map(np.array, start))
 
     steps = (5e-7, 1e-7, 4e-9, 1e-7, 1e-7, 5e-8)
     guess = (5e-6, 2.5e-6, 8e-8, 9.6e-6, 1.6e-6, 5e-7)
     others = [launch for launch in KNOWN if launch not in SHORT]
     tile = fit(others, lambda costs: told(costs, costs), Prompt.COSTS, guess, steps)
-    of_short = lambda costs: told((tile[0], *costs, tile[5]), tile)  # noqa: E731
+
+    def of_short(costs):
+        return told((tile[0], *costs, tile[5]), tile)
+
     return of_short(fit(SHORT, of_short, Prompt.COSTS[1:5], tile[1:5], steps[1:5]))
 
 
@@ -438,7 +441,7 @@ def decode_costs(us: Mapping, marks: Mapping, partitions: Mapping) -> dict:
     two groups' ends is one; with one or two taken, a place has a load and a rest."""
 
     def less(name, low, high, by=1.0):
-        return (us[*name, high] - us[*name, low]) / by
+        return (us[(*name, high)] - us[(*name, low)]) / by
 
     each = KV_HEADS / 5  # an engine's groups go to its five units
     three, two, one = (
@@ -454,7 +457,7 @@ def decode_costs(us: Mapping, marks: Mapping, partitions: Mapping) -> dict:
     reduce = {}
     for count, at in LENGTHS.items():
         read = [
-            [us["reduce", "served", *x] - us["reduce", "brief", *x] for x in row]
+            [us[("reduce", "served", *x)] - us[("reduce", "brief", *x)] for x in row]
             for row in ([(count, n, p) for p in at] for n in (1, Decode.MANY))
         ]
         ones, many = np.maximum(read, 0).tolist()
@@ -469,12 +472,16 @@ def decode_costs(us: Mapping, marks: Mapping, partitions: Mapping) -> dict:
         for b in ("served", "352")
     )
     return {
-        **{"tokens": [*TOKENS], "load": load.tolist(), "rest": rest.tolist()},
-        **{"places": {str(n): p for n, p in PLACES.items()}, "registers": SERVED},
+        "tokens": [*TOKENS],
+        "load": load.tolist(),
+        "rest": rest.tolist(),
+        "places": {str(n): p for n, p in PLACES.items()},
+        "registers": SERVED,
         "partitions": partitions,
         "units_loading": [5 * n for n in LOADING],
         "factor": [s / long[0] for s in long],
-        **{"reduce": reduce, "row": row},
+        "reduce": reduce,
+        "row": row,
         "returning_die": die * attention_walk.CARD[0],
         "returning_place": place * attention_walk.UNITS,
     }
@@ -543,8 +550,8 @@ def read_prompts(folder: Path, ahead, timed) -> tuple[dict, dict]:
         subprocess.run([sys.executable, "-c", code], env=env, check=True)
         read = dict(zip(RECORDED, np.load(out).values()))
         speeds += map(own_speeds, *(read[x] for x in OWN))
-        for (requests, _), passes in read.items():
-            rows = np.concatenate([*map(unshared, passes)])
+        for requests, _ in RECORDED[:-1]:  # no group of the last has a unit alone
+            rows = np.concatenate([*map(unshared, read[(requests, 0)])])
             spreads.append(rows.std(1))
             off = (rows - rows.mean(1, keepdims=True)).mean(0).reshape(-1, 4).mean(0)
             print(
