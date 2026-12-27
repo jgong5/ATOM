@@ -432,8 +432,8 @@ def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
         (12, 128, "fp8_e4m3", "triton", True, True),
         (12, 128, "fp8_e4m3", "unified", True, False),
         (12, 128, "fp8_e4m3", "triton", False, False),
-        # SGLang stores this one as fp8_e4m3 too, and does not take the dense kernel.
-        (12, 128, "fp8_e5m2", "triton", True, False),
+        # Also an fp8_e4m3 cache where the checkpoint asks for one: the latent kernel.
+        (12, 128, "auto", "triton", True, False),
         (12, 128, "bf16", "triton", True, False),
         (16, 128, "fp8_e4m3", "triton", True, False),
         (12, 64, "fp8_e4m3", "triton", True, False),
