@@ -26,6 +26,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.spec.machine import MachineSpec
 from compass.engines.vllm import laws, plugin, project
 from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step import serve_laws
 from compass.pricing.step.step_linear import EAGER_DECODE, Operators, hull_axes
 
 
@@ -213,6 +214,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         worker.model_config = worker.vllm_config.model_config
         worker.model_config.__dict__["hf_text_config"] = NS(hidden_size=8)
         cc = worker.vllm_config.compilation_config
+        cc.__dict__["backend"] = "inductor"
         cc.__dict__["resolve_cudagraph_mode_and_sizes"] = lambda *_, **__: None
         worker.machine = MachineSpec.from_mapping(MACHINE)
         engine = worker.vllm_config, machine_platform(worker.machine), WIDTHS["one"]
@@ -262,6 +264,13 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
 
     with pytest.raises(ValueError, match=message):
         load(change)
+
+
+def test_a_host_law_prices_the_kinds_its_engine_names_alone():
+    host = {"node": NODE, "laws": {"wide": SEGMENTS["decode"]}}
+    serve_laws.refuse_unfitted(NODE, host, ("narrow", "wide"))
+    with pytest.raises(ValueError, match="wide is .*: state decode and prefill, each"):
+        serve_laws.refuse_unfitted(NODE, host, laws.KINDS)
 
 
 def test_a_bound_start_refuses_a_host_law_recorded_unbound(load, started):

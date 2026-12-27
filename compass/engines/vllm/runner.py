@@ -47,7 +47,6 @@ from compass.core import runfile
 from compass.cost.artifacts import Kind, machine_platform
 from compass.cost.artifacts.keys import differ
 from compass.cost.deployment import Deployment
-from compass.cost.json_file import finite
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
@@ -55,6 +54,7 @@ from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
 from compass.engines.vllm import kv, laws, memory, project, walk
 from compass.engines.vllm.topology import width
+from compass.pricing.step import serve_laws
 
 logger = logging.getLogger("compass")
 
@@ -155,29 +155,7 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
                     f"{f} {theirs.get(f)!r}, this run's {ours.get(f)!r}" for f in fields
                 )
             )
-    node = step.get("node") or {}
-    if not (node.get("host") and node.get("cards")) or node != host.get("node"):
-        raise ValueError(
-            f"{STEP_LAW}.node is {node!r} and host.node {host.get('node')!r}: both "
-            "laws state the one node they were measured on, its host and its cards"
-        )
-    for kind, segments in host["laws"].items():
-        if (
-            kind not in laws.KINDS
-            or not isinstance(segments, dict)
-            or set(segments) != set(laws.SEGMENTS)
-            or not all(
-                isinstance(law, list)
-                and len(law) == 3
-                and all(finite(c) and c >= 0 for c in law)
-                for law in segments.values()
-            )
-        ):
-            raise ValueError(
-                f"host.laws.{kind} is {segments!r}: state decode and prefill, each "
-                f"{', '.join(laws.SEGMENTS)} as three finite coefficients of at "
-                "least 0, on the step, its tokens and its rows"
-            )
+    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS)
 
 
 class Worker(WorkerBase):
@@ -234,7 +212,8 @@ class Worker(WorkerBase):
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=not (compiled or stock),
+            # The compile backend `eager` runs the graph it traces op by op.
+            eager=not (compiled or stock) or cc.backend == "eager",
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not

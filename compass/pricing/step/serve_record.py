@@ -1,0 +1,423 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""What the recorders of real serves share between engines, and the timing of a
+model's kernels alone on one card. An engine's worker and engine core write the files
+`read` joins, `serve` runs its server under them, and `time_operators` writes the
+operators a step law prices from."""
+
+import collections
+import json
+import math
+import os
+import random
+import re
+import statistics
+import subprocess
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from functools import partial
+from pathlib import Path
+
+import torch
+
+from compass.core import runfile
+from compass.core.recording import write_whole
+from compass.cost import measure, node
+from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.artifacts.keys import differ
+from compass.cost.shape import RequestShape
+from compass.pricing.step.step_linear import Operators
+
+#: What a recorder does with its steps, in turn.
+KINDS = ("held", "behind", "after", "free")
+#: The long kernel's seconds, over any step's launch, and the most it is sized to.
+HOLD_S, HOLD_MOST_S = 0.1, 0.13
+#: The busy percentage a card's core clock is read at.
+BUSY = 50
+PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
+#: How often each launch is timed.
+ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
+
+
+def _event():
+    event = torch.cuda.Event(enable_timing=True)
+    event.record()
+    return event
+
+
+def _cpu_quota() -> float | str:
+    """The CPUs' worth of time this process's cgroup may use, "none" where it states no
+    limit, else "unknown": the top of the cgroup mount is another cgroup, or unread."""
+    with suppress(OSError):
+        v1 = (CGROUP / "cpu").is_dir()
+        top = CGROUP / "cpu" if v1 else CGROUP
+        if str(os.getpid()) in (top / "cgroup.procs").read_text().split():
+            files = ("cpu.cfs_quota_us", "cpu.cfs_period_us") if v1 else ("cpu.max",)
+            quota, period = " ".join((top / f).read_text() for f in files).split()
+            return "none" if quota in ("max", "-1") else int(quota) / int(period)
+    return "unknown"
+
+
+def _allowed() -> dict:
+    """The CPUs and memory nodes this process may run on and allocate from, its
+    `_cpu_quota`, and its main thread's memory policy, as Linux writes it."""
+    lines = (PROC / "status").read_text().splitlines()
+    status = dict(line.split(":\t", 1) for line in lines)
+    told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
+    told |= {"cpu_quota": _cpu_quota(), "mem_policy": "unknown"}
+    with suppress(OSError, ValueError, LookupError):
+        maps = (PROC / "numa_maps").read_text()
+        # A range `mbind` was called on shows its own policy; the stack, the thread's.
+        told["mem_policy"] = re.findall(r" (.*) stack\b", maps)[0]
+    return told
+
+
+def _blocked() -> Callable:
+    """What reads the blocking-call tool; refused where it is not loaded."""
+    blocked = node.loaded()
+    if blocked is None:
+        raise ValueError(
+            "the blocking-call tool is not loaded, so a launch's time would "
+            "hold its waits unseen; build it with python -m "
+            "compass.tools.parity.blocked DIR and name it in ROCP_TOOL_LIBRARIES"
+        )
+    return blocked
+
+
+@torch.inference_mode()
+def _hold(a, product, one, group) -> None:
+    torch.mm(a, a, out=product)
+    if group is not None:
+        # The ranks' kernels end apart; the step's start together.
+        torch.distributed.all_reduce(one, group=group)
+
+
+@torch.inference_mode()
+def _size(kfd: Path, group) -> tuple[Callable, float]:
+    """The launch of the long kernel, a matrix product sized to `HOLD_S`, that ends
+    on every rank of `group` together, None for one rank; and its seconds."""
+    n = 8192
+    one = torch.ones(1, device="cuda")
+    for _ in range(8):
+        evicted = _evicted_s(kfd)
+        a = torch.ones(n, n, device="cuda") / n
+        hold = partial(_hold, a, torch.empty_like(a), one, group)
+        for _ in range(3):  # the first runs cold
+            start = _event()
+            hold()
+            end = _event()
+            end.synchronize()
+        took = start.elapsed_time(end) / 1e3
+        if _evicted_s(kfd) > evicted:
+            continue
+        if 0.95 * HOLD_S <= took <= HOLD_MOST_S:
+            return hold, took
+        n = int(n * (1.03 * HOLD_S / took) ** (1 / 3)) // 64 * 64
+    raise ValueError(
+        f"no kernel was sized to {HOLD_S} s; the last took {took} s, and KFD "
+        f"has stopped this process's queues for {_evicted_s(kfd)} s"
+    )
+
+
+def _blocked_s(blocked: Callable) -> float:
+    return sum(blocked()) / 1e9
+
+
+def _evicted_s(kfd: Path) -> float:
+    """The seconds KFD has kept this process's queues off its GPU, which a
+    kernel's own time then holds."""
+    stops = kfd.glob("stats_*/evicted_ms")
+    return max((int(ms.read_text()) for ms in stops), default=0) / 1e3
+
+
+def _lines(file: Path) -> list[dict]:
+    """The lines of `file` that were written whole."""
+    lines = file.read_text().splitlines(keepends=True)
+    return [json.loads(line) for line in lines if line.endswith("\n")]
+
+
+def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dict:
+    """The step of its engine core's line and its workers', whose first one gives
+    its times, with the label it gives, if any. The host was free to launch it at
+    `free_at`."""
+    worker = ranks[0]
+    requests = tuple(RequestShape(*row) for row in engine["requests"])
+    tokens = sum(r.query_tokens for r in requests)
+    if (engine["step"], tokens) != (worker["step"], worker["tokens"]):
+        raise ValueError(
+            f"DP rank {dp}'s files are of different steps: {engine}, {worker}"
+        )
+    step = {"dp": dp, "step": worker["step"], "requests": requests}
+    step["logprobs"] = engine.get("logprobs", False)  # an older record says nothing
+    step |= {n: engine[n] for n in ("now", "arrived")}
+    step |= {n: worker[n] for n in ("kind", "launch_end", "read_s", "elapsed_s")}
+    step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
+    # A rank whose kernels waited for its launch kept the others' waiting too.
+    exposed = any(rank["exposed"] for rank in ranks)
+    if worker["kind"] == "held" and not (exposed or step["evicted_s"]):
+        step["device_s"] = worker["elapsed_s"]
+    elif worker["kind"] == "free" and engine["now"] >= free_at:
+        launched = worker["launched"]
+        step["E"] = launched - engine["now"]
+        launch = worker["launch_end"] - launched
+        step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
+        step["W_post"] = engine["handed"] - engine["arrived"]
+    return step
+
+
+def read(out) -> dict:
+    """The record in the directory `out`: the two ``keys`` by law, the ``node``
+    (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
+    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
+    each DP rank's in the order it ran them. Every step has its ``kind``, its
+    ``requests``, whether it computed output ``logprobs``, ``now``, ``launch_end``,
+    ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
+    KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
+    free one that did not wait for the launch before it ``E``, ``W_launch`` and
+    ``W_post``."""
+    out = Path(out)
+    ended = json.loads((out / "node.json").read_text())
+    heads, steps, processes = [], [], {}
+    for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
+        files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
+        (head, *others), *ranks = zip(*map(_lines, files))
+        tp = head["keys"][Kind.HOST_LAWS.value]["tensor_parallel_size"]
+        if len(files) != tp:
+            raise ValueError(
+                f"{out} holds {len(files)} of DP rank {dp}'s {tp} TP ranks' files"
+            )
+        heads.append(head)
+        ran = _lines(out / f"engine-dp{dp}.jsonl")
+        core = None if not ran or "step" in ran[0] else ran.pop(0)  # an older record's
+        processes[f"engine-dp{dp}"] = core
+        processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
+        free_at = -math.inf
+        # The last steps' device seconds, or their outputs, may be of no line.
+        for engine, lines in zip(ran, ranks):
+            steps.append(_step(dp, engine, lines, free_at))
+            free_at = lines[0]["launch_end"]
+    first = heads[0]
+    for head in heads:
+        for law, key in head["keys"].items():
+            if moved := differ(first["keys"][law], key):
+                raise ValueError(f"the DP ranks' {law} keys differ in {moved}")
+    if len(heads) != first["keys"][Kind.HOST_LAWS.value]["data_parallel_size"]:
+        raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
+    settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
+    at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
+    return {"keys": first["keys"], "node": at, "settings": settings, "steps": steps}
+
+
+def _card(gpu: dict) -> dict:
+    """The card `gpu`, as `node._device` lists it, with its partition modes and
+    power cap, which no law's key states."""
+    at = Path(node.PCI, gpu["bus"])
+    [cap] = at.glob("hwmon/hwmon*/power1_cap")
+    return gpu | {
+        "compute_partition": (at / "current_compute_partition").read_text().strip(),
+        "memory_partition": (at / "current_memory_partition").read_text().strip(),
+        "power_cap_w": int(cap.read_text()) / 1e6,
+    }
+
+
+def _core_mhz(gpu: dict) -> float | None:
+    """The core clock of the card `gpu` now, None where it is under `BUSY`."""
+    at = Path(node.PCI, gpu["bus"])
+    [clock] = at.glob("hwmon/hwmon*/freq1_input")
+    busy = int((at / "gpu_busy_percent").read_text())
+    return int(clock.read_text()) / 1e6 if busy >= BUSY else None
+
+
+def serve(args, command: Sequence[str], variable: str) -> None:
+    """Record the server `command` starts on the GPUs `args.gpu`, until it is stopped,
+    into the new directory `args.out`, whose workers read from `variable` where to
+    write and what to state. `args` names the `host`, the `image` and, as `serve`, what
+    the server was asked."""
+    platform, cards = measure._platform(args.gpu), node._device(args.gpu)
+    cards = [_card(gpu) for gpu in cards]
+    measure._quiet(args.gpu, "before the start")
+    args.out.mkdir(parents=True)
+    out = args.out.absolute()
+    told = {"out": str(out), "cards": len(cards), "platform": platform}
+    told["image"] = args.image
+    env = {
+        variable: json.dumps(told),
+        "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu),
+    }
+    drop = (runfile.ENV, runfile.CLOCK_ENV)
+    env = {k: v for k, v in os.environ.items() if k not in drop} | env
+    clocks = [[] for _ in cards]
+    with node._stop_signals() as stopped, (out / "server.log").open("w") as sink:
+        kfd = node._kfd()
+        server = subprocess.Popen(
+            command,
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            while not stopped:
+                try:
+                    server.wait(node.POLL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    for gpu, samples in zip(cards, clocks):
+                        with suppress(OSError):  # the driver answers none now and then
+                            samples.append(_core_mhz(gpu))
+        finally:
+            node._stop(server.pid, kfd)
+            server.wait()
+    if not stopped:
+        raise ValueError(f"the server ended by itself; see {out / 'server.log'}")
+    measure._quiet(args.gpu, "after the stop")
+    for gpu, samples in zip(cards, clocks):
+        loaded = [mhz for mhz in samples if mhz is not None]
+        gpu["core_mhz"] = statistics.median(loaded) if loaded else None
+    ended = {"host": args.host, "cards": cards, "serve": args.serve}
+    write_whole(out / "node.json", json.dumps(ended, indent=1) + "\n")
+    print(out)
+
+
+def card_counts(gpu: int) -> dict[str, int]:
+    """The compute dies of the rocm-smi GPU `gpu`, its shader engines a die and its
+    compute units an engine."""
+    at = node.KFD / f"topology/nodes/{node._nodes((gpu,))[gpu]}/properties"
+    held = {k: int(v) for k, v in map(str.split, at.read_text().splitlines())}
+    engines = held["array_count"] // held["simd_arrays_per_engine"]
+    units = held["simd_count"] // held["simd_per_cu"]
+    dies = held["num_xcc"]
+    return {"dies": dies, "engines": engines // dies, "units": units // engines}
+
+
+def timed(
+    calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
+) -> dict[object, list[float]]:
+    """Each of `calls`' seconds in every pass, by its key; where `ahead` is given, of
+    its kernels back to back, launched while the card still runs `ahead`."""
+    stops = node.KFD / "proc" / node.kfd_pid()
+
+    def stopped():
+        return [int(ms.read_text()) for ms in stops.glob("stats_*/evicted_ms")]
+
+    def seconds(call):
+        while True:
+            before = stopped()
+            start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+            if ahead:
+                ahead()
+            start.record()
+            call()
+            end.record()
+            late = ahead and start.query()
+            end.synchronize()
+            if not late and stopped() == before:
+                return start.elapsed_time(end) / 1e3
+            print(
+                "a launch KFD stopped the queues of, or one that outlasted the kernel "
+                "ahead of it, is dropped",
+                flush=True,
+            )
+
+    out, order = collections.defaultdict(list), list(calls)
+    for key in order[:3]:  # the kernels' first launches, which compile them
+        calls[key]()
+    for i in range(passes):
+        random.Random(i).shuffle(order)
+        for key in order:
+            out[key].append(seconds(calls[key]))
+    return out
+
+
+def median(*timing) -> dict[object, float]:
+    """The median seconds of what `timed` times by `timing`, by its key."""
+    return {k: statistics.median(s) for k, s in timed(*timing).items()}
+
+
+def products(
+    config: Mapping, rows: int, step: Callable | None = None
+) -> Callable[[int], None]:
+    """What launches the four matrix products of a layer of `config` over a number
+    of rows, to `rows`; with `step`, every layer's and the head's, by it: the function
+    the engine's layers call, which picks the kernel by the rows and the weight."""
+    hidden, inner = config["hidden_size"], config["intermediate_size"]
+    size, kv = config["head_dim"], config["num_key_value_heads"]
+    out = config["num_attention_heads"] * size
+    half = {"device": "cuda", "dtype": torch.bfloat16}
+    weights = [
+        torch.randn(shape, **half)
+        for shape in (
+            (out + 2 * kv * size, hidden),
+            (hidden, out),
+            (2 * inner, hidden),
+            (hidden, inner),
+        )
+    ]
+    product = step or torch.nn.functional.linear
+    if step:
+        weights *= config["num_hidden_layers"]
+        weights.append(torch.randn(config["vocab_size"], hidden, **half))
+    x = {w.shape[1]: torch.randn(rows, w.shape[1], **half) for w in weights}
+
+    def launch(n):
+        for w in weights:
+            product(x[w.shape[1]][:n], w)
+
+    return launch
+
+
+def time_operators(
+    args,
+    config: Mapping,
+    key: Mapping,
+    attention: Callable,
+    product: Callable,
+    step_rows: int,
+) -> None:
+    """Time the operators of the model of `config` alone on the one GPU `args.gpu`,
+    and write them to `args.out` for the start `key` describes but for its platform.
+    `attention`, given what times launches, behind a kernel that outlasts each, and the
+    card's counts, gives its launches' seconds and its `Operators.COSTS`; `product` is
+    `products`' `step`, for a step of up to `step_rows` rows."""
+    (gpu,) = args.gpu
+    platform, (card,) = measure._platform(args.gpu), node._device(args.gpu)
+    measure._quiet(args.gpu, "before the launches")
+    card, units = _card(card), card_counts(gpu)
+    layers, heads = config["num_hidden_layers"], config["num_attention_heads"]
+    began = time.monotonic()
+    with torch.inference_mode():
+        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
+        ahead = partial(torch.mm, long, long)
+        took, costs = attention(
+            lambda calls: median(calls, ATTENTION_PASSES, ahead), units
+        )
+        print(f"attention costs {json.dumps(costs)}", flush=True)
+        layer = products(config, args.rows)
+        calls = {n: partial(layer, n) for n in range(1, args.rows + 1)}
+        by_rows = median(calls, PRODUCT_PASSES)
+        step = products(config, step_rows, product)
+        steps = {n: partial(step, n) for n in range(1, step_rows + 1)}
+        decoding = median(steps, DECODE_PASSES, ahead)
+    measure._quiet(args.gpu, "after the launches")
+    operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
+    operators["kv_heads"] = config["num_key_value_heads"]
+    operators["attention_timed"] = Operators.TIMED
+    operators["products_s"] = [by_rows[n] for n in calls]
+    operators["step_products_s"] = [decoding[n] for n in steps]
+    Operators(operators)  # refuses what no law could hold
+    held = {
+        "key": {**key, **keyed_platform(Kind.STEP_LINEAR_LAW, platform)},
+        "node": {"host": args.host, "cards": [card]},
+        "passes": {
+            "attention": ATTENTION_PASSES,
+            "products": PRODUCT_PASSES,
+            "step_products": DECODE_PASSES,
+        },
+        "seconds": time.monotonic() - began,
+        "launches": [[*at, s] for at, s in took.items()],
+        "operators": operators,
+    }
+    write_whole(args.out, json.dumps(held) + "\n")
+    print(args.out)

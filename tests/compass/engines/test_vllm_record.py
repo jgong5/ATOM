@@ -22,6 +22,7 @@ from compass.cost.artifacts import Kind
 from compass.cost.artifacts.keys import differ, machine_platform
 from compass.cost.shape import RequestShape
 from compass.engines.vllm import laws, memory
+from compass.pricing.step import serve_record
 
 STEP, HOST = Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS
 WIDTHS = {
@@ -244,7 +245,7 @@ def recording(monkeypatch, tmp_path):
     monkeypatch.setattr(node, "KFD", tmp_path / "kfd")
     monkeypatch.setattr(node, "kfd_pid", lambda: "7")
     device = Device(evicted)
-    monkeypatch.setattr(record, "torch", device.torch())
+    monkeypatch.setattr(serve_record, "torch", device.torch())
     monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
     tool = lambda: (int(device.blocked * 1e9), 0)
     monkeypatch.setattr(node, "loaded", lambda: tool)
@@ -291,7 +292,7 @@ def recorded(recording, vllm_config, outputs):
     EngineCoreProc().run_busy_loop()
     ended = {"host": "n", "cards": [{"bus": "0"}], "serve": ["m"]}
     (recording.out / "node.json").write_text(json.dumps(ended))
-    return recording.module.read(recording.out)
+    return serve_record.read(recording.out)
 
 
 def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
@@ -318,7 +319,7 @@ def test_a_serve_is_not_recorded_beside_another_process(recording, monkeypatch):
     monkeypatch.setattr(measure, "_platform", lambda gpus: machine_platform(SPEC))
     monkeypatch.setattr(measure, "_quiet", busy)
     monkeypatch.setattr(node, "_device", lambda gpus: ["0000:80:00.0"])
-    monkeypatch.setattr(recording.module, "_card", lambda gpu: {"bus": gpu})
+    monkeypatch.setattr(serve_record, "_card", lambda gpu: {"bus": gpu})
     out = recording.out / "serve"
     flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--out", str(out)]
     with pytest.raises(ValueError, match="held before the start"):
@@ -393,7 +394,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     head, *lines = map(json.loads, file.read_text().splitlines())
     del head["allowed"]
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
-    older = recording.module.read(recording.out)
+    older = serve_record.read(recording.out)
     assert older["steps"] == steps
     assert older["node"]["processes"] == dict.fromkeys(processes)
 
@@ -405,7 +406,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     lines = list(map(json.loads, file.read_text().splitlines()))
     del next(line for line in lines if line.get("logprobs"))["logprobs"]
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    late = recording.module.read(recording.out)["steps"]
+    late = serve_record.read(recording.out)["steps"]
     assert "E" not in late[3] and "E" in late[7]
     assert [s["logprobs"] for s in late] == [False] * 9 + [True] * 9
 
@@ -429,18 +430,18 @@ def test_a_process_states_its_cpu_quota_and_memory_policy(
     recording, monkeypatch, tmp_path, files, texts, quota
 ):
     for root in ("PROC", "CGROUP"):
-        monkeypatch.setattr(recording.module, root, tmp_path)
+        monkeypatch.setattr(serve_record, root, tmp_path)
     status = "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0-1\n"
     (tmp_path / "status").write_text(status)
     told = {"cpus": "0-7", "mems": "0-1"}
     unread = told | {"cpu_quota": "unknown", "mem_policy": "unknown"}
-    assert recording.module._allowed() == unread
+    assert serve_record._allowed() == unread
     for file, text in zip(files, texts):
         (tmp_path / file).parent.mkdir(exist_ok=True)
         (tmp_path / file).write_text(text.format(pid=os.getpid()) + "\n")
     maps = "10 prefer:1 anon=1 N1=1\n20 bind:0 stack anon=3 N0=3\n30 default\n"
     (tmp_path / "numa_maps").write_text(maps)
-    assert recording.module._allowed() == told | {
+    assert serve_record._allowed() == told | {
         "cpu_quota": quota,
         "mem_policy": "bind:0",
     }
@@ -450,7 +451,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     rows = [step({"a": 4}, new=[_new("a", 4)])]
     rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7, 8)]
     recorded(recording, start(), rows)
-    out, read = recording.out, lambda: recording.module.read(recording.out)
+    out, read = recording.out, lambda: serve_record.read(recording.out)
     text = (out / "worker-dp0-0.jsonl").read_text()
     head, *lines = map(json.loads, text.splitlines())
     width = head["keys"][HOST.value]

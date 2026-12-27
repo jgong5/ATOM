@@ -97,7 +97,14 @@ prices: on #752's cell A v2 (DPA4, MoE over TP) the prefill vector fitted
 without the column on its calibration record and three addenda priced the
 output prefill steps of 2-4 real ranks 3-6% low in-sample (about 8 ms a real
 peer) and on the c=64-512 targets alike, their middle chunks within 2%.
-After `seqs` and `out` it may add `peer_small` and `peer_large` (`peer_share`):
+After `seqs` and `out` it may add `more_rows` and `many_rows` (`FURTHER_ROWS`),
+the step's requests past its first: up to `MORE_ROWS` of them in the one, those
+beyond in the other, whether or not the step produces output. On
+MiniMax-M3.1's calibration records (#6255) a pipeline stage's device runs 2.3
+to 2.6 ms longer for each of the former and 0.6 to 1.3 ms for each of the
+latter, at the same tokens, their squares and their contexts, and a lone
+request that produces output costs nothing more.
+After these it may add `peer_small` and `peer_large` (`peer_share`):
 on a data-parallel rank's own prefill forward, output or middle chunk, whose
 peers run real rows (its group's MoE gather, `BatchView.moe_routed_rows`, carrying
 more rows than its own tokens), 1 in the first where those peer rows are under
@@ -247,7 +254,7 @@ forward, beside a peer holding a request, and a decode while a peer prefills
 Every term is `estimated`, but a vector's stating `declared`, the origin of one
 fitted on another subject: those are `declared`, with that note, never validated.
 Each vector carries the convex hull of the features
-it was fitted on, the `EAGER_DUMMY` indicators left out (`hull_axes`). A step outside it is priced by the same vector, its terms'
+it was fitted on, less those `hull_axes` leaves out. A step outside it is priced by the same vector, its terms'
 source is `EXTRAPOLATED` and their detail names the hull; it is not refused.
 A vector may also carry, under `held_out`, the hull of the steps
 `step_linear_fit` priced with a law fitted on the other records and their
@@ -433,6 +440,8 @@ PREFILL_EXTRA = (
     "seqs",
     "seqs_over",
     "out",
+    "more_rows",
+    "many_rows",
     "peer_small",
     "peer_large",
     *KDA,
@@ -467,6 +476,10 @@ GRAPH_COLUMNS = ("graph_tokens", "graph_query_cached")
 #: (`peer_share`): below `PEER_SMALL` of them, and at or above it.
 PEER_SHARE = ("peer_small", "peer_large")
 PEER_SMALL = 0.25
+#: The prefill vector's columns over a step's requests past its first: up to
+#: `MORE_ROWS` of them, and those beyond.
+FURTHER_ROWS = ("more_rows", "many_rows")
+MORE_ROWS = 2
 DECODE = ("step", "context", "graph_padding")
 #: The MoE columns a decode vector may add, over its step's real MoE tokens.
 MOE_COLUMNS = ("moe_tokens", "moe_experts")
@@ -620,7 +633,7 @@ def attention_s(
 
 class Operators:
     """The seconds a step's attention and matrix products take, from their times
-    alone on one card, as `compass.engines.vllm.operators` writes them.
+    alone on one card, as an engine's `operators` command writes them.
 
     `attention_s` states `COSTS`: a launch's own seconds, a work group's, one's for
     each of its own tiles and each cached tile it reads, one's past its prompt's end,
@@ -652,7 +665,7 @@ class Operators:
         if (timed := spec.get("attention_timed")) != self.TIMED:
             raise ValueError(
                 f"the operators' attention_timed is {timed!r}, not {self.TIMED!r}: time "
-                "them again with compass.engines.vllm.operators, and fit the law on them"
+                "them again with the engine's operators command, and fit the law on them"
             )
         if set(costs) == {*self.COSTS[:6]}:
             costs = dict.fromkeys(self.COSTS, 0.0) | costs
@@ -1142,15 +1155,17 @@ def peer_tokens(view: BatchView) -> int | None:
 def hull_axes(features) -> tuple[int, ...]:
     """The positions in `features` of a vector's hull coordinates: all but the
     intercept, first, the `EAGER_DUMMY` and `PEER_SHARE` indicators, the decode
-    `padded` indicator and the `tail_peers` count of 0 to `ranks` less 1, which
-    a hull in their extra dimensions would only split into its 0 and 1 faces,
-    at a cost qhull's facet count grows by, and `products`, a function of `rows`."""
+    `padded` indicator, the `tail_peers` count of 0 to `ranks` less 1 and the
+    `FURTHER_ROWS` counts, which a hull in their extra dimensions would only
+    split into a face for each value, at a cost qhull's facet count grows by,
+    and `products`, a function of `rows`."""
     return tuple(
         i
         for i, f in enumerate(features)
         if i
         and f not in EAGER_DUMMY
         and f not in PEER_SHARE
+        and f not in FURTHER_ROWS
         and f not in ("tail_peers", "padded", "products")
     )
 
@@ -1607,6 +1622,12 @@ class StepLinearBackend(CostBackend):
                     f"which its {what}prefill terms depend on",
                 )
             counts += tuple(by_output[f] for f in mine)
+            past = len(prefill) - 1
+            further = {
+                "more_rows": min(past, MORE_ROWS),
+                "many_rows": max(past - MORE_ROWS, 0),
+            }
+            counts += tuple(n for f, n in further.items() if f in vector.features)
             if share := [f for f in PEER_SHARE if f in vector.features]:
                 got = dict(zip(PEER_SHARE, peer_share(batch_view)))
                 counts += tuple(got[f] for f in share)
