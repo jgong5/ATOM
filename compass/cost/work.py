@@ -273,6 +273,9 @@ CONTEXT = -1
 #: KDA's prefill chunk: aiter's FlashKDA chunk (`flash_kda.FLASH_KDA_CHUNK`),
 #: a lower bound on its default pipeline's 64.
 KDA_CHUNK = 32
+#: The cached tokens a batch past which SGLang's Triton prefill attends them in chunks
+#: (`SGLANG_MAX_KV_CHUNK_CAPACITY`'s default; a run refuses another).
+TRITON_PREFIX_TOKENS = 128 * 1024
 
 
 @dataclasses.dataclass(frozen=True)
@@ -747,7 +750,17 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
             m = dataclasses.replace(m, dims=(up[2], *m.dims[1:]))
         # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
         spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
-        return _mla_attention(m, BatchView(rows)) + Work({}, -spared * _size(ACT))
+        moved = -spared * _size(ACT)
+        if backend == "triton" and sum_context(rows) - q > TRITON_PREFIX_TOKENS:
+            # Each chunk's launch reads Q again and writes a state, its output and the
+            # log-sum; `merge_state` reads two states and writes one. The new tokens'
+            # own launch writes its log-sum too.
+            chunk = TRITON_PREFIX_TOKENS // len(rows)
+            chunks = -(-max(r.cached_tokens for r in rows) // chunk)
+            state = up[1] * _size(ACT) + _size("fp32")
+            each = (up[0] + rope) * _size(m.act) + 4 * state
+            moved += q * heads * (chunks * each + _size("fp32"))
+        return _mla_attention(m, BatchView(rows)) + Work({}, moved)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
         heads, wide = max(heads, 16), scored * pairs

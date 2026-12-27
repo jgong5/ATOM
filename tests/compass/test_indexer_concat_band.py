@@ -14,9 +14,8 @@ import torch
 
 from atom.model_ops.sparse_indexer_chunk import logits_rows
 
-# Without the package's own `__init__`: the `atom.model_ops.indexer` package
-# imports Triton kernels that need a GPU driver to load, and `rows.py` and the
-# siblings it imports relatively do not. The package stands in by its path.
+# Without the package's own `__init__`, which `rows.py` and the siblings it
+# imports relatively do not need. The package stands in by its path.
 _PACKAGE = "atom.model_ops.indexer"
 _DIR = pathlib.Path(__file__).resolve().parents[2] / "atom/model_ops/indexer"
 _held = sys.modules.get(_PACKAGE)

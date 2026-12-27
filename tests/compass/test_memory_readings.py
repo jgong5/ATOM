@@ -230,7 +230,7 @@ WORKER = {
     "capture_sizes": list(CAPTURE_SIZES),
     "kv_cache_block_size": 16,
     "kv_cache_dtype": "bf16",
-    # ATOM's `QuantizationConfig` resolves aiter dtypes, which needs a driver.
+    # ATOM's `QuantizationConfig` resolves aiter dtypes, which follow the device.
     "quant_config": SimpleNamespace(compute_hash=lambda: "unquantized-bf16"),
 }
 

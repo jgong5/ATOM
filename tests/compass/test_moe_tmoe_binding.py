@@ -7,8 +7,8 @@ Each rank settles its step with `ForwardMode.decide`, sets the forward context
 as `FusedMoE.forward_impl_graph` calls it. An MTP draft's first pass re-points
 that context with `Drafter._publish_draft_shape`, at the arguments
 `EagleProposer.propose` passes on its first pass. Both are compiled from their
-source files, because importing either module needs a driver; the DP group they
-call is a gloo group behind the two methods the gather uses.
+source files, because importing either module needs a driver or a declared arch;
+the DP group they call is a gloo group behind the two methods the gather uses.
 """
 
 import ast

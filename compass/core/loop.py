@@ -2650,15 +2650,14 @@ class HttpChannel:
 
     async def __call__(self, scope, receive, send):
         rt = clock.installed()
-        relay_in = relay_out = hangup = None
+        relay_in = relay_out = hangup = route = None
         uv = False  # COMPASS_HTTP_INTAKE_UVLOOP: an HTTP request's reads, not a turn
         taken = [0]  # the request's body bytes, once taken in
         if rt is not None and scope["type"] == "http":
             relay_in = _relay(rt.table.channels_into(rt.me))
             relay_out = _relay(rt.table.channels_from(rt.me))
-            send = _stamping_events(
-                send, rt, self.per_event, scope.get("path") in GENERATION_PATHS
-            )
+            route = _route_path(scope)
+            send = _stamping_events(send, rt, self.per_event, route in GENERATION_PATHS)
         if relay_out is not None:
             send = _stamping(
                 send,
@@ -2684,11 +2683,9 @@ class HttpChannel:
             and rt is not None
             and rt.in_run
             and scope["type"] == "http"
-            and not GENERATION_PATHS.isdisjoint(
-                (scope["path"], f"{scope['method']} {scope['path']}")
-            )
+            and not GENERATION_PATHS.isdisjoint((route, f"{scope['method']} {route}"))
         ):
-            return await _refuse_unstamped(rt, scope["method"], scope["path"], send)
+            return await _refuse_unstamped(rt, scope["method"], route, send)
         if got is not None:
             loop = asyncio.get_running_loop()
             if not isinstance(loop, CompassEventLoop):
@@ -3234,6 +3231,13 @@ def _intake_jitter(scope) -> float:
             if k.lower() == b"tracestate"
         )
     )
+
+
+def _route_path(scope) -> str:
+    """The path the app's router matches: the scope's, less the server's root path."""
+    path = scope.get("path", "")
+    route = path.removeprefix(scope.get("root_path", ""))
+    return route if route[:1] in ("", "/") else path
 
 
 async def _refuse_unstamped(rt, method: str, path: str, send) -> None:

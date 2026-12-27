@@ -1232,7 +1232,7 @@ def test_run_and_measure_steps_lay_out_dp_attention_alike(
     # A step grid bundle is keyed by the config measure steps builds and loaded
     # under the one compass run builds, from a server's arguments.
     class Read(Config):
-        def __post_init__(self):  # resolving loads aiter, which needs a driver
+        def __post_init__(self):  # resolving reads a full model config, absent here
             pass
 
     monkeypatch.setattr("atom.config.Config", Read)
@@ -1254,7 +1254,7 @@ def test_run_lays_out_one_node_of_a_dp_attention_group_across_nodes_as_its_engin
     # four engines; a check that read the whole group would pass a step law
     # the runner refuses. The benches run the whole group on one host.
     class Read(Config):
-        def __post_init__(self):  # resolving loads aiter, which needs a driver
+        def __post_init__(self):  # resolving reads a full model config, absent here
             pass
 
     monkeypatch.setattr("atom.config.Config", Read)
@@ -1295,7 +1295,7 @@ def config_of(monkeypatch, model_dir):  # noqa: F811
     """`measure.atom_config` of `-tp 4` on `model_dir` and the arguments given."""
 
     class Read(Config):
-        def __post_init__(self):  # resolving loads aiter, which needs a driver
+        def __post_init__(self):  # resolving reads a full model config, absent here
             pass
 
     monkeypatch.setattr("atom.config.Config", Read)
