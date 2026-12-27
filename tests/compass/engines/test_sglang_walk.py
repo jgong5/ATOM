@@ -370,14 +370,31 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
         flops = _work(m, project.batch_view(batch), 0, 0).flops_by_format
         assert sum(flops.values()) == 2 * 128 * width * pairs
         assert {f for f, n in flops.items() if n} == formats
-    # Either backend's latent kernel runs a decode of a rank's 8 heads as 16.
-    eight = dataclasses.replace(m, dims=(8, *m.dims[1:]))
-    flops = _work(eight, project.batch_view(_decode(8192)), 0, 0).flops_by_format
-    assert sum(flops.values()) == 2 * 16 * LATENT * 8192
+    # Either backend's latent kernel runs a decode of a rank's 8 heads as 16, and
+    # Triton's alone one of 20 as 32.
+    for heads, ran in ((8, 16), (20, 32 if backends[1] == "triton" else 20)):
+        few = dataclasses.replace(m, dims=(heads, *m.dims[1:]))
+        flops = _work(few, project.batch_view(_decode(8192)), 0, 0).flops_by_format
+        assert sum(flops.values()) == 2 * ran * LATENT * 8192
     # aiter's reduction has no value width of 256.
     layer.attn_mha.v_head_dim = 256
     [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)
     assert m.act == "bf16"
+
+
+def _up_projected(heads: int, value: int, label: str) -> nn.Module:
+    """An attention of DeepSeek-V3's widths but `value`, its cache asked for as `label`."""
+    layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    layer.kv_cache_dtype = label
+    q = {"tp_q_head_num": heads, "sliding_window_size": -1}
+    layer.attn_mqa = _with(
+        Attention, **q, tp_k_head_num=1, head_dim=576, v_head_dim=512
+    )
+    layer.attn_mha = _with(
+        Attention, **q, tp_k_head_num=heads, head_dim=192, v_head_dim=value
+    )
+    layer.kv_b_proj = _with(LinearBase, heads * (128 + value), 512)
+    return layer
 
 
 @pytest.mark.parametrize(
@@ -387,20 +404,12 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
 def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
     heads, value, padded
 ):
-    layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
-    q = {"tp_q_head_num": heads, "sliding_window_size": -1}
-    layer.attn_mqa = _with(
-        Attention, **q, tp_k_head_num=1, head_dim=576, v_head_dim=512
-    )
-    layer.attn_mha = _with(
-        Attention, **q, tp_k_head_num=heads, head_dim=192, v_head_dim=value
-    )
-    width = heads * (128 + value)
-    layer.kv_b_proj = _with(LinearBase, width, 512)
+    layer, width = _up_projected(heads, value, "fp8_e4m3"), heads * (128 + value)
     a, b = _req("a"), _req("b")
     prefill = project.batch_view(_extend([a, b], [6144, 99], [2048, 1], decoding=[b]))
     decode = project.batch_view(_decode(8192))
-    for backends, tokens in ((("aiter", "aiter"), 8292), (("triton", "aiter"), 2049)):
+    dense = 8292 if (heads, value) == (12, 128) else 2049
+    for backends, tokens in ((("aiter", "aiter"), 8292), (("triton", "aiter"), dense)):
         up = walk.walk(layer, torch.float8_e4m3fn, True, backends, True)[-1]
         # The whole context of every request in the batch; a decode batch its token.
         work = _work(up, prefill, 2049, 0)
@@ -415,6 +424,37 @@ def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
     q, kv = 2049 * 192, 8292 * (192 + value)
     # In fp8 Q, K and V are read in bf16, written and read at a byte.
     assert work.bytes == ran * ((4 if padded else 2) * (q + kv) + 2 * 2049 * value)
+
+
+@pytest.mark.parametrize(
+    ("heads", "value", "label", "prefill", "gfx95", "dense"),
+    [
+        (12, 128, "fp8_e4m3", "triton", True, True),
+        (12, 128, "fp8_e4m3", "unified", True, False),
+        (12, 128, "fp8_e4m3", "triton", False, False),
+        # SGLang stores this one as fp8_e4m3 too, and does not take the dense kernel.
+        (12, 128, "fp8_e5m2", "triton", True, False),
+        (12, 128, "bf16", "triton", True, False),
+        (16, 128, "fp8_e4m3", "triton", True, False),
+        (12, 64, "fp8_e4m3", "triton", True, False),
+    ],
+)
+def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
+    heads, value, label, prefill, gfx95, dense
+):
+    layer = _up_projected(heads, value, label)
+    dtype = torch.bfloat16 if label == "bf16" else torch.float8_e4m3fn
+    kernel, up = walk.walk(layer, dtype, True, (prefill, "triton"), gfx95)
+    assert (kernel.act, up.whole) == (("fp8", True) if dense else ("bf16", False))
+    if not dense:
+        return
+    fresh = 2048 * 2049 // 2
+    for cached, fmt, pairs in ((6144, "fp8", 2048 * 6144 + fresh), (0, "bf16", fresh)):
+        view = project.batch_view(_extend([_req("a")], [cached], [2048]))
+        flops = _work(kernel, view, 2048, 0).flops_by_format
+        assert flops == {fmt: 2 * 12 * UP * pairs}
+        flops = _work(up, view, 2048, 0).flops_by_format
+        assert flops == {"bf16": 2 * (cached + 2048) * 12 * 256 * 512}
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():
