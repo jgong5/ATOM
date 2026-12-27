@@ -306,7 +306,7 @@ def prompts(slots: int = 300_000) -> Callable:
     return launch
 
 
-def reader(times: int = 1) -> Callable[[], None]:
+def reader(times: int = 2) -> Callable[[], None]:
     """What launches a kernel that reads 1 GB and writes 8 bytes, `times` over."""
     import torch
 
