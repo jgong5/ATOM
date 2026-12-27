@@ -19,6 +19,8 @@ import os
 import queue
 import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -295,6 +297,17 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
         "/v1/rerank",
         "/v1/embeddings",
         "/v1/classify",
+        "/v1/audio/transcriptions",
+        "/inference/v1/generate",
+        "/inference/v1/abort_requests",
+        "/abort_requests",
+        "/abort_request",
+        "/flush_cache",
+        "/freeze_gc",
+        "/open_session",
+        "/get_weights_by_name",
+        "/start_profile",
+        "/update_weights_from_disk",
     ],
 )
 def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoint(
@@ -361,6 +374,13 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
     message = json.loads(body)["error"]["message"]
     assert status == 400 and f"POST {path} carries no Compass stamp" in message
     assert "traffic LP" in message
+
+
+def test_sglangs_renamed_vertex_route_is_a_generation_path():
+    code = "from compass.core.loop import GENERATION_PATHS; print(*GENERATION_PATHS)"
+    env = os.environ | {"AIP_PREDICT_ROUTE": "/predict"}
+    paths = subprocess.check_output([sys.executable, "-c", code], env=env, text=True)
+    assert "/predict" in paths.split() and "/vertex_generate" not in paths.split()
 
 
 def test_the_finish_shuts_uvicorn_down_with_no_error_and_no_join_warning(

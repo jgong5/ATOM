@@ -64,6 +64,7 @@ REGISTERED = [
         "sglang.srt.entrypoints.openai.serving_base.OpenAIServingBase.handle_request",
         "around",
     ),
+    (M + "tokenizer_control_mixin.TokenizerControlMixin.get_internal_state", "replace"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
