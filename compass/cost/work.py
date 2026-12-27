@@ -472,8 +472,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "markov":
         return _markov(m, tokens)
     if m.kind == "latent_attention":
-        work = _latent_attention(m, view)
-        return _upcast(m, view, work) if m.upcast else work
+        return _upcast(m, view, _latent_attention(m, view))
     if m.kind == "mla_attention":
         return _mla_attention(m, view)
     if m.kind == "mla_up":
@@ -782,15 +781,14 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
 
 
 def _upcast(m: Module, view: BatchView, work: Work) -> Work:
-    """`work`, of `_latent_attention`, in the formats Triton's kernels multiply in on a
-    gfx1250 (`IS_GFX1250`): Q by K in bf16, the weights by V in fp32, at any cache
-    format. The Lean kernel alone keeps the cache's: a decode of 8 rows or more runs
-    it, compiled or at 4096 tokens a row, but under deterministic inference.
+    """`work`, of `_latent_attention`, as Triton's kernels multiply on a gfx1250: Q by K
+    in bf16, the weights by V in fp32. Its Lean kernel alone keeps the cache's format:
+    unless deterministic, a decode of 8 rows, compiled or at 4096 tokens a row, runs it.
     shortcut: SGLang's switches for Lean are not read, until a run sets one."""
     rows, prefill = view.requests, bool(view.prefill)
     size = view.graph_rows or len(rows) * (sum_context(rows) >= 4096 * len(rows))
     lean = not prefill and m.backends[0] != "unified" and size >= 8
-    if lean or m.backends[not prefill] == "aiter":
+    if not m.upcast or lean or m.backends[not prefill] == "aiter":
         return work
     _, _, latent, rope, *up = m.dims
     fresh = m.backends[0] == "triton" and sum_context(rows) == sum_tokens(rows)
