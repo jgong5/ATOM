@@ -14,13 +14,15 @@ builds. `D`, a new directory, gets the server's log, a file of each DP rank's
 engine core (`stamp`) and one of each of its workers', and ``node.json`` once the
 serve has ended; `read` joins them.
 
-Steps go in threes, the same on every rank. A long kernel is queued ahead of a
+Steps go in fours, the same on every rank. A long kernel is queued ahead of a
 held step, whose own kernels so wait until all are launched and then run back to
 back: it gives the step's device seconds, unless a rank's launch outlasts its long
 kernel or KFD stops a rank's queues meanwhile. The step behind it gives none, since it
-waits for the kernel too. A free step gives the host's: from the start of its
-schedule to its launch (`E`), its launch (`W_launch`), and from its output's
-arrival to its hand-over (`W_post`). A step that waits for KV reads is not held.
+waits for the kernel too. Nor does the step after: the host launches it straight from
+a wait for the held one that no decode of a plain serve has, and is more often slow
+to. A free step gives the host's: from the start of its schedule to its launch (`E`),
+its launch (`W_launch`), and from its output's arrival to its hand-over (`W_post`). A
+step that waits for KV reads is not held.
 """
 
 import argparse
@@ -49,7 +51,7 @@ from compass.engines.vllm import laws, memory, project
 from compass.engines.vllm.plugin import RECORD
 
 WORKER = "compass.engines.vllm.record.Worker"
-KINDS = ("held", "behind", "free")
+KINDS = ("held", "behind", "after", "free")
 #: The long kernel's seconds, over any step's launch, and the most it is sized to.
 HOLD_S, HOLD_MOST_S = 0.1, 0.13
 #: The busy percentage a card's core clock is read at.
@@ -91,7 +93,7 @@ def _allowed() -> dict:
 
 
 class Worker(gpu_worker.Worker):
-    """vLLM's GPU worker, holding every third step it is asked for once it has
+    """vLLM's GPU worker, holding every fourth step it is asked for once it has
     warmed up, and timing each."""
 
     rows = None  # until vLLM's own warmup steps are over
@@ -308,7 +310,7 @@ def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dic
     step = {"dp": dp, "step": worker["step"], "requests": requests}
     step["logprobs"] = engine.get("logprobs", False)  # an older record says nothing
     step |= {n: engine[n] for n in ("now", "arrived")}
-    step |= {n: worker[n] for n in ("launch_end", "read_s", "elapsed_s")}
+    step |= {n: worker[n] for n in ("kind", "launch_end", "read_s", "elapsed_s")}
     step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
     # A rank whose kernels waited for its launch kept the others' waiting too.
     exposed = any(rank["exposed"] for rank in ranks)
@@ -327,11 +329,12 @@ def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
     what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``requests``, whether
-    it computed output ``logprobs``, ``now``, ``launch_end``, ``arrived``, ``read_s``
-    and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped a rank's
-    queues for in or near it; a held one has ``device_s``, and a free one that did not
-    wait for the launch before it ``E``, ``W_launch`` and ``W_post``."""
+    each DP rank's in the order it ran them. Every step has its ``kind``, its
+    ``requests``, whether it computed output ``logprobs``, ``now``, ``launch_end``,
+    ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
+    KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
+    free one that did not wait for the launch before it ``E``, ``W_launch`` and
+    ``W_post``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}

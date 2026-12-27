@@ -29,7 +29,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import torch
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
-from vllm.config import set_current_vllm_config
+from vllm.config import CompilationMode, set_current_vllm_config
 from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.tokenizers import cached_tokenizer_from_config
@@ -226,21 +226,23 @@ class Worker(WorkerBase):
                 + "; the vLLM worker refuses the run"
             )
         hidden = self.model_config.hf_text_config.hidden_size
+        cc = self.vllm_config.compilation_config
+        compiled = has_compiled_submodule(self.model)
+        # In stock mode vLLM compiles the whole model, and no submodule says so.
+        stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
         deployment = Deployment(
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=self.model_config.enforce_eager,
+            eager=not (compiled or stock),
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not
         # compile has no piecewise graph.
-        cc = self.vllm_config.compilation_config
         cc.resolve_cudagraph_mode_and_sizes(
             AttentionCGSupport.ALWAYS,
             None,
-            piecewise_capture_available=is_breakable_cudagraph_enabled(cc)
-            or has_compiled_submodule(self.model),
+            piecewise_capture_available=is_breakable_cudagraph_enabled(cc) or compiled,
         )
         self.graphs = project.graph_sizes(self.vllm_config)
         # None under `skip_tokenizer_init`, where vLLM detokenizes nothing.

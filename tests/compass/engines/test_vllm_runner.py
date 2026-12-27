@@ -278,12 +278,17 @@ def _decode(ids, skip_special_tokens):
     return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
 
 
+@pytest.mark.parametrize(
+    "submodule, mode, eager", [(True, 3, False), (False, 3, True), (False, 1, False)]
+)
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog
+    runner, monkeypatch, caplog, submodule, mode, eager
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
+    monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
+    monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
     monkeypatch.setattr(runner.walk, "walk", lambda model: [])
     built, priced = [], []
     backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5, terms=()))
@@ -297,11 +302,11 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     worker = runner.Worker()
     worker.run, worker.machine, worker.rank = {}, None, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
+    config.compilation_config.mode = mode
     worker.model_config = config.model_config
     worker.model_config.__dict__.update(
         dtype=None,
         hf_text_config=NS(hidden_size=8),
-        enforce_eager=False,
         get_vocab_size=lambda: 3,
     )
 
@@ -321,7 +326,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
         assert sampled[0] == [2]  # the first with text
         logprobs = [a.tolist() for a in fields["logprobs"]]
         assert logprobs == [[[2]] * n, [[0.0]] * n, [1] * n]
-    assert [d.eager for d in built] == [False]
+    assert [d.eager for d in built] == [eager]
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]

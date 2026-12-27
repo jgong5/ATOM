@@ -133,7 +133,7 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
-LongRoPE's rotary embedding costs a launch floor a kernel, or one if torch-compiled.
+LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
 on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and

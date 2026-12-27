@@ -249,9 +249,9 @@ def fit_host(samples: list[Sample]) -> tuple[dict, dict, dict]:
 
 
 def elapsed(ranks, law: dict, host: dict, sides: dict[str, bool]) -> dict:
-    """Per kind, the (recorded, recurrence's) elapsed seconds of each free step two
-    behind a held one, whose recorded launch end and arrival the recurrence starts
-    from; None for one it cannot price: no law for it or the step before, or a
+    """Per kind, the (recorded, recurrence's) elapsed seconds of the first free step two
+    or three behind each held one, whose recorded launch end and arrival the recurrence
+    starts from; None for one it cannot price: no law for it or a step between, or a
     queue KFD stopped."""
     backend, out = StepLinearBackend(StepLinearLaw(law)), {k: [] for k in KINDS}
 
@@ -267,10 +267,14 @@ def elapsed(ranks, law: dict, host: dict, sides: dict[str, bool]) -> dict:
         return {k: float(np.dot(c, x)) for k, c in fitted.items()} | {"D": device}
 
     for rank in ranks:
-        for (held, _), *behind in zip(rank, rank[1:], rank[2:]):
-            if "device_s" not in held:
+        for at, (held, _) in enumerate(rank):
+            # Two behind in a record from before the recorder's "after" steps.
+            ahead = enumerate(rank[at + 2 : at + 4], at + 3)
+            stop = next((n for n, (s, _) in ahead if s["kind"] == "free"), None)
+            if "device_s" not in held or stop is None:
                 continue
-            free, sample = behind[1]
+            behind = rank[at + 1 : stop]
+            free, sample = behind[-1]
             launch_end, end = held["launch_end"], held["arrived"]
             priced = [seconds(s) for _, s in behind]
             if None in priced or any(s["evicted_s"] for s, _ in behind):
