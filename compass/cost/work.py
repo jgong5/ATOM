@@ -724,7 +724,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
     the layer also has up-projected keys, a batch with a prefill attends those: on
     aiter every such batch, on Triton one with no cached prefix. Any other runs the
-    backend's latent kernel. aiter's multiplies in bf16, at 16 heads or more. In
+    backend's latent kernel. aiter's multiplies in bf16, at 16 heads or more.
+    Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
     Triton's, Q is read in bf16 and cast to the cache's format for its products
     with cached entries, except a decode batch's over the rope
     (`_fwd_grouped_kernel_stage1`). A batch with a prefill (`_fwd_kernel`) reads
@@ -750,6 +751,9 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         wide = scored * sum(r.query_tokens * (r.query_tokens + 1) // 2 for r in rows)
     entries = (q * heads + own) * _size(ACT) + (sum_context(rows) - own) * _size(m.fmt)
     moved = entries * (latent + rope) + q * heads * latent * _size(ACT)
+    if backend == "triton" and not view.prefill:
+        # The kernel masks a padded head's loads and stores, not its products.
+        heads = -(-heads // 16) * 16
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
     return cached + Work({ACT: 2 * heads * wide})
 

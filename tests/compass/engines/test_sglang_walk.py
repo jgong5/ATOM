@@ -279,17 +279,22 @@ def test_sglangs_mla_attention_is_the_latent_kernel_on_prefill_and_decode_rows()
     [m] = walk.walk(attn, torch.bfloat16, mla=True)
     assert m == Module("", "latent_attention", (40, 1, 256, 32), "bf16")
     steps = {
-        # Causal pairs, query tokens and KV entries read, of each batch.
-        (2048 * 6144 + 2048 * 2049 // 2, 2048, 8192): _extend(
+        # Heads multiplied, causal pairs, query tokens and KV entries read, of each batch.
+        (40, 2048 * 6144 + 2048 * 2049 // 2, 2048, 8192): _extend(
             [_req("a")], [6144], [2048]
         ),
-        (32 * 8192, 32, 32 * 8192): _decode(*[8192] * 32),
+        (48, 32 * 8192, 32, 32 * 8192): _decode(*[8192] * 32),
     }
-    for (pairs, q, kv), batch in steps.items():
+    for (ran, pairs, q, kv), batch in steps.items():
         work = _work(m, project.batch_view(batch), q, 0)
-        assert work.flops_by_format == {"bf16": 2 * 40 * (2 * 256 + 32) * pairs}
+        assert work.flops_by_format == {"bf16": 2 * ran * (2 * 256 + 32) * pairs}
         # Q and each entry are read at both widths, the latent output written.
         assert work.bytes == 2 * ((40 * q + kv) * 288 + 40 * q * 256)
+    # A decode's heads run in tiles of 16, a TP2 rank's 20 as 32.
+    for own, ran in ((20, 32), (16, 16)):
+        rank = dataclasses.replace(m, dims=(own, *m.dims[1:]))
+        work = _work(rank, project.batch_view(_decode(8192)), 1, 0)
+        assert work.flops_by_format == {"bf16": 2 * ran * (2 * 256 + 32) * 8192}
     # On another backend its two widths are no attention a kind prices.
     roofline = StepRooflineBackend(MACHINE, walk.walk(attn, torch.bfloat16))
     with pytest.raises(CostRefused, match="RadixAttention at the root"):
@@ -300,7 +305,7 @@ def test_an_fp8_cache_leaves_the_latent_kernels_query_and_new_keys_in_bf16():
     m = Module("", "latent_attention", (40, 1, 256, 32), "fp8")
     # A decode's products over the rope are in bf16, its others in fp8.
     work = _work(m, project.batch_view(_decode(*[8192] * 32)), 32, 0)
-    pairs = 80 * 32 * 8192
+    pairs = 2 * 48 * 32 * 8192
     assert work.flops_by_format == {"fp8": pairs * 512, "bf16": pairs * 32}
     assert work.bytes == 2 * 40 * 32 * (288 + 256) + 32 * 8192 * 288
     # A prefill's, and a decode's in its batch, are in fp8 over the cached prefix
@@ -365,10 +370,10 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
         flops = _work(m, project.batch_view(batch), 0, 0).flops_by_format
         assert sum(flops.values()) == 2 * 128 * width * pairs
         assert {f for f, n in flops.items() if n} == formats
-    # aiter's latent kernel runs a rank's 8 heads as 16.
+    # Either backend's latent kernel runs a decode of a rank's 8 heads as 16.
     eight = dataclasses.replace(m, dims=(8, *m.dims[1:]))
     flops = _work(eight, project.batch_view(_decode(8192)), 0, 0).flops_by_format
-    assert sum(flops.values()) == (32 if backends[1] == "aiter" else 16) * LATENT * 8192
+    assert sum(flops.values()) == 2 * 16 * LATENT * 8192
     # aiter's reduction has no value width of 256.
     layer.attn_mha.v_head_dim = 256
     [m] = walk.walk(layer, torch.float8_e4m3fn, True, backends, gfx95)

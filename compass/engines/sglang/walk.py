@@ -36,8 +36,8 @@ TYPES = engines.LayerTypes(
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
 )
-# The head counts aiter's MLA reduction takes at a value width, as SGLang's aiter
-# backend lists them (`_MLA_REDUCE_V1_HEADS`).
+# The head counts SGLang's aiter backend pads a prefill to at a value width: its own
+# table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
 REDUCE_HEADS = {
     64: (64,),
     128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
@@ -73,8 +73,8 @@ def walk(
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "latent_attention":
             m = dataclasses.replace(m, backends=backends)
-            # On a gfx95 aiter prefills in fp8, at the next head count its reduction
-            # takes, and in bf16 where it takes none.
+            # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
+            # table, and in bf16 where that has none.
             counts = REDUCE_HEADS.get(m.dims[-1], ()) if len(m.dims) > 4 else ()
             padded = [h for h in counts if h >= m.dims[0]][:1]
             if gfx95 and backends[0] == "aiter" and padded:
