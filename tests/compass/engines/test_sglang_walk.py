@@ -364,13 +364,13 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
     triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
     a, b = _req("a"), _req("b")
     few, many, short = (
-        _decode(*[n] * k) for n, k in ((8192, 7), (4096, 32), (4095, 32))
+        _decode(*[n] * k) for n, k in ((8192, 7), (4096, 8), (4095, 32))
     )
     mixed = _extend([a, b], [0, 99], [8, 1], decoding=[b])
     for backends, batch, graphs, pairs, widths in (
         (triton, few, (), 7 * 8192, latent),
         (triton, short, (), 32 * 4095, latent),
-        (unified, many, (32,), 32 * 4096, latent),
+        (unified, many, (32,), 8 * 4096, latent),
         (triton, _extend([a], [0], [8]), (), 36, up),
         (unified, _extend([a], [0], [8]), (), 36, latent),
         (
@@ -403,7 +403,7 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
 @pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
 def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
     triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
-    gqa, mha, shard, wide = (32, 8, 128), (32, 32, 128), (4, 1, 128), (32, 8, 256)
+    gqa, mha, shard, wide = (16, 4, 128), (16, 16, 128), (12, 3, 128), (32, 8, 256)
     fresh = _extend([_req("a")], [0], [8192])
     cached = _extend([_req("a")] * 64, [4096] * 64, [8] * 64)
     for dims, backends, lean, batch, graphs, kernel in (
@@ -422,6 +422,7 @@ def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
         (gqa, triton, True, _decode(99), (), "lean"),
         (gqa, triton, False, _decode(*[99] * 16), (16,), "standard"),
         (wide, triton, True, _decode(99), (), "standard"),
+        ((32, 8, 288), triton, True, _decode(99), (), "lean"),
         (gqa, unified, True, _decode(99), (), "standard"),
         (gqa, aiter, None, fresh, (), "aiter"),
     ):
