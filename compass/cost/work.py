@@ -725,13 +725,13 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     the layer also has up-projected keys, a batch with a prefill attends those: on
     aiter every such batch, on Triton one with no cached prefix, in bf16, and any
     other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
-    multiplies in bf16, at 16 heads or more. Triton's multiplies a decode batch's
-    heads in tiles of 16 (`_GROUPED_BLOCK_H`). In Triton's, Q is read in bf16 and cast
-    to the cache's format for its products with cached entries, except a decode batch's
-    over the rope (`_fwd_grouped_kernel_stage1`). A batch with a prefill
-    (`_fwd_kernel`) reads its new tokens' keys as the model wrote them, in bf16, not
-    from the cache; under deterministic inference (`_fwd_kernel_unified`), every key
-    from the cache."""
+    multiplies in bf16, at 16 heads or more.
+    Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
+    Triton's, Q is read in bf16 and cast to the cache's format for its products
+    with cached entries, except a decode batch's over the rope
+    (`_fwd_grouped_kernel_stage1`). A batch with a prefill (`_fwd_kernel`) reads
+    its new tokens' keys as the model wrote them, in bf16, not from the cache; under
+    deterministic inference (`_fwd_kernel_unified`), every key from the cache."""
     heads, _, latent, rope, *up = m.dims
     rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
