@@ -230,6 +230,47 @@ def test_a_code_cold_leaf_is_timed_behind_the_block_where_its_call_launched_a_ke
     assert (record["calls"], replayed) == (replays[-1], replays)
 
 
+@pytest.mark.parametrize(
+    "over, args, order",
+    [
+        (1, {"n": 1}, ["restore", "block"]),  # it reads past the cache
+        (0, {"n": 1}, ["block"]),
+        (1, {"n": 1, "expert_mask": None}, ["block"]),  # a routed MoE's
+    ],
+)
+def test_a_leaf_reading_past_the_cache_has_both_graphs_restore_it_before_the_block(
+    over, args, order, monkeypatch
+):
+    left, blocks, ran = iter([[GEMM], [GEMM]]), [], []
+
+    @contextlib.contextmanager
+    def profile(activities):
+        yield _profiled(_device(next(left)))
+
+    def code_cold(fn, calls, block, flush):
+        blocks.append(block)
+        return [2.0] * bench.REPEATS, 5.0
+
+    monkeypatch.setenv(bench.CODE, "cold")
+    monkeypatch.setattr("torch.profiler.profile", profile)
+    monkeypatch.setattr(bench, "_together", lambda: None)
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    monkeypatch.setattr(bench, "_function", lambda name: lambda **kwargs: None)
+    monkeypatch.setattr(bench, "_code_cold", code_cold)
+    stub = bench.Stub(_Runner(), 10_000)
+    stub.placed = [(fctx.ForwardContext(), {})]
+    stub.flush = SimpleNamespace(max=lambda: ran.append("restore"))
+    stub.evict = lambda: ran.append("block")
+    stub.sizes = {"sig": stub.llc + over}
+
+    record = stub._time({"op": "x", "args": args}, "sig", [{}], 1)
+
+    [block] = blocks
+    block()
+    assert ran == order
+    assert record.get("restored", False) == (order[0] == "restore")
+
+
 def _cold_rank(config, todo, refuse, rank):
     """`_missing_rank` under `--code cold`, behind a block that runs nothing: on
     a loaded host, a rank's 64 MiB block on the CPU can outlast gloo's wait."""

@@ -13,7 +13,9 @@
 Every form but `--coverage` takes `--code hot` (the default) or `--code cold`.
 Hot times a leaf's calls back to back, its code held in L2. Cold puts a block
 before each call that evicts the leaf's code from L2 (`_evicting`) and takes
-off the same graph of the block alone (`_code_cold`); a code-cold point states
+off the same graph of the block alone (`_code_cold`), a leaf that reads more
+than the cache holds turning it over before the block in both (`_restoring`);
+a code-cold point states
 ``code`` and is keyed apart (`point_key`). `--only FILE` measures the points
 FILE's lines name (shape, context and leaf, as ops.jsonl lists them), each at
 its shape and context (`_listed`), a line whose leaf no graph at its shape
@@ -2529,6 +2531,13 @@ class Stub:
         else:
             fn = _on_current_stream(_function(op["op"]))
         coded = os.environ.get(CODE) == "cold"
+        # code-cold, a leaf that reads more than the cache holds, but a routed
+        # MoE's, whose cold time agrees with its own in place (`_restoring`)
+        over = (
+            coded
+            and self.sizes.get(sig, 0) > self.llc
+            and EXPERT_MASK not in op["args"]
+        )
         if coded and isinstance(fn, _Mori):
             raise ValueError(
                 "a MORI leaf, timed through graphs of its own, which take no "
@@ -2610,7 +2619,8 @@ class Stub:
                 cycle = cycle[: c - c % o if c > o else c]
                 if self.evict is None:
                     self.evict = _evicting(self.runner.device)
-                cold, block = _code_cold(fn, cycle, self.evict, self.flush)
+                evict = _restoring(self.evict, self.flush) if over else self.evict
+                cold, block = _code_cold(fn, cycle, evict, self.flush)
         finally:
             forward_context._forward_context = forward_context.ForwardContext()
         medians = statistics.median(cold), warm and statistics.median(warm)
@@ -2619,6 +2629,7 @@ class Stub:
             scratch["workspace_bytes"] = calls[0][0]["workspace"].nbytes
         if coded:
             scratch["block_ns"] = block
+            scratch |= {"restored": True} if over and block is not None else {}
         if isinstance(fn, _Mori) and fn.combines:  # every copy on the first's routing
             self.loads = self.loads[:1]
         return scratch | {
@@ -4083,6 +4094,21 @@ def _evicting(device):
 
     block()
     return block
+
+
+def _restoring(block, flush):
+    """`block` behind one read of `flush`, twice the cache: a leaf that reads
+    more than the cache holds leaves none of the block's data or code there,
+    so the block behind it runs 6-13 us slower than alone, which would land on
+    the leaf; read first in both graphs, the cache holds the same before the
+    block either way. A leaf of less traffic reads about 4% high so, a routed
+    MoE 3-6% (#5981's restore check)."""
+
+    def restored():
+        flush.max()
+        block()
+
+    return restored
 
 
 def _code_cold(fn, calls, block, flush) -> tuple[list[float], float]:
