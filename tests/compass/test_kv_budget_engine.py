@@ -2,8 +2,8 @@
 """A block count out of ATOM's own budget arithmetic, with the card unread.
 
 Importing `atom.model_engine.model_runner` runs aiter's architecture probe,
-which needs a driver or a declared arch. Each test here declares one, in a
-process of its own (`on_arch_apart`), so the file runs with or without a card.
+which needs a driver or a declared arch. The tests here run in one process of
+their own that declares one (`on_arch_apart`), with or without a card.
 Every device reading is patched to raise: the pool is sized from a spec, and a
 card that is present is never asked anything.
 
@@ -169,7 +169,7 @@ def _runner(spec, qwen, tp_width, *, utilisation=GPU_MEMORY_UTILIZATION, free=No
 
 @pytest.mark.parametrize("tp_width", [1, 2])
 def test_the_pool_is_sized_by_atoms_arithmetic_with_the_card_unread(
-    spec, qwen, tp_width, capsys, request
+    spec, qwen, tp_width, capsys
 ):
     """The block count, the reply's keys, and the record it carries.
 
@@ -178,7 +178,7 @@ def test_the_pool_is_sized_by_atoms_arithmetic_with_the_card_unread(
     exactly the two it wants -- so a reply that would fail on the first RPC of
     the engine's life fails here instead.
     """
-    if handed_on(request, "gfx950"):
+    if handed_on(__file__, "gfx950"):
         return
     from atom.model_engine.state_runtime import StateRuntime
 
@@ -217,7 +217,7 @@ def test_the_pool_is_sized_by_atoms_arithmetic_with_the_card_unread(
 
 @pytest.mark.parametrize("utilisation", [0.5, 0.9])
 def test_the_min_budget_free_clamp_does_not_bind_on_either_side_of_free(
-    spec, qwen, utilisation, request
+    spec, qwen, utilisation
 ):
     """`free` is a clean box, so the clamp cannot be what decides the count.
 
@@ -231,7 +231,7 @@ def test_the_min_budget_free_clamp_does_not_bind_on_either_side_of_free(
     below `free` at one and above it at the other -- the regime the clamp was
     written for is the second, and it does not bind there either.
     """
-    if handed_on(request, "gfx950"):
+    if handed_on(__file__, "gfx950"):
         return
     readings = readings_at(spec, qwen, 1)
     budget = int(readings.total.total * utilisation)
@@ -245,10 +245,10 @@ def test_the_min_budget_free_clamp_does_not_bind_on_either_side_of_free(
     assert real["num_kvcache_blocks"] == unclamped["num_kvcache_blocks"]
 
 
-def test_the_probe_sees_the_clamp_when_it_does_bind(spec, qwen, request):
+def test_the_probe_sees_the_clamp_when_it_does_bind(spec, qwen):
     """Otherwise a probe that changed nothing would read as an inert clamp for
     any budget at all."""
-    if handed_on(request, "gfx950"):
+    if handed_on(__file__, "gfx950"):
         return
     real = _runner(spec, qwen, 1).get_num_blocks()
     clamped = _runner(spec, qwen, 1, free=10_000_000_000).get_num_blocks()
@@ -258,10 +258,10 @@ def test_the_probe_sees_the_clamp_when_it_does_bind(spec, qwen, request):
 # --- what the runner refuses rather than sizes, on the class itself ----------
 
 
-def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen, request):
+def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen):
     """The refusal is reachable through the real class and its real MRO, not
     only through the mixin's function."""
-    if handed_on(request, "gfx950"):
+    if handed_on(__file__, "gfx950"):
         return
     from compass.engines.atom.runner.overrides import RunnerRefusal
 
@@ -271,12 +271,10 @@ def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen, reques
         runner.get_num_blocks()
 
 
-def test_rapidserve_prefill_holds_back_what_atoms_rapidserve_runner_does(
-    spec, qwen, request
-):
+def test_rapidserve_prefill_holds_back_what_atoms_rapidserve_runner_does(spec, qwen):
     """Prefill's pool is ATOM's RapidServe runner's on the same readings, and
     smaller than a dedicated card's."""
-    if handed_on(request, "gfx950"):
+    if handed_on(__file__, "gfx950"):
         return
     from atom.model_engine.model_runner import RapidServeModelRunner
     from compass.engines.atom.runner.model_runner import CompassRapidServeModelRunner

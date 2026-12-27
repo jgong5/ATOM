@@ -12,7 +12,7 @@ and it covers three module names -- measured 2026-09-22 in a CPU container,
 `aiter.dist.parallel_state`, and the import fails there. Widening that stub is
 the thing `tests/conftest.py`'s own header records as having silently stopped
 four test modules from running, so the binding lives in
-`test_kv_budget_engine.py`, whose tests each declare an arch in a process of
+`test_kv_budget_engine.py`, whose tests declare an arch in one process of
 their own.
 
 What this file holds is the half that decides whether the binding is right
@@ -134,8 +134,7 @@ def test_the_budget_method_names_no_device_read_of_its_own():
 
 
 def test_a_simulated_runner_refuses_the_mixed_sweep_before_any_reading():
-    """Read off the source: importing the runner module needs a
-    driver or a declared arch."""
+    """Read off the source: importing the runner needs a driver or a declared arch."""
     overrides = _classes(OVERRIDES)["NonAllocatingRunner"]
     body = _method(overrides, "_read_device_memory").body
     [at] = [
