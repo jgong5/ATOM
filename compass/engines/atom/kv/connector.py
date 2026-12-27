@@ -476,20 +476,46 @@ class KeptNote:
     those the stage ended since (`ahead`), and the earliest input since that its
     projection read (`new`, `_input_seen`)."""
 
-    __slots__ = ("t", "proj", "ahead", "new")
+    __slots__ = ("t", "proj", "ahead", "new", "ended")
 
     def __init__(self, t: float, proj, ahead: tuple) -> None:
         self.t, self.proj, self.ahead, self.new = t, proj, ahead, math.inf
 
 
+#: jgong5/ATOM#6211 measurement only (never to land): per stage process, pd_note's notes with calls to project
+#: (`notes`) and without (`nojobs`); those kept (`kept`) and kept ones unlike a fresh projection (`mismatch`);
+#: notes after a kept projection at its time (`same_t`) or later (`later`); of the later, those whose projection
+#: holds by the rule (`later_holds`), those whose fresh projection starts with the kept one's ended calls less those
+#: ended since (`later_prefix`, and both); why the kept projection did not hold; seconds of fresh projections, all and
+#: by kind (kept: the seconds saved); calls told and jobs summed.
+_CK = {"notes": 0, "nojobs": 0, "kept": 0, "mismatch": 0, "same_t": 0, "later": 0, "later_holds": 0,
+       "later_prefix": 0, "later_prefix_holds": 0, "why_heads": 0, "why_crossed": 0, "why_input": 0, "why_fwd": 0,
+       "s_all": 0.0, "s_kept": 0.0, "s_later_holds": 0.0, "s_later_prefix": 0.0, "ahead": 0, "jobs": 0}
+
+
+def _ck_project(jobs, until, law, gap, spans, cap, ps, seen):
+    """`transfer.project_ps`, its ended calls and those on the wire apart (measurement only)."""
+    import copy as _copy
+
+    clones = []
+    for job in jobs:
+        c = _copy.copy(job)
+        c.writes = [list(w) for w in job.writes]
+        for name in ("waited", "long", "calls", "freed", "gapped", "wsum", "nsum"):
+            setattr(c, name, list(getattr(job, name)))
+        if getattr(job, "hh", None) is not None:
+            c.hh_b = list(job.hh_b)
+        clones.append(c)
+    nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
+    nic.done, nic.done_new = Wire(), []
+    seen.append(settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap))
+    return tuple(nic.done_new), tuple(nic.live())
+
+
 def pd_note(t: float):
-    """`transfer.GET_NIC`: what a later stage tells the head with each note at `t`
-    -- its calls ended since the last note, and those on the wire and those its
-    writes in service go on to post by ``t + PD_CALLS_AHEAD_S``, were nothing new to
-    come (`transfer.project_ps`; the head replaces them at the next note) -- or None.
-    Under `NOTICE_AT_DONE`, a note at the last projected one's time while what that
-    read holds (`transfer.Projection.holds`) tells its calls less those the stage
-    ended since: its own passes since decided them as the projection did."""
+    """`pd_note` as task-6211 has it, each note also projected afresh and compared (measurement only)."""
+    import time as _time
+
     for stage in list(_SERVING):
         nic = getattr(stage, "_nic", None)
         if nic is not None and nic.done is not None:
@@ -497,15 +523,53 @@ def pd_note(t: float):
             jobs = [job for job, *_ in stage._jobs if job.done is None]
             kept = getattr(stage, "_note", None)
             if not jobs:
-                ahead = tuple(nic.live())
-            elif kept is not None and kept.t == t and kept.proj.holds(t, kept.new, False):
+                _CK["nojobs"] += 1
+                return new, tuple(nic.live())
+            seen: list = []
+            t0 = _time.perf_counter()
+            ended, live = _ck_project(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans,
+                                      stage._pool_cap, nic, seen)
+            dt = _time.perf_counter() - t0
+            fresh = ended + live
+            _CK["notes"] += 1
+            _CK["jobs"] += len(jobs)
+            _CK["ahead"] += len(fresh)
+            _CK["s_all"] += dt
+            holds = kept is not None and kept.proj.holds(t, kept.new, False)
+            if kept is not None:
+                if kept.t == t:
+                    _CK["same_t"] += 1
+                else:
+                    rest = kept.ended[len(new):]
+                    prefix = ended[: len(rest)] == rest
+                    _CK["later"] += 1
+                    _CK["later_holds"] += holds
+                    _CK["later_prefix"] += prefix
+                    _CK["later_prefix_holds"] += holds and prefix
+                    _CK["s_later_holds"] += dt if holds else 0.0
+                    _CK["s_later_prefix"] += dt if prefix else 0.0
+                if not holds:
+                    p = kept.proj
+                    why = ("heads" if p.until == -math.inf else "crossed" if t >= p.until
+                           else "input" if kept.new == -math.inf else "fwd")
+                    _CK["why_" + why] += 1
+            if holds and kept.t == t:
                 ahead = kept.ahead = kept.ahead[len(new):]
+                kept.ended = kept.ended[len(new):]
+                _CK["kept"] += 1
+                _CK["s_kept"] += dt
+                if ahead != fresh:
+                    _CK["mismatch"] += 1
+                    logger.warning("compass-6211 MISMATCH stage %s t %r: new %d, kept %r, fresh %r",
+                                   getattr(stage, "_stage", "?"), t, len(new), ahead[:4], fresh[:4])
             else:
-                seen: list = []
-                ahead = tuple(project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans,
-                                         stage._pool_cap, nic, seen=seen))
+                ahead = fresh
                 if getattr(stage, "_notice", False):
                     stage._note = KeptNote(t, seen[0], ahead)
+                    stage._note.ended = ended
+            if _CK["notes"] % 1000 == 0:
+                logger.warning("compass-6211 stage %s t %.3f: %s", getattr(stage, "_stage", "?"), t,
+                               {k: round(v, 3) if isinstance(v, float) else v for k, v in _CK.items()})
             return new, ahead
     return None
 
