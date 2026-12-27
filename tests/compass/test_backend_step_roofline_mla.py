@@ -25,7 +25,9 @@ from test_backend_step_roofline_v4 import BOUND, EP_OFF, LINK, _module, _price, 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import (
     Work,
+    _work,
     activated_experts,
+    bounds,
     gemm,
     max_rank_load,
 )
@@ -38,6 +40,8 @@ CONFIG = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node2.json"
 #: Heads, the decode kernel's padded heads, latent, rope, no-rope and value.
 MLA = (2, 4, 8, 4, 6, 5)
+#: The same over two DCP ranks: the group's heads, a "q" prefill's, and its tail.
+DCP = {"dims": (*MLA, 4, 4, 16), "ranks": 2}
 
 
 def _causal_pairs(rows):
@@ -307,7 +311,7 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
     )
     # Per head, 64 rows from 128 to 512 and 512 to 128 against fp8 weights.
     head = gemm(64, 512, 128, "fp8", "fp8") + gemm(64, 128, 512, "fp8", "fp8")
-    up = Work({"fp8": 16 * head.flops_by_format["fp8"]}, 16 * head.bytes)
+    up = Work({"fp8": 16 * head.flops_by_format["fp8"]}, 16 * head.bytes, launches=1)
 
     assert attention.flops_by_format["fp8"] == pytest.approx(9.127e9, rel=1e-3)
     assert attention.bytes == pytest.approx(152.6e6, rel=1e-3)
@@ -315,6 +319,40 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         61 * _module(attention, machine)
     )
     assert by_name["roofline.mla_up"] == pytest.approx(61 * _module(up, machine))
+
+
+@pytest.mark.parametrize(
+    "fields,row,kernels",
+    [
+        ({}, (1, 64, True), (2, 2)),
+        (DCP, (1, 64, True), (4, 2)),
+        ({}, (32, 32, False), (3, 1)),
+        ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
+        ({"act": "fp8"}, (512, 512, False), (4, 1)),
+        ({}, (32, 96, False), (2, 1)),
+        ({"act": "fp8"}, (32, 1032, False), (4, 1)),
+        ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 4)),
+        ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 4)),
+        (DCP, (32, 96, False), (6, 2)),
+        ({"sparse": (64,)}, (32, 96, False), (2, 2)),
+        ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
+        ({**DCP, "sparse": (64, 0, 9, 999)}, (32, 96, False), (3, 2)),  # "kv"
+        ({**DCP, "sparse": (64, 0, 0, 0)}, (32, 96, False), (3, 2)),  # "q"
+        ({**DCP, "sparse": (64, 0, 0, 0)}, (8, 96, False), (4, 2)),  # packed
+    ],
+)
+def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
+    machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    floor, dcp = machine.value("device.kernel_floor_s"), fields.get("ranks", 1)
+    fields = {"fmt": "fp8", "dims": MLA, **fields}
+    shared = {k: fields[k] for k in ("chunk", "kv_out", "sparse") if k in fields}
+    up = Module("up", "mla_up", (2, 6, 5, 8, dcp), "fp8", act="fp8", **shared)
+    step = view(row)
+    for module, count in zip(
+        (Module("attn", "mla_attention", **fields), up), kernels, strict=True
+    ):
+        launched = bounds(_work(module, step, row[0], 0), machine)["floor"]
+        assert launched == pytest.approx(count * floor)
 
 
 #: A dense model whose second layer attends a sliding window.
