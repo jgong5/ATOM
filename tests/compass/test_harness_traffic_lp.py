@@ -722,6 +722,8 @@ def test_a_request_failing_mid_stream_fails_the_hold_by_name(tmp_path, monkeypat
         push.connect(addresses(str(tmp_path / "lp"))[1])
         traffic.send(_key(0))
         push.send_pyobj((_key(0), 0, 1.0, False))
+        while 0 not in traffic._reports[STREAM]:  # else the hold names seq 0
+            await asyncio.sleep(0.001)
         await held("worker_0", SimpleNamespace(credit=_credit(0), error="TimeoutError"))
         traffic.finish()
         try:
@@ -1919,6 +1921,8 @@ def test_a_cancel_not_written_is_named_while_it_waits(tmp_path, monkeypatch, cap
             await traffic.wait(2.0)
         cancelling = asyncio.ensure_future(traffic.cancel())
         push.send_pyobj((_key(0),))
+        while _key(0) not in traffic._written:  # else the log names both cancels
+            await asyncio.sleep(0.001)
         try:
             await asyncio.wait({cancelling}, timeout=0.5)
             return cancelling.done()
