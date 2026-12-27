@@ -276,7 +276,7 @@ class Runner(model_runner.ModelRunner):
                 machine=self.machine,
                 modules=modules,
                 hidden=self.model_config.hidden_size,
-                eager=True,
+                eager=not get_exec().graph.enable_torch_compile,
             ),
         )
         self.decode_cuda_graph_runner = None

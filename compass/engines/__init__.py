@@ -86,14 +86,14 @@ DESCEND, NOTHING = object(), object()
 @dataclass(frozen=True)
 class LayerTypes:
     """One engine's layer types, each by the qualified name of its class, and
-    how it reads a row linear's TP ranks. `silent` price nothing."""
+    how it reads a row linear's TP ranks, a rope's kernels. `silent` price nothing."""
 
     embedding: str
     lm_head: str
     linear: str
     row: str
     norms: tuple[str, ...]
-    rotary: tuple[str, ...]
+    rotary: dict[str, Callable[[object], int]]
     attention: str
     acts: tuple[str, ...]
     silent: tuple[str, ...]
@@ -173,8 +173,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         elif module is getattr(parent, "k_norm", None):
             width *= parent.num_kv_heads
         return Module(name, "norm", (width,))
-    if _is(module, *types.rotary):
-        return Module(name, "rotary", (module.rotary_dim,))
+    for cls, kernels in types.rotary.items():
+        if _is(module, cls):
+            return Module(name, "rotary", (module.rotary_dim,), kernels=kernels(module))
     if _is(module, types.attention):
         dims, dtype, *kind = attention(module) or ((), None)
         kv = _fmt(dtype)
