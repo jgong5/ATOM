@@ -8,7 +8,7 @@ SGLang's layer types, so it imports no SGLang module."""
 import dataclasses
 
 from compass import engines
-from compass.cost.work import Module
+from compass.cost.work import TRITON_PREFIX_TOKENS, Module
 
 LAYERS = "sglang.srt.layers."
 TYPES = engines.LayerTypes(
@@ -109,7 +109,8 @@ def walk(
         elif mha and (dense or backends[0] == "aiter") and m.name.endswith("kv_b_proj"):
             # Either projects the context it reads from the cache. The model's own product
             # over the new tokens, which aiter then drops, is not priced.
-            m = dataclasses.replace(m, whole=True)
+            chunk = TRITON_PREFIX_TOKENS if dense else 0
+            m = dataclasses.replace(m, whole=True, chunk=chunk)
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found

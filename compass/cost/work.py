@@ -8,7 +8,7 @@ per operand format, the compulsory bytes it moves (each input read once, each
 output written once, nothing in between), and the collectives it joins. Works
 add, so a unit's work is the sum of its primitives'. The price is
 
-    max(t0, sum over formats of F / peak, M / BW(M), t_comm)
+    max((1 + launches) t0, sum over formats of F / peak, M / BW(M), t_comm)
 
 at the machine spec's attainable peaks: a format's rate is its `*_flops` times
 its own derate, `BW(M)` reads the bandwidth curve, `t0` is the kernel floor,
@@ -71,17 +71,20 @@ class Collective:
 
 @dataclasses.dataclass(frozen=True)
 class Work:
-    """Flops by operand format, compulsory bytes, and the collectives joined."""
+    """Flops by operand format, compulsory bytes, the collectives joined, and the kernels
+    launched beyond the first, each a launch floor."""
 
     flops_by_format: Mapping[str, float] = dataclasses.field(default_factory=dict)
     bytes: float = 0
     comm: tuple[Collective, ...] = ()
+    launches: int = 0
 
     def __add__(self, other: Work) -> Work:
         flops = dict(self.flops_by_format)
         for fmt, f in other.flops_by_format.items():
             flops[fmt] = flops.get(fmt, 0) + f
-        return Work(flops, self.bytes + other.bytes, self.comm + other.comm)
+        launches = self.launches + other.launches
+        return Work(flops, self.bytes + other.bytes, self.comm + other.comm, launches)
 
 
 def gemm(m: int, n: int, k: int, a="bf16", b="bf16", out="bf16") -> Work:
@@ -231,7 +234,7 @@ def parts(work: Work, machine) -> dict[str, float]:
         for fmt, f in work.flops_by_format.items()
     )
     return {
-        "floor": machine.value("device.kernel_floor_s"),
+        "floor": (1 + work.launches) * machine.value("device.kernel_floor_s"),
         "compute": compute,
         "memory": _memory_seconds(work.bytes, machine),
         "comm.latency": sum(h for h, _ in hops),
@@ -352,7 +355,8 @@ class Module:
     query replication) runs a decode row's query at, the group's heads, a
     prefill row running this rank's `n / qrep` alone, 0 for none; `whole` that a
     batch with a prefill runs a `gemm` over each request's whole context, the
-    cached prefix included; `sparse`,
+    cached prefix included, and past `chunk` cached tokens once more for each chunk
+    (`_prefix_chunks`); `sparse`,
     for a sparse MLA's `mla_attention` and `mla_up`, the top k each query
     attends, then, under a decode context-parallel group, the bound under
     which a prefill takes the "kv" transport (`_kv_transport`): its context at
@@ -414,8 +418,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
         return work
     if m.kind == "gemm":
+        launches = 0
         if m.whole and view.prefill:
             tokens = sum_context(view.requests)
+            # An fp8 projection launches its input's quantization, then its product.
+            launches = _prefix_chunks(view.requests, m.chunk) * (1 + (m.fmt == "fp8"))
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (
@@ -427,7 +434,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
             return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + Work(launches=launches)
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
@@ -727,6 +734,14 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
     return Work({m.fmt: 2 * heads * (2 * latent + rope) * pairs / share}, moved)
 
 
+def _prefix_chunks(rows, most: int) -> int:
+    """The chunks SGLang's Triton prefill takes a batch's cached prefixes in past `most`
+    tokens of them, an even share a request in each; 0 where one launch attends them."""
+    if not 0 < most < sum_context(rows) - sum_tokens(rows):
+        return 0
+    return -(-max(r.cached_tokens for r in rows) // (most // len(rows)))
+
+
 def _latent_attention(m: Module, view: BatchView) -> Work:
     """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
     the layer also has up-projected keys, a batch with a prefill attends those: on
@@ -753,16 +768,16 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
         spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
         moved = -spared * _size(ACT)
-        if backend == "triton" and sum_context(rows) - q > TRITON_PREFIX_TOKENS:
+        chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
+        if chunks:
             # Each chunk's launch reads Q again and writes a state, its output and the
             # log-sum; `merge_state` reads two states and writes one. The new tokens'
-            # own launch writes its log-sum too.
-            chunk = TRITON_PREFIX_TOKENS // len(rows)
-            chunks = -(-max(r.cached_tokens for r in rows) // chunk)
+            # own launch writes its log-sum too. A chunk's fetch from the cache and its
+            # cast are launches as well, an empty row's among them.
             state = up[1] * _size(ACT) + _size("fp32")
             each = (up[0] + rope) * _size(m.act) + 4 * state
             moved += q * heads * (chunks * each + _size("fp32"))
-        return _mla_attention(m, BatchView(rows)) + Work({}, moved)
+        return _mla_attention(m, BatchView(rows)) + Work({}, moved, launches=4 * chunks)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
         heads, wide = max(heads, 16), scored * pairs
