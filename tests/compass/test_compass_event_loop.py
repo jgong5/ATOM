@@ -483,8 +483,8 @@ def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run):
     traffic = _traffic(run, stamps, before_ner=lambda: None)
     arrival, seq = stamps.get(timeout=10)
 
-    async def app(scope, receive, send):  # an engine that serves no such route
-        await send({"type": "websocket.close"})
+    async def app(scope, receive, send):
+        await send({"type": "websocket.accept"})
 
     async def connect():
         return {"type": "websocket.connect"}
@@ -506,9 +506,7 @@ def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run):
     loop.close()
     assert run.conn.grants == [arrival, INF]
     assert run.rt.refusals == ["http:stamped WebSocket /v1/realtime"]
-    start, body = wire
-    assert start["type"] == "websocket.http.response.start" and start["status"] == 400
-    assert b"WebSocket /v1/realtime is not served" in body["body"]
+    assert wire == [{"type": "websocket.close"}]
 
 
 @pytest.mark.parametrize("done", [True, False], ids=["done", "no-done"])
