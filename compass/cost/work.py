@@ -416,10 +416,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
         return work
     if m.kind == "gemm":
-        chunks = 0
+        launches = 0
         if m.whole and view.prefill:
             tokens = sum_context(view.requests)
-            chunks = _prefix_chunks(view.requests, m.chunk)
+            # An fp8 projection launches its input's quantization, then its product.
+            launches = _prefix_chunks(view.requests, m.chunk) * (1 + (m.fmt == "fp8"))
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (
@@ -431,7 +432,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
             return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + Work(launches=chunks)
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + Work(launches=launches)
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
