@@ -202,13 +202,13 @@ with `masked_fill_`, given the value as a tensor, and PyTorch reads that value o
 in a [control](https://github.com/jgong5/ATOM/pull/6149) a fill that reads nothing there does
 not wait. As read on the serve above, the launch returns about 39 ms after that step ends.
 [Computed](https://github.com/jgong5/ATOM/issues/6144) from its records and the control's
-prefill times, not read, a real serve is later than a run by:
+prefill times, not read, a real serve is later than a run in:
 
-- 11 to 12 ms after a decode and 39 to 40 ms after a prefill, both medians, in sending that
-  step's result.
-- About 29 ms behind a long prefill and 11 to 12 ms behind a decode in ending a prefill of one
-  new token, which is shorter than its launch; none at 200 tokens. The device loses this time
-  at each such prefill, so it adds up.
+- Sending that step's result, by a median of 11 to 12 ms if it was a decode and 39 to 40 ms if
+  it was a prefill.
+- Ending a prefill shorter than its own launch. At one new token that is about 29 ms behind a
+  long prefill and 11 to 12 ms behind a decode; at 200 tokens it is none. The device loses
+  this time at each such prefill, so it adds up.
 
 The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
