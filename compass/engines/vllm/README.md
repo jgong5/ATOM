@@ -53,8 +53,9 @@ returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
 after another and beside its steps, and finds a request once that has taken the
-term's `block_hash` price, which holds for the block size of the entry's `key`. An
-empty input queue is an engine LP's idle point.
+term's `block_hash` price, which holds for the block size of the entry's `key`; the
+hash's wait for the interpreter lock (GIL) the steps hold is not modelled. An empty
+input queue is an engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -197,12 +198,12 @@ has no factor, and is under `equal` in the vector's `hull`.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core
-takes the step's output. A
-step with a request of more than one token is a `prefill`, any other a `decode`. The
-engine core adds the two up by `laws.launch` and `laws.charge`: a step launches once
-the one before has launched, starts its KV reads there, and ends no earlier than its
-last kernel is launched. A TP1 engine core, which runs its worker itself, is held until
-that launch ends, and takes the output of the step before no sooner.
+takes the step's output. A step with a request of more than one token is a `prefill`,
+any other a `decode`. The engine core adds the two up by `laws.launch` and
+`laws.charge`: a step launches once the one before has launched, starts its KV reads
+there, and ends no earlier than its last kernel is launched. A TP1 engine core, which
+runs its worker itself, is held until that launch ends, and takes the output of the
+step before no sooner.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
@@ -252,8 +253,8 @@ a request with `detokenize=False` charge nothing.
 (`scripts/compass/acceptance/README.md`).
 
 The `decode` price is of a whole decode call and never prices an output token. A
-kind a stated `tokenizer` term lacks, of `encode`, `decode`, `decode_stream` and `block_hash`, is
-charged 0 s, and one warning before the server starts serving names it as
+kind a stated `tokenizer` term lacks, of `encode`, `decode`, `decode_stream` and
+`block_hash`, is charged 0 s, and one warning before the server starts serving names it as
 `tokenizer.<kind>`.
 
 Not charged: the few tokens of the prompt's end a new request's detokenizer decodes
