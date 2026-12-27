@@ -836,11 +836,10 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 - **The case.** [#5247](https://github.com/jgong5/ATOM/issues/5247)'s
   MiniMax-M3.1-Flash search runs in
   [scenario 27](../../atom/compass/design/19_adoption.md#27-the-case-end-to-end)'s
-  order: the margins measured, the Store entries at worlds 1 and 2, the
-  step-roofline search, the step-linear search with `--roofline` until no
-  layout is open, its spot check, and real runs of its top 3. Attention-DP
-  prefills of two or more ranks hang there without `--dp-aware`, pending
-  [#5306](https://github.com/jgong5/ATOM/issues/5306).
+  order, as the owner's
+  [Ruling of 12-27](https://github.com/jgong5/ATOM/issues/5247#issuecomment-8110925298)
+  sets it. Attention-DP prefills of two or more ranks hang there without
+  `--dp-aware`, pending [#5306](https://github.com/jgong5/ATOM/issues/5306).
 
 ## With an agent
 
