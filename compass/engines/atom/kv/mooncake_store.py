@@ -1329,7 +1329,29 @@ class StoreShell:
         gets, puts = self._win[k]
         w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
         rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
-        return nbytes / rate if nbytes else pre
+        price = nbytes / rate if nbytes else pre
+        # jgong5/ATOM#6210 check (measurement only, never to land): every get priced the old way too.
+        from compass.engines.atom.kv.transfer import spans_average
+
+        n_old = spans_average(done, live, t - lone, t)
+        w_old = n_old + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
+        old = nbytes / min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w_old) if nbytes else pre
+        c = self.__dict__.setdefault("_check6210", {"gets": 0, "max_rel": 0.0, "max_abs": 0.0, "n_max_rel": 0.0,
+                                                     "differ": 0, "over": 0, "in_window": 0, "longest": 0})
+        c["gets"] += 1
+        rel = abs(price - old) / abs(old) if old else abs(price - old)
+        c["differ"] += price != old
+        c["max_rel"] = max(c["max_rel"], rel)
+        c["max_abs"] = max(c["max_abs"], abs(price - old))
+        c["n_max_rel"] = max(c["n_max_rel"], abs(n_pd - n_old) / max(abs(n_old), 1e-300) if n_pd != n_old else 0.0)
+        c["longest"] = max(c["longest"], len(done))
+        if rel > 1e-9:
+            c["over"] += 1
+            logger.warning("compass check6210: OVER 1e-9: rank %d t %r new %r old %r n_pd %r n_old %r", k, t, price,
+                           old, n_pd, n_old)
+        if c["gets"] % 2000 == 0:
+            logger.warning("compass check6210: %s", c)
+        return price
 
     def _put_price(self, copy, i: int, t: float, post: float) -> float:
         """``COMPASS_STORE_PUT_NIC=1``: the post of save step `i` of `copy` (its put, plus the entry's fixed
