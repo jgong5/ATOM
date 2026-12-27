@@ -7,8 +7,9 @@
 #   - decode at one API server (simD.sh ran API_N=4): a stated departure, the tip does not model more;
 #   - ATOM_TOKEN_GRAPH_SIZES=256,512,1024,2048,3072 on the prefill side, the buckets its records ran;
 #   - no COMPASS_IDLE_DP_GROUP_S (nothing reads it now: the step law prices the idle group's dummy step).
-# Two more follow the tip: the client's Python HARNESS_PY holds the aiperf the tip's compass_harness pins (0.16.0,
-# the old cell's venv-sim held 0.12.0), and deploy.sh sizes the router's prepare queue itself.
+# More follow the tip: the client's Python HARNESS_PY holds the aiperf the tip's compass_harness pins (0.16.0,
+# the old cell's venv-sim held 0.12.0), deploy.sh sizes the router's prepare queue itself, client.sh --agentx sends
+# X-Session-Affinity in place of X-Session-ID (#5803), and the router binds its listener with a backlog of 65535 (#6133).
 # Env: TREE MESH LAWSF SOUT TOKEN_IDS HARNESS_PY, and DUR (900) NICE (0) CHECK_ONLY STACK.
 set -u
 TAG=${1:?tag}; NP=3 P_TP=2 ND=2 D_TP=8 C=768 STORE_GIB=2048 DUR=${DUR:-900} NICE=${NICE:-0}

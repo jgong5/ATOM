@@ -16,7 +16,8 @@
 #   fill             one cell filling the token store out/warm, on every CPU of the lease
 #   pair A B         two cells at once, cell L on CPUs A and R on CPUs B, each on its own copy of out/warm; mon.py
 #                    logs the load per CCD; the comparison in out/pair.summary
-#   clean            CT removed; out/ less the token stores and cell trees copied to ~/agent_team/k768/out
+#   clean            CT removed; out/ less the token stores and cell trees copied to ~/agent_team/k768/out/<tree sha>
+# stage moves a previous run's out/ aside to out.<its tree sha>, so each staged tree starts from an empty out/.
 set -u
 NV=/media/NVME/var/tmp/${USER:-}/k768 CT=xingjche_5809_w IMG=docker.io/rocm/atom-dev:nightly_202612151512
 TRACES=/share_nfs/models/datasets--semianalysisai--cc-traces-weka-062126/snapshots/23f152f6f0f9399a85901b89a6458def0ef16729/traces.jsonl
@@ -90,6 +91,9 @@ fi
 X() { podman exec -w / -e CHECK_ONLY=${CHECK_ONLY:-0} -e GIT_OPTIONAL_LOCKS=0 $CT bash $S5/node.sh in "$@"; }
 case $1 in
 stage)
+  if [ -n "$(ls -A $NV/out 2>/dev/null)" ]; then
+    mv -T $NV/out $NV/out.$(git -C $NV/tree/ATOM rev-parse --short=10 HEAD 2>/dev/null || date +%s) || exit 1
+  fi
   mkdir -p $NV/in $NV/out $NV/build $NV/empty_kfd && echo "$2" > $NV/cpus && taskset -cp "$2" $$ > /dev/null || exit 1
   [ -d $NV/in/c512opt ] || { cp -a ~/agent_team/k768/c512opt $NV/in/ && mkdir -p $NV/in/c512opt/clients && cp -a ~/agent_team/5287/in/venv/venv-sim $NV/in/c512opt/clients/; } || exit 1
   [ -s $NV/in/traces.jsonl ] || cp ~/agent_team/5075/in/traces.jsonl $NV/in/traces.jsonl
@@ -121,6 +125,6 @@ pair)
     echo '== step tables'; sha256sum pair_L/step_table.txt pair_R/step_table.txt" > $NV/out/pair.summary 2>&1
   cat $NV/out/pair.summary ;;
 clean)
-  podman rm -f $CT > /dev/null; mkdir -p ~/agent_team/k768/out
-  tar -C $NV/out --exclude='./warm*' --exclude='./cells/*/token_ids' --exclude=./fit/S/jit -cf - . | tar -C ~/agent_team/k768/out -xf - && du -sh ~/agent_team/k768/out ;;
+  K=~/agent_team/k768/out/$(git -C $NV/tree/ATOM rev-parse --short=10 HEAD); podman rm -f $CT > /dev/null; mkdir -p $K || exit 1
+  tar -C $NV/out --exclude='./warm*' --exclude='./cells/*/token_ids' --exclude=./fit/S/jit -cf - . | tar -C $K -xf - && du -sh $K ;;
 esac
