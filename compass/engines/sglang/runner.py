@@ -164,7 +164,7 @@ class Worker(tp_worker.TpModelWorker):
             can_run_cuda_graph=False,
         )
         if rt is not None:
-            view = project.batch_view(batch, runner.graphs)
+            view = project.batch_view(batch, runner.graphs, runner.pads)
             # A step of no compiled size is eager.
             backend = runner.compiled.get(view.graph_rows, runner.backend)
             seconds = backend.price(view).seconds
@@ -266,6 +266,7 @@ class Runner(model_runner.ModelRunner):
             self.use_mla_backend,
             (prefill, decode),
             *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
+            get_exec().kernel.enable_lean_attention,
         )
         for m in modules:
             row = sum(m.dims[2:4])
@@ -387,11 +388,8 @@ class Runner(model_runner.ModelRunner):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
         graph = get_exec().graph
-        # An unpadded graph is its batch's own size, so a step states none.
-        if (
-            graph.cuda_graph_config.decode.backend == "disabled"
-            or graph.disable_cuda_graph_padding
-        ):
+        self.pads = not graph.disable_cuda_graph_padding
+        if graph.cuda_graph_config.decode.backend == "disabled":
             self.graphs, self.compiled = (), {}
             return
         self.graphs, sizes = get_batch_sizes_to_capture(self)

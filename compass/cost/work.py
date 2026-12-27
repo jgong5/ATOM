@@ -362,7 +362,8 @@ class Module:
     every row; `merged` that a `moe`'s experts are sharded over that group
     too; `backends` the attention backends SGLang runs a `latent_attention`'s
     batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference; `upcast` that they run on a gfx1250 (`_upcast`). An
+    deterministic inference; `upcast` that they, or a plain attention's, run on a
+    gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     """
@@ -393,6 +394,7 @@ class Module:
     merged: bool = False
     backends: tuple[str, str] = ("triton", "triton")
     upcast: bool = False
+    lean: bool | None = None
     kernels: int = 1
 
 
@@ -529,7 +531,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _windowed_attention(m, rows)
     if m.kind == "attention":
         q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
-        return attention(q, kv, d[0], d[2], d[1], kv_fmt=m.fmt)
+        return _upcast(m, view, attention(q, kv, d[0], d[2], d[1], kv_fmt=m.fmt))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
     # the row has history; two matrix-vector products a token and head.
@@ -783,20 +785,39 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     return cached + Work({ACT: 2 * heads * wide})
 
 
+def _lean(m: Module, view: BatchView) -> bool:
+    """Whether Triton's Lean kernel runs the decode `view`: by `m.lean`, else as
+    `lean_capture_policy` has a captured one and `lean_decode_seqlen_gate` an eager."""
+    heads, kv_heads, *widths = m.dims[:4]
+    rows, graph, width = len(view.requests), view.graph_rows, sum(widths)
+    if m.backends[0] == "unified" or width > 128 and width not in (288, 576):
+        return False
+    if m.lean is not None:
+        return m.lean
+    mean = sum_context(view.requests) / rows
+    if m.kind == "latent_attention":
+        return graph >= 8 if graph else rows >= 8 and mean >= 4096
+    tiles = -(-heads // min(16, heads // kv_heads))
+    if graph:
+        return tiles >= 4 and graph >= 16
+    base, share = (16384 if tiles >= 16 else 65536, 2) if tiles >= 4 else (131072, 4)
+    return mean >= max(4096, base // max(1, rows // share))
+
+
 def _upcast(m: Module, view: BatchView, work: Work) -> Work:
-    """`work`, of `_latent_attention`, as Triton's kernels multiply on a gfx1250: Q by K
-    in bf16, the weights by V in fp32. Its Lean kernel alone keeps the cache's format:
-    unless deterministic, a decode of 8 rows, compiled or at 4096 tokens a row, runs it.
-    shortcut: SGLang's switches for Lean are not read, until a run sets one."""
+    """`work`, of an attention, as Triton's kernels multiply on a gfx1250: Q by K in
+    bf16, the weights by V in fp32. Its Lean kernel alone keeps the cache's format."""
     rows, prefill = view.requests, bool(view.prefill)
-    size = view.graph_rows or len(rows) * (sum_context(rows) >= 4096 * len(rows))
-    lean = not prefill and m.backends[0] != "unified" and size >= 8
-    if not m.upcast or lean or m.backends[not prefill] == "aiter":
+    if not m.upcast or m.backends[not prefill] == "aiter":
         return work
-    _, _, latent, rope, *up = m.dims
+    total = sum(work.flops_by_format.values())
+    if not prefill and _lean(m, view):
+        flops = {m.fmt: total} if m.kind == "attention" else work.flops_by_format
+        return dataclasses.replace(work, flops_by_format=flops)
+    _, _, width, rope, *up = (*m.dims, 0) if m.kind == "attention" else m.dims
     fresh = m.backends[0] == "triton" and sum_context(rows) == sum_tokens(rows)
-    keys, values = up[:2] if up and prefill and fresh else (latent, latent)
-    each = sum(work.flops_by_format.values()) / (keys + rope + values)
+    keys, values = up[:2] if up and prefill and fresh else (width, width)
+    each = total / (keys + rope + values)
     flops = {ACT: each * (keys + rope), "fp32": each * values}
     return dataclasses.replace(work, flops_by_format=flops)
 

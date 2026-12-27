@@ -64,13 +64,14 @@ def walk(
     backends=("triton", "triton"),
     gfx95=False,
     gfx1250=False,
+    lean=None,
 ) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
     keeps on the runner, not the layer (None: the attention is unclassified).
     Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
     `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
-    is `Module.backends`. A model that builds two attentions a layer runs one of
+    and `lean` are `Module`'s. A model that builds two attentions a layer runs one of
     them a step, `attn_mqa` over the latent or `attn_mha` over up-projected keys:
     they are one module. A layer without `dispatch_attn_forward_method`, which alone
     picks `attn_mha` on these backends, runs `attn_mqa` every step (Sarvam's)."""
@@ -96,8 +97,9 @@ def walk(
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
+        if m.kind == "latent_attention" or gfx1250 and m.kind == "attention":
+            m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "latent_attention":
-            m = dataclasses.replace(m, backends=backends, upcast=gfx1250)
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
             # table, and in bf16 where that has none.
             counts = REDUCE_HEADS.get(m.dims[-1], ()) if len(m.dims) > 4 else ()
