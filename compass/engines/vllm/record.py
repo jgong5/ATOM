@@ -28,6 +28,7 @@ import collections
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import time
@@ -53,6 +54,7 @@ KINDS = ("held", "behind", "free")
 HOLD_S, HOLD_MOST_S = 0.1, 0.13
 #: The busy percentage a card's core clock is read at.
 BUSY = 50
+PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
 
 
 def _event():
@@ -61,11 +63,31 @@ def _event():
     return event
 
 
+def _cpu_quota() -> float | str:
+    """The CPUs' worth of time this process's cgroup may use, "none" where it states no
+    limit, else "unknown": the top of the cgroup mount is another cgroup, or unread."""
+    with suppress(OSError):
+        v1 = (CGROUP / "cpu").is_dir()
+        top = CGROUP / "cpu" if v1 else CGROUP
+        if str(os.getpid()) in (top / "cgroup.procs").read_text().split():
+            files = ("cpu.cfs_quota_us", "cpu.cfs_period_us") if v1 else ("cpu.max",)
+            quota, period = " ".join((top / f).read_text() for f in files).split()
+            return "none" if quota in ("max", "-1") else int(quota) / int(period)
+    return "unknown"
+
+
 def _allowed() -> dict:
-    """The CPUs and memory nodes this process may run on and allocate from."""
-    lines = Path("/proc/self/status").read_text().splitlines()
+    """The CPUs and memory nodes this process may run on and allocate from, its
+    `_cpu_quota`, and its main thread's memory policy, as Linux writes it."""
+    lines = (PROC / "status").read_text().splitlines()
     status = dict(line.split(":\t", 1) for line in lines)
-    return {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
+    told = {n: status[f"{n.title()}_allowed_list"] for n in ("cpus", "mems")}
+    told |= {"cpu_quota": _cpu_quota(), "mem_policy": "unknown"}
+    with suppress(OSError, ValueError, LookupError):
+        maps = (PROC / "numa_maps").read_text()
+        # A range `mbind` was called on shows its own policy; the stack, the thread's.
+        told["mem_policy"] = re.findall(r" (.*) stack\b", maps)[0]
+    return told
 
 
 class Worker(gpu_worker.Worker):

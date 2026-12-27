@@ -400,6 +400,42 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     assert [s["logprobs"] for s in late] == [False] * 7 + [True] * 7
 
 
+V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")
+V2 = ("cpu.max", "cgroup.procs")
+
+
+@pytest.mark.parametrize(
+    "files, texts, quota",
+    [
+        (V1, ("800000", "100000", "1\n{pid}"), 8.0),
+        (V1, ("-1", "100000", "1\n{pid}"), "none"),
+        (V1, ("-1", "100000", "1\n{pid}0"), "unknown"),  # another cgroup's top
+        (V2, ("150000 100000", "{pid}"), 1.5),
+        (V2, ("max 100000", "{pid}"), "none"),
+        (V2[1:], ("{pid}",), "unknown"),  # as at a host's root cgroup
+    ],
+)
+def test_a_process_states_its_cpu_quota_and_memory_policy(
+    recording, monkeypatch, tmp_path, files, texts, quota
+):
+    for root in ("PROC", "CGROUP"):
+        monkeypatch.setattr(recording.module, root, tmp_path)
+    status = "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0-1\n"
+    (tmp_path / "status").write_text(status)
+    told = {"cpus": "0-7", "mems": "0-1"}
+    unread = told | {"cpu_quota": "unknown", "mem_policy": "unknown"}
+    assert recording.module._allowed() == unread
+    for file, text in zip(files, texts):
+        (tmp_path / file).parent.mkdir(exist_ok=True)
+        (tmp_path / file).write_text(text.format(pid=os.getpid()) + "\n")
+    maps = "10 prefer:1 anon=1 N1=1\n20 bind:0 stack anon=3 N0=3\n30 default\n"
+    (tmp_path / "numa_maps").write_text(maps)
+    assert recording.module._allowed() == told | {
+        "cpu_quota": quota,
+        "mem_policy": "bind:0",
+    }
+
+
 def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     rows = [step({"a": 4}, new=[_new("a", 4)])]
     rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7)]
