@@ -125,13 +125,15 @@ def _until(cond) -> None:
         time.sleep(0.001)
 
 
-def _traffic(run, stamps: queue.Queue, before_ner, n=1) -> threading.Thread:
-    """The traffic LP: stamps `n` requests at 0, then `before_ner()`, then idles."""
+def _traffic(run, stamps, before_ner, n=1, gap=0.0) -> threading.Thread:
+    """The traffic LP: stamps `n` requests `gap` seconds apart from 0, then
+    `before_ner()`, then idles."""
 
     def body():
         rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
         rt.start_run()
-        for _ in range(n):
+        for i in range(n):
+            rt.advance_to(i * gap)
             stamps.put(rt.stamp_send(HTTP))
         before_ner()
         rt.next_event(INF)
@@ -1119,6 +1121,37 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
         {"type": "http.response.start", "status": 204},
         {"type": "http.response.body", "body": b""},
     ]
+
+
+@pytest.mark.parametrize("path", ["/abort_request", "/inference/v1/abort_requests"])
+def test_a_stamped_abort_ends_its_running_request_at_the_abort_s_arrival(run, path):
+    """The abort is on the wire with the request it names, and is stamped a
+    second later. The app is handed it at its arrival, and ends the request in
+    a callback the abort's answer does not wait for, as vLLM's task does."""
+    traffic = _traffic(run, queue.Queue(), before_ner=lambda: None, n=2, gap=1.0)
+    loop, aborted, ended = CompassEventLoop(), asyncio.Event(), []
+
+    async def app(scope, receive, send):
+        if scope["path"] == path:
+            return loop.call_soon(aborted.set)
+        await aborted.wait()
+        ended.append(loop.time())
+
+    def ask(seq, path):
+        stamp = b"%r %d" % (seq + TABLE.lookahead(HTTP), seq)
+        scope = {"type": "http", "path": path, "headers": [(b"x-test-stamp", stamp)]}
+        return HttpChannel(app, _stamp)(scope, _no_body, None)
+
+    async def go():
+        await asyncio.gather(ask(0, "/v1/completions"), ask(1, path))
+
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        traffic.join(10)
+    loop.close()
+    assert ended == [1.0 + TABLE.lookahead(HTTP)]
 
 
 def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_socket():
