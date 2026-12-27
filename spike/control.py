@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""Spike #6229: what decides the unit of a long prompt-attention group. `patch CK` makes place.py's recording kernel obey a time per group; `controls OUT` and `random OUT` measure, on one card."""
+"""Spike #6229: what decides the unit of a long prompt-attention group. `patch CK` makes place.py's recording kernel obey a time per group; `controls OUT` and `random OUT` measure, on one card. `show`, `means`, `passed` and `units` read the records, on a CPU."""
 import json, multiprocessing, sys
 
 import numpy as np
@@ -126,8 +126,8 @@ def again(out, passes=15):
     json.dump({k: [ms for ms, _ in l] for k, l in t.items()}, open(out, "w"))
 
 
-def _price(req):
-    return np.mean(place.price([tuple(x) for x in req], {m: np.r_[7.75, c] for m, c in COST.items()}, SPEED, 1.17))
+def _price(req, spread=1.17):
+    return np.mean(place.price([tuple(x) for x in req], {m: np.r_[7.75, c] for m, c in COST.items()}, SPEED, spread))
 
 
 def _shared(job):
@@ -174,6 +174,63 @@ def show(ctl, shift, new, *more):
             print(f"{s}: p50 {np.median(np.abs([*e.values()])):.1f}%, p90 {np.percentile(np.abs([*e.values()]), 90):.1f}%, largest {max(map(abs, e.values())):.1f}%, {sum(abs(x) > 10 for x in e.values())} over 10%, the set's sum {100 * (sum(priced[i] for i in h) / sum(plain[i].mean() for i in h) - 1):+.2f}%; {sum(plain[i].max() > 1.08 * plain[i].min() and plain[i].mean() > 100 for i in h)} launches move over 8% between passes")
             for i, x in e.items():
                 if abs(x) > 10: print(f"  {i % 120}: {x:+.1f}%, priced {priced[i]:.0f} | plain {plain[i].mean():.0f}:", *np.sort(plain[i]).round().astype(int), "| the other runs", *(f"{x[i].min():.0f} to {x[i].max():.0f}" for x in runs[1:]), f"| {drawn[i].min():.0f} to {drawn[i].max():.0f}")
+
+
+def means(*runs):
+    """The price against every pass of whole runs, each a directory with shift.json, new.npz, again1.json and again2.json, with the 1.17 us spread between engines and with none."""
+    keys, us = [(s, i) for s in (6142, 61420, *SEEDS) for i in range(120)], []
+    for d in runs:
+        first, *more = (json.load(open(f"{d}/{f}.json")) for f in ("shift", "again1", "again2"))
+        us.append([first[f"plain {i}"] for i in range(240)] + json.loads(str(np.load(f"{d}/new.npz")["ms"])))
+        us += [[t[f"{s} {i}"] for s, i in keys] for t in more]
+    us = 1e3 * np.array(us)                      # processes, launches, passes
+    mean, each = us.mean((0, 2)), us.mean(2)
+    reqs = [q for s in (6142, 61420, *SEEDS) for q in place.drawn(seed=s)]
+    priced, flat = np.array(multiprocessing.Pool().starmap(_price, [(q, x) for x in (1.17, 0) for q in reqs], 4)).reshape(2, -1)
+    off, bare, wide = 100 * (priced / mean - 1), 100 * (flat / mean - 1), 100 * abs(priced / each - 1) > 10
+    print(f"over 10% off the mean of one process or more, us: mean of all passes | passes at the low and the high time | priced, off | processes of {len(us)} over 10% | off with no spread between engines")
+    for n in np.flatnonzero(wide.any(0)):
+        x = np.sort(us[:, n].ravel())
+        cut = np.argmax(np.diff(x)) + 1
+        two = f"{cut} at {np.median(x[:cut]):.0f}, {len(x) - cut} at {np.median(x[cut:]):.0f}" if mean[n] > 100 and x[-1] > 1.08 * x[0] else f"one, {x[0]:.0f} to {x[-1]:.0f}"
+        print(*keys[n], f"| {mean[n]:.0f} | {two} | {priced[n]:.0f}, {off[n]:+.1f}% | {wide[:, n].sum()} | {bare[n]:+.1f}%")
+    apart = 100 * abs(mean / each - 1).max(0) * (mean > 100)
+    print("the mean of all passes is off the mean of a process by at most:", *(f"{keys[n]} {apart[n]:.1f}%" for n in np.argsort(-apart)[:3]))
+    for name, e in (("with the spread", off), ("with none", bare)):
+        print(name, *(f"| {keys[h][0]}: p90 {np.percentile(abs(e[h:h + 120]), 90):.1f}%, {(abs(e[h:h + 120]) > 10).sum()} over 10%" for h in range(0, 480, 120)))
+    print("over 10% with none and not with the spread:", ((abs(bare) > 10) & (abs(off) <= 10)).sum())
+
+
+def passed(ctl):
+    """How often a group passes over the first unit in turn with a place free, by how long it has had one, from the ends recorded, and by what the group that left the place did. The first 10 groups of an engine are left out."""
+    z, since, count = np.load(ctl), (0, 0.5, 1, 2), {}
+    draw = {s: place.drawn(seed=s) for s in (6142, 61420)}
+    for key in z.files:
+        kind, s, i, *_ = key.split("|")[0].split()
+        if kind == "late": continue
+        g, works = z[key].reshape(-1, 16, 5), place.work(draw[int(s)][int(i)])[0][:, 0] > 0
+        for e in np.moveaxis(g, 1, 0):
+            names = sorted({*e[:, 4]})
+            for n in range(10, len(e)):
+                for d in range(1, 6):
+                    unit = names[(names.index(e[n - 1, 4]) + d) % 5]
+                    on = np.flatnonzero(e[:n, 4] == unit)
+                    left = on[np.argsort(e[on, 1])[-2]]  # when the last but one ended, a place came free
+                    if e[left, 1] <= e[n, 0]: break
+                else: continue
+                who = "no group works" if kind != "real" else "left by a working group" if works[left] else "left by a returning group"
+                at = count.setdefault((kind, who, "first 5 us" if e[n, 0] < 500 else "later"), np.zeros((4, 2), int))
+                at[np.searchsorted(since, (e[n, 0] - e[left, 1]) / 100, "right") - 1] += unit != e[n, 4], 1
+    print("the next unit in turn, passed over, of all, where it has had a place for 0 to 0.5 us | 0.5 to 1 | 1 to 2 | 2 or more")
+    for k, c in sorted(count.items()): print(*k, *(f"| {a} of {b}" for a, b in c))
+
+
+def units(path, *launches):
+    """Recorded launches, by their place in the file: us read, priced with units in turn, and priced on the units each pass took."""
+    z = np.load(path)
+    for i in launches:
+        req = json.loads(str(z["reqs"]))[int(i)]
+        for p in range(5): print(i, p, "read %.0f | in turn %.0f | on its units %.0f" % tuple(place.span(req, z[f"{i}_{p}"].astype(float), {m: np.r_[7.75, c] for m, c in COST.items()}, SPEED, 1.17)))
 
 
 if __name__ == "__main__":
