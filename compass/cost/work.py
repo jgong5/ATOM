@@ -364,9 +364,9 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too; `backends` the attention backends SGLang runs a `latent_attention`'s
-    batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference; `upcast` that they, or a plain attention's, run on a
+    too; `backends` the attention backends SGLang runs an `attention`'s or a
+    `latent_attention`'s batches with a prefill, and its others, on: `unified` for
+    the Triton kernel of deterministic inference; `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
@@ -537,8 +537,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "attention" and len(d) > 3:
         return _windowed_attention(m, rows)
     if m.kind == "attention":
-        q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
-        return _upcast(m, view, attention(q, kv, d[0], d[2], d[1], kv_fmt=m.fmt))
+        return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
     # the row has history; two matrix-vector products a token and head.
@@ -807,6 +806,26 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         heads = max(16, 1 << (heads - 1).bit_length())
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
     return cached + Work({ACT: 2 * heads * wide})
+
+
+def _attention(m: Module, view: BatchView) -> Work:
+    """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
+    not bf16, as SGLang's over an fp8 cache, its kernels cast Q and the weights to it
+    for their products. Triton's for a batch with a prefill reads the new tokens' K
+    and V in bf16, not from the cache, as a latent attention's does. ponytail: aiter's
+    kernels on a gfx1250 were not read, and are counted in bf16."""
+    heads, kv_heads, dim = m.dims
+    rows, backend = view.requests, m.backends[not view.prefill]
+    q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
+    work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
+    if m.act == ACT or m.upcast and backend == "aiter":
+        return work
+    [total] = work.flops_by_format.values()
+    if backend != "triton" or not view.prefill:
+        return dataclasses.replace(work, flops_by_format={m.act: total})
+    [new] = attention(q, q, heads, dim, kv_heads).flops_by_format.values()
+    moved = sum(q) * 2 * kv_heads * dim * (_size(ACT) - _size(m.fmt))
+    return Work({m.act: total - new, ACT: new}, work.bytes + moved)
 
 
 def _lean(m: Module, view: BatchView) -> bool:

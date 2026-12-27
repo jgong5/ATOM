@@ -97,8 +97,10 @@ def walk(
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
-        if m.kind == "latent_attention" or gfx1250 and m.kind == "attention":
+        if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
+        if m.kind == "attention":  # its kernels cast Q to the cache's format
+            m = dataclasses.replace(m, act=m.fmt)
         if m.kind == "latent_attention":
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
             # table, and in bf16 where that has none.
