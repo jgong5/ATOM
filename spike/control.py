@@ -131,14 +131,15 @@ def _price(req):
 
 
 def _shared(job):
-    """Of a held launch's 16 engines and its passes, how many had the two longest groups on one unit: read, and by the turn rule on the times read, places coming back 0.4 us after an end or up to `tie` later."""
+    """A held launch: of its 16 engines and later passes, how many give every group the unit the first pass did; and how many have the two longest groups on one unit, read, then by the turn rule on the times read, places coming back 0.4 us after an end or up to `tie` later."""
     key, passes, ties = job
     _, seed, i, *_ = key.split()
     a, b = np.argsort(-alone(place.drawn(seed=int(seed))[int(i)]), kind="stable")[:2]
     unit = np.stack([g[..., 4] for g in passes])
+    order = (unit[:, :, None] == unit[:, None, :5]).argmax(2)  # units named by the first 5 groups
     us = np.median([(g[..., 1] - g[..., 0]) / 100 for g in passes], 0)
     ruled = [np.mean([(w := walk(np.roll(us[:, d::4], r, 1), SPEED, 0.4, np.ones((len(us), 4), bool), tie))[a, :, 2] == w[b, :, 2] for d in range(4) for r in range(4)]) for tie in ties]
-    return key, (unit[:, a] == unit[:, b]).mean(), *ruled
+    return key, (order[1:] == order[0]).all(1).mean(), (unit[:, a] == unit[:, b]).mean(), *ruled
 
 
 def show(ctl, shift, new, *more):
@@ -150,26 +151,30 @@ def show(ctl, shift, new, *more):
         for mate in (0, 1):
             got = {k.split()[3]: np.mean([(g[10, 4:, 4] == g[0, 4:, 4]).mean() for g in l]) for k, l in held.items() if k.startswith(f"late {T} {mate} ")}
             print(f"  others end at {T} us, {'with' if mate else 'without'} a group left on it:", *(f"{s} {x:.2f}" for s, x in got.items()))
-    print("(c) held to one set of times, share of engines with both long groups on one unit: read | by the turn rule, places level within 0, 0.05, 0.1, 0.2 us")
-    for key, *x in pool.map(_shared, [(k, l, (0, 0.05, 0.1, 0.2)) for k, l in held.items() if k[:4] in ("reco", "pric")]): print(f"  {key}: {x[0]:.2f} |", *(f"{y:.2f}" for y in x[1:]))
+    print("(c) held to one set of times: engines that repeat the first pass group for group | engines with both long groups on one unit, read | by the turn rule, places level within 0, 0.1 us")
+    same = pool.map(_shared, [(k, l, (0, 0.1)) for k, l in held.items() if k[:4] in ("reco", "pric")])
+    for key, *x in same: print(f"  {key}: {x[0]:.2f} | {x[1]:.2f} |", *(f"{y:.2f}" for y in x[2:]))
+    print("  within 0.15 of the share read:", *(sum(abs(x[2] - x[j]) < 0.15 for x in same) for j in (3, 4)), "of", len(same))
     t, n = {k: 1e3 * np.array(l) for k, l in json.load(open(shift)).items()}, np.load(new)
     olds = [q for s in (6142, 61420) for q in place.drawn(seed=s)]
     one = {i: [t[f"one {i} {d}"].mean() for d in (0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5)] for i in range(240) if f"one {i} 0" in t}
     far = {i: x for i, x in one.items() if t[f"plain {i}"].mean() > 100 and max(abs(y / x[0] - 1) for y in x) > 0.08}
     print(f"(a) only the returning groups 0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.5 us longer: {len(far)} of {len(one)} launches move over 8% by means, us:")
     for i, x in far.items(): print(f"  {(6142, 61420)[i // 120]} {i % 120}:", *np.round(x).astype(int))
-    print("the price as it is, against plain launches by means; each over 10% off with its passes, then all its passes with up to 0.2 us more a group")
+    print("the price as it is, against plain launches by means; each over 10% off with its passes, then those with up to 0.2 us more a group, us")
     sets = [(olds, [t[f"plain {i}"] for i in range(240)], [np.ravel([t[f"draw {i} {k}"] for k in range(10)]) for i in range(240)], (6142, 61420)), (json.loads(str(n["reqs"])), *(1e3 * np.array(json.loads(str(n[k]))) for k in ("ms", "drawn")), SEEDS)]
     for reqs, plain, drawn, seeds in sets:
         priced = np.array(pool.map(_price, reqs, 1))
         for s, h in zip(seeds, (range(120), range(120, 240))):
-            m = np.array([[np.mean(x[i]) for i in h] for x in (plain, *({i: 1e3 * np.array(json.load(open(f))[f"{s} {i % 120}"]) for i in h} for f in more))])
+            runs = [plain, *({i: 1e3 * np.array(json.load(open(f))[f"{s} {i % 120}"]) for i in h} for f in more)]
+            m = np.array([[x[i].mean() for i in h] for x in runs])
             wide = (m.max(0) / m.min(0) - 1) * 100 * (m[0] > 100)
             print(f"{s}: means of 15 passes in {len(m)} processes differ by up to {wide.max():.1f}%, over 5%:", {int(i): m[:, i].round().astype(int).tolist() for i in np.flatnonzero(wide > 5)})
             e = {i: (priced[i] / plain[i].mean() - 1) * 100 for i in h}
             print(f"{s}: p50 {np.median(np.abs([*e.values()])):.1f}%, p90 {np.percentile(np.abs([*e.values()]), 90):.1f}%, largest {max(map(abs, e.values())):.1f}%, {sum(abs(x) > 10 for x in e.values())} over 10%, the set's sum {100 * (sum(priced[i] for i in h) / sum(plain[i].mean() for i in h) - 1):+.2f}%; {sum(plain[i].max() > 1.08 * plain[i].min() and plain[i].mean() > 100 for i in h)} launches move over 8% between passes")
             for i, x in e.items():
-                if abs(x) > 10: print(f"  {i % 120}: {x:+.1f}%, priced {priced[i]:.0f} | plain {plain[i].mean():.0f}:", *np.sort(plain[i]).round().astype(int), f"| {drawn[i].min():.0f} to {drawn[i].max():.0f} us")
+                if abs(x) > 10: print(f"  {i % 120}: {x:+.1f}%, priced {priced[i]:.0f} | plain {plain[i].mean():.0f}:", *np.sort(plain[i]).round().astype(int), "| the other runs", *(f"{x[i].min():.0f} to {x[i].max():.0f}" for x in runs[1:]), f"| {drawn[i].min():.0f} to {drawn[i].max():.0f}")
+
 
 if __name__ == "__main__":
     globals()[sys.argv[1]](*sys.argv[2:])
