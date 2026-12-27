@@ -300,6 +300,50 @@ def test_the_runner_prices_at_the_decode_graphs_sglang_captures(tmp_path):
     ]
 
 
+#: Prints what SGLang's own app, set up by the adapter, answers a `/health` probe
+#: under a root path, starting and up, without the server's API key and with it.
+HEALTH = """
+import asyncio
+import sys
+from unittest import mock
+from sglang.srt.managers.tokenizer_manager import ServerStatus, TokenizerManager
+from sglang.srt.runtime_context import publish
+from sglang.srt.server_args import prepare_server_args
+args = prepare_server_args(["--model-path", sys.argv[1], "--api-key", "k"])
+publish(args, role="tokenizer")
+TokenizerManager.__init__ = lambda *_: None
+from sglang.srt.plugins import load_plugins
+load_plugins()
+import compass.engines
+from fastapi.testclient import TestClient
+from sglang.srt.entrypoints import http_server
+from compass.core import runtime
+compass.engines.runtime = runtime.channel_of = mock.MagicMock()
+manager = TokenizerManager.__new__(TokenizerManager)
+manager.recv_from_detokenizer, manager.gracefully_exit = mock.Mock(), False
+manager.is_generation, manager.generate_request = True, mock.Mock()
+manager.last_receive_tstamp, manager.rid_to_state = 0, {}
+manager.__init__(args, mock.Mock())
+http_server.set_global_state(mock.Mock(tokenizer_manager=manager))
+asyncio.set_event_loop_policy(None)  # not uvloop, whose loop needs an LP clock
+client = TestClient(http_server.app, root_path="/prefix")
+for manager.server_status in (ServerStatus.Starting, ServerStatus.Up):
+    for key in ("", "Bearer k"):
+        reply = client.get("/prefix/health", headers={"Authorization": key})
+        print("health", reply.status_code, manager.generate_request.called)
+"""
+
+
+def test_health_answers_without_a_generation_under_a_root_path(tmp_path):
+    out = _under_a_run(tmp_path, HEALTH)
+    assert [x.split()[1:] for x in out if x.startswith("health")] == [
+        ["401", "False"],
+        ["503", "False"],
+        ["401", "False"],
+        ["200", "False"],
+    ]
+
+
 #: Resolves a server with each set of flags that only a gfx950 card serves, then
 #: asks as a scheduler does, whose process imports its modules before the plugins.
 GFX950 = """
