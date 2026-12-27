@@ -386,7 +386,7 @@ COPIES = ("aten.copy_.", "aten.copy.", "aten._to_copy.", "aten.to.")
 #: times, a count below, the copies a graph reads, what a capture waits for,
 #: what a replay follows or the tensors or stream a leaf binds
 #: change.
-PROTOCOL = 46
+PROTOCOL = 47
 #: Calls a code-cold graph holds at most: the block alone is taken off each
 #: replay, and with it the replay's fixed cost, so fewer calls than `CALLS`
 #: read the same per call.
@@ -2531,8 +2531,9 @@ class Stub:
         else:
             fn = _on_current_stream(_function(op["op"]))
         coded = os.environ.get(CODE) == "cold"
-        # code-cold, a leaf that reads more than the cache holds, but a routed
-        # MoE's, whose cold time agrees with its own in place (`_restoring`)
+        # code-cold, a leaf that reads more than the cache holds turns it over
+        # before the block (`_restoring`); not a routed MoE's: the block after
+        # it runs 0.0-0.4 us slower, its cold time within 1% of the profiler's
         over = (
             coded
             and self.sizes.get(sig, 0) > self.llc
@@ -4097,12 +4098,12 @@ def _evicting(device):
 
 
 def _restoring(block, flush):
-    """`block` behind one read of `flush`, twice the cache: a leaf that reads
-    more than the cache holds leaves none of the block's data or code there,
-    so the block behind it runs 6-13 us slower than alone, which would land on
-    the leaf; read first in both graphs, the cache holds the same before the
-    block either way. A leaf of less traffic reads about 4% high so, a routed
-    MoE 3-6% (#5981's restore check)."""
+    """`block` behind one read of `flush`, twice the cache, in both graphs.
+    When a leaf streams many bytes, the block after it can run a few to a
+    dozen-odd us slower than alone, cause undetermined, and the difference
+    lands on the leaf; this read removes that term. Its trigger, bytes read
+    past the cache, is a conservative one, not a cause. A leaf of less traffic
+    reads about 4% high so, a routed MoE 3-6% (#5981's restore check)."""
 
     def restored():
         flush.max()
