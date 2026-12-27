@@ -359,8 +359,8 @@ class Module:
     every row; `merged` that a `moe`'s experts are sharded over that group
     too; `backends` the attention backends SGLang runs a `latent_attention`'s
     batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference; `kernels` those an eager step launches in turn, a floor
-    each. An unclassified module's `name` says what it is.
+    deterministic inference. An unclassified module's `name` says what it is.
+    `kernels` counts those an eager step launches in turn, each a launch floor.
     """
 
     name: str

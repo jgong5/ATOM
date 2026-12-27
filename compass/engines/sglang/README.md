@@ -133,8 +133,8 @@ output's length, which the scheduler and the client set, is simulated.
 LongRoPE's rotary embedding costs a launch floor a kernel, or one if torch-compiled.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
-on one MI308X, 32 decodes at 8k context take 0.0077 s where SGLang takes 0.1104 s, and
-an 8k prefill 0.714 s where it takes 2.697 s. Most of the gap is SGLang's attention
+on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and
+an 8k prefill 0.715 s where it takes 2.697 s. Most of the gap is SGLang's attention
 kernels, which run far below the roofline's rates.
 
 On aiter SGLang also runs MLA work that it could skip:
