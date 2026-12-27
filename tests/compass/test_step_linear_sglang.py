@@ -5,6 +5,7 @@
 work groups over the card, and one decode vector for graphs of every size and none."""
 
 import copy
+import tempfile
 from statistics import NormalDist
 
 import numpy as np
@@ -152,6 +153,10 @@ def test_a_returning_group_holds_its_die_and_its_place():
     # again, where the last group doubles both rests, the first with 60% of its own left.
     pair = {"load": [0], "rest": [[10000, 20000, 20000]], "die_s": 0.5, "place_s": 3}
     assert _walk([0, *long[1:]], **pair) == pytest.approx(4000 + 12000 + 4000)
+    # The place the engine's sixth group holds on the first unit is free as the eleventh
+    # comes, to a rounding: the eleventh's load runs there after the first's.
+    tie = {"load": [30 * US], "rest": [[US] * 3], "die_s": 0.1 * US, "place_s": 2 * US}
+    assert _walk([0, *[-1] * 9, 0], **tie) == pytest.approx(61 * US)
 
 
 def test_a_prompts_groups_read_their_tiles():
@@ -160,9 +165,12 @@ def test_a_prompts_groups_read_their_tiles():
     # tiles of keys, one by pixel, and the last, of one row, 4 by pixel.
     short = 8.037 + 1.983 + 64 * 0.06326 + 8.74 + 1.069
     assert one.prompt_s(((64, 0),), 16) == pytest.approx(short * US)
+    assert one.prompt_s(((128, 0),), 1) == pytest.approx(short * US)
     full = 8.037 + 2.233 + 128 * 0.07904 + 3 * 9.42 + 1.697
     last = 8.037 + 2.233 + 0.07904 + 4 * (9.42 + 1.697)
     assert one.prompt_s(((129, 256),), 1) == pytest.approx(max(full, last) * US)
+    # One cached token less: 3 for the last, and the first row of tile 0 fills its second.
+    assert one.prompt_s(((129, 255),), 1) == pytest.approx(full * US)
     # An engine's group takes one of the 16 quantiles of the spread, its next the next.
     # The sixth joins the first, and ends last.
     late = [1.17 * NormalDist().inv_cdf((i + 0.5) / 16) for i in range(16)]
@@ -171,6 +179,10 @@ def test_a_prompts_groups_read_their_tiles():
     first, sixth = [group + s for s in late], [group + s for s in late[5:] + late[:5]]
     ends = [(1 - 0.591) * a / 0.799 + b for a, b in zip(first, sixth)]
     assert law.prompt_s(((64, 0),), 96) == pytest.approx((8.037 + max(ends)) * US)
+    # Here the first returns, in a time without the spread.
+    sixth = 8.037 + 2.233 + 0.07904 + 8 * (9.42 + 1.697) + late[15]
+    mixed = law.prompt_s(((1, 0), (129, 0), (1, 1000)), 16)
+    assert mixed == pytest.approx((sixth + (1 - 0.591) * 0.572 / 0.799) * US)
 
 
 @pytest.mark.parametrize(
@@ -198,6 +210,16 @@ def test_recorded_decode_launches_at_each_register_count(registers, alone, turns
     assert law.decode_s(tuple(long), 8) == pytest.approx(alone * US, rel=0.05)
     long[4] = long[20] = 2048
     assert law.decode_s(tuple(long), 8) == pytest.approx(turns * US, rel=0.05)
+
+
+def test_a_decodes_groups_take_their_costs_and_their_order():
+    # One group works, its load three times as long, beside a row's own second and the
+    # reduce kernel's.
+    alone = _attention(factor=[3] * 6, row=US).decode_s((1,), 1)
+    assert alone == pytest.approx((5.107 + 1 + 0.1 + 3 * 3.653 + 4.420) * US)
+    # From a walk that starts, loads and ends one group at a time and skips none.
+    many = _attention().decode_s((4300, 1, 5800, 1, 1), 8)
+    assert many == pytest.approx(54.513662 * US)
 
 
 def test_the_reduce_kernel_takes_the_longest_row_or_all_rows():
@@ -264,6 +286,7 @@ def test_one_decode_vector_serves_every_graph_size_and_none(law):
     # a step has its own.
     price, source = _price(law, _decode(ROWS, 8))
     counts = Operators(OPERATORS).decode_counts(_decode(ROWS + [1] * 3).decode)
+    assert counts[2] == 2 * _attention().decode_s((*ROWS, 1, 1, 1), 8)
     assert price == pytest.approx(np.dot(list(DECODE.values()), counts), rel=1e-6)
     assert source == SOURCE and price != _price(law, _decode(ROWS))[0]
     assert price == _price(law, _decode(ROWS + [1] * 3, 8))[0]
@@ -301,7 +324,7 @@ def test_steps_on_both_sides_of_vllms_context_bound_stay_in_one_vector(law):
     assert found == {"decode": [(1, pytest.approx(_price(made, past)[0]))]}
 
 
-def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch):
+def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch, tmp_path):
     short = copy.deepcopy(law)
     short["operators"]["products_s"] = short["operators"]["products_s"][:7]
     with pytest.raises(CostRefused, match="8 rows"):
@@ -310,7 +333,22 @@ def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch):
         Operators({**OPERATORS, "attention_kernels": ["another"]})
     with pytest.raises(ValueError, match="attention_timed"):
         Operators({**OPERATORS, "attention_timed": Operators.TIMED})
-    monkeypatch.setenv("PATH", "")
+    with pytest.raises(ValueError, match="a card of"):
+        Operators({**OPERATORS, "units": 6})
+    for kernel, cost, match in (
+        ("prompt", {"tiles": {}}, "lacks a cost"),
+        ("prompt", {"spread": -US}, "spread is"),
+        ("decode", {"row": float("nan")}, "decode is"),
+        ("decode", {"tokens": [1, 65, 193, 129, 256]}, "load and rest has no time"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            _attention(kernel, **cost)
+    # No compiler, one that writes nothing, and no directory to write in.
+    (tmp_path / "cc").write_text("#!/bin/sh\n")
+    (tmp_path / "cc").chmod(0o755)
     attention_walk._built.cache_clear()
-    with pytest.raises(ValueError, match="the C compiler cc builds"):
-        StepLinearLaw(law)
+    for path, made in ("", None), (tmp_path, None), (tmp_path, f"{tmp_path}/none"):
+        monkeypatch.setenv("PATH", str(path))
+        monkeypatch.setattr(tempfile, "tempdir", made)
+        with pytest.raises(ValueError, match="the C compiler cc builds"):
+            StepLinearLaw(law)

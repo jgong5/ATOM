@@ -1291,8 +1291,8 @@ and 637 in 24, which no sum of contexts gives.
 
 The queue needs no layer of its own. `Operators` already states the card's dies, engines and
 units and gives a step's seconds. It gains the names of the kernels its costs are for. One walk
-places either kernel's groups on the card, `attention_walk.c`, built by `cc` at first use,
-since Python walks a decode for longer than the card runs it. Each kernel has a function that
+places either kernel's groups on the card, `attention_walk.c`, built by `cc` when the law
+loads, since Python walks a decode for longer than the card runs it. Each kernel has a function that
 makes its groups and their costs.
 
 Groups go to the engines in turn, and a die starts its own in order. A group takes its engine's

@@ -149,7 +149,7 @@ static void end_rest(Walk *w, int unit) {
 }
 
 static void give_back(Unit *u, double at) {
-    while (u->held && u->until[0] <= at) {
+    while (u->held && u->until[0] <= at + TOGETHER) {
         for (int i = 1; i < u->held; i++) u->until[i - 1] = u->until[i];
         u->held--;
     }

@@ -40,18 +40,18 @@ KEPT = 1024
 def _built():
     """`attention_walk.c`'s `walk`, compiled once a process."""
     source = Path(__file__).with_name("attention_walk.c")
-    with tempfile.TemporaryDirectory() as made:
-        library = f"{made}/attention_walk.so"
-        command = ["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC"]
-        command += [str(source), "-o", library, "-lm"]
-        try:
+    command = ["cc", "-O2", "-ffp-contract=off", "-shared", "-fPIC", str(source)]
+    try:
+        with tempfile.TemporaryDirectory() as made:
+            library = f"{made}/attention_walk.so"
+            command += ["-o", library, "-lm"]
             subprocess.run(command, check=True, capture_output=True, text=True)
-        except (OSError, subprocess.CalledProcessError) as error:
-            raise ValueError(
-                f"SGLang's attention is priced by {source.name}, which the C compiler "
-                f"cc builds, and it failed: {getattr(error, 'stderr', None) or error}"
-            ) from error
-        walk = ctypes.CDLL(library).walk
+            walk = ctypes.CDLL(library).walk
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise ValueError(
+            f"SGLang's attention is priced by {source.name}, which the C compiler "
+            f"cc builds, and it failed: {getattr(error, 'stderr', None) or error}"
+        ) from error
     floats = np.ctypeslib.ndpointer(np.float64, flags="C_CONTIGUOUS")
     kinds = np.ctypeslib.ndpointer(np.int32, flags="C_CONTIGUOUS")
     numbers = [ctypes.c_int] * 3 + [ctypes.c_double] * 2
