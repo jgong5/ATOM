@@ -444,6 +444,12 @@ def test_a_server_the_adapter_does_not_hook_is_refused(monkeypatch, flag, rust, 
         kv.serve_side({}, NS(**flag, kv_transfer_config=None, kv_offloading_size=None))
 
 
+def test_a_server_with_development_routes_is_refused(monkeypatch):
+    monkeypatch.setattr(sys.modules["vllm.envs"], "VLLM_SERVER_DEV_MODE", True)
+    with pytest.raises(ValueError, match="^VLLM_SERVER_DEV_MODE is on: "):
+        kv.serve_side({}, NS(kv_transfer_config=None, kv_offloading_size=None))
+
+
 def test_a_server_with_no_notice_address_is_refused():
     run = _run()
     del run[kv.ADDRESS]
@@ -550,7 +556,7 @@ def vllm(monkeypatch):
             MoRIIOMode=Mode, get_moriio_mode=lambda config: Mode[config.mode]
         ),
         "vllm.distributed.kv_transfer.kv_connector.factory": factory,
-        "vllm.envs": NS(VLLM_USE_RUST_FRONTEND=False),
+        "vllm.envs": NS(VLLM_SERVER_DEV_MODE=False, VLLM_USE_RUST_FRONTEND=False),
         "vllm.v1.outputs": NS(
             KVConnectorOutput=lambda finished_sending: NS(**locals())
         ),
