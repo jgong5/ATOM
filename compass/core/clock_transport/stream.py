@@ -4,7 +4,9 @@
 ``serve(authority, "tcp://host:port")`` listens there; port 0 binds a free one,
 and the result's ``endpoint`` names the port it got. Each accepted connection
 gets a reader thread. Its first frame binds it to an LP through the serve side,
-which answers with what the LP starts from, or a refusal. After that, the reader
+which answers with what the LP starts from, or a refusal; or it is a notice of a
+lost request (`wire.LOST`), which `lost` sends, answered with the refusal that
+ends the run (`service`). After a bind, the reader
 serves each request frame itself (`service`), and whichever thread serves a
 request writes each reply it makes straight onto its LP's socket: no thread
 stands between a socket and the serve side. A reply is a few hundred bytes and
@@ -37,8 +39,10 @@ import selectors
 import socket
 import threading
 
+from compass.core.clock import ClockAbort
+
 from .service import _Connection, _HereConnection, _refusal, _reply, _Server
-from .wire import JOINED, MalformedMessage, encode
+from .wire import JOINED, LOST, MalformedMessage, encode
 
 logger = logging.getLogger("compass")
 
@@ -134,7 +138,9 @@ class _StreamServer:
     def _take(self, sock: socket.socket, incoming: _Incoming, frame: bytes) -> None:
         """Serve `frame`, the next one `sock` sent: its first binds it."""
         try:
-            if incoming.slot is None:
+            if incoming.slot is None and (answer := self._server.lost(frame)):
+                sock.sendall(_framed(answer))
+            elif incoming.slot is None:
                 # Bound and answered under the serve side's lock, so no reply
                 # reaches the socket before the bind's.
                 with self._server._lock:
@@ -328,6 +334,27 @@ def connect(lp, endpoint: str, member: str | None = None) -> _StreamConnection:
     """`lp`'s connection, or its `member`'s, to the authority served at
     ``tcp://host:port``."""
     return _StreamConnection(_Remote(*_address(endpoint)), lp, member)
+
+
+def lost(endpoint: str, lp, seq: int, why: str, channel: str | None = None) -> str:
+    """Tell the authority served at ``tcp://host:port`` that `lp`'s send `seq`
+    on `channel`, by default its ``http`` channels, cannot reach its receiver,
+    the send having failed with no response, `why` (`wire.LOST`): the run ends
+    on it. The reason it ended on, this notice's or an earlier end's; a notice it
+    refuses raises."""
+    with (
+        socket.create_connection(_address(endpoint)) as sock,
+        sock.makefile("rwb") as stream,
+    ):
+        _send(stream, encode((LOST, lp, seq, why, channel)))
+        frame = _receive(stream)
+    if frame is None:
+        raise MalformedMessage("the clock closed the connection with no reply")
+    try:
+        _reply(frame)
+    except ClockAbort as ended:
+        return ended.reason
+    raise MalformedMessage(f"a notice is answered with a refusal, not {frame!r}")
 
 
 def _address(endpoint: str) -> tuple[str, int]:

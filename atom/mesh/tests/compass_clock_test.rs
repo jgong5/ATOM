@@ -158,3 +158,15 @@ async fn python_authority_releases_a_message_to_the_router() {
     clock.send("router->traffic:stream", grant.released[0].arrival + 0.25);
     assert_eq!(clock.next_event(INF, INF).await.unwrap().time, INF);
 }
+
+/// Run by `tests/compass/test_mesh_clock_client.py`, which serves the Python
+/// authority with LPs `traffic` and `router`, logs one request from `traffic`
+/// that never reaches the router, and, once the router LP is released it, tells
+/// the clock its client's send failed. The router LP ends the run on the
+/// clock's refusal, exiting 1: this test never returns.
+#[tokio::test]
+#[ignore = "needs the Python authority; run by tests/compass/test_mesh_clock_client.py"]
+async fn python_authority_ends_the_router_s_wait_for_a_lost_request() {
+    mesh::compass_router::start();
+    std::future::pending::<()>().await
+}
