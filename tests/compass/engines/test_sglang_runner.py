@@ -823,6 +823,7 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
 
 def _two_attentions():
     layer = nn.Module()
+    layer.dispatch_attn_forward_method = None
     layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
     layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
     return layer
