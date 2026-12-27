@@ -196,7 +196,7 @@ def _install() -> None:
     around(CONTROLLER_INIT, _lp(run, _controller, _controller_wired))
     replace(
         MANAGERS + "data_parallel_controller.DataParallelController.event_loop",
-        functools.partial(_gives_reason, _controller_loop),
+        _controller_loop,
     )
     if topology.load_aware(run):
         replace(LOADS + "ZmqLoadSnapshotWriter.__init__", _load_writer)
@@ -743,6 +743,9 @@ def _controller_loop(self) -> None:
                 break
             self._request_dispatcher(recv_req)
     threading.Event().wait()
+
+
+_controller_loop = functools.partial(_gives_reason, _controller_loop)
 
 
 def _recv(socket, flags: int = 0) -> bytes:
