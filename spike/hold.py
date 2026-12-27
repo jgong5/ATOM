@@ -134,10 +134,10 @@ def show(old, new):
         given, prompt = np.array([mid(took[s]) for s in size]), np.array([r["launch_ms"] < 2 for r in used])
         print(f"## {load} serve: {len(used)} steps, {len(rows) - len(used)} left out for a stop, {sum(prompt)} launched within 2 ms, contexts to {max(max(r['contexts']) for r in used)}")
         price = {"here": [chain(r["contexts"], s) + np.dot(rest(r["contexts"], s), b) for r, s in zip(used, size)], "#6143's costs": [before(r["contexts"], s) for r, s in zip(used, size)]}
-        for name, p in price.items():
-            e = (given + np.array(p) * d.LAYERS / 1e3) / ms - 1
+        errors = {name: (given + np.array(p) * d.LAYERS / 1e3) / ms - 1 for name, p in price.items()}
+        for name, e in errors.items():
             print(f"  {name}, all:", d.off(e), "| launched within 2 ms:", d.off(e[prompt]))
-            for i in sorted(np.flatnonzero(prompt), key=lambda i: -abs(e[i]))[:3]: print(f"    {len(used[i]['contexts'])} rows, longest {max(used[i]['contexts'])}: read {ms[i]:.2f} ms, {e[i] * 100:+.1f}%")
+            for i in sorted(np.flatnonzero(prompt), key=lambda i: -abs(e[i]))[:3]: print(f"    {len(used[i]['contexts'])} rows, longest {max(used[i]['contexts'])}: read {ms[i]:.2f} ms,", *(f"{k} {v[i] * 100:+.1f}%" for k, v in errors.items()))
 
 
 if __name__ == "__main__":
