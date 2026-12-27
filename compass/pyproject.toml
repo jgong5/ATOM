@@ -29,9 +29,9 @@ where = [".."]
 include = ["compass", "compass.*"]
 
 # The device and network files sit in directories that are not packages;
-# parity compiles blocked.cpp at run time.
+# parity compiles blocked.cpp at run time, and a step law attention_walk.c.
 [tool.setuptools.package-data]
-compass = ["**/*.json", "tools/parity/blocked.cpp"]
+compass = ["**/*.json", "tools/parity/blocked.cpp", "pricing/step/attention_walk.c"]
 
 # vLLM loads Compass through its plugin groups (compass/engines/vllm/README.md).
 [project.entry-points."vllm.general_plugins"]
