@@ -677,8 +677,9 @@ def main(argv=None) -> None:
         "attention_kernels": [*attention_walk.KERNELS],
         "attention_timed": attention_walk.TIMED,
     }
+    # AITER keeps 4,096 of the shapes it looked up, so a launch looks its products up again
     serve_record.time_operators(
-        args, config, key, attention, linear, 0, ahead, stated, PASSES
+        args, config, key, attention, linear, 0, reader(8), stated, PASSES
     )
 
 
