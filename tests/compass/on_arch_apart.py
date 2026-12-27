@@ -36,15 +36,15 @@ def handed_on(test, arch: str) -> bool:
             "-m",
             "pytest",
         ]
-        + ["-q", "-rfEs", "-p", "no:cacheprovider", target],
-        env={**os.environ, DECLARED: "1"},
+        + ["-q", "-rfEs", "-p", "no:cacheprovider", "--color=no", target],
+        env={**os.environ, DECLARED: "1", "PYTEST_ADDOPTS": ""},
         capture_output=True,
         text=True,
         timeout=900,
         check=False,
     )
     said = f"exit {done.returncode}\n{done.stdout}{done.stderr}"
-    # pytest's closing count, as in "2 passed, 1 warning in 0.03s".
-    ran = re.search(r"^\d+ passed(?!.*skipped).* in [\d.]+s", done.stdout, re.MULTILINE)
-    assert done.returncode == 0 and ran, said
+    # The last is pytest's closing count; a test may print a line like it.
+    counts = re.findall(r"^\d+ .* in [\d.]+s", done.stdout, re.MULTILINE)
+    assert done.returncode == 0 and counts and "skipped" not in counts[-1], said
     return True
