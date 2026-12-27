@@ -26,6 +26,8 @@ A message is a tuple, one of these shapes:
 * ``(kind, t, log, t_daemon, steps, ahead, rounds, promises, floor)`` -- a
   request that also states a send floor (`ClockAuthority.on_request`'s
   `floor`), its `promises` ``[]`` when it promises none;
+* ``("FAILED", reason)`` -- a bound LP's process ends on an error, `reason`, and
+  the run ends with it; it gets no reply, and is always a binary frame (`pack`);
 * ``("GRANT", G, released)`` -- the reply, `released` being
   ``{channel: [(seq, arrival)]}`` and, when it has them, its ``ceiling``,
   ``wide`` and ``horizon``, and ``stopped`` for a stop's ``+inf`` grant
@@ -73,6 +75,7 @@ from compass.core.clock import (
 
 BIND, JOINED, GRANT, REFUSED = "BIND", "JOINED", "GRANT", "REFUSED"
 REQUESTS = (TAR, NER, PARK, REPORT, PROMISE)
+FAILED = "FAILED"
 UNBOUNDED = {math.inf: "+inf", -math.inf: "-inf"}
 BOUNDS = {name: value for value, name in UNBOUNDED.items()}
 #: What a refusal can raise at the requester, most specific first.
@@ -97,7 +100,7 @@ def encode(message: tuple) -> bytes:
 
 
 def pack(message: tuple) -> bytes:
-    """The binary frame for `message`, a bind, a request or a grant."""
+    """The binary frame for `message`, a bind, a request, a grant or a failure."""
     try:
         return _PACK[message[0]](message)
     except (AttributeError, LookupError, TypeError, ValueError) as fault:
@@ -416,10 +419,12 @@ _PACK = {
     BIND: lambda message: marshal.dumps(_bind_packed(*message)),
     GRANT: lambda message: marshal.dumps(_grant_packed(*message)),
     **dict.fromkeys(REQUESTS, marshal.dumps),
+    FAILED: marshal.dumps,
 }
 
 _UNPACK = {
     BIND: _bind_unpacked,
     GRANT: _grant_unpacked,
     **dict.fromkeys(REQUESTS, _request_unpacked),
+    FAILED: lambda _, reason: (FAILED, str(reason)),
 }

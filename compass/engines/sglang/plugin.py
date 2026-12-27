@@ -144,6 +144,10 @@ def _install() -> None:
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
     )
+    around(MANAGERS + "scheduler.Scheduler.run_event_loop", _gives_reason)
+    around(
+        MANAGERS + "detokenizer_manager.DetokenizerManager.event_loop", _gives_reason
+    )
     around(
         MANAGERS + "scheduler.Scheduler.__init__",
         _lp(run, _scheduler, functools.partial(_scheduler_wired, run)),
@@ -192,7 +196,7 @@ def _install() -> None:
     around(CONTROLLER_INIT, _lp(run, _controller, _controller_wired))
     replace(
         MANAGERS + "data_parallel_controller.DataParallelController.event_loop",
-        _controller_loop,
+        functools.partial(_gives_reason, _controller_loop),
     )
     if topology.load_aware(run):
         replace(LOADS + "ZmqLoadSnapshotWriter.__init__", _load_writer)
@@ -708,6 +712,17 @@ def _poll_loads(self) -> None:
             raise RuntimeError(
                 f"DP rank {r}'s load does not read back from {self._shm_path}"
             )
+
+
+def _gives_reason(loop, self) -> None:
+    """A manager's event `loop`, an error in it told to the clock before it leaves:
+    SGLang's process entry then kills the server, and with it this process."""
+    try:
+        loop(self)
+    except Exception as error:
+        if rt := clock.installed():  # none past TP rank 0
+            rt.fail(error)
+        raise
 
 
 def _controller_loop(self) -> None:

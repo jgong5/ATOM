@@ -47,6 +47,13 @@ processes, with an error naming every such target. An error in the adapter's
 `general` entry, such as an invalid run file, ends the server the same way, with
 its traceback; SGLang alone would log it and serve on without the hooks.
 
+A run can also refuse midway, such as where a prefill has no price. The process
+that refuses tells the clock why before SGLang kills its server, and every other
+process of the run, the authority and the traffic client among them, ends on
+`ClockAbort: <LP> ended the run: <error>`, such as `scheduler-D ended the run:
+RuntimeError: ...`. The refused server's log has the traceback. A server that ends
+without an error leaves `<LP> closed its connection`.
+
 A DP run dispatches by the run file's `load_balance_method`: `round_robin`,
 SGLang's default except on a prefill server, or `total_requests` or
 `total_tokens`, which pick a rank from the loads the schedulers publish. A server
