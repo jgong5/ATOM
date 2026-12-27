@@ -1,0 +1,222 @@
+{
+ "name": "dsv41_cal2",
+ "model": "aiperf start order (compass_harness.aiperf_start, #752)",
+ "fitted_by": "aps_fit.py --miss-feats mb,convmb --miss-yield --boot 100 --seed 752",
+ "fit_tool_sha256": "6538dd75652f0efdd1cb6ead150e17e57aeb89a005794ec2ebb8f9d0e8ead663",
+ "fitted_on": [
+  "rec/hi_c307_900.json.gz:rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz",
+  "rec/hi_c256_900.json.gz:rec/conv_0cbd76697baed777abb301c412108ebb.json.gz",
+  "rec/caladdps_c307_900.json.gz:rec/conv_b5d3fba4b19e55a0f7bee01ec39da9af.json.gz",
+  "rec/cal_b48.json.gz:rec/conv_dd6ddcb3d2146c443b10ef107f695ccb.json.gz",
+  "rec/cal_pb64.json.gz:rec/conv_2c99e3497523c4611e5be2f53c177f12.json.gz"
+ ],
+ "inputs_sha256": {
+  "rec/hi_c307_900.json.gz": "1d92ff37f4acf4711df388211cada6aa4e801c7a0410c117f3527e383291d9f1",
+  "rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz": "bf79d107a2e82f4909759fed97b547b741f60c0d3fb6553797e1eda9d1b6c6fe",
+  "rec/hi_c256_900.json.gz": "2704b116d34c70895d286ca646b4055b716602435ad2b6ee081aa9c7c75e1755",
+  "rec/conv_0cbd76697baed777abb301c412108ebb.json.gz": "eff871efa39e4475e960c57cd7221fc385d9ed66c223e0265f5aac92d90c98cd",
+  "rec/caladdps_c307_900.json.gz": "9d1cf6baa394ae75876226718f69abbd6fbc78f9165b783898d1127603ae3ade",
+  "rec/conv_b5d3fba4b19e55a0f7bee01ec39da9af.json.gz": "54b909bcae02695bb4ac20d6a7330e2a16b62e7d2eea070e0b467c60b0f0d58c",
+  "rec/cal_b48.json.gz": "02923b59e2d3e934c13ba92db62bf7375b0b7b7c34ce9976a6bf41763fa3cd7a",
+  "rec/conv_dd6ddcb3d2146c443b10ef107f695ccb.json.gz": "bd443b497ad7f74e39627ab92c5b6ebb0a729677fc78abe279a6e193931949b7",
+  "rec/cal_pb64.json.gz": "e90e12f29c2354ada248a5afc6738dee358e1ed1668800b10b6cc04f1a376812",
+  "rec/conv_2c99e3497523c4611e5be2f53c177f12.json.gz": "1ef9438ebbe984ff46798588781906e490fc69c7ff276a35c18ca50900ffe5d7"
+ },
+ "cal_only": true,
+ "units": "seconds; MB = 1e6 bytes: the request body (b), the conversation as serialized in the aiperf memory map (convmb)",
+ "miss_yield": true,
+ "gap_s": 3.3646829556983384e-05,
+ "release_gap_s": 0.0001239514724264706,
+ "release_bursts_s_n": [
+  [
+   0.025351154,
+   201
+  ],
+  [
+   0.011527793,
+   150
+  ],
+  [
+   0.030550654,
+   193
+  ]
+ ],
+ "post_s_per_mb": 0.00246286289348517,
+ "cost": {
+  "root/hit": {
+   "a_s": -0.0002630914123868715,
+   "b_s_per_mb": 0.0003426412086507817
+  },
+  "root/miss": {
+   "a_s": 1.9248904758451464e-05,
+   "b_s_per_mb": 0.006999089870664629,
+   "convmb_s": 0.001757226365281878
+  },
+  "fa/hit": {
+   "a_s": 0.00010619406433543483,
+   "b_s_per_mb": 0.0006126894876328967
+  },
+  "fa/miss": {
+   "a_s": -6.370120022826986e-05,
+   "b_s_per_mb": 0.0028035545981514778,
+   "convmb_s": 0.0015775026051853382
+  },
+  "other/hit": {
+   "a_s": 0.00040846523803591785,
+   "b_s_per_mb": 0.0003441803150324965
+  },
+  "other/miss": {
+   "a_s": 0.0013548123434266163,
+   "b_s_per_mb": 3.058211226425287e-05,
+   "convmb_s": 0.0024177665050328584
+  }
+ },
+ "ci90": {
+  "post_s_per_mb": [
+   0.0025243540710926677,
+   0.003914170046561825
+  ],
+  "root/hit": {
+   "a_s": [
+    -0.00045306455953904453,
+    -0.00013826386761064908
+   ],
+   "b_s_per_mb": [
+    0.00018823526319186783,
+    0.0005242174190804895
+   ]
+  },
+  "root/miss": {
+   "a_s": [
+    -0.0003890506760307009,
+    0.005689791350774338
+   ],
+   "b_s_per_mb": [
+    -0.0004105409094813606,
+    0.012622548705193819
+   ],
+   "convmb_s": [
+    0.0013744593928946558,
+    0.00197001659066213
+   ]
+  },
+  "fa/hit": {
+   "a_s": [
+    -0.00017066563810991226,
+    0.0003769457785886342
+   ],
+   "b_s_per_mb": [
+    0.00046272266328695964,
+    0.0007563675715946856
+   ]
+  },
+  "fa/miss": {
+   "a_s": [
+    -0.0019459556737643352,
+    0.0011099624851052333
+   ],
+   "b_s_per_mb": [
+    0.001104641244384895,
+    0.003348326232095449
+   ],
+   "convmb_s": [
+    0.001501970014740094,
+    0.0015895243082802923
+   ]
+  },
+  "other/hit": {
+   "a_s": [
+    0.00032326262540347916,
+    0.0005328248696975541
+   ],
+   "b_s_per_mb": [
+    -6.093360485349512e-05,
+    0.0006515899471511208
+   ]
+  },
+  "other/miss": {
+   "a_s": [
+    0.00024721587376370804,
+    0.0010424752267984296
+   ],
+   "b_s_per_mb": [
+    -0.0011396449706059992,
+    0.002091226382186299
+   ],
+   "convmb_s": [
+    0.0009309602501656701,
+    0.0025253544372434524
+   ]
+  },
+  "gap_s": [
+   3.258240209671971e-05,
+   3.476723165370318e-05
+  ],
+  "release_gap_s": [
+   9.662023952095809e-05,
+   0.0001472784701873935
+  ]
+ },
+ "n": 37156,
+ "n_by_class": {
+  "root/hit": 15279,
+  "root/miss": 1419,
+  "fa/hit": 1756,
+  "fa/miss": 2882,
+  "other/hit": 10917,
+  "other/miss": 4903
+ },
+ "rmse_s": 0.005554858938331421,
+ "per_record": {
+  "rec/hi_c307_900.json.gz:rec/conv_41aac45c6fc96bfbe81ae15a4461ddac.json.gz": {
+   "warmup": {
+    "n": 3401,
+    "rmse_s": 0.009441873352366587,
+    "mean_err_s": 0.0008413732865779272
+   },
+   "profiling": {
+    "n": 10208,
+    "rmse_s": 0.0017397146560024202,
+    "mean_err_s": 9.00099797626666e-05
+   }
+  },
+  "rec/hi_c256_900.json.gz:rec/conv_0cbd76697baed777abb301c412108ebb.json.gz": {
+   "warmup": {
+    "n": 806,
+    "rmse_s": 0.01419995870803618,
+    "mean_err_s": -1.7500437361435778e-06
+   },
+   "profiling": {
+    "n": 8752,
+    "rmse_s": 0.00276694571052896,
+    "mean_err_s": 0.00011806978538428011
+   }
+  },
+  "rec/caladdps_c307_900.json.gz:rec/conv_b5d3fba4b19e55a0f7bee01ec39da9af.json.gz": {
+   "warmup": {
+    "n": 3414,
+    "rmse_s": 0.012539789982364049,
+    "mean_err_s": -0.002586357184942314
+   },
+   "profiling": {
+    "n": 10223,
+    "rmse_s": 0.0018684669038742214,
+    "mean_err_s": -0.00012495675641811
+   }
+  },
+  "rec/cal_b48.json.gz:rec/conv_dd6ddcb3d2146c443b10ef107f695ccb.json.gz": {
+   "profiling": {
+    "n": 96,
+    "rmse_s": 0.004230814066024795,
+    "mean_err_s": -0.0020632108104731506
+   }
+  },
+  "rec/cal_pb64.json.gz:rec/conv_2c99e3497523c4611e5be2f53c177f12.json.gz": {
+   "profiling": {
+    "n": 256,
+    "rmse_s": 0.0058086693852146916,
+    "mean_err_s": -0.002379512087519872
+   }
+  }
+ }
+}

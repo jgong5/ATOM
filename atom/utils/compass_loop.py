@@ -877,6 +877,26 @@ GENERATION_PATHS = frozenset(
 )
 
 
+#: How much a body's intake weighs in the order of the turns, as a factor on
+#: ``per_byte_s``; unset or empty, 1. The term is the loop's CPU a byte; on the
+#: wall a real loop shares its interpreter with the tokenizer's threads (it runs
+#: about half of a warm burst), so a body is in later than its CPU says and the
+#: larger ones fall back further. Orders the turns only; the charge is the term's.
+TURN_WEIGHT_ENV = "COMPASS_HTTP_TURN_SIZE_WEIGHT"
+
+
+def turn_size_weight() -> float:
+    """`TURN_WEIGHT_ENV`'s factor, a finite number >= 0; 1 with none."""
+    raw = os.environ.get(TURN_WEIGHT_ENV) or "1"
+    try:
+        w = float(raw)
+    except ValueError:
+        w = math.nan
+    if not (math.isfinite(w) and w >= 0):
+        raise ValueError(f"{TURN_WEIGHT_ENV}={raw!r} is no factor >= 0")
+    return w
+
+
 class HttpChannel:
     """ASGI middleware: the frontend's inline receive of HTTP requests.
 
@@ -985,6 +1005,7 @@ class HttpChannel:
         self.intake, self.hull = http_intake(), http_intake_hull()
         self.extrap, self.extrapolated = http_intake_extrap(), intake_extrapolated
         self.relay, self.per_event = relay(), http_stream()
+        self.size_weight = turn_size_weight()
         self.intake_end = -math.inf  # the LP time the last intake ended
         # http seq -> its hang-up, for each stamped request the app is serving
         self.hangups: dict[int, asyncio.Event] = {}
@@ -1127,7 +1148,8 @@ class HttpChannel:
         else:
             fixed, per_byte, _ = self.intake or (0.0, 0.0, 0.0)
             nbytes = sum(len(m.get("body", b"")) for m in reading.result())
-            ready.set_result(arrival + service + fixed + per_byte * (nbytes + jitter))
+            slope = self.size_weight * per_byte
+            ready.set_result(arrival + service + fixed + slope * (nbytes + jitter))
 
 
 #: ``0`` states no send floor (`CompassEventLoop.send_floor`).

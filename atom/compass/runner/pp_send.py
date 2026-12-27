@@ -410,6 +410,12 @@ class StageSends:
         self.slot_free = [-math.inf] * SLOTS  # each slot's release, device side
         self.acks = 0  # the acks read
         self.aux_in = -math.inf  # the rest of the input last received
+        # `host_rest.HOST_REST` (None: unset): when the last forward left, whether it gave output, and on the head what the
+        # scheduler's own calls took since.
+        self.rest = None
+        self.left = -math.inf
+        self.gave = False
+        self.asked = 0.0
         # EVENT_SYNC: this stage's sends' and releases' interprocess events.
         self.cadence = None
         if self.ipc and event_sync_on():
@@ -543,6 +549,12 @@ class StageSends:
         host and its first `IPC_LEAD` tensors' copy the device; the slot is
         freed at the forward's end, then the output is sent, its copy waiting
         for the input's rest as well as the device work."""
+        if self.rest is not None:
+            from atom.compass.kv.host_rest import Work, handed
+
+            work = handed(getattr(args[0], "connector_meta_output", None)) if self.rest.head else ()
+            args[0].compass_rest = Work(self.gave, self.rt.now - self.left, *work, asked=self.asked)
+            self.asked = 0.0
         if self.data_in:
             args[0].compass_pp_host, release = self._ipc_receive(args[0])
             args[0].compass_pp_release = release
@@ -570,7 +582,32 @@ class StageSends:
             self._ipc_send(max(t0 + ready_s, self.aux_in), parts)
             if post_s > 0:
                 self.rt.advance_to(self.rt.now + post_s)
+        if self.rest is not None:
+            self.left, self.gave = self.rt.now, bool(args[0].produces_output())
         return reply
+
+    def completions(self, recv_completion):
+        """`host_rest.HOST_REST` on the head: `recv_completion` such that each one taken keeps the head busy for the law's ``done_s``."""
+
+        def received(*args, **kwargs):
+            got = recv_completion(*args, **kwargs)
+            if got is not None and self.rt.in_run:
+                self.rt.advance_to(self.rt.now + self.rest.done["middle" if got[1] is None else "output"])
+            return got
+
+        return received
+
+    def scheduled(self, schedule):
+        """`host_rest.HOST_REST` on the head: `schedule`, its own clock time kept (`asked`)."""
+
+        def timed(*args, **kwargs):
+            t = self.rt.now
+            try:
+                return schedule(*args, **kwargs)
+            finally:
+                self.asked += self.rt.now - t
+
+        return timed
 
     def _hold_in(self) -> dict:
         """`HOLD`: what this forward's runner prices its reaps with: the two
@@ -698,6 +735,15 @@ def install(engine, spec) -> None:
     mgr.call_func = sends
     rt.holds_work = lambda: sends.pending is not None or engine.has_pending_kv_work()
     transport = getattr(engine, "pp_transport", None)
+    from atom.compass.kv import host_rest
+
+    if host_rest.host_rest_on():
+        if not sends.ipc:
+            raise ValueError(f"{host_rest.HOST_REST} prices the stages of {PP_IPC}=1: set both")
+        sends.rest = host_rest.load(engine.pp_rank, engine.pp_size)
+        if engine.pp_rank == 0:
+            transport.recv_completion = sends.completions(transport.recv_completion)
+            engine.scheduler.schedule = sends.scheduled(engine.scheduler.schedule)
     if engine.pp_rank > 0 and transport is not None:
         recv = _looks_again(rt, transport.recv_metadata)
         # A stage past the head of a pipeline only: on any other engine the

@@ -7,6 +7,7 @@ import asyncio
 from aiperf.timing.phase.runner import PhaseRunner
 from aiperf.timing.strategies.agentic_replay import AgenticReplayStrategy
 
+from compass_harness import aiperf_start
 from compass_harness.scheduler import ClockPacedLoopScheduler
 from compass_harness.timesource import ClockTimer
 
@@ -65,6 +66,14 @@ class CompassAgenticReplay(AgenticReplayStrategy):
             raise ValueError(
                 f"Compass does not pace these yet; turn them off: {', '.join(refused)}"
             )
+
+    async def execute_phase(self) -> None:
+        """Upstream's, with the phase start's dispatch one trigger under
+        ``COMPASS_HARNESS_AIPERF_START`` (`aiperf_start.phase_start`)."""
+        if not aiperf_start.enabled():
+            return await super().execute_phase()
+        with aiperf_start.triggered(aiperf_start.phase_start(self.config.phase)):
+            await super().execute_phase()
 
     def _arm_system_idle_watchdog(self, delay_seconds: float) -> None:
         """Upstream's idle recheck, on the Compass clock instead of ``loop.call_later``."""

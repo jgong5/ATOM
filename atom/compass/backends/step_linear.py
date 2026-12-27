@@ -300,6 +300,8 @@ PREFILL_EXTRA = (
     "uneven_rows",
     "seqs",
     "out",
+    "more_rows",
+    "many_rows",
     "peer_small",
     "peer_large",
     *KDA,
@@ -318,6 +320,10 @@ GRAPH_COLUMNS = ("graph_tokens", "graph_query_cached")
 #: (`peer_share`): below `PEER_SMALL` of them, and at or above it.
 PEER_SHARE = ("peer_small", "peer_large")
 PEER_SMALL = 0.25
+#: The prefill vector's columns over a step's further requests: the second and the third, and each one beyond. On
+#: MiniMax-M3.1's CAL records a stage's device takes 2.2 to 2.8 ms longer for each of the first two and 0.7 to 1.0 ms for each
+#: one beyond, at the same tokens, their squares and their contexts, and nothing more for a lone request that gives output.
+ROWS = ("more_rows", "many_rows")
 DECODE = ("step", "context", "graph_padding")
 #: The MoE columns a decode vector may add, over its step's real MoE tokens.
 MOE_COLUMNS = ("moe_tokens", "moe_experts")
@@ -623,13 +629,13 @@ def peer_tokens(view: BatchView) -> int | None:
 
 def hull_axes(features) -> tuple[int, ...]:
     """The positions in `features` of a vector's hull coordinates: all but the
-    intercept, first, and the `EAGER_DUMMY` and `PEER_SHARE` indicators, which
+    intercept, first, the `ROWS` and the `EAGER_DUMMY` and `PEER_SHARE` indicators, which
     a hull in their extra dimensions would only split into its 0 and 1 faces,
     at a cost qhull's facet count grows by."""
     return tuple(
         i
         for i, f in enumerate(features)
-        if i and f not in EAGER_DUMMY and f not in PEER_SHARE
+        if i and f not in EAGER_DUMMY and f not in PEER_SHARE and f not in ROWS
     )
 
 
@@ -934,6 +940,9 @@ class StepLinearBackend(CostBackend):
                     f"which its {what}prefill terms depend on",
                 )
             counts += tuple(by_output[f] for f in mine)
+            if rows := [f for f in ROWS if f in vector.features]:
+                more = max(0, len(prefill) - 1)
+                counts += tuple({"more_rows": min(more, 2), "many_rows": max(0, more - 2)}[f] for f in rows)
             if share := [f for f in PEER_SHARE if f in vector.features]:
                 got = dict(zip(PEER_SHARE, peer_share(batch_view)))
                 counts += tuple(got[f] for f in share)

@@ -45,7 +45,31 @@ bodies' sizes. Each is a draw per seed and rank, its phase, conversation and
 turn, log-normal with median ``INTAKE_JITTER_ENV`` bytes (by default
 `INTAKE_JITTER_BYTES`) and the spread `INTAKE_JITTER_SIGMA` of the real burst's
 send offsets. With no seed, or a median of 0, no request carries one and the
-frontend takes the exact intake order.
+frontend takes the exact intake order. A frontend under
+``COMPASS_HTTP_INTAKE_ORDER=send`` takes one instant's requests in seq order,
+its bodies and their jitters ordering nothing (`atom.utils.compass_loop`).
+
+With ``CLIENT_CREDIT_ENV`` set to ``s`` (``COMPASS_CLIENT_CREDIT_S=0.00046``,
+bench 3 E5, #752), aiperf's credit issue is serial: each request the hold
+stamps leaves ``s`` after the one before it, in seq order, and a later
+instant's requests queue behind an earlier instant's still issuing, so a
+burst's sends spread as the real client's do (0.46 ms a credit). Unset or 0,
+every request sent at one instant leaves at that instant.
+
+With ``aiperf_start.ENV`` set (``COMPASS_HARNESS_AIPERF_START=<params.json>``,
+#752), the hold stamps no request before its worker has reported its body's
+size, as behind an ingress, and prices aiperf's own start order
+(`compass_harness.aiperf_start`): one instant's sends leave in aiperf's issue
+order, those its timers fired first, in their order (`aiperf_start.ORIGIN`),
+then trigger by trigger (a phase start's dispatch, the return whose callback
+sent them, `aiperf_start.triggered`) in the seeded order above, each trigger's
+sends in their ranks' order, or under ``aiperf_start.ORDER_ENV`` in their credit
+numbers' (``COMPASS_HARNESS_ISSUE_ORDER=credit``); each a credit after the one before;
+each to a worker its sticky router would name; each worker serves its credits
+in turn before their sends start. A send arrives that long after its start
+plus the channel's lookahead, where its record, and TTFT, start; the seqs
+follow the arrivals. A cancel arrives no earlier than its request. Refused
+together with an ingress or ``CLIENT_CREDIT_ENV``, which price the same span.
 
 A run file that states an encoding ingress (``ingress``, `atom.compass.ingress`)
 puts it in front of the HTTP channel's receiver, and the traffic LP prices its
@@ -99,7 +123,7 @@ from atom.compass import ingress as compass_ingress
 from atom.compass import run as compass_run
 from atom.compass.clock import LpId
 from atom.utils.clock import DIAG_S, LPRuntime
-from compass_harness import ADDRESS_ENV
+from compass_harness import ADDRESS_ENV, aiperf_start
 from compass_harness.transport import addresses, credit_key
 
 # The single-engine run's two channels; a run file names its own (`from_env`).
@@ -113,6 +137,9 @@ PREFILL_URL_ENV = "COMPASS_HARNESS_PREFILL_URL"
 #: The seed of the order the requests sent at one instant are stamped in; unset
 #: or empty, they follow their ranks.
 SEND_ORDER_SEED_ENV = "COMPASS_HARNESS_SEND_ORDER_SEED"
+#: Seconds between two credits aiperf issues (`TrafficLP._stamp_sends`); unset
+#: or 0, none.
+CLIENT_CREDIT_ENV = "COMPASS_CLIENT_CREDIT_S"
 #: The median, in body bytes, of a seeded run's intake jitter (`TrafficLP.jitter`);
 #: unset or empty, `INTAKE_JITTER_BYTES`; 0, none.
 INTAKE_JITTER_ENV = "COMPASS_HARNESS_INTAKE_JITTER_BYTES"
@@ -142,6 +169,9 @@ class SendAfterCancel(RuntimeError):
 
 
 class TrafficLP:
+    #: aiperf's start order (`aiperf_start.StartModel`), or None: off.
+    start_model = None
+
     def __init__(
         self,
         rt: LPRuntime,
@@ -152,7 +182,13 @@ class TrafficLP:
         seed: str | None = None,
         jitter_median: float = INTAKE_JITTER_BYTES,
         ingress: compass_ingress.Ingress | None = None,
+        credit_s: float = 0.0,
+        start_model: aiperf_start.StartModel | None = None,
+        credit_order: bool = False,
     ) -> None:
+        # credit_s: seconds between two credits aiperf issues, 0 for none.
+        # start_model: aiperf's start order (`aiperf_start`), or None.
+        # credit_order: one trigger's sends by their credit numbers, not ranks.
         # cancel_url: where each cancel goes, if not to its request's URL.
         # seed: the send order's (`SEND_ORDER_SEED_ENV`), or None.
         # jitter_median: of a seeded request's intake jitter, in bytes.
@@ -171,6 +207,27 @@ class TrafficLP:
                 f"intake jitter median {jitter_median!r} is no count of bytes >= 0"
             )
         self.jitter_median = jitter_median
+        if not (math.isfinite(credit_s) and credit_s >= 0):
+            raise ValueError(f"client credit {credit_s!r} s is no time >= 0")
+        self.credit_s = credit_s
+        self._issue_free = -math.inf  # when the client issues its next credit
+        if start_model is not None and (ingress is not None or credit_s):
+            raise ValueError(
+                f"{aiperf_start.ENV} prices the client's issue and start itself: "
+                f"refused with an ingress or {CLIENT_CREDIT_ENV}"
+            )
+        self.start_model = start_model
+        if credit_order and start_model is None:
+            raise ValueError(
+                f"{aiperf_start.ORDER_ENV} orders the start model's issue: "
+                f"refused without {aiperf_start.ENV}"
+            )
+        self.credit_order = credit_order
+        # Under the start model: each send not yet stamped, its order in
+        # aiperf's issue (or None) and what the model reads of it; each send
+        # placed but not yet stamped, its rank.
+        self._origins: dict[tuple, tuple] = {}
+        self._ranks: dict[tuple, tuple] = {}
         stamps, reports = addresses(prefix)
         ctx = zmq.asyncio.Context.instance()
         self._pub = ctx.socket(zmq.XPUB)
@@ -243,6 +300,9 @@ class TrafficLP:
                 if entry is None
                 else compass_ingress.Ingress(entry, table.lookahead(http.name))
             ),
+            float(os.environ.get(CLIENT_CREDIT_ENV) or 0.0),
+            aiperf_start.StartModel.from_env(),
+            aiperf_start.credit_order(),
         )
         lp.also = tuple(c.name for c in also)
         return lp
@@ -284,10 +344,12 @@ class TrafficLP:
 
     # ---- the router's side ----
 
-    def send(self, key: tuple, rank: tuple | None = None) -> None:
+    def send(self, key: tuple, rank: tuple | None = None, sent=None) -> None:
         """Take one request for the HTTP channel, ranked `rank` among those
         sent at this instant (by default by `key`); the hold stamps it and
-        publishes the stamp (`_stamp_sends`).
+        publishes the stamp (`_stamp_sends`). Under the start model `sent` is
+        what it reads of the credit (`aiperf_start.Sent`), and the send's order
+        in aiperf's issue comes from the task sending it (`aiperf_start.ORIGIN`).
 
         A send after `cancel` closed a request is refused and fails the run: the
         closed request's worker stopped reading, so a stream seq released for it
@@ -304,6 +366,10 @@ class TrafficLP:
             self._tasks.append(failed)  # the hold raises it, failing `done`
             self._changed.set()
             raise refused
+        if self.start_model is not None:
+            if sent is None:
+                raise ValueError(f"request {key}: the start model reads its credit")
+            self._origins[key] = (aiperf_start.ORIGIN.get(), sent)
         self._unstamped.append((key if rank is None else rank, key))
         self._changed.set()
 
@@ -317,13 +383,21 @@ class TrafficLP:
         ``(key, arrival, seq)``, then ``"jitter", <bytes>`` with a seed
         (`jitter`), then, behind an ingress, ``"start", <time>``, its arrival
         at the ingress, which takes them in that order (`Ingress.admit`), each
-        with the body size its worker reported.
+        with the body size its worker reported. Under the start model,
+        `_stamp_started`.
         """
+        if self.start_model is not None:
+            return self._stamp_started()
         for rank, key in sorted(self._unstamped, key=lambda sent: self._place(sent[0])):
-            if self.ingress is None:
+            issue = self._issue()
+            if self.ingress is None and issue is None:
                 arrival, seq = self._stamp()
+            elif self.ingress is None:
+                at = issue + self.rt.table.lookahead(self.http)
+                arrival, seq = self._stamp(at)
             else:
-                start, at = self.ingress.admit(self.rt.now, self._bodies.pop(key))
+                now = self.rt.now if issue is None else issue
+                start, at = self.ingress.admit(now, self._bodies.pop(key))
                 arrival, seq = self._stamp(at)
                 self._arrivals[key] = arrival
             self.open[key] = None
@@ -334,10 +408,70 @@ class TrafficLP:
             self._pub.send_pyobj((key, arrival, seq, *more))
         self._unstamped.clear()
 
+    def _stamp_started(self) -> None:
+        """The start model's stamps: this instant's sends in aiperf's issue
+        order (`_issue_order`), each priced by the model from its worker's
+        report of its body; stamped in the order of their arrivals, each its
+        start plus the channel's lookahead, ties in issue order."""
+        self._stamp_placed(force=False)
+
+    def _stamp_placed(self, force: bool) -> None:
+        """`_stamp_started`'s work: first the misses whose decode ended by now
+        (every one with `force`, as a cancel needs), then this instant's sends;
+        a miss whose decode outlasts the instant (the parameters' ``miss_yield``)
+        waits for the clock to reach its end."""
+        model = self.start_model
+        placed = model.due(math.inf if force else self.rt.now)
+        issued = sorted(self._unstamped, key=self._issue_order)
+        sends = []
+        for rank, key in issued:
+            origin, sent = self._origins.pop(key)
+            released = origin is not None and origin[0] == 0
+            sends.append((key, sent, self._bodies.pop(key, None), released))
+            self._ranks[key] = rank
+        placed += model.place(self.rt.now, sends)
+        for key, end in model.last_deferred:
+            self.wait(end)  # the clock reaches the decode's end
+        if force:
+            placed += model.due(math.inf)
+        lookahead = self.rt.table.lookahead(self.http)
+        for n, (key, start) in sorted(enumerate(placed), key=lambda e: (e[1][1], e[0])):
+            arrival, seq = self._stamp(start + lookahead)
+            self._arrivals[key] = arrival
+            self.open[key] = None
+            jitter = self.jitter(self._ranks.pop(key))
+            more = () if jitter is None else ("jitter", jitter)
+            self._pub.send_pyobj((key, arrival, seq, *more))
+        self._unstamped.clear()
+
+    def _issue_order(self, sent: tuple):
+        """Where a send ``(rank, key)`` leaves among those at its instant under
+        the start model: one a timer fired by that timer's order, then the
+        others by their trigger's place (`_place`; a send with none is its own
+        trigger); one trigger's or timer's by their ranks, or with
+        `credit_order` by their credit numbers (`transport.credit_key`)."""
+        rank, key = sent
+        origin = self._origins[key][0]
+        if origin is None:
+            return (1, self._place(rank), rank)
+        within = key[1:] if self.credit_order else rank
+        if origin[0] == aiperf_start.TRIGGER:
+            return (1, self._place(origin[1]), within)
+        return (0, origin, within)
+
+    def _issue(self) -> float | None:
+        """When the next credit leaves the client: None with no credit
+        time, else no earlier than now and one credit after the last."""
+        if not self.credit_s:
+            return None
+        issue = max(self.rt.now, self._issue_free)
+        self._issue_free = issue + self.credit_s
+        return issue
+
     def _unsized(self) -> list[tuple]:
-        """Behind an ingress, the requests sent at this instant whose body
-        size no worker has reported yet."""
-        if self.ingress is None:
+        """Behind an ingress or under the start model, the requests sent at
+        this instant whose body size no worker has reported yet."""
+        if self.ingress is None and self.start_model is None:
             return []
         return [key for _, key in self._unstamped if key not in self._bodies]
 
@@ -369,7 +503,8 @@ class TrafficLP:
         written, naming those that are not every ``DIAG_S`` wall seconds until
         then. The hold passes each closed request's return before the next
         clock call; its stream events still to come are dropped. Behind an
-        ingress a cancel arrives no earlier than its request does.
+        ingress, or under the start model, a cancel arrives no earlier than
+        its request does.
         """
         fut = asyncio.get_running_loop().create_future()
         self._caught_up.append(fut)
@@ -379,13 +514,20 @@ class TrafficLP:
             self._changed.clear()
             await self._changed.wait()
         self._stamp_sends()  # none left by the hold; one sent since is closed too
+        if self.start_model is not None:  # a miss still decoding goes now, to be closed
+            self._stamp_placed(force=True)
         keys = list(self.open)
         self.open.clear()
         self.cancelled.update(keys)
         self.closed.update(dict.fromkeys(keys))
         to = (self.cancel_url,) if self.cancel_url else ()
         for key in keys:
-            if self.ingress is None:
+            if self.start_model is not None:
+                self.start_model.returned(key)
+                at = self.rt.now + self.rt.table.lookahead(self.http)
+                at = max(at, self._arrivals.pop(key, -math.inf))
+                arrival, seq = self._stamp(at)
+            elif self.ingress is None:
                 arrival, seq = self._stamp()
             else:
                 at = self.rt.now + self.ingress.lookahead_s
@@ -405,25 +547,43 @@ class TrafficLP:
                     DIAG_S,
                 )
 
-    def hold(self, callback):
-        """aiperf's return callback, behind the hold."""
+    def hold(self, callback, rank=None):
+        """aiperf's return callback, behind the hold. Under the start model
+        with `rank` (`router.send_rank`), the callback runs as its credit's
+        trigger (`aiperf_start.triggered`)."""
 
         async def held(worker_id, message) -> None:
             credit = message.credit
             key = credit_key(credit.phase, credit.phase_index, credit.id)
+            if self.start_model is not None and rank is not None:
+                call = self._as_trigger(callback, rank(credit))
+            else:
+                call = callback
             if message.error is not None:
                 # Passed now, as upstream. A released final event counts as its
                 # return; with none, the key stays open and the finish names it.
-                self._returns.put_nowait(lambda: callback(worker_id, message))
+                self._returns.put_nowait(lambda: call(worker_id, message))
                 self._held[key] = None
-                if self.ingress is not None and key not in self._arrivals:
+                if (
+                    self.ingress is not None or self.start_model is not None
+                ) and key not in self._arrivals:
                     # It failed before its worker sent it, so no size comes.
                     self._bodies.setdefault(key, None)
+                if self.start_model is not None:
+                    self.start_model.returned(key)
             else:
-                self._held[key] = lambda: callback(worker_id, message)
+                self._held[key] = lambda: call(worker_id, message)
             self._changed.set()
 
         return held
+
+    @staticmethod
+    def _as_trigger(callback, trigger: tuple):
+        async def run(worker_id, message) -> None:
+            with aiperf_start.triggered(trigger):
+                await callback(worker_id, message)
+
+        return run
 
     async def subscribed(self, workers: int) -> None:
         """Wait until `workers` stamp subscriptions have reached the publisher."""
@@ -534,6 +694,8 @@ class TrafficLP:
                         break
                     self.open.pop(key, None)
                     self._arrivals.pop(key, None)
+                    if self.start_model is not None:
+                        self.start_model.returned(key)
                     if (ret := self._held.pop(key)) is not None:
                         self._returns.put_nowait(ret)
                 self.rt.released[self.stream].discard(seq)

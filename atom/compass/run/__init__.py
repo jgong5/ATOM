@@ -1259,6 +1259,33 @@ def _bind_transfer(config, run: dict) -> None:
     _pd_kv(config)[TRANSFER_KEY] = _planned_transfer
 
 
+#: ``COMPASS_KV_STAGE_BYTES=1`` (opt-in, on every process of the run; unset or 0, nothing changes): where a prefill block lands on
+#: a decode of a wider TP, a stage's write carries its target layers and its draft's region each with its own landing factor. One
+#: factor for the whole block spreads the target's (a replicated part lands on every decode rank) over the draft's, which is
+#: split among them: MiniMax-M3.1's last stage then sent 7.9 % more bytes than its record and the stages before it 3.0 % fewer.
+STAGE_BYTES = "COMPASS_KV_STAGE_BYTES"
+
+
+def stage_bytes_on() -> bool:
+    """`STAGE_BYTES` set to anything but 0."""
+    return os.environ.get(STAGE_BYTES, "0") not in ("", "0")
+
+
+def _stage_landing(stages: list, decode: list) -> list:
+    """`STAGE_BYTES`: the bytes one block of each prefill stage of `stages` lands on the ranks of `decode` together (what their
+    runners published, by stage): ``TP x`` the decode's bytes of a region over the prefill's, for the target's layers and the
+    draft's region apart."""
+    if any("draft_bytes" not in s for s in [*stages, *decode]):
+        raise ValueError(f"{STAGE_BYTES}=1 on some processes of the run only: an engine published no draft bytes")
+    tp = decode[0]["tp"]
+    draft, d_draft = sum(s["draft_bytes"] for s in stages), sum(s["draft_bytes"] for s in decode)
+    if bool(draft) != bool(d_draft):
+        raise ValueError(f"{STAGE_BYTES}: the prefill plans {draft} B of a draft's KV a block and the decode {d_draft} B")
+    target, d_target = sum(s["block_bytes"] for s in stages) - draft, sum(s["block_bytes"] for s in decode) - d_draft
+    a, b = tp * d_target / target, tp * d_draft / draft if draft else 0.0
+    return [round((s["block_bytes"] - s["draft_bytes"]) * a + s["draft_bytes"] * b) for s in stages]
+
+
 def publish_transfer(
     path: Path,
     block_bytes: int,
@@ -1267,6 +1294,7 @@ def publish_transfer(
     staging_bytes: int = 0,
     slot_after_blocks: bool = False,
     image_bytes: int = 0,
+    draft_bytes: int | None = None,
 ) -> None:
     """Write one paged KV block's bytes, the state slot a transfer moves beside
     a request's blocks, or after them, the staging row it moves in a second
@@ -1280,6 +1308,8 @@ def publish_transfer(
         "slot_after_blocks": bool(slot_after_blocks),
         "image_bytes": int(image_bytes),
     }
+    if draft_bytes is not None:  # `STAGE_BYTES`
+        planned["draft_bytes"] = int(draft_bytes)
     _write_whole(path, json.dumps(planned))
 
 
@@ -1369,16 +1399,29 @@ def _planned_transfer() -> tuple:
                 )
     machine, scope = _machine(run), Scope(run["kv_link"])
     stages = planned[prefill[0]]
+    landed = [round(s["block_bytes"] * landing) for _, s in sorted(stages.items())]
+    if stage_bytes_on() and landing != 1.0:
+        wide = {
+            tuple(_stage_landing([s for _, s in sorted(stages.items())], [s for _, s in sorted(planned[u].items())]))
+            for u in planned
+            if u not in prefill
+        }
+        if len(wide) != 1:
+            raise ValueError(f"{STAGE_BYTES}: the decodes land a prefill stage's block at different bytes: {sorted(wide)}")
+        import logging
+
+        logging.getLogger(__name__).info("compass: a KV block lands %s B a prefill stage, in place of %s", list(*wide), landed)
+        landed = list(*wide)
     models = tuple(
         TransferModel.from_spec(
             machine,
-            round(s["block_bytes"] * landing),
+            n,
             scope,
             s["slot_bytes"],
             s["staging_bytes"],
             s["slot_after_blocks"],
         )
-        for _, s in sorted(stages.items())
+        for n, (_, s) in zip(landed, sorted(stages.items()))
     )
     if (models[0].serve is not None) != bool(run.get(KV_SERVE, False)):
         raise ValueError(
@@ -2487,6 +2530,7 @@ def _watch_forwards() -> None:
     it returns (`atom.compass.kv.connector.forward_returned`), once in a
     process."""
     from atom.compass.kv import connector
+    from atom.compass.kv.launch_run import launch_run_on
     from atom.model_engine.async_proc import AsyncIOProcManager
 
     call = AsyncIOProcManager.call_func
@@ -2516,6 +2560,18 @@ def _watch_forwards() -> None:
             rt = clock.installed()
             if rt is not None and rt.in_run:
                 args[0].compass_pd_tasks = connector.pd_tasks(rt.now)
+        if func_name == "forward" and args and launch_run_on():
+            # COMPASS_HOST_LAUNCH_RUN: the forward's launch is priced while it runs (`connector.run_launch`), from the write
+            # starts known at the call on; the worker prices it again once it has run.
+            rt = clock.installed()
+            if rt is not None and rt.in_run:
+                starts = connector.launch_starts(rt.now)
+                if starts is not None:
+                    args[0].compass_launch_run = starts
+                    state = connector.launch_state(rt.now)
+                    if state is not None:  # `contention`: the writes that contend and the calls on the wire at the call
+                        args[0].compass_launch_state = state
+                    connector.RELAUNCH[0] = lambda *a: call(self, "compass_relaunch", *a, wait_out=True)
         if func_name == "forward" and args and connector.gil_token_on():
             # COMPASS_HOST_GIL_TOKEN: the stage's helper busy segments, realized and projected, which the
             # forward's launch prices (`HostDeviceRecurrence._launch_gil`).
@@ -2778,6 +2834,8 @@ def runner(model_runner, tree) -> None:
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
             **({"gil_token": gil_token} if gil_token is not None else {}),
+            **({"launch_run": run_law} if (run_law := host_launch_run(launch_pool, stage)) is not None else {}),
+            **({"rest": rest_law} if (rest_law := host_rest_law(run_law, stage)) is not None else {}),
             **({"ipc_hold": True} if hold_active() else {}),
             **({"ipc_kend": True} if kend_active() else {}),
         )
@@ -2856,6 +2914,28 @@ def host_launch_pa(host: dict) -> dict | None:
             "COMPASS_FIT_HOST_LAUNCH_PA writes it"
         )
     return host[LAUNCH_PA]
+
+
+def host_launch_run(launch_pool: dict | None, stage: tuple | None = None):
+    """`atom.compass.kv.launch_run.LAUNCH_RUN`'s law for this stage's launches, None unset or where no send-pool term
+    prices them (a decode engine)."""
+    from atom.compass.kv.launch_run import LAUNCH_RUN, LaunchRunLaw, launch_run_on
+
+    if not launch_run_on() or launch_pool is None:
+        return None
+    return LaunchRunLaw.load(os.environ[LAUNCH_RUN], *(stage or (0, 1)))
+
+
+def host_rest_law(launch_run, stage: tuple | None = None):
+    """`atom.compass.kv.host_rest.HOST_REST`'s law for this stage, None unset or where `launch_run`, its launch's law, is None (a
+    decode engine); refused where that one states no contention."""
+    from atom.compass.kv.host_rest import HOST_REST, host_rest_on, load
+
+    if not host_rest_on() or launch_run is None:
+        return None
+    if launch_run.hc is None:
+        raise ValueError(f"{HOST_REST} needs COMPASS_HOST_LAUNCH_RUN's contention law: set both")
+    return load(*(stage or (0, 1)))
 
 
 def host_launch_pool(host: dict, config) -> dict | None:

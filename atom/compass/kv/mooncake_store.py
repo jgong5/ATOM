@@ -993,6 +993,8 @@ class StoreShell:
             self.counts |= {"put_nic_puts": 0, "put_nic_slowed": 0, "put_nic_extra_s": 0.0}
         if getattr(self, "_put_owner", None) is not None:  # COMPASS_STORE_PUT_OWNER: put_nic_* stay 0 (replaced)
             self.counts |= {"put_owner_puts": 0, "put_owner_slowed": 0, "put_owner_extra_s": 0.0}
+        if getattr(self, "_nic_queue", None) is not None:  # COMPASS_STORE_NIC_QUEUE: put_nic_* stay 0 (replaced)
+            self.counts |= {"nic_queue_gets": 0, "nic_queue_get_wait_s": 0.0, "nic_queue_get_s": 0.0, "nic_queue_puts": 0, "nic_queue_put_wait_s": 0.0, "nic_queue_put_s": 0.0}
         self.offered_late_s = 0.0  # the latest offer's lateness, at most
         if self._offer is None:
             self._install_flush()
@@ -1462,6 +1464,10 @@ class StoreShell:
             # COMPASS_KV_CALL_NIC_STORE=1: each rank's get / put windows reach the
             # serving stage on its NIC (`_record_window`).
             self._stage.on_window = self._record_window
+        from atom.compass.kv import send_card
+
+        if send_card.send_card_on():  # COMPASS_KV_SEND_CARD: the copies themselves, in the windows' place, reach the send card
+            self._stage.on_copy = self._record_copy
         from atom.compass.kv import transfer as kv_transfer
 
         self._get_nic = None
@@ -1487,6 +1493,19 @@ class StoreShell:
             self._pd_live: list = [() for _ in range(pp)]
             self._win = [(kv_transfer.Wire(), kv_transfer.Wire()) for _ in range(self._world)]
             self._stage.get_price = self._get_price
+        # COMPASS_STORE_NIC_QUEUE: a rank's gets and puts wait for the ones it posted before them (`nic_queue`),
+        # in place of `_get_price`'s and `_put_price`'s shares of the card.
+        from atom.compass.kv.nic_queue import NIC_QUEUE, Line, nic_queue_law
+
+        self._nic_queue = nic_queue_law(self._world)
+        if self._nic_queue is not None:
+            if self._get_nic is None or not kv_transfer.put_nic_on():
+                raise ValueError(f"{NIC_QUEUE} prices at {kv_transfer.GET_NIC}=1's and {kv_transfer.PUT_NIC}=1's hooks: set both")
+            if os.environ.get(PUT_OWNER, ""):
+                raise ValueError(f"{NIC_QUEUE} and {PUT_OWNER} both price the puts: set one")
+            self._line = [(Line(), Line()) for _ in range(self._world)]  # a rank's gets and puts, as priced
+            self._stage.start_price = self._queue_get_start
+            logger.info("compass: Store reads and writes queue on a rank's card: on, %r", self._nic_queue)
         connector.DEVICE_WATCHERS.add(self)
         # COMPASS_STORE_PP_REPORT=1: a later stage's finished loads reach the
         # scheduler as its polls report them (`stage_stream.ReportPath`).
@@ -1520,9 +1539,22 @@ class StoreShell:
         if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: the head's own view
             gets, puts = self._win[k]
             (gets if kind == "get" else puts).add(start, end)
-        if k % self._per_stage:
+        if k % self._per_stage or self._stage.on_copy is not None:
             return
         stage = k // self._per_stage
+        if stage == 0:
+            connector.add_store_windows([(kind, start, end)])
+        else:
+            stage_stream.windows_out(stage, kind, start, end)
+
+    def _record_copy(self, k: int, kind: str, start: float, end: float) -> None:
+        """`send_card.SEND_CARD`: rank `k`'s copy (``'load'`` / ``'save'``) is in service over ``[start, end]``: told to the
+        serving stage on its card as `_record_window` tells a window."""
+        from atom.compass.kv import connector
+
+        if k % self._per_stage:
+            return
+        stage, kind = k // self._per_stage, "get" if kind == "load" else "put"
         if stage == 0:
             connector.add_store_windows([(kind, start, end)])
         else:
@@ -1537,6 +1569,8 @@ class StoreShell:
         from atom.compass.kv import connector
         from atom.compass.kv.transfer import spans_average
 
+        if getattr(self, "_nic_queue", None) is not None:  # as known now; `_queue_get_start` prices it
+            return self._queue_get(k, t, pre)[0]
         law, ps = self._get_nic
         stage = k // self._per_stage
         per_chunk = self._stage_terms["load"][k][1]
@@ -1556,6 +1590,62 @@ class StoreShell:
         rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
         return nbytes / rate if nbytes else pre
 
+    def _card_calls(self, stage: int, a: float, t: float) -> float:
+        """The KV calls to decode in flight on `stage`'s card, averaged over ``[a, t]``."""
+        from atom.compass.kv import connector
+        from atom.compass.kv.transfer import spans_average_local
+
+        own = connector.pd_state() if stage == 0 else None
+        done, live = own if own is not None else (self._pd_done[stage], self._pd_live[stage] if stage else ())
+        return spans_average_local(done, live, a, t)
+
+    def _queue_get(self, k: int, t: float, pre: float) -> tuple:
+        """`nic_queue.NIC_QUEUE`: rank `k`'s load-window get starting at `t` that the entry prices `pre`, on the requests priced so
+        far: ``(seconds, chunks, layout, the card's free time, KV calls)``."""
+        per_chunk = self._stage_terms["load"][k][1]
+        chunks = round(pre / per_chunk)
+        if chunks <= 0:
+            return pre, 0, 1.0, -math.inf, 0.0
+        q, layout = self._nic_queue, self._get_nic[0].layout(k, per_chunk)
+        ahead = max(line.last_end(t) for line in self._line[k])
+        calls = self._card_calls(k // self._per_stage, t - q.get_lone(k, chunks, layout), t)
+        return q.get(k, chunks, layout, t, ahead, calls), chunks, layout, ahead, calls
+
+    def _queue_get_start(self, k: int, t: float, pre: float) -> float:
+        """`_queue_get` at the get's start `t`: the price it runs with; the get joins the rank's line."""
+        out, chunks, layout, ahead, calls = self._queue_get(k, t, pre)
+        if chunks <= 0:
+            return out
+        self._line[k][0].add(t, t + out)
+        self.counts["nic_queue_gets"] += 1
+        self.counts["nic_queue_get_wait_s"] += max(0.0, ahead - t)
+        self.counts["nic_queue_get_s"] += out
+        if _STAMP_SHELL is not None:  # LOOKUP_STAMPS: reads only
+            _stamp("nicq", op="get", k=k, t=t, n=chunks, layout=layout, ahead=ahead, calls=calls, s=out)
+        return out
+
+    def _queue_put(self, copy, i: int, t: float, post: float) -> float:
+        """`nic_queue.NIC_QUEUE`: the post of save step `i` of `copy`: its put, starting at `t`, plus the entry's fixed term on
+        the copy's last step, which follows the put and holds no card."""
+        k = copy.rank
+        fixed, _, _, per_chunk = self._stage_terms["save"][k]
+        floor = self._pk["put_chunk"][k] if self._pk is not None else per_chunk
+        tail = fixed if i == len(copy.steps) - 1 else 0.0
+        chunks = round((post - tail) / floor) if floor > 0 else 0
+        if chunks <= 0:
+            return post
+        q = self._nic_queue
+        ahead = self._line[k][0].last_end(t)
+        calls = self._card_calls(k // self._per_stage, t - q.put_lone(k, chunks), t)
+        out = q.put(k, chunks, t, ahead, calls)
+        self._line[k][1].add(t, t + out)
+        self.counts["nic_queue_puts"] += 1
+        self.counts["nic_queue_put_wait_s"] += max(0.0, ahead - t)
+        self.counts["nic_queue_put_s"] += out
+        if _STAMP_SHELL is not None:  # LOOKUP_STAMPS: reads only
+            _stamp("nicq", op="put", k=k, t=t, n=chunks, layout=1.0, ahead=ahead, calls=calls, s=out)
+        return tail + out
+
     def _put_price(self, copy, i: int, t: float, post: float) -> float:
         """``COMPASS_STORE_PUT_NIC=1``: the post of save step `i` of `copy` (its put, plus the entry's fixed
         term on the copy's last step), the put starting at `t`: its chunks (the put over the rank's per-chunk
@@ -1567,6 +1657,8 @@ class StoreShell:
         from atom.compass.kv import connector
         from atom.compass.kv.transfer import spans_average_local
 
+        if getattr(self, "_nic_queue", None) is not None:
+            return self._queue_put(copy, i, t, post)
         law, ps = self._get_nic
         k = copy.rank
         stage = k // self._per_stage
@@ -1827,6 +1919,10 @@ class StoreShell:
             for gets, puts in self._win:
                 gets.forget_before(now - 60.0)
                 puts.forget_before(now - 60.0)
+            if getattr(self, "_nic_queue", None) is not None:
+                for pair in self._line:
+                    for line in pair:
+                        line.forget_before(now - 60.0)
         for copy in self._stage.done():
             self._stage_finish(copy)
 

@@ -678,6 +678,10 @@ class Wire:
     def __len__(self) -> int:
         return len(self._e)
 
+    def after(self, t: float) -> list:
+        """The starts and ends past `t`."""
+        return self._s[bisect.bisect_right(self._s, t):] + self._e[bisect.bisect_right(self._e, t):]
+
 
 def settle_serial(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: bool, wire: Wire, spans: Wire, cap: int,
                   first: tuple | None = None) -> float | None:
@@ -842,13 +846,36 @@ class NicPS:
         # `next_end`'s last answer and what it read (#3720 L6 commit 6: the same answer, computed once)
         self._ne_key = None
         self._ne_val = None
+        # `contention.Contention` (COMPASS_HOST_LAUNCH_RUN's law; None: unset): the stage's law, its writes' waits for the
+        # device and its calls ended on the wire (each a Wire), and its latest launches, each [start, end as far as known].
+        self.hc = self.idle = self.ended = self.launches = None
+        # `send_card.SEND_CARD` (None and empty: unset): the rank's Store copies as the fluid takes them (`send_card.Played`), and
+        # when the calls whose bytes are through are back, by seq (`turns` counts them: `next_end`'s cache reads it).
+        self.played = None
+        self.back: dict = {}
+        self.turns = 0
+
+    def contend(self, law) -> None:
+        """`contention`: price the stage's send workers by `law`."""
+        self.hc, self.idle, self.ended, self.launches = law, Wire(), Wire(), []
+
+    def launching(self, t: float) -> bool:
+        """`contention`: whether the stage's main thread launches a forward at `t`."""
+        return any(s <= t < e for s, e in self.launches)
+
+    def on_wire(self, t: float) -> int:
+        """`contention`: the calls on the wire at `t`, a time the fluid has reached or, for the calls on it now, a later one."""
+        return self.ended.count(t) + sum(1 for f in self.flows.values() if f[2] <= t)
 
     def clone(self, remap: dict) -> NicPS:
         """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
         clones); the windows are copied, the original left as it was."""
         c = NicPS(self.law)
         c.seq, c.tl, c.token, c.late = self.seq, self.tl, self.token, self.late
+        c.back = dict(self.back)
         c.gets, c.puts = self.gets.copy(), self.puts.copy()
+        if self.hc is not None:
+            c.hc, c.idle, c.launches = self.hc, self.idle.copy(), self.launches
         for s, f in self.flows.items():
             job = remap[id(f[3])]
             c.flows[s] = [f[0], f[1], f[2], job, f[4], f[5]]
@@ -917,11 +944,11 @@ class NicPS:
         if not self.flows:
             return None
         # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end)
-        key = (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver)
+        key = (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver, self.turns)
         if key == self._ne_key:
             return self._ne_val
         fl, copied = self.flows, False  # read in place; copied (bytes left, bytes start) once a window passes a boundary
-        t, n = self.tl, len(self.flows)
+        t, n, back = self.tl, len(self.flows), self.back
         while True:
             gets, puts, nb = self._wstate(t)
             r = self.law.rate(n, gets, puts)
@@ -929,7 +956,7 @@ class NicPS:
             best = None
             for s, f in fl.items():
                 if f[1] <= t:
-                    e = t + max(f[0], 0.0) / r
+                    e = t + max(f[0], 0.0) / r if s not in back else back[s]
                     if best is None or (e, s) < best:
                         best = (e, s)
             if best is not None and best[0] <= nxt:
@@ -949,11 +976,13 @@ class NicPS:
         c = NicPS(self.law)
         c.tl, c.gets, c.puts = self.tl, self.gets, self.puts
         c.flows = {s: [f[0], f[1], f[2], None, f[4], f[5]] for s, f in self.flows.items()}
+        c.back = dict(self.back)
         out = {}
         while c.flows:
             t, s = c.next_end()
             c.advance(t)
             del c.flows[s]
+            c.back.pop(s, None)
             out[s] = t
         return out
 
@@ -961,6 +990,9 @@ class NicPS:
         """Drop the Store windows ended before `floor` (`Wire.forget_before`)."""
         self.gets.forget_before(floor)
         self.puts.forget_before(floor)
+        if self.hc is not None:
+            self.idle.forget_before(floor)
+            self.ended.forget_before(floor)
         if self.done is not None:
             self.done.forget_before(floor)
             self.done_new[:] = [c for c in self.done_new if c[1] >= floor]
@@ -1119,6 +1151,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     it has decided, and returns it (``inf`` for none); None otherwise."""
     ps = nic.law
     hold = ps.call_ps_issue_hold_s
+    back_s = getattr(ps, "back_s", None)  # `send_card.CardLaw`: a call is back once its worker has the lock
 
     def tasks(t: float) -> int:
         live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
@@ -1126,6 +1159,13 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
 
     def asked(w) -> bool:
         return w[1] > 0 and (w[0] < until if before else w[0] <= until)
+
+    hc = nic.hc
+
+    def contenders(t: float, own: int = 0) -> int:
+        """`contention`: what a send worker meets at `t`, a call's end just taken off the wire: the write tasks in service (and
+        `own`, a write that has just moved its last byte) less those on the wire or waiting for the device, and the launch."""
+        return max(1, min(cap, tasks(t) + own) - len(nic.flows) - nic.idle.count(t)) + nic.launching(t)
 
     index = {id(job): i for i, job in enumerate(jobs)}
     heap: list = []
@@ -1139,7 +1179,11 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
         e = job.writes[j][0]
         wait = max(0.0, job.launched(e) - e) if job.serial[j] else 0.0
         t = job.call_start(j)
-        if job.hh is not None and job.writes[j][2]:  # COMPASS_KV_HELPER_HOST: the first slot's host head at m(ask)
+        if hc is not None:  # `contention`: the head lies before a write's first ask (`connector._pool_start`)
+            t = e + wait
+            if wait >= hc.idle_s:
+                nic.idle.add(e, t)
+        elif job.hh is not None and job.writes[j][2]:  # COMPASS_KV_HELPER_HOST: the first slot's host head at m(ask)
             t += job.hh.head(job.n, max(1, tasks(e) - sum(1 for f in nic.flows.values() if f[2] <= e)))
         nic.pend[(id(job), j)] = ["ready", t, wait, job, j]
         heapq.heappush(heap, (t, 0, next(order), i, j))
@@ -1157,6 +1201,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     def end_call(seq: int, t: float) -> None:
         nonlocal best
         f = nic.flows.pop(seq)
+        nic.back.pop(seq, None)
         job, j = f[3], f[4]
         del nic.where[(id(job), j)]
         w = job.writes[j]
@@ -1166,19 +1211,28 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             job.log.append((f[2], t))
         if job.gil is not None:  # COMPASS_HOST_GIL_TOKEN: the call's end on the stage's busy segments
             job.gil.call_end(t, job, j, job.calls[j] == 1, w[1] > 0, f[2])
+        if nic.ended is not None:  # `contention`: the launch beside it reads the calls on the wire
+            nic.ended.add(f[2], t)
         if nic.done is not None:  # COMPASS_STORE_GET_NIC: the head prices its gets on these
             nic.done.add(f[2], t)
             nic.done_new.append((f[2], t))
         if gap and w[1] > 0:
             k = tasks(t)
             # COMPASS_KV_HELPER_HOST: the gap at m = the writes in service less the calls on the wire (fluid at t)
-            g = law.gap(k) if job.hh is None else job.hh.gap(max(1, k - len(nic.flows)))
+            if hc is not None:
+                k = contenders(t)
+                g = hc.gap(k)
+            else:
+                g = law.gap(k) if job.hh is None else job.hh.gap(max(1, k - len(nic.flows)))
             w[0] = t + g
             job.gapped[j] += g
             job.wsum[j] += k
         if w[1] <= 0:
             if job.hh is not None:  # COMPASS_KV_HELPER_HOST: write-done at t + A, the worker free (the write's end) at + B
-                a_, b_ = job.hh.tail(job.n, max(1, min(cap, tasks(t) + 1) - len(nic.flows)))
+                if hc is not None:
+                    a_, b_ = hc.tail(job.n, contenders(t, 1))
+                else:
+                    a_, b_ = job.hh.tail(job.n, max(1, min(cap, tasks(t) + 1) - len(nic.flows)))
                 w[0] = t + a_ + b_
                 job.hh_b[j] = b_
             spans.add(job.a, w[0])
@@ -1205,6 +1259,14 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             if te == math.inf or (first is None and not due(te)):
                 break  # the rest past until: undecided
             nic.advance(te)
+            if back_s is not None:  # `send_card`: its bytes are through at te, counted on the wire until it is back
+                if ne[1] in nic.back:
+                    end_call(ne[1], te)
+                else:
+                    k = max(0, tasks(te) - len(nic.flows) - nic.idle.count(te)) + nic.launching(te)
+                    nic.back[ne[1]] = te + back_s(k)
+                    nic.turns += 1
+                continue
             end_call(ne[1], te)
             # calls that end with it but for rounding (equal shares from equal starts) end there too
             for s in [s for s, f in nic.flows.items() if f[1] <= te and f[0] <= 1e-9 * f[5]]:

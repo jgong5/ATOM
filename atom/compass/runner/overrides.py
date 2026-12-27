@@ -666,6 +666,8 @@ class HostDeviceRecurrence:
         ipc_hold=False,
         ipc_kend=False,
         gil_token=None,
+        launch_run=None,
+        rest=None,
     ) -> None:
         self.laws, self.skip, self.now, self.sync = laws, frozenset(skip), now, sync
         # `DEVICE_CONTEND_ENV`: the device term, None as before; `contend`, the
@@ -742,6 +744,22 @@ class HostDeviceRecurrence:
                 "the GIL token (COMPASS_HOST_GIL_TOKEN=1) prices the launch on the send-pool term's path, "
                 f"and no {LAUNCH_POOL} term was handed with it"
             )
+        # `launch_run.LAUNCH_RUN`: the law a launch is priced by while it runs, None as before; `launch_ask`, the last
+        # forward's launch's lone work, None where the law prices none; `launch_is`, the launch as it ran, while
+        # `compass_relaunch` prices the forward again.
+        if launch_run is not None and (self.launch_pool is None or gil_token is not None or heads_on()):
+            raise ValueError("COMPASS_HOST_LAUNCH_RUN prices the send-pool term's launch, alone: no token, no heads")
+        self.launch_run = launch_run
+        self.launch_ask = self.launch_is = None
+        self.launch_no, self.launch_z = 0, 1.0  # `contention`'s ``scatter``: launches priced so far, the last one's factor
+        # `host_rest.HOST_REST`: the law of the host's work outside the launch, None as before; `rest_ran`, its seconds after the
+        # launch and after the wait that follows it, as they ran, while `compass_relaunch` prices the forward again;
+        # `rest_more`, what the last forward's enter took past `rest.enter`.
+        if rest is not None and (launch_run is None or self.skip):
+            raise ValueError("COMPASS_HOST_REST prices the host beside COMPASS_HOST_LAUNCH_RUN's launch, no segment skipped: set both")
+        self.rest = rest
+        self.rest_ran = None
+        self.rest_more = 0.0
         self.gil_token = gil_token
         self.gil_stage = 0 if stage is None else stage[0]
         self.gil_priced = None
@@ -862,10 +880,16 @@ class HostDeviceRecurrence:
         now = self.now()
         called, meta = getattr(batch, "compass_pp_host", (now, -math.inf))
         admit_s = self.admit_s(batch)
+        if self.rest is not None:  # in the place of the host laws' `E` and admissions
+            m = getattr(batch, "compass_launch_state", (0, 0))[0]
+            work, queue = getattr(batch, "compass_rest", None), getattr(batch, "compass_queue", None)
+            admit_s = self.rest_more = self.rest.more_s(work, m, self.launch_run.hc, queue, getattr(batch, "compass_admitted", None))
         path = getattr(batch, "compass_path", None)
         prepared, self.segments = self.prepare_end(
             called, kind, x, admit_s, features, path
         )
+        if self.launch_run is not None:
+            prepared = self._pre_run(batch, prepared)
         if self.launch_pd is not None:
             self.pd_calls = self._launch_pd(batch, kind, prepared)
         if self.launch_pa is not None:
@@ -876,6 +900,8 @@ class HostDeviceRecurrence:
             self.pool_tasks = self._launch_pool(batch, kind, start)
         self.out_s = self.segments[OUT_SEGMENT] if out else None
         launch, post = self.segments["W_launch"], self.segments["W_post"]
+        if self.rest is not None:  # its own seconds, in `release`: the device's times below stay those of a host that does nothing here
+            self.segments["W_post"], post = sum(self.rest_ran or (0.0, 0.0)), 0.0
         host = max(prepared, meta)
         # Where output is not deferred a dummy reads no token: its exit waits
         # for no output (`_exit`).
@@ -987,6 +1013,8 @@ class HostDeviceRecurrence:
         the pool's ``cap``, and return ``w``; None, and the law's, for a kind the
         term states no constant for."""
         term = self.launch_pool
+        if self.launch_run is not None:
+            return self._launch_run(batch, kind, start)
         if self.gil_token is not None:
             return self._launch_gil(batch, kind, start)
         self.pool_heads = None
@@ -1025,6 +1053,43 @@ class HostDeviceRecurrence:
         if "W_launch" not in self.skip:
             self.segments["W_launch"] = price
         return w
+
+    def _launch_run(self, batch: Any, kind: str, start: float) -> int | None:
+        """`launch_run.LAUNCH_RUN`, on `LAUNCH_POOL_ENV`'s path: set `segments`' `W_launch` to the launch from `start` with
+        the write tasks and starts known at the call, or, while `compass_relaunch` prices the forward again, to the launch
+        as it ran; return the tasks in service at `start`. None, and the law's, for a kind it states no work for."""
+        law, cap = self.launch_run, self.launch_pool["cap"]
+        self.launch_ask = law.base.get(kind)
+        if self.launch_ask is None:
+            return None
+        spans = getattr(batch, "compass_pd_tasks", None) or ()
+        if "W_launch" not in self.skip:
+            if self.launch_is is None:
+                starts = getattr(batch, "compass_launch_run", None) or ()
+                state = getattr(batch, "compass_launch_state", (0, 0))  # `contention`
+                if law.hc is not None and law.hc.scatter:
+                    self.launch_no += 1
+                    self.launch_z = law.hc.factor(self.launch_no)
+                self.segments["W_launch"] = law.called(start, self.launch_ask, spans, starts, cap, state, self.launch_z)
+            else:
+                self.segments["W_launch"] = self.launch_is
+        return tasks_at(spans, start, cap)
+
+    def _pre_run(self, batch: Any, prepared: float) -> float:
+        """`launch_run.LAUNCH_RUN` with the law's ``pre``: the prepare end with `W_pre` at the speed the write tasks known
+        at the call leave the main thread; `segments`' `W_pre` is what it then takes."""
+        spans, work = getattr(batch, "compass_pd_tasks", None) or (), self.segments["W_pre"]
+        end = self.launch_run.prepare(prepared, work, spans, self.launch_pool["cap"], getattr(batch, "compass_launch_state", (0, 0)))
+        self.segments["W_pre"] = work + end - prepared
+        return end
+
+    def state(self) -> dict:
+        """What a forward's price changes, copied: `restore` puts it back."""
+        return {k: collections.deque(v, v.maxlen) if isinstance(v, collections.deque) else v for k, v in vars(self).items()}
+
+    def restore(self, state: dict) -> None:
+        vars(self).clear()
+        vars(self).update(state)
 
     def _launch_gil(self, batch: Any, kind: str, start: float) -> int | None:
         """`gil_token.GIL_TOKEN` (on `LAUNCH_POOL_ENV`'s path): set `segments`' `W_launch` to the time main needs
@@ -1155,6 +1220,9 @@ class HostDeviceRecurrence:
             * (s not in self.skip)
             for s in SEGMENTS
         }
+        if self.rest is not None:  # a P stage's kinds: a middle chunk, or an output frame
+            seg["E"] = self.rest.enter + admit_s
+            seg["W_pre"] = self.rest.pre["middle" if kind == "middle" else "output"]
         host = max(called + seg["E"], self.ends[0]) + seg["W_pre"]
         if self.mtp and kind != "middle":  # output_end stays -inf on a PP stage
             host = max(host, self.output_end + seg[MTP_COPY])
@@ -1167,6 +1235,9 @@ class HostDeviceRecurrence:
         now, _, output, _ = self._held
         self.ends.append(end)
         exit_ = self._exit(target_end, end)
+        if self.rest is not None:
+            before, after = self.rest_ran or (0.0, 0.0)
+            exit_ = max(exit_, max(self._held[1], self._aux_hold) + before) + after
         if output and self.last is None and not self.sync:
             self.output_end = target_end
         return exit_ - now
@@ -1899,7 +1970,13 @@ def publish_planned_transfer(runner: Any) -> None:
         staging = _staging_row_bytes(runner)
         block = plan.entry_bytes[plan.paged_class]
         image = _saved_image_bytes(runner)
-        run.publish_transfer(path, block, tp, slot, staging, after_blocks, image)
+        draft = None
+        if run.stage_bytes_on():  # COMPASS_KV_STAGE_BYTES: the draft's region of a block, which lands with a factor of its own
+            from atom.model_ops.attentions.pool_layout.sub_pool_spec import page_entry_bytes
+
+            own = getattr(runner, "draft_kv_builder", None)
+            draft = page_entry_bytes(own.sub_pool_specs()) if own is not None else 0
+        run.publish_transfer(path, block, tp, slot, staging, after_blocks, image, draft)
 
 
 def _saved_image_bytes(runner: Any) -> int:
@@ -2212,6 +2289,56 @@ class PipelineFrames:
             return called, -math.inf
         end, seg = host.prepare_end(called, kind, x)
         return end + seg[PP_RECV_SEGMENT], host.ends[-1]
+
+    def compass_relaunch(self, launch_s: float, steps: int, post: tuple | None = None) -> dict:
+        """`launch_run.LAUNCH_RUN`: price the last forward again, from the state it was priced in and at its call's time, its
+        launch `launch_s` long, as it ran in `steps` clock steps; its cost line is written now. Returns the fields of the
+        forward's reply that follow from the launch."""
+        held = vars(self).pop("_relaunch")
+        host, batch, line = self.compass_host, held["batch"], held["line"]
+        asked = host.segments["W_launch"]
+        drawn = host.launch_no, host.launch_z
+        host.restore(held["state"])
+        host.launch_no, host.launch_z = drawn  # `contention`'s ``scatter``: drawn once a launch
+        clock_now, host.now, host.launch_is = host.now, (lambda: held["now"]), launch_s
+        if post is not None:  # `host_rest`: the work after the launch, as it ran
+            host.rest_ran = post
+        try:
+            charge_s = host.charge(batch, held["device_s"], held["draft_s"])
+            sent = self._pp_send(batch, charge_s)
+        finally:
+            host.now, host.launch_is = clock_now, None
+            if post is not None:
+                host.rest_ran = None
+        window = host.window
+        fix = {
+            "predicted_s": charge_s - (sent[1] if sent is not None else 0.0),
+            "device_end": host.ends[-1],
+            "device_window": window,
+            "pp_send": sent,
+        }
+        if "_device_target" in vars(self):
+            fix["device_target"] = host.target_end
+        if getattr(host, "ipc_holds", None) is not None:
+            fix["device_holds"], fix["ipc_hold_lists"] = tuple(host.ipc_holds), host.ipc_hold_lists
+        if getattr(host, "kernels_end", None) is not None:
+            fix["device_kend"] = host.kernels_end
+        if line is not None:
+            line.update(host.segments, charge_s=charge_s, group_s=charge_s)
+            if getattr(host, "ipc_holds", None):
+                line["ipc_holds"] = [list(h) for h in host.ipc_holds]
+            else:
+                line.pop("ipc_holds", None)
+            if "window" in line:
+                line["window"] = list(window)
+            line["launch_run"] = [host.launch_ask, asked, steps]
+            if host.launch_run.hc is not None and host.launch_run.hc.scatter:
+                line["launch_run"].append(host.launch_z)
+            if post is not None:
+                line["host_rest"] = [host.rest_more, *post]
+            self._cost_table.write(json.dumps(line) + "\n")
+            self._cost_table.flush()
+        return fix
 
     def pp_all_gather_s(self, rows: int) -> float:
         """The all-gather this stage runs over its TP group on each sharded
@@ -2756,6 +2883,12 @@ class NonAllocatingRunner(
         out.pp_send = self._pp_send(batch, seconds)
         if out.pp_send is not None:
             out.predicted_s -= out.pp_send[1]
+        if "_relaunch" in vars(self):  # COMPASS_HOST_LAUNCH_RUN: its launch's start and lone work
+            out.launch_run = (self._device_window[0], self.compass_host.launch_ask)
+            if getattr(self.compass_host, "rest", None) is not None:  # `host_rest`: the frame's kind, and whether it waits for its draft too
+                out.launch_run += (forward_shape(batch)[0], self.compass_host.own_draft)
+                if self.compass_host.launch_run.hc.scatter:  # `contention`: this launch's own factor, the fifth entry
+                    out.launch_run += (self.compass_host.launch_z,)
         return out
 
 
@@ -2820,9 +2953,14 @@ def replayed_stall(runner: Any, view: Any, host: Any) -> float:
     state = vars(runner).get("_replay_stalls")
     if state is None:
         with open(path) as f:
-            stalls = json.load(f)["stalls"]
+            told = json.load(f)
         rank = view.dp_rank or 0
-        mine = [s for s in stalls if s["rank"] == rank]
+        stage = runner.config.parallel_config.pipeline_parallel_rank
+        mine = [
+            s
+            for s in told["stalls"]
+            if s["rank"] == rank and s.get("stage", stage) == stage
+        ]
         launch, pauses = (
             collections.deque(
                 sorted(
@@ -2833,7 +2971,8 @@ def replayed_stall(runner: Any, view: Any, host: Any) -> float:
             )
             for any_step in (False, True)
         )
-        state = vars(runner)["_replay_stalls"] = (now(), launch, pauses)
+        first = 0.0 if told.get("clock") == "absolute" else now()
+        state = vars(runner)["_replay_stalls"] = (first, launch, pauses)
     first, launch, pauses = state
     seconds, at = 0.0, now() - first
     due = [pauses] + [launch] * (not all(r.decode for r in view.requests))
@@ -3106,6 +3245,12 @@ def _group_step_seconds(
             vars(runner)["_lockstep_s"] = last - own
             return host.release(end, mark)
 
+    # `launch_run.LAUNCH_RUN`: what `compass_relaunch` prices this forward again from, once its launch has run.
+    vars(runner).pop("_relaunch", None)
+    running = getattr(host, "launch_run", None) is not None and getattr(batch, "compass_launch_run", None) is not None
+    if running and group is not None:
+        raise RunnerRefusal("COMPASS_HOST_LAUNCH_RUN prices a stage of one DP rank, and this one is in a DP group")
+    before = host.state() if running else None
     try:
         total = fold_seconds((device_s, draft_s))
         charge_s = total if host is None else charge(batch, device_s, draft_s)
@@ -3115,6 +3260,10 @@ def _group_step_seconds(
         said = "; ".join(f"{r.source}: {r.reason}" for r in refusal.declined)
         refused = (f"{refused}; " if refused else "cost:") + said
         charge_s = charge(batch, device_s, draft_s, refuse=False)
+    if running and not refused and host.launch_ask is not None:
+        vars(runner)["_relaunch"] = {
+            "state": before, "batch": batch, "device_s": device_s, "draft_s": draft_s, "now": entered, "line": None,
+        }
     if refused:
         vars(runner).setdefault("_refused_commands", []).append(refused)
     # The end of the device work this forward launched, the group's latest
@@ -3238,6 +3387,9 @@ def _group_step_seconds(
     window = vars(runner).get("_device_window")
     if window is not None and os.environ.get(COST_WINDOW_ENV) == "1":
         line["window"] = list(window)
+    if "_relaunch" in vars(runner):  # COMPASS_HOST_LAUNCH_RUN: written once the launch has run (`compass_relaunch`)
+        vars(runner)["_relaunch"]["line"] = line
+        return group_s
     runner._cost_table.write(json.dumps(line) + "\n")
     runner._cost_table.flush()
     return group_s
