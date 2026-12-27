@@ -3,10 +3,9 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """An ``http_intake`` term with ``knot_bytes`` and ``per_byte_hi_s`` prices a
 body's bytes piecewise (`compass.engines.atom.run.per_bytes`) at the extrapolated
-intake and on a new connection too. A body past the hull's top that
-``COMPASS_INTAKE_HULL_EXTRAP`` takes in is charged and noted at that price. A
-new connection's body is in at it, which places its turn among kept-alive
-requests. The bursts are `test_compass_event_loop`'s."""
+intake and on a new connection too. A body past the hull's top is charged and
+noted at that price. A new connection's body is in at it, which places its turn
+among kept-alive requests. The bursts are `test_compass_event_loop`'s."""
 
 import asyncio
 import json
@@ -20,21 +19,17 @@ from compass.engines.atom import run as compass_run
 FIXED = 2e-3
 
 
-def _run_file(monkeypatch, tmp_path, intake, factor=None) -> None:
+def _run_file(monkeypatch, tmp_path, intake) -> None:
     path = tmp_path / "run.json"
     path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))
     monkeypatch.setenv(compass_run.ENV, str(path))
-    if factor is None:
-        monkeypatch.delenv(compass_run.INTAKE_EXTRAP_ENV, raising=False)
-    else:
-        monkeypatch.setenv(compass_run.INTAKE_EXTRAP_ENV, factor)
 
 
 def test_an_extrapolated_body_is_charged_the_rate_above_the_knot(
     run, monkeypatch, tmp_path  # noqa: F811
 ):
-    # Hull top 2000 x 1.6 = 3200 takes the 3000-byte body in: 1500 bytes up to
-    # the knot at 1 us, 1500 above it at 0.25 us.
+    # The 3000-byte body, past the hull's top of 2000: 1500 bytes up to the
+    # knot at 1 us, 1500 above it at 0.25 us.
     intake = {
         "fixed_s": FIXED,
         "per_byte_s": 1e-6,
@@ -43,7 +38,7 @@ def test_an_extrapolated_body_is_charged_the_rate_above_the_knot(
         "knot_bytes": 1500,
         "per_byte_hi_s": 2.5e-7,
     }
-    _run_file(monkeypatch, tmp_path, intake, "1.6")
+    _run_file(monkeypatch, tmp_path, intake)
     notes, entered = [], []
     monkeypatch.setattr(compass_run, "_extrapolated_intakes", notes)
 

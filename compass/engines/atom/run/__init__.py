@@ -216,10 +216,9 @@ the characters its stored-prefix search compared, and a ``decode`` in their plac
 ``fixed_s`` alone over ``tokens``, the ``[lo, hi]``
 token counts outside which a decode is refused and charged 0 s; ``http_intake``,
 ``fixed_s`` and ``per_byte_s``, with ``idle_s`` optional and ``bytes``, the
-``[lo, hi]`` body bytes it was fitted over, outside which an intake is refused
-and charged 0 s, but for a body above ``hi`` and at most ``hi`` times the
-factor `INTAKE_EXTRAP_ENV` states, which is priced by the term and handed in
-as extrapolated (`http_intake_extrap`); a prefill-decode run's prefill entry's ``relay``,
+``[lo, hi]`` body bytes it was fitted over, outside which an intake is priced
+by the term all the same and handed in as extrapolated
+(`intake_extrapolated`); a prefill-decode run's prefill entry's ``relay``,
 ``fixed_s`` and ``per_byte_s``, with ``bytes`` optional, the time a response
 takes from prefill's server to decode's app call through the router, whose
 part past ``router_s`` decode's API server loop serves each relayed response,
@@ -541,7 +540,6 @@ RUN_SWITCHES = (
     "COMPASS_HOST_QUEUE",
     "COMPASS_PREFILL_PHASE_MAX",
     "COMPASS_PREFILL_WAITS_PREVIOUS",
-    "COMPASS_INTAKE_HULL_EXTRAP",
     "COMPASS_DP_DUMMY_NO_DRAFT",
     "COMPASS_REPLAY_STALLS",
     "COMPASS_TOKENIZER_GIL",
@@ -4840,70 +4838,34 @@ def http_stream() -> float | None:
 
 def http_intake_hull() -> tuple[float, float] | None:
     """The body bytes, ``(lo, hi)``, the ``http_intake`` term `http_intake`
-    reads was fitted over, outside which `HttpChannel` refuses a request's
-    intake, but for a body `http_intake_extrap` allows; None on a real run,
-    with no term, or a term stating none."""
+    reads was fitted over, outside which `HttpChannel` charges a request's
+    intake by the term all the same and hands it in as extrapolated; None on
+    a real run, with no term, or a term stating none."""
     term = _intake_term() or {}
     return tuple(term["bytes"]) if "bytes" in term else None
 
 
-#: A run's switch, a factor of at least 1 (e.g. ``1.10``): a body above the
-#: ``http_intake`` term's hull, ``bytes``' ``hi``, and at most ``hi`` times the
-#: factor, is priced by the term, ``fixed_s + bytes x per_byte_s``, linear in
-#: bytes as the HTTP body read and JSON parse it prices are, and handed in as
-#: extrapolated (`intake_extrapolated`), not refused. Unset, or a body inside
-#: the hull, changes nothing; a body past the factor, or below ``lo``, is refused
-#: as before.
-INTAKE_EXTRAP_ENV = "COMPASS_INTAKE_HULL_EXTRAP"
 #: The hand-in section, and the run summary's key, that lists them.
 EXTRAPOLATED_INTAKES = "extrapolated_intakes"
 #: This frontend's extrapolated intakes, in the order they were charged.
 _extrapolated_intakes: list[dict] = []
 
 
-def http_intake_extrap() -> float | None:
-    """The factor `INTAKE_EXTRAP_ENV` states, a finite number of at least 1;
-    None unset or empty, or on a real run. Raises on any other value, so a
-    mistyped switch stops the run rather than leaving it off."""
-    value = os.environ.get(INTAKE_EXTRAP_ENV, "")
-    if not value or spec() is None:
-        return None
-    try:
-        factor = float(value)
-    except ValueError:
-        factor = math.nan
-    if not (math.isfinite(factor) and factor >= 1.0):
-        raise ValueError(
-            f"{INTAKE_EXTRAP_ENV}={value}: it takes a factor of at least 1 on the "
-            "http_intake hull's top, e.g. 1.10"
-        )
-    return factor
-
-
 def intake_extrapolated(
-    lp: str,
-    nbytes: int,
-    hull: tuple[float, float],
-    factor: float,
-    at: float,
-    charged_s: float,
+    lp: str, nbytes: int, hull: tuple[float, float], at: float, charged_s: float
 ) -> None:
-    """Note that `lp`'s frontend priced an `nbytes` body past its http_intake
-    hull `hull` by the term, under `factor`, at its LP time `at`, for
-    `charged_s` seconds; `_frontend_hand_in` hands the notes in under
+    """Note that `lp`'s frontend priced an `nbytes` body outside its
+    http_intake hull `hull` by the term, at its LP time `at`, for `charged_s`
+    seconds, with how far past the top (``overshoot_pct``) or under the bottom
+    (``undershoot_pct``) it lies; `_frontend_hand_in` hands the notes in under
     `EXTRAPOLATED_INTAKES`."""
     lo, hi = hull
-    _extrapolated_intakes.append(
-        {
-            "frontend": lp,
-            "bytes": nbytes,
-            "hull": [lo, hi],
-            "overshoot_pct": round(100.0 * (nbytes / hi - 1.0), 4),
-            "factor": factor,
-            "at": at,
-            "charged_s": charged_s,
-        }
-    )
+    note = {"frontend": lp, "bytes": nbytes, "hull": [lo, hi]}
+    if nbytes > hi:
+        note["overshoot_pct"] = round(100.0 * (nbytes / hi - 1.0), 4)
+    else:
+        note["undershoot_pct"] = round(100.0 * (1.0 - nbytes / lo), 4)
+    _extrapolated_intakes.append(note | {"at": at, "charged_s": charged_s})
 
 
 def _intake_term() -> dict | None:
@@ -5478,7 +5440,7 @@ def frontend_done(llm_engine) -> bool:
 def _frontend_hand_in(run: dict, rt, client_run=None, stopped=None) -> None:
     """Hand in the frontend's executor's refused jobs and its refused clock
     calls, and the signal that stopped it, if one did; under
-    `EXTRAPOLATED_INTAKES` the intakes it priced past its hull, if it did
+    `EXTRAPOLATED_INTAKES` the intakes it priced outside its hull, if it did
     (`intake_extrapolated`): they are not refusals; and at the finish, under
     ``teardown``, a stop signal that came after the run's end and the requests
     it cancelled (`CompassEventLoop.stop_run`)."""
@@ -5719,8 +5681,8 @@ def _summary(
     }
     if load_wait:
         summary["load_wait"] = load_wait
-    # The intakes priced past their hull under `INTAKE_EXTRAP_ENV`, beyond those
-    # in `since`: flagged, not refusals, so they leave coverage_report alone.
+    # The intakes priced outside their hull, beyond those in `since`: flagged,
+    # not refusals, so they leave coverage_report alone.
     intakes = [
         e
         for n, h in hand_ins.items()
@@ -5729,9 +5691,12 @@ def _summary(
         ]
     ]
     if intakes:
+        above = [e["overshoot_pct"] for e in intakes if "overshoot_pct" in e]
+        below = [e["undershoot_pct"] for e in intakes if "undershoot_pct" in e]
         summary[EXTRAPOLATED_INTAKES] = {
             "count": len(intakes),
-            "max_overshoot_pct": max(e["overshoot_pct"] for e in intakes),
+            "max_overshoot_pct": max(above, default=None),
+            "max_undershoot_pct": max(below, default=None),
             "by_frontend": dict(Counter(e["frontend"] for e in intakes)),
         }
     return summary
