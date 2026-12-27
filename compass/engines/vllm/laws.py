@@ -13,11 +13,13 @@ from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.artifacts.provenance import host_cpu
 from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
+from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this module's
+    KINDS,
+    SEGMENTS,
+    launch,
+    step_kind,
+)
 
-#: The kinds of step the host law prices, each by its own coefficients.
-KINDS = ("decode", "prefill")
-#: A step's host time before its launch, over it and after its end (`charge`).
-SEGMENTS = ("E", "W_launch", "W_post")
 #: The variable that holds, as JSON, what ``vllm serve`` was asked and a worker's
 #: config does not tell (`asked`); `plugin._serve` sets it.
 ASKED = "COMPASS_VLLM_ASKED"
@@ -123,11 +125,6 @@ def asked() -> dict:
     return json.loads(os.environ[ASKED])
 
 
-def step_kind(tokens: list[int]) -> str:
-    """The one of `KINDS` a step of requests of `tokens` tokens each is."""
-    return "prefill" if max(tokens) > 1 else "decode"
-
-
 def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> dict:
     """The key of the law `kind`, ``STEP_LINEAR_LAW`` or ``HOST_LAWS``, of the
     built `model` under `vllm_config`, at `widths` on `platform` in the image of
@@ -175,12 +172,6 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
             "disable_log_stats": asked()["disable_log_stats"],
         }
     return json.loads(json.dumps(stated, sort_keys=True, default=str))
-
-
-def launch(now: float, E: float, launch_end_before: float) -> float:
-    """When a step scheduled at `now` launches, which is when its KV reads start:
-    the host launches one step at a time."""
-    return max(now + E, launch_end_before)
 
 
 def charge(

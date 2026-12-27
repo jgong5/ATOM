@@ -14,6 +14,7 @@ import pytest
 from compass.cost import node
 from compass.cost.shape import RequestShape
 from compass.engines.vllm import operators
+from compass.pricing.step import serve_record
 from compass.pricing.step.step_linear import Operators, attention_s
 
 MI308X = (4, 4, 5)
@@ -120,7 +121,7 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
         def elapsed_time(self, end):
             return 1e3 * (end.at - self.at)
 
-    monkeypatch.setitem(sys.modules, "torch", NS(cuda=NS(Event=Event)))
+    monkeypatch.setattr(serve_record, "torch", NS(cuda=NS(Event=Event)))
 
     def call(key):
         ran.append(key)
@@ -130,7 +131,7 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
             clock.now += 0.04
 
     calls = {key: lambda key=key: call(key) for key in (1, 2)}
-    took = operators.timed(calls, 3)
+    took = serve_record.timed(calls, 3)
     assert took == {key: [pytest.approx(key)] * 3 for key in (1, 2)}
     assert ran[5] == ran[6]
     del ran[5]
@@ -140,7 +141,7 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
     # So is one the card had started, the kernel ahead of it done, by its last launch.
     late = [True]
     Event.query = lambda self: bool(late and late.pop())
-    took = operators.timed({1: calls[1]}, 1, lambda: call(9))
+    took = serve_record.timed({1: calls[1]}, 1, lambda: call(9))
     assert took == {1: [pytest.approx(1)]} and ran[-5:] == [1, 9, 1, 9, 1]
 
 
@@ -152,7 +153,7 @@ def test_a_cards_dies_engines_and_units_are_read_from_kfd(monkeypatch, tmp_path)
     (at / "properties").write_text("".join(f"{k} {v}\n" for k, v in counts.items()))
     monkeypatch.setattr(node, "KFD", tmp_path)
     monkeypatch.setattr(node, "_nodes", lambda gpus: dict.fromkeys(gpus, 3))
-    assert operators.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
+    assert serve_record.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
 
 
 @pytest.mark.parametrize("kv, size", [(8, 128), (2, 64)])
