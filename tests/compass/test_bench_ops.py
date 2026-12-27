@@ -4801,7 +4801,7 @@ def test_atom_s_arguments_read_alike_in_either_spelling(
 ):
     # ATOM's server accepts either spelling of each long flag; so do the benches.
     class Read(Config):
-        def __post_init__(self):  # resolving loads aiter, which needs a driver
+        def __post_init__(self):  # resolving reads a full model config, absent here
             pass
 
     monkeypatch.setattr("atom.config.Config", Read)

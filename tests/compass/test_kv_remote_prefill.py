@@ -1245,10 +1245,11 @@ def test_the_emitted_blob_is_one_a_consumer_can_actually_consume():
 def test_the_compass_runner_builds_the_worker_half(monkeypatch):
     """The worker the engine polls is built by the runner and reports nothing.
 
-    Importing either runner needs a driver, so `CompassModelRunner`'s class
-    statement is compiled from source over the overrides and an ATOM
-    `ModelRunner` holding only its `process_kvconnector_output`, and the TP
-    group `ModelRunner.__init__` opens is stood in at rank 0.
+    Importing either runner needs a driver or a declared arch, so
+    `CompassModelRunner`'s class statement is compiled from source over the
+    overrides and an ATOM `ModelRunner` holding only its
+    `process_kvconnector_output`, and the TP group `ModelRunner.__init__` opens
+    is stood in at rank 0.
     """
     atom_runner = _classes(ATOM_RUNNER)["ModelRunner"]
     (method,) = [

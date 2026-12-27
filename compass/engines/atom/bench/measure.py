@@ -459,7 +459,7 @@ def atom_config(atom_args, server: bool = False):
 
 def start_bench(config, num_blocks: int):
     """The bench, started on `config` with a pool of `num_blocks` KV blocks;
-    imported here, since it needs a driver."""
+    imported here, since it loads aiter."""
     from compass.engines.atom.bench.engine import Bench
 
     return Bench(config, num_blocks)

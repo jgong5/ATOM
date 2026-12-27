@@ -5,7 +5,8 @@ room and their cap once their graphs are captured, and a record stating the
 headroom, which no key takes.
 
 The runners run over a stand-in for ATOM's, in a process of their own, as
-`test_key_quantization_remap.py` builds one: importing ATOM's needs a driver.
+`test_key_quantization_remap.py` builds one: importing ATOM's needs a driver or
+a declared arch.
 Its device reads the 12-15 PCP record's figures (#4627, ``server.log``, GiB as
 ATOM logs them): after init 253.17 of 287.98 in use, 244.64 reserved; where the
 KV budget read the device a peak of 83.76, and 80.75 live, the 242.51 allocated
