@@ -849,7 +849,7 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
 
 
 @pytest.mark.parametrize(
-    ("heads", "asm", "tile"), [(4, 16, 16), (20, 20, 32), (128, 128, 128)]
+    ("heads", "asm", "tile"), [(4, 16, 16), (40, 40, 64), (128, 128, 128)]
 )
 def test_on_a_gfx1250_aiter_multiplies_a_tile_of_heads_and_loads_the_ranks(
     heads, asm, tile
