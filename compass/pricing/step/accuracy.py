@@ -212,7 +212,7 @@ def run_accuracy(
         waits = eager_waits({i: c.terms for i, c in costs.items()})
         if (
             len(costs) > 1
-            and backend.granularity is Granularity.OP
+            and getattr(backend, "granularity", None) is Granularity.OP
             and any(v.group_prefills for v in mine.values())
         ):
             segments = {i: c.segments for i, c in costs.items()}
