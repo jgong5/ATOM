@@ -106,12 +106,11 @@ has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does n
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--tokenizer-worker-num`, `--detokenizer-worker-num`, `--nnodes`, `--dcp-size`,
 `--attn-cp-size`, `--scheduler-recv-interval` or `--pp-size` above 1, `--enable-layernorm-sp`,
-`--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill breakable` on Triton
-for a model with DeepSeek's two attentions a layer,
-`--disaggregation-decode-polling-interval` other than 1, DP attention, speculative
-decoding, `SGLANG_RUST_SERVER`, `--enable-two-batch-overlap` and the attention backend
-`fa3`, whose package SGLang's ROCm image lacks, and runs only with
-the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
+`--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill` `breakable` or `full`
+except on a P/D decode server, `--disaggregation-decode-polling-interval` other than 1, DP
+attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_GRPC_PORT`,
+`--enable-two-batch-overlap` and the attention backend `fa3`, whose package SGLang's ROCm
+image lacks, and runs only with the run file's `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
 rank's memory readings, and holds no KV buffer, attention backend or graph.
