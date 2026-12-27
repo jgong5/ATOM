@@ -593,7 +593,7 @@ def read_decodes(launch, partitions, step, layers, ahead, timed) -> tuple[dict, 
         count = count or next(int(c) for c, m in partitions.items() if most <= m)
         steps["step", n] = partial(every, n)
         steps["alone", contexts, count] = partial(every, n, launch(contexts, count)[0])
-    took |= timed(steps, passes, reader(12))
+    took |= timed(steps, passes, reader(40))
     us = {name: median(s) for name, s in took.items()}
     costs = decode_costs(us, marks, partitions)
     own = {x[1:]: (us[x] - us["step", len(x[1])]) / layers for x in steps if x[2:]}
