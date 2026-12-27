@@ -1325,8 +1325,7 @@ def simulated_arch():
     gets its own probe back, and one imported inside the block the probes'
     module's: a test process
     builds many runners and runs other tests on the host's arch after. Without
-    a run file nothing is swapped, nor without aiter loaded, as where there is
-    no driver.
+    a run file nothing is swapped, nor without aiter loaded.
     """
     arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name

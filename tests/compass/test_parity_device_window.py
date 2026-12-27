@@ -242,7 +242,7 @@ def test_with_a_drafter_each_line_splits_its_device_window_at_the_target(
 def _atom_processor_calls() -> dict[str, set[str]]:
     """Each method ATOM's `tokenIDProcessor` defines, with what it calls on
     `self`. Read as an AST from this checkout: importing `model_runner` needs a
-    driver."""
+    driver or a declared arch."""
     source = Path(__file__).resolve().parents[2] / "atom/model_engine/model_runner.py"
     tree = ast.parse(source.read_text(encoding="utf-8"))
     cls = next(

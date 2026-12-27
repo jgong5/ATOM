@@ -24,7 +24,7 @@ pinned.
 
 The guard on the reduce is read out of ATOM's source with `ast` rather than by
 importing it: the claim is about what the code says, and the runner does not
-import on a machine with no driver. It is matched by attribute name and scoped
+import with no driver or declared arch. It is matched by attribute name and scoped
 to `get_num_blocks`, not matched against the text `torch.distributed.all_reduce`
 -- the runner reaches the same function through an aliased `dist.all_reduce`
 elsewhere, so a spelling-bound matcher would be making a claim about a spelling
