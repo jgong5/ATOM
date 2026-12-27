@@ -4298,9 +4298,10 @@ searches, from #5284 on, run at a head holding it.
 
 No spike or sync for #5977: its replay reads points already simulated (scenario 29), and
 every interface it reads is in this tree. The walk's task waits on no issue; the margins'
-task follows it, both editing `size.py` and `results.py`. #5288's real runs use roofline
-points as they are, each run priced at the head it ran, no margin entering it: runs 1 and 2
-by #5287's 22, a run at the search's head by #6126's. #5286 cannot use #5287's: none is a
+task follows it, both editing `size.py` and `results.py`. #5288 prices each real run on
+the roofline at the head it ran, no margin entering it: runs 1 and 2 by #5287's 22, a run at
+the search's head by #6126's or, where #6126 did not simulate it, as a listed candidate of
+ROOF_SPACE simulated at that head. #5286 cannot use #5287's: none is a
 step-linear point, they reach it only as V2's points, and its `--roofline` refuses a
 ROOF_OUT of another head. So the case's roofline search runs again at the head holding both
 tasks (#5996), and again at #6112's sizing fix (#6126), whose ROOF_OUT #5286 takes;
@@ -4374,8 +4375,8 @@ tier, Kimi-K3's case K4, and the command that writes an offload entry (#3417).
 Out of D140.1 and D140.2, as #5247's requirement and the owner's Rulings on it: other
 models, concurrencies or budgets, router policies the replay does not model, tuning ATOM,
 placing prefill ranks under the Store's NICs (#5239), real runs past the case's cap of 6
-runs and 90 GPU-hours, calibrations past the Ruling of 12-27's 60 GPU-hours beyond #5579's
-32.9, and op-level laws pricing a layout
+runs and 90 GPU-hours, calibrations past the Ruling of 12-27's top 2 pairs or its 60
+GPU-hours beyond #5579's 32.9, and op-level laws pricing a layout
 without its own calibration; and, of their own: bounds in D139's sized search, a margin
 widened at run time, and a Store entry at world 8. Out of #5977: a model of TTFT p90 in the
 estimate, a bound on the SLO, the replay's model of aiperf 0.16.0's sending, and a point
@@ -4809,7 +4810,7 @@ last start ends; fits, simulations and searches run on the functional-test node'
 | The recipe | #5530: `rr2`'s three settings by [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794), its 3,600 s window check on the 8-GPU 1P1D, P TP1.PP4 beside D TP4.ICP and beside D DEP4; #5284 puts the three in the case's two spaces and pins the case's head; #5578 measures there the readings of the case's prefill layouts at `--max-num-seqs` 24 | one memory reading of P TP1.PP4 at `--max-num-seqs` 24, a 4-GPU functional lease ([Ruling (auto) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7988697592)); #5578's readings, one functional node, about 16 GPU-hours leased | the case's two spaces (PR #5525); #5578 the case's head |
 | The roofline search | the case's two space files in `scripts/compass/spaces/`, at c = 64 with the entries by world and by prefill layout, the side-pair config and the settled recipe, one with `backend: step_roofline`; at the case's head, that one's search to its last line (ROOF_OUT), its spot check, and its ranking of what the bounds leave by roofline throughput per GPU (#5287) | none | the bounded walk, the cell's lines, the Store entry by world, #5748's by layout, V2, the Store entries, the recipe |
 | The calibrations | #5579: #5285's laws moved out of the case's store; P TP1.PP2 + D TP4.ICP, the pair the ranking's top-ranked deployments use, calibrated anew on the case's recipe by its `pair/calibrate.sh` command, two records a side (#5576), fits on CPU, each law passing the reuse check, each law's V1 line | the pair's recordings on pit2's perf nodes, 6-GPU leases, 32.9 GPU-hours | V1, the roofline search's ranking, #5576 |
-| The roofline search again | #5996: #5287's space at the head holding #5977's tasks, its walk to its last line, spot check and ranking on AAC, CPU only; #6126: the same at #6112's sizing fix, 30ceefcc3, ROOF_OUT at #5286's head, its ranking, and the roofline prices of #5288's runs at that head | none | #5977's tasks; #6126 on #6112 |
+| The roofline search again | #5996: #5287's space at the head holding #5977's tasks, its walk to its last line, spot check and ranking on AAC, CPU only; #6126: the same at #6112's sizing fix, 30ceefcc3, ROOF_OUT at #5286's head, its ranking, and the roofline prices of #5288's runs at that head, a run it did not simulate priced as a listed candidate of ROOF_SPACE simulated there | none | #5977's tasks; #6126 on #6112 |
 | The step-linear search | #5286: the case's step-linear search with `--roofline ROOF_OUT` at #6126's head on #5579's laws to its last line, the recommendation among the layouts with laws; each layout lacking a law bounded out with its bound, past 1 + s, with no bound and why, or open, highest bound first with its pair's command | none | the roofline search again, the calibrations |
 | The open pairs calibrated | #6159, then #6160, by the [Ruling of 12-27](https://github.com/jgong5/ATOM/issues/5247#issuecomment-8110925298), item 3: the first open pair of the last listing, highest bound first, by its printed `pair/calibrate.sh` command, recorded and fitted as #5579's, each law passing the reuse check, each law's V1 line; a pair past one node, or with its prefill past GPUs 0 to 3, passed over and named; each followed by the step-linear search again in #5286's OUT, SPACE unchanged, a full run; a layout still open after the second, a ruling request | a whole perf node a pair, the run's only pit2 lease at a time; the top 2 within 60 GPU-hours beyond #5579's 32.9; past it, a ruling request | the step-linear search; #6160 on #6159 |
 | The real runs | #5288, by the Ruling of 12-27, item 4: the last step-linear search's recommendation verified against R*, set by runs 1 and 2 under the earlier loop. R*'s deployment is verified by run 1; another runs for real at the search's head, seed 42, at the placement its cell line printed, `deploy.sh OUT record` then `client.sh` at c = 64 for the space's window, and where it meets the SLO R*'s deployment runs again there; with no recommendation nothing runs | at most 6 runs and 90 GPU-hours, runs 1 and 2 included, one lease a run, about 1.75 h each; past either cap, a ruling request | the open pairs calibrated |
