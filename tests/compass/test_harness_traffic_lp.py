@@ -2192,7 +2192,8 @@ def test_a_cancelled_request_s_report_read_after_its_seq_is_dropped(tmp_path):
         while traffic.now() < 3.0:
             await traffic.wait(3.0)
         push.send_pyobj((_key(0), 1, 2.5, False))
-        await asyncio.sleep(0.1)
+        while 1 not in traffic._reports[STREAM] and not traffic.done.done():
+            await asyncio.sleep(0.001)
         traffic.finish()
         try:
             await asyncio.wait_for(traffic.done, 5)
