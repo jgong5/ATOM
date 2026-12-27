@@ -116,10 +116,11 @@ def _install() -> None:
     replace = functools.partial(register, HookType.REPLACE)
     around("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", _resolve)
     # SGLang asks torch, which on a host with no card answers no.
-    replace(
-        "sglang.srt.utils.device.is_gfx95_supported",
-        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
-    )
+    for gfx in ("gfx95", "gfx1250"):
+        replace(
+            f"sglang.srt.utils.device.is_{gfx}_supported",
+            functools.cache(lambda gfx=gfx: gfx in _machine().value("device.arch")),
+        )
     # A host with no card has no capability, which SGLang compares with a scheme's.
     replace(
         "sglang.srt.utils.device.get_device_capability",
@@ -143,6 +144,10 @@ def _install() -> None:
     replace(
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
+    )
+    around(MANAGERS + "scheduler.Scheduler.run_event_loop", _gives_reason)
+    around(
+        MANAGERS + "detokenizer_manager.DetokenizerManager.event_loop", _gives_reason
     )
     around(
         MANAGERS + "scheduler.Scheduler.__init__",
@@ -710,6 +715,17 @@ def _poll_loads(self) -> None:
             )
 
 
+def _gives_reason(loop, self) -> None:
+    """A manager's event `loop`, an error in it told to the clock before it leaves:
+    SGLang's process entry then kills the server, and with it this process."""
+    try:
+        loop(self)
+    except Exception as error:
+        if rt := clock.installed():  # none past TP rank 0
+            rt.fail(error)
+        raise
+
+
 def _controller_loop(self) -> None:
     """`DataParallelController.event_loop`, which never blocks, with an idle
     point on its LP's clock before each drain of the tokenizer's socket, and of
@@ -728,6 +744,9 @@ def _controller_loop(self) -> None:
                 break
             self._request_dispatcher(recv_req)
     threading.Event().wait()
+
+
+_controller_loop = functools.partial(_gives_reason, _controller_loop)
 
 
 def _recv(socket, flags: int = 0) -> bytes:
