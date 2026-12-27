@@ -22,7 +22,8 @@ import compass.engines
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module, _work
+from compass.cost.spec.rules import SpecRefusal
+from compass.cost.work import UNCLASSIFIED, Module, _work, price
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -339,6 +340,50 @@ def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
         assert (work == _work(m, batch, 2048, 0)) == (fmt == "bf16")
         decode = project.batch_view(_decode(*[8192] * 32))
         assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
+
+
+@pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
+def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(cache):
+    layer, latent, up = _up_projected(128, 128, ""), (576, 512), (192, 128)
+    triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
+    a, b = _req("a"), _req("b")
+    few, many, short = (_decode(*[n] * k) for n, k in ((8192, 4), (8192, 32), (99, 32)))
+    mixed = _extend([a, b], [0, 99], [8, 1], decoding=[b])
+    for backends, batch, graphs, pairs, widths in (
+        (triton, few, (), 4 * 8192, latent),
+        (triton, short, (), 32 * 99, latent),
+        (unified, many, (32,), 32 * 8192, latent),
+        (triton, _extend([a], [0], [8]), (), 36, up),
+        (unified, _extend([a], [0], [8]), (), 36, latent),
+        (triton, _extend([a], [92], [8]), (), 8 * 92 + 36, latent),
+        (triton, mixed, (), 36 + 100, latent),
+        # The Lean kernel and aiter's multiply as on another device.
+        (triton, many, (), 0, None),
+        (triton, short, (32,), 0, None),
+        (triton, few, (8,), 0, None),
+        (aiter, few, (), 0, None),
+    ):
+        view, works = project.batch_view(batch, graphs), []
+        for gfx1250 in (False, True):
+            modules = walk.walk(layer, cache, True, backends, gfx1250=gfx1250)
+            [m] = [m for m in modules if m.kind == "latent_attention"]
+            works.append(_work(m, view, 0, 0))
+        other, work = works
+        if widths:
+            keys, values = (2 * 128 * width * pairs for width in widths)
+            assert work.flops_by_format == {"bf16": keys, "fp32": values}
+            work = dataclasses.replace(work, flops_by_format=other.flops_by_format)
+        assert work == other
+
+
+def test_a_gfx1250s_fp32_products_are_refused_by_name():
+    """AMD states a peak of 315 TFLOPS in fp32 for MI455X (amd.com, the product page
+    of Instinct MI455X), but no probe has read the share of it a kernel reaches."""
+    path = Path(__file__).parents[1] / "machines" / "mi455-b0.json"
+    machine = MachineSpec.from_mapping(json.loads(path.read_text()))
+    m = Module("", "latent_attention", (128, 1, 512, 64), "fp8", upcast=True)
+    with pytest.raises(SpecRefusal, match="device.compute.fp32_flops"):
+        price(_work(m, project.batch_view(_decode(8192)), 0, 0), machine)
 
 
 #: The widths DeepSeek-V3's attention multiplies over up-projected and latent keys.

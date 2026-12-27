@@ -362,7 +362,8 @@ class Module:
     every row; `merged` that a `moe`'s experts are sharded over that group
     too; `backends` the attention backends SGLang runs a `latent_attention`'s
     batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference. An unclassified module's `name` says what it is.
+    deterministic inference; `upcast` that they run on a gfx1250 (`_upcast`). An
+    unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     """
 
@@ -391,6 +392,7 @@ class Module:
     pcp: int = 1
     merged: bool = False
     backends: tuple[str, str] = ("triton", "triton")
+    upcast: bool = False
     kernels: int = 1
 
 
@@ -470,7 +472,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "markov":
         return _markov(m, tokens)
     if m.kind == "latent_attention":
-        return _latent_attention(m, view)
+        work = _latent_attention(m, view)
+        return _upcast(m, view, work) if m.upcast else work
     if m.kind == "mla_attention":
         return _mla_attention(m, view)
     if m.kind == "mla_up":
@@ -776,6 +779,25 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         heads = -(-heads // 16) * 16
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
     return cached + Work({ACT: 2 * heads * wide})
+
+
+def _upcast(m: Module, view: BatchView, work: Work) -> Work:
+    """`work`, of `_latent_attention`, in the formats Triton's kernels multiply in on a
+    gfx1250 (`IS_GFX1250`): Q by K in bf16, the weights by V in fp32, at any cache
+    format. The Lean kernel alone keeps the cache's: a decode of 8 rows or more runs
+    it, compiled or at 4096 tokens a row, but under deterministic inference.
+    shortcut: SGLang's switches for Lean are not read, until a run sets one."""
+    rows, prefill = view.requests, bool(view.prefill)
+    size = view.graph_rows or len(rows) * (sum_context(rows) >= 4096 * len(rows))
+    lean = not prefill and m.backends[0] != "unified" and size >= 8
+    if lean or m.backends[not prefill] == "aiter":
+        return work
+    _, _, latent, rope, *up = m.dims
+    fresh = m.backends[0] == "triton" and sum_context(rows) == sum_tokens(rows)
+    keys, values = up[:2] if up and prefill and fresh else (latent, latent)
+    each = sum(work.flops_by_format.values()) / (keys + rope + values)
+    flops = {ACT: each * (keys + rope), "fp32": each * values}
+    return dataclasses.replace(work, flops_by_format=flops)
 
 
 def _kv_transport(m: Module, rows) -> bool:
