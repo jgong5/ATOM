@@ -390,6 +390,41 @@ def test_sglangs_renamed_vertex_route_is_a_generation_path():
     assert "/predict" in paths.split() and "/vertex_generate" not in paths.split()
 
 
+@pytest.mark.parametrize(
+    "root, path, route",
+    [
+        ("/prefix", "/prefix/v1/completions", "/v1/completions"),
+        ("/prefix", "/v1/completions", "/v1/completions"),
+        ("/v1", "/v1/v1/completions", "/v1/completions"),
+        ("/v1", "/v1/completions", None),  # the router matches /completions
+        ("/v", "/v1/completions", "/v1/completions"),
+        ("/prefix", "/prefix/sub/v1/completions", None),
+    ],
+)
+def test_a_generation_path_is_matched_without_the_server_s_root_path(
+    run, monkeypatch, root, path, route
+):
+    served, generation = [], []
+
+    def stamping(send, rt, per_event, flag):
+        generation.append(flag)
+        return send
+
+    async def app(scope, receive, send):
+        served.append(scope["path"])
+
+    async def send(message):
+        pass
+
+    monkeypatch.setattr("compass.core.loop._stamping_events", stamping)
+    scope = {"type": "http", "method": "POST", "root_path": root, "path": path}
+    scope["headers"] = []
+    asyncio.run(HttpChannel(app, api_server._tracestate_stamp)(scope, _no_body, send))
+    assert served == ([] if route else [path])
+    assert run.rt.refusals == ([f"http:unstamped POST {route}"] if route else [])
+    assert generation == [route is not None]
+
+
 def test_the_finish_shuts_uvicorn_down_with_no_error_and_no_join_warning(
     run, caplog, monkeypatch
 ):
