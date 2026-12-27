@@ -252,7 +252,8 @@ mixed form, for the steps of an engine that runs eagerly and batches prefill and
 decode rows in one. Its prefill vector is fitted on prefill and mixed steps
 together, its attention and matrix products given by `fit`'s `operators` option
 and the rest by the rows, its decode steps in two vectors by their row count
-(`decode_key`), and each vector on steps one side of `LONG_CONTEXT`. No step is
+(`decode_key`), their matrix products given too, and each vector on steps one side of
+`LONG_CONTEXT`. No step is
 dropped as an outlier, nor so called warm: where nearly every step has one row,
 those of more are the outliers. It takes no other option and no drafted sample.
 
@@ -387,6 +388,7 @@ from compass.pricing.step.step_linear import (
     EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
     EAGER_DECODE,
     EAGER_DUMMY,
+    EAGER_GIVEN,
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
@@ -1340,7 +1342,10 @@ def _features(
                 key = decode_key(view.graph_rows, route, n)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if form == MIXED_FORM:
-                    counts = (1, n, sum_context(view.decode))
+                    # Without `operators`, as `_prefill_counts` has it.
+                    counts = (
+                        cols["operators"].decode_counts(view.decode) if cols else (1, n)
+                    )
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
                 if cols and cols.get("padded"):
@@ -4020,18 +4025,18 @@ def _mixed_sides(samples, options, draft: bool) -> dict[str, bool]:
     """Per vector of the mixed form (`_vector_of`), whether the steps of `samples`
     it is fitted on hold a row past `LONG_CONTEXT`, which the vector states as
     its `long_context`; refused where some do and some do not, as they ran two
-    attention kernels, and with an option or a draft the form does not take, or a
-    prefill row and no `operators`."""
+    attention kernels, and with an option or a draft the form does not take, or no
+    `operators`."""
     taken = ("form", "dp", "operators")
     other = [k for k, v in (options or {}).items() if v and k not in taken]
     if _options(options)[1] > 1 or draft or any(_drafted(s) for s in samples):
         other.append("a data-parallel group or a draft")
     if other:
         raise ValueError(f"the mixed form does not take {', '.join(other)}")
-    if not options.get("operators") and any(s.view.prefill for s in samples):
+    if not options.get("operators"):
         raise ValueError(
-            "the mixed form prices a step with a prompt from its attention and matrix "
-            "products timed alone, and no operators are given"
+            "the mixed form prices a step from its attention and matrix products timed "
+            "alone, and no operators are given"
         )
     sides = {}
     for s in samples:
@@ -4073,8 +4078,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose_tokens`, false by default, adds `tokens` to the draft law's
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
-    (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what its
-    prefill vector states under that name (`step_linear.Operators`).
+    (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what the
+    law states under that name (`step_linear.Operators`).
     """
     from scipy.spatial import QhullError
 
@@ -4216,6 +4221,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "unfitted": {},
         "decode": {},
     }
+    if form == MIXED_FORM:
+        law["operators"] = options["operators"]
     if routing:
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
     if spread:
@@ -4288,7 +4295,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 given=len(GIVEN) if form == MIXED_FORM else 0,
             )
         else:
-            solved = _fit_steps(steps, names, lambda r: r[2], drops=form != MIXED_FORM)
+            solved = _fit_steps(
+                steps,
+                names,
+                lambda r: r[2],
+                drops=form != MIXED_FORM,
+                given=len(EAGER_GIVEN) if form == MIXED_FORM else 0,
+            )
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
         if key and _key_rung(key) is not None:
@@ -4398,8 +4411,6 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             if rowmod_vif:
                 vector["fit"]["rowmod_vif"] = rowmod_vif
             if k == "prefill":
-                if form == MIXED_FORM:
-                    vector["operators"] = options["operators"]
                 if blend is not None:
                     vector["fit"]["phase_max"] = blend
                 if buckets:

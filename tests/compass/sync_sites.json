@@ -5542,6 +5542,18 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/engines/vllm/operators.py::timed.seconds::start.query()::event_poll#0",
+   "file": "compass/engines/vllm/operators.py",
+   "symbol": "timed.seconds",
+   "call": "start.query",
+   "expr": "start.query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the operators' command drops a launch the card had started before its last kernel was launched",
+   "mechanism": "K9",
+   "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "compass/engines/vllm/operators.py::timed.seconds::end.synchronize()::device_sync#0",
    "file": "compass/engines/vllm/operators.py",
    "symbol": "timed.seconds",

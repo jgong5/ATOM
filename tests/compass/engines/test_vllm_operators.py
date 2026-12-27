@@ -69,9 +69,7 @@ def test_a_group_past_its_prompts_end_takes_that_and_its_prompts_cache(cached, s
 
 
 def test_the_costs_come_back_from_launches_priced_at_them():
-    launches = [((prompt,), 0) for prompt in operators.PROMPTS]
-    launches += [(((1, 0),) * n, 0) for n in operators.RETURNING]
-    launches += operators.PAST_END
+    launches = operators.LAUNCHES
     took = {(r, n): attention_s(r, 32, MI308X, COSTS, n) for r, n in launches}
     fitted = operators.attention_costs(took, 32, MI308X)
     assert list(fitted) == list(Operators.COSTS)
@@ -79,9 +77,10 @@ def test_the_costs_come_back_from_launches_priced_at_them():
 
 
 def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
-    held = {"layers": 36, "heads": 32, "dies": 4, "engines": 4, "units": 5}
+    held = dict(zip(Operators.COUNTS, (36, 32, 8, *MI308X)))
     held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
     held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
+    held["step_products_s"] = [1e-2]
     # (query, context): a cached prompt, a longer one and three rows of one token.
     rows = [(700, 5000), (1, 9000), (9000, 9000), (1, 30), (1, 1)]
     launch = ((1, 8999), (1, 29), (1, 0), (700, 4300), (9000, 0))
@@ -90,7 +89,8 @@ def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
         36 * attention_s(launch, 32, MI308X, COSTS),
         pytest.approx(36 * 9703e-6),
     )
-    for change in ({"units": 0}, {"products_s": []}, {"products_s": [-1.0]}):
+    empty = [{"products_s": []}, {"step_products_s": []}]
+    for change in (*empty, {"units": 0}, {"products_s": [-1.0]}):
         with pytest.raises(ValueError, match="the operators"):
             Operators(held | change)
     del held["attention_s"]["past_end_group"]
@@ -135,6 +135,12 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
     del ran[5]
     assert ran[:2] == [1, 2]
     assert [sorted(ran[i : i + 2]) for i in (2, 4, 6)] == [[1, 2]] * 3
+
+    # So is one the card had started, the kernel ahead of it done, by its last launch.
+    late = [True]
+    Event.query = lambda self: bool(late and late.pop())
+    took = operators.timed({1: calls[1]}, 1, lambda: call(9))
+    assert took == {1: [pytest.approx(1)]} and ran[-5:] == [1, 9, 1, 9, 1]
 
 
 def test_a_cards_dies_engines_and_units_are_read_from_kfd(monkeypatch, tmp_path):

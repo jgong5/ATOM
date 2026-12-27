@@ -17,8 +17,8 @@ from compass.pricing import StepLinearLaw
 
 parent = logging.getLogger("compass").parent
 hull = dict(equal=dict(), facets=[[0.0, 0.0, -1.0]])
-rows = dict(step=0.5, rows=0.1, context=0.0)
-vector = dict(coefficients=rows, hull=hull, long_context=False)
+counts = dict(step=0.5, context=0.0, graph_padding=0.0)
+vector = dict(coefficients=counts, hull=hull)
 StepLinearLaw(dict(provenance="by hand", decode=dict(eager=vector)))
 assert "compass.engines.atom" in sys.modules  # what the law reads its routes from
 assert logging.getLogger("compass").parent is parent
