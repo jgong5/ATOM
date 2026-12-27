@@ -10,6 +10,7 @@ fails there, whatever it tests.
 
 import functools
 import os
+import re
 import subprocess
 import sys
 
@@ -42,6 +43,8 @@ def handed_on(test, arch: str) -> bool:
         timeout=900,
         check=False,
     )
-    said = f"exit {done.returncode}\n{done.stdout[-4000:]}{done.stderr[-4000:]}"
-    assert done.returncode == 0 and "skipped" not in done.stdout, said
+    said = f"exit {done.returncode}\n{done.stdout}{done.stderr}"
+    # pytest's closing count, as in "2 passed, 1 warning in 0.03s".
+    ran = re.search(r"^\d+ passed(?!.*skipped).* in [\d.]+s", done.stdout, re.MULTILINE)
+    assert done.returncode == 0 and ran, said
     return True
