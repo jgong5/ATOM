@@ -108,7 +108,7 @@ def caller(pool=300000):
 
 
 def timed(calls, passes, read=lambda key: None, batch=40):
-    """{key: [(ms, read(key)) of each pass]}. A pass takes every launch once, in its own order, queued behind a long kernel as in a step; one with a KFD stop, or whose long kernel ended early, is taken again."""
+    """{key: [(ms, read(key)) of each pass]}. A pass takes every launch once, in its own order, queued behind a long kernel as in a step; a batch with a KFD stop, or whose long kernel ended early, is taken again."""
     import torch
     def event(): e = torch.cuda.Event(enable_timing=True); e.record(); return e
     x, out, keys = torch.ones(8192, 8192, device="cuda", dtype=torch.bfloat16), {k: [] for k in calls}, list(calls)
@@ -116,16 +116,18 @@ def timed(calls, passes, read=lambda key: None, batch=40):
     for k in keys: calls[k]()
     while len(out[keys[0]]) < passes:
         random.Random(len(out[keys[0]])).shuffle(keys)
-        torch.cuda.synchronize()
-        before, took, early = evicted(), {}, False
-        for i in range(0, len(keys), batch):
-            for _ in range(4): torch.mm(x, x, out=y)
+        took, todo = {}, [keys[i:i + batch] for i in range(0, len(keys), batch)]
+        while todo:
+            torch.cuda.synchronize()
+            before = evicted()
+            for _ in range(8): torch.mm(x, x, out=y)
             held, ev = event(), []
-            for k in keys[i:i + batch]: a = event(); calls[k](); ev.append((k, a, event()))
-            early |= held.query()
+            for k in todo[-1]: a = event(); calls[k](); ev.append((k, a, event()))
+            early = held.query()
             ev[-1][2].synchronize()
+            if early or evicted() != before: print("batch dropped, KFD stop:", evicted() != before, flush=True); continue
             took.update({k: a.elapsed_time(b) for k, a, b in ev})
-        if early or evicted() != before: print("pass dropped, KFD stop:", evicted() != before, flush=True); continue
+            todo.pop()
         for k, t in took.items(): out[k].append((t, read(k)))
     return out
 
