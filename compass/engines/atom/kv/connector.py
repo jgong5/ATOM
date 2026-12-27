@@ -765,9 +765,7 @@ def run_launch(rt, stage, reply) -> None:
     while rt.now < math.inf:
         starts, cuts = stage.launch_pauses(t), stage.contention_cuts(t)
         paused.update(starts)
-        t, left = law.run(
-            t, left, stage.contention_at, cuts, starts, max(rt.now, start), z
-        )
+        t, left = law.run(t, left, stage.contention_at, cuts, starts, rt.now, z)
         if not left:
             break
         launch[1], _ = law.run(t, left, stage.contention_at, cuts, starts, z=z)
