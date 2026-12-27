@@ -54,7 +54,7 @@ def serve_side(run: dict, args) -> None:
     """Set `SIDE` for the server that ``vllm serve`` starts from `args`, refused
     where they do not serve a side of the run `run`, or its link is not priced:
     here a refusal ends the server before it loads the model."""
-    from vllm.envs import VLLM_USE_RUST_FRONTEND
+    from vllm.envs import VLLM_SERVER_DEV_MODE, VLLM_USE_RUST_FRONTEND
 
     if getattr(args, "grpc", False):
         raise ValueError(
@@ -65,6 +65,12 @@ def serve_side(run: dict, args) -> None:
         raise ValueError(
             "VLLM_USE_RUST_FRONTEND is on: the vLLM adapter hooks vLLM's Python API "
             "server, which this replaces, so serve with it unset or 0"
+        )
+    if VLLM_SERVER_DEV_MODE:
+        raise ValueError(
+            "VLLM_SERVER_DEV_MODE is on: the vLLM adapter simulates none of the "
+            "development routes this adds to vLLM's API server, so serve with it "
+            "unset or 0"
         )
     one = (
         "the vLLM adapter's topology declares one API server that holds every "
