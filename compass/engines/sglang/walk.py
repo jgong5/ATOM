@@ -48,6 +48,15 @@ REDUCE_HEADS = {
 }
 
 
+def compiled(modules, rows) -> list[Module]:
+    """`modules` as SGLang launches them in a decode it compiled at a graph size of
+    `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
+    two rows, one ahead of them for the test of the positions both read (from the code
+    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
+    most = 3 if rows > 2 else 2
+    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+
+
 def walk(
     tree, kv_dtype=None, mla=False, backends=("triton", "triton"), gfx95=False
 ) -> list[Module]:
