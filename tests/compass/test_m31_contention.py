@@ -140,6 +140,9 @@ def test_a_file_without_the_law_and_a_seed_that_is_no_number_are_refused(
         Contention.load(str(tmp_path / "old.json"))
     clean.setenv(SEED_ENV, "-1")
     with pytest.raises(ValueError, match=f"{SEED_ENV}='-1' is refused"):
+        Contention.load(law_at(scatter=SCATTER), 1, 2)
+    clean.setenv(SEED_ENV, "3")
+    with pytest.raises(ValueError, match=f"{SEED_ENV}='3' is refused: .* no scatter"):
         Contention.load(law_at(), 1, 2)
 
 

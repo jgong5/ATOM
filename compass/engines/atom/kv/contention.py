@@ -44,7 +44,7 @@ the one of ``k_bins`` that holds k, the last one past them.
 A law with a ``scatter`` object is a launch's mean, and each launch draws its
 own ``z``, 1 without one: ``ln z = mu + sigma (e_n + theta e_(n-1)) /
 sqrt(1 + theta^2)``, ``e_n`` standard normal, n counting the stage's launches,
-drawn from the whole number `SEED_ENV`, 0 unset."""
+drawn from the whole number `SEED_ENV`, 0 unset. Without one a seed is refused."""
 
 from __future__ import annotations
 
@@ -177,8 +177,13 @@ class Contention:
                     "sigma not negative"
                 )
             scatter = tuple(float(x) for x in stated)
-        seed = os.environ.get(SEED_ENV) or "0"
-        if not seed.isdecimal():
+        seed = os.environ.get(SEED_ENV)
+        if seed and scatter is None:
+            raise ValueError(
+                f"{SEED_ENV}={seed!r} is refused: {at} states no scatter, and no "
+                "launch draws from it"
+            )
+        if not (seed or "0").isdecimal():
             raise ValueError(f"{SEED_ENV}={seed!r} is refused: not a whole number")
         return cls(
             stage,
@@ -191,7 +196,7 @@ class Contention:
             tuple(hi for _, hi in bins),
             *tables,
             scatter,
-            int(seed),
+            int(seed or 0),
         )
 
     def factor(self, n: int) -> float:
