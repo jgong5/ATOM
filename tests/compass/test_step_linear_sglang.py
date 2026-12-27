@@ -148,6 +148,10 @@ def test_a_returning_group_holds_its_die_and_its_place():
     assert _walk(long, **work, die_s=0.5, place_s=5) == pytest.approx(4000 + 50)
     # Places held for 30 stop the die at each 20 groups, when all its units are full.
     assert _walk(long, **work, die_s=1, place_s=30) == pytest.approx(400 * 30 + 50)
+    # The turn goes on through the run: 2000 groups later the engine is at its first unit
+    # again, where the last group doubles both rests, the first with 60% of its own left.
+    pair = {"load": [0], "rest": [[10000, 20000, 20000]], "die_s": 0.5, "place_s": 3}
+    assert _walk([0, *long[1:]], **pair) == pytest.approx(4000 + 12000 + 4000)
 
 
 def test_a_prompts_groups_read_their_tiles():
@@ -159,10 +163,14 @@ def test_a_prompts_groups_read_their_tiles():
     full = 8.037 + 2.233 + 128 * 0.07904 + 3 * 9.42 + 1.697
     last = 8.037 + 2.233 + 0.07904 + 4 * (9.42 + 1.697)
     assert one.prompt_s(((129, 256),), 1) == pytest.approx(max(full, last) * US)
-    # An engine's group takes one of the 16 quantiles of the spread.
-    late = 1.17 * NormalDist().inv_cdf(15.5 / 16)
-    spread = _attention().prompt_s(((64, 0),), 16)
-    assert spread == pytest.approx((short + late) * US)
+    # An engine's group takes one of the 16 quantiles of the spread, its next the next.
+    # The sixth joins the first, and ends last.
+    late = [1.17 * NormalDist().inv_cdf((i + 0.5) / 16) for i in range(16)]
+    law, group = _attention(), short - 8.037
+    assert law.prompt_s(((64, 0),), 16) == pytest.approx((short + late[15]) * US)
+    first, sixth = [group + s for s in late], [group + s for s in late[5:] + late[:5]]
+    ends = [(1 - 0.591) * a / 0.799 + b for a, b in zip(first, sixth)]
+    assert law.prompt_s(((64, 0),), 96) == pytest.approx((8.037 + max(ends)) * US)
 
 
 @pytest.mark.parametrize(
@@ -279,6 +287,18 @@ def test_steps_on_both_sides_of_vllms_context_bound_stay_in_one_vector(law):
     assert _price(made, past)[1] == SOURCE
     vector = made["decode"]["eager"]
     assert vector["fit"]["samples"] == 80 and vector["long_context"] is False
+    # The check of a serve's elapsed times prices such a step too.
+    step = dict.fromkeys(("now", "read_s", "evicted_s", "launch_end", "arrived"), 0)
+    rank = [(step | {"kind": "free", "device_s": 1, "elapsed_s": 1}, samples[1])] * 3
+    host = {"decode": dict.fromkeys(serve_fit.SEGMENTS, (0, 0, 0))}
+
+    def charge(start, launch, device, post, end):
+        return start, end + device, end + device
+
+    found = serve_fit.elapsed(
+        [rank], made, host, sides, form, lambda view: "decode", charge
+    )
+    assert found == {"decode": [(1, pytest.approx(_price(made, past)[0]))]}
 
 
 def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch):
