@@ -155,7 +155,8 @@ def test_a_forward_launched_by_the_note_s_last_read_projects_again_one_after_not
     first = connector.pd_note(2.0)[1]
     read = st._note.proj.read
     assert 2.0 < read <= 2.0 + AHEAD and len(made) == 1
-    forward(cls, st, read, read, read + 9.0)  # an ask it read waits behind it
+    # launched before an ask it read, its device busy past it: that ask waits
+    forward(cls, st, read - 0.5, read - 0.5, read + 9.0)
     ahead = connector.pd_note(2.0)[1]
     assert ahead == reprojected(st, 2.0) != first and len(made) == 2
     late = st._note.proj.read + 0.01
