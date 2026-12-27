@@ -332,19 +332,23 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
         step({"a": 4}, new=[_new("a", 4)]),
         step({"a": 1}, cached=[("a", 4)]),
         step({"a": 1, "b": 5}, cached=[("a", 5)], new=[_new("b", 5)]),
-        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)], launch_s=0.060),
+        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)]),
+        step({"a": 1, "b": 1}, cached=[("a", 7), ("b", 6)], launch_s=0.060),
         step({}),  # with nothing to run, which is no step of the record
-        step({"b": 1}, cached=[("b", 6)], finished=["a"]),
-        step({"b": 1}, cached=[("b", 7)]),
+        step({"b": 1}, cached=[("b", 7)], finished=["a"]),
+        step({"b": 1}, cached=[("b", 8)]),
+        step({"b": 1}, cached=[("b", 9)]),
         step({"c": 1}, new=[_new("c", 8, computed=7, num_logprobs=1)], reads=True),
         step({"c": 1}, cached=[("c", 8)]),
         step({"c": 1}, cached=[("c", 9)]),
+        step({"c": 1}, cached=[("c", 10)]),
         # Its launch outlasts the long kernel.
-        step({"c": 1}, cached=[("c", 10)], launch_s=0.150),
-        step({"c": 1}, cached=[("c", 11)]),
+        step({"c": 1}, cached=[("c", 11)], launch_s=0.150),
         step({"c": 1}, cached=[("c", 12)]),
-        step({"c": 1}, cached=[("c", 13)], evicted_ms=40),
+        step({"c": 1}, cached=[("c", 13)]),
         step({"c": 1}, cached=[("c", 14)]),
+        step({"c": 1}, cached=[("c", 15)], evicted_ms=40),
+        step({"c": 1}, cached=[("c", 16)]),
     ]
     record = recorded(recording, vllm_config, outputs)
 
@@ -352,16 +356,22 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     assert [s["step"] for s in steps] == list(range(len(outputs) - 1))
     mixed = (RequestShape(1, 6, decode=True), RequestShape(5, 5, decode=False))
     assert steps[2]["requests"] == mixed
-    assert steps[6]["requests"] == (RequestShape(1, 8, decode=True),)
+    assert steps[8]["requests"] == (RequestShape(1, 8, decode=True),)
+    # Only the held step's kernels run back to back; the others wait for the launch.
+    elapsed = {s["kind"]: s["elapsed_s"] for s in steps[:4]}
+    expected = {"held": 0.010, "behind": 0.020, "after": 0.020, "free": 0.020}
+    assert elapsed == pytest.approx(expected)
+    assert steps[8]["kind"] == "free"  # it reads KV in a held step's place
     device = {s["step"]: s["device_s"] for s in steps if "device_s" in s}
-    assert device == pytest.approx({0: 0.010, 3: 0.010})
+    assert device == pytest.approx({0: 0.010, 4: 0.010})
+    # Steps 2, 6, 10 and 14 are launched straight from the wait for a held one.
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
-    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8, 11)}
+    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (3, 7, 8, 11, 15)}
     # From c's first step on, a request asked for logprobs.
-    assert [s["logprobs"] for s in steps] == [False] * 6 + [True] * 8
-    assert steps[6]["read_s"] == pytest.approx(0.05)
-    assert steps[12]["evicted_s"] == pytest.approx(0.04)
-    assert steps[12]["elapsed_s"] == pytest.approx(0.05)
+    assert [s["logprobs"] for s in steps] == [False] * 8 + [True] * 10
+    assert steps[8]["read_s"] == pytest.approx(0.05)
+    assert steps[16]["evicted_s"] == pytest.approx(0.04)
+    assert steps[16]["elapsed_s"] == pytest.approx(0.05)
     for s in steps:
         assert s["now"] < s["launch_end"] <= s["arrived"]
     processes = record["node"].pop("processes")
@@ -388,7 +398,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     assert older["node"]["processes"] == dict.fromkeys(processes)
 
     # A step scheduled while the worker still launched the one before.
-    lines[1]["launch_end"] = steps[2]["now"] + 1e-4
+    lines[2]["launch_end"] = steps[3]["now"] + 1e-4
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
     # An older record's row, which does not say whether a request asked for logprobs.
     file = recording.out / "engine-dp0.jsonl"
@@ -396,8 +406,8 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     del next(line for line in lines if line.get("logprobs"))["logprobs"]
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
     late = recording.module.read(recording.out)["steps"]
-    assert "E" not in late[2] and "E" in late[5]
-    assert [s["logprobs"] for s in late] == [False] * 7 + [True] * 7
+    assert "E" not in late[3] and "E" in late[7]
+    assert [s["logprobs"] for s in late] == [False] * 9 + [True] * 9
 
 
 V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")
@@ -438,7 +448,7 @@ def test_a_process_states_its_cpu_quota_and_memory_policy(
 
 def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     rows = [step({"a": 4}, new=[_new("a", 4)])]
-    rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7)]
+    rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7, 8)]
     recorded(recording, start(), rows)
     out, read = recording.out, lambda: recording.module.read(recording.out)
     text = (out / "worker-dp0-0.jsonl").read_text()
@@ -456,7 +466,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         read()
     # The second rank's launch outlasts its long kernel, then KFD stops its queues.
     other = [dict(line) for line in lines]
-    for n, name, value, held in [(3, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
+    for n, name, value, held in [(4, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
         other[n][name] = value
         write("worker-dp0-1.jsonl", other)
         assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
@@ -470,7 +480,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     for rank in (0, 1):
         write(f"worker-dp1-{rank}.jsonl")
     ran = [(s["dp"], s["step"]) for s in read()["steps"] if "device_s" in s]
-    assert ran == [(1, 0), (1, 3)]
+    assert ran == [(1, 0), (1, 4)]
     allowed = read()["node"]["processes"]
     assert all(allowed[name] == name for name in ("worker-dp0-1", "worker-dp1-1"))
     width["image"] = "sha256:b"

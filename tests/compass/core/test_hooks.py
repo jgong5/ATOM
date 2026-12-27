@@ -2,11 +2,12 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """`compass.core.hooks.install`: a listed module's clock reads, `zmq` and loop
-factory take the simulated run's, now or right after its import, and nothing
-else changes; the shims live in `compass.core`."""
+factory take the simulated run's, now, right after its import or while it runs
+as ``__main__``, and nothing else changes; the shims live in `compass.core`."""
 
 import importlib
 import os
+import runpy
 import subprocess
 import sys
 import textwrap
@@ -77,6 +78,38 @@ def test_a_listed_module_reads_the_lp_clock_under_a_run(modules, run):
         runtime.install(None)
     assert abs(module.monotonic() - time.monotonic()) < 1
     assert abs(module.wall() - time.time()) < 1
+
+
+def test_a_listed_module_run_as_main_reads_the_lp_clock(modules, run, lp_clock):
+    """A listed module run as the program, as ``python -m`` starts a server,
+    is ``__main__`` and not the module its name imports: the hooks it installs
+    rebind its own globals, which its running code reads."""
+    modules(
+        "served_main",
+        CLOCK
+        + "from compass.core import hooks\n"
+        + 'hooks.install({"served_main": ("time", "monotonic")})\n'
+        + "READ = (time.time(), monotonic())\n",
+    )
+    ran = runpy.run_module("served_main", run_name="__main__", alter_sys=True)
+
+    assert (ran["time"], ran["monotonic"]) == (time_shim, time_shim.read_monotonic)
+    assert ran["READ"] == (LP_NOW, LP_NOW)
+    assert "served_main" not in sys.modules
+
+
+def test_an_unlisted_module_run_as_main_keeps_the_real_clock(modules, run, lp_clock):
+    modules(
+        "unlisted_main",
+        CLOCK
+        + "from compass.core import hooks\n"
+        + 'hooks.install({"served_main": ("time",)})\n'
+        + "READ = time.time()\n",
+    )
+    ran = runpy.run_module("unlisted_main", run_name="__main__", alter_sys=True)
+
+    assert ran["time"] is time
+    assert abs(ran["READ"] - time.time()) < 60
 
 
 def test_without_a_run_install_changes_nothing(modules, monkeypatch):

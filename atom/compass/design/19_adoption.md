@@ -2635,12 +2635,15 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
     owner on a NIC no rank uses: about 36 GPU-hours. The fits took about 1.5 hours of CPU.
 - **The run switches** a P/D point runs under are its side pair's `pair.json`'s: IRSW4's
   2P2D set in `dsv41.json`, `COMPASS_HOST_QUEUE=1`, `COMPASS_DP_DUMMY_NO_DRAFT=1`,
-  `COMPASS_INTAKE_HULL_EXTRAP=1.10`, `COMPASS_TOKENIZER_GIL=1`,
-  `COMPASS_HTTP_INTAKE_ORDER=send`, `COMPASS_DP_WAKE_ASYM=1`, `COMPASS_RELAY_LATENCY=fixed`,
-  `COMPASS_HTTP_INTAKE_UVLOOP=1`, `COMPASS_ROUTER_POOL=1`,
+  `COMPASS_TOKENIZER_GIL=1`, `COMPASS_HTTP_INTAKE_ORDER=send`, `COMPASS_DP_WAKE_ASYM=1`,
+  `COMPASS_RELAY_LATENCY=fixed`, `COMPASS_HTTP_INTAKE_UVLOOP=1`, `COMPASS_ROUTER_POOL=1`,
   `COMPASS_ROUTER_SEED_FROM_ORDER=1`, `COMPASS_NIC_MODEL=1`, `COMPASS_STORE_OWNER_MODEL=1`,
   `COMPASS_COPY_CONTENTION=load`, `COMPASS_LP_PLACE=2`, and `COMPASS_HTTP_ADMIT`,
-  `COMPASS_HARNESS_AIPERF_START` and `COMPASS_P_WAKE` naming the pair's params. Every shape
+  `COMPASS_HARNESS_AIPERF_START` and `COMPASS_P_WAKE` naming the pair's params. A pair
+  entry written before the
+  [Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)
+  still sets `COMPASS_INTAKE_HULL_EXTRAP=1.10`, which nothing reads: every intake outside
+  its term's bytes is extrapolated. Every shape
   takes them, `1p1d` included: a searched point replays no record's history, which IRSW4's
   1P runs replayed under `COMPASS_ROUTER_POOL_SEED=auto`. A point sends in the canonical
   order, with no send-order seed, so its router draws from the base seed

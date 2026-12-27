@@ -89,7 +89,8 @@ captures graphs, and sizes its extensible KV cache after warmup. Both runs'
 `LAWS`, for `vllm tp1` alone, is a directory with a step law and a host law,
 `step_linear.json` and `host.json`, as `vllm_laws.sh` leaves them. The run then prices
 vLLM's steps by them instead of by the roofline. The run file states the digest of the
-container's image, and a law fitted in another image or on other server flags is refused.
+container's image, and a law fitted in another image or on other server flags is refused. The
+tokenizer costs what the `tokenizer` term of `host.json` states, and a law without one is refused.
 
 ### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -276,7 +277,7 @@ layouts do not need it. At `dp1dp2` the prefill server also sees decode's GPUs,
 after its own, and uses only its own: HIP lets a process open the second GPU's KV
 pool only when it sees two GPUs.
 
-## `vllm_laws.sh [record|operators|fit|compare|split]...`
+## `vllm_laws.sh [record|operators|fit|tokenizer|compare|split]...`
 
 ```
 GPUS=5 OUT=<directory> DURATION_S=87 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
@@ -298,6 +299,13 @@ named alone reads the earlier ones' there:
 - `operators` times the operators' launches alone on the card, about an hour;
 - `fit` fits both laws into `OUT/laws`, and prints their held-out errors and the check of a
   step's elapsed time;
+- `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
+  term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode and a
+  whole decode by their tokens, and a streamed answer's detokenization per token. Each call
+  is alone, an encode or a whole decode on vLLM's own pool of tokenizer copies, on the text
+  aiperf makes cc-traces' prompts of, for another text's tokens take another time each. It
+  prints the term's error at each length from 500 to 216,000 tokens. Run it again after
+  `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm tp1` under them into `OUT/compare`, and samples the
   card beside its real serve into `OUT/card.json`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
@@ -320,8 +328,13 @@ real serve and +13.2% on a second. They are not accepted until
 the comparison leaves untested:
 
 - 8.7% of the recording's free one-request steps launch slowly, in over 26 ms, against 1.4% and
-  2.1% of the real serves' steps. The cause is open in
-  [#6190](https://github.com/jgong5/ATOM/issues/6190).
+  2.1% of the real serves' steps. The recorder held every third step, and the host launched each
+  free step straight from its wait for the held one, which makes a launch more often slow
+  ([#6190](https://github.com/jgong5/ATOM/issues/6190)). The recorder now leaves a step between
+  the two. The laws here were fitted to a record made before that.
+- With the tokenizer charged, the first real serve still spends 0.39 s of TTFT and 0.40 s of
+  decode outside steps, over seven turns, that the simulated one does not. The second spends
+  0.25 s and 0.26 s. The cause is open in [#6225](https://github.com/jgong5/ATOM/issues/6225).
 - The real serve runs one request at a time.
 - No real serve and no held-out error tests the step law's vector for decode steps of 6 and
   more requests.

@@ -1016,7 +1016,8 @@ stalls.
 warmed as `mvp_compare.sh` warms its real servers, whose `--worker-cls` is a recording
 subclass of vLLM's own worker. For each step it writes the rows as `project.batch_view`
 reads them, so a mixed step is recorded as one, and one of two labels. Every rank takes the
-same kind of step, by step index in threes: a held step, the step behind it, a free step.
+same kind of step, by step index in fours: a held step, the step behind it, the step after
+that, a free step.
 
 - **Held steps give the device time.** The worker queues one long kernel ahead of the step,
   sized at start to run 100 ms on that card, so that the step's own kernels wait for it and
@@ -1030,8 +1031,11 @@ same kind of step, by step index in threes: a held step, the step behind it, a f
   the output's arrival to its hand-over to the frontend. On a step that reads KV, the time in
   the connector's `start_load_kv` is cut from `W_launch`, which so starts at the read's end.
   The wait for the output is in none of them, and time in blocking HIP calls elsewhere comes
-  out through `compass/tools/parity/blocked.cpp`. The step after a held one runs behind it,
-  so it gives no label.
+  out through `compass/tools/parity/blocked.cpp`.
+
+The other two give no label. The step behind a held one runs behind its long kernel. The step
+after that launches straight from the wait for the held step, as no step of a plain serve
+does, and is slower for it.
 
 Free steps also keep vLLM's own elapsed time (`IterationTimer`), which checks the two laws
 together. The serve runs concurrency 1, 2, 4, 8 and 16, each with 16 sessions of two turns.
@@ -1306,10 +1310,10 @@ rise together (weighted variance inflation 556 and 371, against 9 and 6 from the
 registry and without a profiler. They write each batch as `project.batch_view` reads it, and:
 
 - **Device time.** Events on `forward_stream` around the step. An eager step is held as
-  vLLM's are, in threes, but its long kernel is queued right after `init_forward_metadata`:
-  before the step it would hold a prompt's launch, which waits there (below). A step that
-  replays a graph is not held: it launches in about 1 ms, and a hold moves its reading by at
-  most 0.06.
+  vLLM's are, in fours, so that no label comes from the launch straight after the wait for a
+  held step. Its long kernel is queued right after `init_forward_metadata`: before the step it
+  would hold a prompt's launch, which waits there (below). A step that replays a graph is not
+  held: it launches in about 1 ms, and a hold moves its reading by at most 0.06.
 - **Host time.** `E` runs from the pass's start, intake included, to the forward's entry;
   `W_launch` from there to its return, less blocking HIP calls; `W_post` from the result's
   arrival to the pass's end, at the kind of the step it reads. An idle pass is timed whole.

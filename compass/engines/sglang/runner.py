@@ -164,9 +164,10 @@ class Worker(tp_worker.TpModelWorker):
             can_run_cuda_graph=False,
         )
         if rt is not None:
-            seconds = runner.backend.price(
-                project.batch_view(batch, runner.graphs)
-            ).seconds
+            view = project.batch_view(batch, runner.graphs)
+            # A step of no compiled size is eager.
+            backend = runner.compiled.get(view.graph_rows, runner.backend)
+            seconds = backend.price(view).seconds
             self.last = max(rt.now, self.last) + seconds
             result.end = _End(rt, self.last)
             if not self.enable_overlap:
@@ -201,6 +202,16 @@ class _NoKV(KVCache):
         raise RuntimeError("a simulated run's KV cache holds no buffer")
 
     get_key_buffer = get_value_buffer = get_kv_buffer = set_kv_buffer = _none
+
+    def get_cpu_copy(self, *args, **kwargs):
+        raise RuntimeError(
+            "SGLang retracted a running request, as the decode server's KV pool is "
+            "full, and --disaggregation-decode-retraction-backup cpu_tensor, the "
+            "default on AMD, copies its KV to the host. A simulated run has no KV to "
+            "copy, so it ends here: give the decode server a larger KV pool "
+            "(--max-total-tokens, --mem-fraction-static) or fewer requests at once "
+            "(--max-running-requests)"
+        )
 
     def get_kv_size_bytes(self):
         return 0, 0
@@ -270,17 +281,15 @@ class Runner(model_runner.ModelRunner):
                 + ", ".join(unmatched)
                 + "; the SGLang runner refuses the run"
             )
-        self.backend = build_backend(
-            self.run,
-            Deployment(
-                machine=self.machine,
-                modules=modules,
-                hidden=self.model_config.hidden_size,
-                eager=not get_exec().graph.enable_torch_compile,
-            ),
-        )
+        self.modules, self.backend = modules, self._backend(modules)
         self.decode_cuda_graph_runner = None
         self.attn_backend = None
+
+    def _backend(self, modules):
+        # As eager, compiled or not, so that each module costs the kernels it counts.
+        hidden = self.model_config.hidden_size
+        d = Deployment(machine=self.machine, modules=modules, hidden=hidden, eager=True)
+        return build_backend(self.run, d)
 
     def load_model(self):
         config = self.model_config
@@ -383,6 +392,9 @@ class Runner(model_runner.ModelRunner):
             graph.cuda_graph_config.decode.backend == "disabled"
             or graph.disable_cuda_graph_padding
         ):
-            self.graphs = ()
+            self.graphs, self.compiled = (), {}
             return
-        self.graphs, _ = get_batch_sizes_to_capture(self)
+        self.graphs, sizes = get_batch_sizes_to_capture(self)
+        self.compiled = {
+            n: self._backend(walk.compiled(self.modules, n)) for n in sizes
+        }

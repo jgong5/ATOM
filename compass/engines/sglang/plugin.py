@@ -314,6 +314,7 @@ def check_server(run: dict, server_args) -> None:
         attention_backends,
         get_disagg,
         get_exec,
+        get_memory,
         get_parallel,
         get_schedule,
         get_serving,
@@ -396,6 +397,25 @@ def check_server(run: dict, server_args) -> None:
             "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
             "overlapping halves, which the SGLang runner does not price"
         )
+    memory, disagg = get_memory(), get_disagg()
+    backup = disagg.disaggregation_decode_retraction_backup
+    offload = disagg.disaggregation_decode_enable_offload_kvcache
+    linker = memory.enable_unified_cache_external_linker
+    for flag, on in (
+        ("--enable-hierarchical-cache", memory.enable_hierarchical_cache),
+        ("--enable-lmcache", memory.enable_lmcache),
+        ("--enable-flexkv", memory.enable_flexkv),
+        ("--enable-hisparse", memory.enable_hisparse),
+        ("--enable-unified-cache-external-linker", linker),
+        ("--disaggregation-decode-enable-offload-kvcache", offload),
+        ("--disaggregation-decode-retraction-backup", backup == "host_pool"),
+    ):
+        if on:
+            raise ValueError(
+                f"{flag}: SGLang keeps KV in a cache off the device, and a simulated "
+                "worker holds no KV to copy there and prices no such copy: start "
+                "SGLang without it"
+            )
     if "fa3" in attention_backends():
         raise ValueError(
             "attention backend fa3: SGLang's ROCm image lacks its package, sgl_fa3, so "
@@ -851,9 +871,19 @@ def _frontend(run: dict):
             ",".join(v.decode("latin-1") for k, v in headers if k == b"tracestate")
         )
 
+    def health(app):
+        # SGLang matches its switch to the path as sent, a root path included.
+        async def call(scope, receive, send):
+            if loop._route_path(scope) == "/health":
+                scope = scope | {"path": "/health", "root_path": ""}
+            await app(scope, receive, send)
+
+        return call
+
     def init(orig, self, server_args, port_args, *args, **kwargs):
         from sglang.srt.entrypoints import http_server
         from sglang.srt.environ import envs
+        from starlette.middleware import Middleware
 
         loop.register(
             fast_paths=lambda: None,
@@ -861,7 +891,6 @@ def _frontend(run: dict):
             intake_terms=lambda: loop.IntakeTerms(
                 intake=None,
                 hull=None,
-                extrap=None,
                 extrapolated=lambda *a: None,
                 intake_bytes=None,
                 relay=None,
@@ -892,6 +921,8 @@ def _frontend(run: dict):
         http = clock.channel_of(rt, "http")
         self.recv_from_detokenizer.wrap(rt, tuple(c for c in _into(rt) if c != http))
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
+        # Innermost, so SGLang's API key check still reads the path as sent.
+        http_server.app.user_middleware.append(Middleware(health))
         if _tokenizer_term(run) is not None:
             _price_from_startup(run, self, http_server.app.router)
         rt.start_run()

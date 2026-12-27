@@ -41,11 +41,15 @@ COSTS = {
     "cached_tile": 2e-6,
     "past_end_group": 4e-6,
     "returning_group": 1e-7,
+    "cached_tile_alone": 5e-7,
+    "cached_tile_first": 3e-7,
+    "held_tiles": 8,
 }
 #: Two layers' attention and products on two dies of two engines, a group each.
 OPERATORS = {
     **dict.fromkeys(Operators.COUNTS, 1),
     "layers": 2,
+    "heads": 2,
     "kv_heads": 2,
     "dies": 2,
     "engines": 2,
@@ -77,7 +81,7 @@ def _seconds(chunks, contexts) -> float:
         seconds += c["engine_context"] * _busiest(contexts) + 4e-3 + 1e-3 * (n // 8)
         return seconds + c["launched_context"] * n * max(contexts)
     launch = (*[(1, 0)] * n, *sorted(chunks, key=lambda chunk: chunk[0]))
-    attention = attention_s(launch, 1, (2, 2, 1), tuple(COSTS.values()))
+    attention = attention_s(launch, 2, (2, 2, 1), tuple(COSTS.values()))
     rows = sum(q for q, _ in chunks) + n
     return PREFILL["step"] + PREFILL["rows"] * rows + 2 * (attention + 2e-7 * rows)
 
@@ -263,3 +267,16 @@ def test_the_mixed_form_refuses_what_it_cannot_hold(law):
     both["decode"]["8"] = both["decode"]["eager"]
     with pytest.raises(ValueError, match="under eager and eager_wide, and no other"):
         StepLinearLaw(both)
+
+
+def test_a_decode_vector_states_how_far_the_other_columns_hold_each():
+    samples = _run(1, ("narrow", "wide"))
+    for sample in samples[::2]:  # one length a step for `eager` alone
+        contexts = [r.context_tokens for r in sample.view.decode]
+        object.__setattr__(sample, "view", _view([], contexts[:1] * len(contexts)))
+    decode = fit(samples, FORM)[0]["decode"]
+    tied, apart = (decode[k]["fit"]["vif"] for k in ("eager", "eager_wide"))
+    assert set(tied) == set(apart) == set(EAGER_DECODE[1:5])
+    for column in ("context", "launched_context"):
+        assert 1000 < tied[column] <= 1 / np.finfo(float).eps
+        assert apart[column] < 1000
