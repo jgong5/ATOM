@@ -226,11 +226,15 @@ def passed(ctl):
 
 
 def units(path, *launches):
-    """Recorded launches, by their place in the file: us read, priced with units in turn, and priced on the units each pass took."""
+    """Recorded launches, by their place in the file: us read, priced with units in turn, and priced on the units each pass took; and the share of engines with both long groups on one unit."""
     z = np.load(path)
     for i in launches:
         req = json.loads(str(z["reqs"]))[int(i)]
-        for p in range(5): print(i, p, "read %.0f | in turn %.0f | on its units %.0f" % tuple(place.span(req, z[f"{i}_{p}"].astype(float), {m: np.r_[7.75, c] for m, c in COST.items()}, SPEED, 1.17)))
+        a, b = np.argsort(-alone(req), kind="stable")[:2]
+        for p in range(5):
+            g = z[f"{i}_{p}"].astype(float)
+            unit = g[:, 4].reshape(-1, 16)
+            print(i, p, "| read %.0f | in turn %.0f | on its units %.0f" % tuple(place.span(req, g, {m: np.r_[7.75, c] for m, c in COST.items()}, SPEED, 1.17)), f"| {(unit[a] == unit[b]).mean():.2f}")
 
 
 if __name__ == "__main__":
