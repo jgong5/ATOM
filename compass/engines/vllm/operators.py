@@ -281,6 +281,7 @@ def main(argv=None) -> None:
     }
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
     operators["kv_heads"] = config["num_key_value_heads"]
+    operators["attention_timed"] = Operators.TIMED
     operators["products_s"] = [by_rows[n] for n in calls]
     operators["step_products_s"] = [decoding[n] for n in steps]
     Operators(operators)  # refuses what no law could hold

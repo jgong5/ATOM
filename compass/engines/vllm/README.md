@@ -146,13 +146,17 @@ requests times the longest context, the work groups launched. A law that states 
 The attention launches read KV cache tensors of over 2 GiB, as a serve's are. Triton
 compiles the loads from smaller ones another way, and the same launch then takes 3 to 8%
 less. Each is launched behind another kernel, as in a step: on an idle card it takes up to
-0.2 ms more, 5 to 7 ms a step, which `fit` would take out of the cost of a row.
+0.2 ms more, which `fit` would take out of the cost of a row. Over a step's 36 layers that
+is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` states the
+cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
+have to be timed again.
 
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
 step of one row. So a decode step's are timed whole. A step with a prompt has too many row
 counts for that. At its thousands of rows the two ways agree within 1%, and the 2 ms are
-the same at any count, so the fitted seconds of a step are that much lower.
+the same at any count, so the fit takes them out of the seconds of a step or of a row, by
+the steps it is given.
 
 The three runs that make the laws, in the image they are for:
 

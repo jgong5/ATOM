@@ -49,6 +49,7 @@ OPERATORS = {
     "kv_heads": 2,
     "dies": 2,
     "engines": 2,
+    "attention_timed": Operators.TIMED,
     "attention_s": COSTS,
     "products_s": [2e-7 * rows for rows in range(1, 16385)],
     "step_products_s": [4e-3 + 1e-3 * (rows // 8) for rows in range(1, 65)],
