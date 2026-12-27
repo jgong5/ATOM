@@ -851,9 +851,19 @@ def _frontend(run: dict):
             ",".join(v.decode("latin-1") for k, v in headers if k == b"tracestate")
         )
 
+    def health(app):
+        # SGLang matches its switch to the path as sent, a root path included.
+        async def call(scope, receive, send):
+            if loop._route_path(scope) == "/health":
+                scope = scope | {"path": "/health", "root_path": ""}
+            await app(scope, receive, send)
+
+        return call
+
     def init(orig, self, server_args, port_args, *args, **kwargs):
         from sglang.srt.entrypoints import http_server
         from sglang.srt.environ import envs
+        from starlette.middleware import Middleware
 
         loop.register(
             fast_paths=lambda: None,
@@ -892,6 +902,8 @@ def _frontend(run: dict):
         http = clock.channel_of(rt, "http")
         self.recv_from_detokenizer.wrap(rt, tuple(c for c in _into(rt) if c != http))
         http_server.app.add_middleware(loop.HttpChannel, stamp=stamp)
+        # Innermost, so SGLang's API key check still reads the path as sent.
+        http_server.app.user_middleware.append(Middleware(health))
         if _tokenizer_term(run) is not None:
             _price_from_startup(run, self, http_server.app.router)
         rt.start_run()
