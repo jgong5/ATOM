@@ -81,7 +81,8 @@ graph holds runs at its own. vLLM runs the LM head outside the graph, so it is p
 on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 `FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
-eagerly or its compile backend is `eager`, else one.
+eagerly or its compile backend is `eager`, else one, as read off the code Inductor
+generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a

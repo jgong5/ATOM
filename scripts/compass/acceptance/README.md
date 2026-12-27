@@ -322,22 +322,25 @@ The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, whic
 both sides are inside the same turn, for percentiles over different turns do not compare. A
 turn still running 30 s later is cancelled, and the run fails.
 
-**The laws fitted so far miss the bar.** On the recording's card, TPOT p90 reads +9.5% on one
-real serve and +13.2% on a second. They are not accepted until
-[#5988](https://github.com/jgong5/ATOM/issues/5988) closes. What is known of the gap, and what
-the comparison leaves untested:
+**The laws meet the bar on one MI308X card, for one request at a time.** They were fitted to one
+recording, and one simulated run under them was compared with three real serves of seven turns
+of #5874's conversation:
 
-- 8.7% of the recording's free one-request steps launch slowly, in over 26 ms, against 1.4% and
-  2.1% of the real serves' steps. The recorder held every third step, and the host launched each
-  free step straight from its wait for the held one, which makes a launch more often slow
-  ([#6190](https://github.com/jgong5/ATOM/issues/6190)). The recorder now leaves a step between
-  the two. The laws here were fitted to a record made before that.
-- With the tokenizer charged, the first real serve still spends 0.39 s of TTFT and 0.40 s of
-  decode outside steps, over seven turns, that the simulated one does not. The second spends
-  0.25 s and 0.26 s. The cause is open in [#6225](https://github.com/jgong5/ATOM/issues/6225).
-- The real serve runs one request at a time.
-- No real serve and no held-out error tests the step law's vector for decode steps of 6 and
-  more requests.
+| Serve | TTFT p90 | TPOT p90 | requests/s | output tokens/s | one-request decode steps, mean |
+|---|---|---|---|---|---|
+| 1 | -0.2% | -0.8% | -0.6% | -0.6% | +4.0% |
+| 2 | -0.2% | -1.3% | +0.2% | +0.2% | +2.4% |
+| 3 | -0.1% | +1.8% | -1.0% | -1.0% | +5.0% |
+
+What the comparison leaves open:
+
+- The real decode step moves from one serve to the next. Two serves on the same card, 9 and
+  11 hours earlier, took 5 to 9% less time for it: against the same run their TPOT p90
+  reads +5.0% and +8.6%.
+- Two errors partly cancel. The run spends 1.0 to 2.1 s more than the real serve inside the steps
+  both ran, and 1.0 to 1.2 s less outside steps
+  ([#6225](https://github.com/jgong5/ATOM/issues/6225)).
+- No real serve tests the step law's vector for decode steps of 6 and more requests.
 
 ## `engine_tests.sh`
 

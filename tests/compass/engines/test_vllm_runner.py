@@ -17,11 +17,14 @@ from unittest.mock import MagicMock
 
 import pydantic
 import pytest
-from test_vllm_walk import _engine, _step
+from test_vllm_walk import MACHINE as SPEC
+from test_vllm_walk import _engine, _step, _terms
 from torch import nn
 
 from compass.core import runfile
-from compass.cost.shape import Logprobs
+from compass.cost.registry import build_backend
+from compass.cost.shape import BatchView, Logprobs, RequestShape
+from compass.cost.work import Module
 from compass.engines.vllm import project
 
 MACHINE = json.loads(
@@ -298,7 +301,8 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
     monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
     monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
-    monkeypatch.setattr(runner.walk, "walk", lambda model: [])
+    longrope = Module("rotary_emb", "rotary", (128,), kernels=15)
+    monkeypatch.setattr(runner.walk, "walk", lambda model: [longrope])
     built, priced = [], []
     backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5, terms=()))
     monkeypatch.setattr(
@@ -309,7 +313,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
     worker = runner.Worker()
-    worker.run, worker.machine, worker.rank = {}, None, 0
+    worker.run, worker.machine, worker.rank = {}, SPEC, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
     config.compilation_config.__dict__.update(mode=mode, backend=compiler)
     worker.model_config = config.model_config
@@ -341,6 +345,10 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
         logprobs = [a.tolist() for a in fields["logprobs"]]
         assert logprobs == [[[2]] * n, [[0.0]] * n, [1] * n]
     assert [d.eager for d in built] == [eager]
+    view = BatchView((RequestShape(1, 512, decode=True),))
+    [rotary] = _terms(build_backend({"step_roofline": True}, *built), view).values()
+    floors = longrope.kernels if eager else 1
+    assert rotary == pytest.approx(floors * SPEC.value("device.kernel_floor_s"))
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]
