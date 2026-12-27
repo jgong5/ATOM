@@ -927,6 +927,12 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     assert received == pytest.approx(least, rel=0 if tp == 1 else 1e-7)
 
 
+def test_a_retraction_that_copies_kv_to_the_host_is_refused(runner):
+    kv = runner._NoKV(8, torch.bfloat16, layers=1, heads=1, head_dim=8)
+    with pytest.raises(RuntimeError, match="retracted.*retraction-backup cpu_tensor"):
+        kv.get_cpu_copy(torch.arange(4), mamba_indices=None, req_pool_index=None)
+
+
 def _req(asked=False, start=-1):
     """A 3-token prompt's request, for logprobs from `start` on if `asked`."""
     return NS(
