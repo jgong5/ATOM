@@ -311,6 +311,7 @@ def show(d):
     print("\nthe step of 1000 tokens by operator, ms:", ", ".join(f"{k} {v:.2f}" for k, v in sorted(((k, med(r["own"][k] for r in x)) for k in x[0]["own"]), key=lambda i: -i[1])))
     print("\nproducts alone, ms of 36 layers: rows | hipBLASLt's own pick | TENSILE_METRIC=JSD's")
     for k, n in sorted({(k, n) for _, k, n in P}): print(f"{k:13}{n:6}", *(f"| {P[m, k, n][0]:6.1f} {P[m, k, n][1]:28}" for m in ("default", "JSD")))
+    print("the same tile sizes in both picks:", ", ".join(f"{k} {n}" for m, k, n in P if m == "JSD" and P[m, k, n][1] == P["default", k, n][1]), "| full kernel names in both:", len(set.intersection(*(set(open(f"{d}/{f}.jsonl.kernels")) for f in ("products", "products_jsd")))))
     print("\nattention alone, us: median (least to most of 15 passes), priced")
     for (kind, r, ch, us), (low, high) in zip(att, range_):
         if "random" not in kind: print(f"{kind:12}", *(f"{len(list(g))} x {q}" for q, g in itertools.groupby(r)), ch or "", f"| {us:.1f} ({low:.0f} to {high:.0f})", "" if "heads" in ch else f"{price(r, cost, share, ch.get('maxq')):.1f}")
