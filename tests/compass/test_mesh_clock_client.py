@@ -107,8 +107,8 @@ def test_the_rust_router_binds_is_granted_and_is_released_a_message():
         out, _ = router.communicate(timeout=1800)
         relay.join(timeout=10)
     finally:
+        server.close()  # first: it ends the `recv` that `traffic.close` waits for
         traffic.close()
-        server.close()
     assert router.returncode == 0, out
     assert replies == [(0.75, {STREAM: [(0, 0.75)]}), (INF, {STREAM: []})]
     assert [(sender, frame.decode()) for sender, frame in frames] == [
