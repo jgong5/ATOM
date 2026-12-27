@@ -46,11 +46,13 @@ def _relay(endpoint: str, frames: list) -> tuple[str, threading.Thread]:
             dst.shutdown(socket.SHUT_WR)
 
     def accept():
-        with (
-            listener,
-            listener.accept()[0] as router,
-            socket.create_connection((host, int(port))) as clock,
-        ):
+        with listener:
+            router, _ = listener.accept()
+            # Another process may connect first, and close without a byte.
+            while not router.recv(1, socket.MSG_PEEK):
+                router.close()
+                router, _ = listener.accept()
+        with router, socket.create_connection((host, int(port))) as clock:
             up = threading.Thread(target=pump, args=(router, clock, "router"))
             up.start()
             pump(clock, router, "clock")

@@ -60,14 +60,21 @@ if when == "early":
 time.sleep(float(os.environ.get("PLANTED_DELAY", "0")))
 
 class Health(http.server.BaseHTTPRequestHandler):
+    answered = False
+
     def do_GET(self):
         open(d + "/answered", "w").close()
         self.send_response(200)
         self.end_headers()
+        Health.answered = True
 
 port = int(argv[argv.index("--server-port") + 1])
 server = http.server.HTTPServer(("127.0.0.1", port), Health)
-server.handle_request()
+server.timeout = 60
+server.handle_timeout = lambda: sys.exit("no GET in 60 s")
+# Another process may connect first, and ask for nothing.
+while not Health.answered:
+    server.handle_request()
 if when == "late":
     sys.exit(int(rc))
 server.serve_forever()

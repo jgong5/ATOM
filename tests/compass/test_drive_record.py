@@ -50,11 +50,19 @@ shutil.copytree(os.environ["PLANTED_RECORD"], os.environ["ATOM_COMPASS_PARITY_RE
 port = int(sys.argv[sys.argv.index("--server-port") + 1])
 
 class Health(http.server.BaseHTTPRequestHandler):
+    answered = False
+
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
+        Health.answered = True
 
-http.server.HTTPServer(("127.0.0.1", port), Health).handle_request()
+server = http.server.HTTPServer(("127.0.0.1", port), Health)
+server.timeout = 60
+server.handle_timeout = lambda: sys.exit("no GET in 60 s")
+# Another process may connect first, and ask for nothing.
+while not Health.answered:
+    server.handle_request()
 """
 #: The engine `test_parity_record.py`'s config resolves.
 ENGINE = {
@@ -428,9 +436,8 @@ def test_a_record_binds_the_host_it_names_which_its_url_names(tmp_path, planted_
     """A server bound only to the host its arguments name answers `/health`."""
     server = tmp_path / "server.py"
     host = 'sys.argv[sys.argv.index("--host") + 1]'
-    # Unasked for 10 s, the server exits, so one bound elsewhere fails `serve`.
-    timeout = "import http.server\nhttp.server.HTTPServer.timeout = 10\n"
-    server.write_text(timeout + server.read_text().replace('"127.0.0.1"', host))
+    # Unasked for 60 s, the server exits, so one bound elsewhere fails `serve`.
+    server.write_text(server.read_text().replace('"127.0.0.1"', host))
     out = tmp_path / "out"
 
     cli.main(

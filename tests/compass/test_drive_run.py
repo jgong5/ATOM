@@ -42,12 +42,20 @@ import http.server, os, shutil, sys
 shutil.copytree(os.environ["PLANTED_RECORD"], os.environ["ATOM_COMPASS_PARITY_RECORD"])
 
 class Health(http.server.BaseHTTPRequestHandler):
+    answered = False
+
     def do_GET(self):
         self.send_response(200)
         self.end_headers()
+        Health.answered = True
 
 port = int(sys.argv[sys.argv.index("--server-port") + 1])
-http.server.HTTPServer(("127.0.0.1", port), Health).handle_request()
+server = http.server.HTTPServer(("127.0.0.1", port), Health)
+server.timeout = 60
+server.handle_timeout = lambda: sys.exit("no GET in 60 s")
+# Another process may connect first, and ask for nothing.
+while not Health.answered:
+    server.handle_request()
 """
 #: `RECORDING`, which first copies the summary `PLANTED_SUMMARY` names as client
 #: run 0's into the out_dir of the run file it is handed.
