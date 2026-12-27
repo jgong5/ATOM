@@ -476,7 +476,7 @@ class KeptNote:
     those the stage ended since (`ahead`), and the earliest input since that its
     projection read (`new`, `_input_seen`)."""
 
-    __slots__ = ("t", "proj", "ahead", "new", "ended")
+    __slots__ = ("ahead", "ended", "new", "proj", "t")
 
     def __init__(self, t: float, proj, ahead: tuple) -> None:
         self.t, self.proj, self.ahead, self.new = t, proj, ahead, math.inf
