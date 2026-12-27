@@ -243,7 +243,11 @@ def check_entry(entry) -> argparse.Namespace:
         raise MooncakeStoreRefusal(
             f"the run file's {ENTRY} entry lacks {', '.join(missing)}"
         )
-    if extra := sorted(entry.keys() - need - {"fit", *CLIENT_RUN_FIELDS, STAGE_FIELD}):
+    if extra := sorted(
+        entry.keys()
+        - need
+        - {"fit", *CLIENT_RUN_FIELDS, STAGE_FIELD}
+    ):
         raise MooncakeStoreRefusal(
             f"the run file's {ENTRY} entry has unknown {', '.join(extra)}"
         )
@@ -739,13 +743,9 @@ class MooncakeStoreLP(StationLP):
             # earlier than the message's arrival, then the put as a "put".
             keys, groups, start, end, leases = body
             engine = ch.partition("->")[0]
-            self.counts["save_presence_calls"] = self.counts.get(
-                "save_presence_calls", 0
-            ) + len(leases)
+            self.counts["save_presence_calls"] = self.counts.get("save_presence_calls", 0) + len(leases)
             for t_window, found in leases:
-                self._at_time(
-                    max(t_window, arrival), lambda t, f=found: self.master.exists(f, t)
-                )
+                self._at_time(max(t_window, arrival), lambda t, f=found: self.master.exists(f, t))
 
             def take_save(now: float) -> None:
                 new = self.master.put(keys, groups, engine, now)
