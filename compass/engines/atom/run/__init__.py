@@ -1649,15 +1649,18 @@ def publish_transfer(
     slot_after_blocks: bool = False,
     image_bytes: int = 0,
     heads_tp: int | None = None,
+    draft_bytes: int = 0,
 ) -> None:
     """Write one paged KV block's bytes, the state slot a transfer moves beside
     a request's blocks, or after them, the staging row it moves in a second
     write, and the state image an lmcache save carries, as a runner at TP `tp`
     planned them, where `_planned_transfer` and `_lmcache_plan` read them.
     `heads_tp`, `tp` when None, is the width its attention splits KV heads
-    over: 1 under DP attention."""
+    over: 1 under DP attention. `draft_bytes` is the draft's part of the
+    block's bytes."""
     planned = {
         "block_bytes": int(block_bytes),
+        "draft_bytes": int(draft_bytes),
         "tp": tp,
         "heads_tp": tp if heads_tp is None else int(heads_tp),
         "slot_bytes": int(slot_bytes),
@@ -1715,6 +1718,38 @@ def _rank_writes(planned: dict, prefill: list[str]) -> dict:
     return out
 
 
+def landed_blocks(planned: dict, p: str, d: str) -> list[int]:
+    """By stage of prefill `p`, the bytes one of its blocks lands on the ranks
+    of `d`, a decode at a wider TP, between them, where ATOM lands the write.
+    Each rank takes its heads of a region split by head and the whole of any
+    other, so a region lands at `d`'s TP times what one rank holds of it. The
+    target's layers and the draft, which the last stage alone holds, mix the
+    two kinds differently, so each lands by a factor of its own; the target's
+    is its layers' mean, exact where all are alike (MiniMax-M3.1). Refused,
+    naming both, where one side alone holds a draft: ATOM lands no region the
+    other side lacks (`pair_units`)."""
+
+    def held(u: str, key: str) -> int:
+        return sum(s[key] for s in planned[u].values())
+
+    draft, d_draft = held(p, "draft_bytes"), held(d, "draft_bytes")
+    if bool(draft) != bool(d_draft):
+        raise ValueError(
+            f"{p} plans {draft} B of a draft's KV in a block and {d} {d_draft} B: "
+            "ATOM lands a draft's KV only where both sides hold it"
+        )
+    tp, target = planned[d][0]["tp"], held(p, "block_bytes") - draft
+    target_lands = tp * (held(d, "block_bytes") - d_draft) / target
+    draft_lands = tp * d_draft / draft if draft else 0.0
+    return [
+        round(
+            (s["block_bytes"] - s["draft_bytes"]) * target_lands
+            + s["draft_bytes"] * draft_lands
+        )
+        for _, s in sorted(planned[p].items())
+    ]
+
+
 def _planned_transfer(config) -> tuple:
     """One transfer model per prefill stage, each pricing the block, the state
     slot and the staging row that stage's runner planned, once every engine of
@@ -1735,10 +1770,11 @@ def _planned_transfer(config) -> tuple:
     (`staging_config.minimax_landing_admitted`: its MiniMax landing switch
     ``ATOM_PD_MINIMAX_LANDING``, opt-in, on MiniMax-M3 without decode context
     parallelism), a decode at a wider TP than the prefill's lands it instead,
-    its TP times its block per prefill block, each stage's write rounded to
-    the byte. A prefill above TP1 into a decode at another TP is refused
-    after those checks: a write between TP sizes is priced only from a TP1
-    prefill, the one producer ATOM's connector cuts KV heads from."""
+    its TP times its block per prefill block, each stage's write what that
+    stage holds of it, rounded to the byte (`landed_blocks`). A prefill above
+    TP1 into a decode at another TP is refused after those checks: a write
+    between TP sizes is priced only from a TP1 prefill, the one producer
+    ATOM's connector cuts KV heads from."""
     import dataclasses
 
     from atom.kv_transfer.disaggregation.staging_config import (
@@ -1762,7 +1798,7 @@ def _planned_transfer(config) -> tuple:
     # ATOM's own MiniMax P/D landing, where the engine's Mooncake connector
     # admits it for this engine's config: it, not the rank-by-rank writes,
     # prices a wider decode's block.
-    landing, lands = 1.0, minimax_landing_admitted(config)
+    landed, lands = None, minimax_landing_admitted(config)
     received = {} if lands else _rank_writes(planned, prefill)
     for key, what in (
         ("block_bytes", "KV block"),
@@ -1775,28 +1811,25 @@ def _planned_transfer(config) -> tuple:
             if key == "block_bytes" and u in received:
                 continue
             tp_u, tp_p = planned[u][0]["tp"], planned[prefill[0]][0]["tp"]
-            if (
-                lands
-                and key == "block_bytes"
-                and u not in prefill
-                and tp_u > tp_p
-                and tp_u * sum(b) >= sum(first) > sum(b)
-            ):
+            wider = lands and key == "block_bytes" and u not in prefill and tp_u > tp_p
+            # Asked first: it refuses a draft on one side by name, whatever
+            # the two blocks' bytes.
+            own = landed_blocks(planned, prefill[0], u) if wider else None
+            if own and tp_u * sum(b) >= sum(first) > sum(b):
                 # Where ATOM lands: a decode at a wider TP than
                 # prefill's (the 1P2D recipe's TP1 PP4 prefill landing on TP4
                 # decodes, as ATOM's landing does): each decode rank takes its own
                 # block, its head slice of each sharded region and each
                 # replicated region whole, so the wire carries the decode's TP
-                # times its block per prefill block, each prefill stage its
-                # share of it.
-                scale = tp_u * sum(b) / sum(first)
-                if landing not in (1.0, scale):
+                # times its block per prefill block, each prefill stage what
+                # it holds of it.
+                if landed not in (None, own):
                     raise ValueError(
-                        f"{u} lands a prefill block at {scale:.4f} its bytes and "
-                        f"another decode at {landing:.4f}: one prefill prices one "
+                        f"{u} lands a prefill block at {own} B by stage and "
+                        f"another decode at {landed} B: one prefill prices one "
                         "write"
                     )
-                landing = scale
+                landed = own
                 continue
             if b != first if u in prefill else sum(b) != sum(first):
                 (a, x), (c, y) = (
@@ -1824,8 +1857,8 @@ def _planned_transfer(config) -> tuple:
                 "(`MooncakeConnector._unit_plan`)"
             )
     machine, scope = _machine(run), Scope(run["kv_link"])
-    stages = planned[prefill[0]]
-    whole = sum(s["block_bytes"] for s in stages.values())
+    stages = [s for _, s in sorted(planned[prefill[0]].items())]
+    whole = sum(s["block_bytes"] for s in stages)
     wire = {received.get(u, whole) for u in planned if u not in prefill}
     if len(wire) > 1:
         raise ValueError(
@@ -1833,25 +1866,22 @@ def _planned_transfer(config) -> tuple:
             "B a block between their ranks: one prefill write prices one"
         )
     wire = wire.pop()
+    # Written rank by rank, each stage's write carries its block's share of
+    # what the decode ranks receive (`_rank_writes`): a stage whose split and
+    # whole regions stand in another ratio than the others' is priced at the
+    # mean. Where ATOM lands, what the stage's own regions land. Its whole
+    # block otherwise.
+    carried = landed or [s["block_bytes"] * wire // whole for s in stages]
     models = tuple(
         TransferModel.from_spec(
             machine,
-            # Written rank by rank, each stage's write carries its block's
-            # share of what the decode ranks receive (`_rank_writes`): a stage
-            # whose split and whole regions stand in another ratio than the
-            # others' is priced at the mean. Where ATOM lands, its block at the
-            # landing's scale. Its whole block otherwise.
-            (
-                round(s["block_bytes"] * landing)
-                if lands
-                else s["block_bytes"] * wire // whole
-            ),
+            block,
             scope,
             s["slot_bytes"],
             s["staging_bytes"],
             s["slot_after_blocks"],
         )
-        for _, s in sorted(stages.items())
+        for block, s in zip(carried, stages)
     )
     if (models[0].serve is not None) != bool(run.get(KV_SERVE, False)):
         raise ValueError(
