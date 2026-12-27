@@ -382,9 +382,13 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
     assert m.act == "bf16"
 
 
-def _up_projected(heads: int, value: int, label: str) -> nn.Module:
+def _up_projected(heads: int, value: int, label: str, sarvam=False) -> nn.Module:
     """An attention of DeepSeek-V3's widths but `value`, its cache asked for as `label`."""
-    layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    if sarvam:
+        layer = _cls("sglang.srt.models.sarvam_moe.SarvamMoEMLAAttention")()
+    else:
+        layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+        layer.dispatch_attn_forward_method = None
     layer.kv_cache_dtype = label
     q = {"tp_q_head_num": heads, "sliding_window_size": -1}
     layer.attn_mqa = _with(
@@ -449,12 +453,24 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
     if not dense:
         return
     fresh = 2048 * 2049 // 2
-    for cached, fmt, pairs in ((6144, "fp8", 2048 * 6144 + fresh), (0, "bf16", fresh)):
+    # Q, K, V and the output; a cached key's rope is read in bf16 once, not once a head.
+    cast = 12 * 4 * (2048 * 192 + 8192 * UP + 1024 * 128) - 2 * 6144 * 11 * 64
+    for cached, fmt, pairs, size in (
+        (6144, "fp8", 2048 * 6144 + fresh, cast),
+        (0, "bf16", fresh, 12 * 4 * 2048 * UP),
+    ):
         view = project.batch_view(_extend([_req("a")], [cached], [2048]))
-        flops = _work(kernel, view, 2048, 0).flops_by_format
-        assert flops == {fmt: 2 * 12 * UP * pairs}
+        work = _work(kernel, view, 2048, 0)
+        assert work.flops_by_format == {fmt: 2 * 12 * UP * pairs}
+        assert work.bytes == size
         flops = _work(up, view, 2048, 0).flops_by_format
         assert flops == {"bf16": 2 * (cached + 2048) * 12 * 256 * 512}
+
+
+def test_triton_prefills_sarvams_cached_prefix_on_the_latent_kernel():
+    layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
+    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
+    assert (kernel.act, up.whole) == ("bf16", False)
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():

@@ -743,7 +743,9 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
         if len(up) > 2:  # aiter's fp8 kernel runs Q, K and V tiled to these heads
             m = dataclasses.replace(m, dims=(up[2], *m.dims[1:]))
-        return _mla_attention(m, BatchView(rows))
+        # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
+        spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
+        return _mla_attention(m, BatchView(rows)) + Work({}, -spared * _size(ACT))
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
         heads, wide = max(heads, 16), scored * pairs

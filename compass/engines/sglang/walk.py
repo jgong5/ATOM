@@ -71,10 +71,12 @@ def walk(
         return ((*heads, size), kv_dtype) if latent == size else None
 
     # On a gfx95 Triton prefills over a cached prefix in dense fp8 at this shape alone,
-    # where `--kv-cache-dtype` names the format (`_can_use_triton_dense_fp8_prefill`).
+    # where `--kv-cache-dtype` names the format (`_can_use_triton_dense_fp8_prefill`),
+    # and only from this method: Sarvam's layer has the shape and another dispatch.
+    own = all(hasattr(m, "dispatch_attn_forward_method") for m in layers)
     shape = (12, 1, 512, 64, 128, 128), kv_dtype, "latent_attention"
     asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
-    dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
+    dense = own and gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "latent_attention":
