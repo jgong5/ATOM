@@ -2832,7 +2832,7 @@ class HttpChannel:
             if scope["type"] == "websocket":
                 loop.settle((ch, seq))
                 _TRIGGER.reset(trigger)
-                why = f"stamped WebSocket {scope['path']}"
+                why = f"stamped WebSocket {scope['path']!r}"
                 rt.refusals.append(f"http:{why}")
                 logger.error("%s: %s rejected: its messages have no stamp", rt.me, why)
                 return await send({"type": "websocket.close"})

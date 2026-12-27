@@ -478,7 +478,7 @@ def test_a_request_read_before_its_release_is_held_until_it(run):
     assert run.conn.grants == [arrival, INF] and run.conn.unread == []
 
 
-def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run):
+def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run, caplog):
     stamps, wire = queue.Queue(), []
     traffic = _traffic(run, stamps, before_ner=lambda: None)
     arrival, seq = stamps.get(timeout=10)
@@ -494,10 +494,11 @@ def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run):
 
     scope = {
         "type": "websocket",
-        "path": "/v1/realtime",
+        "path": "/v1/realtime\nFAKE LINE",  # as uvicorn decodes a %0A
         "headers": [(b"x-test-stamp", f"{arrival!r} {seq}".encode())],
     }
     loop = CompassEventLoop()
+    loop.unsettled.add((HTTP, seq))  # as its release does under a send floor
     try:
         loop.run_until_complete(HttpChannel(app, _stamp)(scope, connect, send))
         loop.run_forever()  # ends at the finish: the arrival counts as handled
@@ -505,7 +506,10 @@ def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run):
         traffic.join(10)
     loop.close()
     assert run.conn.grants == [arrival, INF]
-    assert run.rt.refusals == ["http:stamped WebSocket /v1/realtime"]
+    assert not loop.unsettled
+    why = r"stamped WebSocket '/v1/realtime\nFAKE LINE'"
+    line = f"{run.rt.me}: {why} rejected: its messages have no stamp"
+    assert line in caplog.messages and run.rt.refusals == [f"http:{why}"]
     assert wire == [{"type": "websocket.close"}]
 
 
