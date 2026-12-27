@@ -27,6 +27,7 @@ from test_drive_identity import (
     planted,  # noqa: F401  fixture
     read_marked,
 )
+from test_drive_run import RECORDING
 from test_fit_samples import HOST, RUNS, edit
 from test_fit_samples import record as planted_out
 from test_fit_steps import fit
@@ -44,26 +45,6 @@ from compass.pricing.step.step_labels import CLOCK, TABLE_VERSION, label
 from compass.tools import cli
 from compass.tools.drive import aiter_jit
 
-PLANTED = """\
-import http.server, os, shutil, sys
-shutil.copytree(os.environ["PLANTED_RECORD"], os.environ["ATOM_COMPASS_PARITY_RECORD"])
-port = int(sys.argv[sys.argv.index("--server-port") + 1])
-
-class Health(http.server.BaseHTTPRequestHandler):
-    answered = False
-
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        Health.answered = True
-
-server = http.server.HTTPServer(("127.0.0.1", port), Health)
-server.timeout = 60
-server.handle_timeout = lambda: sys.exit("no GET in 60 s")
-# Another process may connect first, and ask for nothing.
-while not Health.answered:
-    server.handle_request()
-"""
 #: The engine `test_parity_record.py`'s config resolves.
 ENGINE = {
     "max_num_seqs": 8,
@@ -316,7 +297,7 @@ def planted_gpu(tmp_path, monkeypatch):
     reads this host's load and can refuse on it."""
     steps = recorded(tmp_path / "planted", monkeypatch, key=HOST)
     monkeypatch.setenv("PLANTED_RECORD", str(steps))
-    (tmp_path / "server.py").write_text(PLANTED)
+    (tmp_path / "server.py").write_text(RECORDING)
     monkeypatch.setattr(serve, "SERVER", (sys.executable, str(tmp_path / "server.py")))
     bindir = tmp_path / "bin"
     bindir.mkdir()
