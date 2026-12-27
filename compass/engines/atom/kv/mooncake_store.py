@@ -1117,7 +1117,7 @@ class StoreShell:
             self._shadow_checks.append((deadline - self._ttl, shadow.replied(keys, deadline), present))
         if kind == "get":  # COMPASS_STORE_PAST_LEASE_GET=1: a load's get
             req, k, lease = args
-            logger.info(
+            logger.debug(
                 "compass: mooncake_store get of %s for rank %d at %r: %d of %d "
                 "keys present",
                 req.req_id,

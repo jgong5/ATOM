@@ -500,11 +500,17 @@ from compass.pricing.step.tokenizer import served as served_tokenizer
 logging.getLogger("compass").parent = logging.getLogger("atom")
 
 #: How the ATOM info records a simulated run's processes drop open: one per
-#: prefill batch (`Scheduler._build_prefill_batch`) and, under ``OFFLOAD_PROFILE``,
-#: one per offload save (the Mooncake Store worker's `_do_save_req`, run from the
-#: Store shell's lanes). An engine's clock owner writes each while the authority
-#: waits on it, and nothing reads them from a simulated run; a real run keeps them.
-DROPPED_RECORDS = ("Scheduled prefill batch:", "[OFFLOAD-SAVE-PROF]")
+#: prefill batch, alone or with decodes beside it (`Scheduler._build_prefill_batch`),
+#: and, under ``OFFLOAD_PROFILE``, one per offload save or load (the Mooncake
+#: Store worker's `_do_save_req` and `_do_load_req`, run from the Store shell's
+#: lanes). An engine's clock owner writes each while the authority waits on it,
+#: and nothing reads them from a simulated run; a real run keeps them.
+DROPPED_RECORDS = (
+    "Scheduled prefill batch:",
+    "Scheduled mixed batch:",
+    "[OFFLOAD-SAVE-PROF]",
+    "[OFFLOAD-LOAD-PROF]",
+)
 
 
 def keeps_record(record: logging.LogRecord) -> bool:

@@ -786,7 +786,7 @@ class Lanes:
         copied["seconds"] += end - start
         copied["waited"] += start - now
         if k == 0:
-            logger.info(
+            logger.debug(
                 "compass: %s %s of %s, %d chunks: queued at %r, from %r to %r",
                 self._name,
                 kind,
