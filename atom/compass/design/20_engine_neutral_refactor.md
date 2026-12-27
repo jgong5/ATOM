@@ -1286,8 +1286,10 @@ units and gives a step's seconds. It gains the name of the kernel its costs are 
 function a kernel beside `attention_s`, which walks the launch's groups in SGLang's order:
 
 - **Prompt.** Heads first, then requests, then query tiles from the last. A group costs
-  its start, its query rows and its key tiles of 128. Two on one unit each run at a measured
-  share of their speed.
+  its start, its query rows and its key tiles of 128. Two on one unit each run at one share
+  of their speed. #6149 read 0.66 to 0.74 over five shapes, up to 12% of the attention: 0.3%
+  of a step of 1,000 tokens, 3% of 10,137, and 9.5 ms for six requests of one token behind
+  16,000 cached. S2 reads those shapes on the card S5 records on, and prints the spread.
 - **Decode.** Rows first, then partitions of 256 keys, then KV heads. A die starts its groups
   in that order, one a unit, and waits when the next group's engine is full. A group lasts
   its start plus its tokens, and the dearest chain ends the launch.
@@ -1316,12 +1318,15 @@ nothing of a batch it lacks: #6128 found vLLM's law up to 377% off on long rows 
 So it holds, with row count, longest and mean context, and place drawn independently from
 seeds posted before it:
 
-- decodes of 1 to 34 rows at least, on both sides of a graph size, and prompt steps from one
-  token to the chunk limit;
+- decodes of 1 to 34 rows at least, on both sides of a graph size;
+- eager decodes, of over 512 short requests at once: past the largest graph by SGLang's
+  defaults, as #6143 ran 520, so no key field moves. The host law's eager kind has no other
+  sample, and the decode vector's rows need them: what is neither product nor attention
+  takes 1.5 ms at 40 rows and 5.2 at 520, more than a line up to 40 gives;
 - requests of 18,000 to 75,000 tokens among short ones, first, last, in the middle and
   several together, and batches of equal length, short and long;
 - cached prefixes from none to most of the prompt, a one-token remainder included;
-- prompt steps on an idle server, behind a decode and behind another prompt step.
+- prompt steps of one token to the chunk limit, when idle, after a decode and after a prompt.
 
 The fit prints each column's variance inflation, for the operators' launches as for the serve.
 
@@ -1348,23 +1353,24 @@ read   = max(return, end of the step read), then W_post
 ```
 
 `event_loop_overlap` reads the step before, and `event_loop_normal` the one just launched.
-Each wait is one `max`, so it counts once: host time behind a running step delays nothing,
-and a prompt step shorter than its launch ends with it, by the same `max` and no constant.
+Each wait is one `max`, so it counts once: host time behind a running step delays nothing.
 
 | Case | Priced or refused |
 |---|---|
 | Mixed batch (`--enable-mixed-chunk`) | One prompt step, whose decode rows are requests of one token, as `ScheduleBatch.mix_with_running` runs them |
 | Decode past the largest graph | By its own rows; a row count with no timed products is refused |
-| Short prompt behind a cached prefix | Its attention over the whole context; its launch, about 40 ms, is the floor |
+| Short prompt behind a cached prefix | Its attention over the whole context. Its launch, about 40 ms, is the floor if the step before ends `D` or more before the launch returns. Behind a longer one `D` alone sets the end, too early by the launch's wait below |
 | A pass that holds a prefill (`PrefillDelayer`) | With decodes, an ordinary pass. With nothing to run, one idle pass, 0.17 ms where it is 0 today. The delayer's gather over TP ranks is not priced |
 | `--disable-overlap-schedule` | As above, by a host law of its own serve; refused without one |
+| A pass that reads a result and launches nothing | One idle pass, then the read and its `W_post` as above |
+| A result read before the launch (`should_process_last_batch_early`) | Refused, as today: it takes `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL`, or a grammar under a drafter |
 | Bursts | Slow passes on a shared node, 0.23 to 0.27 ms a decode on average, cause not traced. The host fit's outlier rule drops them, and no run prices them |
 
 **What neither law covers.** The frontend, as for vLLM, and these, until each issue closes:
 
 | Left out | A run is off by |
 |---|---|
-| A prompt's launch waits for the step before, in SGLang's `masked_fill_` ([#6144](https://github.com/jgong5/ATOM/issues/6144)): an inefficiency, which Compass does not price | The earlier result is early by 11 to 12 ms after a decode, 39 to 40 after a prompt step. The device loses nothing, so it does not add up over a queue |
+| A prompt's launch waits for the step before, in SGLang's `masked_fill_` ([#6144](https://github.com/jgong5/ATOM/issues/6144)): an inefficiency, which Compass does not price | The earlier result is early, by a median of 11 to 12 ms after a decode and 39 to 40 after a prompt step. A prompt step shorter than its launch also ends early, by the difference or by what the step before had left, the smaller: at one token about 29 ms behind a long prompt step and 11 to 12 behind a decode, at 200 none. Each such step adds its own, so over a queue the loss adds up and delays every running decode |
 | Page order ([#6148](https://github.com/jgong5/ATOM/issues/6148)) | Cheap once pages scatter: 46 ms of a 10,137-token prompt's 1,276, 4 ms of a decode's 55 with one row of 30,000. How far a long serve scatters them is not read |
 | Long rows in turns on one die ([#6162](https://github.com/jgong5/ATOM/issues/6162)) | Dear by up to 60 us a launch, 2 ms of a 40 ms decode |
 | Another card ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone reads 3 to 5% apart between two cards for even rows, so a law may be that far off; served steps agreed |
@@ -1385,27 +1391,21 @@ expected, which did not see the kernels' costs and their timing.
 | # | Task | File set | Code / test | Depends on |
 |---|---|---|---|---|
 | S1 | The shared code moves, vLLM's prices unchanged to the digit | `compass/pricing/step/{serve_laws,serve_fit,serve_record}.py`, `compass/engines/vllm/{laws,fit,record,operators,runner}.py`, their tests | 230 / 40, about 600 lines moved | #5988, #6099 |
-| S2 | The two attention costs, a decode vector over `MIXED`, and SGLang's kernels timed alone | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `compass/engines/sglang/operators.py`, `tests/compass/test_step_linear_sglang.py` | 330 / 170 | S1 |
+| S2 | The two attention costs, a decode vector over `MIXED`, and SGLang's kernels timed alone, the share of two groups with its spread | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `compass/engines/sglang/operators.py`, `tests/compass/test_step_linear_sglang.py` | 350 / 175 | S1 |
 | S3 | First the check of a held step on a mixed batch and behind a cached prefix. Then the recorder's hooks and both keys | `compass/engines/sglang/{record,laws}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_record.py` | 290 / 150 | S1 |
-| S4 | The adapter prices by both laws under either schedule, with the idle pass; `check_server` takes them; the README's statement | `compass/engines/sglang/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 180 / 170 | S2, S3 |
-| S5 | The recording serve and a real serve on one card, both laws fitted, the comparison and the gap split again | `scripts/compass/acceptance/{sglang_laws.sh,sglang_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 240 / 0 | S4, #5988 |
+| S4 | The adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 190 / 175 | S2, S3 |
+| S5 | The recording serve, eager decodes included, and a real serve on S2's card, both laws fitted, the comparison and the gap split again | `scripts/compass/acceptance/{sglang_laws.sh,sglang_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 250 / 0 | S4, #5988 |
 
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust. S5
-does V5's work at TP1; the other layouts keep the roofline until each has its own serve.
+does V5's work at TP1; the other layouts keep the roofline until
+[#6180](https://github.com/jgong5/ATOM/issues/6180) gives each its own serve.
 
 **S5's bar.** TTFT p90, TPOT p90 and throughput of the simulated run, each within 10% of a
 real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issues/5102#issuecomment-7880565917), D45),
 on `mvp_compare.sh`'s conversation, and on #6046's load at 1, 8 and 32 streams, which fills
-the first table again. No constant is fitted to meet it. What may keep it from the bar:
-
-- the launch's wait, once prompts queue: at most 40 ms a result, 4% of #6046's 900 ms TTFT
-  p90 at 8 streams;
-- page order after a long run, up to 7% of a decode with one long row;
-- the kernels' costs read on another card, by 3 to 5%, which reading them on the recording
-  card avoids.
-
-On a miss S5 reports the gap by cause. The launch's wait would go to the owner, since a rule
-keeps it unpriced. Page order and #6162 are ours to fix first.
+the first table again. No constant is fitted to meet it. On a miss S5 reports the gap by the
+left-out table's causes, late results and lost device time apart. The launch's wait would go
+to the owner, since a rule keeps it unpriced. Page order and #6162 are ours to fix first.
 
 ## D135. The acceptance scripts
 
@@ -1902,7 +1902,7 @@ SGLang's `fake` ends every transfer at once and carries no metadata.
   opening check settles the first and can stop the task.
 - **D134: SGLang's held steps and its kernels' costs.** #6149 and #6164 held prompt steps
   and graph replays. A mixed batch and a prompt behind a cached prefix are not tried, and S3
-  opens with them. The share two groups on one unit run at was read at one prompt shape.
+  opens with them. The share two groups on one unit run at moves with the shape; S2 reads it.
   Every cost is one model's, on one card model with PTL disabled.
 - **D132: `build_arch` for ATOM on H100.** A8 checks `roofline_nogpu.sh --device h100`,
   and A4 defines that script as ATOM's. Pricing ATOM's module list on a device ATOM does
