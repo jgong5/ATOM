@@ -1048,7 +1048,12 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
                 if writes:
                     done = w[0]
                 elif all(x[1] <= 0 for x in job.writes):
-                    done = max(x[0] for x in job.writes) if job.hh is None else job.notice_at()
+                    done = max(x[0] for x in job.writes)
+                    if job.hh is not None:
+                        # Not before this call's end: where B is a write's whole tail, its
+                        # end less B can round below it, and a stop there finds the call
+                        # still on the wire.
+                        done = max(t, job.notice_at())
                 else:
                     done = math.inf
                 if after < done < best:

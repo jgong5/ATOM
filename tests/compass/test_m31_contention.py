@@ -271,7 +271,9 @@ def test_each_write_ends_where_an_event_loop_ends_it(clean, law_at, caplog, late
     clean.setattr(connector, "SERIAL_WORKERS", {0})  # no two waits end together
     caplog.set_level(logging.INFO, connector.logger.name)
     law, waits = Contention.load(law_at(), 1, 2), 0
-    for seed in range(8):
+    # At 15 and 24 a write's tail is all B, and its end less B rounds to before its
+    # last call's end.
+    for seed in (*range(6), 15, 24):
         caplog.clear()
         rng = random.Random(seed)
         starts = sorted(rng.uniform(0, 0.5) for _ in range(10))
