@@ -170,6 +170,12 @@ interpreter lock they share: the stage's clock runs through each launch, its
 writes taken and decided at the same stops, then the worker prices the
 forward again with the launch as it ran (`run_launch`).
 
+Under ``COMPASS_KV_SEND_CARD=<law file>`` (opt-in, `send_card`, with that one
+and ``COMPASS_KV_CALL_NIC_STORE=1``) such a stage's calls are priced on its card
+by what else is on it: the other calls, the rank's Store copies, which
+`add_store_windows` plays back beside them, and the threads a call waits
+behind to be back.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
@@ -195,6 +201,7 @@ from compass.cost.kv_transfer import Link, TransferModel
 from compass.cost.records import engine_id
 from compass.engines.atom.kv.contention import LAUNCH_RUN, Contention, launch_run_on
 from compass.engines.atom.kv.handoff import transfer_params, whole_number
+from compass.engines.atom.kv.send_card import SEND_CARD, CardLaw, send_card_on
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
     CALL_LAW,
@@ -444,12 +451,19 @@ def call_nic_store_on() -> bool:
 
 def add_store_windows(items) -> None:
     """`CALL_NIC_STORE`: Store windows ``(kind, start, end)`` of the rank on this
-    process's serving stages' NIC, onto their fluids."""
+    process's serving stages' NIC, onto their fluids; under `send_card.SEND_CARD`
+    pieces of its copies, each where the card plays it (`send_card.Played`)."""
     for stage in list(_SERVING):
         nic = getattr(stage, "_nic", None)
         if nic is not None:
-            for kind, start, end in items:
-                (nic.gets if kind == "get" else nic.puts).add(start, end)
+            for kind, *span in items:
+                if nic.played is not None:
+                    span = nic.played.place(kind, *span, nic.tl)
+                    if span is None:
+                        continue
+                    # It may speed the calls up, and `_state` can read as before it.
+                    stage._stop_at = None
+                (nic.gets if kind == "get" else nic.puts).add(*span)
                 if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projected stop reads the fluid
                     stage._stop_new = -math.inf
 
@@ -630,14 +644,14 @@ def refuse_unserved_switches() -> None:
     law (`transfer.CALL_GAP`), the NIC's fluid (`transfer.CALL_NIC_PS`) and
     what joins it (`CALL_NIC_STORE`, `transfer.GET_NIC`), the stops at a
     transfer's end (`NOTICE_AT_DONE`), the helper host
-    (`helper_host.HELPER_HOST`) and the contention law
-    (`contention.LAUNCH_RUN`, which names its file)."""
+    (`helper_host.HELPER_HOST`), the contention law (`contention.LAUNCH_RUN`)
+    and the card's (`send_card.SEND_CARD`), which each name a file."""
     from compass.engines.atom.kv.helper_host import HELPER_HOST
 
     names = (SEND_POOL, TAKE_ARRIVAL, SERIAL_SLOTS, CALL_GAP, CALL_NIC_PS)
     names += (CALL_NIC_STORE, GET_NIC, NOTICE_AT_DONE, HELPER_HOST)
     on = [f"{name}=1" for name in names if switch_on(name)]
-    if on := on + [LAUNCH_RUN] * launch_run_on():
+    if on := on + [LAUNCH_RUN] * launch_run_on() + [SEND_CARD] * send_card_on():
         raise ValueError(
             f"{', '.join(on)} is refused: it prices a "
             "serving stage's writes, and this producer's link states no serving "
@@ -708,6 +722,27 @@ def launch_run_check(stage) -> None:
     logger.info(
         "compass: launch priced while it runs, stage %d: on, %r", stage._stage, law
     )
+
+
+def send_card_check(stage) -> None:
+    """`send_card.SEND_CARD`: price a serving producer stage's calls by that law
+    (`NicPS.set_card`); nothing unset, on decode or without a stage's serving.
+    Refused without `contention.LAUNCH_RUN`'s law, which counts the threads a call
+    waits behind to be back, and `CALL_NIC_STORE`, under which the Store's head
+    tells the stage what its rank copies."""
+    if not (send_card_on() and stage.is_producer and stage._serve is not None):
+        return
+    needs = {
+        f"{LAUNCH_RUN}=<law file>": _contention(stage) is not None,
+        f"{CALL_NIC_STORE}=1": call_nic_store_on(),
+    }
+    if off := [name for name, on in needs.items() if not on]:
+        raise ValueError(
+            f"{SEND_CARD} prices a stage's calls beside its rank's Store copies "
+            f"and the threads that want the lock: set {' and '.join(off)}"
+        )
+    stage._nic.set_card(CardLaw.load(os.environ[SEND_CARD]))
+    logger.info("compass: KV send card, stage %d: on, %r", stage._stage, stage._nic.law)
 
 
 def _contention(stage) -> Contention | None:
@@ -1117,6 +1152,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # the latest write starts, some of them still to come, that pause a launch.
         self._pauses: list = []
         launch_run_check(self)
+        # COMPASS_KV_SEND_CARD: the fluid's law is the card's, the Store's copies on it.
+        send_card_check(self)
         if self._serve is not None and self.is_producer:
             # A later stage then polls at the head's idle cadence, as a chunked
             # producer's does (`PPEngineCoreProc._downstream_busy_loop`), so its

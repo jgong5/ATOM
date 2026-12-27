@@ -149,6 +149,7 @@ from compass.core.switches import switch_on
 from compass.cost.json_file import finite
 from compass.engines.atom.kv import stage_stream
 from compass.engines.atom.kv.connector import SimulatedKVConnector
+from compass.engines.atom.kv.send_card import send_card_on
 
 logger = logging.getLogger(__name__)
 
@@ -1237,6 +1238,11 @@ class StoreShell:
             # COMPASS_KV_CALL_NIC_STORE=1: each rank's get / put windows reach the
             # serving stage on its NIC (`_record_window`).
             self._stage.on_window = self._record_window
+            if send_card_on():
+                # COMPASS_KV_SEND_CARD: its copies whole reach that stage in their
+                # windows' place, which the head's own prices still read.
+                self._stage.on_window = self._see_window
+                self._stage.on_copy = self._tell_stage
         from compass.engines.atom.kv import transfer as kv_transfer
 
         self._get_nic = None
@@ -1286,15 +1292,25 @@ class StoreShell:
 
     def _record_window(self, k: int, kind: str, start: float, end: float) -> None:
         """``COMPASS_KV_CALL_NIC_STORE=1``: rank `k`'s Store window ``[start, end]``
-        (``'get'`` / ``'put'``) to the fluid of the serving stage on its NIC: the
-        head's own at once, a later stage's with the next Store metadata the head
-        sends it (`stage_stream.windows_out`). A stage serves its first rank's
-        writes (``tp0``), so only that rank's windows share them."""
-        from compass.engines.atom.kv import connector
+        (``'get'`` / ``'put'``), to the head's own view of its NIC and to the stage
+        that serves on it."""
+        StoreShell._see_window(self, k, kind, start, end)
+        StoreShell._tell_stage(self, k, kind, start, end)
 
-        if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: the head's own view
+    def _see_window(self, k: int, kind: str, start: float, end: float) -> None:
+        """``COMPASS_STORE_GET_NIC=1``: rank `k`'s window joins the head's own view."""
+        if getattr(self, "_get_nic", None) is not None:
             gets, puts = self._win[k]
             (gets if kind == "get" else puts).add(start, end)
+
+    def _tell_stage(self, k: int, kind: str, start: float, end: float) -> None:
+        """What rank `k`'s Store work has on its NIC over ``[start, end]``, a window
+        or a piece of a copy, to the fluid of the stage that serves there: the
+        head's own at once, a later stage's with the next Store metadata the head
+        sends it (`stage_stream.windows_out`). A stage serves its first rank's
+        writes (``tp0``), so only that rank's share them."""
+        from compass.engines.atom.kv import connector
+
         if k % self._per_stage:
             return
         stage = k // self._per_stage
