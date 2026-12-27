@@ -357,6 +357,11 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     mixed = (RequestShape(1, 6, decode=True), RequestShape(5, 5, decode=False))
     assert steps[2]["requests"] == mixed
     assert steps[8]["requests"] == (RequestShape(1, 8, decode=True),)
+    # Only the held step's kernels run back to back; the others wait for the launch.
+    elapsed = {s["kind"]: s["elapsed_s"] for s in steps[:4]}
+    expected = {"held": 0.010, "behind": 0.020, "after": 0.020, "free": 0.020}
+    assert elapsed == pytest.approx(expected)
+    assert steps[8]["kind"] == "free"  # it reads KV in a held step's place
     device = {s["step"]: s["device_s"] for s in steps if "device_s" in s}
     assert device == pytest.approx({0: 0.010, 4: 0.010})
     # Steps 2, 6, 10 and 14 are launched straight from the wait for a held one.
