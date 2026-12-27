@@ -667,7 +667,7 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
 
 
 @pytest.mark.parametrize(("weight", "up"), [("bfloat16", 1), ("float8_e4m3fn", 2)])
-def test_a_chunked_triton_prefill_costs_a_launch_floor_for_each_kernel(weight, up):
+def test_a_triton_prefill_of_a_prefix_costs_a_launch_floor_for_each_kernel(weight, up):
     layer = _up_projected(12, 128, "fp8_e4m3")
     layer.kv_b_proj.to(getattr(torch, weight))
     floor = MACHINE.value("device.kernel_floor_s")
@@ -675,17 +675,31 @@ def test_a_chunked_triton_prefill_costs_a_launch_floor_for_each_kernel(weight, u
     reqs = [_req(str(n)) for n in range(256)]
     lens = [131000] + [100] * 255, [16] + [1] * 255
     view = project.batch_view(_extend(reqs, *lens, decoding=reqs[1:]))
-    short = project.batch_view(_extend(reqs[:1], [131072], [16]))
-    for backend, chunks in (("triton", 256), ("aiter", 0)):
-        found = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
-        # Four attention kernels a chunk and `up` of the projection, past the first.
-        past = [4 * chunks, up * chunks]
-        assert [_work(m, view, 271, 0).launches for m in found] == past
-        assert [_work(m, short, 16, 0).launches for m in found] == [0, 0]
-        if chunks:
-            terms = _terms(StepRooflineBackend(MACHINE, found), view)
-            floors = [(1 + n) * floor for n in past]
-            assert list(terms.values()) == pytest.approx(floors)
+    fresh, small, most = (
+        project.batch_view(_extend(reqs[:1], [cached], [128]))
+        for cached in (0, 1024, 131072)
+    )
+    triton, aiter = (
+        walk.walk(layer, torch.float8_e4m3fn, True, (b, b), True)
+        for b in ("triton", "aiter")
+    )
+    # Past the first, the attention launches eight kernels a layer and four a chunk,
+    # or two where one launch attends the prefix and the new tokens; the projection
+    # launches `up` a chunk.
+    for batch, tokens, past in (
+        (view, 271, [8 + 4 * 256, up * 256]),
+        (most, 128, [10, up]),
+        (small, 128, [10, up]),
+        (fresh, 128, [0, 0]),
+    ):
+        assert [_work(m, batch, tokens, 0).launches for m in triton] == past
+        assert [_work(m, batch, tokens, 0).launches for m in aiter] == [0, 0]
+    roofline = StepRooflineBackend(MACHINE, triton)
+    floors = [(1 + 8 + 4 * 256) * floor, (1 + up * 256) * floor]
+    assert list(_terms(roofline, view).values()) == pytest.approx(floors)
+    # The short prefill's floors exceed the time of the bytes its attention moves.
+    attended = next(iter(_terms(roofline, small).values()))
+    assert attended == pytest.approx(11 * floor)
 
 
 @pytest.mark.parametrize("cached", [0, 6144])
