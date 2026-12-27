@@ -475,6 +475,25 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
         assert flops == {"bf16": 2 * (cached + 2048) * 12 * 256 * 512}
 
 
+def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
+    layer = _up_projected(12, 128, "fp8_e4m3")
+    kernel, _ = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
+    # Three requests, the decode among them, take 43690 tokens a chunk each.
+    for cached, chunks in (
+        ((131070, 1, 1), 0),
+        ((131070, 2, 1), 3),
+        ((131071, 1, 1), 4),
+    ):
+        reqs = [_req(n) for n in "abc"]
+        view = project.batch_view(_extend(reqs, cached, [8, 1, 1], decoding=reqs[2:]))
+        size = 12 * 4 * (10 * 192 + (sum(cached) + 10) * UP + 5 * 128)
+        size -= 2 * sum(cached) * 11 * 64
+        # A state is 128 values in bf16 and a log-sum in fp32.
+        if chunks:
+            size += 10 * 12 * (chunks * (192 + 4 * (2 * 128 + 4)) + 4)
+        assert _work(kernel, view, 10, 0).bytes == size
+
+
 def test_triton_prefills_sarvams_cached_prefix_on_the_latent_kernel():
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
     kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
