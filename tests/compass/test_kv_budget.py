@@ -1,17 +1,19 @@
 # SPDX-License-Identifier: MIT
 """The seam ATOM's KV budget is sized through, and the record it produces.
 
-Everything here runs without a driver. The block count itself cannot: sizing a
-pool means executing `ModelRunner.get_num_blocks`, which means importing
-`atom.model_engine.model_runner`, which runs aiter's architecture probe and
-raises where there is no GPU. That import is not stubbed around. The tree
+Everything here runs without importing the engine. The block count itself
+cannot: sizing a pool means executing `ModelRunner.get_num_blocks`, which means
+importing `atom.model_engine.model_runner`, which runs aiter's architecture
+probe and raises where there is neither a driver nor a declared arch
+(`drive.on_arch.declare`). That import is not stubbed around. The tree
 already carries an aiter stub for this exact problem (`tests/aiter_stub.py`),
 and it covers three module names -- measured 2026-09-22 in a CPU container,
 `atom/model_engine/model_runner.py` imports a fourth at module scope,
 `aiter.dist.parallel_state`, and the import fails there. Widening that stub is
 the thing `tests/conftest.py`'s own header records as having silently stopped
 four test modules from running, so the binding lives in
-`test_kv_budget_engine.py` and runs where there is a driver.
+`test_kv_budget_engine.py`, whose tests each declare an arch in a process of
+their own.
 
 What this file holds is the half that decides whether the binding is right
 rather than whether it runs: that ATOM's budget method reaches the device
@@ -132,7 +134,8 @@ def test_the_budget_method_names_no_device_read_of_its_own():
 
 
 def test_a_simulated_runner_refuses_the_mixed_sweep_before_any_reading():
-    """Read off the source: importing the runner module needs a driver."""
+    """Read off the source: importing the runner module needs a
+    driver or a declared arch."""
     overrides = _classes(OVERRIDES)["NonAllocatingRunner"]
     body = _method(overrides, "_read_device_memory").body
     [at] = [
