@@ -16,6 +16,8 @@ memory reader. The HTTP server's module is SGLang's own where it is installed.
 import asyncio
 import functools
 import importlib.util
+import select
+import socket
 import sys
 import types
 from unittest import mock
@@ -27,7 +29,7 @@ import zmq
 import compass.engines
 from compass.core import clock_transport, hooks, loop, runfile
 from compass.core import runtime as clock
-from compass.core.clock import LpId
+from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
 from compass.core.runtime import LPRuntime
 from compass.engines.sglang import plugin
 from tests.compass.clock.test_lp_runtime import FakeConn
@@ -160,25 +162,63 @@ def registered(monkeypatch):
         "data_parallel_controller.DataParallelController.event_loop",
     ],
 )
-@pytest.mark.parametrize("holds_clock", [True, False])
+@pytest.mark.parametrize(
+    "error, told",
+    [
+        (ValueError("logprob_start_len 0"), ["ValueError: logprob_start_len 0"]),
+        (SystemExit(1), []),
+        (KeyboardInterrupt(), []),
+    ],
+)
 def test_an_error_out_of_a_loop_is_told_to_the_clock(
-    registered, monkeypatch, loop, holds_clock
+    registered, monkeypatch, loop, error, told
 ):
-    conn, error = FakeConn(), ValueError("logprob_start_len 0")
-    monkeypatch.setattr(clock, "_installed", None)
-    if holds_clock:
-        table, _ = compass.engines.topology(_run(1))
-        rt = LPRuntime(LpId("scheduler"), table, conn)
-        monkeypatch.setattr(clock, "_installed", rt)
+    conn = FakeConn()
+    table, _ = compass.engines.topology(_run(1))
+    rt = LPRuntime(LpId("scheduler"), table, conn)
+    monkeypatch.setattr(clock, "_installed", rt)
     broken = mock.Mock(side_effect=error)
     # The controller's loop is Compass's own, which first idles on the clock.
     monkeypatch.setattr(clock, "idle", broken)
     hook = registered[plugin.MANAGERS + loop]
-    with pytest.raises(ValueError) as left:
+    with pytest.raises(type(error)) as left:
         hook(*([] if "DataParallel" in loop else [broken]), mock.Mock())
     assert left.value is error
-    told = [("FAILED", "ValueError: logprob_start_len 0")]
-    assert conn.sent == (told if holds_clock else [])
+    assert conn.sent == [("FAILED", text) for text in told]
+
+
+@pytest.mark.parametrize("hung", [False, True])
+def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
+    registered, sglang, monkeypatch, hung
+):
+    table, _ = compass.engines.topology(_run(1))
+    server = clock_transport.serve(ClockAuthority(table), "tcp://127.0.0.1:0")
+    silent = socket.create_server(("127.0.0.1", 0))  # accepts, and never answers
+    end = f"tcp://127.0.0.1:{silent.getsockname()[1]}" if hung else server.endpoint
+    monkeypatch.setattr(runfile, "spec", lambda: _run(1, clock_endpoint=end))
+    monkeypatch.setattr(clock, "_installed", None)
+    limit = socket.setdefaulttimeout
+    if hung:
+        monkeypatch.setattr(plugin, "setdefaulttimeout", lambda s: limit(s / 100))
+    sglang.tp_rank = 1
+    frontend = clock_transport.connect(LpId("frontend"), server.endpoint)
+    frontend.send((NER, float("inf"), [], float("inf")))
+    error = ValueError("no price")
+    try:
+        with pytest.raises(ValueError) as left:
+            registered[plugin.MANAGERS + "scheduler.Scheduler.run_event_loop"](
+                mock.Mock(side_effect=error), mock.Mock()
+            )
+        assert left.value is error
+        if not hung:
+            assert select.select([frontend], [], [], 10)[0], "the clock was not told"
+            named = "^scheduler member TP rank 1 ended the run: ValueError: no price"
+            with pytest.raises(ClockAbort, match=named):
+                frontend.recv()
+    finally:
+        limit(None)
+        silent.close()
+        server.close()
 
 
 def test_a_scheduler_refuses_a_beam_search_by_name(registered):
