@@ -39,7 +39,8 @@ from test_kv_remote_prefill import (  # noqa: F401  (the geometry fixture)
 )
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
-from atom.model_engine.sequence import SequenceStatus
+from atom.model_engine.sequence import Sequence, SequenceStatus
+from atom.sampling_params import SamplingParams
 from compass.core import runtime as clock
 from compass.core.clock import LpId
 from compass.core.runtime import LPRuntime
@@ -52,6 +53,11 @@ with stubbed_aiter():
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as STEP
 
 _PAIRS = itertools.count()
+
+
+def _sequence(tokens, **kwargs):
+    """A request of `tokens`, four tokens a block (`seq_factory`'s)."""
+    return Sequence(tokens, 4, sampling_params=SamplingParams(), **kwargs)
 
 
 class Grants:
@@ -165,6 +171,16 @@ def test_a_decode_runs_its_request_at_the_same_poll(
     assert passed[-1] == every[-1]
     assert set(passed) <= set(every), "a poll at an instant the loop never polls at"
     assert len(passed) < len(every) / 20
+
+
+def test_an_instant_reads_no_socket(geometry, monkeypatch):  # noqa: F811
+    """Decode's write request waits in prefill's socket, unreleased: the
+    instant leaves it there, for the loop to read where it reads it."""
+    pd, _, _ = _pd(geometry, monkeypatch, _sequence)
+    monkeypatch.setattr(clock, "_installed", pd.rt_p)
+
+    assert pd.p.kv_connector.quiet_until(pd.rt_p.now) == math.inf
+    assert not pd.rt_p.arrived[KV], "read off the socket at the poll's wait"
 
 
 # --- the loop -----------------------------------------------------------------

@@ -2066,7 +2066,7 @@ class StoreShell:
         come (`LPRuntime.quiet`): a copy's next step on the stage stream, which a
         poll decides a note's margin later, so a poll early at most. ``now``
         while an offer, a report held, lagging or unreplied, or an ended copy
-        waits, and, the stage stream off, while anything is pending."""
+        waits, and with the stage stream off. It calls nothing of ATOM's."""
         if self.__dict__.get("_inert"):
             return math.inf
         stage, held = self._stage, self._held
@@ -2076,11 +2076,11 @@ class StoreShell:
             or self.__dict__.get("_unreplied")
             or self.__dict__.get("_pp_hold")
             or any(a or b for a, b in self.__dict__.get("_pp_lag0", {}).values())
-            or (stage is None and (self._lanes or self._inner.has_pending_work()))
-            or (stage is not None and stage._done)
+            or stage is None
+            or stage._done
         ):
             return now
-        return stage._events[0][0] if stage is not None and stage._events else math.inf
+        return stage._events[0][0] if stage._events else math.inf
 
     def skipped(self, t: float) -> None:
         """A KV poll passed at `t`: where it would have decided steps up to,

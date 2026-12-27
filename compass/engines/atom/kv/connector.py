@@ -2134,15 +2134,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def quiet_until(self, now: float) -> float:
         """When a KV poll may first find anything to do here, were no message to
         come (`LPRuntime.quiet`): a transfer or a failed receive's report due;
-        ``now`` while anything else waits on the clock (`CLOCK_WORK`), a NIC's
-        or LP fabric's writes, or a write request or notice released unread."""
-        unread = (self._socks if self.is_producer else self._done_socks).values()
+        ``now`` while anything else waits on the clock (`CLOCK_WORK`), or a
+        NIC's or LP fabric's writes. It reads no socket: a message released
+        ends the wait, and the poll after it runs (`LPRuntime.dry_from`)."""
         if (
             any(getattr(self, name) for name in CLOCK_WORK)
             or any(self._held)
             or self._fabric_mode is not None
             or any(nic.busy() for nic in self._nics.values())
-            or any(s.poll(0) for s in unread)
         ):
             return now
         return min((*self._due.values(), *self._failed.values()), default=math.inf)
