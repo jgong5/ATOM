@@ -2368,7 +2368,8 @@ class HttpChannel:
     time, and a client whose send stalls on an unread socket past its
     ``TCP_USER_TIMEOUT`` (aiperf's default is 30 s) drops the connection. The
     app gets the received body again from its ``receive``, as one message
-    (`_one_message`).
+    (`_one_message`). A stamped WebSocket is rejected at its turn and named in the log:
+    its messages carry no stamp.
 
     Released requests take their turns in the order their bodies are in, the
     real frontend reading every socket at once: each one's arrival plus its own
@@ -2674,7 +2675,7 @@ class HttpChannel:
                 scope[RELAYED_JSON] = (body, decoded)
             extra = part("inline_extra")(body)
         else:
-            got = self.stamp(scope) if scope["type"] == "http" else None
+            got = self.stamp(scope) if scope["type"] != "lifespan" else None
         if (
             got is None
             and rt is not None
@@ -2828,6 +2829,13 @@ class HttpChannel:
                 await send({"type": "http.response.start", "status": 204})
                 await send({"type": "http.response.body", "body": b""})
                 return
+            if scope["type"] == "websocket":
+                loop.settle((ch, seq))
+                _TRIGGER.reset(trigger)
+                why = f"stamped WebSocket {scope['path']!r}"
+                rt.refusals.append(f"http:{why}")
+                logger.error("%s: %s rejected: its messages have no stamp", rt.me, why)
+                return await send({"type": "websocket.close"})
             hangup = self.hangups[seq] = asyncio.Event()
             inner = receive
 

@@ -644,21 +644,14 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     machine=MACHINE,
-    graph="disabled",
-    role="null",
     compiled=False,
 ):
     """`Runner.initialize` at `tp_rank`, with or without a run and a runtime,
-    on a model whose one layer is a `layer`, served on the attention `backends`
-    with the prefill graph `graph`, by a server of the disaggregation `role`."""
+    on a model whose one layer is a `layer`, served on the attention `backends`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        graph=NS(
-            cuda_graph_config=NS(prefill=NS(backend=graph)),
-            enable_torch_compile=compiled,
-        ),
+        graph=NS(enable_torch_compile=compiled),
     )
-    monkeypatch.setattr(runner, "get_disagg", lambda: NS(disaggregation_mode=role))
     monkeypatch.setattr(runner, "get_exec", lambda: flags)
     monkeypatch.setattr(runner, "attention_backends", lambda: backends)
     spec = {"step_roofline": True, "machine": machine} if run else None
@@ -755,37 +748,6 @@ def _two_attentions():
     layer.attn_mqa, layer.attn_mha = WIDE(), MLA()
     layer.attn_mha.head_dim, layer.attn_mha.v_head_dim = 192, 128
     return layer
-
-
-@pytest.mark.parametrize("role", ["null", "prefill"])
-def test_the_runner_refuses_a_prefill_graph_that_changes_an_attention(
-    runner, monkeypatch, role
-):
-    on = {"mla": True, "graph": "breakable", "backends": ("triton", "aiter")}
-    with pytest.raises(ValueError, match="^--cuda-graph-backend-prefill breakable: "):
-        _initialize(runner, monkeypatch, layer=_two_attentions, role=role, **on)
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        {"graph": "disabled"},
-        {"graph": "full"},
-        {"backends": ("aiter", "triton")},
-        {"deterministic": True},
-        {"role": "decode"},
-        {"layer": MLA},
-    ],
-    ids=lambda case: "-".join(case),
-)
-def test_the_runner_serves_a_prefill_graph_that_changes_no_attention(
-    runner, monkeypatch, case
-):
-    built = mock.Mock()
-    monkeypatch.setattr(runner, "build_backend", built)
-    on = {"mla": True, "graph": "breakable", "layer": _two_attentions} | case
-    _initialize(runner, monkeypatch, **on)
-    built.assert_called_once()
 
 
 def test_a_rank_past_tp_rank_0_holds_no_clock(runner, monkeypatch):

@@ -725,8 +725,9 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
 def _latent_attention(m: Module, view: BatchView) -> Work:
     """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
     the layer also has up-projected keys, a batch with a prefill attends those: on
-    aiter every such batch, on Triton one with no cached prefix. Any other runs the
-    backend's latent kernel. aiter's multiplies in bf16, at 16 heads or more.
+    aiter every such batch, on Triton one with no cached prefix, in bf16, and any
+    other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
+    multiplies in bf16, at 16 heads or more.
     Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
     Triton's, Q is read in bf16 and cast to the cache's format for its products
     with cached entries, except a decode batch's over the rope
@@ -737,12 +738,16 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
     whole = backend == "triton" and sum_context(rows) == q
-    if up and view.prefill and (backend == "aiter" or whole):
+    if whole:
+        m = dataclasses.replace(m, act=ACT)
+    if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
         # A row that decodes in the batch runs as a prefill of its one token.
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
         if len(up) > 2:  # aiter's fp8 kernel runs Q, K and V tiled to these heads
             m = dataclasses.replace(m, dims=(up[2], *m.dims[1:]))
-        return _mla_attention(m, BatchView(rows))
+        # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
+        spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
+        return _mla_attention(m, BatchView(rows)) + Work({}, -spared * _size(ACT))
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
         heads, wide = max(heads, 16), scored * pairs

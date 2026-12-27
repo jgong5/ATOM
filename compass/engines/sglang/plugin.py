@@ -364,6 +364,19 @@ def check_server(run: dict, server_args) -> None:
             "schedulers, past the tokenizer and the sockets a run simulates: "
             "start SGLang with it unset"
         )
+    if (port := get_serving().grpc_port) is not None:
+        raise ValueError(
+            f"--grpc-port {port}: its server hands requests to the tokenizer past the "
+            "HTTP server a run simulates: start SGLang without it"
+        )
+    graph = get_exec().graph.cuda_graph_config.prefill.backend
+    # A decode server runs no prefill.
+    if graph != "disabled" and mode != "decode":
+        raise ValueError(
+            f"--cuda-graph-backend-prefill {graph}: SGLang pads a prefill to the size of "
+            "a graph it captured, and a run prices the prefill's own tokens: start "
+            "SGLang with it disabled"
+        )
     if get_exec().overlap.enable_two_batch_overlap:
         raise ValueError(
             "--enable-two-batch-overlap: SGLang runs a batch it can split as two "

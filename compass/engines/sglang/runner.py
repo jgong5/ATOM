@@ -51,7 +51,6 @@ from sglang.srt.model_loader.loader import _get_quantization_config, _initialize
 from sglang.srt.model_loader.utils import set_default_torch_dtype
 from sglang.srt.runtime_context import (
     attention_backends,
-    get_disagg,
     get_exec,
     get_parallel,
     get_schedule,
@@ -257,20 +256,7 @@ class Runner(model_runner.ModelRunner):
             (prefill, decode),
             "gfx95" in self.machine.value("device.arch"),
         )
-        # A decode server runs no prefill, so none in this graph.
-        graphed = (
-            prefill == "triton"
-            and get_exec().graph.cuda_graph_config.prefill.backend == "breakable"
-            and get_disagg().disaggregation_mode != "decode"
-        )
         for m in modules:
-            # The dims past its rotary width are those of a second, up-projected attention.
-            if graphed and m.kind == "latent_attention" and m.dims[4:]:
-                raise ValueError(
-                    "--cuda-graph-backend-prefill breakable: on Triton, SGLang prefills "
-                    "this model in that graph on its latent attention kernel, and a run "
-                    "prices the up-projected one of an eager prefill: leave the flag out"
-                )
             row = sum(m.dims[2:4])
             if m.kind == "latent_attention" and "aiter" in m.backends and row != 576:
                 raise ValueError(
