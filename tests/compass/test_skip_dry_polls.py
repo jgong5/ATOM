@@ -14,8 +14,8 @@ defends, each against every poll run:
   the poll grid among them, and the metrics are pushed at the same instants.
 * **The Store.** A copy's next step on the stage stream is the shell's instant.
 * **What is no poll.** A sleep one interval long is not passed, nor is a poll
-  where a KV model cannot say when, nor the first after a pass that did
-  anything, whose idle drain may owe work.
+  where a KV model cannot say when, nor the first after a pass that took a
+  message or reported KV progress, whose idle drain may owe work.
 """
 
 import itertools
@@ -193,7 +193,11 @@ def _core(rt, pushes):
     stats = SimpleNamespace(throughput_enabled=False, throughput_log_interval_steps=0)
     return SimpleNamespace(
         scheduler=SimpleNamespace(
-            kv_connector=model, waiting=[], running=[], engine_stats=stats
+            kv_connector=model,
+            waiting=[],
+            running=[],
+            engine_stats=stats,
+            _update_from_kv_xfer_finished=lambda output: None,
         ),
         utility_handler=SimpleNamespace(push_metrics=lambda: pushes.append(rt.now)),
         kv_transfer_enabled=True,
@@ -289,6 +293,21 @@ def test_a_sleep_one_poll_long_is_not_passed(monkeypatch):
     while first < 0.5:
         first += STEP
     assert [r[1] for r in rt.conn.asked] == [STEP, STEP + STEP, first]
+
+
+def test_a_pass_whose_kv_poll_reported_anything_is_followed_by_a_poll(monkeypatch):
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = _core(rt, [])
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+    until, _ = rt.quiet[0]
+
+    core.scheduler._update_from_kv_xfer_finished(
+        SimpleNamespace(is_empty=lambda: False)
+    )
+    assert until(0.2) == 0.2, "its idle drain may owe the work the report left"
+    assert until(0.2) > 0.2
 
 
 def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):

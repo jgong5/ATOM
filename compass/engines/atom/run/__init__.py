@@ -5287,9 +5287,10 @@ def skip_dry_polls(engine_core) -> None:
     (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
     head's throughput window and save reconcile, and at every poll while it
     holds a request whose KV is not loading, a pipeline batch or a state pin,
-    or is held; a poll passed keeps the idle drain's next time. Not where a KV
-    model cannot say when, on a DP member, or with a quiet channel in, whose
-    messages wait for a look."""
+    or is held, and after a pass whose KV poll reported anything, which may
+    leave its idle drain work; a poll passed keeps the drain's next time. Not
+    where a KV model cannot say when, on a DP member, or with a quiet channel
+    in, whose messages wait for a look."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -5313,6 +5314,15 @@ def skip_dry_polls(engine_core) -> None:
         return push(*args, **kwargs)
 
     handler.push_metrics = pushing
+    update, reported = scheduler._update_from_kv_xfer_finished, []
+
+    def updating(output):
+        result = update(output)
+        if output is not None and not output.is_empty():
+            reported.append(True)
+        return result
+
+    scheduler._update_from_kv_xfer_finished = updating
     head = getattr(engine_core, "is_head", True)  # a later PP stage schedules nothing
     stats, bm = scheduler.engine_stats, getattr(scheduler, "block_manager", None)
     timed = stats.throughput_enabled and not stats.throughput_log_interval_steps
@@ -5321,6 +5331,9 @@ def skip_dry_polls(engine_core) -> None:
     reconciles = head and abandon() > 0
 
     def until(now: float) -> float:
+        if reported:
+            reported.clear()
+            return now
         if (
             not pushed
             or scheduler.running
