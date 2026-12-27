@@ -11,6 +11,7 @@ import dataclasses
 import json
 import math
 import random
+import sys
 import uuid
 from importlib import metadata
 from types import SimpleNamespace
@@ -1025,6 +1026,8 @@ def test_a_request_leaves_when_aiperf_s_own_client_sends_it(tmp_path):
         for starts, (_, t) in zip(placed, runs)
     ]
     assert started == [[2, 2], [1, 2, 4, 4], [1, 2, 3, 4]]
+    if sys.version_info < (3, 12):
+        pytest.skip("aiohttp writes a body at once only from Python 3.12 on")
     assert started == _client_runs(2, 4, 4)
 
 
@@ -1032,13 +1035,16 @@ def test_a_connection_is_idle_once_its_request_returned_and_on_its_own_worker(tm
     """Requests 0 and 2 open worker 0's two connections and 1 opens worker 1's,
     each leaving as its own worker's run ends; 0 and 1 return. Then on worker 0
     request 3 takes the connection 0 gave back, while 2 keeps the other: 4 and 6
-    open one each and leave at the run's end. On worker 1, 5 takes 1's."""
+    open one each and leave at the run's end. On worker 1, 5 takes 1's, its only
+    one so far: 7 and 8 open one each."""
     first = [(n, _sent(s)) for n, s in enumerate("abc")]
-    then = [(n, _sent(s)) for n, s in enumerate("acbc", 3)]
+    then = [(n, _sent(s)) for n, s in enumerate("acbcbb", 3)]
     instants = (10.0, first, (0, 1)), (20.0, then, ())
     starts = _starts(tmp_path, _waiting(tmp_path), *instants)
     assert starts[0] == pytest.approx({0: 10.002, 1: 10.001, 2: 10.002})
-    assert starts[1] == pytest.approx({3: 20.001, 4: 20.003, 5: 20.001, 6: 20.003})
+    assert starts[1] == pytest.approx(
+        {3: 20.001, 4: 20.003, 5: 20.001, 6: 20.003, 7: 20.003, 8: 20.003}
+    )
 
 
 def test_what_opens_a_connection_waits_for_its_worker_s_decode(tmp_path):
@@ -1051,6 +1057,16 @@ def test_what_opens_a_connection_waits_for_its_worker_s_decode(tmp_path):
     published, _ = asyncio.run(_stamps(tmp_path, model, sends, empty))
     assert [k for k, *_ in published] == [_key(2), _key(0), _key(1)]
     assert [a for _, a, *_ in published] == pytest.approx([10.105 + LOOK] * 3)
+
+
+def test_a_decode_holds_only_its_own_worker_s_requests(tmp_path):
+    """At 10 s a miss on worker 0 decodes until 10.5 s, and a hit on worker 1
+    opens a connection: it is stamped at once."""
+    model = _waiting(tmp_path, s0=50_000_000)
+    sends = [(0, _sent("s0")), (1, _sent("a"))]
+    now, later = _starts(tmp_path, model, (10.0, sends, ()), (10.5, (), ()))
+    assert now == pytest.approx({1: 10.001})
+    assert later == pytest.approx({0: 10.502})
 
 
 def test_a_cancel_stamps_what_waits_for_a_connection_first(tmp_path):

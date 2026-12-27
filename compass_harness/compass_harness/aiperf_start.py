@@ -51,20 +51,31 @@ With ``connect_waits`` in the parameters (default off), a request that opens a
 connection leaves when its worker's run of credits ends. A worker sends on one
 aiohttp pool (``create_tcp_connector``), which hands out an open idle connection
 without suspending, so the request's body leaves right after its
-``request_start_ns``. With none idle the connect suspends: the loop first takes
-every credit already waiting, each to its own start, and only then do the
-connects complete and those bodies leave, at the last start of the run. (The
-loop takes ten credits a pass and a connect takes five passes, so in a run of
-more than fifty the first of those bodies leave before its end, which this does
-not model.) A worker keeps the connections it opened, as many as it ever had
-requests in flight at once: aiperf's keep-alive is 300 s, and the count here
-closes none. So the rule moves the first burst, where every request opens one,
-and later only a worker's requests beyond its earlier peak. The harness records
-such a request from that departure on, real aiperf from the request's own
-start. On 11 calibration records of MiniMax-M3.1 the order in which a first
-instant's requests reach the prefill server follows the real start stamps to a
-rank correlation of 0.80 without the rule and 0.94 with it; two records of one
-client seed agree to 0.97.
+``request_start_ns``. (From Python 3.12 on, where aiohttp writes a body at once;
+before, it leaves after the other starts of its pass of the loop, which this
+does not model.) With none idle the connect suspends: the loop first takes every
+credit already waiting, each to its own start, and only then do the connects
+complete and those bodies leave, at the last start of the run. (The loop takes
+ten credits a pass and a connect takes five passes, so in a run of more than
+fifty the first of those bodies leave before its end, which this does not
+model.)
+
+A worker's connections are counted: as many as it ever had requests in flight at
+once, none ever closed. So the rule moves the first burst, where every request
+opens one, and later only a worker's requests beyond its earlier peak. The count
+names the wrong requests in two cases. aiperf closes a connection that was idle
+for 300 s: in the burst a 300 s idle cap releases, 155 of 918 requests opened
+one and the count names 15, so 50 of 28,542 measured requests leave up to 5 ms
+early. And aiperf gives an idle connection to the request that starts first, the
+count to the one issued first: a hit behind a miss that still decodes takes it
+in aiperf and waits for that miss here, up to 3.3 ms and only in the warm-up.
+(Both sizes from 11 calibration records of MiniMax-M3.1 at 64 to 160 sessions.)
+
+The harness records a request that waited from its departure on, real aiperf
+from its own start. On 11 calibration records of MiniMax-M3.1 the order in which
+a first instant's requests reach the prefill server follows the real start
+stamps to a rank correlation of 0.80 without the rule and 0.94 with it; two
+records of one client seed agree to 0.97.
 
 per kind (``root``: agent depth 0; ``fa``: a flat agent chain, ``<trace>::fa:NNN``;
 ``other``: any other child) and hit or miss. MB = 1e6 bytes: the body its worker
