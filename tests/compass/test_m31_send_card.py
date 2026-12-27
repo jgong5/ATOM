@@ -83,8 +83,10 @@ MALFORMED = {
     "not a number": ({"return_k": True}, "return_k is .* not 8 finite numbers"),
     "negative": ({"return_s": -1e-5}, "return_s, return_k is .* negative"),
     "no rate": ({"nic_bytes_per_s": 0}, "rates must be positive"),
-    "nothing left": ({"left_both": 0}, r"shares left must lie in \(0, 1\]"),
-    "more than all": ({"left_get": 1.1}, r"shares left must lie in \(0, 1\]"),
+    "no rate alone": ({"solo_bytes_per_s": 0}, "rates must be positive"),
+    "nothing left beside both": ({"left_both": 0}, r"must lie in \(0, 1\]"),
+    "more than all beside a load": ({"left_get": 1.1}, r"must lie in \(0, 1\]"),
+    "more than all beside a save": ({"left_put": 1.1}, r"must lie in \(0, 1\]"),
 }
 
 
@@ -92,6 +94,11 @@ MALFORMED = {
 def test_a_malformed_law_is_refused_by_the_field(card_at, law, said):
     with pytest.raises(ValueError, match=said):
         CardLaw.load(card_at(**law))
+
+
+def test_the_file_of_another_law_is_refused(law_at):  # noqa: F811
+    with pytest.raises(ValueError, match="send_card is None, not an object of c0_s, "):
+        CardLaw.load(law_at())
 
 
 def test_calls_share_what_the_copies_leave_however_many_they_are(card_at):

@@ -754,15 +754,13 @@ class NicPS:
         """Each call's end on the wire were no call to start, by seq; its last byte's
         time where a `send_card.CardLaw` still has to say when it is back."""
         c = NicPS(self.law)
-        c.tl, c.gets, c.puts = self.tl, self.gets, self.puts
+        c.tl, c.gets, c.puts, c.back = self.tl, self.gets, self.puts, self.back
         c.flows = {s: [f[0], f[1], f[2], None, f[4], f[5]] for s, f in self.flows.items()}
-        c.back = dict(self.back)
         out = {}
         while c.flows:
             t, s = c.next_end()
             c.advance(t)
             del c.flows[s]
-            c.back.pop(s, None)
             out[s] = t
         return out
 
