@@ -165,9 +165,8 @@ class Worker(tp_worker.TpModelWorker):
         )
         if rt is not None:
             view = project.batch_view(batch, runner.graphs)
-            # An unpadded decode is its own size. A step of no compiled size is eager.
-            size = view.graph_rows or batch.forward_mode.is_decode() and n
-            backend = runner.compiled.get(size, runner.backend)
+            # A step of no compiled size is eager.
+            backend = runner.compiled.get(view.graph_rows, runner.backend)
             seconds = backend.price(view).seconds
             self.last = max(rt.now, self.last) + seconds
             result.end = _End(rt, self.last)
@@ -378,16 +377,14 @@ class Runner(model_runner.ModelRunner):
         self.eager_runner = self.prefill_cuda_graph_runner = None
         self.graph_memory_usage, self.graph_time_usage = {}, {}
         graph = get_exec().graph
-        self.graphs, self.compiled = (), {}
-        if graph.cuda_graph_config.decode.backend == "disabled":
-            return
-        graphs, sizes = get_batch_sizes_to_capture(self)
         # An unpadded graph is its batch's own size, so a step states none.
-        if not graph.disable_cuda_graph_padding:
-            self.graphs = graphs
-        # SGLang's warmup turns the compile off for a model that says it cannot take it.
+        if (
+            graph.cuda_graph_config.decode.backend == "disabled"
+            or graph.disable_cuda_graph_padding
+        ):
+            self.graphs, self.compiled = (), {}
+            return
+        self.graphs, sizes = get_batch_sizes_to_capture(self)
         self.compiled = {
-            n: self._backend(walk.compiled(self.modules, n))
-            for n in sizes
-            if getattr(self.model, "_can_torch_compile", True)
+            n: self._backend(walk.compiled(self.modules, n)) for n in sizes
         }

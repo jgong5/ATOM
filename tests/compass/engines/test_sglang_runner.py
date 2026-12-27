@@ -714,24 +714,21 @@ def test_the_runner_prices_the_attention_backends_the_server_runs(runner, monkey
         assert [m.backends for m in built.call_args.args[1].modules] == [backends]
 
 
-@pytest.mark.parametrize(
-    "unpadded, prices", [(False, [2, 3, 22, 22]), (True, [22, 3, 22, 22])]
-)
 def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(
-    runner, monkeypatch, unpadded, prices
+    runner, monkeypatch
 ):
     rope = {"__module__": "sglang.srt.layers.rotary_embedding.rope_variant"}
     rope = type("Phi3LongRoPEScaledRotaryEmbedding", (nn.Module,), rope)
     rope.rotary_dim = 128
 
     def build(run, d):
-        return NS(price=lambda view: NS(seconds=d.modules[0].kernels))
+        kernels = d.modules[0].kernels if d.eager else 1
+        return NS(price=lambda view: NS(seconds=kernels))
 
     monkeypatch.setattr(runner, "build_backend", build)
     sizes = [2, 3, 8], [2, 3]  # the graphs SGLang captures, and those it compiles
     monkeypatch.setattr(runner, "get_batch_sizes_to_capture", lambda r: sizes)
     r = _initialize(runner, monkeypatch, layer=rope)
-    runner.get_exec().graph.disable_cuda_graph_padding = unpadded
     r.init_cuda_graphs()
     worker = runner.Worker(enable_overlap=False, tokenizer=None)
     worker.model_runner, priced = r, []
@@ -745,10 +742,7 @@ def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compile
                 return_logprob=False,
             )
         )
-    assert priced == prices
-    r.model._can_torch_compile = False
-    r.init_cuda_graphs()
-    assert r.compiled == {}
+    assert priced == [2, 3, 22, 22]
 
 
 @pytest.mark.parametrize(
