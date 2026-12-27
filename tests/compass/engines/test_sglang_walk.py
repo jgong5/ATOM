@@ -362,6 +362,7 @@ def test_a_layer_of_two_attentions_prices_the_one_its_batch_runs(
     backends, gfx95, fresh, cached, decode
 ):
     layer = _cls("sglang.srt.models.deepseek_v2.DeepseekV2AttentionMLA")()
+    layer.dispatch_attn_forward_method = None
     q = {"tp_q_head_num": 128, "sliding_window_size": -1}
     mqa = {"tp_k_head_num": 1, "head_dim": 576, "v_head_dim": 512}
     mha = {"tp_k_head_num": 128, "head_dim": 192, "v_head_dim": 128}
@@ -499,10 +500,25 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(triton, view, 10, 0).bytes == size
 
 
-def test_triton_prefills_sarvams_cached_prefix_on_the_latent_kernel():
+@pytest.mark.parametrize(
+    ("backend", "cached", "ran", "read"),
+    [("triton", 0, 12, 0), ("triton", 6144, 12, 6144)]
+    + [("aiter", 0, 12, 0), ("aiter", 6144, 16, 8192)],
+)
+def test_sarvam_prefills_on_the_latent_kernel(backend, cached, ran, read):
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
-    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, ("triton",) * 2, True)
-    assert (kernel.act, up.whole) == ("bf16", False)
+    kernel, up = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
+    view = project.batch_view(_extend([_req("a")], [cached], [2048]))
+    work, pairs = _work(kernel, view, 2048, 0), 2048 * cached + 2048 * 2049 // 2
+    fp8 = 2 * ran * LATENT * 2048 * cached * (backend == "triton")
+    flops = {"fp8": fp8, "bf16": 2 * ran * LATENT * pairs - fp8}
+    assert {"fp8": 0} | work.flops_by_format == flops
+    # Q, the output and the keys not read from the cache are in bf16.
+    keys = 2 * (cached + 2048 - read) + read
+    assert work.bytes == 2 * 2048 * ran * (576 + 512) + keys * 576
+    # The projection is over the new tokens alone.
+    flops = _work(up, view, 2048, 0).flops_by_format
+    assert flops == {"bf16": 2 * 2048 * 12 * 256 * 512}
 
 
 def test_the_step_roofline_prices_a_decode_at_the_graph_it_pads_to():

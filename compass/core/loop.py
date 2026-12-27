@@ -271,9 +271,7 @@ class IntakeTerms(NamedTuple):
     intake: tuple[float, float, float] | None
     #: The body bytes ``(lo, hi)`` the intake term was fitted over.
     hull: tuple[float, float] | None
-    #: The factor above the hull's top a body is still charged at.
-    extrap: float | None
-    #: Hands in an intake charged above the hull.
+    #: Hands in an intake charged outside the hull.
     extrapolated: Callable
     #: The intake term's bytes part, a function of n bytes.
     intake_bytes: Callable | None
@@ -2509,12 +2507,9 @@ class HttpChannel:
     A request that arrives once the last intake has ended is charged ``idle_s``
     in place of ``fixed_s``. A ``host`` entry with no ``http_intake`` charges nothing.
     A body outside the bytes the term was fitted over
-    (`IntakeTerms.hull`) is charged nothing and is a run-summary
-    reason ``http:intake ...`` naming that hull. Under
-    ``COMPASS_INTAKE_HULL_EXTRAP=<factor>`` (`IntakeTerms.extrap`)
-    a body above the hull's top and at most the factor times it is charged the
-    term, as one inside, and handed in as extrapolated
-    (`IntakeTerms.extrapolated`), not refused.
+    (`IntakeTerms.hull`), above or below, is charged the term as one inside
+    is, and handed in as extrapolated (`IntakeTerms.extrapolated`), not
+    refused.
 
     With ``COMPASS_HTTP_INTAKE_UVLOOP=1`` (`INTAKE_UVLOOP_ENV`) a request that
     comes on an HTTP channel takes no turn: the loop's intake follows a uvloop
@@ -2581,7 +2576,7 @@ class HttpChannel:
         terms = part("intake_terms")()
         self.app, self.stamp = app, stamp
         self.intake, self.hull = terms.intake, terms.hull
-        self.extrap, self.extrapolated = terms.extrap, terms.extrapolated
+        self.extrapolated = terms.extrapolated
         # The terms' bytes parts.
         self.intake_b, self.relay_b = terms.intake_bytes, terms.relay_bytes
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
@@ -2792,29 +2787,15 @@ class HttpChannel:
                         if arrival >= self.intake_end:
                             fixed = idle
                         lo, hi = self.hull or (0, math.inf)
-                        before = loop.time()
-                        if lo <= nbytes <= hi:
-                            charge(fixed + self.intake_b(nbytes))
-                        elif (
-                            self.extrap is not None and hi < nbytes <= hi * self.extrap
-                        ):
-                            at, cost = loop.time(), fixed + self.intake_b(nbytes)
-                            charge(cost)
+                        before, cost = loop.time(), fixed + self.intake_b(nbytes)
+                        if not lo <= nbytes <= hi:
                             self.extrapolated(
-                                rt.me.name, nbytes, (lo, hi), self.extrap, at, cost
+                                rt.me.name, nbytes, (lo, hi), before, cost
                             )
-                        else:
-                            rt.refusals.append(
-                                f"http:intake of a {nbytes}-byte body, outside the "
-                                f"{lo:.0f} to {hi:.0f} bytes its http_intake was "
-                                "fitted on"
-                            )
+                        charge(cost)
                         # Held back by the interpreter lock: the loop is
                         # starved, and takes the next heads in as sent.
-                        loop.starved = (
-                            loop.time() - before
-                            > (fixed + self.intake_b(nbytes)) * (1 + 1e-9) + 1e-12
-                        )
+                        loop.starved = loop.time() - before > cost * (1 + 1e-9) + 1e-12
                         self.intake_end = loop.time()
                     with rt.lock:
                         rt.count_done_locked(ch, seq)
@@ -2916,8 +2897,8 @@ class HttpChannel:
         `n` bytes of a request of `nbytes` body bytes that arrived at `arrival`,
         charged on the loop as a turn's intake is: ``per_byte_s`` x `n`, and
         with its first read ``fixed_s``, or ``idle_s`` where it finds no intake
-        under way; a body outside the term's hull charged nothing and named
-        once, one the hull extrapolation takes charged and named once."""
+        under way; a body outside the term's hull charged so too, and handed
+        in as extrapolated once."""
         rt = loop.rt
         fixed, per_byte, idle = self.intake
         base = (idle if arrival >= self.intake_end else fixed) if read.first else 0.0
@@ -2926,26 +2907,10 @@ class HttpChannel:
         cost = base + per_byte * n
         lo, hi = self.hull or (0, math.inf)
         before = loop.time()
-        if lo <= nbytes <= hi:
-            charge(cost)
-        elif self.extrap is not None and hi < nbytes <= hi * self.extrap:
-            if read.first:
-                self.extrapolated(
-                    rt.me.name,
-                    nbytes,
-                    (lo, hi),
-                    self.extrap,
-                    before,
-                    base + per_byte * nbytes,
-                )
-            charge(cost)
-        else:
-            cost = 0.0
-            if read.first:
-                rt.refusals.append(
-                    f"http:intake of a {nbytes}-byte body, outside the "
-                    f"{lo:.0f} to {hi:.0f} bytes its http_intake was fitted on"
-                )
+        if read.first and not lo <= nbytes <= hi:
+            whole = base + per_byte * nbytes
+            self.extrapolated(rt.me.name, nbytes, (lo, hi), before, whole)
+        charge(cost)
         # Held back by the interpreter lock: the loop is starved.
         loop.starved = loop.time() - before > cost * (1 + 1e-9) + 1e-12
         self.intake_end = loop.time()

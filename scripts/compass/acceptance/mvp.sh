@@ -35,7 +35,8 @@
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
 # `vllm tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
-# and host.json of `python -m compass.engines.vllm.fit`, which then price each step.
+# and host.json of `python -m compass.engines.vllm.fit`, which then price each step, and the
+# tokenizer by the term vllm_laws.sh adds to host.json.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
@@ -166,6 +167,8 @@ if image:
     # refuses them for a run at others. This image is the run's own, so its stack is.
     work = os.path.dirname(out)
     step, host = (json.load(open(f"{work}/laws/{n}.json")) for n in ("step_linear", "host"))
+    if "tokenizer" not in host:
+        sys.exit("mvp: host.json has no tokenizer term, run vllm_laws.sh tokenizer after fit")
     for key in (step["vllm_key"], host["key"]):
         key |= {f: platform[f] for f in ("software_stack", "torch")}
     del spec["step_roofline"]

@@ -191,7 +191,6 @@ def _frontend(run: dict) -> None:
         intake_terms=lambda: loop.IntakeTerms(
             intake=None,
             hull=None,
-            extrap=None,
             extrapolated=lambda *a: None,
             intake_bytes=None,
             relay=None,

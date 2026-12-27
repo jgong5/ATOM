@@ -213,13 +213,15 @@ What a row's state means:
 - **ungraded**: the point simulated with no input outside its laws' fitted
   ranges. Advice never compares a point with a real run, so every clean point is
   ungraded. That says nothing bad about it; grade it yourself (6).
-- **coverage report**: some input fell outside the range a law was fitted on, so
-  the simulator extrapolated. One such input takes the point off the frontier,
+- **coverage report**: some input fell outside the range a law was fitted on, and
+  the law refused it. One such input takes the point off the frontier,
   however small its effect; its row keeps its SLO mark beside the refusal.
   - M3.1's A c=32 and c=64 were excluded for one or two requests whose bodies
     were just under `http_intake`'s fitted minimum. Each moved its intake time by
     about 1 µs of 1.5 ms, and both points' throughput was within 1.3% of the real
-    runs.
+    runs. Since the [Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)
+    such a body is charged by its law and listed under `extrapolated_intakes`, so it
+    makes no coverage report.
   - The row names what the law lacks; calibrating with such inputs, or a
     tolerance in the rule, brings the point back.
 - **refused / failed**: the point did not run, or did not finish (its row's

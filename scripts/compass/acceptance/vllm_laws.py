@@ -8,6 +8,8 @@ check GPUS HOST: refuses a card at another PTL state than the step law's on stdi
     and warns where it is not the card the law was recorded on
 drive URL MODEL LOG: sends the server at URL the recording's load
 card GPU OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPU
+tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
+    tokenizer takes here, timed alone on the text aiperf makes cc-traces' prompts of
 split SIM REAL LAWS CARD: where the seconds between a simulated run and a real one are
 """
 
@@ -21,8 +23,10 @@ import time
 import urllib.request
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 
 from compass.cost import node
 
@@ -37,6 +41,8 @@ ADDED, ANSWER = 1000, 300
 COUNTS, DECODES = (6, 8, 11, 16, 24, 32) + (2, 3, 4, 5) * 6, 22
 STREAMS = [84000] * 2 + [36000] * 2 + [10000] * 32
 SEED = 5988
+#: The prompts `tokenizer` times, in tokens, eight of each length.
+TOKENIZED = (500, 8000, 24000, 72000, 216000)
 
 
 def _rocm_smi(gpus: str) -> tuple[int, ...]:
@@ -251,6 +257,70 @@ def real(run: Path, count: int) -> list[dict]:
     return requests[-1 - count : -1]
 
 
+def tokenizer(model: str, laws: str, at: str) -> None:
+    import vllm
+    from aiperf.common import random_generator
+    from aiperf.common.tokenizer import Tokenizer
+    from aiperf.config.dataset.content import PromptConfig
+    from aiperf.dataset.generator.coding_content import CodingContentGenerator
+    from vllm.config.model import DEFAULT_RENDERER_NUM_WORKERS
+    from vllm.tokenizers import get_tokenizer, hf
+    from vllm.v1.engine.detokenizer import IncrementalDetokenizer
+
+    from compass.cost import json_file
+    from compass.pricing.step import step_linear_fit as fitting
+    from compass.pricing.step.tokenizer import fingerprint
+
+    path = Path(laws) / "host.json"
+    entry = json.loads(path.read_text())
+    if (host := entry["node"]["host"]) != at:
+        sys.exit(f"vllm_laws: {path} is a law of {host}, and this is {at}")
+    random_generator.init(SEED)
+    texts = CodingContentGenerator(PromptConfig(), Tokenizer.from_pretrained(model))
+    tok, calls, streamed = get_tokenizer(model), {"encode": [], "decode": []}, []
+    # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
+    hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
+    pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
+
+    def timed(call, given):
+        began = time.perf_counter()
+        got = pool.submit(call, given).result()
+        return got, time.perf_counter() - began
+
+    # As vLLM's renderer asks, which always sets a limit.
+    limit = {"truncation": True, "max_length": 1 << 20}
+    encode = partial(tok, add_special_tokens=False, **limit)
+    request = SimpleNamespace(
+        request_id="", prompt_token_ids=[0], sampling_params=vllm.SamplingParams()
+    )
+    for tokens in TOKENIZED * 8:
+        got, took = timed(encode, texts.generate_prompt(tokens))
+        ids = got["input_ids"]
+        calls["encode"].append((len(ids), took))
+        calls["decode"].append((len(ids), timed(tok.decode, ids)[1]))
+        output = IncrementalDetokenizer.from_new_request(tok, request)
+        began = time.perf_counter()
+        for token in ids[:ANSWER]:
+            output.update([token], False)
+        streamed.append((time.perf_counter() - began) / len(ids[:ANSWER]))
+    term = {"backend": "fast" if tok.is_fast else "slow"}
+    term |= {"fingerprint": fingerprint(tok)}
+    for call, rows in calls.items():
+        x, y = [(1, n) for n, _ in rows], [s for _, s in rows]
+        (fixed, each), _ = fitting._host_law(x, y, fitting.TOKENIZER_FEATURES[:2])
+        term[call] = {"fixed_s": fixed, "tokens_per_s": 1 / each}
+        for i, tokens in enumerate(TOKENIZED):
+            some = rows[i :: len(TOKENIZED)]
+            off = sorted(100 * ((fixed + each * n) / s - 1) for n, s in some)
+            print(
+                f"{call} of {tokens:>6} tokens: {1e3 * median(s for _, s in some):7.2f} "
+                f"ms, priced {median(off):+.1f}%, {off[0]:+.1f}% to {off[-1]:+.1f}%"
+            )
+    term["decode_stream"] = {"fixed_s": median(streamed)}
+    json_file.write_json(entry | {"tokenizer": term}, path)
+    print(json.dumps(term))
+
+
 def split(sim: str, serve: str, laws: str, card: str) -> None:
     runs = Path(sim), Path(serve)
     ours, theirs = map(turns, runs)
@@ -312,6 +382,6 @@ def split(sim: str, serve: str, laws: str, card: str) -> None:
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (gpu, check, drive, card, split)}[sys.argv[1]](
+    {f.__name__: f for f in (gpu, check, drive, card, tokenizer, split)}[sys.argv[1]](
         *sys.argv[2:]
     )
