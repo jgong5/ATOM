@@ -143,14 +143,14 @@ def drive(url: str, model: str, log: str) -> None:
 
 
 def card(index: str, out: str) -> None:
-    from compass.engines.vllm import record
+    from compass.pricing.step import serve_record
 
     # A stop is raised out of the loop, whatever it is at.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit())
     gpus = (int(index),)
     [told], at = node._device(gpus), node._nodes(gpus)[gpus[0]]
     kfd = (node.KFD / f"topology/nodes/{at}/gpu_id").read_text().strip()
-    told, clocks, stops, held = record._card(told), [], [], {}
+    told, clocks, stops, held = serve_record._card(told), [], [], {}
     try:
         while True:
             for proc in (node.KFD / "proc").glob("*"):
@@ -163,7 +163,7 @@ def card(index: str, out: str) -> None:
                     stops.append((time.time(), ms - held[proc.name]))
                     held[proc.name] = ms
             try:
-                clocks.append(record._core_mhz(told))
+                clocks.append(serve_record._core_mhz(told))
             except OSError:  # the driver answers none now and then
                 pass
             time.sleep(node.POLL_S)

@@ -633,7 +633,7 @@ def attention_s(
 
 class Operators:
     """The seconds a step's attention and matrix products take, from their times
-    alone on one card, as `compass.engines.vllm.operators` writes them.
+    alone on one card, as an engine's `operators` command writes them.
 
     `attention_s` states `COSTS`: a launch's own seconds, a work group's, one's for
     each of its own tiles and each cached tile it reads, one's past its prompt's end,
@@ -665,7 +665,7 @@ class Operators:
         if (timed := spec.get("attention_timed")) != self.TIMED:
             raise ValueError(
                 f"the operators' attention_timed is {timed!r}, not {self.TIMED!r}: time "
-                "them again with compass.engines.vllm.operators, and fit the law on them"
+                "them again with the engine's operators command, and fit the law on them"
             )
         if set(costs) == {*self.COSTS[:6]}:
             costs = dict.fromkeys(self.COSTS, 0.0) | costs

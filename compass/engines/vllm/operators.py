@@ -26,26 +26,18 @@ start they hold for, their ``node`` and the attention ``launches`` themselves.
 """
 
 import argparse
-import collections
 import json
 import math
 import os
-import random
-import statistics
-import time
 from collections.abc import Callable, Mapping
-from functools import partial
 from pathlib import Path
 
 import numpy as np
 
-from compass.core.recording import write_whole
 from compass.cost import node
-from compass.cost.artifacts import Kind, keyed_platform
 from compass.cost.records import _file_digest
 from compass.pricing.step.step_linear import TILE, Operators, attention_s
 
-ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
 #: The most requests a step of vLLM holds, unless told otherwise.
 DECODE_ROWS = 1024
 #: One prompt's (query, cached) tokens, to 70 tiles together, and launches of so many
@@ -67,22 +59,12 @@ LAUNCHES = (
     *((((1, 0),) * n, 0) for n in RETURNING),
     *PAST_END,
 )
-#: The model whose layer's products `products` launches, and its KV cache's block.
+#: The model whose layer's products `serve_record.products` launches, and its KV
+#: cache's block.
 MODEL, BLOCK = "Qwen3ForCausalLM", 16
 
 #: Each request's (query, cached) tokens, and `attention_s`'s `tiles`.
 Launch = tuple[tuple[tuple[int, int], ...], int]
-
-
-def card_counts(gpu: int) -> dict[str, int]:
-    """The compute dies of the rocm-smi GPU `gpu`, its shader engines a die and its
-    compute units an engine."""
-    at = node.KFD / f"topology/nodes/{node._nodes((gpu,))[gpu]}/properties"
-    held = {k: int(v) for k, v in map(str.split, at.read_text().splitlines())}
-    engines = held["array_count"] // held["simd_arrays_per_engine"]
-    units = held["simd_count"] // held["simd_per_cu"]
-    dies = held["num_xcc"]
-    return {"dies": dies, "engines": engines // dies, "units": units // engines}
 
 
 def held_tiles(gpu: int, config: Mapping) -> float:
@@ -128,47 +110,6 @@ def attention_costs(
     return dict(zip(Operators.COSTS, map(float, costs)))
 
 
-def timed(
-    calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
-) -> dict[object, list[float]]:
-    """Each of `calls`' seconds in every pass, by its key; where `ahead` is given, of
-    its kernels back to back, launched while the card still runs `ahead`."""
-    import torch
-
-    stops = node.KFD / "proc" / node.kfd_pid()
-
-    def stopped():
-        return [int(ms.read_text()) for ms in stops.glob("stats_*/evicted_ms")]
-
-    def seconds(call):
-        while True:
-            before = stopped()
-            start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
-            if ahead:
-                ahead()
-            start.record()
-            call()
-            end.record()
-            late = ahead and start.query()
-            end.synchronize()
-            if not late and stopped() == before:
-                return start.elapsed_time(end) / 1e3
-            print(
-                "a launch KFD stopped the queues of, or one that outlasted the kernel "
-                "ahead of it, is dropped",
-                flush=True,
-            )
-
-    out, order = collections.defaultdict(list), list(calls)
-    for key in order[:3]:  # the kernels' first launches, which compile them
-        calls[key]()
-    for i in range(passes):
-        random.Random(i).shuffle(order)
-        for key in order:
-            out[key].append(seconds(calls[key]))
-    return out
-
-
 def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable]:
     """What gives the launch of the ROCm backend's prefill attention kernel over
     requests of up to `most` query tokens, for a model of `config`."""
@@ -206,41 +147,6 @@ def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable
     return launch
 
 
-def products(config: Mapping, rows: int, step: bool = False) -> Callable[[int], None]:
-    """What launches the four matrix products of a layer of `config` over a number
-    of rows, to `rows`; with `step`, every layer's and the head's, by the function
-    vLLM's layers call, which picks the kernel by the rows and the weight."""
-    import torch
-
-    hidden, inner = config["hidden_size"], config["intermediate_size"]
-    size, kv = config["head_dim"], config["num_key_value_heads"]
-    out = config["num_attention_heads"] * size
-    half = {"device": "cuda", "dtype": torch.bfloat16}
-    weights = [
-        torch.randn(shape, **half)
-        for shape in (
-            (out + 2 * kv * size, hidden),
-            (hidden, out),
-            (2 * inner, hidden),
-            (hidden, inner),
-        )
-    ]
-    product = torch.nn.functional.linear
-    if step:
-        from vllm.model_executor.layers.utils import rocm_unquantized_gemm_impl
-
-        product = rocm_unquantized_gemm_impl
-        weights *= config["num_hidden_layers"]
-        weights.append(torch.randn(config["vocab_size"], hidden, **half))
-    x = {w.shape[1]: torch.randn(rows, w.shape[1], **half) for w in weights}
-
-    def launch(n):
-        for w in weights:
-            product(x[w.shape[1]][:n], w)
-
-    return launch
-
-
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     node.add_gpu_flag(p)
@@ -258,35 +164,17 @@ def main(argv=None) -> None:
     (gpu,) = args.gpu
     os.environ["HIP_VISIBLE_DEVICES"] = node.hip_visible(args.gpu)
     import torch
+    from vllm.model_executor.layers.utils import rocm_unquantized_gemm_impl
 
-    from compass.cost import measure
-    from compass.engines.vllm import record
+    from compass.pricing.step import serve_record
 
-    platform, (card,) = measure._platform(args.gpu), node._device(args.gpu)
-    measure._quiet(args.gpu, "before the launches")
-    card, units = record._card(card), card_counts(gpu)
-    layers, heads = config["num_hidden_layers"], config["num_attention_heads"]
-    began = time.monotonic()
-
-    def median(*timing):
-        return {k: statistics.median(s) for k, s in timed(*timing).items()}
-
-    with torch.inference_mode():
-        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
-        ahead = partial(torch.mm, long, long)
-        launch = attention(config)
-        took = median({at: launch(at) for at in LAUNCHES}, ATTENTION_PASSES, ahead)
+    def timed(seconds, units):
+        launch, heads = attention(config), config["num_attention_heads"]
+        took = seconds({at: launch(at) for at in LAUNCHES})
         share = heads // config["num_key_value_heads"]
         held = held_tiles(gpu, config)
-        costs = attention_costs(took, heads, tuple(units.values()), share, held)
-        print(f"attention costs {json.dumps(costs)}", flush=True)
-        product = products(config, args.rows)
-        calls = {n: partial(product, n) for n in range(1, args.rows + 1)}
-        by_rows = median(calls, PRODUCT_PASSES)
-        step = products(config, DECODE_ROWS, step=True)
-        steps = {n: partial(step, n) for n in range(1, DECODE_ROWS + 1)}
-        decoding = median(steps, DECODE_PASSES, ahead)
-    measure._quiet(args.gpu, "after the launches")
+        return took, attention_costs(took, heads, tuple(units.values()), share, held)
+
     key = {
         "engine": "vllm",
         "image": args.image,
@@ -296,28 +184,10 @@ def main(argv=None) -> None:
         "block_size": BLOCK,
         "attention_backend": ["ROCM_ATTN"],
         "tensor_parallel_size": 1,
-        **keyed_platform(Kind.STEP_LINEAR_LAW, platform),
     }
-    operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
-    operators["kv_heads"] = config["num_key_value_heads"]
-    operators["attention_timed"] = Operators.TIMED
-    operators["products_s"] = [by_rows[n] for n in calls]
-    operators["step_products_s"] = [decoding[n] for n in steps]
-    Operators(operators)  # refuses what no law could hold
-    held = {
-        "key": key,
-        "node": {"host": args.host, "cards": [card]},
-        "passes": {
-            "attention": ATTENTION_PASSES,
-            "products": PRODUCT_PASSES,
-            "step_products": DECODE_PASSES,
-        },
-        "seconds": time.monotonic() - began,
-        "launches": [[*at, s] for at, s in took.items()],
-        "operators": operators,
-    }
-    write_whole(args.out, json.dumps(held) + "\n")
-    print(args.out)
+    serve_record.time_operators(
+        args, config, key, timed, rocm_unquantized_gemm_impl, DECODE_ROWS
+    )
 
 
 if __name__ == "__main__":

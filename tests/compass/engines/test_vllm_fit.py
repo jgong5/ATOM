@@ -19,11 +19,11 @@ from test_vllm_record import (  # noqa: F401  # its fixtures among them
 )
 from test_vllm_walk import _new
 
-import compass.engines.vllm
 from compass.cost.artifacts import Kind
 from compass.cost.shape import BatchView, RequestShape
-from compass.engines.vllm import fit
+from compass.engines.vllm import fit, laws
 from compass.pricing import StepLinearBackend, StepLinearLaw
+from compass.pricing.step import serve_fit
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import EAGER_DECODE, Operators
 
@@ -95,7 +95,6 @@ def serve(monkeypatch, start, request):  # noqa: F811
         self.device.blocked += 0.003
 
     monkeypatch.setattr(GpuWorker, "execute_model", execute_model)
-    monkeypatch.setattr(compass.engines.vllm, "record", recorder.module, raising=False)
 
     def write(n, lone=False, off=()):
         rng, steps = np.random.default_rng(1), Serve()
@@ -202,6 +201,21 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert {abs(float(ms)) for ms in checked["prefill"][1]} == {0.0}
 
 
+def test_an_engine_names_its_own_kinds_of_step_and_its_keys_field(serve):
+    record = serve(324)
+    argv = [str(record), "--out", str(record / "laws"), *_operators(record)]
+    widths = lambda view: "wide" if len(view.requests) > 5 else "narrow"
+    kinds = ("narrow", "wide")
+    serve_fit.main(argv, "", fit.FORM, "their_key", kinds, widths, laws.charge)
+    law = json.loads((record / "laws/step_linear.json").read_text())
+    host = json.loads((record / "laws/host.json").read_text())
+    head = json.loads((record / "worker-dp0-0.jsonl").read_text().splitlines()[0])
+    assert law["their_key"] == head["keys"][Kind.STEP_LINEAR_LAW.value]
+    assert "vllm_key" not in law and set(host["laws"]) == set(kinds)
+    samples = [law["host_fit"][kind]["E"]["samples"] for kind in kinds]
+    assert sum(samples) == 324 / 4 and 0 not in samples
+
+
 def test_decodes_of_mostly_one_row_keep_those_of_more(serve, capsys):
     # A few percent off the line, as the rows of a real serve are.
     off = {0: 1.04, 20: 0.96, 40: 0.96, 60: 1.04, 80: 0.96, 100: 1.04, 120: 1.04}
@@ -275,7 +289,7 @@ def test_records_no_one_law_holds_for_are_refused(serve, file, change, message):
     record = serve(4)
     other = record / "other"
     other.mkdir()
-    for name in fit.FILES:
+    for name in serve_fit.FILES:
         shutil.copy(record / name, other)
     (other / file).write_text((other / file).read_text().replace(*change))
     with pytest.raises(ValueError, match=message):
@@ -304,7 +318,7 @@ def test_operators_that_do_not_say_how_attention_was_timed_are_refused(serve):
     told = json.loads((record / "operators.json").read_text())
     del told["operators"]["attention_timed"]
     (record / "operators.json").write_text(json.dumps(told))
-    again = "attention_timed is None, .* again with compass.engines.vllm.operators"
+    again = "attention_timed is None, .* again with the engine's operators command"
     with pytest.raises(ValueError, match=again):
         fit.main(argv)
 
@@ -314,7 +328,7 @@ def test_serves_of_one_card_state_each_ones_clock():
         node = {"host": "n", "cards": [{"bus": "0", "core_mhz": mhz}]}
         return {"keys": {}, "node": node}
 
-    node = fit._one_node({"a": record(1400.0), "b": record(1800.0)})
+    node = serve_fit._one_node({"a": record(1400.0), "b": record(1800.0)})
     assert node["cards"] == [{"bus": "0", "core_mhz": [1400.0, 1800.0]}]
 
 
@@ -352,7 +366,7 @@ def test_a_serve_too_short_for_any_vector_is_refused(serve, capsys):
 def test_a_step_no_law_can_take_is_refused(told, message):
     step = {"dp": 0, "step": 7, "requests": (), "logprobs": False} | told
     with pytest.raises(ValueError, match=message):
-        list(fit._ranks("r", {"steps": [step]}))
+        list(serve_fit._ranks("r", {"steps": [step]}))
 
 
 def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival():
@@ -375,8 +389,9 @@ def test_the_check_runs_the_recurrence_from_a_held_steps_launch_end_and_arrival(
             s |= {"dp": 0, "step": i, "requests": requests, "logprobs": False}
         steps[0] |= {"device_s": 6, "launch_end": 20, "arrived": arrived}
         steps[-1] |= {"read_s": read_s, "evicted_s": evicted_s, "elapsed_s": 7}
-        ranks = fit._ranks("r", {"steps": steps})
-        return fit.elapsed(ranks, law, host, sides)["decode"]
+        ranks = serve_fit._ranks("r", {"steps": steps})
+        given = (fit.FORM, fit._kind, laws.charge)
+        return serve_fit.elapsed(ranks, law, host, sides, *given)["decode"]
 
     # Launches end at 20, 40 and 60. A device free at 21 waits for each.
     assert check(arrived=21) == [(7, 20)]
@@ -397,10 +412,10 @@ def test_a_held_out_spans_host_errors_are_under_the_law_of_the_others():
         for i in range(20):
             rows = i % 7 + 1
             view = BatchView((RequestShape(1, 9, decode=True),) * rows)
-            host = {k: slow * (1e-3 + 1e-4 * rows) for k in fit.SEGMENTS}
+            host = {k: slow * (1e-3 + 1e-4 * rows) for k in laws.SEGMENTS}
             told = {"source": "r", "run": run, "requests": []}
             samples.append(Sample(i, 0, view, None, None, host, False, told))
-    errors = fit.fit_host(samples)[2]
-    assert set(errors) == {f"host decode {k}" for k in fit.SEGMENTS}
+    errors = serve_fit.fit_host(samples, laws.KINDS, fit._kind)[2]
+    assert set(errors) == {f"host decode {k}" for k in laws.SEGMENTS}
     for e in errors.values():
         assert e == pytest.approx([1.0] * 20 + [-0.5] * 20)
