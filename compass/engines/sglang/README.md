@@ -167,6 +167,8 @@ host work on the lists is not priced. It is too high for a batch whose requests 
 
 Only chat and completion requests are priced. A request to a scoring, rerank or
 embedding endpoint is refused with HTTP 400 naming it, and the server keeps serving.
+So are a transcription, `/start_profile`, `/stop_profile`, and a `/pause_generation` in
+a mode other than its default, `abort`, which would stop the run's clock.
 So is a control request that the run's traffic did not send, such as a user's
 `/flush_cache`. `/server_info` answers without asking the schedulers, so its
 `internal_states` is empty.
