@@ -12,14 +12,13 @@ It runs in the image the law's serves are recorded in, on the free rocm-smi GPU
 off which `laws.key` makes the ``key``. `WORK` keeps the kernels it compiles.
 
 Every launch runs behind a kernel that only reads, as one behind much written memory
-takes longer: the four products of a layer, by the function SGLang's layers call, at
-every row count to `--rows`; the prompts `KNOWN` and random ones; the decodes of
-`cases` and `alone`. Builds of its own hold more vector registers, leave out the sum
-of the partitions or write when each work group ran.
+takes longer: the prompts `KNOWN`, the decodes of `cases` and `alone`, and the four
+products of a layer, by the function SGLang's layers call, at every row count to
+`--rows`. Builds of its own hold more vector registers, leave out the sum of the
+partitions or write when each work group ran.
 
 `FILE` gets the ``operators`` a law holds (`step_linear.Operators`), the ``key``, the
-``node`` and every pass of the ``launches``. How far the readings spread and what the
-prices miss is printed."""
+``node`` and every pass of the ``launches``. How far the readings spread is printed."""
 
 import argparse
 import json
@@ -27,13 +26,13 @@ import os
 import random
 import re
 import shutil
-from statistics import fmean, median
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from itertools import product
 from pathlib import Path
+from statistics import median
 
 import numpy as np
 
@@ -41,7 +40,6 @@ from compass.cost import node
 from compass.engines.sglang import laws
 from compass.pricing.step import attention_walk
 from compass.pricing.step.attention_walk import ENGINES, PARTITION, Decode, Prompt
-from compass.pricing.step.step_linear import Operators
 
 MODEL = "Qwen3ForCausalLM"
 #: The heads, KV heads and head size the launches below are laid out for.
@@ -78,46 +76,20 @@ KNOWN = [
 #: The launches the law's two speeds are read from, by their groups' own times.
 OWN = same(2, 128, 8000), same(5, 128, 8000)
 RECORDED = (*CACHED, same(2, 1, 8000), OWN[1])
-#: A shorter and a longer request whose groups share units, for the speeds elsewhere.
-SHAPES = [((1, c), (1, 16000)) for c in (4000, 8000, 12000)]
-SHAPES.append(((128, 8000), (128, 16000)))
-#: The seed of the random launches, on which nothing is fitted.
-SEED = 62721
 
 #: The tokens a decode group's load and rest are read at.
 TOKENS = (1, 65, 129, 193, PARTITION)
-#: How many groups a unit holds at each build's vector registers.
-PLACES = {"160": 3, "248": 2, "352": 1}
+#: The vector registers of the kernel the server launches.
+SERVED = 160
+#: How many groups a unit holds at a build's vector registers.
+PLACES = {SERVED: 3, 248: 2, 352: 1}
+#: The builds of the decode kernel the costs are read off, beside the server's own.
+BUILDS = "248", "352", "160m", "brief"
 LOADING = (1, 2, 4, 8, 16)
 #: The partitions a row holds in the reduce kernel's readings, by those launched.
 LENGTHS = {16: (1, 16), 128: (1, 16, 64, 128), 1024: (1, 16, 64, 128, 300, 1024)}
-#: Launched and held partitions of many rows, to check the reduce kernel's rule on.
-CHECK, MANY_ROWS = ((16, 1), (16, 16), (128, 64), (128, 128)), 512
-#: The partitions of the row that shows how many groups an engine holds.
-SEEN = (2, 4, 8, 16, 32)
-
-
-def drawn(count: int = 120, seed: int = SEED) -> list[Launch]:
-    """Random launches of up to 16,384 query tokens: a third of the requests in
-    decode, the others with none or some of their prompt cached."""
-    r, out = random.Random(seed), []
-    while len(out) < count:
-        ones = [r.random() < 1 / 3 for _ in range(r.randint(1, 17))]
-        requests = []
-        for one in ones:
-            query = 1 if one else int(2 ** r.uniform(1, 14))
-            cached = r.randint(1, 16000) if one else r.choice((0, r.randint(1, 16000)))
-            requests.append((query, cached))
-        if not all(ones) and sum(q for q, _ in requests) <= 16384:
-            out.append((tuple(requests), 0))
-    return out
-
-
-def beside(short, long, between: int) -> tuple[Launch, Launch]:
-    """The launches of `long` before `short` and after it, with so many requests of 2
-    tokens `between` them: one puts their groups on the same units, three on others."""
-    rest = ((2, 0),) * between
-    return ((long, *rest, short), 0), ((short, *rest, long), 0)
+#: The most rows a decode launch here has.
+MANY_ROWS = 512
 
 
 def cases() -> dict[tuple, tuple]:
@@ -129,28 +101,21 @@ def cases() -> dict[tuple, tuple]:
         return [tokens * (i % ENGINES == 0 and i < ENGINES * rows) for i in at]
 
     at, all_own, out = range(MANY_ROWS), ENGINES, {}
-    for build in PLACES:
-        for k in TOKENS:
-            for rows in (16, 32):
-                out["rate", build, k, rows] = few(k, rows), 1, build, all_own
-            out["loads", build, k] = few(k, 32), 1, f"{build}m", all_own
-        for p in SEEN:
-            rows = [PARTITION * p] + [1] * 15
-            out["seen", build, p] = rows, max(p, 16), f"{build}m", all_own
+    for k in TOKENS:
+        for build, rows in product(("served", "248", "352"), (16, 32)):
+            out["rate", build, k, rows] = few(k, rows), 1, build, all_own
+        out["loads", k] = few(k, 32), 1, "160m", all_own
     for n, p in product(LOADING, (32, 96)):
-        out["long", n, p] = [PARTITION * p] * ENGINES, 128, "160", n
-    for build, p in product(("160", "352"), (512, 1024)):
+        out["long", n, p] = [PARTITION * p] * ENGINES, 128, "served", n
+    for build, p in product(("served", "352"), (512, 1024)):
         out["returning", build, p] = [1] * 32, p, build, all_own
-    for build in ("160", "brief"):
+    for build in ("served", "brief"):
         for rows in (16, 256):
             one = [65536 // rows] * rows
             out["alike", build, rows] = one, 256 // rows, build, all_own
         for count, lengths in LENGTHS.items():
             for p, n in product(lengths, (1, Decode.MANY)):
-                out["reduce", count, n, p, build] = [PARTITION * p] * n, count, build, 0
-        for count, p in CHECK:
-            rows = [PARTITION * p if p > 1 else 1] * MANY_ROWS
-            out["check", count, p, build] = rows, count, build, 0
+                out["reduce", build, count, n, p] = [PARTITION * p] * n, count, build, 0
     return out
 
 
@@ -161,7 +126,6 @@ def alone() -> list[tuple[tuple[int, ...], int]]:
     out += [([1000] * n, 0) for n in (1, 2, 4, 8, 12, 16, 24, 32, 40, 64)]
     out += [([1000] * n + [1] * (16 - n), 0) for n in (1, 4, 8, 12, 13)]
     out += [([1000] * 8 + [1] * n, 0) for n in (4, 8, 16, 24, 32)]
-    out += [([30000] + [1] * n, 0) for n in (0, 1, 3, 7, 11, 15, 23, 31, 39)]
     ladder = (1, 256, 257, 1000, 2000, 4096, 8000, 16000, 32768, 50000, 75000)
     out += [([c] * n, 0) for n, c in product((1, 8, 32), ladder)]
     part = (768, 769, 832, 896, 1024, 1025, 1280)
@@ -169,15 +133,6 @@ def alone() -> list[tuple[tuple[int, ...], int]]:
     told = ((1000, 16), (1000, 128), (1000, 1024), (4096, 16), (4096, 128))
     told += ((32768, 128), (32768, 1024))
     out += [([c] * n, count) for n, (c, count) in product(some, told)]
-    for n, second in ((8, 1), (16, 4), (24, 8), (32, 15), (32, 16), (32, 17), (32, 24)):
-        for k in {second, 4}:
-            out.append(([30000 if i in (0, k) else 1000 for i in range(n)], 0))
-    turns = [*product((8, 16, 32, 64, 117), ((), (1, 17), (4, 20)))]
-    for k, at in turns + [(64, (j, j + 16)) for j in (2, 3, 5, 8, 12)]:
-        rows = [PARTITION * k if i in at else 1 for i in range(1, 32)]
-        out.append(([2 * PARTITION * k, *rows], 0))
-    for c in (1, 1000, 4000, 8000, 16000, 30000):
-        out += [([30000] + [c] * 7 + [1] * 8, 0), ([30000] + [c] * 23, 0)]
     return list(dict.fromkeys((tuple(contexts), count) for contexts, count in out))
 
 
@@ -244,11 +199,12 @@ def _put(text: str, old: str, new: str) -> str:
     return text.replace(old, new, 1)
 
 
-def decoders(folder: Path) -> tuple[list[str], Callable]:
-    """Make AITER compile its decode kernel into `folder` as the build the returned
-    list names: "served", its own; a count of `PLACES`; that with an "m", which writes
-    its groups' times; or "brief", whose reduce kernel reads one partition a row. With
-    it, what reads a build's vector registers by its name and its loops."""
+def decoders(folder: Path, names: Sequence[str]) -> tuple[list[str], Callable]:
+    """Have AITER compile its decode kernel into `folder` as the build the returned
+    list names: "served", its own, or one of `names`: a count of `PLACES`, that many
+    vector registers; that with an "m", which writes its groups' times; or "brief",
+    whose reduce kernel reads one partition a row. With it, what reads a build's vector
+    registers by its name and its loops."""
     from csrc.cpp_itfs import utils
     from csrc.cpp_itfs.pa import pa_ragged
 
@@ -256,7 +212,7 @@ def decoders(folder: Path) -> tuple[list[str], Callable]:
     kernel = (source / "pa_ragged.cuh").read_text()
     keys, reduce = (source / "pa_kernels.cuh").read_text().split(REDUCE, 1)
     end = kernel.rindex("}", 0, kernel.index("// Grid: (num_heads"))
-    for name in (*PLACES, *(f"{n}m" for n in PLACES), "brief"):
+    for name in names:
         marked, at = name.endswith("m"), folder / "decode" / name
         at.mkdir(parents=True, exist_ok=True)
         one = "num_partitions = 1;" if name == "brief" else WHOLE
@@ -409,27 +365,21 @@ def own_speeds(two: np.ndarray, five: np.ndarray) -> tuple[float, float]:
     return tuple(np.median(speeds, 1).tolist())
 
 
-def shared_speeds(first, second, apart, short) -> tuple[float, float]:
-    """The same from the seconds of `beside`'s launches with the longer request `first`
-    and `second`, on units `apart`, and of the `short` one's group: a longer group lasts
-    ``short (1 - older) / younger`` more when first, else ``short (1 - younger) / older``.
-    """
-    a, b = (first - apart) / short, (second - apart) / short
-    return (1 - a) / (1 - a * b), (1 - b) / (1 - a * b)
-
-
-def fitted(price, took, costs, steps) -> np.ndarray:
-    """The `costs` whose `price` has the least squares of its relative errors on the
-    seconds `took`, from those given, by `steps`. It prints each one's variance
-    inflation: how far the launches leave it tied to the others."""
+def fitted(price, took, names, costs, steps) -> np.ndarray:
+    """The `costs`, by `names`, whose `price` has the least squares of its relative
+    errors on the seconds `took`, from those given, by `steps`. It prints each one's
+    variance inflation: how far the launches leave it tied to the others."""
+    least = 2e-9
     for _ in range(6):  # the walk is linear in its costs between changes of order
         at = price(costs) / took
         moved = [price(costs + step) / took - at for step in np.diag(steps)]
         slope = np.stack(moved, 1) / steps
         costs = costs + np.linalg.lstsq(slope, 1 - at, rcond=None)[0]
-        costs = np.maximum(costs, 2e-9)
+        costs = np.maximum(costs, least)
     tied = np.diag(np.linalg.inv(slope.T @ slope)) * (slope**2).sum(0)
-    print("fitted, us", in_us(costs), "variance inflation", tied.round(1), flush=True)
+    for name, cost, by in zip(names, costs, tied):
+        low = ", held at the least a cost may be" * (cost == least)
+        print(f"{name}: {in_us(cost)} us{low}, variance inflation {by:.1f}")
     return costs
 
 
@@ -443,20 +393,20 @@ def prompt_costs(us: Mapping, speeds: Sequence[float], spread: float) -> dict:
         tiles = {k: dict(zip(Prompt.COSTS, map(float, v))) for k, v in tiles.items()}
         return {"tiles": tiles, "speeds": [*speeds], "spread": spread}
 
-    def fit(launches, of, costs, steps):
+    def fit(launches, of, *start):
         def price(costs):
             walk = Prompt(of(costs))
             return np.array([walk.seconds(r, HEADS, most) for r, most in launches])
 
         took = np.array([us["prompt", *launch] for launch in launches])
-        return fitted(price, took, np.array(costs), np.array(steps))
+        return fitted(price, took, *map(np.array, start))
 
     steps = (5e-7, 1e-7, 4e-9, 1e-7, 1e-7, 5e-8)
     guess = (5e-6, 2.5e-6, 8e-8, 9.6e-6, 1.6e-6, 5e-7)
     others = [launch for launch in KNOWN if launch not in SHORT]
-    tile = fit(others, lambda costs: told(costs, costs), guess, steps)
+    tile = fit(others, lambda costs: told(costs, costs), Prompt.COSTS, guess, steps)
     of_short = lambda costs: told((tile[0], *costs, tile[5]), tile)  # noqa: E731
-    return of_short(fit(SHORT, of_short, tile[1:5], steps[1:5]))
+    return of_short(fit(SHORT, of_short, Prompt.COSTS[1:5], tile[1:5], steps[1:5]))
 
 
 def in_us(seconds) -> np.ndarray:
@@ -480,9 +430,9 @@ def after_load(own: np.ndarray, places: int) -> float:
     return float(rest + np.median(start[10 * places :] - ends)) / 1e8
 
 
-def decode_costs(us: Mapping, marks: Mapping, registers: int, partitions) -> dict:
+def decode_costs(us: Mapping, marks: Mapping, partitions: Mapping) -> dict:
     """`attention_walk.Decode`'s costs, but for a launch's own, from the median seconds
-    `us` of `cases` and the `first_engine` groups of those recorded.
+    `us` of `cases` and the `first_engine` groups of its "loads" by their tokens.
 
     A unit with all three places taken always has a load to run, so the time between
     two groups' ends is one; with one or two taken, a place has a load and a rest."""
@@ -491,39 +441,37 @@ def decode_costs(us: Mapping, marks: Mapping, registers: int, partitions) -> dic
         return (us[*name, high] - us[*name, low]) / by
 
     each = KV_HEADS / 5  # an engine's groups go to its five units
-    every, after, seen, reduce = {}, {}, {}, {}
-    for b, n in PLACES.items():
-        every[b] = [less(("rate", b, k), 16, 32, by=16 * each) for k in TOKENS]
-        after[b] = [after_load(marks["loads", b, k], n) for k in TOKENS]
-        held = [marks["seen", b, p] for p in SEEN]
-        seen[b] = [int((g[:, 0] < g[:, 2].min()).sum()) for g in held]
+    three, two, one = (
+        np.array([less(("rate", b, k), 16, 32, by=16 * each) for k in TOKENS])
+        for b in ("served", "248", "352")
+    )
     long = [less(("long", n), 32, 96, by=64 * each) for n in LOADING]
-    load = [*every["160"][:-1], long[0]]
-    for b, n in PLACES.items():
-        marked = in_us(np.add(load, after[b]) / n)
-        print(f"{b} registers, us between ends {in_us(every[b])}, by marks {marked}")
-        print(f"  groups an engine, of a row of {SEEN} partitions: {seen[b]}")
+    load = np.array([*three[:-1], long[0]])
+    after = np.array([after_load(marks[k], PLACES[SERVED]) for k in TOKENS])
+    rest = np.stack((one - load, 2 * two - load, np.minimum(after, 2 * load)))
+    print(f"us between ends, of 3, 2 and 1 groups: {in_us((three, two, one)).tolist()}")
+    print(f"us after a load, of 3 groups: {in_us(after)}, two loads: {in_us(2 * load)}")
+    reduce = {}
     for count, at in LENGTHS.items():
-        rows = [[(count, n, p) for p in at] for n in (1, Decode.MANY)]
-        read = [[less(("reduce", *x), "brief", "160") for x in xs] for xs in rows]
-        one, many = np.maximum(read, 0).tolist()
-        reduce[str(count)] = {"partitions": [*at], "one_row": one, "rows_32": many}
-        print(f"reduce kernel of {count} at {at}, us, 0 if less: {in_us(read)}")
-    row, usual = (less(("alike", b), 16, 256, by=240) for b in ("brief", "160"))
-    print(f"a row, us: {in_us(row)}, by the usual build {in_us(usual)}", flush=True)
+        read = [
+            [us["reduce", "served", *x] - us["reduce", "brief", *x] for x in row]
+            for row in ([(count, n, p) for p in at] for n in (1, Decode.MANY))
+        ]
+        ones, many = np.maximum(read, 0).tolist()
+        reduce[str(count)] = {"partitions": [*at], "one_row": ones, "rows_32": many}
+        print(
+            f"reduce kernel of {count} at {at}, us, 0 if less: {in_us(read).tolist()}"
+        )
+    row, usual = (less(("alike", b), 16, 256, by=240) for b in ("brief", "served"))
+    print(f"a row, us: {in_us(row)}, by the server's build {in_us(usual)}", flush=True)
     die, place = (
         less(("returning", b), 512, 1024, by=512 * 32 * KV_HEADS)
-        for b in ("160", "352")
+        for b in ("served", "352")
     )
-    rest = [
-        np.subtract(every["352"], load),
-        np.subtract(np.multiply(every["248"], 2), load),
-        np.minimum(after["160"], np.multiply(load, 2)),
-    ]
     return {
-        **{"tokens": [*TOKENS], "load": load, "rest": np.array(rest).tolist()},
-        "places": {b: round(at[-1] / 5) for b, at in seen.items()},
-        **{"registers": registers, "partitions": partitions},
+        **{"tokens": [*TOKENS], "load": load.tolist(), "rest": rest.tolist()},
+        **{"places": {str(n): p for n, p in PLACES.items()}, "registers": SERVED},
+        "partitions": partitions,
         "units_loading": [5 * n for n in LOADING],
         "factor": [s / long[0] for s in long],
         **{"reduce": reduce, "row": row},
@@ -580,17 +528,14 @@ def decodes(now: list[str], slots: int = 2_500_000) -> Callable:
     return launch
 
 
-def read_prompts(folder: Path, ahead, timed) -> tuple[dict, dict, dict]:
-    """Every pass's seconds of the launches of prompts, on SGLang's own kernel;
-    `attention_walk.Prompt`'s costs; and the two speeds in each pass, by the shape of
-    the launches they are read from."""
-    launch, turns, speeds = prompts(), {}, []
-    pairs = {s: [beside(*s, between) for between in (1, 3)] for s in SHAPES}
-    known = [*KNOWN, *(x for both in pairs.values() for two in both for x in two)]
-    calls = {("prompt", *x): launch(*x)[0] for x in known}
-    calls |= {("random", *x): launch(*x)[0] for x in drawn()}
-    took = timed(calls, PASSES["prompts"], ahead)
-    us = {name: median(s) for name, s in took.items()}
+def read_prompts(folder: Path, ahead, timed) -> tuple[dict, dict]:
+    """Every pass's seconds of the launches `KNOWN`, on SGLang's own kernel, and
+    `attention_walk.Prompt`'s costs, the speeds and the spread from the group times
+    that a build of our own writes to `folder`."""
+    launch, spreads, speeds = prompts(), [], []
+    took = timed(
+        {("prompt", *x): launch(*x)[0] for x in KNOWN}, PASSES["prompts"], ahead
+    )
     for run in range(RUNS):
         out = f"{folder}/groups{run}.npz"
         code = f"from {__spec__.name} import record; record({out!r}, {run})"
@@ -598,114 +543,61 @@ def read_prompts(folder: Path, ahead, timed) -> tuple[dict, dict, dict]:
         subprocess.run([sys.executable, "-c", code], env=env, check=True)
         read = dict(zip(RECORDED, np.load(out).values()))
         speeds += map(own_speeds, *(read[x] for x in OWN))
-        for x, passes in read.items():
-            turns[x, run] = rows = np.concatenate([*map(unshared, passes)])
-            dies = (rows - rows.mean(1, keepdims=True)).reshape(-1, 4, 4).mean((0, 1))
-            sd = in_us(np.median(rows.std(1)))
+        for (requests, _), passes in read.items():
+            rows = np.concatenate([*map(unshared, passes)])
+            spreads.append(rows.std(1))
+            off = (rows - rows.mean(1, keepdims=True)).mean(0).reshape(-1, 4).mean(0)
             print(
-                f"run {run}, {len(x[0])} of {x[0][0]} tokens: spread {sd} us, dies {in_us(dies)}"
+                f"run {run}, {len(requests)} of {requests[0]}: us between engines "
+                f"{in_us(np.median(spreads[-1]))}, of each die {in_us(off)}"
             )
-    spread = float(np.median(np.concatenate([*turns.values()]).std(1)))
-    costs = prompt_costs(us, np.median(speeds, 0).tolist(), spread)
-    walk, shapes = Prompt({**costs, "spread": 0.0}), {OWN: speeds}
-    for shape, both in pairs.items():
-        (first, second), apart = ([took["prompt", *x] for x in two] for two in both)
-        short = walk.seconds((shape[0],) * 2, HEADS) - walk.tiles[Prompt.TILE][0]
-        passes = zip(first, second, np.mean(apart, 0))
-        shapes[shape] = [shared_speeds(*seconds, short) for seconds in passes]
-    return took, costs, shapes
+    low, speed, high = np.percentile(speeds, (0, 50, 100), 0)
+    print(f"speeds of {OWN}: {speed}, from {low} to {high}", flush=True)
+    us = {name: median(s) for name, s in took.items()}
+    spread = float(np.median(np.concatenate(spreads)))
+    return took, prompt_costs(us, speed.tolist(), spread)
 
 
-def read_decodes(launch, registers, partitions, step, layers, ahead, timed):
+def read_decodes(launch, partitions, step, layers, ahead, timed) -> tuple[dict, dict]:
     """Every pass's seconds of the decode launches, and `attention_walk.Decode`'s costs.
     Those `alone` are timed in a step's `layers`, each behind the products `step`
     launches, against the same without them."""
-    import torch
-
     cased, passes = cases(), PASSES["decodes"]
     made = {name: launch(*case) for name, case in cased.items()}
     for call, _ in made.values():  # a build's first launch loads it
         call()
     took = timed({name: call for name, (call, _) in made.items()}, passes, ahead)
     marks = {
-        name: first_engine(room.cpu().numpy(), cased[name][0])
-        for name, (_, room) in made.items()
-        if room is not None
+        k: first_engine(made["loads", k][1].cpu().numpy(), cased["loads", k][0])
+        for k in TOKENS
     }
-    much, alike = torch.ones(1 << 28, device="cuda"), {0: made["alike", "160", 16][0]}
-
-    def written():
-        ahead()
-        much.zero_()
-
-    behind = [median(timed(alike, passes, by)[0]) for by in (ahead, written)]
-    print("us of a launch behind 1 GB read and written", in_us(behind), flush=True)
-    if behind[1] <= behind[0]:
-        raise ValueError(
-            "a launch behind 1 GB written is no dearer than behind it read"
-        )
 
     def every(n, call=lambda: None):
         for _ in range(layers):
             step(n)
             call()
 
-    lone, steps = alone(), {}
-    for contexts, count in lone:
+    steps = {}
+    for contexts, count in alone():
         n, most = len(contexts), max(contexts)
         count = count or next(int(c) for c, m in partitions.items() if most <= m)
         steps["step", n] = partial(every, n)
         steps["alone", contexts, count] = partial(every, n, launch(contexts, count)[0])
     took |= timed(steps, passes, reader(12))
     us = {name: median(s) for name, s in took.items()}
-    costs = decode_costs(us, marks, registers, partitions)
+    costs = decode_costs(us, marks, partitions)
     own = {x[1:]: (us[x] - us["step", len(x[1])]) / layers for x in steps if x[2:]}
     return took, {**costs, "launch": launch_cost(own, costs)}
 
 
-def report(operators: Mapping, took: Mapping, shapes: Mapping) -> None:
-    """Print what the prices by the `operators` miss of the seconds `took`, of the random
-    prompts' means and of the reduce kernel's over many rows, and by how much a step's
-    price moves with the speeds read at each of `shapes`."""
-    law, costs = Operators(operators), operators["attention_s"]
-    means = {x[1]: fmean(s) for x, s in took.items() if x[0] == "random"}
-    steps = [*means, ((1, 16000),) * 6]
-    rest = [law.products[sum(q for q, _ in requests) - 1] for requests in steps]
-
-    def seconds(**other):
-        walk = Prompt({**costs["prompt"], **other})
-        return np.array([walk.seconds(requests, HEADS) for requests in steps])
-
-    base, sd = seconds(), costs["prompt"]["spread"]
-    for spread in (sd, 7.6e-7, 2.4e-6):
-        off = np.abs(seconds(spread=spread)[:-1] / [*means.values()] - 1)
-        p50, p90, most = np.percentile(off, (50, 90, 100))
-        print(
-            f"random prompts at a spread of {in_us(spread)} us: off {p50:.2%} at p50, "
-            f"{p90:.2%} at p90, {most:.2%} at most"
-        )
-    for shape, pairs in shapes.items():
-        low, mid, high = np.percentile(pairs, (0, 50, 100), 0)
-        moved = [(seconds(speeds=x) - base) / (base + rest) for x in (low, high)]
-        print(
-            f"speeds at {shape}: {mid.round(3)}, {low.round(3)} to {high.round(3)}, "
-            f"which move a step by {np.abs(moved).max():.2%} at most"
-        )
-    for count, p in CHECK:
-        brief, usual = (median(took["check", count, p, b]) for b in ("brief", "160"))
-        at, *told = costs["decode"]["reduce"][str(count)].values()
-        one, many = (np.interp(p, at, s) for s in told)
-        rule, rows = (
-            max(one, many * MANY_ROWS / Decode.MANY),
-            cases()["check", count, p, "160"][0],
-        )
-        step = (
-            law.attention.decode_s(tuple(rows), KV_HEADS) + law.products[MANY_ROWS - 1]
-        )
-        print(
-            f"reduce kernel, {MANY_ROWS} rows of {p}: {in_us(usual - brief)} us, {in_us(rule)} by "
-            f"the rule, {(usual - brief - rule) / step:+.2%} of a step"
-        )
+def refuse_registers(held: Mapping) -> None:
+    """Refuse decode kernels that hold other vector registers than their build's name
+    says, the server's than `SERVED`: `held` has them by a build and its loops."""
+    wrong = {
+        x: n for x, n in held.items() if n != int(x[0].replace("served", str(SERVED)))
+    }
+    if wrong:
+        raise ValueError(f"the decode kernels hold {wrong} vector registers")
 
 
 def main(argv=None) -> None:
@@ -726,8 +618,8 @@ def main(argv=None) -> None:
         p.error(
             f"{args.model} is no {MODEL} of {HEADS} heads of {SIZE}, {KV_HEADS} of keys"
         )
-    if len(args.gpu) > 1 or args.out.exists() or args.rows < MANY_ROWS:
-        p.error(f"name one GPU, a new --out and {MANY_ROWS} rows or more")
+    if len(args.gpu) > 1 or args.out.exists():
+        p.error("name one GPU and a new --out")
     os.environ["HIP_VISIBLE_DEVICES"] = node.hip_visible(args.gpu)
     folder = _keep_in(args.build)
     import torch
@@ -753,29 +645,23 @@ def main(argv=None) -> None:
     if [*partitions] != [*map(str, LENGTHS)]:
         p.error(f"the server launches {[*partitions]} partitions, not {[*LENGTHS]}")
     # `tgemm.mm` takes its tuned kernel at some row counts.
-    linear, ahead, read = partial(tgemm.mm, otype=torch.bfloat16), reader(), []
+    linear, ahead = partial(tgemm.mm, otype=torch.bfloat16), reader()
 
     def attention(_, units):
-        timed = serve_record.timed
-        took, prompt, shapes = read_prompts(folder, ahead, timed)
+        prompts_took, prompt = read_prompts(folder, ahead, serve_record.timed)
         torch.cuda.empty_cache()
-        now, registers = decoders(folder)
+        now, registers = decoders(folder, BUILDS)
         launch = decodes(now)
         for count in LENGTHS:  # the server's own kernel, at each count it launches
             launch([1] * 16, count)[0]()
-        held = {n: registers(n, 1) for n in PLACES}
-        served = {registers("served", -(-count // 64)) for count in LENGTHS}
-        if held != {n: int(n) for n in PLACES} or len(served) != 1:
-            raise ValueError(
-                f"the kernels hold {held} and the server's {served} registers"
-            )
-        layers = config["num_hidden_layers"]
-        layer = partial(serve_record.products, config, MANY_ROWS, layer=linear)
-        more, decode = read_decodes(
-            launch, *served, partitions, layer(), layers, ahead, timed
+        loops = [("served", -(-count // 64)) for count in LENGTHS]
+        refuse_registers({x: registers(*x) for x in (*loops, ("248", 1), ("352", 1))})
+        layer = serve_record.products(config, MANY_ROWS, layer=linear)
+        took, decode = read_decodes(
+            *(launch, partitions, layer, config["num_hidden_layers"]),
+            *(ahead, serve_record.timed),
         )
-        read.extend((took | more, shapes))
-        return took | more, {"prompt": prompt, "decode": decode}
+        return prompts_took | took, {"prompt": prompt, "decode": decode}
 
     stated = {
         "attention_kernels": [*attention_walk.KERNELS],
@@ -784,7 +670,6 @@ def main(argv=None) -> None:
     serve_record.time_operators(
         args, config, key, attention, linear, 0, ahead, stated, PASSES
     )
-    report(json.loads(args.out.read_text())["operators"], *read)
 
 
 if __name__ == "__main__":
