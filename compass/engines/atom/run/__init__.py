@@ -539,6 +539,8 @@ RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: records, so a bundle carries none.
 RUN_SWITCHES = (
     "COMPASS_HOST_QUEUE",
+    "COMPASS_HOST_LAUNCH_RUN",
+    "COMPASS_HOST_LAUNCH_SEED",
     "COMPASS_PREFILL_PHASE_MAX",
     "COMPASS_PREFILL_WAITS_PREVIOUS",
     "COMPASS_INTAKE_HULL_EXTRAP",
@@ -3402,6 +3404,10 @@ def _watch_forwards() -> None:
             rt = clock.installed()
             if rt is not None and rt.in_run:
                 args[0].compass_pd_tasks = connector.pd_tasks(rt.now)
+                # COMPASS_HOST_LAUNCH_RUN: what the call knows of a launch that the
+                # clock then runs through (`connector.run_launch`).
+                if (known := connector.launch_called(rt.now, self)) is not None:
+                    args[0].compass_launch_run = known
         out = call(self, func_name, *args, **kwargs)
         if func_name in FORWARD_CALLS and getattr(out, "predicted_s", None) is not None:
             if func_name == "forward" and args:
@@ -3660,6 +3666,7 @@ def runner(model_runner, tree) -> None:
             idle_period=host.get(IDLE_GROUP_PERIOD),
             ipc_sync=event_sync_on(),
             launch_pool=launch_pool,
+            launch_run=host_launch_run(launch_pool, config, stage),
             **({"price_ipc_holds": True} if hold_on() else {}),
             **({"ipc_kend": True} if kend_on() else {}),
         )
@@ -3711,6 +3718,18 @@ def host_launch_pool(host: dict, config) -> dict | None:
         )
     kv = getattr(config, "kv_transfer_config", {}) or {}
     return {**host[LAUNCH_POOL], "cap": send_workers(kv)}
+
+
+def host_launch_run(launch_pool: dict | None, config, stage: tuple | None):
+    """`contention.LAUNCH_RUN`'s law for the launches of this prefill stage,
+    ``stage`` its rank and the stages, None at one, in place of `launch_pool`,
+    the send-pool term that priced them; None unset, without that term, and on
+    decode, whose main thread serves no writes."""
+    from compass.engines.atom.kv.contention import LAUNCH_RUN, Contention, launch_run_on
+
+    if not launch_run_on() or launch_pool is None or _pd_side(config) != "P":
+        return None
+    return Contention.load(os.environ[LAUNCH_RUN], *(stage or (0, 1)))
 
 
 def ep_width(tree) -> int:

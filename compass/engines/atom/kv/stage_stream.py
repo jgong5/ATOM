@@ -222,7 +222,9 @@ def window_of(reply):
 #: Set once this process takes its forwards at their price (`price_hook`).
 _PRICED: list = []
 #: This process's forward price hooks, the last registered first (`price_hook`,
-#: `connector._hook_price`); `on_reply` runs them.
+#: `connector._hook_price`), and after them all the one that runs the clock
+#: through the forward's launch (`connector._launch_priced`); `on_reply` runs
+#: them.
 PRICE_HOOKS: list = []
 
 
@@ -439,6 +441,33 @@ class StageTimeline:
         self._lk.append(l1 if kend is None else min(max(kend, l0), l1))
         for s, e in holds or ():
             self._hold(s, e)
+
+    def launching(self, kend: float) -> None:
+        """`contention.LAUNCH_RUN`: the last forward, in launch now, will have
+        launched its kernels by `kend`, as far as known."""
+        self._lk[-1] = kend
+
+    def amend(
+        self,
+        l0: float,
+        l1: float,
+        d0: float,
+        d1: float,
+        target: float | None = None,
+        holds=None,
+        kend=None,
+    ) -> None:
+        """`contention.LAUNCH_RUN`: the last forward's launch, from `l0`, has
+        ended: its window as it ran replaces the one it joined with. The holds
+        it joined with stay; `launched` reads none."""
+        if not self._l0 or self._l0[-1] != l0:
+            raise ValueError(
+                f"the forward launched at {l0} is not the last one of the timeline"
+            )
+        for v in (self._l0, self._l1, self._d0, self._d1, self._target, self._end):
+            v.pop()
+        self._lk.pop()
+        self.add(l0, l1, d0, d1, target, None, kend)
 
     def _hold(self, s: float, e: float) -> None:
         """Join hold ``[s, e)`` to the merged holds."""
