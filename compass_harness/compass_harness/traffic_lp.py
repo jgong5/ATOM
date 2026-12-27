@@ -25,6 +25,13 @@ aiperf withdraws the deadline, nothing it asked for keeps an LP running past
 that end. The Clock Authority's essential horizon only grows, so a wait asked
 for and then withdrawn, or a pacing timer aiperf pulls earlier, would.
 
+Once aiperf has finished (`finish`), every clock wait still pending is a timer
+it left armed, such as a trace's idle cap from the trace's last return, 300 s
+under ``client.sh --agentx``. A real client's event loop drops such timers as
+it ends. The traffic LP cancels them and asks only for ``+inf``. Asking for
+them would raise the essential horizon to the last of them, and every LP's
+daemon deadlines would run on to it.
+
 The requests aiperf sends at one instant are stamped together at the end of
 the hold, when it has sent them all, before the clock call. aiperf sends them
 in the order its tasks happen to run, which follows when, on the wall clock,
@@ -838,9 +845,20 @@ class TrafficLP:
                 self._subscribers += 1
 
     def finish(self) -> None:
-        """aiperf has sent everything: ask for time until the ``+inf`` grant."""
+        """aiperf has run every phase: ask for nothing but the ``+inf`` grant,
+        its waits left pending dropped (`_drop_waits`)."""
         self._finishing = True
         self._changed.set()
+
+    def _drop_waits(self) -> None:
+        """Cancel every clock wait still pending, in the order asked: each task
+        waiting on one ends there, its callback never run."""
+        waits = list(self._waiters)
+        self._waiters.clear()
+        self._plain.clear()
+        self._deadlines.clear()
+        for fut in waits:
+            fut.cancel()
 
     # ---- the owner ----
 
@@ -900,6 +918,8 @@ class TrafficLP:
     async def _own(self) -> None:
         while True:
             await self._settle()
+            if self._finishing:
+                self._drop_waits()
             if not (self.open or self._waiters or self._finishing):
                 self._changed.clear()
                 await self._changed.wait()
