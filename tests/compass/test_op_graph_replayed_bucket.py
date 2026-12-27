@@ -6,8 +6,10 @@ rows its ``real``; its eager regions, and each leaf both graphs hold alike,
 off its own graph at its own bound. A group of differing rows and an eager
 step price as before, and a block drafter's draft-KV pass keeps its own graph
 and bound. A `resource_bound` whose MoE runs pad rows takes its longest
-branch."""
+branch. A record's population lists the bucket's target shape the backend
+reads such a step at."""
 
+import json
 from dataclasses import replace
 
 import pytest
@@ -20,6 +22,7 @@ from compass.cost.provenance import Method, Provenance
 from compass.cost.resolver import CostSource
 from compass.cost.shape import BatchView, RequestShape
 from compass.pricing.op import op_graph
+from compass.pricing.op.capture import population_steps
 from compass.pricing.op.fit.ops import MOE
 from compass.pricing.op.op_graph import LISTED, OpGraphBackend
 
@@ -133,3 +136,48 @@ def test_a_two_stream_region_merges_branch_by_branch():
 
     assert got == {"par": [at["par"][0], *own["par"][1:]], "join": "max"}
     assert mine == {id(own["par"][1]), id(own["par"][2])}
+
+
+def test_a_record_s_replayed_step_lists_the_bucket_shape_its_target_is_read_at(
+    tmp_path,
+):
+    steps = tmp_path / "steps"
+    steps.mkdir()
+    (tmp_path / "run.json").write_text("{}")
+    (steps / "dp0.engine.json").write_text(json.dumps({"prefill_buckets": [256, 512]}))
+
+    def line(step, tokens, gathered):
+        rows = [[tokens, tokens, False]]
+        return {"step": step, "is_dummy_run": False, "produces_output": False} | {
+            "rows": rows,
+            "rung": None,
+            "moe_rows": gathered,
+        }
+
+    # step 0 replays the bucket of 512 (its largest rank's 300 tokens); step
+    # 1's 900 pass the largest bucket and run eagerly
+    ranks = [
+        [line(0, 300, 400), line(1, 300, 1200)],
+        [line(0, 100, 400), line(1, 900, 1200)],
+    ]
+    for r, lines in enumerate(ranks):
+        (steps / f"dp{r}.jsonl").write_text(
+            "".join(json.dumps(x) + "\n" for x in lines)
+        )
+
+    got = [(str(shape), line["step"]) for shape, line in population_steps([tmp_path])]
+
+    assert [at for at in got if at[0] == "prefill T=512 B=1"] == [
+        ("prefill T=512 B=1", 0)
+    ] * 2
+    assert {at[0] for at in got} == {
+        "prefill T=300 B=1 G=400",
+        "prefill T=100 B=1 G=400",
+        "prefill T=512 B=1",
+        "prefill T=300 B=1 G=1200",
+        "prefill T=900 B=1 G=1200",
+    }
+    # the shape the backend reads that step's recorded part at
+    backend = _backend()[0]
+    view = _view((512, 512), gathered=400)
+    assert backend._region(view, bucket=512)[0].startswith("prefill T=512 B=1 ")

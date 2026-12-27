@@ -213,7 +213,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     (`Shape.verifies`). A dummy forward of a rank of a DP group, its
     line holding a prefill row, is one row of one token that samples, at no
     padded width, as the op-level backend prices that rank
-    (`step_linear.dummy_view`); any other dummy forward is no step."""
+    (`step_linear.dummy_view`); any other dummy forward is no step. A prefill
+    whose DP group replays a token graph (`op_graph.replayed_bucket`, its
+    group's rows `records.group_rows`') also lists the target shape its
+    recorded part is read at: the bucket's tokens over its rows, G at its
+    default, at its `target_bs`, as `op_graph.OpGraphBackend._region` reads it."""
     from compass.cost.features import provider
     from compass.cost.records import (
         group_draft_widths,
@@ -225,7 +229,12 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     )
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
-    from compass.pricing.op.op_graph import drafter_g, step_shape, verified
+    from compass.pricing.op.op_graph import (
+        drafter_g,
+        replayed_bucket,
+        step_shape,
+        verified,
+    )
 
     tbo_split = provider("atom").split
     for name in names:
@@ -284,6 +293,16 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                 gathered = line.get("moe_rows")
                 target = prefill(tokens, seqs, gathered, padded).at(dp)
                 yield target, line
+                if sends := sent.get(line["step"]):
+                    # its rows' tokens and phases, all `replayed_bucket` reads
+                    held = [
+                        RequestShape(q, max(q, c), bool(d)) for q, c, d in line["rows"]
+                    ]
+                    at = BatchView(
+                        tuple(held), moe_routed_rows=gathered, group_rows=sends
+                    )
+                    if bucket := replayed_bucket(at):
+                        yield prefill(bucket, seqs, None, padded).at(dp), line
                 gathered = drafter_g(phase, gathered, line.get("draft_moe_rows"), width)
                 group = widths.get(line["step"])
                 draft = prefill(tokens, seqs, gathered, width or group).at(dp)
