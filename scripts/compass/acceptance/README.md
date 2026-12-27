@@ -314,6 +314,18 @@ The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, whic
 both sides are inside the same turn, for percentiles over different turns do not compare. A
 turn still running 30 s later is cancelled, and the run fails.
 
+**The laws fitted so far miss the bar.** On the recording's card, TPOT p90 reads +9.5% on one
+real serve and +13.2% on a second. They are not accepted until
+[#5988](https://github.com/jgong5/ATOM/issues/5988) closes. What is known of the gap, and what
+the comparison leaves untested:
+
+- 8.7% of the recording's free one-request steps launch slowly, in over 26 ms, against 1.4% and
+  2.1% of the real serves' steps. The cause is open in
+  [#6190](https://github.com/jgong5/ATOM/issues/6190).
+- The real serve runs one request at a time.
+- No real serve and no held-out error tests the step law's vector for decode steps of 6 and
+  more requests.
+
 ## `engine_tests.sh`
 
 ```

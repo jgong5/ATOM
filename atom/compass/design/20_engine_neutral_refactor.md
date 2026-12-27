@@ -186,7 +186,8 @@ flowchart LR
 
 `mvp_compare.sh vllm tp1` on an MI308X node serves Qwen3-8B for real with the same
 workload, then simulates it as scenario 2 with the MI308X device file, and prints TTFT,
-TPOT and throughput side by side. No threshold.
+TPOT and throughput side by side. It has no threshold, except under `LAWS`: each metric's
+error then has a bar of 10%, and one past it exits 3 (D134).
 
 ```mermaid
 flowchart LR
@@ -1208,7 +1209,8 @@ prices in one run.
 | V2 | The mixed vector and the eager decode vectors, in the law and its fit | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `tests/compass/test_step_linear_mixed.py` | 185 / 135 | this design |
 | V3 | Samples from V1's record, the host law's fit on them, and the node and cards in both laws | `compass/engines/vllm/fit.py`, `compass/pricing/step/step_linear_fit.py`, `tests/compass/engines/test_vllm_fit.py` | 235 / 120 | V1, V2 |
 | V4 | The adapter prices by both laws: keys checked, the laws' node and cards logged, each step's batch logged, the `host` entry read, `_charge`'s recurrence | `compass/engines/vllm/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_vllm_laws,test_vllm_runner}.py`, `tests/compass/sync_sites.json` | 160 / 160 | V1, V2 |
-| V5 | The recording serve and a real serve on one MI308X card, both laws fitted, `mvp_compare.sh` run under them with its node warning and PTL check, and the gap split again | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,mvp_serve.sh,README.md}` | 305 / 0 | V3, V4, #5887 |
+| V5, the scripts (#6196) | What records a serve, fits both laws, compares them with a real serve under the node warning, the PTL check and the bar, and splits the gap | `scripts/compass/acceptance/{vllm_laws.sh,vllm_laws.py,mvp.sh,mvp_compare.sh,mvp_serve.sh,README.md}` | 590 / 0 | V3, V4, #5887 |
+| V5, the laws (#5988) | The recording serve and the real serves on one MI308X card, both laws fitted, the comparison and the gap split again, held to the bar | `scripts/compass/acceptance/README.md` | 15 / 0 | #6196, #6190 |
 
 V5 takes the recording serve, then `mvp_compare.sh`'s real serve of #5874's conversation, on
 one card of one node, one after the other, both with #5874's server flags. #5874's own real
@@ -1220,8 +1222,8 @@ so that `vllm_laws.sh` warms its serve by the same code.
 The split matches the two sides step by step. The simulated side's batches come from V4, whose
 worker logs `project.scheduled` once a step. The real side's come from vLLM's iteration log,
 which `MVP_SERVER_ARGS` turns on. vLLM prints an iteration once a later one runs, so
-`mvp_compare.sh` sends its real server one last request after aiperf. V5 is done when, from
-these two serves:
+`mvp_compare.sh` sends its real server one last request after aiperf. The laws are accepted,
+and #5988 closes, when they meet the bar below and, from these serves:
 
 - both laws are fitted, with their held-out errors and V3's elapsed-time check printed;
 - the node warning stays silent on this pair, and prints on it once the law's `host` is edited;
@@ -1391,7 +1393,7 @@ expected, which did not see the kernels' costs and their timing.
 
 | # | Task | File set | Code / test | Depends on |
 |---|---|---|---|---|
-| S1 | The shared code moves, vLLM's prices unchanged to the digit | `compass/pricing/step/{serve_laws,serve_fit,serve_record}.py`, `compass/engines/vllm/{laws,fit,record,operators,runner}.py`, their tests | 230 / 40, about 600 lines moved | #5988, #6099 |
+| S1 | The shared code moves, vLLM's prices unchanged to the digit | `compass/pricing/step/{serve_laws,serve_fit,serve_record}.py`, `compass/engines/vllm/{laws,fit,record,operators,runner}.py`, their tests | 230 / 40, about 600 lines moved | #6190, #6099 |
 | S2 | The two attention costs, a decode vector over `MIXED`, and SGLang's kernels timed alone, the share of two groups with its spread | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `compass/engines/sglang/operators.py`, `tests/compass/test_step_linear_sglang.py` | 350 / 175 | S1 |
 | S3 | First the check of a held step on a mixed batch and behind a cached prefix. Then the recorder's hooks and both keys | `compass/engines/sglang/{record,laws}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_record.py` | 290 / 150 | S1 |
 | S4 | The adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 190 / 175 | S2, S3 |
@@ -1919,7 +1921,7 @@ D134, SGLang's laws: two spikes, both closed. #6142 (PR #6149 at
 41ea8d3693337ce15198803c0695ec09042222f8) found where to hold a prompt step and that its
 products, not its attention, hold the time the roofline lacks. #6143 (PR #6164 at
 43809e7fe5e4c53364f371cd7a084c975a4a0397) found the decode attention's queue and one vector
-for the graph sizes. S1 waits on #5988 and #6099, which still change the code it moves.
+for the graph sizes. S1 waits on #6099, and on #6190, which may change the code it moves.
 #6144, #6148, #6162 and #6171 block no task; the section states what each leaves a run off
 by.
 

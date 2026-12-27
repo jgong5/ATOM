@@ -15,7 +15,7 @@
 #
 # `vllm tp1` takes mvp.sh's LAWS. The real serve's card must then read the PTL state of the
 # step law's key, and a warning names both nodes where it is not the card the laws were
-# recorded on. Each metric's error is printed beside its bar, 10%, and one past it exits 3.
+# recorded on. Each metric's error is printed beside its bar, 10%, and one past it, or NaN, exits 3.
 # Without LAWS there is no threshold.
 #
 # MVP_SERVER_ARGS, a word list, is added to the real servers' flags alone: what
@@ -213,8 +213,9 @@ for name, (key, stat) in END_TO_END.items():
     row = f"{name:<24} {sim[key][stat]:>12.4g} {real[key][stat]:>12.4g}  {real[key].get('unit', '')}"
     if bar:
         error = sim[key][stat] / real[key][stat] - 1
-        missed += [name] * (abs(error) > bar)
-        row += f"; {error:+.1%}" + ", past it" * (abs(error) > bar)
+        past = not abs(error) <= bar  # a NaN error is past it too
+        missed += [name] * past
+        row += f"; {error:+.1%}" + ", past it" * past
     print(row)
 errors = {side: n for side, export in (("simulated", sim), ("real", real))
           if (n := export.get("error_request_count", {}).get("avg"))}
