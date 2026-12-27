@@ -738,18 +738,25 @@ values from the pair's own nodes and records:
 
 A step some rank of a DP group prefills is charged, on every rank, the sum over its
 segments of the largest rank's seconds. An op-level backend states a step's target
-seconds in run order, cut at the group's exchanges (`exchange.DP_GROUP`), each
-exchange's own price a segment (`StepCost.segments`, `op_graph._segments`). The runner
-gathers every rank's segments in one `all_gather` (`overrides.exchange_wait`) and
-`run_accuracy` reads the group's costs; both charge through `cost.exchange_waits`.
+seconds in run order, cut at every DP group exchange its graph holds
+(`op_work.DP_GROUP`), each exchange's own price a segment (`StepCost.segments`,
+`op_graph._segments`). The runner gathers every rank's segments in one `all_gather`
+(`overrides.exchange_wait`) and `run_accuracy` reads the group's costs; both charge
+through `cost.exchange_waits`.
 
-- The group meets the exchanges of the rank that meets the most, a rank that finishes a
-  prompt where one does. A rank whose graph skips the finishing layers joins their
-  exchanges with nothing to run. A dummy, whose graph holds them, runs only as many as
-  that rank.
-- A rank stating no segments, or ranks meeting more than two numbers of exchanges,
-  refuse the step on every rank. No fallback, no fitted share, no op kind named but the
-  exchanges.
+- A rank's count is its graph's, not its pricing's. A two-stream region whose price
+  lists none of the exchanges it holds (priced as one unit, or by a longest branch
+  without them) cuts after the region's price, each such exchange at 0 s of its own
+  (`_priced` hangs them on the region's last price). So a middle-chunk rank, whose
+  exchanges sit at top level, and a decode rank, whose exchanges sit in regions, meet
+  alike. The placement is biased upward: the region's whole price lies before its
+  exchanges, so a mixed group can pay up to that price again for each such region.
+- Where some rank finishes a prompt (`BatchView.group_tail`), a rank whose graph skips
+  the finishing layers joins their exchanges with nothing to run. A dummy, whose graph
+  holds them, runs only as many as the rank that meets the most.
+- Ranks that are not dummies meeting two numbers of exchanges with no rank finishing,
+  or more than two with one, refuse the step on every rank, as does a rank stating no
+  segments. No fallback, no fitted share, no op kind named but the exchanges.
 - One rank, a decode every rank decodes in and a step-level backend price as before.
   `COMPASS_PREFILL_PHASE_MAX` stays step-linear's.
 - Basis. [Ruling on #5075](https://github.com/jgong5/ATOM/issues/5075#issuecomment-8066451337),
@@ -759,7 +766,8 @@ gathers every rank's segments in one `all_gather` (`overrides.exchange_wait`) an
   exceeds the slowest rank's whole pass by 2.52%. Collectives are timed after a barrier,
   so their prices hold no wait.
 - Rejected: rule 3's share k of the largest history attention, a fitted constant; and
-  falling back to it where a rank states no segments.
+  falling back to it where a rank states no segments. Counting a rank's exchanges from
+  its prices, which made a group's counts follow how each rank's regions priced.
 
 ---
 
@@ -868,4 +876,4 @@ brief holds:
 | D160 | A3 reads, off the cell's graded reals with no simulator run, e, h and f, the device, the four ruled host segments' and the frontend laws' priced less real seconds over one base, those samples' real seconds added; queueing is not in TTFT p90's base; met when \|e + h + f\| <= 10% per cell and metric, A4's error less e + h + f printed beside it, derived, a throughput's error taken on its reciprocal. | 2026-12-21 (#5225) |
 | D174 | A prefill-decode `--op-graph` run file names each side's price list the store holds, one entry per engine config; each process loads its own layout's or none, a side with none priced by the roofline and counted by coverage; `backend`'s digest is over every list (#5383). | 2026-12-22 (#5382) |
 | D175 | The 1P1D on AAC's two nodes prices KV on its own `inter_node` link, fitted on its calibration record's solo writes, the NIC rate by `rdma_link.py nic`, writes into a D rank sharing its NIC; the Store as LP `mooncake_store` from `fit_offload`; LP `fabric` off, its bench and topologies being pit2's; router hops stated, fitted on a FIX verdict. | 2026-12-22 (#5382) |
-| D183 | A step some rank of a DP group prefills is charged, on every rank, the sum over its segments, cut in run order at the group's exchanges, of the largest rank's seconds, in the runner and `run_accuracy` alike; a rank skipping the finishing layers joins their exchanges, a dummy runs only as many as the group's rank that meets the most; a rank stating none, or more than two numbers of exchanges, refuses (#5879). | 2026-12-25 (#5879) |
+| D183 | A step some rank of a DP group prefills is charged, on every rank, the sum over its segments, cut in run order at every DP group exchange its graph holds (`op_work.DP_GROUP`), of the largest rank's seconds, in the runner and `run_accuracy` alike; a region's unlisted exchanges cut after its price at 0 s, biased upward; where a rank finishes a prompt (`group_tail`), a rank skipping the finishing layers joins their exchanges and a dummy runs only as many as the rank that meets the most; two counts with none finishing, more than two with one, or a rank stating none, refuse (#5879). | 2026-12-25 (#5879); revised 2026-12-27 (#6296) |
