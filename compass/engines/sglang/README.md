@@ -331,7 +331,9 @@ make it poll while a step runs:
 `SGLANG_DISAGG_PREFILL_POLL_TRANSFERS_WHILE_WAITING` and
 `SGLANG_DISAGG_PREFILL_POLL_HICACHE_WHILE_WAITING`. A run stops where decode
 retracts a request and asks prefill to compute it again, which SGLang does over
-an HTTP request no channel carries.
+an HTTP request no channel carries. It also stops where a decode server whose KV pool
+is full retracts a request and copies its KV to the host, SGLang's default on AMD: the
+error names the options that avoid it.
 
 ## Checking the clock hooks
 
