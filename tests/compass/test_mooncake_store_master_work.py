@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """LP `mooncake_store`'s master does no work a lease, a round or a pool
 lookup does not need: a renewal pushes no deadline entry, a round frees a
-group's bytes without sizing its keys again, a pool reads the rank of each key
-directory once. Its rounds, ticks, lookups and puts stay those of a walk over
+group's bytes without sizing its keys again and leaves a group under lease in
+its place, a pool reads the rank of each key directory once. Its rounds, ticks, lookups and puts stay those of a walk over
 the groups in filing order, checked step by step on random traffic."""
 
 import functools
@@ -44,6 +44,19 @@ def test_a_round_frees_a_group_s_bytes_without_sizing_its_keys_again(monkeypatch
     monkeypatch.setattr(m, "size", lambda key: pytest.fail(f"sized {key} again"))
     r = m.evict(m.next_tick(3.0))
     assert (r.evicted, r.objects, m.used) == ([_group(0)], 2, 8)
+
+
+def test_a_group_a_round_passes_under_lease_keeps_its_place_in_its_bucket():
+    """Groups 0, 1 and 2 filed in one bucket, 0 leased past the first round:
+    that round passes 0 and takes 1, its goal; the next takes 0 before 2."""
+    flags = ["--default_kv_lease_ttl=50", "--eviction_high_watermark_ratio=0.4"]
+    m = Master(_entry(capacity_bytes=6, master=MASTER + flags))
+    for chunk in range(3):
+        _publish(m, chunk, 1.0 + chunk / 100, world=1)
+    m.exists(_keys(0, 1)[0], 1.03)  # group 0 to 1.08 s, in the same bucket
+    r = m.evict(1.05)
+    assert (r.evicted, r.skipped) == ([_group(1, 1)], [(_group(0, 1), "lease")])
+    assert m.evict(1.09).evicted == [_group(0, 1)]
 
 
 def test_a_pool_reads_the_rank_of_each_key_directory_once(monkeypatch):
@@ -120,9 +133,13 @@ def test_every_round_tick_lookup_and_put_is_a_walk_s_over_the_filing_order(
 ):
     """Forty chunks of two 1 B keys, the Store holding them all: puts, their
     publications and lookups every 1 to 120 ms, and between them each round
-    at its tick, as the LP runs them; leases of 300 ms, rounds above half
-    full."""
-    flags = ["--default_kv_lease_ttl=300", "--eviction_high_watermark_ratio=0.5"]
+    at its tick, as the LP runs them; leases of 1 s, rounds above half full
+    that take half the objects, so a round walks to the bucket of now."""
+    flags = [
+        "--default_kv_lease_ttl=1000",
+        "--eviction_high_watermark_ratio=0.5",
+        "--eviction_ratio=0.5",
+    ]
     entry = _entry(world=2, capacity_bytes=capacity, master=MASTER + flags)
     m, ref = store.master_of(entry), store.master_of(entry)
     for w in getattr(ref, "masters", [ref]):
