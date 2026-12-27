@@ -2363,9 +2363,10 @@ class HttpChannel:
     naming it, and is a run-summary reason ``http:unstamped <method> <path>``. A
     stamped request waits until it is released and every released request has
     been read, its body to the end, and counts as handled once its turn has
-    come. The body is read off the socket as it comes, while the request waits
-    its turn: the turns of a burst pass on the wall one tokenizer job at a
-    time, and a client whose send stalls on an unread socket past its
+    come. A WebSocket is then answered 400, naming it, and is a reason
+    ``http:stamped WebSocket <path>``: its messages have no stamp. The body is
+    read off the socket as it comes, while the request waits its turn: the turns of a
+    burst pass on the wall one tokenizer job at a time, and a client whose send stalls on an unread socket past its
     ``TCP_USER_TIMEOUT`` (aiperf's default is 30 s) drops the connection. The
     app gets the received body again from its ``receive``, as one message
     (`_one_message`).
@@ -2674,7 +2675,7 @@ class HttpChannel:
                 scope[RELAYED_JSON] = (body, decoded)
             extra = part("inline_extra")(body)
         else:
-            got = self.stamp(scope) if scope["type"] == "http" else None
+            got = self.stamp(scope) if scope["type"] != "lifespan" else None
         if (
             got is None
             and rt is not None
@@ -2828,6 +2829,10 @@ class HttpChannel:
                 await send({"type": "http.response.start", "status": 204})
                 await send({"type": "http.response.body", "body": b""})
                 return
+            if scope["type"] == "websocket":
+                loop.settle((ch, seq))
+                _TRIGGER.reset(trigger)
+                return await _refuse_websocket(rt, scope["path"], send)
             hangup = self.hangups[seq] = asyncio.Event()
             inner = receive
 
@@ -3225,22 +3230,34 @@ def _intake_jitter(scope) -> float:
 
 async def _refuse_unstamped(rt, method: str, path: str, send) -> None:
     """Answer an unstamped generation request 400 and record why for the run summary."""
-    why = f"unstamped {method} {path}"
-    rt.refusals.append(f"http:{why}")
     message = (
         f"{rt.me}: {method} {path} carries no Compass stamp during a simulated "
         "run, so no time can be given to it; send it through the run's traffic "
         "LP (aiperf with compass_harness), which stamps every request"
     )
+    await _refuse(rt, f"unstamped {method} {path}", message, send, "http")
+
+
+async def _refuse_websocket(rt, path: str, send) -> None:
+    """Answer a stamped WebSocket 400 before it opens: its messages have no stamp."""
+    message = (
+        f"{rt.me}: WebSocket {path} is not served during a simulated run: its "
+        "messages carry no Compass stamp, so no time can be given to them"
+    )
+    await _refuse(rt, f"stamped WebSocket {path}", message, send, "websocket.http")
+
+
+async def _refuse(rt, why: str, message: str, send, kind: str) -> None:
+    rt.refusals.append(f"http:{why}")
     body = json.dumps({"error": {"type": "invalid_request_error", "message": message}})
     await send(
         {
-            "type": "http.response.start",
+            "type": f"{kind}.response.start",
             "status": 400,
             "headers": [(b"content-type", b"application/json")],
         }
     )
-    await send({"type": "http.response.body", "body": body.encode()})
+    await send({"type": f"{kind}.response.body", "body": body.encode()})
 
 
 def _relay(channels) -> str | None:

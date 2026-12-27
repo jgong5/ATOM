@@ -478,6 +478,39 @@ def test_a_request_read_before_its_release_is_held_until_it(run):
     assert run.conn.grants == [arrival, INF] and run.conn.unread == []
 
 
+def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run):
+    stamps, wire = queue.Queue(), []
+    traffic = _traffic(run, stamps, before_ner=lambda: None)
+    arrival, seq = stamps.get(timeout=10)
+
+    async def app(scope, receive, send):  # an engine that serves no such route
+        await send({"type": "websocket.close"})
+
+    async def connect():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        wire.append(message)
+
+    scope = {
+        "type": "websocket",
+        "path": "/v1/realtime",
+        "headers": [(b"x-test-stamp", f"{arrival!r} {seq}".encode())],
+    }
+    loop = CompassEventLoop()
+    try:
+        loop.run_until_complete(HttpChannel(app, _stamp)(scope, connect, send))
+        loop.run_forever()  # ends at the finish: the arrival counts as handled
+    finally:
+        traffic.join(10)
+    loop.close()
+    assert run.conn.grants == [arrival, INF]
+    assert run.rt.refusals == ["http:stamped WebSocket /v1/realtime"]
+    start, body = wire
+    assert start["type"] == "websocket.http.response.start" and start["status"] == 400
+    assert b"WebSocket /v1/realtime is not served" in body["body"]
+
+
 @pytest.mark.parametrize("done", [True, False], ids=["done", "no-done"])
 def test_the_done_event_ends_the_response_and_the_app_s_later_sends_are_dropped(
     run, done
