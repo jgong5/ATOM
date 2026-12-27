@@ -260,7 +260,7 @@ def test_a_phase_is_recorded_in_wall_and_monotonic_time_and_ends_when_it_does():
 
 def read_marked(monkeypatch, marker):
     """`identity._ptl` as it is, touching the file `marker` once it has read."""
-    real = node._ptl
+    real = drive._ptl
 
     def ptl(*args):
         try:
@@ -268,7 +268,7 @@ def read_marked(monkeypatch, marker):
         finally:
             Path(marker).touch()
 
-    monkeypatch.setattr(node, "_ptl", ptl)
+    monkeypatch.setattr(drive, "_ptl", ptl)
 
 
 @pytest.mark.parametrize("gpus, to", [((7,), "enabled"), ((6, 7), "mixed")])
