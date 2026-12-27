@@ -355,8 +355,8 @@ class Module:
     query replication) runs a decode row's query at, the group's heads, a
     prefill row running this rank's `n / qrep` alone, 0 for none; `whole` that a
     batch with a prefill runs a `gemm` over each request's whole context, the
-    cached prefix included, and past `chunk` cached tokens once more for each chunk
-    (`_prefix_chunks`); `sparse`,
+    cached prefix included, with `chunk` the most cached tokens of it one launch
+    takes, 0 where the new tokens' launch takes them all (`_prefix_chunks`); `sparse`,
     for a sparse MLA's `mla_attention` and `mla_up`, the top k each query
     attends, then, under a decode context-parallel group, the bound under
     which a prefill takes the "kv" transport (`_kv_transport`): its context at
@@ -735,11 +735,13 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
 
 
 def _prefix_chunks(rows, most: int) -> int:
-    """The chunks SGLang's Triton prefill takes a batch's cached prefixes in past `most`
-    tokens of them, an even share a request in each; 0 where one launch attends them."""
-    if not 0 < most < sum_context(rows) - sum_tokens(rows):
-        return 0
-    return -(-max(r.cached_tokens for r in rows) // (most // len(rows)))
+    """The chunks SGLang's dense fp8 Triton prefill takes a batch's cached prefixes in:
+    one of up to `most` tokens, which it attends with the new ones, and past that an
+    even share a request in each; 0 where `most` is or nothing is cached."""
+    cached = sum_context(rows) - sum_tokens(rows)
+    if cached <= most:
+        return int(cached > 0)
+    return most and -(-max(r.cached_tokens for r in rows) // (most // len(rows)))
 
 
 def _latent_attention(m: Module, view: BatchView) -> Work:
@@ -771,7 +773,11 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
         moved = -spared * _size(ACT)
         chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
-        if chunks:
+        # A layer casts the parts of its new latents in two launches, stores them in
+        # one, copies K's two parts in two and casts Q, K and V in three. One chunk
+        # adds its fetch and its cast; the new tokens' own launch attends it.
+        launches = 10 if chunks else 0
+        if chunks > 1:
             # Each chunk's launch reads Q again and writes a state, its output and the
             # log-sum; `merge_state` reads two states and writes one. The new tokens'
             # own launch writes its log-sum too. A chunk's fetch from the cache and its
@@ -779,7 +785,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
             state = up[1] * _size(ACT) + _size("fp32")
             each = (up[0] + rope) * _size(m.act) + 4 * state
             moved += q * heads * (chunks * each + _size("fp32"))
-        return _mla_attention(m, BatchView(rows)) + Work({}, moved, launches=4 * chunks)
+            launches = 8 + 4 * chunks
+        return _mla_attention(m, BatchView(rows)) + Work({}, moved, launches=launches)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     tiled = backend == "aiter" and m.upcast and not view.prefill
     if backend == "aiter":
