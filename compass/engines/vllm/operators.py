@@ -158,7 +158,10 @@ def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable
     from vllm.v1.attention.ops.prefix_prefill import context_attention_fwd
 
     heads, kv = config["num_attention_heads"], config["num_key_value_heads"]
-    size, blocks = config["head_dim"], 9000
+    size = config["head_dim"]
+    # Triton compiles a kernel's loads from a storage of up to 2 GiB another way, and
+    # a serve's KV cache is larger.
+    blocks = 2**31 // (2 * kv * size * BLOCK) + 1
     half = {"device": "cuda", "dtype": torch.bfloat16}
     query = torch.randn(most, heads, size, **half)
     key, value = (torch.randn(most, kv, size, **half) for _ in range(2))
