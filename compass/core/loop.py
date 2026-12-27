@@ -2355,6 +2355,41 @@ def intake_order() -> str:
     return order
 
 
+#: A factor on the ``http_intake`` term's bytes part, a body's and its jitter's,
+#: where it orders the turns; 1 when unset or empty. The term is the loop's CPU
+#: time, and a real loop shares its interpreter with the tokenizer's threads: on
+#: the wall a body is in later than its CPU time says, a larger one by more. It
+#: charges nothing: a turn costs its own body's intake whatever the weight.
+TURN_WEIGHT_ENV = "COMPASS_HTTP_TURN_SIZE_WEIGHT"
+
+
+def turn_size_weight(intake) -> float:
+    """`TURN_WEIGHT_ENV`'s factor, 1.0 when unset or empty. A value that is no
+    finite number of at least 0 is refused, and so is any value where no body
+    orders a turn: `intake`, the ``http_intake`` term, is None, or requests are
+    taken in as sent or by an intake with an order of its own."""
+    value = os.environ.get(TURN_WEIGHT_ENV)
+    if not value:
+        return 1.0
+    try:
+        weight = float(value)
+    except ValueError:
+        weight = math.nan
+    if not 0 <= weight < math.inf:
+        raise ValueError(
+            f"{TURN_WEIGHT_ENV}={value!r}; it takes a finite number of at least 0"
+        )
+    for unread, why in (
+        (intake is None, "this server has no http_intake term"),
+        (intake_order() == "send", f"{INTAKE_ORDER_ENV}=send takes requests as sent"),
+        (intake_read() == "ps", f"{INTAKE_READ_ENV}=ps has an order of its own"),
+        (intake_uvloop(), f"{INTAKE_UVLOOP_ENV}=1 gives an HTTP request no turn"),
+    ):
+        if unread:
+            raise ValueError(f"{TURN_WEIGHT_ENV}={value!r} orders no turn: {why}")
+    return weight
+
+
 class HttpChannel:
     """ASGI middleware: the frontend's inline receive of HTTP requests.
 
@@ -2397,6 +2432,12 @@ class HttpChannel:
     wall spread of sends gives, and the same seed gives the same order. The
     jitter orders requests only: their intake charge is their own bodies'.
     With none, as with no seed, they take the exact intake order.
+
+    With ``COMPASS_HTTP_TURN_SIZE_WEIGHT=<w>`` (`TURN_WEIGHT_ENV`; 1 when unset)
+    the bytes part counts `w` times in that order, ``fixed_s + w x (body bytes +
+    jitter) x per_byte_s``, on a new connection (below) too: above 1, a larger
+    body falls further behind the smaller ones sent after it. It orders requests
+    only, as a jitter does.
 
     With ``COMPASS_HTTP_INTAKE_ORDER=send`` (`INTAKE_ORDER_ENV`; unset or
     ``body``, the default, as above) released requests take their turns by
@@ -2581,6 +2622,8 @@ class HttpChannel:
         self.intake_b, self.relay_b = terms.intake_bytes, terms.relay_bytes
         # Whether bodies (and jitters) order the turns (`INTAKE_ORDER_ENV`).
         self.by_body = intake_order() in ("body", "lock")
+        # What their bytes weigh in that order (`TURN_WEIGHT_ENV`).
+        self.size_weight = turn_size_weight(self.intake)
         self.relay, self.per_event = terms.relay, terms.stream
         self.intake_end = -math.inf  # the LP time the last intake ended
         # New connections (`_accept`): when the last one taken in had its body
@@ -2986,11 +3029,12 @@ class HttpChannel:
     ) -> None:
         """Resolve `ready` with when the request's body, read at once with the
         others', is in: its arrival plus its relay's `service` and its own
-        intake, ``fixed_s + (body bytes + extra + jitter) x per_byte_s``, with
-        `extra` the bytes its ids would add inline, which depends on nothing
-        the wall decides, or under ``COMPASS_HTTP_INTAKE_ORDER=send`` its
-        arrival plus `service` alone; a cancel's after every request it can
-        name. A body never read is in at once."""
+        intake, ``fixed_s + w x (body bytes + extra + jitter) x per_byte_s``,
+        with `w` the weight (`TURN_WEIGHT_ENV`) and `extra` the bytes its ids
+        would add inline, which depends on nothing the wall decides, or under
+        ``COMPASS_HTTP_INTAKE_ORDER=send`` its arrival plus `service` alone; a
+        cancel's after every request it can name. A body never read is in at
+        once."""
         if ready.done():
             return
         if reading.cancelled() or reading.exception() is not None:
@@ -3003,7 +3047,8 @@ class HttpChannel:
             if not self.by_body:  # COMPASS_HTTP_INTAKE_ORDER=send: as sent
                 fixed, bytes_s = 0.0, _no_bytes
             nbytes = sum(len(m.get("body", b"")) for m in reading.result()) + extra
-            ready.set_result(arrival + service + fixed + bytes_s(nbytes + jitter))
+            weighed = self.size_weight * bytes_s(nbytes + jitter)
+            ready.set_result(arrival + service + fixed + weighed)
 
     def _read_new(self, key: tuple[str, int], reading) -> None:
         """A request on a new connection has its body read: note its bytes for
@@ -3030,8 +3075,8 @@ class HttpChannel:
         ``(arrival, seq)`` order, up to the first whose body is not read yet:
         each one's body is in at ``max(arrival + service, the previous one's) +
         fixed_s`` plus the term's bytes part over its body
-        (`IntakeTerms.intake_bytes`), which depends on nothing the wall
-        decides."""
+        (`IntakeTerms.intake_bytes`) times `TURN_WEIGHT_ENV`'s weight, which
+        depends on nothing the wall decides."""
         rt = loop.rt
         with rt.lock:
             released = sorted(
@@ -3046,9 +3091,8 @@ class HttpChannel:
             if nbytes is None:
                 return
             del self.accepting[ch, seq]
-            self.accept_end = (
-                max(arrival + service, self.accept_end) + fixed + bytes_s(nbytes)
-            )
+            weighed = self.size_weight * bytes_s(nbytes)
+            self.accept_end = max(arrival + service, self.accept_end) + fixed + weighed
             if not ready.done():
                 ready.set_result(self.accept_end)
 
