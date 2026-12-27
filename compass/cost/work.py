@@ -730,7 +730,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     the layer also has up-projected keys, a batch with a prefill attends those: on
     aiter every such batch, on Triton one with no cached prefix, in bf16, and any
     other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
-    multiplies in bf16, at 16 heads or more.
+    multiplies in bf16, at 16 heads or more; a batch with no cached prefix runs its flash
+    attention, at the rank's own heads over the bf16 keys the model wrote.
     Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
     Triton's, Q is read in bf16 and cast to the cache's format for its products
     with cached entries, except a decode batch's over the rope
@@ -740,7 +741,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     heads, _, latent, rope, *up = m.dims
     rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
-    whole = backend == "triton" and sum_context(rows) == q
+    fresh = sum_context(rows) == q
+    whole = backend == "triton" and fresh
     if whole:
         m = dataclasses.replace(m, act=ACT)
     if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
@@ -763,7 +765,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         return _mla_attention(m, BatchView(rows)) + Work({}, moved)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     if backend == "aiter":
-        heads, wide = max(heads, 16), scored * pairs
+        own, wide = q * fresh, scored * pairs
+        heads = heads if fresh else max(heads, 16)
     elif backend == "unified":
         wide = 0
     elif view.prefill:

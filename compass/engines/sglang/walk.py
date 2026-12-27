@@ -58,8 +58,10 @@ def walk(
     `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
     is `Module.backends`. A model that builds two attentions a layer runs one of
     them a step, `attn_mqa` over the latent or `attn_mha` over up-projected keys:
-    they are one module."""
-    layers = [m for m in tree.modules() if hasattr(m, "attn_mha")]
+    they are one module. A layer without `dispatch_attn_forward_method`, which alone
+    picks `attn_mha` on these backends, runs `attn_mqa` every step (Sarvam's)."""
+    two = "attn_mha", "dispatch_attn_forward_method"
+    layers = [m for m in tree.modules() if all(hasattr(m, n) for n in two)]
     mha = {m.attn_mqa: m.attn_mha for m in layers}
 
     def attention(layer):
@@ -74,12 +76,10 @@ def walk(
         return ((*heads, size), kv_dtype) if latent == size else None
 
     # On a gfx95 Triton prefills over a cached prefix in dense fp8 at this shape alone,
-    # where `--kv-cache-dtype` names the format (`_can_use_triton_dense_fp8_prefill`),
-    # and only from this method: Sarvam's layer has the shape and another dispatch.
-    own = all(hasattr(m, "dispatch_attn_forward_method") for m in layers)
+    # where `--kv-cache-dtype` names the format (`_can_use_triton_dense_fp8_prefill`).
     shape = (12, 1, 512, 64, 128, 128), kv_dtype, "latent_attention"
     asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
-    dense = own and gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
+    dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "latent_attention":
