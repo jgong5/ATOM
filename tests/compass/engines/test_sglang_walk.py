@@ -195,6 +195,22 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
+@pytest.mark.parametrize(
+    "norm, count", [("q_norm", "num_heads"), ("k_norm", "num_kv_heads")]
+)
+def test_a_per_head_norm_with_no_head_count_is_unclassified(norm, count):
+    layer = _layer()
+    delattr(layer.self_attn, count)
+    odd = [m for m in walk.walk(layer, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    assert odd == [Module(f"RMSNorm at self_attn.{norm}", UNCLASSIFIED)]
+
+
+def test_unmatched_leaves_of_equally_named_classes_are_one_module():
+    # SGLang's Transformers backend makes a class object for each norm.
+    tree = nn.ModuleList(_cls(L + "mystery.Mystery")() for _ in range(2))
+    assert walk.walk(tree) == [Module("Mystery at 0", UNCLASSIFIED)]
+
+
 def _req(name: str) -> NS:
     return NS(rid=name)
 
