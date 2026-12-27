@@ -36,6 +36,8 @@ from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.work import Module, _work
 from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
 from compass.engines.sglang.memory import free_bytes
@@ -51,6 +53,7 @@ REGISTERED = [
     ("sglang.srt.entrypoints.http_server._setup_and_run_http_server", "around"),
     ("sglang.srt.distributed.bootstrap._bind_threads_if_cpu", "replace"),
     ("sglang.srt.utils.device.is_gfx95_supported", "replace"),
+    ("sglang.srt.utils.device.is_gfx1250_supported", "replace"),
     ("sglang.srt.utils.device.get_device_capability", "replace"),
     (
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
@@ -220,6 +223,8 @@ def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[s
         "bound_s": 600.0,
         "machine": json.loads(path.read_text()),
     }
+    # An MI455X file states no product name, and a start without one is refused.
+    run["machine"]["device"].setdefault("product_name", machine)
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -393,6 +398,28 @@ def test_a_gfx950_machine_alone_takes_what_only_gfx950_serves(
 ):
     out = _under_a_run(tmp_path, GFX950, machine=machine)
     assert [x for x in out if x.startswith("start")] == starts
+
+
+#: The kernel aiter decodes a latent attention by, asked as a scheduler does.
+GFX1250 = """
+import torch
+from sglang.srt.layers.attention import aiter_triton_mla as mla
+from sglang.srt.plugins import load_plugins
+load_plugins()
+print("start", mla.is_gfx1250_supported(), mla.resolve_aiter_mla_decode_backend(
+    "auto", use_mla=True, input_dtype=torch.bfloat16, dcp_world_size=1, qk_rope_head_dim=64
+))
+"""
+
+
+@pytest.mark.parametrize(
+    ("machine", "start"),
+    [("mi455-b0", "start True triton"), ("mi355x-node1", "start False asm")],
+)
+def test_a_gfx1250_machine_alone_decodes_by_aiters_triton_kernel(
+    tmp_path, machine, start
+):
+    assert start in _under_a_run(tmp_path, GFX1250, machine=machine)
 
 
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
@@ -819,6 +846,24 @@ def test_the_runner_refuses_aiter_for_the_latent_rows_its_kernel_refuses(
     _initialize(runner, monkeypatch, layer=WIDE, mla=True, backends=backends)
     [m] = built.call_args.args[1].modules
     assert m.backends == backends
+
+
+@pytest.mark.parametrize(
+    ("heads", "asm", "tile"), [(4, 16, 16), (20, 20, 32), (128, 128, 128)]
+)
+def test_on_a_gfx1250_aiter_multiplies_a_tile_of_heads_and_loads_the_ranks(
+    heads, asm, tile
+):
+    decode, extend = (BatchView((RequestShape(1, 100, d),)) for d in (True, False))
+    dims, on = (heads, 1, 512, 64), ("aiter", "aiter")
+    m = Module("", "latent_attention", dims, "fp8", backends=on)
+    gfx1250 = dataclasses.replace(m, upcast=True)
+    for module, run, read in ((m, asm, asm), (gfx1250, tile, heads)):
+        work = _work(module, decode, 1, 1)
+        assert work.flops_by_format == {"bf16": 217600 * run, "fp8": 0}
+        # Q, the cache's entries and the output.
+        assert work.bytes == 576 * (2 * read + 100) + 2 * 512 * read
+    assert _work(gfx1250, extend, 1, 1) == _work(m, extend, 1, 1)
 
 
 def _two_attentions():

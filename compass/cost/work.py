@@ -733,7 +733,9 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     aiter every such batch, on Triton one with no cached prefix, in bf16, and any
     other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
     multiplies in bf16, at 16 heads or more; a batch with no cached prefix runs its flash
-    attention, at the rank's own heads over the bf16 keys the model wrote.
+    attention, at the rank's own heads over the bf16 keys the model wrote. On a
+    gfx1250 a decode batch runs aiter's Triton kernel, which multiplies the heads in
+    a tile of a power of two (`BLOCK_M` of `mla_decode_fwd`).
     Triton's multiplies a decode batch's heads in tiles of 16 (`_GROUPED_BLOCK_H`). In
     Triton's, Q is read in bf16 and cast to the cache's format for its products
     with cached entries, except a decode batch's over the rope
@@ -766,9 +768,10 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
             moved += q * heads * (chunks * each + _size("fp32"))
         return _mla_attention(m, BatchView(rows)) + Work({}, moved)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
+    tiled = backend == "aiter" and m.upcast and not view.prefill
     if backend == "aiter":
         own, wide = q * fresh, scored * pairs
-        heads = heads if fresh else max(heads, 16)
+        heads = heads if fresh or tiled else max(heads, 16)
     elif backend == "unified":
         wide = 0
     elif view.prefill:
@@ -779,6 +782,8 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     if backend == "triton" and not view.prefill:
         # The kernel masks a padded head's loads and stores, not its products.
         heads = -(-heads // 16) * 16
+    elif tiled:  # it masks the same
+        heads = max(16, 1 << (heads - 1).bit_length())
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
     return cached + Work({ACT: 2 * heads * wide})
 

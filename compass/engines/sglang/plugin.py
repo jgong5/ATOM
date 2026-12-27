@@ -116,10 +116,11 @@ def _install() -> None:
     replace = functools.partial(register, HookType.REPLACE)
     around("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", _resolve)
     # SGLang asks torch, which on a host with no card answers no.
-    replace(
-        "sglang.srt.utils.device.is_gfx95_supported",
-        functools.cache(lambda: "gfx95" in _machine().value("device.arch")),
-    )
+    for gfx in ("gfx95", "gfx1250"):
+        replace(
+            f"sglang.srt.utils.device.is_{gfx}_supported",
+            functools.cache(lambda gfx=gfx: gfx in _machine().value("device.arch")),
+        )
     # A host with no card has no capability, which SGLang compares with a scheme's.
     replace(
         "sglang.srt.utils.device.get_device_capability",
