@@ -35,7 +35,8 @@
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
 # `vllm tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
-# and host.json of `python -m compass.engines.vllm.fit`, which then price each step.
+# and host.json of `python -m compass.engines.vllm.fit`, which then price each step, and the
+# tokenizer by the term vllm_laws.sh adds to host.json.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
