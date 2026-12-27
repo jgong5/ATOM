@@ -223,10 +223,9 @@ def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[s
     run = {
         "engine": "sglang",
         "bound_s": 600.0,
+        "step_roofline": True,
         "machine": json.loads(path.read_text()),
     }
-    # An MI455X file states no product name, and a start without one is refused.
-    run["machine"]["device"].setdefault("product_name", machine)
     (tmp_path / "run.json").write_text(json.dumps(run))
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
@@ -422,6 +421,48 @@ def test_a_gfx1250_machine_alone_decodes_by_aiters_triton_kernel(
     tmp_path, machine, start
 ):
     assert start in _under_a_run(tmp_path, GFX1250, machine=machine)
+
+
+#: Prints what SGLang's worker, started as a scheduler starts it, prices 32
+#: decodes at 8192 tokens at, then what refuses to size its KV pool.
+STEP = """
+import sys
+from types import SimpleNamespace as NS
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.distributed import bootstrap
+from sglang.srt.runtime_context import SpawnRanks, publish
+from sglang.srt.server_args import prepare_server_args
+from compass.core import runtime
+from compass.cost.artifacts import ArtifactRefusal
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.sglang.runner import Runner
+args = prepare_server_args(["--model-path", sys.argv[2], "--skip-tokenizer-init"])
+publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+runtime.install(NS(now=0.0, read_clock=lambda: 0.0))
+config = ModelConfig.from_server_args(args)
+bootstrap.init_parallel_runtime(server_args=args, device="cpu", dist_port=0)
+bootstrap.init_layer_runtime(model_config=config)
+runner = Runner(config, 0.75, 0, nccl_port=0, server_args=args)
+step = BatchView((RequestShape(1, 8192, True),) * 32)
+print("step", runner.backend.price(step).seconds)
+try:
+    runner.alloc_memory_pool()
+except ArtifactRefusal as e:
+    print("refused", e)
+"""
+
+
+def test_a_server_on_mi455_b0_prices_a_step_and_lacks_memory_readings(tmp_path):
+    v3 = Path(__file__).parents[1] / "deepseek_v3_config.json"
+    # Its dense layers alone: the step roofline prices no MoE layer of SGLang's.
+    dense = json.loads(v3.read_text()) | {"num_hidden_layers": 3}
+    (tmp_path / "config.json").write_text(json.dumps(dense))
+    out = _under_a_run(tmp_path, STEP, tmp_path, machine="mi455-b0")
+    step, refused = (x for x in out if x.startswith(("step ", "refused ")))
+    assert float(step.split()[1]) > 0
+    assert "the run file carries no readings" in refused
 
 
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
