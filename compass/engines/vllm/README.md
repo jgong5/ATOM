@@ -85,7 +85,8 @@ eagerly or its compile backend is `eager`, else one.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
-decode one, and refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding, readings
+decode one, and refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding,
+a compile backend other than `inductor` and `eager` where vLLM compiles, readings
 measured on another deployment, named by the fields that differ, a run file priced
 by any other backend, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as

@@ -208,12 +208,19 @@ class Worker(WorkerBase):
         compiled = has_compiled_submodule(self.model)
         # In stock mode vLLM compiles the whole model, and no submodule says so.
         stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
+        # What compiles nothing runs op by op, as the graph `eager` traces does.
+        compiler = cc.backend if compiled or stock else "eager"
+        if compiler not in ("inductor", "eager"):
+            raise ValueError(
+                f"--compilation-config backend {compiler}: the vLLM worker does not "
+                "know the kernels it runs; give the backend inductor, vLLM's default, "
+                "or eager"
+            )
         deployment = Deployment(
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            # The compile backend `eager` runs the graph it traces op by op.
-            eager=not (compiled or stock) or cc.backend == "eager",
+            eager=compiler == "eager",
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not
