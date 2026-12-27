@@ -178,6 +178,29 @@ def test_a_row_linear_that_reduces_joins_its_tp_group():
     assert by_name["mlp.down_proj"].ranks == 1
 
 
+def _normed(q: int, k: int) -> list[Module]:
+    """The walk of `_layer` with norms `q` and `k` wide, its `head_dim` stated."""
+    layer = _layer()
+    attn = layer.self_attn
+    attn.head_dim = HEAD_DIM
+    attn.q_norm, attn.k_norm = _with(RMSNorm, q), _with(RMSNorm, k)
+    return walk.walk(layer, torch.bfloat16)
+
+
+def test_a_norm_as_wide_as_the_ranks_projection_is_priced_at_its_own_width():
+    per_head = walk.walk(_layer(), torch.bfloat16)
+    assert _normed(HEAD_DIM, HEAD_DIM) == per_head
+    # OLMo2's: one weight over every head.
+    assert _normed(HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM) == per_head
+
+
+def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
+    # OLMo2's at TP2: the rank holds half the heads.
+    walked = _normed(2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM)
+    odd = [m for m in walked if m.name.endswith("q_norm") or m.name.endswith("k_norm")]
+    assert odd == [Module("RMSNorm at self_attn.q_norm", UNCLASSIFIED)]
+
+
 def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     tree = _qwen3_8b(layers=1)
     Mystery = _cls(L + "mystery.Mystery")
