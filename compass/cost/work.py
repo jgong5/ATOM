@@ -8,7 +8,7 @@ per operand format, the compulsory bytes it moves (each input read once, each
 output written once, nothing in between), and the collectives it joins. Works
 add, so a unit's work is the sum of its primitives'. The price is
 
-    max(t0, sum over formats of F / peak, M / BW(M), t_comm)
+    max((1 + launches) t0, sum over formats of F / peak, M / BW(M), t_comm)
 
 at the machine spec's attainable peaks: a format's rate is its `*_flops` times
 its own derate, `BW(M)` reads the bandwidth curve, `t0` is the kernel floor,
