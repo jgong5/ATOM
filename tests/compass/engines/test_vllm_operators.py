@@ -74,6 +74,8 @@ def test_a_group_past_its_prompts_end_takes_that_and_its_prompts_cache(cached, s
         (1, ((128, 1024),), 1, 10, 80 + 80),  # two caches, each read for the first time
         (1, ((128, 1024),), 2, 10, 80 + 56),  # the second finds the first's in the die
         (1, ((128, 1024),), 2, 9, 80 + 64),  # and 10 tiles behind, no longer
+        # Each request's cache is its own.
+        (1, ((128, 1024),) * 2, 2, 20, 80 + 80 + 56 + 56),
         # The second starts at 8 s and ends with the first at 80, as does its unit.
         (2, ((1, 0), (128, 1024)), 3, 10, 80 + 56),
     ],
@@ -199,6 +201,7 @@ def test_a_cards_dies_engines_units_and_cache_are_read_from_kfd(monkeypatch, tmp
         (at / f"caches/{level}/properties").write_text(lines)
     kv = {"num_key_value_heads": 8, "head_dim": 128}
     assert operators.held_tiles(0, kv) == 8
+    assert operators.held_tiles(0, kv | {"num_key_value_heads": 4}) == 16
 
 
 @pytest.mark.parametrize("kv, size", [(8, 128), (2, 64)])
