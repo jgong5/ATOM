@@ -31,11 +31,13 @@ SERVE = '. "$0/mvp_serve.sh"; mvp_width $1 tp1; mvp_server "$@" "${width[@]}"'
 TRAFFIC, INF = LpId("traffic"), float("inf")
 
 
-def _until(reached):
+def _until(reached, log=""):
     """Waits for `reached`; the bound is wall time, which no result reads."""
     deadline = time.monotonic() + 300
     while not reached():
-        assert time.monotonic() < deadline, "not reached in 300 wall seconds"
+        assert (
+            time.monotonic() < deadline
+        ), f"not reached in 300 wall seconds\n{log and log.read_text()[-3000:]}"
         time.sleep(0.001)
 
 
@@ -107,8 +109,9 @@ def abort_a_running_one(engine, out, id_field, abort, flags):
     script = (ACCEPTANCE / "mvp.sh").read_text()
     write = re.search(r"<<'EOF'\n(import json.*?)\nEOF\n", script, re.DOTALL)[1]
     path, template = out / "run.json", ACCEPTANCE / "roofline_nogpu/mi308x.json"
-    args = [template, engine, path, "1", "1", out / "reading.json"]
-    subprocess.run([sys.executable, "-c", write, *args], check=True)
+    args = [template, engine, path, "", "1", "1", out / "reading.json"]
+    wrote = subprocess.call([sys.executable, "-c", write, *args])
+    assert wrote == 0, "the run-file script in mvp.sh fails on these arguments"
 
     def completion(name, words):
         body = {"model": model, "prompt": words * 150, "max_tokens": 256}
@@ -142,10 +145,10 @@ def abort_a_running_one(engine, out, id_field, abort, flags):
                     done.result()  # raises what failed
                 return traffic.done()
 
-            _until(up)
+            _until(up, log)
             url, asked = f"http://127.0.0.1:{port}", []
             traffic = pool.submit(_drive, run, url, requests, pool, asked)
-            _until(ended)
+            _until(ended, log)
             assert [p.wait(60) for p in (clock, server)] == [0, 0]
     rows = [r.split() for r in (out / "step_table.txt").read_text().splitlines()]
     steps = [(float(row[1]), float(row[2])) for row in rows if row[3:4] == ["TAR"]]
