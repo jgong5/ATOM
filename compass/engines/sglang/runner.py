@@ -266,7 +266,7 @@ class Runner(model_runner.ModelRunner):
             self.kv_cache_dtype,
             self.use_mla_backend,
             (prefill, decode),
-            "gfx95" in self.machine.value("device.arch"),
+            *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
         )
         # A P/D decode server prefills nothing.
         aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"

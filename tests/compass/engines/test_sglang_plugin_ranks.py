@@ -152,6 +152,35 @@ def registered(monkeypatch):
     return registered
 
 
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "scheduler.Scheduler.run_event_loop",
+        "detokenizer_manager.DetokenizerManager.event_loop",
+        "data_parallel_controller.DataParallelController.event_loop",
+    ],
+)
+@pytest.mark.parametrize("holds_clock", [True, False])
+def test_an_error_out_of_a_loop_is_told_to_the_clock(
+    registered, monkeypatch, loop, holds_clock
+):
+    conn, error = FakeConn(), ValueError("logprob_start_len 0")
+    monkeypatch.setattr(clock, "_installed", None)
+    if holds_clock:
+        table, _ = compass.engines.topology(_run(1))
+        rt = LPRuntime(LpId("scheduler"), table, conn)
+        monkeypatch.setattr(clock, "_installed", rt)
+    broken = mock.Mock(side_effect=error)
+    # The controller's loop is Compass's own, which first idles on the clock.
+    monkeypatch.setattr(clock, "idle", broken)
+    hook = registered[plugin.MANAGERS + loop]
+    with pytest.raises(ValueError) as left:
+        hook(*([] if "DataParallel" in loop else [broken]), mock.Mock())
+    assert left.value is error
+    told = [("FAILED", "ValueError: logprob_start_len 0")]
+    assert conn.sent == (told if holds_clock else [])
+
+
 def test_a_scheduler_refuses_a_beam_search_by_name(registered):
     coordinator = "sglang.srt.beam_search.coordinator.BeamCoordinator."
     refuse = registered[coordinator + "validate_and_init"]

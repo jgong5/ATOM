@@ -75,9 +75,11 @@ REGISTERED = [
     (M + "tokenizer_manager.TokenizerManager.pause_generation", "around"),
     (M + "scheduler.Scheduler.__init__", "around"),
     (M + "scheduler.Scheduler.init_tp_model_worker", "replace"),
+    (M + "scheduler.Scheduler.run_event_loop", "around"),
     (M + "scheduler.Scheduler.maybe_sleep_on_idle", "replace"),
     (M + "scheduler.Scheduler.on_idle", "around"),
     (M + "detokenizer_manager.DetokenizerManager.__init__", "around"),
+    (M + "detokenizer_manager.DetokenizerManager.event_loop", "around"),
     (M + "tokenizer_manager.TokenizerManager.__init__", "around"),
 ]
 #: The registrations whose hook is a function of the plugin's, by name.

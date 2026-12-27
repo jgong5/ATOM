@@ -111,12 +111,12 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     and head size, its KV cache's torch dtype and, where it is not `attention`,
     its `Module` kind, or None where it runs what no kind prices. A container
     descends; a leaf of a class it does not match is one ``unclassified``
-    `Module` a type, which the runner refuses the run by, naming its class."""
+    `Module` a class name, which the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
     found: list[Module] = []
-    seen: set[type] = set()
+    seen: set[str] = set()
 
     def visit(module, name, parent):
         m = _classify(module, name, parent, types, attention)
@@ -128,11 +128,9 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
         elif m is DESCEND:
             for child, sub in module.named_children():
                 visit(sub, f"{name}.{child}" if name else child, module)
-        elif m is None and type(module) not in seen:
-            seen.add(type(module))
-            found.append(
-                Module(f"{type(module).__name__} at {name or 'the root'}", UNCLASSIFIED)
-            )
+        elif m is None and (cls := type(module).__name__) not in seen:
+            seen.add(cls)
+            found.append(Module(f"{cls} at {name or 'the root'}", UNCLASSIFIED))
 
     visit(tree, "", None)
     return found
@@ -167,12 +165,16 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         return Module(name, "gemm", tuple(weight.shape), fmt, ranks)
     if _is(module, *types.norms):
         width = weight.shape[0]
-        # A per-head norm runs over every head of its projection.
         if module is getattr(parent, "q_norm", None):
-            width *= parent.num_heads
+            heads = getattr(parent, "num_heads", None)
         elif module is getattr(parent, "k_norm", None):
-            width *= parent.num_kv_heads
-        return Module(name, "norm", (width,))
+            heads = getattr(parent, "num_kv_heads", None)
+        else:
+            return Module(name, "norm", (width,))
+        # It runs over the rank's projection, one head or all of it at a time.
+        head = getattr(parent, "head_dim", width)
+        full = heads and heads * head
+        return Module(name, "norm", (full,)) if full and width in (head, full) else None
     for cls, kernels in types.rotary.items():
         if _is(module, cls):
             return Module(name, "rotary", (module.rotary_dim,), kernels=kernels(module))

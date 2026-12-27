@@ -279,10 +279,19 @@ def _decode(ids, skip_special_tokens):
 
 
 @pytest.mark.parametrize(
-    "submodule, mode, eager", [(True, 3, False), (False, 3, True), (False, 1, False)]
+    "submodule, mode, compiler, eager",
+    [
+        (True, 3, "inductor", False),
+        (True, 3, "eager", True),
+        (False, 3, "inductor", True),
+        (False, 1, "inductor", False),
+        (False, 0, "aot_eager", True),
+        (False, 1, "aot_eager", None),  # refused
+        (True, 2, "aot_eager", None),
+    ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, eager
+    runner, monkeypatch, caplog, submodule, mode, compiler, eager
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -302,7 +311,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     worker = runner.Worker()
     worker.run, worker.machine, worker.rank = {}, None, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
-    config.compilation_config.mode = mode
+    config.compilation_config.__dict__.update(mode=mode, backend=compiler)
     worker.model_config = config.model_config
     worker.model_config.__dict__.update(
         dtype=None,
@@ -314,6 +323,11 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
         config.compilation_config.cudagraph_mode = NS(name="FULL_DECODE_ONLY")
 
     config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
+    if eager is None:
+        message = "^--compilation-config backend aot_eager: .* inductor, .*, or eager$"
+        with pytest.raises(ValueError, match=message):
+            worker.load_model()
+        return
     worker.load_model()
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):

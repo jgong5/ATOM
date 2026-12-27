@@ -14,6 +14,7 @@ import pytest
 from compass.cost import node
 from compass.cost.shape import RequestShape
 from compass.engines.vllm import operators
+from compass.pricing.step import serve_record
 from compass.pricing.step.step_linear import Operators, attention_s
 
 MI308X = (4, 4, 5)
@@ -162,7 +163,7 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
         def elapsed_time(self, end):
             return 1e3 * (end.at - self.at)
 
-    monkeypatch.setitem(sys.modules, "torch", NS(cuda=NS(Event=Event)))
+    monkeypatch.setattr(serve_record, "torch", NS(cuda=NS(Event=Event)))
 
     def call(key):
         ran.append(key)
@@ -172,7 +173,7 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
             clock.now += 0.04
 
     calls = {key: lambda key=key: call(key) for key in (1, 2)}
-    took = operators.timed(calls, 3)
+    took = serve_record.timed(calls, 3)
     assert took == {key: [pytest.approx(key)] * 3 for key in (1, 2)}
     assert ran[5] == ran[6]
     del ran[5]
@@ -182,7 +183,7 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
     # So is one the card had started, the kernel ahead of it done, by its last launch.
     late = [True]
     Event.query = lambda self: bool(late and late.pop())
-    took = operators.timed({1: calls[1]}, 1, lambda: call(9))
+    took = serve_record.timed({1: calls[1]}, 1, lambda: call(9))
     assert took == {1: [pytest.approx(1)]} and ran[-5:] == [1, 9, 1, 9, 1]
 
 
@@ -194,7 +195,7 @@ def test_a_cards_dies_engines_units_and_cache_are_read_from_kfd(monkeypatch, tmp
     (at / "properties").write_text("".join(f"{k} {v}\n" for k, v in counts.items()))
     monkeypatch.setattr(node, "KFD", tmp_path)
     monkeypatch.setattr(node, "_nodes", lambda gpus: dict.fromkeys(gpus, 3))
-    assert operators.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
+    assert serve_record.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
     for level, size in ((1, 32), (2, 4096), (3, 262144)):
         (at / f"caches/{level}").mkdir(parents=True)
         lines = f"level {level}\nsize {size}\nsibling_map 1,0,\n"
@@ -289,15 +290,14 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
     kernels = NS(context_attention_fwd=attention, rocm_unquantized_gemm_impl=product)
     monkeypatch.setitem(sys.modules, f"{ops}.prefix_prefill", kernels)
     monkeypatch.setitem(sys.modules, f"{layers}.utils", kernels)
-    record = NS(_card=lambda gpu: gpu)  # the module itself imports vLLM
-    monkeypatch.setattr("compass.engines.vllm.record", record, raising=False)
+    monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
     monkeypatch.setattr(node, "kfd_pid", lambda: "none")
     monkeypatch.setattr(node, "hip_visible", lambda gpus: "0")
     monkeypatch.setattr(node, "_device", lambda gpus: [{"bus": "80"}])
     monkeypatch.setattr("compass.cost.measure._platform", lambda gpus: defaultdict(str))
     monkeypatch.setattr("compass.cost.measure._quiet", lambda gpus, when: None)
     units = dict(zip(("dies", "engines", "units"), MI308X))
-    monkeypatch.setattr(operators, "card_counts", lambda gpu: units)
+    monkeypatch.setattr(serve_record, "card_counts", lambda gpu: units)
     monkeypatch.setattr(operators, "held_tiles", lambda gpu, config: COSTS[-1])
     monkeypatch.setattr(operators, "DECODE_ROWS", 3)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")  # put back after `main` sets it

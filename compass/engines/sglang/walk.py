@@ -58,7 +58,12 @@ def compiled(modules, rows) -> list[Module]:
 
 
 def walk(
-    tree, kv_dtype=None, mla=False, backends=("triton", "triton"), gfx95=False
+    tree,
+    kv_dtype=None,
+    mla=False,
+    backends=("triton", "triton"),
+    gfx95=False,
+    gfx1250=False,
 ) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
@@ -92,7 +97,7 @@ def walk(
     found = []
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "latent_attention":
-            m = dataclasses.replace(m, backends=backends)
+            m = dataclasses.replace(m, backends=backends, upcast=gfx1250)
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
             # table, and in bf16 where that has none.
             counts = REDUCE_HEADS.get(m.dims[-1], ()) if len(m.dims) > 4 else ()

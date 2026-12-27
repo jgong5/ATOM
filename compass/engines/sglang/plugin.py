@@ -144,6 +144,10 @@ def _install() -> None:
         "sglang.srt.distributed.bootstrap._bind_threads_if_cpu",
         lambda *, device: None,
     )
+    around(MANAGERS + "scheduler.Scheduler.run_event_loop", _gives_reason)
+    around(
+        MANAGERS + "detokenizer_manager.DetokenizerManager.event_loop", _gives_reason
+    )
     around(
         MANAGERS + "scheduler.Scheduler.__init__",
         _lp(run, _scheduler, functools.partial(_scheduler_wired, run)),
@@ -710,6 +714,17 @@ def _poll_loads(self) -> None:
             )
 
 
+def _gives_reason(loop, self) -> None:
+    """A manager's event `loop`, an error in it told to the clock before it leaves:
+    SGLang's process entry then kills the server, and with it this process."""
+    try:
+        loop(self)
+    except Exception as error:
+        if rt := clock.installed():  # none past TP rank 0
+            rt.fail(error)
+        raise
+
+
 def _controller_loop(self) -> None:
     """`DataParallelController.event_loop`, which never blocks, with an idle
     point on its LP's clock before each drain of the tokenizer's socket, and of
@@ -728,6 +743,9 @@ def _controller_loop(self) -> None:
                 break
             self._request_dispatcher(recv_req)
     threading.Event().wait()
+
+
+_controller_loop = functools.partial(_gives_reason, _controller_loop)
 
 
 def _recv(socket, flags: int = 0) -> bytes:
