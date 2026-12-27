@@ -213,6 +213,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         worker.model_config = worker.vllm_config.model_config
         worker.model_config.__dict__["hf_text_config"] = NS(hidden_size=8)
         cc = worker.vllm_config.compilation_config
+        cc.__dict__["backend"] = "inductor"
         cc.__dict__["resolve_cudagraph_mode_and_sizes"] = lambda *_, **__: None
         worker.machine = MachineSpec.from_mapping(MACHINE)
         engine = worker.vllm_config, machine_platform(worker.machine), WIDTHS["one"]
