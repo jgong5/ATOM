@@ -88,9 +88,9 @@ def alone(out, passes=9):
         for key, (ctx, parts, name) in SEEN.items():
             times, record = torch.zeros(8, parts, len(ctx), 4, 4, device="cuda", dtype=torch.int64), []
             go = launch(ctx, parts, name, times=times)
-            for _ in range(3):
+            while len(record) < 3:
                 before, span, t = d.evicted(), go(), times.cpu()
-                assert d.evicted() == before, "stopped while its groups' times were read"
+                if d.evicted() != before: print("a run of", key, "taken again for a stop"); continue
                 groups = [t[h, p, i] for h in range(8) for p in range(-(-ctx[0] // 256)) for i in range(0, len(ctx), 16) if ctx[i] == ctx[0]]
                 record.append((span, [(int(g[:, 0].min()), int(g[:, 3].max()), int(g[:, 1].max()), int(g[0, 2]) >> 8 & 255) for g in groups]))  # start, first keys in, end in 10 ns; unit
             f.write(json.dumps([["seen", *key], *zip(*record)]) + "\n")
