@@ -108,7 +108,7 @@ def show(old, new):
     def chain(ctx, size, parts=None, places=3, pace=pace, held=held):
         c = np.array(ctx + [1] * (size - len(ctx)), np.int32)
         return lib.launch(c.ctypes.data_as(ctypes.c_void_p), size, parts or d.buckets(max(ctx)), places, ctypes.c_double(pace), ctypes.c_double(held), every.ctypes.data_as(ctypes.c_void_p), share.ctypes.data_as(ctypes.c_void_p))
-    rest = lambda ctx, size: (1, size, sum(ctx) + size - len(ctx))
+    rest = lambda ctx, size: (1, sum(ctx) + size - len(ctx))
     read = lambda where, name: [json.loads(l) for l in open(os.path.join(where, name + ".jsonl"))]
     alone = read(old, "alone")
     products = {r[0][1]: mid(r[1]) for r in alone if r[0][0] == "products"}
@@ -116,7 +116,7 @@ def show(old, new):
     y = np.array([(mid(r[3]) - products[len(r[1])]) / d.LAYERS * 1e3 for r in cases])
     X, s = np.array([rest(r[1], len(r[1])) for r in cases], float), np.array([chain(r[1], len(r[1]), r[2].get("parts")) for r in cases])
     b = np.linalg.lstsq(X / y[:, None], (y - s) / y, rcond=None)[0]
-    print("  fitted on #6143's lone launches: us a launch, a row, a token of any row:", b.round(5).tolist())
+    print("  fitted on #6143's lone launches: us a launch, a token of any row:", b.round(5).tolist())
     print("## #6143's lone launches:", d.off((s + X @ b) / y - 1), "\n  its turns on a die, read/priced us:", *(f"{u:.0f}/{v:.0f}" for r, u, v in zip(cases, y, s + X @ b) if r[0] == "turn on a die"))
     was = np.array([11.29, .01181, 4.160, .00819, .00031])  # the costs on #6130, its last chain picked with a start as 508 tokens
     before = lambda ctx, size, parts=None: d.columns(ctx, size, parts, start=508) @ was
