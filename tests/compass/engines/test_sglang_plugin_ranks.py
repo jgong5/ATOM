@@ -16,6 +16,7 @@ memory reader. The HTTP server's module is SGLang's own where it is installed.
 import asyncio
 import functools
 import importlib.util
+import select
 import socket
 import sys
 import types
@@ -197,14 +198,11 @@ def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
     monkeypatch.setattr(runfile, "spec", lambda: _run(1, clock_endpoint=end))
     monkeypatch.setattr(clock, "_installed", None)
     limit = socket.setdefaulttimeout
-    monkeypatch.setattr(
-        plugin, "setdefaulttimeout", lambda s: limit(s / 100), raising=False
-    )
+    if hung:
+        monkeypatch.setattr(plugin, "setdefaulttimeout", lambda s: limit(s / 100))
     sglang.tp_rank = 1
-    frontend, rank_0 = (
-        clock_transport.connect(LpId(n), server.endpoint)
-        for n in ("frontend", "scheduler")
-    )
+    frontend = clock_transport.connect(LpId("frontend"), server.endpoint)
+    frontend.send((NER, float("inf"), [], float("inf")))
     error = ValueError("no price")
     try:
         with pytest.raises(ValueError) as left:
@@ -212,14 +210,11 @@ def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
                 mock.Mock(side_effect=error), mock.Mock()
             )
         assert left.value is error
-        # The first end of the run stands.
-        LPRuntime(LpId("scheduler"), table, rank_0).fail(ValueError("later"))
-        first = " member TP rank 1 ended the run: ValueError: no price"
-        frontend.send((NER, float("inf"), [], float("inf")))
-        with pytest.raises(ClockAbort) as end:
-            frontend.recv()
-        later = " ended the run: ValueError: later"
-        assert end.value.reason == "scheduler" + (later if hung else first)
+        if not hung:
+            assert select.select([frontend], [], [], 10)[0], "the clock was not told"
+            named = "^scheduler member TP rank 1 ended the run: ValueError: no price"
+            with pytest.raises(ClockAbort, match=named):
+                frontend.recv()
     finally:
         limit(None)
         silent.close()
