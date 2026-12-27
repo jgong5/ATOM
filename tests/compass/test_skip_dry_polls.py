@@ -8,7 +8,8 @@ goes on to the first poll past it, stepped as the loop steps them. What it
 defends, each against every poll run:
 
 * **A transfer.** A real prefill `Scheduler` and its connector free a request's
-  blocks at the same poll, every poll's instant one of the loop's own.
+  blocks at the same poll, and a real decode one, behind `skip_dry_polls`, runs
+  its request at the same poll, every poll's instant one of the loop's own.
 * **The loop.** ATOM's idle drain runs at the same passes, a metrics push off
   the poll grid among them, and the metrics are pushed at the same instants.
 * **The Store.** A copy's next step on the stage stream is the shell's instant.
@@ -22,12 +23,6 @@ from types import SimpleNamespace
 
 import pytest
 from aiter_stub import stubbed_aiter
-from compass.core import runtime as clock
-from compass.core.clock import LpId
-from compass.core.runtime import LPRuntime
-from compass.engines.atom import run as compass_run
-from compass.engines.atom.kv import stage_stream
-from compass.engines.atom.kv.mooncake_store import StoreShell
 from test_kv_remote_prefill import (  # noqa: F401  (the geometry fixture)
     KV,
     PEAKS,
@@ -43,6 +38,13 @@ from test_kv_remote_prefill import (  # noqa: F401  (the geometry fixture)
 )
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+from atom.model_engine.sequence import SequenceStatus
+from compass.core import runtime as clock
+from compass.core.clock import LpId
+from compass.core.runtime import LPRuntime
+from compass.engines.atom import run as compass_run
+from compass.engines.atom.kv import stage_stream
+from compass.engines.atom.kv.mooncake_store import StoreShell
 
 with stubbed_aiter():
     from atom.model_engine import engine_core
@@ -75,12 +77,12 @@ class Grants:
 # --- a transfer ---------------------------------------------------------------
 
 
-def _prefill_frees(geometry, monkeypatch, seq_factory, skip):
-    """A prefill whose decode asks for its write at ``SEND + L``, its loop
-    idle until the write is done: each poll's instant, the last its free."""
+def _pd(geo, monkeypatch, seq_factory, peak=PEAKS[0]):
+    """A request prefilled at 1.0 and admitted by its decode at ``SEND``, a
+    link at `peak`: the engines, the prefill's request and the decode's."""
     address = f"inproc://skip-dry-polls-{next(_PAIRS)}"
     model, rt_p, rt_d = (
-        model_for(geometry, PEAKS[0]),
+        model_for(geo, peak),
         runtime("engine-P"),
         runtime("engine-D"),
     )
@@ -90,8 +92,16 @@ def _prefill_frees(geometry, monkeypatch, seq_factory, skip):
         model=model, rt_p=rt_p, rt_d=rt_d, p=scheduler_with(p), d=scheduler_with(d)
     )
     (x,) = prefilled(pd, 1, 1.0)
-    admitted(pd, [x], seq_factory, SEND)
-    (sent,) = rt_d.send_log
+    (y,) = admitted(pd, [x], seq_factory, SEND)
+    return pd, x, y
+
+
+def _prefill_frees(geo, monkeypatch, seq_factory, skip):
+    """A prefill whose decode asks for its write at ``SEND + L``, its loop
+    idle until the write is done: each poll's instant, the last its free."""
+    pd, x, _ = _pd(geo, monkeypatch, seq_factory)
+    p, rt_p = pd.p.kv_connector, pd.rt_p
+    (sent,) = pd.rt_d.send_log
     rt_p.conn = Grants((KV, 0, sent[2]))
     if skip:  # the loop's own next act a quarter second on, as a metrics push
         rt_p.poll_s = STEP
@@ -109,10 +119,47 @@ def _prefill_frees(geometry, monkeypatch, seq_factory, skip):
 
 
 def test_a_prefill_frees_its_blocks_at_the_same_poll(
-    geometry, monkeypatch, seq_factory
+    geometry, monkeypatch, seq_factory  # noqa: F811  the geometry fixture
 ):
     every = _prefill_frees(geometry, monkeypatch, seq_factory, skip=False)
     passed = _prefill_frees(geometry, monkeypatch, seq_factory, skip=True)
+
+    assert passed[-1] == every[-1]
+    assert set(passed) <= set(every), "a poll at an instant the loop never polls at"
+    assert len(passed) < len(every) / 20
+
+
+def _decode_runs(geo, monkeypatch, seq_factory, skip):
+    """A decode whose request waits for a write a thousandth of the link's
+    speed, its loop idle until the request runs: each poll's instant, the
+    last where it runs. Skipping, `skip_dry_polls` reads the real scheduler."""
+    pd, _, y = _pd(geo, monkeypatch, seq_factory, PEAKS[0] / 1000)
+    rt = pd.rt_d
+    rt.conn = Grants()
+    monkeypatch.setattr(clock, "_installed", rt)
+    if skip:
+        core = SimpleNamespace(
+            scheduler=pd.d,
+            utility_handler=SimpleNamespace(push_metrics=lambda: None),
+            kv_transfer_enabled=True,
+            _is_engine_held=lambda: False,
+        )
+        compass_run.skip_dry_polls(core)
+        core.utility_handler.push_metrics()  # the loop's first, at the clock
+    polls = []
+    while y.status is not SequenceStatus.RUNNING:
+        clock.idle(lambda: rt.now + STEP)
+        pd.d._update_from_kv_xfer_finished(KVConnectorOutput())
+        pd.d.schedule()
+        polls.append(rt.now)
+    return polls
+
+
+def test_a_decode_runs_its_request_at_the_same_poll(
+    geometry, monkeypatch, seq_factory  # noqa: F811  the geometry fixture
+):
+    every = _decode_runs(geometry, monkeypatch, seq_factory, skip=False)
+    passed = _decode_runs(geometry, monkeypatch, seq_factory, skip=True)
 
     assert passed[-1] == every[-1]
     assert set(passed) <= set(every), "a poll at an instant the loop never polls at"
@@ -170,8 +217,12 @@ def test_the_idle_drain_and_the_metrics_run_at_the_same_passes(monkeypatch):
     passed, pushes = _drive(monkeypatch, skip=True)
 
     assert pushes == every_pushes and len(pushes) == 4
-    assert set(passed) <= set(every), "a pass the loop never makes, or drains differently"
-    assert {p for p in every if p[0] >= 0.0347} <= set(passed), "a poll missed from the due"
+    assert set(passed) <= set(
+        every
+    ), "a pass the loop never makes, or drains differently"
+    assert {p for p in every if p[0] >= 0.0347} <= set(
+        passed
+    ), "a poll missed from the due"
     assert len(passed) < len(every) / 2
 
 

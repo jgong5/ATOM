@@ -5286,9 +5286,10 @@ def skip_dry_polls(engine_core) -> None:
     """Let a simulated engine's KV polls that can find nothing pass
     (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
     head's throughput window and save reconcile, and at every poll while it
-    holds a request, a pipeline batch or a state pin, or is held; a poll passed
-    keeps the idle drain's next time. Not where a KV model cannot say when, on
-    a DP member, or with a quiet channel in, whose messages wait for a look."""
+    holds a request whose KV is not loading, a pipeline batch or a state pin,
+    or is held; a poll passed keeps the idle drain's next time. Not where a KV
+    model cannot say when, on a DP member, or with a quiet channel in, whose
+    messages wait for a look."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -5316,13 +5317,14 @@ def skip_dry_polls(engine_core) -> None:
     stats, bm = scheduler.engine_stats, getattr(scheduler, "block_manager", None)
     timed = stats.throughput_enabled and not stats.throughput_log_interval_steps
     abandon = getattr(scheduler, "_save_abandon_timeout_s", lambda: 0.0)
+    loading = getattr(scheduler, "_still_loading", lambda seq: False)
     reconciles = head and abandon() > 0
 
     def until(now: float) -> float:
         if (
             not pushed
-            or scheduler.waiting
             or scheduler.running
+            or not all(map(loading, scheduler.waiting))
             or getattr(engine_core, "_in_flight", None)
             or engine_core._is_engine_held()
             or getattr(engine_core, "_dynamic_chunking_enabled", False)
