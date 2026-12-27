@@ -240,11 +240,14 @@ def decoders(folder: Path, names: Sequence[str]) -> tuple[list[str], Callable]:
 
 
 def vector_registers(library: bytes) -> int:
-    """The vector registers of the decode kernel of a compiled `library`, off its code
-    object's metadata, a MessagePack map with its keys in order."""
-    of = rb"\.name(?:\xd9.|\xda..|[\xa0-\xbf])(_Z\w+).*?\.vgpr_count(?:\xcc(.)|([\0-\x7f]))"
+    """The vector registers a group of the decode kernel of a compiled `library` holds,
+    in the eights the card gives them by, off its code object's metadata, a MessagePack
+    map with its keys in order."""
+    count = rb"\.vgpr_count(?:\xcd(..)|\xcc(.)|(.))"
+    of = rb"\.name(?:\xd9.|\xda..|[\xa0-\xbf])(_Z\w+).*?" + count
     read = re.findall(of, library, re.DOTALL)
-    counts = [(a or b)[0] for name, a, b in read if b"_reduce_kernel" not in name]
+    read = [b"".join(n) for name, *n in read if b"_reduce_kernel" not in name]
+    counts = [-(-n // 8) * 8 for n in map(int.from_bytes, read)]
     if not counts or min(counts) != max(counts):
         raise ValueError(
             f"the decode kernel's library states {counts} vector registers"

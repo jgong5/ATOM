@@ -247,8 +247,14 @@ def test_the_vector_registers_are_the_attention_kernels():
         named = b"\xd9" + bytes([len(name)]) + name
         return b"\xa5.name" + named + b"\xa7.symbol\xab.vgpr_count" + count
 
-    attention = kernel(b"_Z39paged_attention_ll4mi_QKV_mfma16_kernelILi0E", b"\xcc\xa0")
     reduce = kernel(b"_Z35paged_attention_ll4mi_reduce_kernelI14__hip_bfloat16", b"w")
-    assert operators.vector_registers(attention + reduce) == 160
+    for count, held in (
+        (b"w", 120),
+        (b"\xcc\xa0", 160),
+        (b"\xcc\xf5", 248),
+        (b"\xcd\1Y", 352),
+    ):
+        attention = kernel(b"_Z39paged_attention_ll4mi_QKV_mfma16_kernelILi0E", count)
+        assert operators.vector_registers(attention + reduce) == held
     with pytest.raises(ValueError, match=r"states \[\]"):
         operators.vector_registers(reduce)
