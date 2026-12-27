@@ -333,6 +333,26 @@ def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
 
 
+def test_the_worker_logs_a_step_outside_its_laws_range_once(load, caplog):
+    def change(run):
+        eager = run["step_linear"]["decode"]["eager"]
+        axes = [
+            list(eager["coefficients"])[i] for i in hull_axes(eager["coefficients"])
+        ]
+        eager["hull"]["facets"][0][axes.index("rows")] = 1.0  # to one request
+
+    caplog.set_level(logging.INFO, "compass")
+    worker = load(change)
+    worker.lens = {"a": 101, "b": 50}
+    for so in (_so(cached=[("a", 101)], a=1), DECODE):
+        worker.execute_model(NS(**vars(so), total_num_scheduled_tokens=1))
+    worker.rank, worker.vllm_config.parallel_config.tensor_parallel_size = 1, 2
+    worker.execute_model(NS(**vars(DECODE), total_num_scheduled_tokens=1))  # logs none
+    inside, outside, told = [m for m in caplog.messages if m.startswith("compass step")]
+    assert "batch" in inside and "batch" in outside
+    assert told == "compass step extrapolated: step-linear-extrapolated"
+
+
 @pytest.mark.parametrize(
     "law, so, error, message",
     [

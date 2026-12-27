@@ -10,9 +10,10 @@ core charges the step on the engine LP's clock (`plugin._charge`), once whatever
 the TP width, since only the output rank's reply, which carries the price, reaches
 the engine core.
 
-A step's tokens are all 0, each of logprob 0.0 and rank 1: the output vLLM
-detokenizes is not the model's, and only its length, which the scheduler and the
-client set, is simulated.
+A step's tokens are all one id that has text, each of logprob 0.0 and rank 1: a
+client takes a reply with no text for a failed one. The output vLLM detokenizes is
+not the model's, and only its length, which the scheduler and the client set, is
+simulated.
 Under async scheduling vLLM asks a step's output only when its batch queue is
 full or the step is the last one scheduled, so a step dispatched while the one
 before still runs finishes after it, as on the device.
@@ -31,6 +32,7 @@ from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import set_current_vllm_config
 from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
+from vllm.tokenizers import cached_tokenizer_from_config
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
 from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT, LogprobsLists, ModelRunnerOutput
@@ -181,6 +183,8 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
 class Worker(WorkerBase):
     """One rank's worker, eager or with CUDA graphs, at any TP and DP width."""
 
+    token = 0  # the id of every sampled token
+
     def init_device(self) -> None:
         self.run = runfile.spec()
         refuse_unsimulated(self.vllm_config, self.run)
@@ -239,6 +243,13 @@ class Worker(WorkerBase):
             or has_compiled_submodule(self.model),
         )
         self.graphs = project.graph_sizes(self.vllm_config)
+        # None under `skip_tokenizer_init`, where vLLM detokenizes nothing.
+        tokenizer = cached_tokenizer_from_config(self.model_config)
+        if tokenizer is not None:
+            decode, ids = tokenizer.decode, range(self.model_config.get_vocab_size())
+            self.token = next(
+                i for i in ids if decode([i], skip_special_tokens=True).strip()
+            )
 
     def get_model(self):
         return self.model
@@ -348,7 +359,8 @@ class Worker(WorkerBase):
                         "and the vLLM worker prices no LM head over a prompt's rows"
                     )
         view = project.batch_view(scheduler_output, self.lens, self.asks, self.graphs)
-        if self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0:
+        logs = self.rank % self.vllm_config.parallel_config.tensor_parallel_size == 0
+        if logs:
             rows = project.scheduled(scheduler_output)
             rows = [(*r, self.asks[r[0]]) if r[0] in self.asks else r for r in rows]
             logger.info("compass step batch: %s", json.dumps(rows))
@@ -359,17 +371,22 @@ class Worker(WorkerBase):
                 "mixing prefill and decode rows is priced by"
             )
         sampled = [
-            [0] if s else [] for s in project.sampled(scheduler_output, self.lens)
+            [self.token] if s else []
+            for s in project.sampled(scheduler_output, self.lens)
         ]
         n = len(sampled)
+        cost = self.backend.price(view)
+        beyond = {t.provenance.source for t in cost.terms if t.provenance.extrapolated}
+        if logs and beyond:
+            logger.info("compass step extrapolated: %s", ", ".join(sorted(beyond)))
         self.step = Priced(
             list(scheduler_output.num_scheduled_tokens),
             sampled,
             # A row a request, which vLLM reads for those that ask for logprobs.
             logprobs=LogprobsLists(
-                np.zeros((n, 1), int), np.zeros((n, 1)), np.ones(n, int)
+                np.full((n, 1), self.token), np.zeros((n, 1)), np.ones(n, int)
             ),
-            seconds=self.backend.price(view).seconds,
+            seconds=cost.seconds,
         )
         return None
 
