@@ -130,6 +130,11 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
     assert not [m for m in fused if 3 <= m.layer < 11 and (m.again or not m.mono)]
     for walked in (served, fused):
         assert not [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
+    for walked, once in (served, {3, 4, 5, 7, 8, 9}), (fused, set(range(3, 11))):
+        qkv = [m for m in walked if m.layer >= 3 and m.name.endswith("qkv_a_proj")]
+        assert {m.dims for m in qkv if not m.passes} == {PADDED}
+        own = {m.layer: m.mono_dims for m in qkv if m.mono_dims}
+        assert own == dict.fromkeys(once, UNPADDED)
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
     # A checkpoint whose experts are no MXFP4 the kernels read.
     assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
@@ -139,24 +144,6 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
 def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
     for walked in _glm52(drafts)[:2]:
         one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
-
-
-def test_a_kernel_runs_the_projection_unpadded_and_atom_launches_it_padded():
-    served, fused, off = _glm52()
-    verify, one = _step((4, 1024, True)), _step((1, 1024, True))
-    # Alone on a served step, the 2 selecting layers', before their kernels.
-    for walked, step, kernels, alone in (
-        (served, verify, 8, 2),
-        (fused, verify, 8, 0),
-        (served, one, 0, 8),
-        (off, verify, 0, 8),
-    ):
-        backend, ran = StepRooflineBackend(_machine(), walked), collections.Counter()
-        for m, count in backend._kernels(step, sum_tokens(step.requests))[0].items():
-            for part in m.parts or [m]:
-                ran[part.dims, bool(m.parts)] += count
-        assert (ran[UNPADDED, True], ran[PADDED, True]) == (kernels, 0)
-        assert ran[PADDED, False] == alone
 
 
 @pytest.mark.parametrize(
