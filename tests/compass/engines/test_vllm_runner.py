@@ -9,6 +9,7 @@ import dataclasses
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -275,17 +276,22 @@ def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
 
 
 @pytest.mark.parametrize(
-    "name, tokens", [("mi455-a0", 1_800_128), ("mi455-b0", 2_764_832)]
+    "name, tokens, entry",
+    [("mi455-a0", 1_800_128, "tp1"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
 )
-def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens):
+def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     pytest.importorskip("vllm")
     machine = json.loads((MACHINES / f"{name}.json").read_text())
-    # MI308X's readings, as if taken there: no vLLM has started on MI455X.
-    held = json.loads((ACCEPTANCE / "mvp_vllm/tp1.json").read_text())
-    platform = machine_platform(MachineSpec.from_mapping(machine))
-    held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
+    held = json.loads((ACCEPTANCE / f"mvp_vllm/{entry}.json").read_text())
     (member,) = held["members"].values()
-    member["capacity_bytes"] = machine["device"]["memory"]["capacity_bytes"]
+    capacity = machine["device"]["memory"]["capacity_bytes"]
+    if entry == "tp1":
+        # MI308X's readings, as if taken there: none are committed for the A0.
+        platform = machine_platform(MachineSpec.from_mapping(machine))
+        held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
+        member["capacity_bytes"] = capacity
+    # The server sizes from the machine's, so a wrong one here would pass unseen.
+    assert member["capacity_bytes"] == capacity
     run = {"engine": "vllm", "bound_s": 600.0, "step_roofline": True}
     run |= {"machine": machine, "on_refusal": "abort", "memory_readings": [held]}
     (tmp_path / "run.json").write_text(json.dumps(run))
@@ -294,7 +300,12 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens):
     flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
     [(reason, _)] = answers("vllm", tmp_path, [(0, "/v1/completions", body)], flags)
     assert reason == "length"
-    assert f"GPU KV cache size: {tokens:,} tokens" in (tmp_path / "log").read_text()
+    log = (tmp_path / "log").read_text()
+    assert f"GPU KV cache size: {tokens:,} tokens" in log
+    # vLLM's platform is the machine's card, which has no custom all-reduce.
+    assert "disable_custom_all_reduce=True" in log
+    method = "measured" if entry == "tp1" else "declared"
+    assert re.search(rf"activations +1,616\.0 +{method}", log)
 
 
 def _params(**asked):
