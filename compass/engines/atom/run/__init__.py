@@ -5287,8 +5287,9 @@ def skip_dry_polls(engine_core) -> None:
     (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
     head's throughput window and save reconcile, and at every poll while it
     holds a request whose KV is not loading, a pipeline batch or a state pin,
-    or is held, and after a pass whose KV poll reported anything, which may
-    leave its idle drain work; a poll passed keeps the drain's next time. Not
+    or is held, while a prefill delayer decides at each pass it schedules, and
+    after a pass whose KV poll reported anything, which may leave its idle
+    drain work; a poll passed keeps the drain's next time. Not
     where a KV model cannot say when, on a DP member, or with a quiet channel
     in, whose messages wait for a look."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
@@ -5338,6 +5339,13 @@ def skip_dry_polls(engine_core) -> None:
             not pushed
             or scheduler.running
             or not all(map(loading, scheduler.waiting))
+            # The loop schedules at every pass while the scheduler is not
+            # finished, and each schedule() folds a decision into a prefill
+            # delayer's state (`PrefillDelayer._adapt_observe`).
+            or (
+                getattr(scheduler, "prefill_delayer", None) is not None
+                and not scheduler.is_finished()
+            )
             or getattr(engine_core, "_in_flight", None)
             or engine_core._is_engine_held()
             or getattr(engine_core, "_dynamic_chunking_enabled", False)

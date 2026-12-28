@@ -15,7 +15,8 @@ defends, each against every poll run:
 * **The Store.** A copy's next step on the stage stream is the shell's instant.
 * **What is no poll.** A sleep one interval long is not passed, nor is a poll
   where a KV model cannot say when, nor the first after a pass that took a
-  message or reported KV progress, whose idle drain may owe work.
+  message or reported KV progress, whose idle drain may owe work, nor one
+  whose pass a prefill delayer decides at.
 """
 
 import itertools
@@ -39,6 +40,7 @@ from test_kv_remote_prefill import (  # noqa: F401  (the geometry fixture)
 )
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from compass.core import runtime as clock
@@ -245,6 +247,64 @@ def test_the_idle_drain_and_the_metrics_run_at_the_same_passes(monkeypatch):
         passed
     ), "a poll missed from the due"
     assert len(passed) < len(every) / 2
+
+
+def _adaptive(monkeypatch, skip, costs=(0.05, 0.08, 0.06, 0.09, 0.07), stretch=0.2):
+    """A prefill engine with the adaptive delayer (DP 1, PP 1): A prefills, then
+    for each later cost a request waits on a Store load for `stretch`, the
+    Store's next event, and prefills at that cost. The loop schedules at every
+    pass, and each schedule() makes one delayer decision (`EngineCore.busy_loop`).
+    Returns each pass's weight (the decisions since the last) and the cost mean."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "10")
+    delayer = PrefillDelayer(
+        1, None, 8192, admit_policy="adaptive", clock=lambda: rt.now
+    )
+    loaded, weights = [0.0], []
+    core = _core(rt, [])
+    s = core.scheduler
+    s.prefill_delayer, s._still_loading = delayer, lambda seq: rt.now < loaded[0]
+    s.is_finished = lambda: not s.waiting
+    s.kv_connector.quiet_until = lambda now: loaded[0]
+    if skip:
+        compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+
+    def decide(prefillable, tokens=0):
+        delayer.should_allow_prefill(
+            prefillable, tokens, waiting_requests=len(s.waiting), prefill_budget=8192
+        )
+        if tokens:
+            delayer.notify_prefill_executed(tokens)
+
+    for i, cost in enumerate(costs):
+        if i:
+            loaded[0] = rt.now + stretch
+            s.waiting = [object()]
+            while rt.now < loaded[0]:
+                clock.idle(lambda: rt.now + STEP)
+                decide(False)
+            weights.append(delayer._adapt_since_pf)
+        decide(True, 1000)
+        s.waiting = []
+        clock.idle(lambda cost=cost: rt.now + cost)
+        decide(False)
+        clock.idle(lambda: rt.now + 0.01)
+        decide(False)
+    return weights, delayer._adapt_pf.mean()
+
+
+def test_a_prefill_delayer_decides_at_the_same_passes(monkeypatch):
+    """Each pass the loop schedules is a delayer decision: a prefill pass is
+    weighted by the decisions since the last, so a passed poll moves the
+    pass cost's mean and with it the delayer's threshold."""
+    every = _adaptive(monkeypatch, skip=False)
+    passed = _adaptive(monkeypatch, skip=True)
+
+    assert min(every[0]) > 100, "a decision a poll through each load"
+    assert passed == every
 
 
 # --- the Store ----------------------------------------------------------------
