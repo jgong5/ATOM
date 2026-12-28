@@ -188,15 +188,12 @@ print(json.dumps(walked))
 """
 
 
-def _build(mode: str, config: dict) -> tuple:
-    """`config`'s model walked in a process of its own at `mode`: `tp<N>`,
-    `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
-    `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
-    parallelism, `ep8`."""
+def _printed(script: str, mode: str, config: dict) -> str:
+    """The last line `script`, a form of `BUILD`, prints in a process of its own
+    for `config` at `mode`."""
     with tempfile.TemporaryDirectory() as root:
         (pathlib.Path(root) / "model").mkdir()
         (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(config))
-        script = BUILD.replace("m.write]", "m.write, m.backends]")
         done = subprocess.run(
             [sys.executable, "-c", script, mode, root],
             capture_output=True,
@@ -207,9 +204,20 @@ def _build(mode: str, config: dict) -> tuple:
             env={**os.environ, "PYTHONPATH": str(TREE)},
         )
     assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout.splitlines()[-1]
+
+
+def _build(mode: str, config: dict) -> tuple:
+    """`config`'s model walked in a process of its own at `mode`: `tp<N>`,
+    `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
+    `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
+    parallelism, `ep8`."""
+    script = BUILD.replace("m.write]", "m.write, m.backends]")
     return tuple(
         Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w), backends=tuple(b))
-        for n, k, d, f, a, r, x, layer, w, b in json.loads(done.stdout.splitlines()[-1])
+        for n, k, d, f, a, r, x, layer, w, b in json.loads(
+            _printed(script, mode, config)
+        )
     )
 
 

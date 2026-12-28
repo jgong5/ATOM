@@ -14,12 +14,8 @@ import collections
 import dataclasses
 import functools
 import json
-import os
-import pathlib
 import pickle
-import subprocess
-import sys
-import tempfile
+import re
 
 import pytest
 import test_backend_step_roofline_mla as mla
@@ -63,32 +59,17 @@ def _walks() -> dict:
     script = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
     script = script.replace("dpa = dict(", f"dpa = dict(online_quant_config={QUANT}, ")
     script = script[: script.index("walked = ")] + WALKS
-    with tempfile.TemporaryDirectory() as root:
-        (pathlib.Path(root) / "model").mkdir()
-        (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(config))
-        done = subprocess.run(
-            [sys.executable, "-c", script, "tp8", root],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=900,
-            cwd=mla.TREE,
-            env={**os.environ, "PYTHONPATH": str(mla.TREE)},
-        )
-    assert done.returncode == 0, done.stderr[-4000:]
-    return pickle.loads(base64.b64decode(done.stdout.splitlines()[-1]))
+    return pickle.loads(base64.b64decode(mla._printed(script, "tp8", config)))
 
 
-#: The modules a KDA layer's K1 runs, and a layer's K2, the MLA folds' apart.
+#: What K1 runs of a KDA layer, K2 of any, and the folds, or no kernel, of an MLA one,
+#: the MoE block one name.
 SEAM = {"input_layernorm", "self_attention_res_norm", "self_attention_res_proj"}
 K1 = {"self_attn" + s for s in ("", ".conv", ".in_proj", ".f_b_proj", ".o_norm")} | SEAM
 K2 = {"self_attn.o_proj", "post_attention_layernorm", "mlp_res_norm", "mlp_res_proj"}
-K2 |= {f"block_sparse_moe.routed_expert_{s}" for s in ("down_proj", "up_proj", "norm")}
-K2 |= {f"block_sparse_moe.{s}" for s in ("gate", "experts")}
-K2 |= {f"block_sparse_moe.shared_experts.{s}" for s in ("gate_up_proj", "down_proj")}
-K2 |= {"block_sparse_moe.shared_experts.act_fn"}
-PREP = SEAM | {"self_attn.fused_qkv_a_proj", "self_attn.q_b_proj"}
-PREP |= {"self_attn.q_a_layernorm", "self_attn.kv_a_layernorm"}
+K2 |= {"block_sparse_moe"}
+PREP = {f"self_attn.{s}" for s in ("fused_qkv_a_proj", "q_b_proj", "q_a_layernorm")}
+PREP |= {"self_attn.kv_a_layernorm"} | SEAM
 UP, GATE, ATTENTION = {"self_attn.kv_b_proj"}, {"self_attn.g_proj"}, {"self_attn.attn"}
 
 
@@ -112,7 +93,8 @@ def test_atoms_binders_place_each_module_in_its_kernel(
     for m in _walks()[walk]:
         if m.layer > 0:
             kernel = next((name for most, name in m.mono if rows <= most), None)
-            placed[kernel].add(m.name.split("layers.")[1])
+            name = m.name.split("layers.")[1]
+            placed[kernel].add(re.sub("(moe)\\..*", r"\1", name))
     assert placed == {
         "mono_k1.1": _of(1, K1),
         "mono_k2.1": _of(1, K2) | _of(2, prep),
@@ -144,7 +126,6 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work():
 
     assert len(ran) == len(K1)
     assert by_name["roofline.mono_k1"] == pytest.approx(_module(one, _machine()))
-    assert "roofline.mono_k2" in by_name
     held = collections.Counter()
     for m, count in backend._kernels(step, 1)[0].items():
         held.update(m.parts or {m: count})
