@@ -10727,6 +10727,18 @@
    "mechanism_why": "an environment read cannot park"
   },
   {
+   "id": "compass/engines/sglang/runner.py::Runner.initialize::envs.SGLANG_USE_AITER_UNIFIED_ATTN.get()::queue_get#0",
+   "file": "compass/engines/sglang/runner.py",
+   "symbol": "Runner.initialize",
+   "call": "envs.SGLANG_USE_AITER_UNIFIED_ATTN.get",
+   "expr": "envs.SGLANG_USE_AITER_UNIFIED_ATTN.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "SGLang's environment variable for aiter's unified attention, read as the model runner starts",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/runner.py::Worker.forward_batch_generation::result.end.synchronize()::device_sync#0",
    "file": "compass/engines/sglang/runner.py",
    "symbol": "Worker.forward_batch_generation",
