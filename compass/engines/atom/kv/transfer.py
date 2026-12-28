@@ -43,7 +43,15 @@ import math
 from dataclasses import dataclass
 
 from compass.core.switches import switch_on
+from compass.cost.json_file import finite
 from compass.cost.kv_transfer import Link, ServeModel, TransferModel
+
+
+def _number(path: str, name: str, v) -> float:
+    """`v`, the law file's `name`, as a float; infinity and nan pass."""
+    if isinstance(v, int) and not finite(v):
+        raise ValueError(f"{path}: the law's {name} is an integer too large for a float")
+    return float(v)
 
 
 class DeviceQueue:
@@ -395,7 +403,7 @@ class CallLaw:
         names = [f.name for f in dataclasses.fields(cls)]
         if missing := [n for n in names if not isinstance(law.get(n), (int, float))]:
             raise ValueError(f"{path}: the call law states no {', '.join(missing)}")
-        return cls(**{n: float(law[n]) for n in names})
+        return cls(**{n: _number(path, n, law[n]) for n in names})
 
     def gap(self, w: int) -> float:
         """The per-call gap with `w` write tasks in service."""
@@ -556,7 +564,7 @@ class PSLaw:
         names = [f.name for f in dataclasses.fields(cls)]
         if missing := [n for n in names if not isinstance(law.get(n), (int, float))]:
             raise ValueError(f"{path}: the fair-share law states no {', '.join(missing)}")
-        return cls(**{n: float(law[n]) for n in names})
+        return cls(**{n: _number(path, n, law[n]) for n in names})
 
     def rate(self, calls: int, gets: int = 0, puts: int = 0) -> float:
         """Each call's bytes per second with `calls` calls (itself included) and
@@ -845,7 +853,7 @@ class GetNicLaw:
             v = law.get(n)
             if not (isinstance(v, list) and v and all(isinstance(x, (int, float)) for x in v)):
                 raise ValueError(f"{path}: the get law states no {n} (a number per stage / rank)")
-            out[n] = tuple(float(x) for x in v)
+            out[n] = tuple(_number(path, n, x) for x in v)
         return cls(**out)
 
 

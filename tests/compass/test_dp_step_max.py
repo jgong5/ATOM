@@ -7,7 +7,7 @@ whose `sync_dp_metadata` is the group's real collective, and exchanges one
 threads, each on its own gloo group, with `aiter.dist.parallel_state` stood in
 to hand each thread its own. The runner is `CompassModelRunner` compiled over
 an ATOM `ModelRunner` holding only its own `dummy_execution`, because importing
-either runner needs a driver.
+either runner needs a driver or a declared arch.
 """
 
 import ast

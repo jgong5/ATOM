@@ -37,7 +37,9 @@ from compass.core.clock_transport import (
     encode,
     serve,
     service,
+    stream,
 )
+from compass.core.runtime import LPRuntime
 from compass.engines.atom.topology import single_engine_table
 
 from .test_member_join import (
@@ -496,6 +498,43 @@ def test_a_connection_closed_mid_run_ends_it_for_every_pending_call(
         with pytest.raises(ClockAbort, match=f"^{named} closed its connection") as e:
             _result(box)
         assert e.value.table == ca.lp_table()
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_process_that_fails_gives_every_other_lp_its_reason(served, inside):
+    ca = ClockAuthority(_table())
+    server = served(ca, "tcp://127.0.0.1:0")
+    a = (stream.connect_here if inside else connect)(A, server.endpoint)
+    b = connect(B, server.endpoint)
+    _result(_later(b.send, (NER, INF, [], INF)))
+    pending = _later(b.recv)
+    rt = LPRuntime(A, _table(), a)
+    # Sent with a request of its own out, in text the longest and oddest it can be.
+    rt.ask_next_event(5.0)
+    rt.fail(ValueError("no price \udc80\U0001f600" + "\U0001f600" * 2_000_000))
+    rt.fail(ValueError("a later end changes nothing"))
+    a.close()
+    with pytest.raises(ClockAbort) as e:
+        _result(pending)
+    assert e.value.reason.startswith(
+        "a ended the run: ValueError: no price \\udc80\U0001f600"
+    )
+    assert "later" not in decode(ca.refusal)[2]
+
+
+def test_a_failure_with_no_text_names_its_type_and_outlives_a_gone_clock(served):
+    server = served(ClockAuthority(_table()), "tcp://127.0.0.1:0")
+    a, b = connect(A, server.endpoint), connect(B, server.endpoint)
+    rt = LPRuntime(A, _table(), a)
+    rt.fail(AssertionError())
+    with pytest.raises(ClockAbort, match="^a ended the run: AssertionError\n"):
+        _ask(b, (NER, INF, [], INF))
+
+    def gone(message):
+        raise BrokenPipeError
+
+    a.send = gone
+    rt.fail(ValueError("the error its caller raises on, not the socket's"))
 
 
 def test_a_log_behind_its_receiver_is_refused(served):

@@ -1,0 +1,55 @@
+{
+ "key": {
+  "decode_context_parallel_size": 1,
+  "device": "MI308X gfx942",
+  "dp": 1,
+  "enable_dp_attention": false,
+  "enable_expert_parallel": false,
+  "engine_config": "{\"attention_backend\": [\"ROCM_ATTN\"], \"block_size\": 16, \"compilation_mode\": \"VLLM_COMPILE\", \"compilation_settings\": {\"compilation_config.backend\": \"inductor\", \"compilation_config.compile_ranges_endpoints\": [16384], \"compilation_config.cudagraph_num_of_warmups\": 1, \"compilation_config.custom_ops\": [\"+sparse_attn_indexer\", \"+rms_norm_gated\", \"none\"], \"compilation_config.inductor_compile_config\": {\"benchmark_combo_kernel\": true, \"combo_kernels\": true, \"enable_auto_functionalized_v2\": false}, \"compilation_config.ir_enable_torch_wrap\": true, \"compilation_config.splitting_ops\": [\"vllm::unified_attention_with_output\", \"vllm::unified_mla_attention_with_output\", \"vllm::mamba_mixer2\", \"vllm::short_conv\", \"vllm::zaya_cca\", \"vllm::qwen4_exp_ple_short_conv\", \"vllm::qwen4_exp_qsa_with_output\", \"vllm::qwen4_exp_qsa_prepare_with_output\", \"vllm::linear_attention\", \"vllm::qwen_gdn_attention_core\", \"vllm::qwen_gdn_attention_core_fused_norm_packed\", \"vllm::qwen_gdn_attention_core_fused_norm_rocm\", \"vllm::gdn_attention_core_xpu\", \"vllm::olmo_hybrid_gdn_full_forward\", \"vllm::nemotron_shortcut_gdp\", \"vllm::nemotron_shortcut_sdsa_indexer\", \"vllm::sparse_attn_indexer\", \"vllm::rocm_aiter_sparse_attn_indexer\", \"vllm::deepseek_v4_attention\", \"vllm::hpc_rope_norm_forward\", \"vllm::step5_csa_attention\", \"vllm::unified_kv_cache_update\", \"vllm::unified_mla_kv_cache_update\"], \"kernel_config.ir_op_priority.fused_add_rms_norm\": [\"native\"], \"kernel_config.ir_op_priority.rms_norm\": [\"native\"], \"kernel_config.ir_op_priority.rotary_embedding\": [\"native\"], \"kernel_config.ir_op_priority.rotary_embedding_query_only\": [\"native\"]}, \"cudagraph_estimate\": true, \"cudagraph_mode\": \"FULL_AND_PIECEWISE\", \"cudagraph_sizes\": [[1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512], [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 184, 192, 200, 208, 216, 224, 232, 240, 248, 256, 272, 288, 304, 320, 336, 352, 368, 384, 400, 416, 432, 448, 464, 480, 496, 512]], \"dtype\": \"torch.bfloat16\", \"engine\": \"vllm\", \"extensible_kv_cache\": {\"enable_jit_warmup\": true, \"max_logprobs\": 20}, \"kv_cache_dtype\": \"auto\", \"max_model_len\": 262144, \"max_num_batched_tokens\": 16384, \"max_num_seqs\": 1024}",
+  "model": "sha256:98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803",
+  "pcp": 1,
+  "pp": 1,
+  "ptl": "disabled",
+  "software_stack": "rocm 10.1.0 / aiter 0.1.30.post2 / rccl 2.30.7",
+  "torch": "2.13.0+rocm10.1.0",
+  "tp": 2
+ },
+ "members": {
+  "readings.dp0of1.pp0of1.pcp0of1.tp0of2.json": {
+   "activation_bytes": 1081774592,
+   "after_warmup": {
+    "committed_bytes": 150994944,
+    "free_memory": 192776019968,
+    "granularity": 2097152,
+    "init_free_memory": 203604099072,
+    "torch_reserve_growth_bytes": 1868562432,
+    "transient_peak_bytes": 1081774592
+   },
+   "allocator_retained_after_load_bytes": 51471808,
+   "capacity_bytes": 206141652992,
+   "cudagraph_pool_bytes": null,
+   "driver_and_collective_reserve_bytes": 857735168,
+   "persistent_forward_buffer_bytes": 756363264,
+   "record": "sha256:167cf6a1fdfa72940f174fd732be42111fd1f10def209921bd1beda47f07cdc2",
+   "warmup_tokens": 16384
+  },
+  "readings.dp0of1.pp0of1.pcp0of1.tp1of2.json": {
+   "activation_bytes": 1081774592,
+   "after_warmup": {
+    "committed_bytes": 150994944,
+    "free_memory": 192776011776,
+    "granularity": 2097152,
+    "init_free_memory": 203604099072,
+    "torch_reserve_growth_bytes": 1868562432,
+    "transient_peak_bytes": 1081774592
+   },
+   "allocator_retained_after_load_bytes": 51471808,
+   "capacity_bytes": 206141652992,
+   "cudagraph_pool_bytes": null,
+   "driver_and_collective_reserve_bytes": 857735168,
+   "persistent_forward_buffer_bytes": 756363264,
+   "record": "sha256:167cf6a1fdfa72940f174fd732be42111fd1f10def209921bd1beda47f07cdc2",
+   "warmup_tokens": 16384
+  }
+ }
+}

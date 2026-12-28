@@ -1,0 +1,212 @@
+{
+ "name": "m31_cal10_conn",
+ "model": "aiperf start order (compass_harness.aiperf_start, #752), MiniMax-M3.1",
+ "fitted_by": "aps_fit.py --miss-feats mb,convmb --miss-yield; release_gap_s: 90 % time / number of credits, mean over the bursts",
+ "fit_tool_sha256": "e96412ff64055526f36683ce1d91191efe010dfa22d4a1558c60bbec266b2e6a",
+ "fitted_on": [
+  "rec/cs1_c160_600.json.gz:rec/conv_m31.json.gz",
+  "rec/cs2_c120_600.json.gz:rec/conv_m31.json.gz",
+  "rec/cs3_c120_600.json.gz:rec/conv_m31.json.gz",
+  "rec/cs4_c120_600.json.gz:rec/conv_m31.json.gz",
+  "rec/cs6_c160_900.json.gz:rec/conv_m31.json.gz",
+  "rec/cs7ra_c120_600.json.gz:rec/conv_m31.json.gz",
+  "rec/cs7rb_c160_900.json.gz:rec/conv_m31.json.gz",
+  "rec/cal2_c120_600.json.gz:rec/conv_m31.json.gz",
+  "rec/csu1_c160_900.json.gz:rec/conv_m31.json.gz",
+  "rec/csu2_c160_900.json.gz:rec/conv_m31.json.gz"
+ ],
+ "inputs_sha256": {
+  "rec/cs1_c160_600.json.gz": "79adf7b40227d53a35d03ae104740c5872d3538386d18c736e8b12cb466fbe86",
+  "rec/conv_m31.json.gz": "72c927a309c92dad9fb283dd7fe38f9adfe412831f9fc96096d278d42a838da4",
+  "rec/cs2_c120_600.json.gz": "e9e081503d551d2f0a4b2cc14770943535b3ccb4b747faf2217e68d8de695c34",
+  "rec/cs3_c120_600.json.gz": "6280502da035948272bfd3e61b25cf2cc2187554699749bd2b505735d67a4cbe",
+  "rec/cs4_c120_600.json.gz": "ff74c453edbe6cd555fffb0d8cb4376137170e6685ae5396028fc7ea30ed3eb7",
+  "rec/cs6_c160_900.json.gz": "61f9e52e90c9ca458922e601d68272372903816fbc5195797e542050a82b63d2",
+  "rec/cs7ra_c120_600.json.gz": "2428a33f9ee3160cf014293b82db8c6e8d25f2cbfbdbaf27cb64d65f118a72ce",
+  "rec/cs7rb_c160_900.json.gz": "f78b178bce19f26fbb1ade2d582b5842e0aeeef2ea75cf75596f0dae7c0461e0",
+  "rec/cal2_c120_600.json.gz": "d7f416dec9e19a6d6d12a525ea0d9122196b56bec664cd0dfb613245f9c93ffa",
+  "rec/csu1_c160_900.json.gz": "e660d60a274d52a8d449909afd63cf03bb4e9590388b3a909737fe1529f9981f",
+  "rec/csu2_c160_900.json.gz": "80e2047fe88b7060f8cedf473609f4f0c4ce14fec1f3217d53cf3275efc0a8a3"
+ },
+ "cal_only": true,
+ "units": "seconds; MB = 1e6 bytes: the request body (b), the conversation as serialized in the aiperf memory map (convmb)",
+ "miss_yield": true,
+ "connect_waits": true,
+ "gap_s": 3.221551198677321e-05,
+ "release_gap_s": 7.770839438197644e-05,
+ "release_gap_per_record_s": {
+  "cal2_c120_600": 0.00010629741509433963,
+  "cs1_c160_600": 7.774178888888889e-05,
+  "cs2_c120_600": 5.2604142857142856e-05,
+  "cs3_c120_600": 5.9831686567164175e-05,
+  "cs4_c120_600": 9.902911764705882e-05,
+  "cs6_c160_900": 8.561006896551723e-05,
+  "cs7ra_c120_600": 7.773552830188679e-05,
+  "cs7rb_c160_900": 7.090109195402299e-05,
+  "csu1_c160_900": 7.91451511627907e-05,
+  "csu2_c160_900": 6.818795238095238e-05
+ },
+ "post_s_per_mb": 0.0008947783985556335,
+ "cost": {
+  "root/hit": {
+   "a_s": 0.0002377461717484606,
+   "b_s_per_mb": 0.0004993684017422017
+  },
+  "root/miss": {
+   "a_s": 0.0025796746853575456,
+   "b_s_per_mb": 0.003358390698744224,
+   "convmb_s": 0.0013288136121143092
+  },
+  "fa/hit": {
+   "a_s": 0.0004978948145376524,
+   "b_s_per_mb": 0.0004930575480871542
+  },
+  "fa/miss": {
+   "a_s": 0.0008941331858518311,
+   "b_s_per_mb": 0.0027984312599615762,
+   "convmb_s": 0.0014027698206260219
+  },
+  "other/hit": {
+   "a_s": 0.0005334978040040425,
+   "b_s_per_mb": 0.0004145328757499762
+  },
+  "other/miss": {
+   "a_s": 0.0008818652087919761,
+   "b_s_per_mb": 0.001242323986782304,
+   "convmb_s": 0.0012773725487309462
+  }
+ },
+ "ci90": null,
+ "n": 31350,
+ "n_by_class": {
+  "root/hit": 14027,
+  "root/miss": 1486,
+  "fa/hit": 1447,
+  "fa/miss": 2781,
+  "other/hit": 7945,
+  "other/miss": 3664
+ },
+ "rmse_s": 0.0040309201110760124,
+ "per_record": {
+  "rec/cs1_c160_600.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 489,
+    "rmse_s": 0.00964734944907737,
+    "mean_err_s": 0.0002799929440902913
+   },
+   "profiling": {
+    "n": 2541,
+    "rmse_s": 0.0016944479118486358,
+    "mean_err_s": 1.4570456159975713e-05
+   }
+  },
+  "rec/cs2_c120_600.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 361,
+    "rmse_s": 0.008886063533539433,
+    "mean_err_s": 0.0012752631466862968
+   },
+   "profiling": {
+    "n": 1148,
+    "rmse_s": 0.0010878824458791525,
+    "mean_err_s": -5.566243411944275e-05
+   }
+  },
+  "rec/cs3_c120_600.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 367,
+    "rmse_s": 0.00663947883949835,
+    "mean_err_s": 0.0001455340150770345
+   },
+   "profiling": {
+    "n": 1210,
+    "rmse_s": 0.001762295729293669,
+    "mean_err_s": 2.9980296039866518e-05
+   }
+  },
+  "rec/cs4_c120_600.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 362,
+    "rmse_s": 0.0074591788722335435,
+    "mean_err_s": 0.0004871046809755595
+   },
+   "profiling": {
+    "n": 1045,
+    "rmse_s": 0.0015239636696947425,
+    "mean_err_s": -2.2175908115446726e-05
+   }
+  },
+  "rec/cs6_c160_900.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 485,
+    "rmse_s": 0.011683598177306626,
+    "mean_err_s": 0.0008755244131065469
+   },
+   "profiling": {
+    "n": 4620,
+    "rmse_s": 0.0013489342120810831,
+    "mean_err_s": -6.91740507329812e-05
+   }
+  },
+  "rec/cs7ra_c120_600.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 378,
+    "rmse_s": 0.010966893385279954,
+    "mean_err_s": -4.6384276994517663e-05
+   },
+   "profiling": {
+    "n": 1431,
+    "rmse_s": 0.000898338797429255,
+    "mean_err_s": -8.875480596904005e-05
+   }
+  },
+  "rec/cs7rb_c160_900.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 485,
+    "rmse_s": 0.012056329024969514,
+    "mean_err_s": 0.0012565639875761602
+   },
+   "profiling": {
+    "n": 4668,
+    "rmse_s": 0.0019504689595720368,
+    "mean_err_s": -8.06493745192068e-05
+   }
+  },
+  "rec/cal2_c120_600.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 378,
+    "rmse_s": 0.011172527299879003,
+    "mean_err_s": -0.001618495683228402
+   },
+   "profiling": {
+    "n": 1448,
+    "rmse_s": 0.0010934000913510574,
+    "mean_err_s": -0.00010296267565479411
+   }
+  },
+  "rec/csu1_c160_900.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 482,
+    "rmse_s": 0.011268504952179507,
+    "mean_err_s": 0.0007026098986339834
+   },
+   "profiling": {
+    "n": 4624,
+    "rmse_s": 0.0012579183418969869,
+    "mean_err_s": -8.061458643839784e-05
+   }
+  },
+  "rec/csu2_c160_900.json.gz:rec/conv_m31.json.gz": {
+   "warmup": {
+    "n": 493,
+    "rmse_s": 0.010185154763293753,
+    "mean_err_s": 0.0014485095085706766
+   },
+   "profiling": {
+    "n": 4335,
+    "rmse_s": 0.0011905183570969414,
+    "mean_err_s": 4.88758914022374e-05
+   }
+  }
+ }
+}

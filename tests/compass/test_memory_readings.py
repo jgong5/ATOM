@@ -35,6 +35,7 @@ import ast
 import copy
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -68,6 +69,7 @@ from compass.cost.memory import (
     predicts,
     reserves,
 )
+from compass.cost.memory.readings import ENTRY_FIELDS, PAGE_BOUND
 from compass.cost.provenance import Method, combine
 from compass.cost.spec import MachineSpec
 from compass.engines.atom.run import memory as entry
@@ -229,7 +231,7 @@ WORKER = {
     "capture_sizes": list(CAPTURE_SIZES),
     "kv_cache_block_size": 16,
     "kv_cache_dtype": "bf16",
-    # ATOM's `QuantizationConfig` resolves aiter dtypes, which needs a driver.
+    # ATOM's `QuantizationConfig` resolves aiter dtypes, which follow the device.
     "quant_config": SimpleNamespace(compute_hash=lambda: "unquantized-bf16"),
 }
 
@@ -586,8 +588,15 @@ def test_the_entry_measures_the_activations_at_its_own_warmup():
     ],
 )
 def test_a_member_that_is_not_one_ranks_readings_is_refused(readings):
-    with pytest.raises(MemoryRefusal, match=SOURCE):
+    with pytest.raises(MemoryRefusal, match=SOURCE) as refusal:
         measured(1, **readings)
+    assert "compass" not in str(refusal.value)
+
+
+@pytest.mark.parametrize("field", [*ENTRY_FIELDS[:-1], PAGE_BOUND])
+def test_a_reading_too_large_for_a_float_is_refused_by_its_field(field):
+    with pytest.raises(MemoryRefusal, match=f"{SOURCE} holds {field} 1000"):
+        measured(1, **{field: 10**400})
 
 
 #: What a member published outside `compass measure memory` states for a
@@ -616,7 +625,8 @@ def test_an_assumed_member_declares_every_term_built_on_it(qwen):
         "free.less non_torch",
     )
     for term in (*readings.peak_torch.terms[2:], *readings.non_torch.terms):
-        assert term.note.startswith(f"{ASSUMED}; a compass measure memory start")
+        note = f"{ASSUMED}; a measuring start of this engine on this platform "
+        assert term.note == note + "replaces it"
     pool = predicts(measured(1, assumed=ASSUMED, cudagraph_pool_bytes=420_000_000))
     assert pool.declared == ("pool",)
 
@@ -625,6 +635,10 @@ def test_an_assumed_member_declares_every_term_built_on_it(qwen):
 def test_an_assumption_that_names_nothing_is_refused(assumed):
     with pytest.raises(MemoryRefusal, match="which names no assumption"):
         measured(1, assumed=assumed)
+
+
+#: A server's flag, or a name of ATOM's, in a text every engine's user reads.
+ENGINES_OWN = r"--\w|ATOM|ModelRunner|get_num_blocks|config\."
 
 
 def test_the_negative_box_refusal_carries_its_decomposition(spec, qwen):
@@ -641,12 +655,16 @@ def test_the_negative_box_refusal_carries_its_decomposition(spec, qwen):
     message = str(refusal.value)
     for term in ("weights", "buffers", "load residue", "persistent", "activations"):
         assert term in message, term
-    assert "gpu-memory-utilization" in message
+    assert f"{800_000_000_000 / (1 << 20):,.1f}" in message
+    assert not re.search(ENGINES_OWN, message)
 
 
 def test_the_eager_branch_mirrors_atom_and_is_analytical():
     # ATOM reserves nothing under enforce_eager; mirroring that is exact.
-    assert reserves(enforce_eager=True).terms[0].method is Method.ANALYTICAL
+    reading = reserves(enforce_eager=True)
+    assert reading.terms[0].method is Method.ANALYTICAL
+    # vLLM and SGLang log this table too.
+    assert not re.search(ENGINES_OWN, reading.table())
 
 
 # --- no device, structurally -------------------------------------------------

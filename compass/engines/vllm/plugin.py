@@ -15,18 +15,24 @@ outside the run; as it starts serving (`entry.serve_http`), each engine core
 starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it. On a prefill-decode run each
 server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
-takes MoRI-IO's connector from `kv.standin`.
+takes MoRI-IO's connector from `kv.standin`. In a recorded real serve, which has
+no run, each engine core stamps its steps (`record.stamp`), and a NUMA binding
+vLLM would drop ends the start. A run's and a recording's API server tells its
+workers what it was asked (`laws.ASKED`).
 
 `platform`, a ``vllm.platform_plugins`` entry, names `Platform`, vLLM's ROCm
 platform answering the run's device from its machine spec, and reports Triton's
 AMD driver active, so a simulated run needs no driver. Without a run file
-(`compass.core.runfile.ENV`) both return at once and vLLM runs as it would.
+(`compass.core.runfile.ENV`) or a recording both return at once and vLLM runs as it
+would.
 """
 
 import asyncio
 import collections
+import contextlib
 import dataclasses
 import functools
+import json
 import math
 import multiprocessing
 import os
@@ -42,13 +48,16 @@ from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock.channels import FRONTEND
 from compass.core.clock.identity import LpId
-from compass.engines.vllm import kv
+from compass.engines.vllm import kv, laws, project
 from compass.engines.vllm.clock_modules import CLOCK_MODULES
 from compass.engines.vllm.topology import COORDINATOR, engines, lp_name, width
 
 #: The engine core's utility the API server calls as it starts serving: the
 #: engine LP's run starts at the next get of its input queue.
 START_RUN = "compass_start_run"
+#: What the recording command tells each process of its serve, as JSON: ``out``,
+#: the ``cards`` of the start, their ``platform`` and the ``image``.
+RECORD = "COMPASS_VLLM_RECORD"
 #: The API server's timers that do not keep the run alive: its engine-error
 #: watchdog and its periodic stats log.
 DAEMON_TIMERS = frozenset({"watchdog_loop", "lifespan.<locals>._force_log"})
@@ -62,15 +71,18 @@ RENDERER_JOBS = frozenset(
         "vllm.renderers.base.BaseRenderer._decode",
     }
 )
-#: The ``tokenizer`` term's kinds the renderer's jobs charge, with the term's
-#: checks.
-TOKENIZER_TERMS = frozenset({"backend", "fingerprint", "encode", "decode"})
+#: The ``tokenizer`` term's kinds: the API server charges the renderer's jobs'
+#: encodes and decodes and the output tokens its event loop detokenizes, and each
+#: engine core the hash of a prompt's blocks.
+TOKENIZER_KINDS = ("encode", "decode", "decode_stream", "block_hash")
 
 
 def general() -> None:
     hooks.install(CLOCK_MODULES)
     run = runfile.spec()
     if run is None:
+        if RECORD in os.environ:
+            _recording()
         return
     if "router_s" in run:
         kv.install()
@@ -79,6 +91,39 @@ def general() -> None:
         _serve(run)
     elif name.startswith("EngineCore"):
         _engine(run, _engine_lp(run, name))
+
+
+def _recording() -> None:
+    from vllm.utils import numa_utils
+
+    numa_utils._resolve_numactl_args = _whole(numa_utils._resolve_numactl_args)
+    if multiprocessing.parent_process() is None:
+        _serve(None)
+    elif multiprocessing.current_process().name.startswith("EngineCore"):
+        from vllm.v1.engine import core
+
+        from compass.engines.vllm import record
+
+        record.stamp(core)
+
+
+def _whole(resolve):
+    """vLLM's `resolve`, which drops what ``numactl`` rejects of a binding, raising
+    where that binding was asked for: vLLM asks ``--membind`` for no other."""
+
+    @functools.wraps(resolve)
+    def resolved(numactl_args):
+        left = resolve(numactl_args)
+        if left != numactl_args and "--membind=" in numactl_args:
+            raise ValueError(
+                f"numactl rejects the asked NUMA binding {numactl_args!r} here, and "
+                f"vLLM would start with {left or 'no binding'!r}, which the host law's "
+                "key does not state; record without --numa-bind, or where numactl "
+                "accepts it"
+            )
+        return left
+
+    return resolved
 
 
 def _engine_lp(run: dict, name: str) -> LpId:
@@ -97,7 +142,8 @@ def _engine_lp(run: dict, name: str) -> LpId:
     )
 
 
-def _serve(run: dict) -> None:
+def _serve(run: dict | None) -> None:
+    """Hook ``vllm serve`` under `run`, or in a recording, which has none."""
     # Not at plugin load: vLLM runs its model inspection in a subprocess that
     # loads the plugins too, and is no API server.
     from vllm.entrypoints.cli import serve as serve_module
@@ -105,6 +151,10 @@ def _serve(run: dict) -> None:
     cmd = serve_module.ServeSubcommand.cmd
 
     def serve(args):
+        asked = {n: getattr(args, n) for n in ("disable_log_stats", "numa_bind")}
+        os.environ[laws.ASKED] = json.dumps(asked)
+        if run is None:
+            return cmd(args)
         kv.serve_side(run, args)
         _frontend(run)
         return cmd(args)
@@ -116,13 +166,20 @@ def _serve(run: dict) -> None:
         )
 
     serve_module.ServeSubcommand.cmd = staticmethod(serve)
-    serve_module.run_multi_api_server = run_multi_api_server
+    if run is not None:
+        serve_module.run_multi_api_server = run_multi_api_server
 
 
 def _frontend(run: dict) -> None:
+    from compass.pricing.step.tokenizer import stated_term
+
     side = kv.side(run)
     dp = width(run, side)
-    term = _tokenizer_term(run)
+    host = run.get("host")
+    if isinstance(host, dict) and "laws" in host:
+        # The engine cores charge these.
+        host = {k: v for k, v in host.items() if k not in ("laws", "node")}
+    term = stated_term(run | {"host": host}, TOKENIZER_KINDS, "vLLM")
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -136,7 +193,6 @@ def _frontend(run: dict) -> None:
         intake_terms=lambda: loop.IntakeTerms(
             intake=None,
             hull=None,
-            extrap=None,
             extrapolated=lambda *a: None,
             intake_bytes=None,
             relay=None,
@@ -157,11 +213,13 @@ def _frontend(run: dict) -> None:
         early_handoff_header=None,
     )
     rt = compass.engines.runtime(LpId(lp_name(FRONTEND.name, side)), run)
+    from vllm.entrypoints.generate import label_reads
+    from vllm.entrypoints.generate.beam_search import online
     from vllm.entrypoints.launchers import app as app_module
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
     from vllm.renderers import hf
-    from vllm.v1.engine import coordinator, core_client
+    from vllm.v1.engine import coordinator, core_client, detokenizer
 
     bind = core_client.get_engine_zmq_bind_addresses
 
@@ -195,7 +253,7 @@ def _frontend(run: dict) -> None:
         middleware(args, app, *rest)
         app.add_middleware(loop.HttpChannel, stamp=stamp)
 
-    serving = _renderer(run, term, renderers, hf)
+    serving = _renderer(run, term, renderers, hf, detokenizer)
     serve = entry.serve_http
 
     # The server's startup asks its engine cores outside the run: the traffic
@@ -215,6 +273,12 @@ def _frontend(run: dict) -> None:
     coordinator.DPCoordinator.__init__ = dp_coordinator_init
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
+    online.BeamSearchOnlineMixin.beam_search = _no_beam_search
+    label_reads.merge_async_iterators = _no_label_read
+    if "step_linear" in run:
+        from vllm.sampling_params import SamplingParams
+
+        SamplingParams._verify_args = _no_logprobs(SamplingParams._verify_args)
 
 
 def _answered(call):
@@ -238,40 +302,14 @@ def _answered(call):
     return answered
 
 
-def _tokenizer_term(run: dict) -> dict | None:
-    """The ``tokenizer`` term of the run file `run`'s ``host`` entry, None when
-    it states none. A run file stating what the renderer's jobs would not
-    charge is refused: a ``host`` entry per engine config, a ``host`` key other
-    than ``key`` and ``tokenizer``, and a term kind other than `TOKENIZER_TERMS`."""
-    host = run.get("host")
-    if host is None:
-        return None
-    if isinstance(host, list):
-        raise TypeError(
-            "the run file holds a host entry per engine config; the vLLM adapter's "
-            "API server serves one, so state one host entry"
-        )
-    if extra := sorted(set(host) - {"key", "tokenizer"}):
-        raise ValueError(
-            f"the run file's host entry states {', '.join(extra)}, which the vLLM "
-            "adapter does not charge: state only key and tokenizer"
-        )
-    term = host.get("tokenizer")
-    if term is not None and (extra := sorted(set(term) - TOKENIZER_TERMS)):
-        raise ValueError(
-            f"the run file's host tokenizer term states {', '.join(extra)}, which "
-            "the vLLM renderer's jobs do not charge: state only "
-            f"{', '.join(sorted(TOKENIZER_TERMS))}"
-        )
-    return term
-
-
-def _renderer(run: dict, term: dict | None, base, hf):
+def _renderer(run: dict, term: dict | None, base, hf, detokenizer):
     """Hook vLLM's renderer, `base` and `hf` its ``vllm.renderers.base`` and
     ``vllm.renderers.hf`` modules: its pool's jobs go to the loop's executor,
     which times them on the frontend LP's clock, and under the stated
     ``tokenizer`` term `term` its encodes and decodes are charged the term's
-    price, as its pool and the pool's tokenizer copies run them. Returns the
+    price, as its pool and the pool's tokenizer copies run them. Each output
+    token `detokenizer`, its ``vllm.v1.engine.detokenizer``, decodes on the
+    event loop is charged there the term's ``decode_stream``. Returns the
     API server's call as it starts serving, given its app: it checks `term`
     against the renderer's tokenizer and sets the station's width to the
     renderer's ``renderer_num_workers``."""
@@ -319,6 +357,17 @@ def _renderer(run: dict, term: dict | None, base, hf):
             encoded(len(out))
         return out
 
+    update = detokenizer.BaseIncrementalDetokenizer.update
+
+    @functools.wraps(update)
+    def _update(self, new_token_ids, stop_terminated):
+        stop = update(self, new_token_ids, stop_terminated)
+        # A stop token left out of the text is not decoded.
+        left_out = stop_terminated and not self.include_stop_str_in_output
+        if (tokens := len(new_token_ids) - left_out) > 0:
+            loop.charge(tokens * term["decode_stream"]["fixed_s"])
+        return stop
+
     base._SwappableExecutor.submit = submit
     if term is not None:
         # HfRenderer's override calls no super(): each class's is wrapped.
@@ -326,6 +375,8 @@ def _renderer(run: dict, term: dict | None, base, hf):
             cls._tokenize_prompt = tokenize_prompt(cls._tokenize_prompt)
         base.BaseRenderer._decode = _decode
         hf.safe_apply_chat_template = safe_apply_chat_template
+        if "decode_stream" in term:
+            detokenizer.BaseIncrementalDetokenizer.update = _update
     return serving
 
 
@@ -351,7 +402,19 @@ def _coordinator(**kwargs) -> None:
     from vllm.v1.engine import coordinator
 
     coordinator.zmq = _CoordinatorZmq(coordinator.zmq, rt)
-    coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+    with _gives_reason(rt):
+        coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+
+
+@contextlib.contextmanager
+def _gives_reason(rt: clock.LPRuntime):
+    """An error out of a process's loop told to the clock before it leaves: vLLM then
+    stops the server, and with it this process."""
+    try:
+        yield
+    except Exception as error:
+        rt.fail(error)
+        raise
 
 
 class _CoordinatorZmq:
@@ -393,11 +456,44 @@ def _no_send_floor() -> None:
     )
 
 
+def _no_beam_search(self, *args, **kwargs) -> None:
+    raise ValueError(
+        "use_beam_search: the simulated worker returns one token a row and no "
+        "other to search over, so send the request without it"
+    )
+
+
+def _no_label_read(*args) -> None:
+    raise ValueError(
+        "/generative_scoring, /v1/decisions, /v1/systemone: each reads the logprobs "
+        "of labels and the simulated worker returns none"
+    )
+
+
+def _no_logprobs(verify):
+    """vLLM's check `verify` of sampling parameters, refusing output logprobs."""
+
+    @functools.wraps(verify)
+    def checked(self):
+        verify(self)
+        if self.num_logprobs is not None:
+            raise ValueError(
+                "logprobs: the run's step_linear law has no term for the GPU work of "
+                "output logprobs, so send the request without them, or price the run "
+                "by the step roofline"
+            )
+
+    return checked
+
+
 def _engine(run: dict, lp: LpId) -> None:
     rt = compass.engines.runtime(lp, run)
     from vllm.v1.engine import core
     from vllm.v1.executor.uniproc_executor import UniProcExecutor
 
+    from compass.core import loop
+
+    price = ((run.get("host") or {}).get("tokenizer") or {}).get("block_hash")
     EngineCoreProc = core.EngineCoreProc
     if kv.side(run):
         core.time = _CoreTime(core.time)
@@ -425,15 +521,19 @@ def _engine(run: dict, lp: LpId) -> None:
         relayed.wait()  # the output thread reads the relay, not the queue it replaced
         return outputs(self, *args)
 
+    @_gives_reason(rt)
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
+        if price and self.request_block_hasher:
+            self.input_queue.hash_s = functools.partial(loop._price, price)
         transfers = None
         if kv.side(run):
             transfers = kv.Transfers(
                 rt, run, self.scheduler.connector, self.vllm_config
             )
         inline = isinstance(self.model_executor, UniProcExecutor)
-        _charge(self.model_executor, rt, transfers, inline)
+        host = run["host"]["laws"] if "step_linear" in run else None
+        _charge(self.model_executor, rt, transfers, inline, host)
         return busy_loop(self)
 
     EngineCoreProc.process_input_sockets = process_input_sockets
@@ -458,11 +558,25 @@ class _CoreTime:
         clock.sleep(seconds, self.shim.sleep)
 
 
+def _host_seconds(host: dict, so) -> list[float]:
+    """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`, then
+    its `laws.LOOP`, 0 s where they do not state it."""
+    rows = [n for _, n, _ in project.scheduled(so)]
+    kind = laws.step_kind(rows)
+    if kind not in host:
+        raise ValueError(f"the run file's host laws price no {kind} step")
+    x = (1, sum(rows), len(rows))
+    law = {laws.LOOP: ()} | host[kind]
+    return [sum(c * n for c, n in zip(law[s], x)) for s in (*laws.SEGMENTS, laws.LOOP)]
+
+
 @dataclasses.dataclass(slots=True)
 class _Step:
     """A step dispatched to the device, its output not yet taken."""
 
-    start: float  # it starts no earlier: its dispatch, then its reads' last end
+    now: float  # its dispatch
+    host: list[float]  # its `laws.SEGMENTS`, then its `laws.LOOP`
+    start: float | None = None  # its reads' last end, its launch where it has none
     end: float | None = None
     output: Future | None = None
 
@@ -472,71 +586,91 @@ def _charge(
     rt: clock.LPRuntime,
     transfers: kv.Transfers | None = None,
     inline: bool = False,
+    host: dict | None = None,
 ) -> None:
     """Charge each step `executor` runs on `rt`, the engine LP's clock, at the
-    price its output carries (`runner.Priced`).
+    price its output carries (`runner.Priced`) and the host time the run file's
+    host laws `host` give it, none without them.
 
-    A step is dispatched with its batch and runs after the step before it on
-    the device; its output is ready when the clock reaches its end.
+    A step is dispatched with its batch, launched once the host has launched the
+    one before (`laws.launch`), and runs after that one on the device; its output
+    is ready when the clock reaches its end (`laws.charge`), and handed over
+    `W_post` and `W_loop` after the engine core takes it. An `inline` executor, which
+    runs its worker in the engine core, holds the engine core until the step is
+    launched, so it takes the output of the step before no sooner.
 
     With `transfers`, a prefill-decode run's, a step also starts after the KV
-    reads its connector metadata names. They start at its dispatch, or, where
+    reads its connector metadata names. They start at its launch, or, where
     the metadata orders them after the compute stream, at the end of the step
-    before. The worker waits for them before it takes the next step, whose reads
-    start no earlier than theirs end, and an `inline` executor, which runs its
-    worker in the engine core, holds the engine core until then. A step's output
-    carries the KV sends that ended by its end; one with no tokens to run, by its
-    dispatch.
+    before, or when the engine core takes that step's output, if later. The worker
+    waits for them before it launches the step and before it takes the next one,
+    whose reads start no earlier than theirs end. A step's output carries the KV
+    sends that ended by its end; one with no tokens to run, by its dispatch.
     """
     steps: collections.deque[_Step] = collections.deque()
     # Each step whose reads have not started, its metadata, and the step they wait for.
     waiting: collections.deque[tuple[_Step, object, _Step]] = collections.deque()
-    finish = -math.inf
+    finish = launched = -math.inf  # of the last step settled, and of the last started
     execute, sample = executor.execute_model, executor.sample_tokens
+
+    def start(step: _Step, reads, after: float) -> None:
+        nonlocal launched
+        E, W_launch, *_ = step.host
+        step.start = laws.launch(step.now, E, launched)
+        if transfers is not None:
+            step.start = transfers.read(reads, max(step.start, after))
+        launched = step.start + W_launch
 
     def settle(step: _Step, seconds: float) -> float:
         nonlocal finish
         if step.end is None:
-            step.end = finish = max(step.start, finish) + seconds
+            _, step.end = laws.charge(step.start, step.host[1], seconds, finish)
+            finish = step.end
         return step.end
 
     def ready(output):
         seconds = getattr(output, "seconds", None)
         if seconds is None:
             return output
-        end = settle(steps.popleft(), seconds)
+        step = steps.popleft()
+        end = settle(step, seconds)
         if end > rt.now:
             rt.advance_to(end)
-        if transfers is None:
-            return output
-        while waiting and waiting[0][2].end is not None:
-            step, reads, _ = waiting.popleft()
-            step.start = transfers.read(reads, max(step.start, end))
-        return kv.reported(output, transfers.sent())
+        if transfers is not None:
+            while waiting and waiting[0][2].end is not None:
+                behind, reads, _ = waiting.popleft()
+                start(behind, reads, rt.now)
+            output = kv.reported(output, transfers.sent())
+        # `W_loop` also holds the loop from the hand-over to the next schedule, by which
+        # charging it here hands the output over late.
+        if after := sum(step.host[2:]):
+            rt.advance_to(rt.now + after)
+        return output
 
     def whole(out, then):
         return _Whole(out, then) if isinstance(out, Future) else then(out)
 
     def execute_model(scheduler_output, non_block=False):
-        step = _Step(rt.now)
         tokens = scheduler_output.total_num_scheduled_tokens
-        sent = []
+        priced = host is not None and tokens
+        step = _Step(
+            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 4
+        )
+        reads, ordered, after, sent = None, False, -math.inf, []
         if transfers is not None:
             reads = scheduler_output.kv_connector_metadata
             ordered = steps and reads.order_reads_after_compute_stream
-            if inline and ordered:
-                for before in steps:
-                    end = settle(before, before.output.result().seconds)
-                step.start = max(step.start, end)
-            if not inline and (ordered or waiting):
-                after = steps[-1] if ordered else waiting[-1][2]
-                waiting.append((step, reads, after))
-            else:
-                step.start = transfers.read(reads, step.start)
-            if inline and step.start > rt.now:
-                rt.advance_to(step.start)
-            if not tokens and not steps:
-                sent = transfers.sent()
+        if inline and ordered:
+            for before in steps:
+                after = settle(before, before.output.result().seconds)
+        if not inline and (ordered or waiting):
+            waiting.append((step, reads, steps[-1] if ordered else waiting[-1][2]))
+        else:
+            start(step, reads, after)
+        if inline and launched > rt.now:
+            rt.advance_to(launched)
+        if transfers is not None and not tokens and not steps:
+            sent = transfers.sent()
         if tokens:
             steps.append(step)
         out = execute(scheduler_output, non_block)
@@ -588,13 +722,36 @@ def _start_run(self) -> None:
     self.input_queue.starting = True
 
 
+class _Hashed(tuple):
+    """An added request in the input queue, its prompt's blocks hashed at `at`."""
+
+
 class _IdleQueue(queue.Queue):
     """The engine core's input queue: once the API server has called
     `START_RUN`, its next get starts the engine LP's run, in which a blocking
     get of an empty queue is the engine LP's idle point until a request is in
-    it."""
+    it. The input thread hashes a prompt's blocks, one prompt after another and
+    beside the steps, before it puts the request: the queue is empty until then."""
 
     starting = False
+    hash_s = None  # the seconds to hash a prompt of so many tokens, where charged
+    hashed = -math.inf  # when the input thread has hashed the last prompt
+
+    def put(self, item, block=True, timeout=None):
+        rt = clock.installed()
+        if self.hash_s and rt.in_run and item[0].name == "ADD":
+            tokens = item[1][0].num_prompt_tokens
+            self.hashed = max(self.hashed, rt.now) + self.hash_s(tokens)
+            item = _Hashed(item)
+            item.at = self.hashed
+        super().put(item, block, timeout)
+
+    def _due(self) -> float:
+        now = clock.installed().now
+        return getattr(self.queue[0], "at", now) if self.queue else math.inf
+
+    def empty(self) -> bool:
+        return super().empty() or self._due() > clock.installed().now
 
     def get(self, block=True, timeout=None):
         rt = clock.installed()
@@ -602,7 +759,7 @@ class _IdleQueue(queue.Queue):
             self.starting = False
             rt.start_run()
         # `idle` waits from its second call of a pass that made no clock call.
-        while block and rt.in_run and self.empty() and not clock.idle(lambda: math.inf):
+        while block and rt.in_run and self.empty() and not clock.idle(self._due):
             pass
         return super().get(block, timeout)
 

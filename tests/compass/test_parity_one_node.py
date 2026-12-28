@@ -64,9 +64,16 @@ case "$1 $2" in
     exit "${MEASURE_RC:-0}" ;;
 "-m compass.engines.atom.run")
     echo "$*" >> "$STUB_LOG"
-    "$REAL_PYTHON" -c 'import socket, sys
-socket.create_server(("127.0.0.1", int(sys.argv[1].rpartition(":")[2]))).accept()' "$6"
-    exec sleep "${AUTHORITY_S:-0}" ;;
+    # Any process may connect, so the port stays open until the simulated traffic;
+    # with no connection by then, the script never looked for the authority.
+    "$REAL_PYTHON" -c 'import os, socket, sys, time
+s = socket.create_server(("127.0.0.1", int(sys.argv[1].rpartition(":")[2])))
+for _ in range(600):
+    os.path.exists(sys.argv[2]) or time.sleep(0.1)
+s.setblocking(False)
+s.accept()
+time.sleep(int(sys.argv[3]))' "$6" "$STUB_LOG.sent" "${AUTHORITY_S:-0}"
+    exit ;;
 esac
 exec "$REAL_PYTHON" "$@"
 """

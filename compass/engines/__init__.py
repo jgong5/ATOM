@@ -81,19 +81,27 @@ FORMATS = {
     "torch.float8_e4m3fnuz": "fp8",
 }
 DESCEND, NOTHING = object(), object()
+#: Each attention that norms Q and K with one `qk_norm` -> its launches on an AMD GPU:
+#: 2, one for each, or 1 over both joined.
+QK_NORMS = {
+    "sglang.srt.models.llama4.Llama4Attention": 1,
+    "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": 2,
+    "vllm.model_executor.models.llama4.Llama4Attention": 2,
+    "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": 2,
+}
 
 
 @dataclass(frozen=True)
 class LayerTypes:
     """One engine's layer types, each by the qualified name of its class, and
-    how it reads a row linear's TP ranks. `silent` price nothing."""
+    how it reads a row linear's TP ranks, a rope's kernels. `silent` price nothing."""
 
     embedding: str
     lm_head: str
     linear: str
     row: str
     norms: tuple[str, ...]
-    rotary: str
+    rotary: dict[str, Callable[[object], int]]
     attention: str
     acts: tuple[str, ...]
     silent: tuple[str, ...]
@@ -105,34 +113,33 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     roofline prices, in visiting order.
 
     It matches `types` by the qualified names of the classes and their bases,
-    never a model class, so it imports no engine module: a dense decoder's
+    a model's own only in `QK_NORMS`, so it imports no engine module: a dense decoder's
     embedding, linears, norms, rotary embedding, attention, gated activation
     and LM head. ``attention(layer)`` reads an attention layer's head counts
-    and head size and its KV cache's torch dtype, or None where it slides a
-    window. A container descends; a leaf of a class it does not match is one
-    ``unclassified`` `Module` a type, which the runner refuses the run by,
-    naming its class."""
+    and head size, its KV cache's torch dtype and, where it is not `attention`,
+    its `Module` kind, or None where it runs what no kind prices. A container
+    descends; a leaf of a class it does not match, or a container with a parameter
+    of its own beside a linear, is one ``unclassified`` `Module` a class name, which
+    the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
     found: list[Module] = []
-    seen: set[type] = set()
+    seen: set[str] = set()
 
     def visit(module, name, parent):
         m = _classify(module, name, parent, types, attention)
-        if isinstance(m, Module):
+        if isinstance(m, (Module, list)):
             layer = LAYER.search(name)
-            found.append(
-                dataclasses.replace(m, layer=int(layer.group(1)) if layer else -1)
-            )
+            layer = int(layer.group(1)) if layer else -1
+            launches = m if isinstance(m, list) else [m]
+            found.extend(dataclasses.replace(n, layer=layer) for n in launches)
         elif m is DESCEND:
             for child, sub in module.named_children():
                 visit(sub, f"{name}.{child}" if name else child, module)
-        elif m is None and type(module) not in seen:
-            seen.add(type(module))
-            found.append(
-                Module(f"{type(module).__name__} at {name or 'the root'}", UNCLASSIFIED)
-            )
+        elif m is None and (cls := type(module).__name__) not in seen:
+            seen.add(cls)
+            found.append(Module(f"{cls} at {name or 'the root'}", UNCLASSIFIED))
 
     visit(tree, "", None)
     return found
@@ -150,7 +157,7 @@ def _fmt(dtype) -> str | None:
 
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
-    """`module`'s `Module`, `NOTHING`, `DESCEND`, or None if unclassified."""
+    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified."""
     from compass.cost.work import Module
 
     weight = getattr(module, "weight", None)
@@ -167,18 +174,38 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         return Module(name, "gemm", tuple(weight.shape), fmt, ranks)
     if _is(module, *types.norms):
         width = weight.shape[0]
-        # A per-head norm runs over every head of its projection.
-        if module is getattr(parent, "q_norm", None):
-            width *= parent.num_heads
-        elif module is getattr(parent, "k_norm", None):
-            width *= parent.num_kv_heads
-        return Module(name, "norm", (width,))
-    if _is(module, types.rotary):
-        return Module(name, "rotary", (module.rotary_dim,))
+        # Some attentions state the whole model's `num_heads` beside the rank's own.
+        last = name.rpartition(".")[2]
+        if last in ("q_norm", "q_layernorm", "query_layernorm"):
+            counts = "num_local_q_heads", "num_local_heads", "num_heads"
+        elif last in ("k_norm", "k_layernorm", "key_layernorm"):
+            counts = "num_local_kv_heads", "num_kv_heads"
+        elif last == "qk_norm":
+            launches = next((n for c, n in QK_NORMS.items() if _is(parent, c)), None)
+            q, k = (
+                getattr(parent, c, 0) * width for c in ("num_heads", "num_kv_heads")
+            )
+            # A module each, not `kernels`, which a compiled serve sets to 1.
+            widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
+            return [Module(name, "norm", (w,)) for w in widths if q and k] or None
+        else:
+            return Module(name, "norm", (width,))
+        heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
+        # It runs over the rank's projection, one head or all of it at a time.
+        head = getattr(parent, "head_dim", width)
+        full = heads and heads * head
+        # One as wide as the TP group's projection runs over it, all-gathered first.
+        ranks = getattr(parent, "tp_size", 1)
+        if full and ranks > 1 and width == full * ranks:
+            return Module(name, "norm", (width,), ranks=ranks, gathers=True)
+        return Module(name, "norm", (full,)) if full and width in (head, full) else None
+    for cls, kernels in types.rotary.items():
+        if _is(module, cls):
+            return Module(name, "rotary", (module.rotary_dim,), kernels=kernels(module))
     if _is(module, types.attention):
-        read = attention(module)
-        kv = read and _fmt(read[1])
-        return Module(name, "attention", read[0], kv) if kv else None
+        dims, dtype, *kind = attention(module) or ((), None)
+        kv = _fmt(dtype)
+        return Module(name, *kind or ["attention"], dims, kv) if kv else None
     if _is(module, *types.acts):
         down = (
             [c for c in parent.children() if _is(c, types.row)]
@@ -190,4 +217,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         )
     if _is(module, *types.silent):
         return NOTHING
+    # A weight beside its own linears is a product no branch reads; one a wrapper or an
+    # embedding holds can be one no text forward reads.
+    linear = any(_is(c, types.linear) for c in module.children())
+    if linear and next(module.parameters(recurse=False), None) is not None:
+        return None
     return DESCEND if next(module.children(), None) is not None else None

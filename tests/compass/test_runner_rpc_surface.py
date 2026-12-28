@@ -18,9 +18,9 @@ sensible" but **return what the call site unpacks**, checked against ATOM's
 source, never against a list anyone typed here.
 
 Nothing here imports `atom.model_engine.model_runner`: that import runs aiter's
-architecture probe, which shells out to `rocminfo` and raises where there is no
-GPU. The composed class is therefore read from source, the way the sibling
-module's tests read it.
+architecture probe, which raises where there is no GPU and no declared arch. The
+composed class is therefore read from source, the way the sibling module's tests
+read it.
 """
 
 import ast
@@ -564,7 +564,7 @@ def test_a_refusal_reaches_the_caller_instead_of_stranding_it():
 
 @pytest.mark.parametrize("name", sorted(RPC_SURFACE))
 def test_the_composed_runner_defines_every_name(name):
-    """Read from source: importing the composed class needs a driver."""
+    """Read off the source: importing the runner needs a driver or a declared arch."""
     assert name in MIXIN | BASE
 
 
@@ -577,12 +577,12 @@ def test_a_runner_with_a_hole_is_reported_by_name():
 
 
 def test_the_binding_module_refuses_rather_than_composing_a_hole():
-    """Two greps, and this is as far as the CPU gate can go.
+    """Two greps, and this is as far as a test with no declared arch can go.
 
     Executing the device means importing the composed class, which imports
-    `ModelRunner`, which runs aiter's architecture probe and needs a driver.
-    So this asserts the device is wired up and not that it fires correctly;
-    that it fires correctly can only be observed with a driver present.
+    `ModelRunner`, which runs aiter's architecture probe and needs a driver or
+    a declared arch. So this asserts the device is wired up and not that it
+    fires correctly, which can only be observed with one of the two.
     What is checked here is the part that can drift silently: that the message
     partitions the missing names on `RPC_SURFACE` instead of telling one story
     about every name, since some of them are waited on by nobody.

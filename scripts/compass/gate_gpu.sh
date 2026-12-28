@@ -63,6 +63,7 @@ finish() {
     [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
     # A process the signal killed leaves its last output line unended.
     [ -z "$STOP" ] || echo
+    compass_gate_ends
     if [ "$1" -eq 0 ]; then
         printf 'GATE_GPU_RC=0 PASSED\n'
     else
@@ -71,9 +72,8 @@ finish() {
     exit "$1"
 }
 # On a SIGTERM to this shell alone the running tests end. On any SIGTERM no others
-# start. The trap only sets a flag, as gate_targeted.sh's does and says why.
-STOP=
-trap STOP=1 TERM
+# start (_lib.sh, compass_gate_stops).
+compass_gate_stops
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 ROOT=$(compass_tree_root) || finish $? "the tree to measure could not be resolved; nothing was run"

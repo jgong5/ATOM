@@ -420,8 +420,8 @@ def test_reporting_a_step_from_something_that_is_not_a_batch_refuses():
 def test_a_speculative_config_declaring_no_acceptance_is_refused_before_the_drafter():
     """Refused while the model is being built, so the base never builds a drafter.
 
-    Constructing `CompassModelRunner` needs a driver, because importing ATOM's
-    runner runs aiter's architecture probe. So `_Base` stands in for
+    Constructing `CompassModelRunner` needs a driver or a declared arch: importing
+    ATOM's runner runs aiter's architecture probe. So `_Base` stands in for
     `ModelRunner.__init__` and records what runs after the model is built. The
     order it copies is read from ATOM's source: the statement that hands
     `_build_and_load_model` to `get_model` is a plain statement of `__init__`'s

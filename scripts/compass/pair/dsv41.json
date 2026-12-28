@@ -154,7 +154,6 @@
   "run_switches": {
     "COMPASS_HOST_QUEUE": "1",
     "COMPASS_DP_DUMMY_NO_DRAFT": "1",
-    "COMPASS_INTAKE_HULL_EXTRAP": "1.10",
     "COMPASS_TOKENIZER_GIL": "1",
     "COMPASS_HTTP_INTAKE_ORDER": "send",
     "COMPASS_DP_WAKE_ASYM": "1",

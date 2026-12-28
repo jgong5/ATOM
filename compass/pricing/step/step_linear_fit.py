@@ -247,6 +247,17 @@ prefill plus `Sum (N_KV - N_Q)`, the KV a short chunk reads on a deep history;
 `shared`, decode with the context and padding slopes shared by every rung and
 an intercept per rung; `cached_seqs`, prefill plus its rows with cached
 context, each a cost whatever its history's length.
+`MIXED_FORM` is a form of its own, `fit`'s and not the command's: `StepLinearLaw`'s
+mixed form, for the steps of an engine that runs eagerly and batches prefill and
+decode rows in one. Its prefill vector is fitted on prefill and mixed steps
+together, its attention and matrix products given by `fit`'s `operators` option
+and the rest by the rows, its decode steps in two vectors by their row count
+(`decode_key`), their matrix products given too, and each vector on steps one side of
+`LONG_CONTEXT`. No step is
+dropped as an outlier, nor so called warm: where nearly every step has one row,
+those of more are the outliers. A decode vector states, under `fit.vif`, the variance
+inflation factor of each column solved for (`_vif`). It takes no other option and no
+drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
@@ -377,15 +388,20 @@ from compass.pricing.step.step_labels import CUTS, HOST_SEGMENTS, host_kind
 from compass.pricing.step.step_linear import (
     DECODE,
     EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
+    EAGER_DECODE,
     EAGER_DUMMY,
+    EAGER_GIVEN,
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
     GATHER_COLUMNS,
+    GIVEN,
     GRAPH_COLUMNS,
     HISTORY,
     KDA,
     KDA_CHUNK,
+    LONG_CONTEXT,
+    MIXED,
     MOE_COLUMNS,
     PEER_SHARE,
     PREFILL,
@@ -393,6 +409,7 @@ from compass.pricing.step.step_linear import (
     PROPOSE_EXTRA,
     ROUTING,
     SPREAD_COLUMNS,
+    Operators,
     cached_seqs,
     cold_peer_rows,
     decode_key,
@@ -403,6 +420,7 @@ from compass.pricing.step.step_linear import (
     hull_axes,
     kda_columns,
     key_parts,
+    long_context,
     moe_column,
     moe_tokens,
     padded,
@@ -417,6 +435,9 @@ from compass.pricing.step.step_linear import (
 )
 
 FORMS = ("base", "history", "shared", "cached_seqs")
+#: The form of an engine whose steps mix prefill and decode rows; not one of
+#: `FORMS`, which the command fits ATOM's records in.
+MIXED_FORM = "mixed"
 #: Scaled MADs past which a step's relative residual drops it (`_solve`).
 #: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
 #: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
@@ -820,7 +841,8 @@ def _prefill_counts(
     columns, the `GRAPH_COLUMNS` `cols` holds, and its `short` at the token
     count `cols` states (`PREFILL_SHORT_ENV`)."""
     r = view.prefill
-    counts = (1, sum_tokens(r), sum_query_square(r), sum_query_cached(r))
+    tokens = sum_tokens(view.requests)
+    counts = (1, tokens, sum_query_square(r), sum_query_cached(r))
     if form == "history":
         counts += (sum_context(r) - sum_tokens(r),)
     if form == "cached_seqs":
@@ -887,6 +909,10 @@ def _prefill_counts(
         counts += got
     if cols and cols.get("short"):
         counts += (max(0, cols["short"] - sum_tokens(r)),)
+    if form == MIXED_FORM:
+        # A run graded by a law, with no `operators` here, is banded by the rows.
+        given = cols["operators"].seconds(view.requests) if cols else ()
+        counts = (1, tokens, *given)
     return counts
 
 
@@ -1004,6 +1030,9 @@ def _columns(options, draft: bool = False) -> dict:
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
         "short": options.get("prefill_short") or None,
         "short_hinge": options.get("short_hinge"),
+        "operators": (
+            Operators(options["operators"]) if options.get("operators") else None
+        ),
     }
     short = cols["short"]
     if short is not None and (
@@ -1213,8 +1242,8 @@ def _vif(points, features, columns) -> dict:
     """Each of `columns`' variance inflation factor over `points`, the rows a
     vector of `features`, the intercept first, was fitted on: the column's
     variance over its residual's on the other columns and an intercept,
-    `1 / (1 - R^2)`, infinite where they hold it exactly. A column that does
-    not vary has none."""
+    `1 / (1 - R^2)`, 4.5e15 at most, where they hold it exactly: JSON has no
+    infinity. A column that does not vary has none."""
     x = np.asarray(points, dtype=np.float64)[:, 1:]
     out = {}
     for f in columns:
@@ -1224,7 +1253,7 @@ def _vif(points, features, columns) -> dict:
         spread = float(((x[:, j] - x[:, j].mean()) ** 2).sum())
         residual = float(((x[:, j] - fitted) ** 2).sum())
         if spread > 0:
-            out[f] = spread / residual if residual > 0 else math.inf
+            out[f] = spread / max(residual, spread * np.finfo(float).eps)
     return out
 
 
@@ -1282,7 +1311,8 @@ def _features(
     label `seqs` and `out` on prefill, under `share` its `PEER_SHARE`, under `kda` its `KDA` columns, with
     `buckets` its `padding`, and under `eager` its `EAGER_DUMMY`, as `StepLinearBackend` counts them;
     `cols` (`_columns`) adds `row_padding` on decode and `GATHER_COLUMNS` on prefill;
-    `context` is the decode rows' N_KV in scheduled order, empty for prefill;
+    `context` is the decode rows' N_KV in scheduled order, empty for a step of
+    prefill rows alone;
     `tokens` a decode step's real MoE tokens under `routing`, the model's
     (experts, top-k), which its MoE column reads, else None; `dummies` its
     group's dummy forwards (`BatchView.group_dummies`), which the column's
@@ -1310,8 +1340,14 @@ def _features(
             else:
                 route = routed and _route(s)
                 route = route[int(draft)] if route else None
-                key = decode_key(view.graph_rows, route)
+                n = len(view.decode) if form == MIXED_FORM else None
+                key = decode_key(view.graph_rows, route, n)
                 counts = (1, sum_context(view.decode), view.graph_padding)
+                if form == MIXED_FORM:
+                    # Without `operators`, as `_prefill_counts` has it.
+                    counts = (
+                        cols["operators"].decode_counts(view.decode) if cols else (1, n)
+                    )
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
                 if cols and cols.get("padded"):
@@ -3657,7 +3693,7 @@ def _hull(points: np.ndarray, names: tuple[str, ...], affine: bool = True) -> di
     from scipy.spatial import ConvexHull, QhullError
 
     equal = {
-        names[j]: int(points[0, j])
+        names[j]: float(v) if (v := points[0, j]) % 1 else int(v)
         for j in range(points.shape[1])
         if np.ptp(points[:, j]) == 0
     }
@@ -3824,13 +3860,20 @@ def _phase(blend, names) -> tuple | None:
 
 
 def _fit_steps(
-    steps: list[list[tuple]], names: list[str], design, protect=None, phase=None
+    steps: list[list[tuple]],
+    names: list[str],
+    design,
+    protect=None,
+    phase=None,
+    drops: bool = True,
+    given: int = 0,
 ) -> dict:
     """`_fit_form` of `steps`, each its ranks' `fit` rows, on `design(row)`, the
-    form's features of a row, with `protect`, a step's mark, as `_fit_form`
-    takes it; with `rows`, each step's row at the rank picked.
+    form's features of a row, with `protect`, a step's mark, and `drops` as
+    `_fit_form` takes them; with `rows`, each step's row at the rank picked.
     A rank that ran the step as a dummy forward holds its dummy's row, or none
-    (`_groups`)."""
+    (`_groups`). The last `given` of `names` are seconds, not fitted, each at a
+    coefficient of 1."""
     width = max(map(len, steps))
     x = np.zeros((len(steps), width, len(names)))
     real = np.zeros((len(steps), width), dtype=bool)
@@ -3839,7 +3882,10 @@ def _fit_steps(
             x[i, r], real[i, r] = design(row), True
     marks = None if protect is None else np.array([protect(s) for s in steps])
     y = np.array([s[0][3] for s in steps])
-    solved = _fit_form(x, real, y, names, protect=marks, phase=phase)
+    k, options = len(names) - given, {"protect": marks, "phase": phase}
+    fixed = x[:, 0, k:].sum(axis=1) if given else 0.0  # the mixed form has one rank
+    solved = _fit_form(x[..., :k], real, y, names[:k], fixed, drops=drops, **options)
+    solved["coef"] = np.append(solved["coef"], np.ones(given))
     solved["rows"] = [s[p] for s, p in zip(steps, solved["pick"])]
     return solved
 
@@ -3950,8 +3996,10 @@ def _serial(samples, options) -> bool:
 
 def _options(options) -> tuple[str, int]:
     options = {"form": "base", "dp": 1, **(options or {})}
-    if options["form"] not in FORMS:
-        raise ValueError(f"form {options['form']!r} is not one of {FORMS}")
+    if options["form"] not in (*FORMS, MIXED_FORM):
+        raise ValueError(
+            f"form {options['form']!r} is not one of {(*FORMS, MIXED_FORM)}"
+        )
     return options["form"], options["dp"]
 
 
@@ -3973,6 +4021,37 @@ def _law_routing(law: dict) -> tuple[int, int] | None:
     """`law`'s `moe_routing` as (experts, top-k), or None."""
     routing = law.get("moe_routing")
     return routing and (routing["experts"], routing["top_k"])
+
+
+def _mixed_sides(samples, options, draft: bool) -> dict[str, bool]:
+    """Per vector of the mixed form (`_vector_of`), whether the steps of `samples`
+    it is fitted on hold a row past `LONG_CONTEXT`, which the vector states as
+    its `long_context`; refused where some do and some do not, as they ran two
+    attention kernels, and with an option or a draft the form does not take, or no
+    `operators`."""
+    taken = ("form", "dp", "operators")
+    other = [k for k, v in (options or {}).items() if v and k not in taken]
+    if _options(options)[1] > 1 or draft or any(_drafted(s) for s in samples):
+        other.append("a data-parallel group or a draft")
+    if other:
+        raise ValueError(f"the mixed form does not take {', '.join(other)}")
+    if not options.get("operators"):
+        raise ValueError(
+            "the mixed form prices a step from its attention and matrix products timed "
+            "alone, and no operators are given"
+        )
+    sides = {}
+    for s in samples:
+        if not s.cut:
+            name = _vector_of(s, {"form": MIXED_FORM})
+            side = long_context(s.view)
+            if sides.setdefault(name, side) != side:
+                raise ValueError(
+                    f"the {name} vector's steps lie on both sides of {LONG_CONTEXT} "
+                    "tokens of longest context, past which the engine runs another "
+                    "attention kernel; fit each side's apart"
+                )
+    return sides
 
 
 def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict, dict]:
@@ -4001,11 +4080,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose_tokens`, false by default, adds `tokens` to the draft law's
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
-    (`PROPOSE_QUERY_CACHED_ENV`).
+    (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what the
+    law states under that name (`step_linear.Operators`).
     """
     from scipy.spatial import QhullError
 
     form, dp = _options(options)
+    sides = _mixed_sides(samples, options, draft) if form == MIXED_FORM else {}
     # the shared decode solve (`DECODE_SHARED_ENV`) has no MoE column, as the
     # shared form's: it reads no routing, and the law states none; at
     # ``moe_tokens`` it carries each rung's, over the records' routing
@@ -4125,6 +4206,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += [f for f in GRAPH_COLUMNS if cols[f]]
     prefill += list(EAGER_DUMMY) * eager
     prefill += ["short"] * bool(cols["short"])
+    if form == MIXED_FORM:
+        prefill = list(MIXED)
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
@@ -4140,6 +4223,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "unfitted": {},
         "decode": {},
     }
+    if form == MIXED_FORM:
+        law["operators"] = options["operators"]
     if routing:
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
     if spread:
@@ -4166,6 +4251,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves.append((None, names + [f"moe_tokens@{k}" for k in wide]))
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"] + pad
+        if form == MIXED_FORM:
+            base = list(EAGER_DECODE)
         solves += [(k, base) for k in rungs]
     for key, names in solves:
         steps = [
@@ -4202,10 +4289,21 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             )
         elif key == "prefill":
             solved = _fit_steps(
-                steps, names, lambda r: r[2], phase=_phase(blend, names)
+                steps,
+                names,
+                lambda r: r[2],
+                phase=_phase(blend, names),
+                drops=form != MIXED_FORM,
+                given=len(GIVEN) if form == MIXED_FORM else 0,
             )
         else:
-            solved = _fit_steps(steps, names, lambda r: r[2])
+            solved = _fit_steps(
+                steps,
+                names,
+                lambda r: r[2],
+                drops=form != MIXED_FORM,
+                given=len(EAGER_GIVEN) if form == MIXED_FORM else 0,
+            )
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
         if key and _key_rung(key) is not None:
@@ -4298,6 +4396,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     "zero": solved["zero"],
                 },
             }
+            if sides:
+                vector["long_context"] = sides[k if k == "prefill" else f"decode {k}"]
             if max(map(len, steps)) > 1:
                 vector["fit"]["all_rows"] = solved["all_rows"]
                 vector["fit"]["passes"] = solved["passes"]
@@ -4305,6 +4405,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["moe_column"] = figures
             carried = [f for f in OPT_IN if f in features]
             carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
+            carried += EAGER_DECODE[1:5] * (form == MIXED_FORM and k != "prefill")
             if carried:
                 vector["fit"]["vif"] = _vif(points, list(features), carried)
             if rowmod_k:
@@ -4781,7 +4882,10 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
                 price = [float(np.dot(c, _counts(vector, routing, *m))) for m in mine]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
-            yield run, name, _band(key, top[0]), top, error
+            band = _band(key, top[0])
+            if form == MIXED_FORM and key == "prefill" and top[1]:
+                band += ", with decode rows"  # else a mixed step's error hides here
+            yield run, name, band, top, error
 
 
 def _row_rungs(rungs, groups=None) -> list:
@@ -4853,7 +4957,8 @@ def _vector_of(s, law: dict) -> str:
     if s.view.prefill:
         return "prefill"
     route = _route(s) if ROUTING in law else None
-    return f"decode {decode_key(s.view.graph_rows, route and route[0])}"
+    rows = len(s.view.decode) if law.get("form") == MIXED_FORM else None
+    return f"decode {decode_key(s.view.graph_rows, route and route[0], rows)}"
 
 
 def _route(s):
