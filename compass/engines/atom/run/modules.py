@@ -96,6 +96,8 @@ module's own per-rank parameter shapes and attributes:
   (upstream PR 3637), and those three, still the block's children, are priced
   as before: the same FLOPs and weight bytes, the input read once, not three
   times.
+- Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
+  the model's) own, priced there; they run in it alone.
 - a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
   GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
@@ -517,6 +519,8 @@ K3_LAYER, K3_MOE = K3 + "model.KimiDecoderLayer", K3 + "model.KimiSparseMoeBlock
 ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
 #: Kimi-K3's merged MoE front, priced as the linears it merges.
 K3_FRONT = K3 + "model.MergedBF16Linears"
+#: Kimi-K3's attention-residual seam, which runs its holder's norms and score.
+K3_SEAM = OPS + "attention_residual.AttnRes"
 #: What a KDA layer runs inside its own kernels: one causal convolution over
 #: `conv_weight`, the q, k and v kernels concatenated, and the in-projection
 #: its beta and forget-gate tails (and GLM-5.3's output gate) fold into after
@@ -560,14 +564,9 @@ MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, then
     those of `drafted`, the model its drafter runs (`drafter`): a block
-    drafter's at its block width, a serial drafter's at its passes.
-
-    An object several names reach in one layer (Kimi-K3's attention-residual
-    norms and projections) is priced once, under the first; one several layers
-    share (a rope) runs, and is priced, in each."""
+    drafter's at its block width, a serial drafter's at its passes."""
     found: list[Module] = []
     seen: set[type] = set()
-    runs: set[tuple] = set()
     replay = _replay(tree)
     reduced = _reduced_after(tree)
 
@@ -578,11 +577,6 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             priced, then = [then], NOTHING
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
-        run = (id(module), layer, draft, passes)
-        if priced and run in runs:
-            return
-        if priced:
-            runs.add(run)
         for p in priced:
             ranks = reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
@@ -1375,7 +1369,7 @@ def _classify(module, name, parent):
     if _is(module, *ACTS):
         down = [c for c in parent.children() if _is(c, ROW)]
         return len(down) == 1 and Module(name, "act", (_in_width(down[0]),)) or None
-    if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT):
+    if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT, K3_SEAM):
         return NOTHING
     if _is(module, GLM_HC, INDEX_CACHE):
         return NOTHING
