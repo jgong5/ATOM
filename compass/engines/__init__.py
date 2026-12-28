@@ -186,7 +186,7 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             )
             # A module each, not `kernels`, which a compiled serve sets to 1.
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
-            return [Module(name, "norm", (w,)) for w in widths] or None
+            return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
             return Module(name, "norm", (width,))
         heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
