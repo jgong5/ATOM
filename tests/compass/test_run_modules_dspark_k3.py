@@ -293,11 +293,11 @@ def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
         ([8192], (), 2176),
         ([8192, 100], (), 2276),
         ([2176], (), 2176),
-        ([8192], (8192,), 2 * 2176),
-        ([8192], (100,), 2176 + 100),
-        ([8192], (4096, 8192), 3 * 2176),
-        ([8192, 4096], (8192, 100), 3 * 2176 + 100),
-        ([2000], (2000,), 2 * 2000),
+        ([8192], ((0, 8192),), 2 * 2176),
+        ([8192], ((0, 100),), 2176 + 100),
+        ([8192], ((0, 4096), (0, 8192)), 3 * 2176),
+        ([4096, 4096], ((0, 4096), (1, 4096)), 4 * 2176),
+        ([2000], ((0, 2000),), 2 * 2000),
     ):
         chunks = tuple(RequestShape(n, 100_000 + n, False) for n in prefills)
         view = BatchView(chunks, produces_output=True, checkpoint_offsets=saves)
@@ -312,10 +312,45 @@ def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
             # they are the step's own.
             "pick_rows": [Work({}, rows * 2 * 7168 * 4, launches=1)]
             * (rows != sum(prefills)),
+            # Each image's slot takes the ring whole first, its int32 tags too.
+            "image_copy": [Work({}, len(saves) * 2 * 2176 * (2 * 2 * 2 * 64 + 4))]
+            * bool(saves),
         }
         for kind, works in kv_pass.items():
             seconds = sum(_module(w, spec) for w in works)
             assert terms[f"draft_kv roofline.{kind}"] == pytest.approx(seconds)
+
+
+def test_a_k3_prefill_runs_kda_again_before_an_image_inside_it(built):
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    roofline = StepRooflineBackend(spec, built)
+
+    def priced(*saves):
+        rows = tuple(RequestShape(n, 100_000 + n, False) for n in (8192, 4096))
+        view = BatchView(rows, produces_output=True, checkpoint_offsets=saves)
+        return {t.name: t.seconds for t in roofline.price(view).terms}
+
+    plain, state = priced(), 12 * 128 * 128 * 4
+    assert not {"roofline.kda_gather", "roofline.image_copy"} & plain.keys()
+    # The image at 4096 of the second request is its end, and of the first is not.
+    for saves, runs in (
+        (((1, 4096),), (8192, 4096)),
+        (((0, 4096),), (8192, 4096, 4096)),
+        (((0, 4096), (0, 8192), (1, 128)), (8192, 4096, 4096, 128)),
+    ):
+        # A token's q, k, v and gate, and beta a head, in bf16; the output too.
+        tokens = sum(runs) * 12 * 2
+        ran = tokens * (5 * 128 + 1) + 12 * 129 * 4 + 2 * len(runs) * state
+        flops = sum(runs) * 12 * (6 * 128 * 128 + 10 * 128 * 32)
+        found = {
+            "kda": Work({"bf16": flops}, ran),
+            "image_copy": Work({}, 2 * len(saves) * (state + 3 * 4608 * 2)),
+        }
+        if len(runs) > 2:  # six launches
+            taken = tokens * (4 * 128 + 1) + len(runs) * state
+            found["kda_gather"] = Work({}, 2 * taken, launches=5)
+        found = {f"roofline.{k}": _module(w, spec) for k, w in found.items()}
+        assert priced(*saves) == pytest.approx({**plain, **found})
 
 
 def test_the_k3_mla_draft_unfused_launches_its_latent_write_apart(

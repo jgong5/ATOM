@@ -357,8 +357,9 @@ class BatchView:
     `logprobs` is the output logprobs the step computes, None where no request
     asks or the caller did not say. The step roofline alone reads it.
     `checkpoint_offsets` is, for each midstep checkpoint the forward writes outside
-    its request's live state slot, the request's tokens the forward runs before it;
-    ``()`` with none or when the caller did not say. The step roofline alone reads it.
+    its request's live state slot, that request's index in `requests` and its tokens
+    the forward runs before it; ``()`` with none or when the caller did not say. The
+    step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -392,7 +393,7 @@ class BatchView:
     graph_tokens: int | None = None
     lm_head_unpadded: bool = False
     logprobs: Logprobs | None = None
-    checkpoint_offsets: tuple[int, ...] = ()
+    checkpoint_offsets: tuple[tuple[int, int], ...] = ()
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
