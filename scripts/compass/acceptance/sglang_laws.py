@@ -135,21 +135,16 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
             raise event
         return event
 
+    def ask(rng: random.Random) -> tuple[list[int], int]:
+        prompt = [rng.randrange(1000, 100000) for _ in range(PROMPT)]
+        return prompt, rng.randint(64, 192)
+
     early: list[tuple] = []
     with open(out, "w") as sink:
         for width, count in LOOPS.items():
             # The draw of the loops SGLang was first timed on, so both ask the same.
             rng = random.Random(f"{seed}/{width}:{count}:64:192:{PROMPT}")
-            todo = [
-                [
-                    (
-                        [rng.randrange(1000, 100000) for _ in range(PROMPT)],
-                        rng.randint(64, 192),
-                    )
-                    for _ in range(count)
-                ]
-                for _ in range(width)
-            ]
+            todo = [[ask(rng) for _ in range(count)] for _ in range(width)]
             if run:
                 idle = clock.now + 2
                 while clock.now < idle:
@@ -170,12 +165,8 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
                     told.pop("connection").close()
                     first, last = told.pop("first"), told.pop("last")
                     told |= {"ttft": first - told["from"], "decode": last - first}
-                    row = {
-                        "streams": width,
-                        "stream": stream,
-                        "left": len(todo[stream]),
-                    }
-                    sink.write(json.dumps(row | told) + "\n")
+                    told |= {"streams": width, "left": len(todo[stream])}
+                    sink.write(json.dumps({"stream": stream} | told) + "\n")
                     if todo[stream]:
                         live[stream] = send(stream, *todo[stream].pop(0))
     if run:
@@ -186,6 +177,11 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
 
 def _spread(rng: random.Random, low: int, high: int) -> int:
     return round(low * (high / low) ** rng.random())
+
+
+def _short(rng: random.Random, cuts: list[int], top: int) -> int:
+    """One of a slot's `cuts` up to `top`, or its least."""
+    return rng.choice([c for c in cuts if c <= top] or cuts[:1])
 
 
 def _cuts(rng: random.Random) -> list[list[int]]:
@@ -206,15 +202,11 @@ def _contexts(rng: random.Random, cuts: list, count: int) -> list[tuple[int, int
     """
     if rng.random() < 0.2:
         held = {c: [s for s, all in enumerate(cuts) if c in all] for c in SHARED}
-        tokens = rng.choice(
-            [c for c, slots in held.items() if len(slots) >= count][-2:]
-        )
+        enough = [c for c, slots in held.items() if len(slots) >= count]
+        tokens = rng.choice(enough[-2:])
         return [(slot, tokens) for slot in rng.sample(held[tokens], count)]
-    top, out = _spread(rng, 100, SLOTS[-1]), []
-    for slot in rng.sample(range(len(SLOTS)), count):
-        out.append(
-            (slot, rng.choice([c for c in cuts[slot] if c <= top] or cuts[slot][:1]))
-        )
+    top, slots = _spread(rng, 100, SLOTS[-1]), rng.sample(range(len(SLOTS)), count)
+    out = [(slot, _short(rng, cuts[slot], top)) for slot in slots]
     longs = rng.sample(range(LONG), rng.randint(0, min(4, count)))
     first = rng.choice((0, (count - len(longs)) // 2, count - len(longs)))
     places = range(first, first + len(longs))
@@ -234,22 +226,12 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
         rows = [(*row, 1) for row in _contexts(rng, cuts, count)]
         calls.append(([], rows, rng.randint(4, 9)))
     # Wider graphs, and past the widest: eager. Rows share a slot.
-    for low, high, answers, batches in (
-        (35, 512, (4, 9), 14),
-        (513, 600, (12, 23), 16),
-    ):
+    wide = (35, 512, (4, 9), 14), (513, 600, (12, 23), 16)
+    for low, high, answers, batches in wide:
         for _ in range(batches):
-            top, rows = _spread(rng, 200, 6000), []
-            for slot in rng.choices(range(len(SLOTS)), k=rng.randint(low, high)):
-                rows.append(
-                    (
-                        slot,
-                        rng.choice(
-                            [c for c in cuts[slot] if c <= top] or cuts[slot][:1]
-                        ),
-                        1,
-                    )
-                )
+            top = _spread(rng, 200, 6000)
+            slots = rng.choices(range(len(SLOTS)), k=rng.randint(low, high))
+            rows = [(slot, _short(rng, cuts[slot], top), 1) for slot in slots]
             calls.append(([], rows, rng.randint(*answers)))
     for i in range(216):
         count = rng.choice((1, 1, 2, 3, 4, 6, 8, 12, 16, 24))
@@ -260,9 +242,8 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
         elif i % 6 == 2:  # of one length
             new = [_spread(rng, 1, CHUNK // count)] * count
         else:
-            total, parts = _spread(rng, count, CHUNK), [
-                rng.random() ** 2 for _ in range(count)
-            ]
+            total = _spread(rng, count, CHUNK)
+            parts = [rng.random() ** 2 for _ in range(count)]
             new = [max(1, int(total * part / sum(parts))) for part in parts]
         slots = rng.sample(range(len(SLOTS)), len(new))
         rows = [(s, rng.choice((0, *cuts[s])), n) for s, n in zip(slots, new)]
@@ -270,12 +251,6 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
         calls.append(([(*row, 1) for row in beside], rows, rng.randint(1, 4)))
     rng.shuffle(calls)
     return cuts, calls
-
-
-def _depth(ends: list[int], cached: int) -> int:
-    """The nodes of the prefix tree on the path of a request that ends one, past
-    `cached` tokens of a slot whose own nodes end at `ends`."""
-    return 1 + sum(end <= cached for end in ends)
 
 
 def drive(url: str, log: str) -> None:
@@ -288,17 +263,18 @@ def drive(url: str, log: str) -> None:
         asked = {"max_new_tokens": tokens, "temperature": 0, "ignore_eos": True}
         body = json.dumps({"input_ids": prompts, "sampling_params": asked}).encode()
         kind = {"Content-Type": "application/json"}
-        with urllib.request.urlopen(
-            urllib.request.Request(f"{url}/generate", body, kind)
-        ) as f:
-            answers = json.load(f)
+        asked = urllib.request.Request(f"{url}/generate", body, kind)
+        with urllib.request.urlopen(asked) as answered:
+            answers = json.load(answered)
         got = [answer["meta_info"]["completion_tokens"] for answer in answers]
         if got != [tokens] * len(prompts):
             raise ValueError(f"an answer is not of {tokens} tokens")
 
     cuts, calls = _calls(rng)
+    # A request's own node, and its slot's that end within its cached tokens.
+    ends = [{*own, *range(CHUNK, size, CHUNK)} for own, size in zip(cuts, SLOTS)]
     depths = [
-        _depth(sorted({*cuts[slot], *range(CHUNK, SLOTS[slot], CHUNK)}), cached)
+        1 + sum(end <= cached for end in ends[slot])
         for beside, rows, _ in calls
         for slot, cached, _ in (*beside, *rows)
     ]
@@ -307,29 +283,27 @@ def drive(url: str, log: str) -> None:
         def done(what: str) -> None:
             sink.write(f"{time.time() - began:.0f} s: {what}\n")
 
-        done(
-            f"prefix tree nodes a request: median {median(depths):.0f}, most {max(depths)}"
-        )
+        done(f"prefix tree nodes: median {median(depths):.0f}, most {max(depths)}")
         slots = [draw(size) for size in SLOTS]
+
+        def drawn(rows: list) -> list[list[int]]:
+            return [slots[slot][:cached] + draw(new) for slot, cached, new in rows]
+
         for slot in slots:
             send([slot], 1)
         done(f"{len(slots)} cached prompts")
         for beside, rows, tokens in calls:
-            prompts = [slots[slot][:cached] + draw(new) for slot, cached, new in rows]
+            prompts = drawn(rows)
             if beside:
-                held = [
-                    slots[slot][:cached] + draw(new) for slot, cached, new in beside
-                ]
-                running = pool.submit(send, held, 60)
+                running = pool.submit(send, drawn(beside), 60)
                 time.sleep(rng.uniform(0.2, 0.7))
             send(prompts, tokens)
             if beside:
                 running.result()
             if rng.random() < 0.15:  # the next finds a server that was idle for long
                 time.sleep(0.5)
-            done(
-                f"{len(beside)} beside {len(rows)} rows, {sum(n for *_, n in rows)} new tokens"
-            )
+            new = sum(new for *_, new in rows)
+            done(f"{len(beside)} beside {len(rows)} rows, {new} new tokens")
 
 
 def _law(laws: str, speeds: list | None = None):
@@ -344,10 +318,9 @@ def _law(laws: str, speeds: list | None = None):
     price = StepLinearBackend(StepLinearLaw(law)).price
 
     def priced(step: dict) -> float | None:
+        batch = BatchView(step["requests"], graph_rows=step["graph_rows"])
         try:
-            return price(
-                BatchView(step["requests"], graph_rows=step["graph_rows"])
-            ).seconds
+            return price(batch).seconds
         except CostRefused:
             return None
 
@@ -439,13 +412,9 @@ def streams(file: str | Path) -> dict[str, dict]:
     found: dict[str, dict] = {}
     for line in Path(file).read_text().splitlines():
         r = json.loads(line)
-        load, key = f"{r['streams']} streams", (
-            r["stream"],
-            -r["left"],
-            r["inputs"],
-            r["outputs"],
-        )
-        found.setdefault(load, {})[key] = {k: r[k] for k in ("from", "ttft", "decode")}
+        key = r["stream"], -r["left"], r["inputs"], r["outputs"]
+        told = {k: r[k] for k in ("from", "ttft", "decode")}
+        found.setdefault(f"{r['streams']} streams", {})[key] = told
     return found
 
 
@@ -561,25 +530,22 @@ def split(sim: str, stamped: str, laws: str) -> None:
         step["late"], step["lost"] = (
             max(0, min(step["blocked_s"], step["launch_end"] - at)) for at in ready
         )
-        step["idle"] = (
-            _kind(step) == "graph_decode" and step["before"] < step["launched"]
-        )
-    print(
-        f"{len(steps)} steps of the stamped serve, {refused} of which the step law refuses: they keep their own seconds"
-    )
+        idle = step["before"] < step["launched"] and _kind(step) == "graph_decode"
+        step["D but idle"] = step["took" if idle else "D"]
+        step["D at speeds"] = other(step) or step["D"]
+    print(f"{len(steps)} steps; the {refused} the step law refuses keep their seconds")
     replays = {
         "itself": ("took", "real"),
         "step law": ("D", "real"),
-        "but idle": (lambda s: s["took" if s["idle"] else "D"], "real"),
+        "but idle": ("D but idle", "real"),
         "host law": ("D", "law waiting"),
         "no wait": ("D", "law"),
-        "speeds": (lambda s: other(s) or s["D"], "law"),
+        "speeds": ("D at speeds", "law"),
     }
     real = [step["handed"] for step in steps]
-    moved = {}
-    for name, (device, segments) in replays.items():
-        device = device if callable(device) else itemgetter(device)
-        moved[name] = _replay(steps, device, itemgetter(segments))
+    moved = {
+        name: _replay(steps, *map(itemgetter, taken)) for name, taken in replays.items()
+    }
     rows = serve_record._lines(record / "host.jsonl")
     clock = median(row["time"] - row["at"] for row in rows)
 
@@ -597,11 +563,8 @@ def split(sim: str, stamped: str, laws: str) -> None:
             out[key] = {"from": began, "ttft": first - began, "decode": ended - first}
         return out
 
-    pool = int(
-        re.findall(r"max_total_num_tokens=(\d+)", (record / "server.log").read_text())[
-            0
-        ]
-    )
+    said = (record / "server.log").read_text()
+    pool = int(re.search(r"max_total_num_tokens=(\d+)", said)[1])
     ours, theirs = (_loads(Path(run)) for run in (sim, stamped))
     for name, ran in theirs.items():
         asked = ours[name]
@@ -641,14 +604,11 @@ def split(sim: str, stamped: str, laws: str) -> None:
         slots = sum(r.query_tokens for s in mine for r in s["requests"])
         print(f"cache slots taken: {slots}, {slots / pool:.2f} of the pool's {pool}")
         if name == "conversation":
-            print(
-                "prefix tree nodes a request: median {:.0f}, most {}".format(
-                    *_path(ran, mine, clock)
-                )
-            )
+            depths = _path(ran, mine, clock)
+            print(f"prefix tree nodes: {depths}")
 
 
-def _path(ran: dict, steps: list[dict], clock: float) -> tuple[float, int]:
+def _path(ran: dict, steps: list[dict], clock: float) -> str:
     """The nodes of the prefix tree on the path of each request of the conversation
     `ran`, one after another on one branch: their median and most."""
     ends, depths = set(), []
@@ -659,10 +619,9 @@ def _path(ran: dict, steps: list[dict], clock: float) -> tuple[float, int]:
         ends = {end for end in ends if end < cached} | {cached, inputs + outputs} - {0}
         ends |= {*range(cached + CHUNK, inputs, CHUNK)}
         depths.append(len(ends))
-    return median(depths), max(depths)
+    return f"median {median(depths):.0f}, most {max(depths)}"
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (loops, drive, ones, tokenizer, state, split)}[sys.argv[1]](
-        *sys.argv[2:]
-    )
+    parts = {f.__name__: f for f in (loops, drive, ones, tokenizer, state, split)}
+    parts[sys.argv[1]](*sys.argv[2:])
