@@ -349,9 +349,9 @@ class Runner(model_runner.ModelRunner):
         self.attn_backend = None
 
     def _backend(self, modules):
-        # As eager, compiled or not, so that each module costs the kernels it counts.
+        # `fuses` stays off, compiled or not: the walk counts what a compiled step fuses.
         hidden = self.model_config.hidden_size
-        d = Deployment(machine=self.machine, modules=modules, hidden=hidden, eager=True)
+        d = Deployment(machine=self.machine, modules=modules, hidden=hidden)
         return build_backend(self.run, d)
 
     def load_model(self):

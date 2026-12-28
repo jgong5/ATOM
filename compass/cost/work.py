@@ -381,7 +381,7 @@ class Module:
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
     `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
-    `kernels` counts those an eager step launches in turn, each a launch floor.
+    `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
     decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
