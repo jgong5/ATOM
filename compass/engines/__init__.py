@@ -77,8 +77,12 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     return rt
 
 
-#: What starts the names of the variables HIP and HSA read.
-FAMILIES = "HIP|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+#: What starts the names of the HIP and HSA variables a start is checked for; two are
+#: whole names.
+FAMILIES = (
+    "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+    "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)"
+)
 #: What both engines' own starts set of them.
 HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
 #: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
