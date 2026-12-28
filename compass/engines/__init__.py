@@ -3,14 +3,17 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Each engine's adapter: `compass.engines.<engine>`, whose `ADAPTER` is an
 `EngineAdapter`; the start of an LP's runtime, which every adapter calls; and
-the walk the vLLM and SGLang walkers share."""
+the walk and the check of the environment that vLLM's and SGLang's share."""
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
+import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -72,6 +75,59 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     rt = (cls or clock.LPRuntime)(lp, table, reach(lp, run["clock_endpoint"], member))
     clock.install(rt)
     return rt
+
+
+#: What starts the names of the HIP and HSA variables a start is checked for; two are
+#: whole names.
+FAMILIES = (
+    "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+    "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)"
+)
+#: What both engines' own starts set of them.
+HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+#: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
+IDLE_ENV = """
+    # The chips AITER builds for, and the cards a process takes.
+    GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+    # Where ROCm is installed.
+    HIP_PATH
+    # Logs and dumps.
+    AMD_LOG_* GPU_DUMP_* GPU_PRINT_CHILD_KERNEL DEBUG_HIP_GRAPH_DOT_PRINT HSA_COREDUMP_*
+    HSA_DISABLE_COREDUMP_ON_EXCEPTION HSA_ENABLE_VM_FAULT_MESSAGE HSA_IMAGE_PRINT_SRD
+    HSA_ENABLE_QUEUE_FAULT_MESSAGE HSA_TOOLS_REPORT_*
+"""
+
+
+def environment(
+    image: Mapping, idle=IDLE_ENV, families=FAMILIES, registry=()
+) -> dict[str, str | None]:
+    """The variables that may move a step's kernels, or the memory held before the
+    pool is sized, off what an engine's ROCm `image` sets -> the value to start with,
+    None for unset; `idle` lists those that move neither, `registry` holds SGLang's."""
+    moved = {}
+    idle = re.sub("#.*", "", idle).split()
+    for name in sorted(image.keys() | os.environ):
+        if name in registry:
+            field = registry[name]
+            off = field.get() != (name in image or field._resolve_default())
+        elif name in image:
+            off = os.environ.get(name) != image[name]
+        else:
+            family = re.match(f"({families})_", name)
+            off = family and os.environ[name] != HELD.get(name)
+        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
+            moved[name] = (HELD | image).get(name)
+    return moved
+
+
+def refuse_environment(engine: str, moved: Mapping[str, str | None]) -> None:
+    """Raise if any variable is `moved`, with what to start `engine` with."""
+    if moved:
+        start = (f"{n} unset" if v is None else f"{n}={v}" for n, v in moved.items())
+        raise ValueError(
+            f"{', '.join(moved)}: not as {engine}'s ROCm image has it, and a run's "
+            f"kernels and memory are the image's: start {engine} with {', '.join(start)}"
+        )
 
 
 #: Weight and KV formats a module is priced at, by the torch dtype's name.
@@ -144,9 +200,10 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
         elif m is DESCEND:
             for child, sub in module.named_children():
                 visit(sub, f"{name}.{child}" if name else child, module)
-        elif m is None and (cls := type(module).__name__) not in seen:
+        elif m is not NOTHING and (cls := type(module).__name__) not in seen:
             seen.add(cls)
-            found.append(Module(f"{cls} at {name or 'the root'}", UNCLASSIFIED))
+            why = m or ""
+            found.append(Module(f"{cls} at {name or 'the root'}{why}", UNCLASSIFIED))
 
     visit(tree, "", None)
     return found
@@ -164,7 +221,8 @@ def _fmt(dtype) -> str | None:
 
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
-    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified."""
+    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified,
+    or why it is, as its `Module`'s name ends."""
     from compass.cost.work import Module
 
     weight = getattr(module, "weight", None)
@@ -237,8 +295,8 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         return None
     # An attention for each time a forward runs the layer (HRM's): its linears run as often.
     lists = ([_is(a, types.attention) for a in c.children()] for c in module.children())
-    if linear and any(sum(attentions) > 1 for attentions in lists):
-        return None
+    if linear and (runs := max(map(sum, lists))) > 1:
+        return f", which a forward runs {runs} times"
     if _is(module, *types.refused):
         return None
     return DESCEND if next(module.children(), None) is not None else None

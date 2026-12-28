@@ -264,8 +264,8 @@ the hyper-connections, which are priced whole:
 Above TP 1, where ATOM shards a large forward's tokens over the ranks
 (`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are unclassified
 (#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
-program a layer (`atom/models/qwen38/mono/`); the roofline still prices them
-module by module.
+program a layer (`atom/models/qwen38/mono/`), the drafter's too, and so the
+roofline prices them (`mono_plan.mono_layers`).
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
@@ -343,7 +343,8 @@ MiniMax-M3's rotation makes that write, and its projection runs whole, or, where
 ATOM joins its layers' K and V rows (`_context_kv_weight`), once over them all, as
 does the one launch that then norms, rotates and writes them. A draft that keeps
 its window in a ring (`window_ring`, Kimi-K3.1's) runs that pass on the last rows
-of a request the ring holds (`Module.most`).
+of a request the ring holds (`Module.most`), picked out of each tap first
+(`pick_rows`).
 Its block (`block_backbone`, `head_and_sample`):
 the block's tokens through the target's embedding, each layer as a decoder
 layer runs it, its attention over the block and the context before it (the
@@ -396,7 +397,7 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
-from compass.engines.atom.run.mono_plan import _draft_kv_fp8, k3_kernels
+from compass.engines.atom.run.mono_plan import _draft_kv_fp8, k3_kernels, mono_layers
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -642,7 +643,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if any(_is(m, K3_LAYER) for m in tree.modules()):
         found[:] = k3_kernels(tree, found) + _k3_taps(drafted, found)
     if drafted is None:
-        return found
+        return mono_layers(tree, drafted, found)
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
@@ -685,7 +686,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         head = m.passes and m.kind == "lm_head" and m.ranks == 1  # at TP 1
         if shards and head and not m.dims[0] % shards[0]:
             found[i] = dataclasses.replace(m, dims=m.dims + shards)
-    return found
+    return mono_layers(tree, drafted, found)
 
 
 def _draft_rows(width: int) -> int:
@@ -985,6 +986,10 @@ def _draft(module, name, width: int):
     found = [Module(f"{name}.markov", "markov", markov)]
     ring = getattr(module, "window_ring", None)
     window = ring.window if ring else int(getattr(module, "sliding_window", 0) or 0)
+    if ring:
+        row = module.fc.weight.shape[1]
+        taps = {"kernels": row // module.hidden_size, "draft": CONTEXT}
+        found.append(Module(f"{name}.taps", "pick_rows", (row, row), **taps))
     joined = getattr(module, "_context_kv_weight", lambda: None)()
     drafted = get_current_atom_config().speculative_config.draft_kv_dtype
     for i, layer in enumerate(module.layers):
@@ -1896,15 +1901,28 @@ def _mla(impl, name, kv, dsa=False):
 
 def _fp8_products(impl, name: str) -> dict:
     """The formats a dense impl's prefills and decodes multiply in over an fp8 cache:
-    unified attention casts it to Q's bf16. ponytail: on a gfx1250 FlyDSL's decode,
-    not read there, takes some of its calls; they are counted in bf16."""
+    unified attention casts it to Q's bf16, but for the calls it hands FlyDSL's decode
+    on a gfx1250 (`_flydsl_takes_decode`), which casts Q to fp8."""
     from atom.config import get_current_atom_config
 
-    spec = get_current_atom_config().speculative_config
+    config = get_current_atom_config()
+
+    def fp8(n):
+        if impl._dispatch_decode(n) != impl.paged_attention_unified:
+            return True
+        kv = (1, impl.num_kv_heads, impl.head_dim // 16, config.kv_cache_block_size, 16)
+        kv = torch.empty(kv, dtype=torch.float8_e4m3fn, device="meta")
+        q = (n, impl.num_heads, impl.head_dim)
+        q = torch.empty(q, dtype=torch.bfloat16, device="meta")
+        # FlyDSL declines a query its block table cannot hold: a block a token is enough.
+        ids = torch.empty(1, n, dtype=torch.int32, device="meta")
+        step = NS(context_lens=ids[0, :1], block_tables=ids, max_seqlen_q=n)
+        return impl._flydsl_takes_decode(q, kv, kv, step)
+
+    spec = config.speculative_config
     lengths = [1 + (spec.num_speculative_tokens if spec else 0)]
     lengths += [1] if "drafter" in name else []
-    unified = impl.paged_attention_unified
-    decodes = [impl._dispatch_decode(n) != unified for n in lengths]
+    decodes = [fp8(n) for n in lengths]
     q = torch.empty(0, impl.head_dim, device="meta")
     step = NS(context=NS(is_prefill=True), attn_metadata=None)
     prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention

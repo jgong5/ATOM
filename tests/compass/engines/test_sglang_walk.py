@@ -74,6 +74,12 @@ def _group(n: int):
     return NS(world_size=n)
 
 
+def _method(blocks=None, name="fp8.Fp8LinearMethod"):
+    method = _cls("sglang.srt.layers.quantization." + name, object)()
+    method.weight_block_size = blocks
+    return method
+
+
 def _layer() -> nn.Module:
     """Qwen3's decoder layer, its children in the order SGLang builds them."""
     attn = _with(Qwen3Attention, num_heads=HEADS, num_kv_heads=KV_HEADS)
@@ -334,6 +340,15 @@ def test_a_lora_adapter_no_linear_holds_is_unclassified(layer):
     assert odd == [f"{layer}WithLoRA at {at}"]
 
 
+def test_a_lightning_layer_of_minicpm_is_unclassified():
+    layer = _layer()
+    for name, refused in ("MiniCPMAttention", 0), ("MiniCPMLightningMixer", 1):
+        layer.self_attn.__class__ = _cls(f"sglang.srt.models.minicpm.{name}")
+        walked = walk.walk(layer, torch.bfloat16)
+        odd = [m.name for m in walked if m.kind == UNCLASSIFIED]
+        assert odd == [f"{name} at self_attn"] * refused
+
+
 def test_a_norm_as_wide_as_the_groups_projection_gathers_it_first():
     # OLMo2's at TP2: the rank holds half the heads.
     layer = _layer()
@@ -411,7 +426,8 @@ def test_a_layer_run_several_times_a_forward_is_unclassified():
     assert UNCLASSIFIED not in [m.kind for m in plain]  # a single run
     attn.attn["1"] = _layer().self_attn.attn
     odd = [m for m in walk.walk(layer, torch.bfloat16) if m.kind == UNCLASSIFIED]
-    assert odd == [Module("HrmTextAttention at self_attn", UNCLASSIFIED)]
+    why = "HrmTextAttention at self_attn, which a forward runs 2 times"
+    assert odd == [Module(why, UNCLASSIFIED)]
 
 
 def test_unmatched_leaves_of_equally_named_classes_are_one_module():
@@ -937,6 +953,7 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
     ):
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(24, columns)
+            linear.quant_method = _method([128, 128] if columns > 1 else None)
         found = walk.walk(layer, torch.float8_e4m3fn, True, (prefill, "triton"), gfx95)
         # The kernels ahead of DeepSeek's layers quantize in a decode SGLang compiles too.
         assert layer is qwen or walk.compiled(found, 8) == found
@@ -986,10 +1003,12 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
     for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
         linear.to(torch.float8_e4m3fn).weight_scale = torch.empty(scale)
         linear.tp_group = _group(ranks)
+        linear.quant_method = _method([128, 128] if len(scale) > 1 else None)
     step = project.batch_view(_decode(*[1024] * rows))
 
-    def launched(gfx95, view=step, compiled=False):
-        found = walk.walk(layer, torch.bfloat16, gfx95=gfx95)
+    def launched(gfx95, view=step, compiled=False, prefill="triton"):
+        backends = prefill, "triton"
+        found = walk.walk(layer, torch.bfloat16, backends=backends, gfx95=gfx95)
         found = walk.compiled(found, rows) if compiled else found
         linears = [m for m in found if m.kind == "gemm"]
         return tuple(_work(m, view, rows, 0).launches for m in linears)
@@ -997,13 +1016,25 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
     assert launched(True) == launches
     # A decode SGLang compiles launches none of the kernels that quantize for a linear.
     assert launched(True, compiled=True) == (1, 1, 1, 1)
-    # An MI308X's decode, and any prefill, quantizes each input in a launch of its own.
-    prefill = project.batch_view(_extend([_req("a")], [0], [rows]))
-    assert launched(False) == launched(True, prefill) == (1, 1, 1, 1)
+    # An MI308X's decode quantizes each input in a launch of its own.
+    assert launched(False) == (1, 1, 1, 1)
+    # So does a prefill, but of `o_proj`'s where its product quantizes as it multiplies.
+    # `--enable-deterministic-inference`, "unified" here, leaves a decode that one alone.
+    for cached in (0, 1024):
+        prefill = project.batch_view(_extend([_req("a")], [cached], [rows]))
+        assert launched(True, prefill) == (1, launches[1], 1, 1)
+    assert launched(True, prefill="unified") == (1, launches[1], 1, 1)
     # Nor does another kernel for a product with a bias, or at a scale of the checkpoint's.
     layer.self_attn.o_proj.bias = torch.empty(HIDDEN)
     layer.mlp.down_proj.input_scale = torch.empty(1)
     assert launched(True)[1::2] == (1, launches[3] if len(scale) > 1 else 1)
+    # Nor for weights of another quantization method, or in MXFP8's blocks.
+    layer.self_attn.o_proj.bias = layer.mlp.down_proj.input_scale = None
+    other = "compressed_tensors.compressed_tensors.CompressedTensorsLinearMethod"
+    for method in _method([128, 128], other), _method([1, 32]):
+        for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
+            linear.quant_method = method
+        assert launched(True) == (1, 1, 1, 1)
 
 
 @pytest.mark.parametrize(

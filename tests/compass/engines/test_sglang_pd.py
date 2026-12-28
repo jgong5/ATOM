@@ -1108,6 +1108,9 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
         ("ROC_GLOBAL_CU_MASK", "0x1"),
         ("DEBUG_CLR_MAX_BATCH_SIZE", "1"),
         ("DEBUG_HIP_GRAPH_BATCH_SIZE", "1"),
+        ("DISABLE_DEFERRED_ALLOC", "1"),
+        ("REMOTE_ALLOC", "1"),
+        ("HIPRTC_COMPILE_OPTIONS_APPEND", "-O1"),
     ],
 )
 def test_a_variable_off_the_image_s_is_refused_by_name(
@@ -1126,13 +1129,19 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
         "HIP_PATH": "/opt/rocm",
         "HIP_VISIBLE_DEVICES": "0",
         "AMD_LOG_LEVEL": "0",
+        # Of no family: `GPU` ends at its underscore.
+        "GPUS": "0",
+        "ROCR_VISIBLE_DEVICES": "0",
+        "CUDA_VISIBLE_DEVICES": "0",
     }.items():
         monkeypatch.setenv(*allowed)
     _publish(registered)
     monkeypatch.delenv(name, raising=False)
     if value is not None:
         monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match=f"^{name}: not as"):
+    start = {"GPU_PINNED_MIN_XFER_SIZE": "=4194304"} | dict.fromkeys(IMAGE_ON, "=1")
+    start = f"start SGLang with {name}{start.get(name, ' unset')}$"
+    with pytest.raises(ValueError, match=f"^{name}: not as .*{start}"):
         _publish(registered)
 
 

@@ -106,7 +106,9 @@ each setting the memory readings' key does and, on a run priced by the step roof
 name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
-switch kernels.
+switch kernels, and each HIP or HSA variable that is not as vLLM's ROCm image has it, as
+`HIP_LAUNCH_BLOCKING=1`: only the names `FAMILIES` of `compass/engines/__init__.py` covers
+are checked, but for those its `IDLE_ENV` lists.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
@@ -320,17 +322,20 @@ A setting a later vLLM adds is refused until it is listed. With
 loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
-refused by that name for a start without it.
-`IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
-A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
+off its default, and each HIP or HSA one off the image's value whose name `FAMILIES` of
+`compass/engines/__init__.py` covers, so readings taken with one, `VLLM_ROCM_USE_AITER=1`
+for example, are refused by that name for a start without it. `IDLE_ENV` of `memory.py`
+lists vLLM's that leave the profile alone, each with its reason, and `IDLE_ENV` of
+`compass/engines/__init__.py` lists HIP's and HSA's.
+A variable neither lists is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
 holds on the device, or chooses RCCL's connections, set in the environment or in a
 configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
 is checked. RCCL's are stated only of an engine that connects ranks: not at TP1, `-dp 2`
 of a dense model included. Take again any readings taken with one of `SIZING` set that
 their key does not name, as keys did not at first, and those of one rank whose key names
-one of RCCL's.
+one of RCCL's. Take again, too, any readings taken with a variable of HIP or HSA off the
+image's value that a key states and theirs does not name, as keys did not at first.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,

@@ -245,9 +245,10 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
 
 
 def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_path):
-    # Its taps: the embedding, which has no mixture, and layer 0, whose mixture is
-    # layer 1's, a KDA one: that seam runs in its K1, the tap in no mono kernel.
-    tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0]}
+    # Its taps: the embedding, which has no mixture, and layers 0 and 1, whose
+    # mixtures are the next layers': layer 1's seam runs in its K1, its tap in no
+    # mono kernel.
+    tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0, 1]}
     modules = _walked(tmp_path, {**GQA, "dflash_config": tapped}, (1, 2), "1")
     taps = [m for m in modules if m.name.endswith(", tapped")]
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
@@ -259,13 +260,14 @@ def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_p
     seam = [m.mono for m in modules if m.mono and ".1.self_attention_res_" in m.name]
     assert [mono[0][1] for mono in seam] == ["mono_k1.1"] * 2
     assert [(m.kind, m.dims, m.layer, m.mono) for m in taps] == [
-        ("norm", (7168,), 0, ()),
-        ("gemm", (1, 7168), 0, ()),
+        (kind, dims, layer, ())
+        for layer in (0, 1)
+        for kind, dims in (("norm", (7168,)), ("gemm", (1, 7168)))
     ]
     assert seconds(modules) - seconds([m for m in modules if m not in taps]) == (
         pytest.approx(
-            _module(Work({}, elementwise(8 * 7168).bytes), spec)
-            + _module(gemm(8, 1, 7168), spec)
+            2 * _module(Work({}, elementwise(8 * 7168).bytes), spec)
+            + 2 * _module(gemm(8, 1, 7168), spec)
         )
     )
     # The MLA draft and Kimi-K3.1's (`KimiK3DSparkGQASWA`) read the running prefix.
@@ -282,18 +284,34 @@ def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
 
     assert not [m.name for m in modules if m.kind == "unclassified"]
     assert _counted(modules, 7)["block_attention", (8, 64, 2048, 2), "fp8", 1] == 2
+    assert [m.kernels for m in modules if m.kind == "pick_rows"] == [2]  # a tap each
     # The ring: the window of 2048, two drafts of 7 past the anchor and a read
     # page of 64 in slack, in whole pages, is 34 pages. A request's rows before
-    # its last 2176 are not written.
-    for prefills, rows in ([8192], 2176), ([8192, 100], 2276), ([2176], 2176):
+    # its last 2176 are not written; a checkpoint n tokens into its forward is
+    # written the last 2176 of those n again.
+    for prefills, saves, rows in (
+        ([8192], (), 2176),
+        ([8192, 100], (), 2276),
+        ([2176], (), 2176),
+        ([8192], (8192,), 2 * 2176),
+        ([8192], (100,), 2176 + 100),
+        ([8192], (4096, 8192), 3 * 2176),
+        ([8192, 4096], (8192, 100), 3 * 2176 + 100),
+        ([2000], (2000,), 2 * 2000),
+    ):
         chunks = tuple(RequestShape(n, 100_000 + n, False) for n in prefills)
-        cost = roofline.price(BatchView(chunks, produces_output=True))
+        view = BatchView(chunks, produces_output=True, checkpoint_offsets=saves)
+        cost = roofline.price(view)
         terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
         kv_pass = {
             "gemm": [gemm(rows, 7168, 14336)] + [gemm(rows, 256, 7168)] * 2,
             "norm": [Work({}, elementwise(rows * w).bytes) for w in (7168, 64, 64)],
             "rotary": [Work({}, elementwise(rows * 64).bytes)] * 2,
             "kv_write": [Work({}, rows * 2 * 2 * 64 * 3)] * 2,
+            # Those rows are copied out of each of the two taps in bf16, unless
+            # they are the step's own.
+            "pick_rows": [Work({}, rows * 2 * 7168 * 4, launches=1)]
+            * (rows != sum(prefills)),
         }
         for kind, works in kv_pass.items():
             seconds = sum(_module(w, spec) for w in works)

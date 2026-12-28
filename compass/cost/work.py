@@ -329,7 +329,8 @@ class Module:
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
     token reads, elements a token writes), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pcp_gather` (bytes a row),
+    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pick_rows` (as
+    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -380,9 +381,9 @@ class Module:
     `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, or a
     V4.1 one its query, else 0.
     `kernels` counts those an eager step launches in turn, each a launch floor.
-    `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
-    does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
-    not import; `parts` holds the modules one such kernel runs.
+    `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
+    does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
+    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
@@ -428,6 +429,7 @@ class Module:
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
     mono: tuple[tuple[int, str], ...] = ()
+    steps: tuple[tuple[int, int], ...] = ()
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
@@ -514,7 +516,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "window_write":
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
-    if m.kind == "launch":
+    if m.kind in ("launch", "pick_rows"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
@@ -905,7 +907,8 @@ def _attention(m: Module, view: BatchView) -> Work:
     `backends` is bf16: its last on a decode of one token a request, as a serial
     drafter's later passes run. Triton's for a batch with a prefill reads the new
     tokens' K and V in bf16, not from the cache, as a latent attention's does.
-    ponytail: aiter's kernels on a gfx1250 were not read, and are counted in bf16."""
+    On a gfx1250 SGLang's aiter backend runs unified attention alone, which multiplies
+    in Q's format: bf16 on a prefill, fp8 on a decode."""
     heads, kv_heads, dim = m.dims[:3]
     rows = view.requests
     q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
@@ -914,7 +917,7 @@ def _attention(m: Module, view: BatchView) -> Work:
     work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
     if len(m.dims) > 3:
         work = _windowed_attention(m, rows)
-    if ACT in (m.act, backend) or m.upcast and backend == "aiter":
+    if ACT in (m.act, backend) or m.upcast and backend == "aiter" and view.prefill:
         return work
     [total] = work.flops_by_format.values()
     if backend != "triton" or not view.prefill:

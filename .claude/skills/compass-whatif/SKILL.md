@@ -1,6 +1,6 @@
 ---
 name: compass-whatif
-description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions: no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch. Use when asked what-if, what if, which settings matter, tier, unpriced, re-key, recalibrate, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 路由策略对比, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question on a few named settings.
+description: "Route 6 of the `compass` skill, a what-if: load `compass` first, which sends one here. Plans, runs and reads 'what if this ATOM deployment changed setting X' - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions (--host-skip, --host-additive, --kv-blocks-factor, --device-time-factor): no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch."
 ---
 
 # compass-whatif
@@ -12,8 +12,9 @@ it at all (`reference/coverage.md`), and how to read a what-if delta. Commands s
 [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md) for one server,
 [PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md) for P/D by hand,
 [ADVICE.md](../../../scripts/compass/ADVICE.md) with the [`compass-advice`](../compass-advice/SKILL.md) skill
-for a search. The entry skill [`compass`](../compass/SKILL.md) asks which backend prices the steps: ask that
-first if the user has not chosen. Where this skill, a guide and the code disagree, the code wins: say so to
+for a search. The entry skill [`compass`](../compass/SKILL.md) sends a what-if here. If you did not come from it,
+load it first: it asks which backend prices the steps, reads what past tasks taught, and writes down what
+this one does. Where this skill, a guide and the code disagree, the code wins: say so to
 the user.
 
 ## What a what-if rests on
@@ -168,7 +169,8 @@ line of `gpool status` names (gpu-pool rule 15).
 1. Tabulate each metric: baseline, variant, Δ, with the backend and what it may claim.
 2. Compare each Δ with the expected direction from Step 2.
 3. Attribute it: `python -m compass.engines.atom.report.split OUT` (queue, prefill, kv_transfer and decode per request)
-   on both runs; for a routing change, `reference/router.md` "How to attribute a routing change" (total hit,
+   on both runs, and for a P/D run `python -m compass.tools.report.bottleneck OUT`, which sums them into a session's
+   turn; for a routing change, `reference/router.md` "How to attribute a routing change" (total hit,
    HBM vs Store split, queues, per-rank balance).
 4. Read each run's trust table (`summary.json`, `report.html`): coverage report, seconds by method, refusals,
    uncharged host terms, unmeasured hops, extrapolated share, `memory_readings_assumed`.
@@ -187,7 +189,7 @@ Report as printed, each number beside its backend and tier:
 
 | Situation | What to do |
 |---|---|
-| "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first |
+| "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first. For a P/D deployment with a simulated run, start from what limits it: `python -m compass.tools.report.bottleneck OUT` names each part and, where there is one, the switch that tests it. A neighbouring xPyD it does not rule out is a candidate: simulate it before any real run |
 | `--check` prints `stale (env.X)` for a variable the user did not mean to change | A keyed variable differs from the law's records (`AITER_LOG_LEVEL` is the usual one). Match the records' value, or treat the change as a calibration |
 | A what-if on `--cudagraph-mode` (or another unpriced setting) shows no change | Expected: the law prices the kernels its records ran. Compass has no answer without a calibration under the new value |
 | The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Offer the nearest simulatable setting, labelled as a different one |

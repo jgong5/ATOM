@@ -409,16 +409,22 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
 
 @pytest.mark.parametrize("drafter,passes", [({"passes": 3}, 2), ({"draft": 4}, 1)])
 @pytest.mark.parametrize(
-    "row,graph,replayed",
-    [((1, 64, True), None, 0), ((1, 64, True), 1, 1), ((64, 64, False), None, 1)],
+    "row,stated,replayed",
+    [
+        ((1, 64, True), {}, 1),  # the target runs eagerly
+        ((1, 64, True), {"graph_rows": 1}, 1),
+        ((64, 64, False), {}, 1),
+        ((1, 64, True), {"target_bs": 9, "draft_bs": 9}, 0),  # past the mailbox
+    ],
 )
 def test_a_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
-    drafter, passes, row, graph, replayed
+    drafter, passes, row, stated, replayed
 ):
     # A serial drafter's first pass is never captured; its two later ones, and a
-    # block drafter's one, are after a captured decode or a prefill.
+    # block drafter's one, are wherever their own padded batch was captured, on an
+    # eager decode too.
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
-    step = BatchView((RequestShape(*row),), graph_rows=graph, produces_output=True)
+    step = BatchView((RequestShape(*row),), produces_output=True, **stated)
 
     def price(mailbox):
         fields = {"fmt": "fp8", "mailbox": mailbox, **DCP, **drafter}
