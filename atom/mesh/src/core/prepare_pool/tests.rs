@@ -12,7 +12,7 @@ use futures::poll;
 use super::*;
 
 /// Longer than any wait of a passing test, even on a loaded node.
-const LIMIT: Duration = Duration::from_secs(60);
+const LIMIT: Duration = Duration::from_secs(30);
 
 fn config() -> PoolConfig {
     PoolConfig {
@@ -29,20 +29,16 @@ fn start(settings: PoolConfig) -> PreparePoolRuntime {
     runtime
 }
 
-/// Waits for a worker, which owes its answer within `LIMIT`.
-async fn within<F: Future>(answer: F) -> F::Output {
-    tokio::time::timeout(LIMIT, answer).await.unwrap()
+/// Waits for a job to start, which nothing else bounds.
+async fn within<F: Future>(start: F) -> F::Output {
+    tokio::time::timeout(LIMIT, start).await.unwrap()
 }
 
 async fn blocked<T: Send + 'static>(
     handle: &PrepareHandle,
     output: T,
     deadline: Instant,
-) -> (
-    PrepareTicket<T>,
-    impl Future<Output = Result<(), oneshot::error::RecvError>>,
-    mpsc::Sender<()>,
-) {
+) -> (PrepareTicket<T>, oneshot::Receiver<()>, mpsc::Sender<()>) {
     let (started_tx, started) = oneshot::channel();
     let (release, gate) = mpsc::channel();
     let ticket = handle
@@ -53,7 +49,7 @@ async fn blocked<T: Send + 'static>(
         })
         .await
         .unwrap();
-    (ticket, within(started), release)
+    (ticket, started, release)
 }
 
 async fn eventually(mut condition: impl FnMut() -> bool) {
@@ -108,7 +104,7 @@ async fn burst_fills_execution_and_queue_capacity_without_idle_workers() {
     assert_eq!(handle.stats().queued_jobs, 0);
     for ticket in tickets {
         receiver.recv().unwrap().execute();
-        within(ticket.wait()).await.unwrap();
+        ticket.wait().await.unwrap();
     }
     assert_eq!(handle.stats().execution_reserved, 0);
     runtime.shutdown().await;
@@ -133,7 +129,7 @@ async fn canceled_waiter_releases_queue_slot_and_input_immediately() {
     let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     let called = Arc::new(AtomicBool::new(false));
     let job_called = called.clone();
     let input = Arc::new(());
@@ -161,8 +157,8 @@ async fn canceled_waiter_releases_queue_slot_and_input_immediately() {
     drop(replacement);
     assert_eq!(cancelled(), 2);
     release.send(()).unwrap();
-    within(active.wait()).await.unwrap();
-    assert_eq!(within(waiting.await.unwrap().wait()).await.unwrap(), 42);
+    active.wait().await.unwrap();
+    assert_eq!(waiting.await.unwrap().wait().await.unwrap(), 42);
     assert!(!called.load(Ordering::Acquire));
     // Admitted submissions that complete are not counted as cancelled.
     assert_eq!(cancelled(), 2);
@@ -174,17 +170,17 @@ async fn waiting_jobs_are_fifo_and_new_submitters_cannot_bypass_them() {
     let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     let mut first = Box::pin(handle.submit(handle.prepare_deadline(), |_| 1));
     assert!(poll!(&mut first).is_pending());
     release.send(()).unwrap();
-    within(active.wait()).await.unwrap();
+    active.wait().await.unwrap();
     eventually(|| handle.stats().busy_workers == 0).await;
     // The released permit belongs to the first waiter even before it polls.
     let mut second = Box::pin(handle.submit(handle.prepare_deadline(), |_| 2));
     assert!(poll!(&mut second).is_pending());
-    assert_eq!(within(first.await.unwrap().wait()).await.unwrap(), 1);
-    assert_eq!(within(second.await.unwrap().wait()).await.unwrap(), 2);
+    assert_eq!(first.await.unwrap().wait().await.unwrap(), 1);
+    assert_eq!(second.await.unwrap().wait().await.unwrap(), 2);
     runtime.shutdown().await;
 }
 
@@ -193,7 +189,7 @@ async fn queue_and_overall_deadlines_free_waiting_slot_and_input_without_running
     let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     // A paused clock jumps to the next timer once nothing else can run.
     tokio::time::pause();
     let input = Arc::new(());
@@ -214,7 +210,7 @@ async fn queue_and_overall_deadlines_free_waiting_slot_and_input_without_running
     assert_eq!(handle.stats().queued_jobs, 0);
     tokio::time::resume();
     release.send(()).unwrap();
-    within(active.wait()).await.unwrap();
+    active.wait().await.unwrap();
     runtime.shutdown().await;
 }
 
@@ -230,7 +226,7 @@ async fn running_cancellation_and_timeout_hold_execution_and_input_until_return(
             handle.prepare_deadline()
         };
         let (active, started, release) = blocked(&handle, input.clone(), deadline).await;
-        started.await.unwrap();
+        within(started).await.unwrap();
         if timeout {
             tokio::time::pause();
             assert!(matches!(active.wait().await, Err(PrepareError::Timeout)));
@@ -246,7 +242,7 @@ async fn running_cancellation_and_timeout_hold_execution_and_input_until_return(
         let mut next = Box::pin(handle.submit(handle.prepare_deadline(), |_| 9));
         assert!(poll!(&mut next).is_pending());
         release.send(()).unwrap();
-        assert_eq!(within(next.await.unwrap().wait()).await.unwrap(), 9);
+        assert_eq!(next.await.unwrap().wait().await.unwrap(), 9);
         eventually(|| Arc::strong_count(&input) == 1).await;
     }
     runtime.shutdown().await;
@@ -257,7 +253,7 @@ async fn queue_timer_cannot_timeout_an_already_running_job() {
     let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, 1, handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     tokio::time::pause();
     let release_later = async move {
         // Past the queue deadline, before the overall one.
@@ -303,7 +299,7 @@ async fn dispatched_timeout_holds_execution_slot_until_worker_cleanup() {
     tokio::time::sleep(Duration::from_millis(50)).await;
     receiver.recv().unwrap().execute();
     assert!(matches!(
-        within(ticket.wait()).await,
+        ticket.wait().await,
         Err(PrepareError::QueueTimeout)
     ));
     assert_eq!(handle.stats().execution_reserved, 0);
@@ -318,15 +314,17 @@ async fn job_panic_is_reported_and_worker_serves_next_job() {
         .submit(handle.prepare_deadline(), |_| panic!("expected test panic"))
         .await
         .unwrap();
-    assert!(matches!(
-        within(panic.wait()).await,
-        Err(PrepareError::Panicked)
-    ));
-    let next = handle
-        .submit(handle.prepare_deadline(), |_| 42)
-        .await
-        .unwrap();
-    assert_eq!(within(next.wait()).await.unwrap(), 42);
+    assert!(matches!(panic.wait().await, Err(PrepareError::Panicked)));
+    assert_eq!(
+        handle
+            .submit(handle.prepare_deadline(), |_| 42)
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap(),
+        42
+    );
     assert!(!handle.stats().failed);
     runtime.shutdown().await;
 }
@@ -374,7 +372,7 @@ async fn slow_output_cleanup_retains_execution_capacity_and_input() {
     assert_eq!(handle.stats().execution_reserved, 1);
     assert_eq!(Arc::strong_count(&input), 2);
     cleanup_release.send(()).unwrap();
-    assert_eq!(within(next.await.unwrap().wait()).await.unwrap(), 9);
+    assert_eq!(next.await.unwrap().wait().await.unwrap(), 9);
     assert_eq!(Arc::strong_count(&input), 1);
     runtime.shutdown().await;
 }
@@ -384,7 +382,7 @@ async fn close_wakes_waiters_and_rejects_new_submissions() {
     let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     let input = Arc::new(());
     let job_input = input.clone();
     let mut waiting = Box::pin(handle.submit(handle.prepare_deadline(), move |_| job_input));
@@ -398,7 +396,7 @@ async fn close_wakes_waiters_and_rejects_new_submissions() {
         Err(PrepareError::Closed)
     ));
     release.send(()).unwrap();
-    within(active.wait()).await.unwrap();
+    active.wait().await.unwrap();
     assert_eq!(runtime.shutdown().await, 0);
 }
 
@@ -408,7 +406,7 @@ async fn shutdown_is_bounded_with_worker_still_blocked_and_wakes_waiters() {
     runtime.shutdown_grace = Duration::from_millis(50);
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     let mut waiting = Box::pin(handle.submit(handle.prepare_deadline(), |_| ()));
     assert!(poll!(&mut waiting).is_pending());
     let remaining_workers = tokio::time::timeout(LIMIT / 2, runtime.shutdown())
@@ -418,10 +416,7 @@ async fn shutdown_is_bounded_with_worker_still_blocked_and_wakes_waiters() {
     assert!(matches!(waiting.await, Err(PrepareError::Closed)));
     assert_eq!(handle.stats().execution_reserved, 1);
     release.send(()).unwrap();
-    assert!(matches!(
-        within(active.wait()).await,
-        Err(PrepareError::Cancelled)
-    ));
+    assert!(matches!(active.wait().await, Err(PrepareError::Cancelled)));
     eventually(|| handle.stats().live_workers == 0).await;
 }
 
@@ -430,7 +425,7 @@ async fn dropped_runtime_does_not_join_and_weak_handles_do_not_keep_it_open() {
     let runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
-    started.await.unwrap();
+    within(started).await.unwrap();
     let start = Instant::now();
     drop(runtime);
     assert!(start.elapsed() < LIMIT / 2);
@@ -439,10 +434,7 @@ async fn dropped_runtime_does_not_join_and_weak_handles_do_not_keep_it_open() {
         Err(PrepareError::Closed)
     ));
     release.send(()).unwrap();
-    assert!(matches!(
-        within(active.wait()).await,
-        Err(PrepareError::Cancelled)
-    ));
+    assert!(matches!(active.wait().await, Err(PrepareError::Cancelled)));
 }
 
 #[tokio::test(flavor = "current_thread")]
