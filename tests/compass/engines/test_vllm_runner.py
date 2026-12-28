@@ -283,12 +283,15 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     pytest.importorskip("vllm")
     machine = json.loads((MACHINES / f"{name}.json").read_text())
     held = json.loads((ACCEPTANCE / f"mvp_vllm/{entry}.json").read_text())
+    (member,) = held["members"].values()
+    capacity = machine["device"]["memory"]["capacity_bytes"]
     if entry == "tp1":
         # MI308X's readings, as if taken there: none are committed for the A0.
         platform = machine_platform(MachineSpec.from_mapping(machine))
         held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
-        (member,) = held["members"].values()
-        member["capacity_bytes"] = machine["device"]["memory"]["capacity_bytes"]
+        member["capacity_bytes"] = capacity
+    # The server sizes from the machine's, so a wrong one here would pass unseen.
+    assert member["capacity_bytes"] == capacity
     run = {"engine": "vllm", "bound_s": 600.0, "step_roofline": True}
     run |= {"machine": machine, "on_refusal": "abort", "memory_readings": [held]}
     (tmp_path / "run.json").write_text(json.dumps(run))
