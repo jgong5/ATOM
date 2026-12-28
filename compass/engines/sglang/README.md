@@ -112,8 +112,9 @@ Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 
 ## The simulated serve
 
-A run refuses, by name, a variable of SGLang or AITER that is not as SGLang's ROCm image
-has it, `SGLANG_USE_AITER=0` for example, where `IDLE_ENV` of `memory.py` does not list it.
+A run refuses, by name, a variable of SGLang, AITER, HIP or HSA that is not as SGLang's
+ROCm image has it, `SGLANG_USE_AITER=0` or `HIP_LAUNCH_BLOCKING=1` for example, where
+`IDLE_ENV` of `memory.py` does not list it.
 A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--tokenizer-worker-num`, `--detokenizer-worker-num`, `--nnodes`, `--dcp-size`,
 `--attn-cp-size`, `--scheduler-recv-interval` or `--pp-size` above 1, `--enable-layernorm-sp`,
