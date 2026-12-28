@@ -23,7 +23,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.spec.rules import SpecRefusal
-from compass.cost.work import UNCLASSIFIED, Module, _work, price
+from compass.cost.work import UNCLASSIFIED, Module, Work, _work, price
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -444,17 +444,37 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
         assert work == other
 
 
+@pytest.mark.parametrize("backend", ["triton", "unified", "aiter"])
+def test_an_fp8_cache_leaves_a_plain_prefills_new_tokens_alone_in_bf16(backend):
+    backends = backend, "aiter" if backend == "aiter" else "triton"
+    a, b = _req("a"), _req("b")
+    extend = _extend([a, b], [6144, 99], [2048, 1], decoding=[b])
+    pairs, new = 2048 * 6144 + 99, 2048 * 2049 // 2 + 1
+    if backend == "triton":  # it reads the new tokens' K and V as the model wrote them
+        prefill = 2049, 8292 + 2049, {"fp8": pairs, "bf16": new}
+    else:
+        prefill = 2049, 8292, {"fp8": pairs + new}
+    decode = 32, 32 * 8192, {"fp8": 32 * 8192}
+    modules = walk.walk(_qwen3_8b(1), torch.float8_e4m3fn, False, backends)
+    [m] = [m for m in modules if m.kind == "attention"]
+    for batch, (q, kv, flops) in ((_decode(*[8192] * 32), decode), (extend, prefill)):
+        flops = {fmt: 4 * HEADS * HEAD_DIM * n for fmt, n in flops.items()}
+        moved = 2 * HEAD_DIM * (2 * HEADS * q + KV_HEADS * kv)
+        assert _work(m, project.batch_view(batch), q, 0) == Work(flops, moved)
+
+
 @pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
 def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
     triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
     gqa, mha, shard, wide = (51, 3, 128), (16, 16, 128), (48, 3, 128), (32, 8, 256)
+    mixed = "aiter", "triton"
     fresh = _extend([_req("a")], [0], [8192])
     cached = _extend([_req("a")] * 64, [4096] * 64, [8] * 64)
     for dims, backends, lean, batch, graphs, kernel in (
         (gqa, triton, True, fresh, (), "standard"),
         (gqa, triton, True, cached, (), "standard"),
-        (gqa, triton, None, _decode(*[16384] * 8), (), "lean"),
-        (gqa, triton, None, _decode(*[16383] * 8), (), "standard"),
+        (gqa, triton, None, _decode(16385, 16383, *[16384] * 6), (), "lean"),
+        (gqa, mixed, None, _decode(16384, 16382, *[16383] * 6), (), "standard"),
         (gqa, triton, None, _decode(*[4096] * 64), (), "lean"),
         (gqa, triton, None, _decode(*[4095] * 64), (), "standard"),
         (gqa, triton, None, _decode(*[99] * 9), (16,), "lean"),
@@ -478,7 +498,7 @@ def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
             works.append(_work(dataclasses.replace(m, dims=dims), view, 0, 0))
         other, work = works
         formats = {"standard": ("bf16", "fp32"), "lean": (m.fmt,), "aiter": ("bf16",)}
-        [flops], formats = other.flops_by_format.values(), formats[kernel]
+        flops, formats = sum(other.flops_by_format.values()), formats[kernel]
         flops = dict.fromkeys(formats, flops / len(formats))
         assert work == dataclasses.replace(other, flops_by_format=flops)
 
