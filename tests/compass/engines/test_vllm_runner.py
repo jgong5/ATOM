@@ -364,7 +364,8 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
     ratio = layer.num_heads // layer.num_kv_heads
     native = [(torch.bfloat16, layer.head_size, b, ratio) for b in (16, 32)]
     custom = lambda *kernel, **batch: kernel in native
-    monkeypatch.setattr(runner, "use_rocm_custom_paged_attention", custom)
+    rocm = NS(use_rocm_custom_paged_attention=custom)
+    monkeypatch.setitem(sys.modules, "vllm.platforms.rocm", rocm)
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     model = lambda vllm_config: nn.Sequential(first, layer)
     monkeypatch.setattr(runner, "initialize_model", model)

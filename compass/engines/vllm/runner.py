@@ -32,7 +32,6 @@ from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import CompilationMode, set_current_vllm_config
 from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
-from vllm.platforms.rocm import use_rocm_custom_paged_attention
 from vllm.tokenizers import cached_tokenizer_from_config
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
@@ -176,6 +175,9 @@ class Worker(WorkerBase):
                 + ", ".join(unmatched)
                 + "; the vLLM worker refuses the run"
             )
+        # Its module reads the GPU's arch as it loads, which only a run stands in for.
+        from vllm.platforms.rocm import use_rocm_custom_paged_attention
+
         gfx1250 = "gfx1250" in self.machine.value("device.arch")
         for m in (m for m in modules if gfx1250 and m.kind == "attention"):
             # ROCM_ATTN's native decode traps there, and aiter's paged one is not built.
