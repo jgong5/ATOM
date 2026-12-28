@@ -2089,13 +2089,29 @@ class StoreShell:
         return stage._events[0][0] if stage._events else math.inf
 
     def skipped(self, t: float) -> None:
-        """A KV poll passed at `t`: what its look at the stage stream would have
-        kept (`_decide_and_forget`), with no copy run or rank reporting, so
-        nothing held back; it decided no step."""
+        """A KV poll passed at `t`: where it would have decided steps up to,
+        for a late note's count; it decided none."""
+        if "late_notes" in self.__dict__.get("counts", ()):  # an inert shell has none
+            self._decided = t - stage_stream.NOTE_MARGIN_S
+
+    def replay(self, t: float) -> None:
+        """A pipeline head's pass at `t` passed under `skip_head_polls`: what
+        its KV poll's look at the stage stream would have written
+        (`_decide_and_forget`), with no copy run and no rank reporting, so
+        nothing held back."""
         if self.__dict__.get("_inert") or self.__dict__.get("_stage") is None:
             return  # a later stage's, or no stage stream: no poll is passed
         StoreShell._decide_and_forget(self, t)
         self._held = None
+
+    def replay_meta(self, t: float) -> None:
+        """Such a pass's metadata build (`build_connector_meta`), its Store work
+        none: ATOM's Store half counts the build, and the shell looks again. The
+        build's wall-clock time and log pacing are no simulation state."""
+        if self.__dict__.get("_inert") or self.__dict__.get("_stage") is None:
+            return
+        self._inner._perf_bump("build_meta_n")
+        StoreShell._decide_and_forget(self, t)
 
     def offload_statistics(self) -> dict:
         """ATOM's counters, rank 0's priced copies, the shell's counts, and

@@ -39,6 +39,12 @@ from test_kv_remote_prefill import (  # noqa: F401  (the geometry fixture)
     runtime,
     scheduler_with,
 )
+from test_mooncake_store_shell import (  # noqa: F401  (the factory fixture)
+    Engine,
+    _entry,
+    factory,
+)
+from test_mooncake_store_shell import store as store_server
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
 from atom.model_engine.sequence import Sequence, SequenceStatus
@@ -334,13 +340,16 @@ def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):
 DONE_AT = 0.0347
 
 
-def test_each_poll_passed_is_replayed_in_order(monkeypatch):
-    """What the pass after each passed poll would have written, in order."""
+@pytest.mark.parametrize("each", [True, False])
+def test_each_poll_passed_is_replayed_in_order(monkeypatch, each):
+    """Under `replay_each`, what the pass after each passed poll would have
+    written, in order; without it, the last poll alone, as #6213 tells it."""
     rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
     rt.start_run()
     monkeypatch.setattr(clock, "_installed", rt)
     replayed = []
     rt.poll_s, rt.quiet = STEP, [(lambda now: 0.0105, replayed.append)]
+    rt.replay_each = each
 
     clock.idle(lambda: rt.now + STEP)  # no pass yet followed a quiet poll
     clock.idle(lambda: rt.now + STEP)
@@ -349,18 +358,18 @@ def test_each_poll_passed_is_replayed_in_order(monkeypatch):
     while p < 0.0105:
         polls.append(p)
         p += STEP
-    assert replayed == polls
+    assert replayed == (polls if each else polls[-1:])
     assert rt.conn.asked[-1][1] == p, "the wait ends at the first poll past the instant"
 
 
-def _head(rt, max_inflight):
+def _head(rt, max_inflight, extra=tuple):
     """A pipeline head (`PPEngineCoreProc`) holding a running request, two
     middle-chunk batches in flight of `max_inflight`, its KV aggregation
     ATOM's own over one worker whose replies are empty, and a KV model with
     nothing to do. The token socket holds the oldest batch's completion once
     a message is released: what each wait found (the idle drain's next time,
-    the batches in flight, the scheduler's tick), when the completion was
-    taken, and each `schedule()` call."""
+    the batches in flight, the scheduler's tick and `extra()`), when the
+    completion was taken, and each `schedule()` call."""
     core, mgr = object.__new__(PPEngineCoreProc), object.__new__(AsyncIOProcManager)
     log = SimpleNamespace(found=[], taken=[], scheduled=[], flushed=[])
     mgr.label, mgr.proc_num, mgr.kv_outputs_queues = "pp0", 1, [queue.Queue()]
@@ -393,7 +402,8 @@ def _head(rt, max_inflight):
 
     def recv_completion(timeout_ms=None):
         token = SimpleNamespace(
-            settle=lambda: None, ready=lambda: rt.released[KV] and not log.taken
+            settle=lambda: None,
+            ready=lambda: rt.released.get(KV) and not log.taken,
         )
         ready = owner_poll(rt, [token], timeout_ms)
         if timeout_ms:
@@ -403,6 +413,7 @@ def _head(rt, max_inflight):
                     core._next_idle_kv_drain,
                     len(core._in_flight),
                     getattr(core.scheduler, "_schedule_tick", None),
+                    *extra(),
                 )
             )
         if not ready:
@@ -431,31 +442,44 @@ def _head(rt, max_inflight):
     return core, log
 
 
-def _head_passes(monkeypatch, max_inflight, skip_head_polls, end=0.05, scheduler=None):
+def _head_passes(
+    monkeypatch,
+    max_inflight,
+    skip_head_polls,
+    end=0.05,
+    scheduler=None,
+    rt=None,
+    extra=tuple,
+):
     """A pipeline head's loop (`PPEngineCoreProc._head_busy_loop`): the metrics
     push off the poll grid, the idle point, `_pp_head_step`; #6213's skip
     installed with the key or without it, or not at all (`skip_head_polls`
-    None); what `_head` logs, and the waits asked of the authority."""
-    rt = LPRuntime(LpId("engine-P"), TABLE, Grants((KV, 0, DONE_AT)))
-    rt.start_run()
+    None); what `_head` logs, and the clock calls made. On `rt`, an
+    authority's runtime, no completion comes; else `Grants` brings it."""
+    if rt is None:  # else an engine's hooks read its clock already
+        rt = LPRuntime(LpId("engine-P"), TABLE, Grants((KV, 0, DONE_AT)))
+        rt.start_run()
+        monkeypatch.setattr(engine_core, "monotonic", lambda: rt.now)
     monkeypatch.setattr(clock, "_installed", rt)
-    monkeypatch.setattr(engine_core, "monotonic", lambda: rt.now)
     monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "0.0105")
-    core, log = _head(rt, max_inflight)
+    core, log = _head(rt, max_inflight, extra)
     if scheduler is not None:
-        scheduler.kv_connector = core.scheduler.kv_connector
+        if scheduler.kv_connector is None:
+            scheduler.kv_connector = core.scheduler.kv_connector
         core.scheduler = scheduler
     if skip_head_polls is not None:
         compass_run.skip_dry_polls(core, skip_head_polls)
-    rt.advance_to(0.0)  # the pass before launched: it made a clock call
+    calls, start = rt.calls, rt.now
+    rt.advance_to(rt.now)  # the pass before launched: it made a clock call
     next_push = 0.0
-    while rt.now < end:
+    while rt.now < start + end:
         if rt.now >= next_push:
             next_push = rt.now + 0.0105
             core.utility_handler.push_metrics()
         clock.idle(core._idle_deadline, next_push)
         PPEngineCoreProc._pp_head_step(core)
-    log.asked = [r[:4] for r in rt.conn.asked]
+    log.calls = rt.calls - calls
+    log.asked = [r[:4] for r in getattr(rt.conn, "asked", ())]
     return log
 
 
@@ -516,6 +540,60 @@ def test_a_drained_head_ticks_its_scheduler_at_every_poll_it_passes(monkeypatch)
     assert len(passed.asked) < len(every.asked) / 4
 
 
+#: The stage stream's floors a rank, K2's (its run file's ``stage_stream``).
+TERMS = {
+    "load": [[0.00164, 0.00019, 0.00084]],
+    "save": [[0.00013, 0.00014, 0.00027, 0.00016]],
+    "load_window": [101],
+    "save_window": [25],
+    "share": {"load": 0.0, "save": 0.25},
+}
+
+
+def _store_head(tmp_path, monkeypatch, skip_head_polls):
+    """A drained head over ATOM's Store half: `_drained`'s scheduler, its KV
+    connector the Store shell on its stage stream, as an engine builds it
+    beside LP mooncake_store and an authority (`Engine`); each wait's ATOM
+    build count, the shell's stage history length and the early load's tick."""
+    monkeypatch.setenv(stage_stream.ENV, "1")
+    tmp_path.mkdir()
+    engine = Engine(
+        tmp_path, monkeypatch, **{store_server.ENTRY: _entry(stage_stream=TERMS)}
+    )
+    rt, shell, scheduler = engine.rt, engine.shell, _drained()
+    rt.__dict__.pop("next_event", None)  # the fixture's recorder hides a poll's frame
+    scheduler.kv_connector = shell
+    inner = shell._inner
+
+    def extra():
+        counters = inner.__dict__.get("_perf_counters") or {}
+        line = shell._timelines[0]
+        return counters.get("build_meta_n"), len(line._l0), scheduler._early_load.tick
+
+    rt.holds_work = lambda: True  # its batches in flight: each poll is essential
+    try:
+        return _head_passes(
+            monkeypatch, 3, skip_head_polls, scheduler=scheduler, rt=rt, extra=extra
+        )
+    finally:
+        rt.holds_work = lambda: False
+        engine.finish()
+
+
+def test_a_drained_head_over_the_store_keeps_atom_s_count_at_every_poll_it_passes(
+    tmp_path, monkeypatch, factory  # noqa: F811  the factory fixture
+):
+    every = _store_head(tmp_path / "off", monkeypatch, False)
+    passed = _store_head(tmp_path / "on", monkeypatch, True)
+
+    last = every.found[-1][0]  # the loop's end; a jump may wait past it
+    assert {f for f in passed.found if f[0] <= last} <= set(every.found)
+    assert (
+        every.found[-1][4] > every.found[0][4] + 30
+    ), "ATOM's Store half builds a pass"
+    assert passed.calls < every.calls / 4
+
+
 def _shell(now):
     """A head's Store shell on the stage stream, `now` its clock: two stages'
     timelines and, under ``COMPASS_STORE_GET_NIC``, its wires, each holding a
@@ -569,7 +647,7 @@ def test_a_passed_poll_keeps_what_the_store_s_poll_there_would(monkeypatch):
     for q in polls:
         now[0] = q
         polled.process_completions(KVConnectorOutput())
-        passed.skipped(q)
+        passed.replay(q)
 
     assert _plain(passed) == _plain(polled)
     assert (

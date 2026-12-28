@@ -342,9 +342,11 @@ class LPRuntime:
         self.n_released = 0  # messages released so far (`next_event` under `stop_fn`)
         # A KV-polling engine's loop and KV models (`run.skip_dry_polls`), each
         # ``(until, skipped)``: the earliest instant a poll may find anything to
-        # do, were no message to come, and what the pass after a poll passed
-        # would have written.
+        # do, were no message to come, and what the last poll passed would keep;
+        # under `replay_each` (a pipeline head under `skip_head_polls`), what
+        # the pass after each poll passed would have written.
         self.quiet: list = []
+        self.replay_each = False
         self.poll_s = math.inf  # the loop's KV poll interval
         # `calls` after a KV poll whose wait ended at its own poll, nothing
         # released: a pass from it that makes no clock call left no work.
@@ -688,11 +690,12 @@ class LPRuntime:
 
     def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
         """Wait from the KV poll at `poll` to the first poll past every `until`,
-        stepped as the loop steps them, each the last plus `poll_s`; then call
-        each `skipped` with each poll the wait passed, in order: what the pass
-        after that poll would have written. Only from a pass that followed a
-        quiet poll (`dry_from`): one that took a message may leave its idle
-        drain work, which the next poll dispatches."""
+        stepped as the loop steps them, each the last plus `poll_s`; then tell
+        each `skipped` the last poll the wait passed, or under `replay_each`
+        call it with each poll passed, in order: what the pass after that poll
+        would have written. Only from a pass that followed a quiet poll
+        (`dry_from`): one that took a message may leave its idle drain work,
+        which the next poll dispatches."""
         check = self.__dict__.get("check6441")  # jgong5/ATOM#6441 check: every poll runs
         if check is not None:
             return check.wait(t, t_daemon, poll)
@@ -705,11 +708,19 @@ class LPRuntime:
             tick if t == poll else t, tick if t_daemon == poll else t_daemon
         )
         self.dry_from = self.calls if G == tick and n == self.n_released else None
-        p = poll
+        if self.replay_each:
+            p = poll
+            while p < tick and p < G < math.inf:
+                for _, skipped in self.quiet:
+                    skipped(p)
+                p += step
+            return G
+        last, p = None, poll
         while p < tick and p < G < math.inf:
+            last, p = p, p + step
+        if last is not None:
             for _, skipped in self.quiet:
-                skipped(p)
-            p += step
+                skipped(last)
         return G
 
     def _next_stops(self, t: float, t_daemon: float) -> float:
