@@ -304,7 +304,8 @@ class Module:
     1 where a prefill row reads its whole context, 0 where every row reads only
     the keys its queries attend, under unified attention), `linear_attention`
     (value heads, key heads, key dim, value dim), `kda` (heads, head dim, 1
-    where its decode rows run ReplaySSM), `mhc`
+    where its decode rows run ReplaySSM), `kda_gather` (heads, head dim),
+    `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
     most compressed entries the indexer scores), `block_sparse_attention`
@@ -383,7 +384,7 @@ class Module:
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
     `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
-    `kernels` counts those an eager step launches in turn, each a launch floor.
+    `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), None where none does, "" where they do
     not import, `steps` the decodes' (requests, tokens a request), () for any whose
@@ -610,6 +611,16 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     rows = view.requests
     if m.kind == "kda":
         return _kda(m, view)
+    if m.kind == "kda_gather":
+        if not (again := _rerun(view)):
+            return None
+        runs = (*rows, *again)
+        moved = sum_tokens(runs) * d[0] * (4 * d[1] + 1) * act
+        moved += len(runs) * d[0] * d[1] ** 2 * ELEMENT_BYTES[m.fmt]
+        return Work({}, 2 * moved)
+    if m.kind == "image_copy":
+        images = len(view.checkpoint_offsets)
+        return Work({}, 2 * images * d[0]) if images else None
     if m.kind == "attention":
         return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
@@ -625,9 +636,20 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
+def _rerun(view: BatchView) -> tuple[RequestShape, ...]:
+    """The sequences a prefill's KDA recurrence runs again (`midstep_rerun_rows`):
+    the tokens before each checkpoint image that ends short of its request's."""
+    rows = view.requests
+    return tuple(
+        RequestShape(n, rows[i].cached_tokens + n, False)
+        for i, n in view.checkpoint_offsets
+        if n < rows[i].query_tokens
+    )
+
+
 def _kda(m: Module, view: BatchView) -> Work:
-    """Kimi-K3's KDA recurrence over the step's real rows, as
-    `KimiKDAAttention._forward_impl` runs it.
+    """Kimi-K3's KDA recurrence over the step's real rows and those it runs
+    again (`_rerun`), as `KimiKDAAttention._forward_impl` runs it.
 
     A step with a prefill row runs aiter's chunked kernel over every row
     (`chunk_kimi_delta_attn`), one of decode rows alone the fused recurrent
@@ -650,7 +672,8 @@ def _kda(m: Module, view: BatchView) -> Work:
     recurrence inside K1; the roofline prices each as one kernel (`Module.mono`).
     """
     heads, dim, records = m.dims
-    rows, act, fp32 = view.requests, ELEMENT_BYTES[ACT], ELEMENT_BYTES["fp32"]
+    rows = (*view.requests, *_rerun(view))
+    act, fp32 = ELEMENT_BYTES[ACT], ELEMENT_BYTES["fp32"]
     real = sum_tokens(rows)
     state = heads * dim * dim * ELEMENT_BYTES[m.fmt]
     moved = real * heads * (5 * dim + 1) * act + heads * (dim + 1) * fp32
@@ -666,9 +689,8 @@ def _kda(m: Module, view: BatchView) -> Work:
     else:
         moved += real * state
     # ponytail: a record replayed from the buffer, the checkpoint rewritten
-    # when the buffer fills, the triangular inverse, and a prefill's midstep
-    # checkpoints (`ScheduledBatch.state_save_all`) are left out of this lower
-    # bound: the view states none of them. The state is priced at the bf16
+    # when the buffer fills, and the triangular inverse are left out of this
+    # lower bound: the view states none of them. The state is priced at the bf16
     # rate, a lower bound on an fp32 accumulation the spec states no rate for.
     return Work({ACT: flops}, moved)
 

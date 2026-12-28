@@ -317,7 +317,7 @@ def batch_view(
         ),
         recurrent_state=kda_counts(batch, runner),
         checkpoint_offsets=tuple(
-            int(position) - shapes[row].cached_tokens
+            (int(row), int(position) - shapes[row].cached_tokens)
             for row, live, saved in saves
             for slot, position in saved
             if slot != live

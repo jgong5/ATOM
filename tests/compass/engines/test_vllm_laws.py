@@ -334,6 +334,9 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
         ("DISABLE_DEFERRED_ALLOC", "1"),
         ("REMOTE_ALLOC", "1"),
         ("HIPRTC_COMPILE_OPTIONS_APPEND", "-O1"),
+        ("OPENCL_USE_NC_MEMORY_POLICY", "1"),
+        ("LOADER_ENABLE_TRAMPOLINE", "1"),
+        ("LOADER_OPTIONS_APPEND", "-substitute=0=a.co"),
     ],
 )
 def test_laws_of_a_start_with_another_hip_variable_are_refused(

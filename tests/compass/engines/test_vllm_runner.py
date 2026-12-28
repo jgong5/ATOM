@@ -410,7 +410,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
         assert sampled[0] == [2]  # the first with text
         logprobs = [a.tolist() for a in fields["logprobs"]]
         assert logprobs == [[[2]] * n, [[0.0]] * n, [1] * n]
-    assert [d.eager for d in built] == [eager]
+    assert [d.fuses for d in built] == [not eager]
     view = BatchView((RequestShape(1, 512, decode=True),))
     [rotary] = _terms(build_backend({"step_roofline": True}, *built), view).values()
     floors = longrope.kernels if eager else 1
