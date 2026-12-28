@@ -23,8 +23,7 @@ from compass.cost.resolver import CostSource
 from compass.cost.shape import BatchView, RequestShape
 from compass.pricing.op import op_graph
 from compass.pricing.op.capture import population_steps
-from compass.pricing.op.fit.ops import MOE
-from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.pricing.op.op_graph import LISTED, MOE, OpGraphBackend
 
 ATTN = "aiter._fused_norm_rope_attn_rope_cast_fwd.default"
 

@@ -45,7 +45,7 @@ decode's B always, at its T where it states one (a drafter's own leaves at the
 rows they ran, the step padded to B), ``G`` among them,
 ``pad``, the pad rows of a padded decode's MoE, or of a prefill's in its
 family apart, where some point of the family states its real rows (`measure
-ops`' ``R=``): the rows its ids route (`exchange.routed_rows`) less those, 0
+ops`' ``R=``): the rows its ids route (`op_work.routed_rows`) less those, 0
 at a point stating none, so a family over every rung lines its every-row
 points up along B, and,
 for a kind that depends on context as `measure ops`
@@ -124,12 +124,16 @@ from compass.cost.cost import CostTerm
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostSource
 from compass.pricing.op.op_graph import (
+    GROUP,
     LISTED,
+    MOE,
     PERMILLE,
     _ran_at_each,
     band,
     leading_counts,
+    live_rows,
 )
+from compass.pricing.op.op_work import routed_rows
 
 PROG = "compass fit ops"
 #: What a masked integer reads as in a family's signature.
@@ -146,13 +150,6 @@ SIGNED = 1 << 14
 BOUND = (None, "T", "B", "G", "context")
 #: Where a bound states its rows, `op_graph.counted_rows`.
 ROWS = 8
-#: Where a bound states every rank's rows its DP group's gather sends.
-GROUP = 9
-#: Where a bound states the prompts its DP group finishes (`BatchView.group_finals`).
-FINALS = 10
-#: The rows of a finishing prompt DeepSeek-V4.1's decoder tail runs, its
-#: ``sliding_window`` (`bounded_replay.tail_width`), the real ones among them.
-TAIL = 128
 #: The held-out error a kind's reads on a path past the family's own points
 #: may show, their mean absolute error and their net error, for the list to
 #: answer on that path (`path_checks`, #5641's bar, ruled for #5878).
@@ -163,8 +160,6 @@ PATH_READS = 20
 #: How far off the line through its two neighbours, as a factor, a point of a
 #: context line may lie before the lookup across kernels leaves it out.
 OUTLIER = 2.0
-#: The prefill MoE leaf read along its gathered rows (`moe_lines`).
-MOE = "aiter.fused_moe_.default"
 #: DeepSeek-V4.1's FP8 scorers and top-ks (`bench.ops.BANDED`): a prefill one
 #: states its logits plane's width, the longest row's uncached tokens over the
 #: compress ratio rounded up, in the arguments `WIDE_ARGS` and its metadata
@@ -424,7 +419,6 @@ def fit(points) -> dict:
         _split,
         exchange,
         exchange_at,
-        routed_rows,
     )
 
     # a prefill point at fewer real rows than its leaf's is not its rows' time
@@ -919,36 +913,6 @@ def _verdict(read: list) -> dict:
     return out | {"mean_error": mean, "net_error": net, "answers": ok}
 
 
-def live_rows(bound: tuple, leaf: dict) -> tuple[int, int] | None:
-    """(gathered rows, real rows) of a prefill `bound`'s MoE `leaf` where its
-    DP group runs it on pad rows: a replayed token graph's recorded part, its
-    bound at the bucket stating the group's real gathered rows (``real``,
-    `op_graph.OpGraphBackend._bound`), the leaf holding every rank's bucket of
-    rows; a step at its own rows stating none, where its group's
-    `BatchView.group_rows` are one bucket past them, at every rank's bucket
-    (a mixed step's); a finishing prefill's decoder tail, the leaf holding
-    `TAIL` rows a request of the group's widest batch on each rank, `TAIL` of
-    them real a prompt the group finishes (`FINALS`). None else."""
-    from compass.pricing.op.exchange import routed_rows
-
-    group = bound[GROUP] if len(bound) > GROUP else None
-    if bound[0] != "prefill" or not group:
-        return None
-    ranks, ran, real = len(group), routed_rows(leaf) or 0, bound[6]
-    if real is not None and ran == ranks * bound[1]:  # a replay's recorded part
-        return (ran, real) if real < ran else None
-    own = bound[3] or ranks * bound[1]
-    if real is None and own <= ran < own + ranks:  # the step's own rows
-        bucket = group[0]
-        if len(set(group)) == 1 and bound[1] <= bucket and own < ranks * bucket:
-            return ranks * bucket, own
-        return None
-    finals = bound[FINALS] if len(bound) > FINALS else None
-    if finals and ran and ran % (ranks * TAIL) == 0:
-        return ran, min(TAIL * finals, ran)
-    return None
-
-
 class PriceList(CostSource):
     """`compass fit ops`'s params as a leaf's first source: its family queried
     at the step's count of each of its dimensions, ``context`` the bound's:
@@ -1018,7 +982,6 @@ class PriceList(CostSource):
             GATHERV,
             exchange_at,
             rank_rows,
-            routed_rows,
         )
 
         if isinstance(request[1], list):  # each bound it may have run at
@@ -1108,8 +1071,6 @@ class PriceList(CostSource):
         """`MOE`'s answer at the rows its group runs it on, pad rows among
         them (`live_rows`), off its family of points stating real rows; None
         where it runs its own rows or that family does not answer there."""
-        from compass.pricing.op.exchange import routed_rows
-
         if (rows := live_rows(bound, leaf)) is None:
             return None
         gathered, real = rows

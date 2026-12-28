@@ -137,7 +137,7 @@ from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
 from compass.cost.shape import IMAGES, BatchView, sum_tokens
 from compass.cost.work import Work, _reads, binding, micro_batches, overlap
-from compass.pricing.op.op_work import ROUTED, _tensors, work
+from compass.pricing.op.op_work import ROUTED, _tensors, routed_rows, work
 
 SOURCE = "op-graph"
 LISTED = "price-list"
@@ -404,6 +404,15 @@ class _Roofline(CostSource):
         )
 
 
+#: Where a bound states every rank's rows its DP group's gather sends.
+GROUP = 9
+#: Where a bound states the prompts its DP group finishes (`BatchView.group_finals`).
+FINALS = 10
+#: The rows of a finishing prompt DeepSeek-V4.1's decoder tail runs, its
+#: ``sliding_window`` (`bounded_replay.tail_width`), the real ones among them.
+TAIL = 128
+#: The prefill MoE leaf read along its gathered rows (`fit.ops.moe_lines`).
+MOE = "aiter.fused_moe_.default"
 #: The leaves of DeepSeek-V4.1's eager regions, which a replayed prefill runs at
 #: its own tokens (`deepseek_v41.backend`: every launch outside them is sized
 #: by the token count alone): attention, index scoring and its top-k, the
@@ -473,11 +482,37 @@ def _merged(at: dict, own: dict, mine: set) -> dict:
     return at | {"seq": out}
 
 
+def live_rows(bound: tuple, leaf: dict) -> tuple[int, int] | None:
+    """(gathered rows, real rows) of a prefill `bound`'s MoE `leaf` where its
+    DP group runs it on pad rows: a replayed token graph's recorded part, its
+    bound at the bucket stating the group's real gathered rows (``real``,
+    `op_graph.OpGraphBackend._bound`), the leaf holding every rank's bucket of
+    rows; a step at its own rows stating none, where its group's
+    `BatchView.group_rows` are one bucket past them, at every rank's bucket
+    (a mixed step's); a finishing prefill's decoder tail, the leaf holding
+    `TAIL` rows a request of the group's widest batch on each rank, `TAIL` of
+    them real a prompt the group finishes (`FINALS`). None else."""
+    group = bound[GROUP] if len(bound) > GROUP else None
+    if bound[0] != "prefill" or not group:
+        return None
+    ranks, ran, real = len(group), routed_rows(leaf) or 0, bound[6]
+    if real is not None and ran == ranks * bound[1]:  # a replay's recorded part
+        return (ran, real) if real < ran else None
+    own = bound[3] or ranks * bound[1]
+    if real is None and own <= ran < own + ranks:  # the step's own rows
+        bucket = group[0]
+        if len(set(group)) == 1 and bound[1] <= bucket and own < ranks * bucket:
+            return ranks * bucket, own
+        return None
+    finals = bound[FINALS] if len(bound) > FINALS else None
+    if finals and ran and ran % (ranks * TAIL) == 0:
+        return ran, min(TAIL * finals, ran)
+    return None
+
+
 def _pads(region: dict, bound) -> bool:
     """Whether a two-stream `region`'s MoE runs pad rows at `bound`, its rows'
-    where it is a padded target's (`fit.ops.live_rows`)."""
-    from compass.pricing.op.fit.ops import MOE, live_rows
-
+    where it is a padded target's (`live_rows`)."""
     rows = bound[0] if len(bound) == 4 and isinstance(bound[0], tuple) else bound
     return any(leaf["op"] == MOE and live_rows(rows, leaf) for leaf in _run(region))
 

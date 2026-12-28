@@ -355,18 +355,16 @@ from compass.pricing.op.exchange import (
     _launched,
     _mori_counts,
     _ref,
-    _specs,
     _split,
-    _values,
     _widest,
     at_rows,
     exchange,
     exchange_at,
     point_key,
-    routed_rows,
     signature,
 )
 from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
+from compass.pricing.op.op_work import _specs, _values, routed_rows
 
 PROG = "compass measure ops"
 #: aten's copies: each moves a host operand of any size by DMA, where another
@@ -1041,9 +1039,11 @@ def main(argv: list[str]) -> None:
     _eager(config)
     store = ArtifactStore(args.store)
     todo = [
-        (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
-        if s.real is None
-        else padded_moe(store, config, s, args.context)
+        (
+            (s, args.context, leaves_at(store, config, s, drafter=args.drafter))
+            if s.real is None
+            else padded_moe(store, config, s, args.context)
+        )
         for s in shapes
     ]
     out = Path(args.out)

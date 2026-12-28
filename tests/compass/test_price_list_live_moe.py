@@ -21,9 +21,8 @@ from compass.engines.atom.bench import ops as bench
 from compass.engines.atom.capture.forward import prefill
 from compass.engines.atom.runner.projection import group_finals
 from compass.pricing.op.fit import ops as fit_ops
+from compass.pricing.op.op_graph import MOE, TAIL
 from compass.pricing.step.step_labels import group_tails
-
-MOE, TAIL = fit_ops.MOE, fit_ops.TAIL
 
 
 def _moe(rows):
