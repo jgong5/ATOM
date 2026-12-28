@@ -717,7 +717,8 @@ def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
     chunks = _chunked(m, rows, m.ranks)
     values = (new if chunks else held) * m.dims[0] * max(sum(m.dims[3:5]), m.dims[5])
     # The cache write, the attention, and K's join, which a one-pass gather does
-    # itself and zero rope lanes skip, or fp8's quantization, in two past 8192 values.
+    # itself, or fp8's quantization, in two past 8192 values. Zero rope lanes skip the
+    # join on gfx1250 alone. MI355X and MI308X still join them: ATOM's own cost, left out.
     joined = not m.zero_rope and (chunks > 0 or held == new)
     launches += 2 + (1 + (values > 8192) if fp8 else joined)
     # A chunk's attention and merge, its quantization, its read of the cache.

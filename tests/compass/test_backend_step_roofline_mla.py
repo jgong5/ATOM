@@ -347,6 +347,13 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         # Runs of 32 // 8 * 8 = 32 and 8 cached tokens on each of the two ranks.
         ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 5)),
         ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 5)),
+        # Over 32, 32, 32, 200 and 0 cached, a chunk is 128 // (4 * 2) = 16 a rank of
+        # each request, and the longest holds 13 blocks of 8 a rank: 7 chunks.
+        (
+            {**DCP, "chunk": 128, "block": 8},
+            (32, (64, 64, 64, 232, 32), False),
+            (24, 8),
+        ),
         ({"sparse": (64,)}, (32, 96, False), (2, 2)),
         ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
         ({**DCP, "sparse": (64, 0, 9, 999)}, (32, 96, False), (3, 2)),  # "kv"
@@ -366,14 +373,16 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
     shared = ("chunk", "block", "kv_out", "sparse")
     shared = {k: fields[k] for k in shared if k in fields}
     up = Module("up", "mla_up", (2, 6, 5, 8, dcp), "fp8", act="fp8", **shared)
-    row, (graph_rows, *_) = row[:3], (*row[3:], None)
-    step = BatchView((RequestShape(*row),), graph_rows=graph_rows)
+    (new, held, decode), (graph_rows, *_) = row[:3], (*row[3:], None)
+    held = held if isinstance(held, tuple) else (held,)
+    step = BatchView(
+        tuple(RequestShape(new, n, decode) for n in held), graph_rows=graph_rows
+    )
+    tokens = new * len(held) * (graph_rows or 1)
     for module, count in zip(
         (Module("attn", "mla_attention", **fields), up), kernels, strict=True
     ):
-        launched = bounds(_work(module, step, row[0] * (graph_rows or 1), 0), machine)[
-            "floor"
-        ]
+        launched = bounds(_work(module, step, tokens, 0), machine)["floor"]
         assert launched == pytest.approx(count * floor)
 
 
