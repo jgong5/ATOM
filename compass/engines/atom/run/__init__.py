@@ -5304,10 +5304,13 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     nothing until a message: its pipeline full, so a pass schedules nothing
     (`PPEngineCoreProc._pp_head_step`, parked); or its batches in flight with
     nothing waiting and every running request's last token in flight, so
-    `schedule()` builds an empty batch (drained), and with no delayer, delay, early load, rejection or
-    report that a tick acts on. A passed poll keeps what its pass wrote: a
-    drained pass's scheduling tick and early-load tick (with its prune) and its
-    metadata's second look at each KV model; an idle pass's drain time."""
+    `schedule()` builds an empty batch (drained), with no delayer, delay,
+    early load, rejection or report a tick acts on. It never passes an idle
+    poll whose pass runs `schedule()` (a request waiting, loading), and each
+    passed pass's writes are replayed (`LPRuntime.replay_each`): a drained
+    pass's scheduling tick and early-load tick (with its prune), an idle
+    pass's drain time, the metadata either builds, and each KV model's look.
+    Without it, a head's polls are passed as above, nothing replayed."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -5393,6 +5396,7 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
                     scheduler.running
                     or not all(map(loading, scheduler.waiting))
                     or getattr(engine_core, "_in_flight", None)
+                    or (parks and scheduler.waiting)  # its pass runs `schedule()`
                 )
             )
             or engine_core._is_engine_held()
@@ -5410,19 +5414,37 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
         return u
 
     def skipped(t: float) -> None:
+        engine_core._next_idle_kv_drain = t + step
+
+    builds = getattr(kv, "is_offload", False) or getattr(kv, "is_producer", False)
+
+    def replayed(t: float) -> None:
         if passing[0] == "drained":  # `Scheduler._schedule` on its empty path
             scheduler._schedule_tick += 1
             if early_ticks:
                 early.tick += 1
                 if early.tick % early.PRUNE_TICKS == 0:
                     early.prune(set())
-            for m in models:  # the empty batch's metadata looks at each model
-                m.skipped(t)
-        elif passing[0] is None:
+        elif passing[0] is None:  # the idle drain (`_advance_idle_kv_transfer`)
             engine_core._next_idle_kv_drain = t + step
+            if not builds:  # `_dispatch_idle_offload_work` builds no metadata
+                return
+        else:
+            return
+        for m in models:  # the metadata built looks at each KV model
+            meta = getattr(m, "replay_meta", None)
+            if meta is not None:
+                meta(t)
 
     rt.poll_s = step
-    rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    rt.replay_each = parks
+    if parks:
+        rt.quiet[:] = [
+            (until, replayed),
+            *((m.quiet_until, getattr(m, "replay", m.skipped)) for m in models),
+        ]
+    else:
+        rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
 
 
 @contextlib.contextmanager
