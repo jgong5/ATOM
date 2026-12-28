@@ -13,19 +13,17 @@ tool ``python -m compass.tools.parity.blocked DIR`` builds. `D`, a new directory
 the files `serve_record.read` joins. What was recorded is printed at the end, a line a
 kind of step (`laws.KINDS`).
 
-Eager steps go in fours, as vLLM's do (`serve_record.KINDS`): a long kernel, queued as
-soon as the attention's metadata is made, which waits for the device, holds the first's
-kernels until all are launched, and gives its device seconds. The two behind it give
-none. A step that replays a graph launches in 1 to 2 ms and is not held: its own events
-give its device seconds. `--stamps` holds no step.
+Eager steps go in fours, as vLLM's do (`serve_record.KINDS`): a long kernel, queued once
+the attention's metadata is made, holds the first's kernels until all are launched, and
+that step gives its device seconds. A step that replays a graph is not held: it launches
+in 1 to 2 ms, and its own events time it. `--stamps` holds no step.
 
-The host's seconds are cut so that they and the wait for a result are the whole pass,
-from one start to the next. `E` runs from the start to the forward's entry; `W_launch`
-from there to where the host waits for a result, or to the pass's end where it reads
-none, since the result's copy is launched after the forward returns; and `W_post` from
-that result's arrival to the pass's end, for the step it is of. A pass that launches
-nothing is an idle one, up to its read if it has one. An idle server makes thousands a
-second, of which one in `IDLE_EVERY_S` is kept.
+The host's spans and its wait for a result are the whole pass, from one start to the
+next. `E` runs from the start to the forward's entry; `W_launch` from there to the wait,
+or to the pass's end where it reads no result, since the result's copy is launched after
+the forward returns; and `W_post` from the result's arrival to the pass's end, for the
+step it is of. A pass that launches nothing is idle, up to its read if it has one. An
+idle server makes thousands a second, of which one in `IDLE_EVERY_S` is kept.
 """
 
 import argparse
@@ -90,12 +88,12 @@ class Recorder:
         asked = {name: getattr(resolved, name) for name in TIMED}
         if asked != TIMED:
             raise ValueError(f"the recorder times a start of {TIMED}, not {asked}")
-        stated, keys = (server, resolved, envs, told["image"]), {}
-        for kind, key in {
-            Kind.STEP_LINEAR_LAW: laws.key,
-            Kind.HOST_LAWS: laws.host_key,
-        }.items():
-            keys[kind.value] = key(*stated) | keyed_platform(kind, told["platform"])
+        stated = server, resolved, envs, told["image"]
+        laws_of = {Kind.STEP_LINEAR_LAW: laws.key, Kind.HOST_LAWS: laws.host_key}
+        keys = {
+            kind.value: key(*stated) | keyed_platform(kind, told["platform"])
+            for kind, key in laws_of.items()
+        }
         self.graphs, self.pads = (), not resolved.disable_cuda_graph_padding
         if resolved.cuda_graph_config.decode.backend != "disabled":
             runner = scheduler.model_worker.model_runner
@@ -105,13 +103,14 @@ class Recorder:
         if told["hold"]:
             self.hold, hold_s = serve_record._size(self.kfd, None)
         settings = {name: getattr(resolved, name) for name in sorted(laws.RECORDED)}
-        allowed = serve_record._allowed()
-        head = {"keys": keys, "settings": settings, "hold_s": hold_s}
-        self.out = []
-        for name, line in {
-            "engine-dp0": allowed,
-            "worker-dp0-0": head | {"allowed": allowed},
-        }.items():
+        allowed, self.out = serve_record._allowed(), []
+        head = {
+            "keys": keys,
+            "settings": settings,
+            "hold_s": hold_s,
+            "allowed": allowed,
+        }
+        for name, line in ("engine-dp0", allowed), ("worker-dp0-0", head):
             self.out.append(Path(told["out"], f"{name}.jsonl").open("w", buffering=1))
             self.out[-1].write(json.dumps(line, default=str) + "\n")
         self.steps, self.since = collections.deque(), KINDS.index("free")
@@ -131,18 +130,10 @@ class Recorder:
 
     def _add(self, kind: str, requests=(), **worker):
         """The record's next step."""
-        engine = {"step": self.count, "now": self.now}
-        engine["requests"] = [
-            (r.query_tokens, r.context_tokens, r.decode) for r in requests
-        ]
-        tokens = sum(r.query_tokens for r in requests)
-        row = {
-            "step": self.count,
-            "kind": kind,
-            "tokens": tokens,
-            "read_s": 0,
-            **worker,
-        }
+        asked = [(r.query_tokens, r.context_tokens, r.decode) for r in requests]
+        engine = {"step": self.count, "now": self.now, "requests": asked}
+        row = {"step": self.count, "kind": kind, "tokens": sum(r[0] for r in asked)}
+        row |= {"read_s": 0, **worker}
         self.count += 1
         self.steps.append(SimpleNamespace(engine=engine, row=row, end=None))
         return self.steps[-1]

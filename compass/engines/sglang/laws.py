@@ -30,6 +30,9 @@ IDLE_ENV = f"""{memory.IDLE_ENV}
     # Where AITER keeps the kernels it built.
     AITER_ROOT_DIR AITER_JIT_DIR
 """
+#: Where SGLang writes the tuned tables of its own rows, which the image states, as it
+#: loads a model: it points AITER's variables there, if the user set none.
+INTREE = "sglang_aiter_intree_"
 #: The arguments, in the host law's key alone, that move what a pass of the scheduler's
 #: loop does beside its step.
 HOST = """
@@ -66,7 +69,9 @@ def key(server_args, resolved, envs, image: str) -> dict:
         "decode_graphs": resolved.cuda_graph_config.decode.bs,
         **memory.off_default(server_args, IDLE | RECORDED | {*STATED}),
         "environment": {
-            name: os.environ.get(name) for name in memory.environment(envs, IDLE_ENV)
+            name: value
+            for name in memory.environment(envs, IDLE_ENV)
+            if INTREE not in str(value := os.environ.get(name))
         },
     }
     return json.loads(json.dumps(stated, sort_keys=True, default=str))

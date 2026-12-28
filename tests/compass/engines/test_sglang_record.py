@@ -45,6 +45,9 @@ def resolved(decode="full", prefill="disabled", bs=(1, 2, 4), overlap=True, **mo
         ({"image": "sha256:b"}, {}, "image"),
         ({"SGLANG_SET_CPU_AFFINITY": "1"}, {}, "cpu_affinity"),
         ({"SGLANG_USE_AITER": "0"}, {}, "environment"),
+        ({"AITER_CONFIG_GEMM_BF16": "/tables/mine.csv"}, {}, "environment"),
+        # SGLang's own, of the image's rows.
+        ({"AITER_CONFIG_GEMM_BF16": "/tmp/sglang_aiter_intree_0/bf16.csv"}, {}, None),
         # What a graph's sizes, a page and a context move is the device's time.
         ({"disable_decode_cuda_graph": True}, {"bs": [8], "page_size": 9}, None),
         ({"max_running_requests": 4}, {"context_length": 9}, None),
@@ -226,6 +229,10 @@ def test_a_start_or_a_pass_the_recorder_does_not_time_is_refused(serve):
     other.graph = False  # as SGLang does with a batch a graph does not fit
     with pytest.raises(ValueError, match="SGLang replayed a graph, or did not"):
         serve([other])
+    recorder = record.Recorder()
+    recorder.taken = other
+    with pytest.raises(ValueError, match="read a result before the pass's launch"):
+        recorder.forward(None, None, other)
 
 
 def test_a_recording_start_hooks_the_loop_and_refuses_a_hook_dropped(monkeypatch):
