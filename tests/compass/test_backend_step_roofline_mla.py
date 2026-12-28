@@ -325,7 +325,7 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
     "fields,row,kernels",
     [
         ({}, (1, 64, True), (2, 2)),
-        (DCP, (1, 64, True), (4, 2)),
+        (DCP, (1, 64, True), (3, 2)),
         ({}, (32, 32, False), (3, 1)),
         ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
         ({"act": "fp8"}, (512, 512, False), (4, 1)),
@@ -333,12 +333,18 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         ({"act": "fp8"}, (32, 1032, False), (4, 1)),
         ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 4)),
         ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 4)),
+        (DCP, (32, 32, False), (3, 1)),
         (DCP, (32, 96, False), (6, 2)),
         ({"sparse": (64,)}, (32, 96, False), (2, 2)),
         ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
         ({**DCP, "sparse": (64, 0, 9, 999)}, (32, 96, False), (3, 2)),  # "kv"
         ({**DCP, "sparse": (64, 0, 0, 0)}, (32, 96, False), (3, 2)),  # "q"
         ({**DCP, "sparse": (64, 0, 0, 0)}, (8, 96, False), (4, 2)),  # packed
+        (
+            {**DCP, "dims": (*MLA, 4, 4, 0), "sparse": (64, 0, 0, 0)},  # always packed
+            (32, 96, False),
+            (4, 2),
+        ),
     ],
 )
 def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):

@@ -690,9 +690,9 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
 
 
 def _mla_launches(m: Module, view: BatchView) -> int:
-    """The kernels ATOM launches for MLA's attention on a step, past the first."""
+    """The fewest kernels ATOM launches a step for MLA's attention, past the first."""
     split, rows = m.ranks > 1, view.prefill
-    launches = (2 + 2 * split if view.decode else 0) - 1  # partials, reduce, DCP merge
+    launches = (2 + split if view.decode else 0) - 1  # reduce, DCP merge (a2a takes 2)
     if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
         if split and not _kv_transport(m, rows):
             # Attention, its empty rows' mask, and the merge's one or packed two.
