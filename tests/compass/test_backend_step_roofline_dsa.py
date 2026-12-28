@@ -646,7 +646,7 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
     _priced(walked, drafted)
 
 
-PREFILL = RequestShape(128, 128, False)
+PROMPT = RequestShape(128, 128, False)
 
 
 def _dcp_drafted(drafter: str, *args, env=()):
@@ -685,10 +685,10 @@ def test_a_draft_pass_no_graph_holds_merges_in_two_kernels(drafter, args, env, r
     # which leaves 2 merges of its one layer; the block drafter's one pass
     # merges in each of its 2 layers.
     built, graphs = _dcp_drafted(drafter, *args, env=env), _dcp_drafted(drafter)
-    more = _draft_s(built, PREFILL, rows) - _draft_s(graphs, PREFILL, rows)
+    more = _draft_s(built, PROMPT, rows) - _draft_s(graphs, PROMPT, rows)
     assert more == pytest.approx(2 * _mi355x().value("device.kernel_floor_s"))
     if rows > 1:  # on the ladder it replays
-        assert _draft_s(built, PREFILL, 2) == _draft_s(graphs, PREFILL, 2)
+        assert _draft_s(built, PROMPT, 2) == _draft_s(graphs, PROMPT, 2)
     if "--enforce-eager" not in args:  # the target replays still
         target = [
             [m for m in w if not m.draft and not m.passes] for w in (built, graphs)
@@ -711,15 +711,13 @@ def test_an_eager_decodes_draft_is_priced_as_a_captured_ones(drafter):
 def test_a_block_drafts_merge_takes_two_kernels_where_its_padded_batch_does(rows):
     # The mailbox holds 256 rows, 36 blocks of 7; 33 to 36 requests pad to 48.
     walked = _dcp_drafted("block")
-    more = _draft_s(walked, PREFILL, rows, target_bs=48) - _draft_s(
-        walked, PREFILL, rows
-    )
+    more = _draft_s(walked, PROMPT, rows, target_bs=48) - _draft_s(walked, PROMPT, rows)
     assert more == pytest.approx(2 * _mi355x().value("device.kernel_floor_s"))
 
 
 def test_a_block_draft_past_the_mailbox_merges_in_two_kernels_on_the_ladder():
     # The default ladder captures 64 requests; their 448 rows pass the mailbox's 256.
-    seconds = _draft_s(_dcp_drafted("block"), PREFILL, 64)
+    seconds = _draft_s(_dcp_drafted("block"), PROMPT, 64)
     assert seconds == pytest.approx(259.02e-6, abs=5e-9)
 
 
