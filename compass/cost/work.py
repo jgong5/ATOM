@@ -382,10 +382,10 @@ class Module:
     `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
     not import; `parts` holds the modules one such kernel runs.
-    `launches` adds an SGLang latent attention's, fp8 linear's or fp8 `kv_write`'s past
-    the first: on a decode, on a prefill with nothing cached and on one of a cached
-    prefix. `latent_act` is the `act` of such a linear's products in latent space, where
-    it is another: on a decode and, unless `whole`, over a cached prefix.
+    `launches` adds an SGLang latent attention's, fp8 linear's or write's past the first: on a
+    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
+    is the `act` of such a linear's products in latent space, where it is another: on a
+    decode and, unless `whole`, over a cached prefix.
     """
 
     name: str

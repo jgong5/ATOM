@@ -363,7 +363,7 @@ def test_a_layer_run_several_times_a_forward_is_unclassified():
     attn = layer.self_attn
     attn.__class__ = _cls("sglang.srt.models.hrm_text.HrmTextAttention")
     attn.attn = nn.ModuleDict({"0": attn.attn})
-    attn.o_proj = nn.ModuleList([attn.o_proj, attn.o_proj])
+    attn.o_proj = nn.ModuleList([attn.o_proj, _layer().self_attn.o_proj])
     plain = walk.walk(layer, torch.bfloat16)
     assert UNCLASSIFIED not in [m.kind for m in plain]  # a single run
     attn.attn["1"] = _layer().self_attn.attn
