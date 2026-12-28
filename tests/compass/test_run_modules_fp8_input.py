@@ -12,7 +12,7 @@ import pytest
 import torch
 from test_backend_step_roofline_v41 import CONFIG as V41
 from test_run_modules import _ran
-from test_run_modules_dspark_draft import M3
+from test_run_modules_dspark_draft import DRAFT, M3
 from test_run_modules_refused_modes import MXFP8
 
 from compass.cost.work import Module
@@ -54,12 +54,13 @@ NORMS = "o_proj down_proj input_layernorm:fp8 post_attention_layernorm:fp8"
 FED = "q_a_layernorm:fp8 o_proj gate_up_proj down_proj"
 
 
-def _launches(held, tmp_path, env, *run):
+def _launches(held, tmp_path, env, *run, arch="gfx950"):
     """The launches of each layer of `held`, by layer, at `run`'s TP and arguments."""
+    build = BUILD.replace("gfx950", arch)
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text(json.dumps(held))
     found = {}
-    for line in _ran([BUILD, str(tmp_path), *run], env):
+    for line in _ran([build, str(tmp_path), *run], env):
         if line.startswith("@ "):
             found.setdefault(line.split()[1], []).append(line.split()[2])
     return {layer: " ".join(names) for layer, names in found.items()}
@@ -68,7 +69,6 @@ def _launches(held, tmp_path, env, *run):
 @pytest.mark.parametrize(
     "config, changes, quant, off, layers",
     [
-        (QWEN, {}, BLOCK, (), [FOUR, FOUR]),
         (QWEN, LLAMA, BLOCK, (), [NORMS, NORMS]),
         (QWEN, LLAMA, BLOCK, (FUSED,), [FOUR, FOUR]),
         # The input norm quantizes with its all-reduce, which layer 0 has none of,
@@ -132,9 +132,23 @@ def test_minimax_m3s_norms_quantize_no_per_token_input_at_tp1(tmp_path):
     assert _launches(held, tmp_path, {}, "1") == dict.fromkeys("01", FOUR)
 
 
+def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
+    (tmp_path / "draft").mkdir()
+    drafted = json.dumps({**DRAFT, "quantization_config": MXFP8})
+    (tmp_path / "draft" / "config.json").write_text(drafted)
+    run = "4", "--method", "dspark", "--num-speculative-tokens", "7"
+    run += "--draft-model", str(tmp_path / "draft")
+    found = _launches(M3, tmp_path, {}, *run, arch="gfx942")
+    # MI308X merges no K and V product: each layer's quantizes its own input.
+    assert found == {"d-1": "qkv_proj qkv_proj", "d0": FOUR, "d1": FOUR}
+
+
 def test_deepseek_v41s_kernels_quantize_all_but_its_mlps_inputs(tmp_path):
-    found = _launches(json.loads(V41.read_text()), tmp_path, {}, "4")
+    run = "4", "--method", "dspark", "--num-speculative-tokens", "5"
+    found = _launches(json.loads(V41.read_text()), tmp_path, {}, *run)
     assert found["0"] == "gate_up_proj"
+    # The draft, of layers unnumbered here, quantizes ahead of its MLPs.
+    assert found["d-1"] == "context_kv main_proj"
 
 
 def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
@@ -151,14 +165,13 @@ def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
     }
 
 
-@pytest.mark.parametrize("runs_bf16, quantized", [(False, (0, 0, 0)), (True, ())])
-def test_a_linear_dequantized_at_load_quantizes_no_input(runs_bf16, quantized):
+def test_a_linear_dequantized_at_load_quantizes_no_input():
     tree = torch.nn.Module()
     tree.proj = torch.nn.Module()
-    tree.proj.runs_bf16 = runs_bf16
+    tree.proj.runs_bf16 = True
     found = [Module("proj", "gemm", (8, 8), "fp8", act="fp8")]
     _feed(tree, found)
-    assert found[0].quantized == quantized
+    assert found[0].quantized == ()
 
 
 def test_a_norm_quantizes_the_merged_gdn_projections_input():

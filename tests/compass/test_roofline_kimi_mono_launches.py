@@ -29,7 +29,6 @@ from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
 
 #: The online fp8 quantization the MLA folds need, over the experts' own format.
 SKIP = "lm_head model.embed_tokens *conv1d* *.experts* *routed_expert_* *vision* *mm_*"
-QUANT = {"global_quant_config": "ptpc_fp8", "exclude_layer": SKIP.split()}
 #: The walk as built, with a fold off, with a seam of more blocks than K2 stages,
 #: and where Mono's kernels do not import.
 WALKS = """
@@ -49,16 +48,24 @@ print(base64.b64encode(pickle.dumps(walks)).decode())
 
 
 @functools.cache
-def _walks(dcp: int = 1) -> dict:
+def _walks(dcp: int = 1, skip: str = SKIP, fused: bool = True) -> dict:
     """Kimi-K3's first four layers at TP8, KDA ones but the third, a full
     attention one, the first with a dense MLP, walked each way of `WALKS`, over
-    `dcp` decode context-parallel ranks."""
+    `dcp` decode context-parallel ranks. Not `fused`: without the clamp its
+    MLPs' fused activation quantizes with, and `o_proj` per block."""
     linear = {**CONFIG["text_config"]["linear_attn_config"]}
     linear |= {"kda_layers": [1, 2, 4], "full_attn_layers": [3]}
     text = {"num_hidden_layers": 4, "linear_attn_config": linear}
-    config = {**CONFIG, "text_config": {**CONFIG["text_config"], **text}}
+    text = {**CONFIG["text_config"], **text}
+    if skip != SKIP:
+        del text["quantization_config"]  # its experts' fp4 is no source for fp8
+    config = {**CONFIG, "text_config": text}
+    quant = {"global_quant_config": "ptpc_fp8", "exclude_layer": skip.split()}
+    if not fused:
+        text["activation_situ_linear_beta"] = None
+        quant["layer_quant_config"] = {"*o_proj": "per_block_fp8"}
     script = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
-    stated = f"online_quant_config={QUANT}, decode_context_parallel_size={dcp}, "
+    stated = f"online_quant_config={quant}, decode_context_parallel_size={dcp}, "
     # A DCP MLA layer asks the device's arch as it builds.
     declared = 'driverless.install(str(root), "gfx950")\n'
     script = script.replace(declared, declared + 'driverless._mla_arch_as("gfx950")\n')
@@ -113,6 +120,37 @@ def test_atoms_binders_place_each_module_in_its_kernel(
         "mono_k2.3": _of(3, K2),
         None: _of(2, alone),
     } | ({"mla_up.2": _of(2, up)} if up else {})
+
+
+@pytest.mark.parametrize(
+    "walk, down, norm, every",
+    [
+        ({}, set(), set(), set()),
+        ({"fused": False}, set(), set(), {"o_proj", "down_proj"}),
+        (
+            {"skip": SKIP.replace("*routed_expert_*", "")},
+            {"routed_expert_down_proj"},
+            {"routed_expert_norm"},
+            set(),
+        ),
+    ],
+)
+def test_a_kernel_ahead_quantizes_every_input_but_these(walk, down, norm, every):
+    own, wrote = collections.defaultdict(set), collections.defaultdict(set)
+    for m in _walks(**walk)["folded"]:
+        name = m.name.rpartition(".")[2]
+        if m.kind == "gemm" and m.quantized:
+            own[m.layer].add(name)
+        elif m.kind == "norm" and m.dims[1:] == m.dims[:1]:
+            wrote[m.layer].add(name)
+    # The shared experts and the routed ones read the MoE layers' bf16 rows.
+    moe, kda = {"gate_up_proj"} | down | every, {"f_b_proj"} | every
+    norms = {"input_layernorm"} | norm
+    # The MLA gate, unlike the KDA norm, quantizes per block for its `o_proj`.
+    mla = moe - {"o_proj"}
+    assert own == {0: kda, 1: kda | moe, 2: mla, 3: kda | moe}
+    dense = {"input_layernorm", "post_attention_layernorm"}
+    assert wrote == {0: dense, 1: norms, 2: norms | {"q_a_layernorm"}, 3: norms}
 
 
 def _bare(walked) -> list:

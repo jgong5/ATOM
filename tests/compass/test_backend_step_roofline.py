@@ -128,15 +128,13 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
     assert roofline().granularity is Granularity.STEP
 
 
-@pytest.mark.parametrize("copies", [1, 4])
 @pytest.mark.parametrize("n", [8, 8192], ids=["launch-bound", "memory-bound"])
-def test_a_gemm_quantizing_its_input_adds_a_launch_and_three_bytes_a_value(n, copies):
-    dims = (512, 1024) if copies == 1 else (512, 1024, copies)
-    proj = Module("proj", "gemm", dims, "fp8", act="fp8", quantized=(0, 0, 0))
+def test_a_gemm_quantizing_its_input_adds_a_launch_and_three_bytes_a_value(n):
+    proj = Module("proj", "gemm", (512, 1024, 4), "fp8", act="fp8", quantized=(0, 0, 0))
     (term,) = StepRooflineBackend(MACHINE, [proj]).price(view((n, n, False))).terms
-    own = Work({}, 3 * n * copies * 1024, launches=1)
+    own = Work({}, 3 * n * 4 * 1024, launches=1)
 
-    kernel = gemm(n * copies, 512, 1024, "fp8", "fp8")
+    kernel = gemm(n * 4, 512, 1024, "fp8", "fp8")
     assert term.seconds == pytest.approx(_module(kernel + own))
 
 

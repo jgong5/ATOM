@@ -386,6 +386,7 @@ split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
+import functools
 import inspect
 import tempfile
 from types import SimpleNamespace as NS
@@ -577,13 +578,16 @@ MUSE = "atom.models.muse_spark."
 #: `top_k` copies (`MuseSparkMoE.forward`), and its fp32 router.
 MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 
-#: What may quantize an fp8 linear's input ahead, by its name: the norm beside it or up
-#: to two modules above, or "", then another kernel's switches there, "a b" both on.
+#: What may quantize an fp8 linear's input ahead, by name: a norm beside it or up to two
+#: modules above, or "", then other switches there, a child's dotted, "a b" both on.
 FEEDS = {
     "fused_qkv_a_proj": ("input_layernorm", "fuse_input_norm_quant"),
     "qkv_proj": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
     "in_proj_qkvz": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
     "in_proj_qkvzba": ("input_layernorm",),
+    "in_proj": ("input_layernorm",),
+    "g_proj": ("input_layernorm",),
+    "routed_expert_up_proj": ("routed_expert_norm",),
     "gate_up_proj": ("post_attention_layernorm", "hc_ffn_fuse_quant"),
     "q_b_proj": ("q_a_layernorm", "fuse_qknorm_quant", "fuse_qknorm quant_dtype"),
     "wq_b": ("q_norm", "qk_norm", "quantized_q"),
@@ -591,8 +595,14 @@ FEEDS = {
     "wo_a": ("", "wo_a"),  # quantized with its inverse rotation
     "wo_b": ("", "_fuse_woa_quant"),
     "w2": ("", "use_fused_clamp_act_mul", "w2_takes_silu_and_mul_mxfp8"),
-    "down_proj": ("", "fuse_swiglu_mxfp8"),
-    "o_proj": ("", "use_fused_sigmoid_mul_quant", "_attn_qout"),
+    "down_proj": ("", "fuse_swiglu_mxfp8", "_fuse_act_quant act_fn.fused_quant"),
+    "o_proj": (
+        "",
+        "use_fused_sigmoid_mul_quant",
+        "_attn_qout",
+        "fuse_sigmoid_mul_quant",
+        "o_norm.quant_type",
+    ),
     "out_proj": ("norm",),
 }
 
@@ -706,7 +716,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
 
 def _on(module, *switches) -> bool:
     """Whether each of `switches` in `module` is on: neither false nor bf16."""
-    values = (getattr(module, s, None) for s in switches)
+    held = functools.partial(functools.reduce, lambda m, name: getattr(m, name, None))
+    values = (held(s.split("."), module) for s in switches)
     values = (v() if inspect.ismethod(v) else v for v in values)
     return all(v and v is not torch.bfloat16 for v in values)
 
