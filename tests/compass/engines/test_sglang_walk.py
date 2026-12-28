@@ -887,6 +887,7 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
         ("llama.Llama", (32, 32), 4096, 1, 8, (1, 1, 1, 0)),
         ("qwen2.Qwen2", (32, 32), 4096, 1, 8, (1, 1, 1, 0)),
         ("gemma3_causal.Gemma3", (32, 32), 4096, 1, 8, (1, 1, 1, 1)),
+        ("qwen3.Qwen3", (1,), 4096, 1, 128, (1, 1, 1, 0)),
         ("llama.Llama", (1,), 4096, 1, 128, (1, 1, 1, 0)),
         ("llama.Llama", (1,), 4096, 1, 129, (1, 1, 1, 1)),
         ("llama.Llama", (1,), 2048, 2, 128, (1, 1, 1, 1)),
@@ -914,8 +915,10 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
     # An MI308X's decode, and any prefill, quantizes each input in a launch of its own.
     prefill = project.batch_view(_extend([_req("a")], [0], [rows]))
     assert launched(False) == launched(True, prefill) == (1, 1, 1, 1)
+    # Nor does another kernel for a product with a bias, or at a scale of the checkpoint's.
     layer.self_attn.o_proj.bias = torch.empty(HIDDEN)
-    assert launched(True)[1] == 1
+    layer.mlp.down_proj.input_scale = torch.empty(1)
+    assert launched(True)[1::2] == (1, launches[3] if len(scale) > 1 else 1)
 
 
 @pytest.mark.parametrize(
