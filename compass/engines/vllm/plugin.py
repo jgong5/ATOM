@@ -7,9 +7,9 @@
 calls it once in every process it starts. Under a run it also installs the LP
 runtime of the API server (``frontend``), as ``vllm serve`` dispatches, of
 each engine core (``engine``, or ``engine-dp<r>`` per DP rank), as the engine
-core is constructed, and of the DP coordinator (``coordinator``), whose process
-runs `_coordinator`, each before its loop starts, and wires each process's
-sockets to its channels. A TP worker's process holds no runtime but to tell an
+core is constructed in the process that runs `_engine_core`, and of the DP
+coordinator (``coordinator``), whose process runs `_coordinator`, each before its
+loop starts, and wires each process's sockets to its channels. A TP worker's process holds no runtime but to tell an
 error of its own (`tells`): its engine core charges the step (`_charge`). The API
 server's startup is answered outside the run; as it starts serving
 (`entry.serve_http`), each engine core
@@ -223,7 +223,7 @@ def _frontend(run: dict) -> None:
     from vllm.entrypoints.launchers.api_server import entry
     from vllm.renderers import base as renderers
     from vllm.renderers import hf
-    from vllm.v1.engine import coordinator, core_client, detokenizer
+    from vllm.v1.engine import coordinator, core, core_client, detokenizer
 
     bind = core_client.get_engine_zmq_bind_addresses
 
@@ -276,6 +276,7 @@ def _frontend(run: dict) -> None:
     entry.serve_http = serve_http
     coordinator.DPCoordinator.__init__ = dp_coordinator_init
     coordinator.DPCoordinatorProc.run_coordinator = staticmethod(_coordinator)
+    core.EngineCoreProc.run_engine_core = staticmethod(_engine_core)
     app_module.init_entrypoints_middleware = init_entrypoints_middleware
     online.BeamSearchOnlineMixin.beam_search = _no_beam_search
     label_reads.merge_async_iterators = _no_label_read
@@ -410,6 +411,16 @@ def _coordinator(**kwargs) -> None:
         coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
 
 
+def _engine_core(**kwargs) -> None:
+    """An engine core process's target in place of vLLM's, which it then runs: vLLM
+    loads the plugin in the engine core's constructor, too late to wrap an error there.
+    """
+    from vllm.v1.engine import core
+
+    with _gives_reason():
+        core.EngineCoreProc.run_engine_core(**kwargs)
+
+
 @contextlib.contextmanager
 def _gives_reason(rt: clock.LPRuntime | None = None):
     """An error out of a process's loop told to the clock, by `rt` or else the runtime
@@ -423,34 +434,23 @@ def _gives_reason(rt: clock.LPRuntime | None = None):
         raise
 
 
-def _tells_logged(module: str, runtime) -> None:
-    """Tell the clock, by the runtime `runtime` gives, the error vLLM's `module` logs of
-    an engine core before its loop, which no hook can wrap, or of a TP rank, which it
-    then drops unless the rank is the output's."""
+def tells(worker) -> None:
+    """Have each error vLLM logs in a TP `worker`'s process, which holds no clock,
+    told by a member of its engine core's LP, named by its TP rank: vLLM drops a
+    step's error of any rank but the output's."""
 
     def tell(record) -> bool:
-        with contextlib.suppress(Exception):  # vLLM goes on where the clock is gone
-            if record.exc_info and record.msg.startswith(
-                ("EngineCore failed to start", "WorkerProc")
-            ):
-                runtime().fail(record.exc_info[1])
+        if record.exc_info:
+            with contextlib.suppress(Exception):  # vLLM goes on where the clock is gone
+                run, parallel = runfile.spec(), worker.vllm_config.parallel_config
+                lp = LpId(engines(run, kv.side(run))[parallel.data_parallel_index])
+                # A bind waits for its answer, which must not keep the error from the log.
+                setdefaulttimeout(10)
+                rt = compass.engines.runtime(lp, run, f"TP rank {worker.rank}")
+                rt.fail(record.exc_info[1])
         return True
 
-    logging.getLogger(module).addFilter(tell)
-
-
-def tells(worker) -> None:
-    """Have the error of a TP `worker`'s process, which holds no clock, told by a
-    member of its engine core's LP, named by its TP rank."""
-
-    def runtime() -> clock.LPRuntime:
-        run, parallel = runfile.spec(), worker.vllm_config.parallel_config
-        lp = LpId(engines(run, kv.side(run))[parallel.data_parallel_index])
-        # The clock answers a bind: one that hangs must not keep the error from the log.
-        setdefaulttimeout(10)
-        return compass.engines.runtime(lp, run, f"TP rank {worker.rank}")
-
-    _tells_logged("vllm.v1.executor.multiproc_executor", runtime)
+    logging.getLogger("vllm.v1.executor.multiproc_executor").addFilter(tell)
 
 
 class _CoordinatorZmq:
@@ -531,7 +531,6 @@ def _engine(run: dict, lp: LpId) -> None:
 
     price = ((run.get("host") or {}).get("tokenizer") or {}).get("block_hash")
     EngineCoreProc = core.EngineCoreProc
-    _tells_logged("vllm.v1.engine.core", lambda: rt)
     if kv.side(run):
         core.time = _CoreTime(core.time)
     relayed = threading.Event()

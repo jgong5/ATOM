@@ -48,6 +48,10 @@ class DPCoordinatorProc:
 
 
 class EngineCoreProc:
+    @staticmethod
+    def run_engine_core(*args, dp_rank=0, local_dp_rank=0, **kwargs):
+        pass
+
     def process_input_sockets(
         self, input_addresses, coord_input_address, identity, ready_event
     ):
@@ -144,12 +148,13 @@ def test_the_api_server_refuses_what_it_cannot_price(monkeypatch):
     verify = SamplingParams._verify_args
     monkeypatch.setattr(SamplingParams, "_verify_args", verify)
     coordinator = NS(DPCoordinator=type("C", (), {}), DPCoordinatorProc=NS())
+    core = NS(EngineCoreProc=type("E", (), {}))
     # `_frontend` sets its other hooks on these.
     modules = {
         "vllm.entrypoints.launchers": mock.MagicMock(),
         "vllm.entrypoints.launchers.api_server": mock.MagicMock(),
         "vllm.renderers": mock.MagicMock(),
-        "vllm.v1.engine": mock.MagicMock(coordinator=coordinator),
+        "vllm.v1.engine": mock.MagicMock(coordinator=coordinator, core=core),
         "vllm.sampling_params": NS(SamplingParams=SamplingParams),
         "vllm": mock.MagicMock(),
         "vllm.entrypoints.generate": NS(label_reads=labels),
@@ -163,6 +168,7 @@ def test_the_api_server_refuses_what_it_cannot_price(monkeypatch):
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
     run = {"engine": "vllm", "clock_endpoint": "tcp://127.0.0.1:1"}
     plugin._frontend(run)
+    assert core.EngineCoreProc.run_engine_core is plugin._engine_core
     asks()  # the roofline prices it
     plugin._frontend(run | {"step_linear": {}})
     # As vLLM's handlers do both: before a request is sent or a stream begins.
@@ -217,6 +223,21 @@ def _as_engine_core(monkeypatch, r: int) -> None:
         NS(current_process=lambda: process, parent_process=lambda: "the API server"),
     )
     plugin.general()
+
+
+def test_an_error_as_an_engine_core_is_built_is_told_to_the_clock(vllm, monkeypatch):
+    def build(**kwargs):
+        _as_engine_core(monkeypatch, kwargs["dp_rank"])
+        raise ValueError("no price")
+
+    cls, conn = vllm.core.EngineCoreProc, NS(send=mock.Mock())
+    target = mock.create_autospec(cls.run_engine_core, side_effect=build)
+    monkeypatch.setattr(cls, "run_engine_core", target)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: conn)
+    with pytest.raises(ValueError, match="no price"):
+        plugin._engine_core(dp_rank=1)
+    assert clock.installed().me == LpId("engine-dp1")
+    assert conn.send.call_args.args == (("FAILED", "ValueError: no price"),)
 
 
 def _engine_core(vllm, r: int):

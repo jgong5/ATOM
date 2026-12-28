@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""vLLM's adapter at TP and DP width above one, with no vLLM import: the LP an
-engine core process runs, the channels its sockets carry, the coordinator's
-poll, the request counts an engine core sends its coordinator, a step charged
-once on the engine LP's clock whatever the TP width, and the reason a run ends on."""
+"""vLLM's adapter at TP and DP width above one: the LP an engine core process
+runs, the channels its sockets carry, the coordinator's poll, the request counts
+an engine core sends its coordinator, a step charged once on the engine LP's clock
+whatever the TP width, and the reason a run ends on. vLLM is a stand-in but for the
+`WorkerProc` of a TP rank's step, vLLM's own where it is installed."""
 
 import contextlib
+import importlib.util
 import logging
 import math
 import queue
@@ -25,6 +27,23 @@ from compass.core import runtime as clock
 from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
 from compass.core.clock_transport import connect, serve
 from compass.engines.vllm import plugin
+
+if importlib.util.find_spec("vllm"):  # before a test's stand-ins
+    from vllm.v1.executor.multiproc_executor import WorkerProc
+else:
+
+    class WorkerProc:
+        """Its answer to a step's error: only the output's rank passes it on."""
+
+        def _execute_worker_rpc(self, rpc_request):
+            method, args, kwargs, output_rank = rpc_request
+            try:
+                getattr(self.worker, method)(*args, **kwargs)
+            except Exception as error:
+                name = "vllm.v1.executor.multiproc_executor"
+                logging.getLogger(name).exception("a step's error")
+                if output_rank is None or self.rank == output_rank:
+                    self.handle_output(error)
 
 
 @pytest.mark.parametrize(
@@ -231,13 +250,11 @@ def test_an_error_out_of_a_loop_ends_the_run_with_its_text(joined, error, reason
         other.recv()
 
 
-@pytest.mark.parametrize(
-    "who", ["engine-dp1 member TP rank 1", "engine-dp1", "frontend"]
-)
+@pytest.mark.parametrize("who", ["engine-dp1 member TP rank 1", "frontend"])
 def test_an_error_outside_the_loops_ends_the_run_with_its_text(
     joined, monkeypatch, who
 ):
-    """A TP worker's, an engine core's as it is built, and the API server's."""
+    """A TP rank's, whose step's output is another rank's, and the API server's."""
     _, run, other = joined
     fails = mock.Mock(side_effect=ValueError("no price"))
     if who == "frontend":
@@ -252,19 +269,14 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
         with pytest.raises(ValueError, match="no price"):
             cli.serve.ServeSubcommand.cmd(mock.Mock(disable_log_stats=0, numa_bind=0))
     else:
-        if who == "engine-dp1":
-            plugin._engine(run, LpId(who))
-            module, record = "engine.core", "EngineCore failed to start."
-        else:
-            parallel = SimpleNamespace(data_parallel_index=1)
-            config = SimpleNamespace(parallel_config=parallel)
-            plugin.tells(SimpleNamespace(rank=1, vllm_config=config))
-            module = "executor.multiproc_executor"
-            record = "WorkerProc hit an exception."
-        try:
-            fails()
-        except ValueError:  # as vLLM's `run_engine_core` and `_execute_worker_rpc` do
-            logging.getLogger(f"vllm.v1.{module}").exception(record)
+        logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
+        monkeypatch.setattr(logger, "filters", [])  # put back after
+        config = SimpleNamespace(parallel_config=SimpleNamespace(data_parallel_index=1))
+        worker = SimpleNamespace(rank=1, vllm_config=config, execute_model=fails)
+        plugin.tells(worker)
+        rank = SimpleNamespace(rank=1, worker=worker, handle_output=mock.Mock())
+        WorkerProc._execute_worker_rpc(rank, ("execute_model", (), {}, 0))
+        rank.handle_output.assert_not_called()
     clock.installed().conn.close()  # as its process ends
     other.send((NER, math.inf, [], math.inf))
     with pytest.raises(ClockAbort, match=f"^{who} ended the run: ValueError: no price"):
