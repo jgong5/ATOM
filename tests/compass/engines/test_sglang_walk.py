@@ -847,11 +847,13 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
         linears = [m for m in found if m.kind == "gemm"]
         assert tuple(m.launches for m in linears) == launches
         for m in linears:
-            # SGLang multiplies by `kv_b_proj` in latent space in bf16 on an MI308X.
+            # SGLang multiplies by `kv_b_proj` in latent space in bf16 on an MI308X. Over
+            # a prefix only aiter projects through the linear there.
             latent = m.name == "kv_b_proj" and not gfx95
             for view, bf16 in (
                 (_decode(8192), latent),
                 (_extend([_req("a")], [0], [8]), latent and prefill == "unified"),
+                (_extend([_req("a")], [8], [8]), latent and prefill != "aiter"),
             ):
                 work = _work(m, project.batch_view(view), 8, 0)
                 assert list(work.flops_by_format) == ["bf16" if bf16 else "fp8"]

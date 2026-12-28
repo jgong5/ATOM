@@ -162,7 +162,7 @@ def walk(
             again = not m.whole or fp8 and not (dense and block)
             launches = 1, latent or fp8 and not block, again
             act = late if latent else m.act
-            m = dataclasses.replace(m, launches=launches, act=act, decode_act=late)
+            m = dataclasses.replace(m, launches=launches, act=act, latent_act=late)
         elif fp8:
             # DeepSeek's norms do for its attention but `o_proj`, and on a decode Qwen3's
             # norms and SiLU-and-mul for all but `o_proj`.
