@@ -182,7 +182,10 @@ def watch_host(file: Path, tid: int | None = None) -> None:
 def host_state(rows: list[dict], began=-math.inf, ends=math.inf, by="at") -> dict:
     """What the `rows` of `watch_host` say from `began` to `ends` on the clock `by`,
     while its thread ran: the share of the time in bursts and whether that is a busy
-    host, the medians and nodes of the thread's CPU; or that no row reads that CPU."""
+    host, the medians and nodes of the thread's CPU; or why it is `unread`: the rows
+    stop before `ends`, or none reads that CPU."""
+    if rows and rows[-1][by] < ends < math.inf:
+        return {"unread": "the readings stop before the steps do"}
     rows = [r for r in rows if "node" in r and began <= r[by] <= ends]
     if not rows:
         return {"unread": "no reading of the timed thread's CPU"}

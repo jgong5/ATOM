@@ -467,8 +467,12 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
             (tmp_path / "new").write_text(text)
             (tmp_path / "new").replace(tmp_path / name)
 
-    def ran(*ticks):  # the last number of each is idle's
-        cpus = (f"cpu{c} {n} 0 0 {900 * n} 0 0 0 0\n" for c, n in enumerate(ticks))
+    def ran(*ticks):  # each CPU's busy ticks, over every field but idle and iowait
+        tenths = "{0} {0} {1} {1} {0} {0} {0}"  # the first field takes the other half
+        cpus = (
+            f"cpu{c} {n // 2} {tenths.format(n // 10, 9 * n)}\n"
+            for c, n in enumerate(ticks)
+        )
         write({"proc/stat": "cpu  9 9 9 9\n" + "".join(cpus) + "intr 7 7\n"})
 
     def rows(enough):
@@ -506,6 +510,7 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
         state = serve_record.host_state(rows)
         assert (state["burst_share"], state["busy_host"]) == (1 / n, busy)
     assert "unread" in serve_record.host_state(rows[:1])
+    assert "stop" in serve_record.host_state(rows, ends=1)["unread"]
 
 
 V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")

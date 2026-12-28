@@ -292,14 +292,22 @@ def test_a_free_step_that_met_a_burst_is_out_of_the_host_law_alone(serve, capsys
     head, *lines = map(json.loads, file.read_text().splitlines())
     lines[103]["blocked_s"] -= 1  # so its launch is 1 s longer
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
-    told = {"s": 1e-3, "load": 3.0, "mhz": 2900.0, "sibling": 0, "node": "node0"}
-    # A held step's, a free step's, and one of as many busy CPUs as is no burst.
-    rows = [(100, 31), (103, 31), (107, 30)]
-    rows = [{"at": steps[i]["launch_end"], "busy": n, "cost_s": i} for i, n in rows]
+    told = {"load": 3.0, "mhz": 2900.0, "sibling": 0, "node": "node0"}
+    # By step: the busy CPUs, the row's end after the step's arrival, and its length.
+    rows = [
+        (100, 31, 1.2e-3, 5e-4),  # from after the arrival to past the hand-over
+        (103, 31, 1.4e-3, 1.87e-2),  # over the whole step, and no other
+        (104, 31, -0.1, 1e-3),  # inside it
+        (107, 30, 1e-3, 1.01e-2),  # as many as is no burst
+        (323, 99, 5e-2, 1e-3),  # once the last step is over
+    ]
+    rows = [
+        {"at": steps[i]["arrived"] + end, "s": s, "busy": n} for i, n, end, s in rows
+    ]
     text = "".join(json.dumps(told | row) + "\n" for row in rows)
     (record / "host.jsonl").write_text(text)
     steps = serve_record.read(record)["steps"]
-    assert [s["step"] for s in steps if s["burst"]] == [100, 103]
+    assert [s["step"] for s in steps if s["burst"]] == [100, 103, 104]
     law, host, printed, rows = _fit(record, capsys)
     assert "free steps left out: 1 met a burst" in printed
     assert 103 not in {step for _, step, *_ in _steps(rows)}
