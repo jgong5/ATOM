@@ -22,7 +22,7 @@ checks ending in `.js` need node 20.
 | Script | What |
 |---|---|
 | `split.py PAGES DATA` | Writes each data row of `PAGES/index.html` and `PAGES/internal.html` to `DATA/<page>.<NAME>.json`. A data row is a `const NAME = ` block whose value is JSON, as `blk.py` reads it. |
-| `build.py DATA PAGES` | Writes each file into its row and changes nothing else in the page. A file whose page has no row of its name, or a row with no file, is refused by name before any page is written. |
+| `build.py DATA PAGES` | Writes each file into its row and changes nothing else in the page. A file whose page has no row of its name, or a row with no file, is refused by name. No page is written unless both pages build. |
 | `diff_rows.py OLD NEW [--allow PATH ...]` | Compares two directories of row files key by key and prints each changed path, such as `index.DATA.tables.dsb.rows[0][1]`. It fails when a changed path is neither an `--allow` PATH nor under one. |
 | `blk.py` | Reads and writes one block, in the serialisation the block already has. It refuses to write a block that no serialisation reproduces byte for byte. |
 | `hubv2_harness_1225.js`, `hubv2_harness.js`, `cmp_lang_1225.js`, `check_v2_equal.py` | Perry's checks, as delivered: each file's header says what it checks and how to run it. `hubv2_harness_1225.js` is `hubv2_harness.js` with the page opened in Chinese, the language its checks read. `cmp_lang_1225.js` loads `hubv2_harness.js` from its own directory. |

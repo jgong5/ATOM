@@ -120,6 +120,20 @@ def test_build_refuses_a_file_with_no_row_and_a_row_with_no_file_by_name(
     assert (pages / "internal.html").read_text("utf-8") == INTERNAL
 
 
+def test_build_writes_neither_page_when_a_file_of_the_second_is_not_json(hub):
+    pages, data = hub
+    d = json.loads((data / "index.DATA.json").read_text("utf-8"))
+    d["asof"] = "2026-12-26"
+    (data / "index.DATA.json").write_text(json.dumps(d, ensure_ascii=False), "utf-8")
+    (data / "internal.DATA.json").write_text('{"asof": "2026-12-26",}\n', "utf-8")
+
+    r = run("build.py", data, pages)
+    assert r.returncode != 0
+    assert "JSONDecodeError" in r.stderr
+    assert (pages / "index.html").read_text("utf-8") == INDEX
+    assert (pages / "internal.html").read_text("utf-8") == INTERNAL
+
+
 def test_diff_rows_fails_a_changed_path_outside_its_list(hub, tmp_path):
     _, old = hub
     new = tmp_path / "new"

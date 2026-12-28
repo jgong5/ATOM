@@ -5,7 +5,8 @@
 Each `DATA/<page>.<NAME>.json` replaces the value of the page's `const NAME =`
 block and nothing else, in the serialisation the block already has (blk.py).
 A file whose page has no such data row, or a data row with no file, is refused
-by name before any page is written.
+by name. Every page is built before any is written, so a refused file, or one
+that is not JSON, leaves both pages as they were.
 
 A row that no serialisation of blk.py reproduces (internal.html's DATA, which
 was edited by hand) is written once in json.dumps' default form; from then on
@@ -44,12 +45,15 @@ def main(data, pages):
     ]
     if refused:
         sys.exit("build.py refused:\n  " + "\n  ".join(refused))
+    built = {}
     for page, txt in texts.items():
         values = {
             n: json.loads((data / row_file(page, n)).read_text("utf-8"))
             for n in rows(txt)
         }
-        (pages / f"{page}.html").write_text(build_page(txt, values), "utf-8")
+        built[page] = build_page(txt, values), values
+    for page, (txt, values) in built.items():
+        (pages / f"{page}.html").write_text(txt, "utf-8")
         print(f"{page}.html: {', '.join(values)}")
 
 
