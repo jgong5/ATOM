@@ -398,16 +398,18 @@ found = [[m.draft, m.replay, m.kind, m.dims, m.fmt, m.act] for m in modules]
 logits = [m.name for m in modules if m.logits]
 config.kv_cache_dtype = "fp8"  # the recipes' pool: fp8 rows, its window fp8
 fp8 = [[m.kind, m.fmt, m.act] for m in walk(tree, draft)]
+pools = {"bf16": modules, "fp8": walk(tree, draft)}
 writes = {pool: sorted([m.draft, *m.dims, *m.write, m.kernels, m.replay] for m in walked
-                       if m.kind == "window_write")
-          for pool, walked in (("bf16", modules), ("fp8", walk(tree, draft)))}
+                       if m.kind == "window_write") for pool, walked in pools.items()}
+normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)]
+          for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
 config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits,
-                  "writes": writes}))
+                  "writes": writes, "normed": normed}))
 """
 
 
@@ -486,6 +488,8 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
         kv_pass = [CONTEXT, 3 * row, 133, 0, 0, launches, 128]
         each = [[0, row, 133, row, 0, 1, n] for n in [0] * 20 + [128] * 20]
         assert done["writes"][pool] == sorted([kv_pass, *each])
+    # The norms of an fp8 pool write that row in place of the bytes they count.
+    assert done["normed"] == {"bf16": [1024] * 40, "fp8": []}
     # The compressing layers write index keys from every row, at fp8.
     assert found[0, 0, "index_keys", (128, 512, 2), "fp8", "bf16"] == 3
     assert found[0, 0, "index_keys", (128, 512, 1), "fp8", "bf16"] == 1
