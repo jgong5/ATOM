@@ -1789,8 +1789,9 @@ def _fp8_products(impl, name: str) -> dict:
         kv = torch.empty(kv, dtype=torch.float8_e4m3fn, device="meta")
         q = (n, impl.num_heads, impl.head_dim)
         q = torch.empty(q, dtype=torch.bfloat16, device="meta")
-        ids = torch.empty(1, 1, dtype=torch.int32, device="meta")
-        step = NS(context_lens=ids[0], block_tables=ids, max_seqlen_q=n)
+        # FlyDSL declines a query its block table cannot hold: a block a token is enough.
+        ids = torch.empty(1, n, dtype=torch.int32, device="meta")
+        step = NS(context_lens=ids[0, :1], block_tables=ids, max_seqlen_q=n)
         return impl._flydsl_takes_decode(q, kv, kv, step)
 
     spec = config.speculative_config

@@ -203,11 +203,14 @@ def test_an_fp8_cache_is_multiplied_in_its_batchs_format(window, keys, formats):
 def test_sglangs_aiter_backend_on_a_gfx1250_multiplies_a_decode_alone_in_fp8():
     m = Module("", "attention", (64, 8, 64), "fp8", act="fp8", upcast=True)
     m = dataclasses.replace(m, backends=("aiter", "aiter"))
-    for step, fmt in (
-        (RequestShape(2048, 4096, False), "bf16"),
-        (RequestShape(1, 4096, decode=True), "fp8"),
+    prefill = RequestShape(2048, 4096, False)
+    decode = RequestShape(1, 4096, decode=True)
+    for batch, fmt in (
+        ((prefill,), "bf16"),
+        ((prefill, decode), "bf16"),
+        ((decode,), "fp8"),
     ):
-        assert list(_work(m, BatchView((step,)), 0, 0).flops_by_format) == [fmt]
+        assert list(_work(m, BatchView(batch), 0, 0).flops_by_format) == [fmt]
 
 
 def test_one_tp2_decode_layer_priced_by_hand():

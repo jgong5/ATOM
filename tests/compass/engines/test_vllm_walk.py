@@ -205,6 +205,7 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, la
         ("FLASH_ATTN", {"has_sink": True}, ("bf16", "bf16")),
         ("FLASH_ATTN", {"head_size": 32}, ("bf16", "bf16")),
         ("ROCM_AITER_UNIFIED_ATTN", {}, ("fp8", "fp8")),
+        ("ROCM_AITER_UNIFIED_ATTN", {"has_sink": True}, ("fp8", "fp8")),
         ("TRITON_ATTN", {}, ("fp8", "fp8")),
     ],
 )

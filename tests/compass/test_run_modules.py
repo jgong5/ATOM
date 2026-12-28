@@ -115,6 +115,8 @@ def _walked(tp, tmp_path):
         # No gluon decode there: unified attention, or FlyDSL's where asked for.
         ("gfx1250", "3", {}, ("bf16", "bf16")),
         ("gfx1250", "3", {"ATOM_PA_FLYDSL": "1"}, ("bf16", "fp8")),
+        # Past one block of 16 tokens too.
+        ("gfx1250", "16", {"ATOM_PA_FLYDSL": "1"}, ("bf16", "fp8")),
     ],
 )
 def test_an_fp8_cache_is_multiplied_in_the_format_of_the_kernel_dispatched(
