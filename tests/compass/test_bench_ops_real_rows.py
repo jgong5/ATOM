@@ -16,19 +16,30 @@ import torch
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
 from test_bench_ops import KEY, _graph, _leaf, _t
 from test_bench_ops_drafter import _Padding
-from test_bench_ops_moe import MOE, _Experts, _spec, _stub, _timed
+from test_bench_ops_moe import (
+    MOE,
+    _drafted_point,
+    _expert,
+    _Experts,
+    _off,
+    _spec,
+    _stub,
+    _timed,
+)
 from test_bench_ops_plan import CONFIG, bench  # noqa: F401  a fixture
 from test_op_graph import g
 from test_work import SPEC
 
 from atom.utils import forward_context as fctx
+from compass.cost.artifacts import ArtifactRefusal, Rule
 from compass.cost.resolver import CostSource
 from compass.engines.atom.bench import ops
 from compass.engines.atom.capture.forward import decode
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.op import ir
+from compass.pricing.op.exchange import routed_top_k
 from compass.pricing.op.fit import ops as fit_ops
-from compass.pricing.op.op_graph import LISTED, OpGraphBackend
+from compass.pricing.op.op_graph import KV, LISTED, OpGraphBackend, drafted_rows
 
 FUSED = "aiter.fused_moe_.default"
 #: The real rows of 13 spread over 8 ranks of 4 gathered rows each.
@@ -127,10 +138,11 @@ def _routed_bench(fn, config, todo, llc):
     return got
 
 
-def _steps(path, dp, *steps):
+def _steps(path, dp, *steps, query=1):
     """A record directory of decode `steps` at rung 4 on `dp` ranks, each its
     rows' contexts and, under DP, its group's tokens, a dummy forward's row
-    each, and how many of its last ranks ran it as a dummy forward."""
+    each, and how many of its last ranks ran it as a dummy forward; each row
+    of `query` tokens."""
     (path / "steps").mkdir(parents=True)
     (path / "run.json").write_text("{}")
     for rank in range(dp):
@@ -138,8 +150,9 @@ def _steps(path, dp, *steps):
         for i, (contexts, tokens, dummies) in enumerate(steps):
             dummy = rank >= dp - dummies
             line = {"step": i, "is_dummy_run": dummy, "rung": 4}
-            line["rows"] = [[1, 1, True]] if dummy else [[1, c, True] for c in contexts]
-            line |= {"moe_rows": 4 * dp, "moe_tokens": tokens} if dp > 1 else {}
+            rows = [[query, c, True] for c in contexts]
+            line["rows"] = [[1, 1, True]] if dummy else rows
+            line |= {"moe_rows": 4 * dp * query, "moe_tokens": tokens} if dp > 1 else {}
             lines.append(json.dumps(line) + "\n")
         (path / "steps" / f"dp{rank}.jsonl").write_text("".join(lines))
     return str(path)
@@ -417,3 +430,193 @@ def test_a_point_of_fewer_real_rows_than_a_row_verifies_holds_one_row(
     for kwargs, _ in graphs[0]:
         assert (kwargs["topk_ids"][real:] == -1).all()
         assert (kwargs["topk_ids"][:real] >= 0).all()
+
+
+@pytest.mark.parametrize(
+    "shape, target, routed",
+    [
+        # c128's rung 8 at DP 4: the target routes the 126 real rows of the 192
+        # its MoE gathers, the drafter its pass's 5 rows for each of their 21
+        # requests, of 6 rows each
+        (decode(8)._replace(real=126), 192, [126, 105]),
+        # every request's rows: no pad row, each records its every row
+        (decode(8)._replace(real=192), 192, [192, 160]),
+        # a P/D producer's decode, its rows verifying none: the target's MoE
+        # gathers a row a request, 16 of 32 real, and the drafter routes 5
+        # rows for each of those 16 requests
+        (decode(8)._replace(verifies=0, real=16), 32, [16, 80]),
+    ],
+)
+def test_a_point_stating_its_real_rows_records_those_its_leaves_routed(
+    monkeypatch, tmp_path, shape, target, routed
+):
+    stub, _ = _off(monkeypatch, tmp_path)
+    leaves = _expert(target, 6), _expert(160, 3, drafted=True)
+
+    stated, _ = _drafted_point(stub, shape, *leaves)
+    every, _ = _drafted_point(stub, shape._replace(real=None), *leaves)
+
+    assert [r["real_rows"] for r in stated] == routed
+    verifies = 5 if shape.verifies is None else shape.verifies
+    assert routed[1] == drafted_rows(shape.real, verifies, 5)
+    assert not [r for r in every if "real_rows" in r or "refused" in r]
+
+
+def _drafter_moe(rows):
+    """A drafter's MoE leaf whose top-1 ids hold `rows` rows: its signature
+    and the leaf."""
+    ids = _t([rows, 1], "activation", dtype="torch.int32")
+    graph = _graph(_leaf(FUSED, ("topk_ids", ids)), layers=1)
+    [(sig, (op, _))] = ops.leaves(graph["region"]).items()
+    return sig, op
+
+
+def test_fit_reads_a_drafter_point_s_pad_rows_off_the_rows_it_routed():
+    # c128's rung 8 at DP 4 under five drafts: the drafter's pass of 160 rows
+    # routes 5 a request, at one request's real rows, 21 requests' and all
+    # 32's, a microsecond a routed row
+    sig, op = _drafter_moe(160)
+    records = [
+        {"shape": f"decode B=8 R={r}", "context": 900, "op": FUSED, "leaf": sig}
+        | {"kernels": ["k"], "cold_ns": 1e3 * n, "real_rows": n}
+        for r, n in ((6, 5), (126, 105), (192, 160))
+    ]
+    listed = fit_ops.PriceList(fit_ops.fit(records))
+
+    def price(real):
+        bound = ("decode", 8, 8, None, 900, 900.0, drafted_rows(real, 5, 5))
+        return listed.price((op, bound, None)).seconds
+
+    assert price(126) == pytest.approx(105e-6)  # at its point
+    assert price(72) == pytest.approx(60e-6)  # 12 requests, between 1 and 21
+    assert price(192) == pytest.approx(160e-6)
+
+
+#: A block drafter of two drafts at DP 2: a decode row verifies 3 tokens,
+#: and the drafter's pass routes 2 rows a request.
+DSPARK = SimpleNamespace(
+    **vars(CONFIG)
+    | {
+        "parallel_config": SimpleNamespace(data_parallel_size=2),
+        "speculative_config": SimpleNamespace(
+            num_speculative_tokens=2, use_dspark=lambda: True
+        ),
+    }
+)
+
+
+def _dspark_graph(store, config, shape, arch=None, output=True, draft=False):
+    """`_routed_graph(2)`'s graph, its MoE gathering 3 tokens a row; its
+    drafter's, an MoE gathering top-1 ids for the 2 rows its pass runs a
+    row; and its draft-KV pass's, a leaf of its own. A decode has no middle
+    chunk's."""
+    if not output:
+        raise ArtifactRefusal(Rule.RESOLUTION, f"no op_graph holds {shape}", "")
+    rows = 2 * shape.seqs
+    if draft == KV:
+        kv = _leaf("aiter.write_kv", ("x", _t([shape.seqs, 8], "activation")))
+        return _graph(kv, layers=1)
+    if draft:
+        ids = _t([rows * 2, 1], "activation", dtype="torch.int32")
+        return _graph(_leaf(FUSED, ("topk_ids", ids)), layers=1)
+    attn = _leaf(
+        "aiter.attn",
+        ("q", _t([shape.seqs, 8], "activation")),
+        ("layer", ir.ContextRef(KEY)),
+        key=KEY,
+    )
+    ids = _t([rows * 3, 2], "activation", dtype="torch.int32")
+    return _graph(attn, _leaf(FUSED, ("topk_ids", ids)), layers=2)
+
+
+def _dspark_bench(fn, config, todo, llc):
+    """A device timing an MoE leaf a microsecond per row its ids route to an
+    expert, and every other leaf a microsecond; at a point stating real rows
+    `R` the MoE leaves record those they route, as the stub does: the
+    target's `R`, the drafter's its pass's 2 rows for each request of 3 rows.
+    Under the reach table `ops.REACH` names, a point drawn at it (`at_reach`)
+    records the table's digest, and refuses where no bin holds the rows its
+    ids route."""
+    reach, got = ops._reach_table(), []
+    for shape, context, found in todo:
+        for sig, (op, _) in found.items():
+            point = {"shape": str(shape), "context": context, "op": op["op"]}
+            point |= {"leaf": sig, "kernels": ["k"], "cold_ns": 1e3}
+            if op["op"] == FUSED:
+                rows = op["args"]["topk_ids"]["shape"][0]
+                if shape.real is not None:
+                    drafted = op.get("drafted")
+                    rows = drafted_rows(shape.real, 2, 2) if drafted else shape.real
+                    point["real_rows"] = rows
+                point |= {"routing": {"seed": 0}, "cold_ns": 1e3 * rows}
+                if drawn := ops.at_reach(reach, shape, op):
+                    point["reach"] = drawn
+                    [(least, most, _)] = reach.routings[8, 1][0]
+                    if not least <= rows <= most:
+                        point.pop("routing")
+                        point["refused"] = f"no bin holds {rows} rows"
+            got.append(point)
+    return got
+
+
+@pytest.mark.parametrize("table", [False, True])
+def test_a_plan_measures_a_block_drafter_s_routed_leaf_at_its_steps_real_requests_alone(
+    bench, tmp_path, monkeypatch, table  # noqa: F811
+):
+    # DP 2 under two drafts: rung 4's steps ran 9 and 10 real rows of the 24
+    # its MoE gathers, 3 and 4 requests' rows. The drafter's pass of 16 rows
+    # is measured at one request's, those 3 and 4 requests', and every
+    # request's, each stating the target's rows for them, and at no point
+    # stating none, which would draw beside them; rungs 1 and 2, which no
+    # step ran, keep their every-row points. Under a reach table whose bin
+    # holds 2 to 8 of the drafter's rows, every request's 16 refuse.
+    if table:
+        decode_bin = {"rows": [2, 8], "live": 1.0, "uniform": 2.0, "steps": 9}
+        routing = {"experts": 8, "top_k": 1, "decode": [decode_bin]}
+        reach = {"model": "sha256:0", "ep": 1, "drafts": 2, "measured": {}}
+        reach["routings"] = [routing]
+        (tmp_path / "reach.json").write_text(json.dumps(reach))
+        monkeypatch.setenv(ops.REACH, str(tmp_path / "reach.json"))
+    monkeypatch.setattr(ops, "graph", _dspark_graph)
+    monkeypatch.setattr(ops, "_child", _dspark_bench)
+    store, root, key, run = bench
+    steps = ([1000, 3000], 9, 0), ([2000] * 3, 10, 0)
+    population = _steps(tmp_path / "plan", 2, *steps, query=3)
+    args = SimpleNamespace(plan=[population], store=root, llc_mib=256)
+    (out := tmp_path / "out").mkdir()
+
+    ops.plan(store, key, DSPARK, run, args, "compass measure ops --plan", out)
+
+    # what `fit ops` reads of the directory: each round's points and the plan's
+    lists = [*sorted(out.glob("round*/ops.jsonl")), out / "plan.jsonl"]
+    listed = [json.loads(x) for f in lists for x in f.read_text().splitlines()]
+
+    def drafter(r):
+        return r["op"] == FUSED and routed_top_k(json.loads(r["leaf"])) == 1
+
+    stated = {f"decode B=4 R={n}" for n in (3, 9, 12, 24)}
+    assert {r["shape"] for r in listed if drafter(r)} == {
+        "decode B=1",
+        "decode B=2",
+        *stated,
+    }
+    refused = {r["shape"] for r in listed if drafter(r) and "refused" in r}
+    assert refused == ({"decode B=4 R=24"} if table else set())
+    records = [json.loads(x) for x in (out / "plan.jsonl").read_text().splitlines()]
+    params = fit_ops.fit([r for r in records if "refused" not in r])
+    fit_ops.held_out(params)
+    listed = fit_ops.PriceList(params)
+    region = _dspark_graph(None, None, decode(4), draft=True)["region"]
+    [(op, _)] = ops.leaves(region).values()
+
+    def price(real):
+        bound = ("decode", 4, 4, None, 3000, 2000.0, drafted_rows(real, 2, 2))
+        return listed.price((op, bound, None)).seconds
+
+    assert price(10) == pytest.approx(8e-6)  # 4 requests, a point
+    assert price(5) == pytest.approx(4e-6)  # 2, between 1 and 3
+    # coverage reads the drafter's leaf there as a run does, each rank's step
+    report = ops.coverage(store, root, DSPARK, [population], records, "gfx942")
+    assert report["by part"] == {
+        part: {"steps": 4, "covered": 4} for part in ("target", "draft", "draft_kv")
+    }

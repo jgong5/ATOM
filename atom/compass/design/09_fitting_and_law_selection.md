@@ -1508,20 +1508,30 @@ holding and its roofline share up about a point.
    `R`, by its pass's rows for the point's ⌈R/(1+drafts)⌉ real requests, as many each as
    its pass runs a request, its other rows routed to no expert, as ATOM routes a pass's
    pad rows (`atom/utils/forward_context.py::pass_scheduled_tokens_gpu`). At a point
-   stating none it draws uniformly, with its key. Basis: the pricer asks a drafter's leaf
-   with no real rows (`op_graph.py::OpGraphBackend._bound`), so its family has no pad
-   dimension and one every-row point answers every step at its rung, which no bin's share
-   fits; and `measure ops --plan` places real-row points for the target's routed leaf
-   alone. The drafter's draw has no replay check yet: #5431's named result reads one, and
-   planning and pricing that leaf at its real rows waits on it (#5660). The real-row
-   points #5660 plans share a family along `pad` with the leaf's every-row points
-   (`fit/ops.py`'s docstring), so #5660 draws those every-row points at the table too or
-   plans none beside real-row points; else item 9's `fit` refuses the family as drawn two
-   ways. Rejected: the target's every-row rule for the drafter: one full rung's share then
-   prices every step at its rung, and c128's rung-48 point routes 960 drafter rows, past
-   the 640 a c128 step can (128 requests of 5), so it refuses; planning and pricing the
-   drafter's leaf at its real rows now, which changes the plan, `fit ops`' pad rows and
-   the pricer's bound for a draw no replay has checked.
+   stating none it draws uniformly, with its key. A point stating real rows records the
+   rows its expert ids routed to an expert (`real_rows`; the target's are `R`), and a
+   block drafter's leaf is planned and priced at them (#5660). At each rung its steps
+   ran, `measure ops --plan` measures that leaf at every request's rows first, then at
+   one request's and at each count of real requests the steps ran, each point stating
+   the target's rows for those requests, and at no point stating none; a rung no step
+   ran keeps its every-row point, drawn uniformly. `fit ops` reads its `pad` as its
+   pass's rows less those the point routed, less `R` on a point recorded before points
+   stated them, and the pricer asks it at its pass's rows for the step's real requests
+   (`op_graph.py::drafted_rows`). Basis: a pricer asking a drafter's leaf with no real
+   rows prices every step at its rung by one every-row point, which no bin's share fits;
+   #5431's named result read the drafter's draw against its replayed ids. The real-row
+   points share a family along `pad` with the leaf's every-row points (`fit/ops.py`'s
+   docstring), and item 9's `fit` refuses a family drawn at the table and uniformly at one
+   rung; `fit ops` reads every round a `--plan` directory lists, so the plan measures no
+   every-row point where it measures real-row ones. The every-request point closes the
+   measured range at the top, so a step with more real requests than the records' stays
+   inside it; at c128's rung 48 it refuses, its 960 drafter rows past the 640 a c128 step
+   routes (128 requests of 5), which no c128 step reaches. `fit` reads neither DP nor
+   drafts, so each point states the rows it routed. Rejected: the target's every-row rule
+   for the drafter: one full rung's share then prices every step at its rung; the
+   every-row points drawn at the table too, which re-keys them at every rung, those no
+   step ran among them, for rows the every-request point measures; the every-row point
+   dropped from `plan.jsonl` alone, which the round that measured it still lists.
 9. **The price list names its tables.** `fit ops --reach FILE`, repeatable, reads each
    table's text, digest and `measured`, and states them in the params' `reach`; it refuses
    a point drawn at a table it was not given, naming the digest, and a table no point drew
@@ -1631,6 +1641,17 @@ fit ops --reach T: the leaf's family along B and pad = full - n, 0 at the every-
      refused; the counts rung 48's steps ran, 768 at most, and 6 drawn at their bins;
      each rung-48 step priced at its own count's point, measured
 
+measure ops --plan, a block drafter's expert leaf at a rung its steps ran, its pass
+     drafts rows a request: no point stating no real rows
+ +- round 0, at every request's rows, R = full ............. its pass's every row, pad 0
+ +- a point at one request's rows and at each count of real requests its steps ran,
+     R the target's rows for them, drawn at T where a bin holds the rows it routes
+fit ops: pad = its pass's rows - the rows the point routed (real_rows)
+ +- a step at rung B stating R ...... its point at (B, pass - ceil(R/(1+drafts)) x drafts)
+
+  V4.1 DPA4 DSpark5, c128 rung 8: R = 126, 21 requests: 105 of its pass's 160 rows,
+     pad 55
+
 measure ops --plan --reach T, a prefill family of the target's expert leaf
  +- each point where Phase 1b's ladder, halving and filling put it, by its own G
      +- G in a prefill bin ............................ drawn at it, key holding T's digest
@@ -1673,8 +1694,8 @@ each rung rather than item 7's bins, read V4.1's target 5.5% over its replay at 
 4, 5.6% under at rung 24 and 13% under at rung 32; by the Ruling on #5643 rungs 4 and 24
 keep the pooled draw, nearer than uniform's, and rung 32 draws uniformly, 12% over, by the
 Ruling on #5431; #5431's named result states each rung's pooled and uniform over replay,
-the error left at each. A drafter's routed leaf is planned and priced at every
-row of its pass, pad rows included, where ATOM routes those to no expert (#5660). Until
+the error left at each. A drafter's routed leaf other than a block drafter's is planned
+and priced at every row of its pass, pad rows included. Until
 the Ruling on #5075's pricer side lands, the fork/join floor's roofline prices uniform
 reach. Another prompt set's routing is unmeasured.
 
@@ -1702,8 +1723,7 @@ each rung where that reads nearer the replay than uniform ids, and a prefill poi
 target's at rows a routing's prefill bin holds; `fit ops` names the tables its points
 drew at. Non-goals: item 10's points, a drafter's prefill routing, the busiest
 expert's tokens, a run summary naming op-level routing (#4195 states it per backend),
-planning and pricing a drafter's routed leaf at its real rows (#5660), and re-timing
-#5075's store. #4429 built the EP draw. #5431 changes `bench/routing.py` (`Reach`:
+and re-timing #5075's store. #4429 built the EP draw. #5431 changes `bench/routing.py` (`Reach`:
 routings, the single-routing form, the phase refusal, a draw at a routing and at `W = 1`,
 a routing's `uniform` rungs), `bench/ops.py` (`at_reach` and `_reach`'s check at any EP
 width, `Stub._route` for a drafter's real requests, `plan`'s real-row points past a
@@ -1714,7 +1734,12 @@ rungs 4 to 48 and c8 rungs 1 and 2, each rung's pooled and uniform over replay s
 the nearer drawn, with EP8's points keeping their keys. #5644 changes `fit/ops.py`
 (`--reach`, `main`'s table check, `fit`'s refusal of a family drawn two ways at a rung)
 and README's EP8 and V4.1 fit lines; it is accepted on a fit over #5431's pooled
-directories whose params name V4.1 DPA4's table. A task stacked above #5644 changes
+directories whose params name V4.1 DPA4's table. #5660, stacked on #5644, changes
+`bench/ops.py` (the rows a point's leaf routed, `plan`'s block drafter's real-row points
+in place of its every-row ones at a rung its steps ran, `coverage`), `fit/ops.py` (`fit`'s
+`pad` off those rows) and `op_graph.py` (`_bound`'s block drafter's rows,
+`drafted_rows`); it is accepted on c128's decode draft `fused_moe_` priced from a fit over
+its `--plan` directories alone. A task stacked above #5644 changes
 `bench/routing.py` (`Reach`'s `prefill` bins, in place of #5431's phase refusal, and
 their refusal on a drafter's routing), `bench/ops.py` (`at_reach`'s prefill branch, by
 the rows the leaf's ids hold) and `fit/ops.py` (`fit`'s refusal of a prefill family
@@ -1774,7 +1799,7 @@ choice that must be visible.
 | D59 | A family is validated on independently gathered data, never by LOO. Rank at least three candidates and report all held-out errors. A law that fits one axis is tested on a second before it ships. | 2026-09-18 |
 | D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; the DP group's `all_gatherv` on RCCL and its `reduce_scatterv` are keyed by their split's rest, the rows its ranks but one hold where the others hold within a row of each other, a point's read from its leaf and a step's from every rank's rows, the kernel by the largest, any other split refused; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688); RCCL's DP gathers by split 2026-12-23 ([Ruling on #5356](https://github.com/jgong5/ATOM/issues/5356#issuecomment-7972223527)) |
 | D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but a decode op point's expert leaf, and a prefill op point's target expert leaf at rows a prefill bin holds, of a routing a reach table states (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904), 2026-12-03 (EP op points, #3945), 2026-12-24 (decode op points with EP off too, #5643) and 2026-12-24 (prefill op points at a bin of G, #5384) |
-| D61.1 | `measure ops` draws a decode point's expert ids at the model's measured live reach: a reach table given by `--reach`, its model, EP width (1 with EP off) and drafts the run's, states routings, each (experts, top-k) the run's target's or drafter's, with decode bins of real rows, live over uniform mean experts reached per rank, its single-routing form read as one routing; a routing's bins run contiguous from one request's rows in its pass, each row count a step holds read in the ungraded capture holding most of its steps and within 2% of its bin's share, a bin from one capture, a count no step holds in the bin growing over it; at a decode point the expert leaf (an expert-mask leaf or aiter's fused MoE) of a stated routing draws within a pool of each rank's experts sized to its bin's reach, a drafter's only at a point stating real rows, by its pass's rows for those requests, its other rows routed to no expert; rows no bin holds refuse the point, and `--plan` still places a rung's real-row points where its every-row point refuses so; at each decode rung a routing draws whichever of that draw and uniform ids reads nearer the rung's replay, its `uniform` listing the rungs drawn uniformly, with no 5% bar; the table's digest is in the point's key. A routing may state prefill bins of G, the rows the EP group's MoE routes in a prefill step, cut at fixed edges from an ungraded prefill capture, each its steps' mean; at a prefill point the target's expert leaf draws at the prefill bin holding the rows its ids hold, uniformly where none does, with no replay choice, and `prefill` on the drafter's routing refuses. Other leaves, a prefill point at rows no prefill bin holds or of the drafter's, a routing the table leaves out, a drafter's point stating no real rows and a run given no table draw uniformly. `fit ops --reach` names each table's digest and `measured` and refuses a point drawn at a table not given and a table no point drew at; `fit` refuses a family drawn at two tables, or two ways at one rung or within one prefill bin. | 2026-12-03 ([Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551), #4346); revised 2026-12-24 ([Ruling on #5431](https://github.com/jgong5/ATOM/issues/5431#issuecomment-7981569608), [Ruling (auto)](https://github.com/jgong5/ATOM/issues/5431#issuecomment-8014014768), [Ruling on #5643](https://github.com/jgong5/ATOM/issues/5643#issuecomment-8019130428), [Ruling on #5384](https://github.com/jgong5/ATOM/issues/5384#issuecomment-8037530024)) |
+| D61.1 | `measure ops` draws a decode point's expert ids at the model's measured live reach: a reach table given by `--reach`, its model, EP width (1 with EP off) and drafts the run's, states routings, each (experts, top-k) the run's target's or drafter's, with decode bins of real rows, live over uniform mean experts reached per rank, its single-routing form read as one routing; a routing's bins run contiguous from one request's rows in its pass, each row count a step holds read in the ungraded capture holding most of its steps and within 2% of its bin's share, a bin from one capture, a count no step holds in the bin growing over it; at a decode point the expert leaf (an expert-mask leaf or aiter's fused MoE) of a stated routing draws within a pool of each rank's experts sized to its bin's reach, a drafter's only at a point stating real rows, by its pass's rows for those requests, its other rows routed to no expert; rows no bin holds refuse the point, and `--plan` still places a rung's real-row points where its every-row point refuses so; at each decode rung a routing draws whichever of that draw and uniform ids reads nearer the rung's replay, its `uniform` listing the rungs drawn uniformly, with no 5% bar; the table's digest is in the point's key. A routing may state prefill bins of G, the rows the EP group's MoE routes in a prefill step, cut at fixed edges from an ungraded prefill capture, each its steps' mean; at a prefill point the target's expert leaf draws at the prefill bin holding the rows its ids hold, uniformly where none does, with no replay choice, and `prefill` on the drafter's routing refuses. Other leaves, a prefill point at rows no prefill bin holds or of the drafter's, a routing the table leaves out, a drafter's point stating no real rows and a run given no table draw uniformly. A point stating real rows records those its expert ids routed; at a rung its steps ran, `--plan` measures a block drafter's expert leaf at every request's rows, one request's and each count of real requests the steps ran, and at no point stating none, `fit` reads its `pad` off the rows each point routed, and the pricer asks it at its pass's rows for the step's real requests. `fit ops --reach` names each table's digest and `measured` and refuses a point drawn at a table not given and a table no point drew at; `fit` refuses a family drawn at two tables, or two ways at one rung or within one prefill bin. | 2026-12-03 ([Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551), #4346); revised 2026-12-24 ([Ruling on #5431](https://github.com/jgong5/ATOM/issues/5431#issuecomment-7981569608), [Ruling (auto)](https://github.com/jgong5/ATOM/issues/5431#issuecomment-8014014768), [Ruling on #5643](https://github.com/jgong5/ATOM/issues/5643#issuecomment-8019130428), [Ruling on #5384](https://github.com/jgong5/ATOM/issues/5384#issuecomment-8037530024)) and 2026-12-26 (a block drafter's leaf at real rows, #5660) |
 | D62 | Leading warmth is measured and reported, never charged. Error is reported stratified by the axes the law is linear in. | 2026-09-18 |
 
 ---
