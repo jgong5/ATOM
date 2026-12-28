@@ -156,13 +156,15 @@ def spans(wire):
     return list(zip(both[: len(wire)], both[len(wire) :]))
 
 
-def event_loop(law, transfers, launches, gets, puts):
+def event_loop(law, transfers, launches, gets, puts, launched, serial):
     """Every write's end, ``(its transfer's start, end)``, and every call's post and
     return, by an event loop of its own: `transfers` by start, each its calls and its
     last one's bytes, of four writes, beside `launches` and the copies on the card,
-    loads in `gets` and saves in `puts`."""
+    loads in `gets` and saves in `puts`; a call of a write of `serial`, by start and
+    place, waits for the device until ``launched(ask)``."""
     events, order, ends, posts, backs = [], itertools.count(), [], [], []
-    t, tasks, wire, moving = 0.0, 0, 0, {}  # moving: a write -> [bytes, calls] left
+    t, tasks, wire, idle = 0.0, 0, 0, 0
+    moving = {}  # a write -> [bytes, calls] left
 
     def push(t, kind, write=None, left=0):
         heapq.heappush(events, (t, next(order), kind, write, left))
@@ -186,16 +188,24 @@ def event_loop(law, transfers, launches, gets, puts):
         t = min(through, first)
         if through < first:  # its last byte is; its thread now wants the lock
             left = moving.pop(write)[1]
-            k = tasks - wire + beside(launches)
+            k = tasks - wire - idle + beside(launches)
             push(t + 3e-5 * min(8, k), "back", write, left)
             continue
         _, _, kind, write, left = heapq.heappop(events)
         if kind == "start":
             for j in range(4):
-                k = max(1, tasks + j + 1 - wire) + beside(launches)
+                k = max(1, tasks + j + 1 - wire - idle) + beside(launches)
                 push(t + law.head(left, k), "ask", (t, j), left)
             tasks += 4
         elif kind == "ask":
+            ready = launched(t) if write in serial else t
+            if ready - t >= law.idle_s:  # until then its thread wants no lock
+                idle += 1
+                push(ready, "awake")
+            push(ready, "post", write, left)
+        elif kind == "awake":
+            idle -= 1
+        elif kind == "post":
             wire += 1
             posts.append(t)
             push(t + 7e-5, "move", write, left - 1)
@@ -204,7 +214,7 @@ def event_loop(law, transfers, launches, gets, puts):
         elif kind == "back":
             wire -= 1
             backs.append(t)
-            k = max(1, tasks - wire) + beside(launches)
+            k = max(1, tasks - wire - idle) + beside(launches)
             if left:
                 push(t + law.gap(k), "ask", write, left)
             else:
@@ -219,12 +229,13 @@ def event_loop(law, transfers, launches, gets, puts):
 def test_each_call_and_copy_is_on_the_card_as_an_event_loop_has_it(
     clean, law_at, card_at, stage  # noqa: F811
 ):
-    """Every call's post and return and every write's end, beside the copies as the
-    card played them: a kind's for as long as copies of it are on their workers, and
-    never two at once. The stage hears of a piece up to 40 ms late, and each stop is
-    the one a projection made there gives."""
-    clean.setattr(connector, "SERIAL_WORKERS", ())  # no thread waits for the device
-    law, rank, beside = Contention.load(law_at(), stage, 2), 2 * stage, 0
+    """Every call's post and return and every write's end, beside a thread that waits
+    for the device and the copies as the card played them: a kind's for as long as
+    copies of it are on their workers, and never two at once. The stage hears of a
+    piece up to 40 ms late, and each stop is the one a projection made there gives."""
+    clean.setattr(connector, "SERIAL_WORKERS", {0})  # no two waits end together
+    law, rank = Contention.load(law_at(), stage, 2), 2 * stage
+    beside = waited = 0
     for seed in range(20):
         rng, st = random.Random(seed), carded(clean, law, card_at(), stage)
         shell = store(clean)
@@ -233,9 +244,10 @@ def test_each_call_and_copy_is_on_the_card_as_an_event_loop_has_it(
         transfers = {
             a: (rng.choice((1, 2, 5, 12)), rng.randrange(1, CHUNK)) for a in due
         }
-        t = 0.0
+        t, serial = 0.0, set()
         while t < 1.0:
             t += rng.uniform(0.005, 0.05)
+            st._serial_tl.add(t, t, t, t + rng.uniform(0, 0.05))
             st._nic.launches.append([t, t := t + rng.uniform(0.02, 0.2)])
 
         def steps(rng=rng):
@@ -266,6 +278,7 @@ def test_each_call_and_copy_is_on_the_card_as_an_event_loop_has_it(
             jobs = [job for job, *_ in st._jobs if job.done is None]
             again = first_done(jobs, now, CALLS, True, st._wspans, 64, ps=st._nic)
             assert st._next_stop() == (pytest.approx(again, abs=1e-9) if jobs else INF)
+            serial.update((job.a, j) for job in jobs for j in range(4) if job.serial[j])
         gets, puts = spans(st._nic.gets), spans(st._nic.puts)
         for kind, played in (("load", gets), ("save", puts)):
             assert all(e <= s for (_, e), (s, _) in itertools.pairwise(played))
@@ -275,14 +288,16 @@ def test_each_call_and_copy_is_on_the_card_as_an_event_loop_has_it(
                 busy += max(0.0, c.end - max(c.start, end))
                 end = max(end, c.end)
             assert sum(e - s for s, e in played) == pytest.approx(busy)
-        ends, calls = event_loop(law, transfers, st._nic.launches, gets, puts)
+        launches, launched = st._nic.launches, st._serial_tl.launched
+        ends, calls = event_loop(law, transfers, launches, gets, puts, launched, serial)
         assert st._nic.ended.after(-1) == pytest.approx(calls, abs=1e-9)
         decided = sorted((a, end) for a, end, _ in st._tasks_ended)
         assert decided == [(a, pytest.approx(end, abs=1e-9)) for a, end in ends]
         assert not st._nic.back  # what no later pass reads
-        posts = calls[: len(calls) // 2]
+        posts, backs = calls[: len(calls) // 2], calls[len(calls) // 2 :]
         beside += sum(any(s <= t < e for s, e in gets + puts) for t in posts)
-    assert beside > 1500
+        waited += sum(map(st._nic.idle.count, backs))
+    assert beside > 1500 and waited > 200
 
 
 def test_a_copy_that_joins_moves_the_stop_projected_without_it(

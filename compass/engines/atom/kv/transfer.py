@@ -432,10 +432,13 @@ class Wire:
     def count(self, t: float) -> int:
         return bisect.bisect_right(self._s, t) - bisect.bisect_right(self._e, t)
 
+    def started(self, t: float) -> list[float]:
+        """The starts past `t`."""
+        return self._s[bisect.bisect_right(self._s, t) :]
+
     def after(self, t: float) -> list[float]:
         """The starts and ends past `t`."""
-        s, e = bisect.bisect_right(self._s, t), bisect.bisect_right(self._e, t)
-        return self._s[s:] + self._e[e:]
+        return self.started(t) + self._e[bisect.bisect_right(self._e, t) :]
 
     def copy(self) -> Wire:
         """A copy, counting as this one does until either changes."""
