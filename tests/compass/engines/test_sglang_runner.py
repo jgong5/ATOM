@@ -1280,9 +1280,10 @@ def _passes(worker, batches):
 
 
 def test_the_overlap_schedule_charges_a_pass_up_to_the_read_of_the_step_before(runner):
-    worker = _priced_by_laws(runner, 0.0, True, 1.0, 0.5, 0.0625, 1.0)
+    worker = _priced_by_laws(runner, 0.0, True, 1.0, 0.5, 0.0625, 1.0, 0.0625, 0.0625)
     decode = _decode(2)  # its W_post 0.0625
-    assert _passes(worker, [decode, decode, None, decode, None, decode, None]) == [
+    batches = [decode, decode, None, decode, None, decode, None, decode, decode]
+    assert _passes(worker, batches) == [
         0.375,  # launched at 0.25, to end at 1.25
         1.3125,  # queued behind the first, which it waits for, to end at 1.75
         1.8125,  # read at its end, past the idle pass's own time
@@ -1290,6 +1291,8 @@ def test_the_overlap_schedule_charges_a_pass_up_to_the_read_of_the_step_before(r
         2.28125,  # so read as its launch returned, and the idle pass's time after
         2.65625,
         3.59375,
+        3.96875,
+        4.40625,  # that step ended: read as this launch returned, no idle pass
     ]
 
 

@@ -452,8 +452,6 @@ class Runner(model_runner.ModelRunner):
             self.graphs, self.compiled = (), {}
             return
         self.graphs, sizes = get_batch_sizes_to_capture(self)
-        if self.host:  # the law prices a graph by its rows
-            sizes = ()
         self.compiled = {
             n: self._backend(walk.compiled(self.modules, n)) for n in sizes
         }
