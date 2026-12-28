@@ -9,7 +9,8 @@ check GPUS HOST: refuses a card at another PTL state than the step law's on stdi
 drive URL MODEL LOG: sends the server at URL the recording's load
 card GPU OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPU
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
-    tokenizer takes here, timed alone on the text aiperf makes cc-traces' prompts of
+    tokenizer and vLLM's hash of a prompt's blocks take here, timed alone on the text
+    aiperf makes cc-traces' prompts of
 split SIM REAL LAWS CARD: where the seconds between a simulated run and a real one are
 """
 
@@ -208,7 +209,8 @@ def simulated(run: Path, laws: Path) -> list[dict]:
     rows = [r for r in rows if r[0] == "engine" and r[3] == "TAR"]
     moves = [(float(r[1]), float(r[2])) for r in rows]
     logged = re.findall(r"compass step batch: (.*)", (run / "server.log").read_text())
-    found, at, launched, ended = defaultdict(dict), 0, float("-inf"), float("-inf")
+    found, at, post = defaultdict(dict), 0, 0.0
+    launched = ended = handed = float("-inf")
     known = {moves[0][1]}  # the engine core's first request arrives
     for line in logged:
         [(request, tokens, before, *_)] = json.loads(line)
@@ -225,10 +227,14 @@ def simulated(run: Path, laws: Path) -> list[dict]:
             start = added.launch(now, E, launched)
             if abs(start + W_launch - to) < 1e-9:
                 break
-        free = max(start, ended)
-        launched, ended, handed = added.charge(start, W_launch, device, W_post, ended)
+        free, taken = max(start, ended), max(ended, handed)
+        launched, end = added.charge(start, W_launch, device, ended)
+        if now < taken + post - 1e-9:  # it launches before the last output is taken
+            taken = max(taken, launched)
+        handed, ended, post = taken + post, end, W_post
         found[request][before, tokens] = ended - free
         known |= {launched, ended, handed}
+    known.add(max(ended, handed) + post)
     known = sorted(known)
     for _, to in moves:
         near = bisect.bisect_left(known, to - 1e-9)
@@ -263,9 +269,13 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     from aiperf.common.tokenizer import Tokenizer
     from aiperf.config.dataset.content import PromptConfig
     from aiperf.dataset.generator.coding_content import CodingContentGenerator
+    from vllm.config.cache import CacheConfig
     from vllm.config.model import DEFAULT_RENDERER_NUM_WORKERS
     from vllm.tokenizers import get_tokenizer, hf
+    from vllm.utils.hashing import get_hash_fn_by_name
+    from vllm.v1.core.kv_cache_utils import get_request_block_hasher, init_none_hash
     from vllm.v1.engine.detokenizer import IncrementalDetokenizer
+    from vllm.v1.request import Request
 
     from compass.cost import json_file
     from compass.pricing.step import step_linear_fit as fitting
@@ -277,7 +287,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
         sys.exit(f"vllm_laws: {path} is a law of {host}, and this is {at}")
     random_generator.init(SEED)
     texts = CodingContentGenerator(PromptConfig(), Tokenizer.from_pretrained(model))
-    tok, calls, streamed = get_tokenizer(model), {"encode": [], "decode": []}, []
+    tok, calls, streamed = get_tokenizer(model), defaultdict(list), []
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
     pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
@@ -293,11 +303,17 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     request = SimpleNamespace(
         request_id="", prompt_token_ids=[0], sampling_params=vllm.SamplingParams()
     )
+    # As vLLM's engine core hashes a prompt, on its input thread.
+    hash_fn = get_hash_fn_by_name(CacheConfig().prefix_caching_hash_algo)
+    init_none_hash(hash_fn)
+    hasher = get_request_block_hasher(entry["key"]["block_size"], hash_fn)
     for tokens in TOKENIZED * 8:
         got, took = timed(encode, texts.generate_prompt(tokens))
         ids = got["input_ids"]
         calls["encode"].append((len(ids), took))
         calls["decode"].append((len(ids), timed(tok.decode, ids)[1]))
+        added = Request("", ids, vllm.SamplingParams(), None)
+        calls["block_hash"].append((len(ids), timed(hasher, added)[1]))
         output = IncrementalDetokenizer.from_new_request(tok, request)
         began = time.perf_counter()
         for token in ids[:ANSWER]:

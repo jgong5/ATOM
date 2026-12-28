@@ -50,8 +50,13 @@ term's `encode` price over its ids and each decode its `decode` price, after
 the term's backend and `tokenizer.json` fingerprint are checked against the
 renderer's tokenizer as the server starts serving. The tokens an engine core
 returns are detokenized on the event loop itself, each charged the term's
-`decode_stream` ([Output detokenization](#output-detokenization)). An empty
-input queue is an engine LP's idle point.
+`decode_stream` ([Output detokenization](#output-detokenization)). An engine core
+with prefix caching on hashes each prompt's blocks on its input thread, one prompt
+after another and beside its steps, and finds a request once that has taken the
+term's `block_hash` price, which holds for the block size of the entry's `key`; the
+hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
+of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
+engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -195,12 +200,13 @@ on these two, as the products' seconds rise with the requests. A column that nev
 has no factor, and is under `equal` in the vector's `hull`.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
-requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A
-step with a request of more than one token is a `prefill`, any other a `decode`. The
-engine core adds the two up by `laws.launch` and `laws.charge`: a step launches once
-the one before has launched, starts its KV reads there, and ends no earlier than its
-last kernel is launched. A TP1 engine core, which runs its worker itself, is held until
-that launch ends.
+requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core
+takes the step's output. A step with a request of more than one token is a `prefill`,
+any other a `decode`. The engine core adds the two up by `laws.launch` and
+`laws.charge`: a step launches once the one before has launched, starts its KV reads
+there, and ends no earlier than its last kernel is launched. A TP1 engine core, which
+runs its worker itself, is held until that launch ends, and takes the output of the
+step before no sooner.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
@@ -246,16 +252,12 @@ decodes. Each of its updates charges the frontend LP's clock `fixed_s` times the
 tokens it decodes. A stop token left out of the text, an update with no token and
 a request with `detokenize=False` charge nothing.
 
-No recorder fits `fixed_s`: time it on the host the entry's `key` names, with the
-model's tokenizer, and state it by hand. Time a loop over the ids of an output that
-calls `update([id], False)` on one detokenizer, and divide by the number of ids.
-`IncrementalDetokenizer.from_new_request(tokenizer, request)` of
-`vllm.v1.engine.detokenizer` makes it, fast or slow by the tokenizer, as in a serve,
-from an `EngineCoreRequest`.
+`vllm_laws.sh tokenizer` times `fixed_s`, with `encode`, `decode` and `block_hash`
+(`scripts/compass/acceptance/README.md`).
 
 The `decode` price is of a whole decode call and never prices an output token. A
-kind a stated `tokenizer` term lacks, of `encode`, `decode` and `decode_stream`, is
-charged 0 s, and one warning before the server starts serving names it as
+kind a stated `tokenizer` term lacks, of `encode`, `decode`, `decode_stream` and
+`block_hash`, is charged 0 s, and one warning before the server starts serving names it as
 `tokenizer.<kind>`.
 
 Not charged: the few tokens of the prompt's end a new request's detokenizer decodes

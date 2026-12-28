@@ -43,6 +43,7 @@ TERM = {
     "encode": ENCODE,
     "decode": {"fixed_s": 2e-3, "tokens_per_s": 1e4},
     "decode_stream": {"fixed_s": 1e-3},
+    "block_hash": ENCODE,
 }
 
 
@@ -380,7 +381,7 @@ def test_an_update_charges_only_the_tokens_it_decodes(
     assert detokenizer.token_ids == ids
 
 
-@pytest.mark.parametrize("lacks", ["encode", "decode", "decode_stream"])
+@pytest.mark.parametrize("lacks", ["encode", "decode", "decode_stream", "block_hash"])
 def test_a_kind_the_term_lacks_is_named_in_one_warning_and_not_charged(lacks):
     async def decode(renderer):
         await renderer._async_tokenizer_decode(list(range(10)))
@@ -389,6 +390,7 @@ def test_a_kind_the_term_lacks_is_named_in_one_warning_and_not_charged(lacks):
         "encode": _prompt("1000"),
         "decode": decode,
         "decode_stream": _update(BaseIncrementalDetokenizer(), [5, 6, 7]),
+        "block_hash": _update(BaseIncrementalDetokenizer(), []),  # an engine core's
     }
     term = {k: v for k, v in TERM.items() if k != lacks}
     with (
