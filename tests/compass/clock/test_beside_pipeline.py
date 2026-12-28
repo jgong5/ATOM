@@ -322,3 +322,40 @@ def test_a_standing_promise_leaves_the_tar_target_it_rides_as_asked():
     kind, t, _, daemon, *extra = rt.conn.sent[-1]
     assert (kind, t, daemon) == (TAR, 0.25, INF)
     assert (done, INF) in extra[3]  # the promise rides it
+
+
+def test_a_standing_promise_falling_within_its_bound_stands_where_terms_rest_on_the_stage():
+    """A serving stage with no write open promises `+inf`; its bound is then its
+    clock plus the least notice. A write request is released to it, and another
+    LP's clock already rests on the stage's terms. The promise over that write,
+    its arrival plus the least notice, lies below `+inf` but not below the
+    bound, which never falls: it stands (#6216's S+PD gate, engine-P-pp3)."""
+    ca = _authority(serve_notice=NOTICE)
+    (done,) = _of(ca._channels, P1, "kv_write_done")
+    (req,) = _of(ca._channels, P1, "kv_write_req", True)
+    _idle(ca, P1, ED)
+    ca.on_request(P1, "PROMISE", 0.0, [], promises=[(done, INF)])  # nothing open
+    ca.on_request(ED, NER, INF, [(req, 0, 0.2)])
+    ca.on_request(P1, TAR, 0.3, [])  # the request is released: open from here
+    assert ca._now[P1] == 0.3 and ca._rsince[done] == pytest.approx(0.2)
+    ca._now[FD] = 1.0  # an LP whose clock passed every term of P1's
+    before = ca._standing_start(P1, done)
+    ca.on_request(P1, "PROMISE", 0.3, [], promises=[(done, 0.2 + NOTICE)])
+    assert ca._promise[done] == pytest.approx(0.2 + NOTICE)
+    assert ca._standing_start(P1, done) >= before  # the bound never falls
+
+
+def test_a_write_request_sent_ahead_and_not_yet_walked_is_open_in_the_promise():
+    """A grant sends a write request ahead of the stage, which the authority
+    counts as opened at that grant and stops counting at the stage's next
+    promise; the stage has not walked it yet, so that promise covers it at its
+    arrival plus the least notice, and the next one may come down to it."""
+    table = _k2p(**ALL)
+    rt = _runtime(P1, table)
+    (done,) = _of(table, P1, "kv_write_done")
+    (req,) = _of(table, P1, "kv_write_req", True)
+    rt.standing_fns[done] = lambda: INF  # nothing it has taken is open
+    rt.ahead = [(0.2, req, 0)]
+    rt._ca_send(TAR, 0.25, INF)
+    *_, promises = rt.conn.sent[-1][:8]
+    assert promises == [(done, pytest.approx(0.2 + NOTICE))]

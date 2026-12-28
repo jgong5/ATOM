@@ -949,9 +949,16 @@ class LPRuntime:
         steps, self.steps = self.steps, []
         self.calls += 1
         # Each standing channel's bound, with every clock call (D3.9).
-        # Its own name: `t` is the target this request asks.
+        # Its own name: `t` is the target this request asks. A message opening
+        # sends on the channel that a grant sent ahead and the owner has not
+        # walked yet is open too: the authority counted it at that grant, and
+        # this promise ends its count (`ClockAuthority._promise_on`).
         for ch, fn in self.standing_fns.items():
             bound = fn()
+            into, least = self.table.opened_by(ch)
+            for a, name, _ in self.ahead if into else ():
+                if name in into and a + least < bound:
+                    bound = a + least
             if bound != self.promises.get(ch, self.promised.get(ch)):
                 self.promise(ch, bound)
         # The promises made since bind the sends logged after this request.
