@@ -292,6 +292,8 @@ class LPRuntime:
         self.refusals: list[str] = []
         # One-shot stall diagnostics printed in this process, for the run summary.
         self.diagnostics = 0
+        # Stragglers this LP raised, for the run summary.
+        self.stragglers = 0
         # Whether the owner holds work a bounded poll must not idle past: then
         # the poll's bound is an essential deadline, else a daemon one.
         self.holds_work = lambda: False
@@ -969,6 +971,7 @@ class LPRuntime:
                 self._straggler(*order[0])
 
     def _straggler(self, arrival: float, ch: str, seq: int) -> None:
+        self.stragglers += 1
         raise Straggler(
             f"{ch} seq {seq} arrives at {arrival} but {self.me} has released up to "
             f"{self.now} without it (lookahead {self.table.lookahead(ch)})"

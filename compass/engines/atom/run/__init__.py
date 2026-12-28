@@ -422,6 +422,7 @@ from compass.core import runtime as clock
 from compass.core.clock import (
     TAR,
     ClockAbort,
+    DetectorState,
     LpId,
     RefusalTally,
     RunSummary,
@@ -5030,10 +5031,11 @@ def _hand_in(
 ) -> None:
     """Write `lp`'s refusals, and its other sections, for the summary's writer:
     at the end of client run `client_run`, or None for the finish. When its
-    runtime printed stall diagnostics, ``diagnostics`` counts them. At the
-    finish, first its runtime's ``hand_in`` observers; one that raises fails
-    the run, its error named among `reasons`. At the finish, the frames a stop
-    cut off under `CUT_OFF`."""
+    runtime printed stall diagnostics, ``diagnostics`` counts them, and when it
+    raised `clock.Straggler`, ``stragglers``. At the finish, first its
+    runtime's ``hand_in`` observers; one that raises fails the run, its error
+    named among `reasons`. At the finish, the frames a stop cut off under
+    `CUT_OFF`."""
     out = Path(run["out_dir"])
     if client_run is not None:
         out = out / CLIENT_DIR.format(client_run)
@@ -5045,6 +5047,8 @@ def _hand_in(
             reasons = [*reasons, str(e) or repr(e)]
     if diagnostics := getattr(clock.installed(), "diagnostics", 0):
         sections = {"diagnostics": diagnostics, **sections}
+    if stragglers := getattr(clock.installed(), "stragglers", 0):
+        sections = {**sections, "stragglers": stragglers}
     # COMPASS_STORE_PAST_LEASE_GET=1: the loads past their lease that asked the
     # master (`mooncake_store.StoreShell._past_lease_get`), only when there are.
     if notes := getattr(clock.installed(), PAST_LEASE_GETS, None):
@@ -5574,8 +5578,15 @@ def _summary(
         h.get("diagnostics", 0) for h in hand_ins.values()
     )
     diagnostics -= sum(h.get("diagnostics", 0) for h in since.values())
+    stragglers = sum(h.get("stragglers", 0) for h in hand_ins.values())
+    stragglers -= sum(h.get("stragglers", 0) for h in since.values())
     summary = RunSummary.of(
-        record, wall, *lazy, diagnostics=diagnostics, refusals=tally
+        record,
+        wall,
+        *lazy,
+        diagnostics=diagnostics,
+        detectors=DetectorState(stragglers=stragglers),
+        refusals=tally,
     ).as_record()
     # Each DP prefill whose G were each traced, and why, by the engines that did.
     if per_g := counted("lazy_per_g"):
