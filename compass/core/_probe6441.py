@@ -196,6 +196,7 @@ class Probe:
         self.run_len = 0
         self.work, self.sched_calls, self.results = {}, 0, []
         self.waits = 0
+        self.t0 = time.thread_time()
         self.quiet = {}  # per state: polls from a dry pass, those its KV models let pass, polls passable
         self.pending = (
             None  # at the end of a wait: (calls, sends, work, cpu, held, why, snap)
@@ -393,7 +394,9 @@ class Probe:
             why = self._why()
             held = bool(why)
             snap = None
-            if held and self.waits % SAMPLE == 0:
+            # at most a tenth of the head's CPU on snapshots
+            spent = time.thread_time() - self.t0
+            if held and self.waits % SAMPLE == 0 and self.cut < 0.1 * spent:
                 c0 = time.thread_time()
                 snap = self._snap()
                 self.cut += time.thread_time() - c0
