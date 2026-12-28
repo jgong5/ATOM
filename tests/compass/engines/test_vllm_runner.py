@@ -302,7 +302,7 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     # vLLM's platform is the machine's card, which has no custom all-reduce.
     assert "disable_custom_all_reduce=True" in log
     method = "measured" if entry == "tp1" else "declared"
-    assert re.search(rf"activations +1616\.0 +{method}", log)
+    assert re.search(rf"activations +1,616\.0 +{method}", log)
 
 
 def _params(**asked):
