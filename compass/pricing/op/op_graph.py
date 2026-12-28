@@ -123,7 +123,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 
 from compass.cost.base import CostBackend, Granularity
-from compass.cost.cost import CostTerm, StepCost, fold_parts, fold_seconds
+from compass.cost.cost import (
+    FORK_JOIN_TERM,
+    CostTerm,
+    StepCost,
+    fold_parts,
+    fold_seconds,
+)
 from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
 from compass.cost.shape import IMAGES, BatchView
@@ -141,7 +147,7 @@ MOE_EXCHANGES = ("atom.model_ops.moe:", "mori.ops.dispatch_combine:")
 TBO = "op.tbo"
 #: The spec field of one fork and join of a replayed two-stream region, and the
 #: term each such region adds it under.
-FORK_JOIN, JOINED = "device.fork_join_s", "par.fork_join"
+FORK_JOIN, JOINED = "device.fork_join_s", FORK_JOIN_TERM
 NONE = "; no successor: the analytical law is the last op-level source"
 #: The prefix of a drafter's terms.
 DRAFT = "draft "

@@ -352,6 +352,9 @@ def dp_dummy_no_draft() -> bool:
 #: How a run summary groups seconds: a method each, estimated seconds split
 #: into validated (`estimated`) and not (`unvalidated`).
 GROUPS = ("analytical", "declared", "measured", "estimated", "unvalidated")
+#: The term the op-level backend prices a replayed two-stream region's fork and
+#: join under: a platform constant, not a method's price.
+FORK_JOIN_TERM = "par.fork_join"
 
 
 def group(method: Method, validated: bool) -> str:

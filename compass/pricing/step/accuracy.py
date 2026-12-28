@@ -20,7 +20,7 @@ from collections.abc import Mapping
 
 import numpy as np
 
-from compass.cost.cost import GROUPS
+from compass.cost.cost import FORK_JOIN_TERM, GROUPS
 from compass.cost.cost import group as method_group
 from compass.cost.deployment import Deployment
 from compass.cost.fallback import StepFallbackBackend
@@ -28,7 +28,6 @@ from compass.cost.features import FeatureProvider, provider
 from compass.cost.provenance import Method
 from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
-from compass.pricing.op.op_graph import JOINED
 from compass.pricing.step import step_linear_fit
 from compass.pricing.step.launch import ENGINE
 from compass.pricing.step.step_grid import StepGridBackend
@@ -303,7 +302,7 @@ def run_accuracy(
             for t in cost.terms:
                 # the platform's fork and join, apart from the roofline's share
                 how = method_group(t.provenance.method, t.provenance.validated)
-                methods[FORK_JOIN if t.name == JOINED else how] += t.seconds
+                methods[FORK_JOIN if t.name == FORK_JOIN_TERM else how] += t.seconds
                 name = t.name.removeprefix("op.").removesuffix(".price_list")
                 terms.setdefault(name, np.zeros(len(priced_steps)))[i] += t.seconds
         report["methods"][kind] = {
