@@ -693,6 +693,9 @@ class LPRuntime:
         after that poll would have written. Only from a pass that followed a
         quiet poll (`dry_from`): one that took a message may leave its idle
         drain work, which the next poll dispatches."""
+        check = self.__dict__.get("check6441")  # jgong5/ATOM#6441 check: every poll runs
+        if check is not None:
+            return check.wait(t, t_daemon, poll)
         step, tick, n = self.poll_s, poll, self.n_released
         if self.dry_from == self.calls:
             until = min(u(self.now) for u, _ in self.quiet)

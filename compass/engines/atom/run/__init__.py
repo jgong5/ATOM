@@ -5389,6 +5389,11 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
 
     rt.poll_s = step
     rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    if parks:  # jgong5/ATOM#6441 extended dry-poll check
+        from compass.core._check6441 import Check
+
+        rt.check_parked = parked
+        rt.check6441 = Check(rt, engine_core, models, rt.quiet)
 
 
 @contextlib.contextmanager
