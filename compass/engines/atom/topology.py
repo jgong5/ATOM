@@ -951,7 +951,7 @@ def _beside_pipeline(run: dict, lead) -> dict:
             raise ValueError(
                 f"the run file's {PIPELINE_LEAD} declares a pipeline's least sends, and its prefill runs one stage"
             )
-        from compass.engines.atom.runner.overrides import least_pipeline_sends
+        from compass.engines.atom.runner.host_recurrence import least_pipeline_sends
 
         # Only the kinds its host laws price: a refused forward's send that
         # beats the bound is refused where it is stamped (D3.9 decision 15).

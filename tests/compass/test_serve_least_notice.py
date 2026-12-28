@@ -484,8 +484,8 @@ def run_file(**fields) -> dict:
 def test_the_declared_least_notice_reads_the_run_file_alone_and_holds_under_every_mode(
     tmp_path, monkeypatch
 ):
-    """`least_notice_s(run)`: the least over every mode, whichever switches the processes set (the helper host's head
-    excess has no floor in the run file: 0), never above a mode's own; refused without a serving link.
+    """`least_notice_s(run)` with no call law in the run file: the link's own modes alone, whichever switches the
+    processes set, since a stage under a law mode refuses without the key; refused without a serving link.
     """
     run = run_file(**SERVE_FIELDS)
     for name in (CALL_NIC_PS, HELPER_HOST):
@@ -493,18 +493,10 @@ def test_the_declared_least_notice_reads_the_run_file_alone_and_holds_under_ever
     monkeypatch.setenv(
         CALL_LAW, str(tmp_path / "none.json")
     )  # no law file: the environment is not read
-    assert least_notice_s(run) == 0.0
     serve = ServeModel.from_spec(
         MachineSpec.from_mapping(run["machine"]), Scope.INTER_NODE
     )
-    rng = random.Random(11)
-    for _ in range(50):
-        ps, hh = ps_law(rng), helper_host(rng, serve, call_law(rng))
-        assert least_notice_s(run) <= min(
-            serve_least_notice_s(serve),
-            serve_least_notice_s(serve, ps),
-            serve_least_notice_s(serve, ps, hh),
-        )
+    assert least_notice_s(run) == serve_least_notice_s(serve) > 0.0
     with pytest.raises(ValueError, match="no serve_"):
         least_notice_s(run_file())
     with pytest.raises(ValueError, match="kv_link"):
@@ -768,8 +760,8 @@ def test_the_declared_least_notice_reads_the_law_the_run_file_carries(
         least_notice_s(run | {CALL_LAW_KEY: {"law": {}}}) == plain
     )  # no law mode runs
     assert (
-        least_notice_s(run_file(**SERVE_FIELDS)) == 0.0
-    )  # no key: the law modes' terms have no floor
+        least_notice_s(run_file(**SERVE_FIELDS)) == plain
+    )  # no key: a stage under a law mode refuses, so the link's own modes alone
 
 
 def test_the_run_file_carries_the_law_its_prefill_instances_name(tmp_path, monkeypatch):

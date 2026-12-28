@@ -276,3 +276,35 @@ def test_what_bounds_nothing_declares_0():
     assert least_pipeline_sends({"router_s": 0.001, "host": _entry(parts)}) == (0.0,)
     with pytest.raises(ValueError, match="no pipeline"):
         HostDeviceRecurrence(_laws(0), (), lambda: 0.0).least_send_s()
+
+
+def test_the_declarations_import_no_torch():
+    """The client builds the channel table too, in an environment with no torch
+    (#6216's S+PD gate): the least send's and least notice's modules, and the
+    topology that calls them, import none."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    refuse = (
+        "import importlib.abc, sys\n"
+        "class Refuse(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, name, path, target=None):\n"
+        "        if name.split('.')[0] in ('torch', 'atom'):\n"
+        "            raise ImportError(f'refused import of {name}')\n"
+        "sys.meta_path.insert(0, Refuse())\n"
+        "import compass.engines.atom.runner.host_recurrence\n"
+        "import compass.engines.atom.kv.transfer\n"
+        "import compass.engines.atom.topology\n"
+        "assert 'torch' not in sys.modules\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    done = subprocess.run(
+        [sys.executable, "-c", refuse],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr

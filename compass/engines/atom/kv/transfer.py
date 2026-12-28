@@ -1293,9 +1293,9 @@ def least_notice_s(run: dict) -> float:
       be negative), ``tail_a_s`` and gap (`helper_host.HelperHost`).
 
     A law mode whose law the run file's law cannot build (no fair-share or helper-host terms) cannot run beside it
-    and counts not. Without the key, a law mode's terms have no floor but 0: `CALL_NIC_PS`'s fixed part is at
-    least 0, its rate unbounded, and the helper host's head excess has no floor, so the least is 0. Refused where
-    the run states no KV link or its link no serving."""
+    and counts not. Without the key no law mode runs beside ``serve_lead``: a serving stage under one refuses by
+    name (`connector`'s ``_check_call_law``), so only the link's own modes count. Refused where the run states no
+    KV link or its link no serving."""
     from compass.cost.kv_transfer import Scope
     from compass.cost.spec import MachineSpec
     from compass.engines.atom.kv.helper_host import HelperHost
@@ -1307,8 +1307,7 @@ def least_notice_s(run: dict) -> float:
         raise ValueError("serve_lead bounds a serving stage's notices: the run's KV link states no serve_* field")
     modes = [serve_least_notice_s(serve)]  # the link's pricing, the send pool, the serial slots
     doc = run.get(CALL_LAW_KEY)
-    if doc is None:  # CALL_NIC_PS's fixed part and rate unbounded (0, inf): the gather alone; no head floor
-        modes += [max(0.0, serve.gather_s - NOTICE_SLACK_S), 0.0]
+    if doc is None:  # no law mode runs: a stage under one refuses without the key (`_check_call_law`)
         return min(modes)
     where = f"the run file's {CALL_LAW_KEY}"
     try:  # every law mode reads the call gap's law first (`connector.call_law_check`)
