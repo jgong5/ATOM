@@ -134,7 +134,7 @@ def _quantized(
     if block:
         small = 32 * (bare and m.dims in SMALL_M)
         # No kernel ahead quantizes for a shape in SGLang's table, loaded with the model.
-        fp8 = sys.modules[FP8.rpartition(".")[0]]
+        fp8 = sys.modules[LAYERS + "quantization.fp8_utils"]
         if ahead and not fp8.use_aiter_triton_gemm_w8a8_tuned_gfx950(*m.dims):
             return inf, small, small
         return small, small, small

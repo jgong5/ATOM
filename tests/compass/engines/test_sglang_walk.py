@@ -86,7 +86,7 @@ def _tuned(monkeypatch):
     the DeepSeek linears here, whose norms quantize for a tuned one too."""
     tuned = {(4096, 7168), (512, 512)}
     fp8 = NS(use_aiter_triton_gemm_w8a8_tuned_gfx950=lambda n, k: (n, k) in tuned)
-    monkeypatch.setitem(sys.modules, "sglang.srt.layers.quantization.fp8", fp8)
+    monkeypatch.setitem(sys.modules, L + "quantization.fp8_utils", fp8)
 
 
 def _layer() -> nn.Module:
@@ -1127,6 +1127,13 @@ def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
     for rows in (1, 32, 512):
         view = project.batch_view(_decode(*[600] * rows))
         assert _work(m, view, rows, 0).launches == launches
+
+
+def test_sglang_has_its_table_of_tuned_shapes_on_a_host_with_no_card(monkeypatch):
+    monkeypatch.undo()  # `_tuned`
+    fp8 = pytest.importorskip(L + "quantization.fp8_utils")
+    tuned = fp8.use_aiter_triton_gemm_w8a8_tuned_gfx950
+    assert (tuned(4096, 7168), tuned(4096, 14336)) == (True, False)
 
 
 @pytest.mark.parametrize(
