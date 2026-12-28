@@ -344,8 +344,11 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank, `default*.json` of starts
-with no flag but the width's. Their `config.json`, sha256
+Qwen3-8B on one MI308X a rank. They stand for a server with `--max-model-len 262144`,
+and `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1` in its environment, beside the width's flags. All but
+`default*.json` also take `--enforce-eager --no-enable-extensible-kv-cache`, and `*_pd.json`
+the `--kv-transfer-config` of [a prefill or decode server](#prefill-decode). Their
+`config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 

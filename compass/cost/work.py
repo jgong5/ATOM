@@ -342,14 +342,16 @@ class Module:
     every row; `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
-    cached tokens past which it gathers only those, 0 for none, as an fp8
-    prefill's `mla_attention` (`act` fp8) reads them too; `kv_out` the format
-    that chunked gather writes the cached K and V in, for both; `passes` a
+    cached tokens past which it gathers only those, 0 for none, as an
+    `mla_attention` reads them too; `kv_out` the format that chunked gather
+    writes the cached K and V in, for both; `block` the KV cache's block;
+    `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
+    the rows up to which its replayed decode merges in one kernel; `passes` a
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
-    `ranks` rather than all-reducing its output; `head` that it runs on the
-    rows the LM head samples, before it, none where that samples none;
+    `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
+    that it runs on the rows the LM head samples, before it, none where that samples none;
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
     decode context-parallel width a `gemm` (MLA's query projection under
@@ -367,7 +369,8 @@ class Module:
     every row; `merged` that a `moe`'s experts are sharded over that group
     too; `backends` the attention backends SGLang runs an `attention`'s or a
     `latent_attention`'s batches with a prefill, and its others, on: `unified` for
-    the Triton kernel of deterministic inference; `upcast` that they run on a
+    the Triton kernel of deterministic inference; on ATOM and vLLM those batches'
+    `attention` products' formats over an fp8 cache; `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
@@ -392,6 +395,9 @@ class Module:
     kv: str = "fp8"
     chunk: int = 0
     kv_out: str = ACT
+    block: int = 1
+    zero_rope: bool = False
+    mailbox: int = 0
     passes: int = 0
     gathers: bool = False
     head: bool = False
@@ -501,7 +507,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "latent_attention":
         return _upcast(m, view, _latent_attention(m, view))
     if m.kind == "mla_attention":
-        return _mla_attention(m, view) + Work(launches=_mla_launches(m, view))
+        return _mla_attention(m, view) + Work(launches=_mla_launches(m, view, tokens))
     if m.kind == "mla_up":
         return _mla_up(m, view, tokens - sum_tokens(view.prefill))
     if m.kind == "lm_head":
@@ -541,7 +547,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
         moved += fused * sum_tokens(view.requests)
-        return Work({}, moved) + allreduce(m.ranks, width * act)
+        join = allgather if m.gathers else allreduce
+        return Work({}, moved) + join(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
     if m.kind == "gated_norm":
@@ -553,8 +560,6 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     rows = view.requests
     if m.kind == "kda":
         return _kda(m, view)
-    if m.kind == "attention" and len(d) > 3:
-        return _windowed_attention(m, rows)
     if m.kind == "attention":
         return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
@@ -691,7 +696,7 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
         width, new, held = nope + rope + v, sum_tokens(rows), sum_context(rows)
         moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
         if m.act != ACT:
-            moved = _fp8_bytes(m, new, held)
+            moved = _fp8_bytes(m, new, held, _chunked(m, rows, dcp))
         work += Work({m.act: 2 * heads * width * _pairs(rows)}, moved)
         if dcp > 1 and (cached := held - new):
             # This rank's share of the cached entries read and copied out
@@ -701,10 +706,13 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     return work
 
 
-def _mla_launches(m: Module, view: BatchView) -> int:
+def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
     """The fewest kernels ATOM launches a step for MLA's attention, past the first."""
     split, rows = m.ranks > 1, view.prefill
-    launches = (2 + split if view.decode else 0) - 1  # reduce, DCP merge (a2a takes 2)
+    # DCP's all-to-all merge takes two; a drafter's view does not say it is eager.
+    eager = view.graph_rows is None and not (m.draft or m.passes)
+    merge = 1 + (eager or tokens - sum_tokens(rows) > m.mailbox)
+    launches = (2 + split * merge if view.decode else 0) - 1  # reduce, DCP merge
     if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
         if split and not _kv_transport(m, rows):
             # Attention, its empty rows' mask, and the merge's one or packed two.
@@ -713,16 +721,18 @@ def _mla_launches(m: Module, view: BatchView) -> int:
     if not rows:
         return launches
     new, held, fp8 = sum_tokens(rows), sum_context(rows), m.act != ACT
-    chunks = _chunked(m.chunk, held - new, m.ranks)
+    chunks = _chunked(m, rows, m.ranks)
     values = (new if chunks else held) * m.dims[0] * max(sum(m.dims[3:5]), m.dims[5])
     # The cache write, the attention, and K's join, which a one-pass gather does
-    # itself, or fp8's quantization, in two past 8192 values.
-    launches += 2 + (1 + (values > 8192) if fp8 else chunks > 0 or held == new)
+    # itself, or fp8's quantization, in two past 8192 values. Zero rope lanes skip the
+    # join on gfx1250 alone. MI355X and MI308X still join them: ATOM's own cost, left out.
+    joined = not m.zero_rope and (chunks > 0 or held == new)
+    launches += 2 + (1 + (values > 8192) if fp8 else joined)
     # A chunk's attention and merge, its quantization, its read of the cache.
     return launches + chunks * (2 + 2 * (fp8 and m.kv_out == ACT) + split)
 
 
-def _fp8_bytes(m: Module, new: int, held: int) -> float:
+def _fp8_bytes(m: Module, new: int, held: int, chunks: int) -> float:
     """The bytes an `mla_attention`'s fp8 prefill moves for `new` new tokens
     over `held` context tokens, the new among them, as
     `MLAAttention._flash_attn_prefill` runs FlyDSL's kernel: Q, K and V read
@@ -737,7 +747,7 @@ def _fp8_bytes(m: Module, new: int, held: int) -> float:
     qk, cached = nope + rope, held - new
     low, bf16 = ELEMENT_BYTES[m.act], ELEMENT_BYTES[ACT]
     moved = new * heads * (qk * low + v * bf16) + held * heads * (qk + v) * low
-    if cached and not _chunked(m.chunk, cached, m.ranks):
+    if cached and not chunks:
         kv = read = held * heads * (qk + v)
     else:
         kv = (new + (cached if m.kv_out == ACT else 0)) * heads * (qk + v)
@@ -745,15 +755,17 @@ def _fp8_bytes(m: Module, new: int, held: int) -> float:
     return moved + (new * heads * qk + read) * bf16 + (new * heads * qk + kv) * low
 
 
-def _chunked(chunk: int, cached: int, dcp: int) -> int:
-    """The chunks a prefill with `cached` cached tokens takes in MLA's chunked
-    context path, which gathers those alone: past `chunk` of them, or under a
-    decode context-parallel group of `dcp` ranks any, one at least
-    (`_build_mla_chunk_meta_dcp`); else the one-pass path gathers the whole
-    context."""
-    if dcp > 1:
-        return int(cached > 0)
-    return -(-cached // chunk) if 0 < chunk < cached else 0
+def _chunked(m: Module, rows, dcp: int) -> int:
+    """The chunks prefill `rows` take in MLA's chunked context path, which
+    gathers their cached tokens alone: past `m.chunk` of them, or under a
+    decode context-parallel group of `dcp` ranks any, a run of whole blocks of
+    each request a rank a chunk (`_build_mla_chunk_meta_dcp`); else the one-pass
+    path gathers the whole context."""
+    cached = [n for r in rows if (n := r.context_tokens - r.query_tokens)]
+    if dcp > 1 and cached:
+        run = max(m.chunk // (len(cached) * dcp) // m.block, 1) * m.block
+        return -(-max(cached) // (run * dcp))
+    return -(-sum(cached) // m.chunk) if 0 < m.chunk < sum(cached) else 0
 
 
 def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
@@ -848,15 +860,17 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
 
 def _attention(m: Module, view: BatchView) -> Work:
     """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
-    not bf16, as SGLang's over an fp8 cache, its kernels cast Q and the weights to it
-    for their products. Triton's for a batch with a prefill reads the new tokens' K
+    not bf16, as over an fp8 cache, its kernels multiply in it, but on a batch whose
+    `backends` is bf16. Triton's for a batch with a prefill reads the new tokens' K
     and V in bf16, not from the cache, as a latent attention's does. ponytail: aiter's
     kernels on a gfx1250 were not read, and are counted in bf16."""
-    heads, kv_heads, dim = m.dims
+    heads, kv_heads, dim = m.dims[:3]
     rows, backend = view.requests, m.backends[not view.prefill]
     q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
     work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
-    if m.act == ACT or m.upcast and backend == "aiter":
+    if len(m.dims) > 3:
+        work = _windowed_attention(m, rows)
+    if ACT in (m.act, backend) or m.upcast and backend == "aiter":
         return work
     [total] = work.flops_by_format.values()
     if backend != "triton" or not view.prefill:
@@ -1030,7 +1044,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
         return work + _absorbed(sum_tokens(rows), heads, out, nope, v, latent)
     width, new = heads * (nope + v), sum_tokens(rows)
     cached = sum_context(rows) - new
-    chunked = _chunked(m.chunk, cached, dcp)
+    chunked = _chunked(m, rows, dcp)
     linear = new if not cached or chunked else 0
     if linear:
         work += gemm(linear, width, latent, m.act, m.fmt)

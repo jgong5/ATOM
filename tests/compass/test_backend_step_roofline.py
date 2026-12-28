@@ -133,15 +133,21 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
     ("norm", "triton", "own"), [(None, False, 1), (None, True, 0), ("RMS", False, 0)]
 )
 def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
-    cache, stored, norm, triton, own
+    cache, stored, norm, triton, own, monkeypatch
 ):
+    config = _named("Config", speculative_config=None)
+    monkeypatch.setattr("atom.config._current_atom_config", config)
+    # What the walk asks of an fp8 cache's impl: which kernels it dispatches.
+    asked = ("_dispatch_decode", "dispatch_backend", "_can_use_fp8_prefill_attention")
+    asked += ("paged_attention_unified", "prefill_attention")
     n = 2**16  # enough for each write to pass the kernel floor
     tree, heads = torch.nn.Module(), {"num_kv_heads": 4, "head_dim": 128}
     heads["kv_cache_dtype"] = cache
     tree.rotary_emb = _named("aiter.rotary_embedding.RotaryEmbedding", rotary_dim=128)
     norms = {"q_norm": norm, "k_norm": norm, "rotary_emb": tree.rotary_emb}
     path = "atom.model_ops.attention_mha.PagedAttentionImpl"
-    impl = _named(path, use_triton_attn=triton, **norms, **heads)
+    norms.update(dict.fromkeys(asked, lambda *_: False), use_triton_attn=triton)
+    impl = _named(path, **norms, **heads)
     path = "atom.model_ops.paged_attention.Attention"
     tree.attn = _named(path, num_heads=16, use_mla=False, impl=impl, **heads)
     cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((n, n, False)))

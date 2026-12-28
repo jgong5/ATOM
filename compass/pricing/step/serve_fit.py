@@ -31,6 +31,8 @@ from compass.pricing.step.step_linear import (
 
 #: What every record holds, by its first DP rank.
 FILES = ("node.json", "engine-dp0.jsonl", "worker-dp0-0.jsonl")
+#: Why a free step that met a burst is in no host law.
+MET = "met a burst of the host's CPUs"
 HELD_OUT = (
     f"each of {fitting.RUN_BLOCKS} contiguous spans of a serve's steps is priced by "
     "the laws fitted on the rest; a recording serve steps through its concurrencies "
@@ -114,7 +116,8 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
             told = {"source": name, "run": run, "requests": []}
             device = step.get("device_s")
             ms = 1e3 * step["evicted_s"] if "W_launch" in host else 0
-            cut = f"host W_launch, queues stopped {ms:.0f} ms" if ms else None
+            cut = MET if host and step.get("burst") else None
+            cut = f"host W_launch, queues stopped {ms:.0f} ms" if ms else cut
             sample = Sample(step["step"], 0, view, device, cut, host, False, told)
             rank.append((step, sample))
         yield rank
@@ -340,7 +343,7 @@ def main(
     left, cut = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free, kinds, kind_of)
-    for s in (s for s in samples if s.host and s.cut):
+    for s in (s for s in samples if s.host and s.cut not in (None, MET)):
         coef = host[kind_of(s.view)].get("W_launch", [np.nan] * 3)
         price = np.dot(coef, fitting._host_x(s))
         left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
@@ -351,7 +354,8 @@ def main(
     keys = next(iter(records.values()))["keys"]
     law |= {key: keys[Kind.STEP_LINEAR_LAW.value], "node": node}
     law["operators_run"] = timed
-    law["settings"] = {name: r["settings"] for name, r in records.items()}
+    for told in ("settings", "host_state"):
+        law[told] = {name: r[told] for name, r in records.items()}
     tried = {k: told.keys() - {LOOP} for k, told in law["host_fit"].items()}
     whole = {k: c for k, c in host.items() if c.keys() >= tried[k]}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
@@ -362,6 +366,8 @@ def main(
 
     print(f"node: {json.dumps(node)}")
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
+    print(f"host state: {json.dumps(law['host_state'])}")
+    print(f"free steps left out: {sum(s.cut == MET for s in samples)} {MET}")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
     print("\n".join(left) if left[1:] else "left out: none")
     for name, vector in fitting._vectors(law):

@@ -13,8 +13,9 @@ LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
                      the held steps' device seconds less the operators', with its
-                     `vllm_key`, its `node`, the records' `settings`, `host_fit`,
-                     the host law's own report, and `operators_run`, the rest of FILE
+                     `vllm_key`, its `node`, the records' `settings` and `host_state`,
+                     `host_fit`, the host law's own report, and `operators_run`, the
+                     rest of FILE
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
                      on the free steps; a step with a prefill row is `prefill`,
@@ -27,7 +28,8 @@ for its time. One the step law leaves out is printed with its tokens, seconds an
 price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
 So is a step near a stop of the queues, which neither law is fitted on, a free one by
 its `W_launch` and any other by its elapsed time, and each fitted vector's step
-furthest from the law, where a bad reading shows.
+furthest from the law, where a bad reading shows. A free step that met a burst of the
+host's CPUs is in no host law, by the CPUs' readings, and is only counted.
 
 It prints both laws, their held-out errors and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
