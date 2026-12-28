@@ -110,10 +110,12 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
                     "output logprobs, whose work the step law has no term for; record "
                     "without them"
                 )
-            view = BatchView(step["requests"])
+            view = None  # of a pass that launched nothing
+            if step["requests"]:
+                view = BatchView(step["requests"], graph_rows=step.get("graph_rows"))
             told = {"source": name, "run": run, "requests": []}
             device = step.get("device_s")
-            ms = 1e3 * step["evicted_s"] if host else 0
+            ms = 1e3 * step["evicted_s"] if "W_launch" in host else 0
             cut = MET if host and step.get("burst") else None
             cut = f"host W_launch, queues stopped {ms:.0f} ms" if ms else cut
             sample = Sample(step["step"], 0, view, device, cut, host, False, told)
@@ -199,19 +201,24 @@ def _solved(rows: list[tuple]) -> tuple[list | None, dict]:
         return None, {"unfitted": str(e).splitlines()[0]}
 
 
+def _x(sample: Sample) -> tuple[int, int, int]:
+    return fitting._host_x(sample) if sample.view else (1, 0, 0)
+
+
 def fit_host(
     samples: list[Sample], kinds: Sequence[str], kind_of: Callable
 ) -> tuple[dict, dict, dict]:
     """The host laws of the free steps `samples`, by kind, `kind_of` of a step's
     view, and segment, each one's report, and its relative errors on each span under
-    the law of the others."""
+    the law of the others. A pass that launched nothing has no view, and `E` alone."""
     fitted, report, errors = {k: {} for k in kinds}, {k: {} for k in kinds}, {}
     timed = [LOOP] if any(LOOP in s.host for s in samples) else []
     for kind in kinds:
         mine = [s for s in samples if kind_of(s.view) == kind]
-        for segment in (*SEGMENTS, *timed):
+        launched = not mine or mine[0].view
+        for segment in (*SEGMENTS, *timed) if launched else ("E",):
             rows = [
-                (s.provenance["run"], fitting._host_x(s), s.host[segment])
+                (s.provenance["run"], _x(s), s.host[segment])
                 for s in mine
                 if segment in s.host
             ]
@@ -255,7 +262,8 @@ def elapsed(
         x = fitting._host_x(s)
         return {k: float(np.dot(c, x)) for k, c in fitted.items()} | {"D": device}
 
-    for rank in ranks:
+    for passes in ranks:
+        rank = [(step, s) for step, s in passes if s.view]
         for at, (held, _) in enumerate(rank):
             # Two behind in a record from before the recorder's "after" steps.
             ahead = enumerate(rank[at + 2 : at + 4], at + 3)
@@ -330,8 +338,8 @@ def main(
     law, report = fitting.fit(held, form)
     if not (law.get("prefill") or law["decode"]):
         p.error(f"no vector of the step law is fitted: {json.dumps(law['unfitted'])}")
-    fitting.mark_held_out(law, report, held, form)
-    del law["figures"]  # they set a span's first slow steps aside as warm
+    # Its figures would set a span's first slow steps aside as warm.
+    fitting.mark_held_out(law, report, held, form, figures=False)
     left, cut = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free, kinds, kind_of)
@@ -340,7 +348,7 @@ def main(
         price = np.dot(coef, fitting._host_x(s))
         left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
     for step, s in (r for rank in ranks for r in rank):
-        if step["evicted_s"] and not s.cut:
+        if step["evicted_s"] and s.view and not s.cut:
             why = f"queues stopped {1e3 * step['evicted_s']:.0f} ms"
             left.append(f"{why} | {_told(s, step['elapsed_s'], _priced(law, s))}")
     keys = next(iter(records.values()))["keys"]
@@ -348,7 +356,8 @@ def main(
     law["operators_run"] = timed
     for told in ("settings", "host_state"):
         law[told] = {name: r[told] for name, r in records.items()}
-    whole = {k: c for k, c in host.items() if c.keys() >= set(SEGMENTS)}
+    tried = {k: told.keys() - {LOOP} for k, told in law["host_fit"].items()}
+    whole = {k: c for k, c in host.items() if c.keys() >= tried[k]}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
     checked = elapsed(ranks, law, host, sides, form, kind_of, charge)
     args.out.mkdir(parents=True)
@@ -359,6 +368,10 @@ def main(
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
     print(f"host state: {json.dumps(law['host_state'])}")
     print(f"free steps left out: {sum(s.cut == MET for s in samples)} {MET}")
+    for name, r in records.items():
+        if any(s["burst"] is None for s in r["steps"]):
+            print(f"{name} states no host state: none of its steps is left out")
+            print("  for a burst, and which of them met one is unknown")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
     print("\n".join(left) if left[1:] else "left out: none")
     for name, vector in fitting._vectors(law):

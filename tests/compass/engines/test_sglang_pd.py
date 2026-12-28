@@ -451,7 +451,10 @@ def test_a_pass_that_holds_a_prefill_does_not_wait(transfer):
         if not times:
             # SGLang's delayer has a state from a pass that held to the release.
             for state in ("held", "held", None):
-                scheduler = NS(prefill_delayer=NS(_curr_state=state))
+                scheduler = NS(
+                    prefill_delayer=NS(_curr_state=state),
+                    tp_worker=NS(hold=lambda: None),
+                )
                 plugin._on_idle_pd(lambda self: None, scheduler)
                 times.append(side.rt.now)
         _send(side)

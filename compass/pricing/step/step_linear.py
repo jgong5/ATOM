@@ -668,6 +668,11 @@ class Operators:
             self.attention = attention_walk.Attention(costs, self.card)
             costs, self.step_products = {}, self.products
         if set(costs) != {*stated} or not (self.products and self.step_products):
+            if self.kernels:
+                raise ValueError(
+                    "the operators state no products_s: time them again with the "
+                    "engine's operators command, and fit the law on them"
+                )
             raise ValueError(
                 "the operators state no products_s or step_products_s, or attention_s "
                 f"{sorted(costs)}, not {sorted(stated)}: the engine's attention_costs "
