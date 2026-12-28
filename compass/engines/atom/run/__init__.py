@@ -5431,7 +5431,7 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     if parks:  # jgong5/ATOM#6441 extended dry-poll check
         from compass.core._check6441 import Check
 
-        rt.check_parked = parked
+        rt.check_kind = kind
         rt.check6441 = Check(rt, engine_core, models, rt.quiet)
 
 

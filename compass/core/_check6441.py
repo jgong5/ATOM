@@ -59,7 +59,7 @@ ALL_SKIP = (
     | MODEL_SKIP
     | INNER_SKIP
     | frozenset(
-        "_rt rt check6441 probe6441 check_parked rpc_broadcast_mq kv_outputs_queues "
+        "_rt rt check6441 probe6441 check_kind rpc_broadcast_mq kv_outputs_queues "
         "outputs_queue _block_table_encoder".split()
     )
 )
@@ -198,7 +198,7 @@ class Check:
         self.mgr = getattr(engine, "runner_mgr", None)
         self.c = {
             k: dict.fromkeys(("windows", "passed", "nondry", "broken", "msg_ends"), 0)
-            for k in ("parked", "idle")
+            for k in ("parked", "drained", "idle")
         }
         self.c["cpu_s"] = 0.0
         self.t0 = time.thread_time()
@@ -312,7 +312,7 @@ class Check:
         for p in paths:
             n = p.split(" ")[0]
             self.paths[n] = self.paths.get(n, 0) + 1
-        if sum(self.c[k]["nondry"] for k in ("parked", "idle")) <= 40:
+        if sum(self.c[k]["nondry"] for k in ("parked", "drained", "idle")) <= 40:
             logger.warning(
                 "check6441 %s nondry %s at %r: %s %s",
                 self.rt.me,
@@ -399,7 +399,7 @@ class Check:
                 self.c[w["kind"]]["msg_ends"] += released
                 self.win = None
                 self._close(w)
-                windows = sum(self.c[k]["windows"] for k in ("parked", "idle"))
+                windows = sum(self.c[k]["windows"] for k in ("parked", "drained", "idle"))
                 if windows % EVERY == 0:
                     self.log(G)
         if G == math.inf:
