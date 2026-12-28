@@ -46,7 +46,7 @@ disagree, the guide and the code win: say so to the user.
 4. **Report as printed**, with no judgement of your own: every point with its SLO mark, its
    grading state and its extrapolated share of steps. In scenario 1 none is picked: the user
    chooses
-   ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark)).
+   ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)).
    In scenarios 2 and 3 the recommendation is the cell's last line under step linear laws, which
    names the best found
    ([A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)): give it, say
