@@ -212,8 +212,11 @@ def test_each_drafter_is_built_and_walked_its_passes_one_a_draft_token(built, na
 def test_qwen3_next_classifies_every_module_and_gathers_its_fc(built):
     modules = built["qwen3-next-mtp2"]["modules"]
     fc = next(m for m in modules if m.name == "drafter.model.fc")
+    lookups = [m.name for m in modules if m.kind == "embedding" and not m.passes]
 
     assert [m.name for m in modules if m.kind == UNCLASSIFIED] == []
+    # Its root holds the model's embedding again, looked up once.
+    assert lookups == ["model.embed_tokens"]
     assert (fc.dims, fc.ranks, fc.gathers) == ((2048 // TP, 2 * 2048), TP, True)
 
 

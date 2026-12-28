@@ -200,18 +200,14 @@ def k3_kernels(tree, found: list) -> list:
     widths (`build_plan._fold_fields`) that K2 also runs the layer's V up and gate,
     and the K2 before it what precedes the attention. ATOM runs K's absorb in that
     one too; here it is in the layer's own K2, one module with the V up. The MLA
-    decode kernels stay their own.
-
-    shortcut: under decode context parallelism K1 and K2 run too, and their
-    modules are priced one by one until a decode there is priced by kernel."""
+    decode kernels stay their own. Under decode context parallelism the binders
+    refuse both folds, and K1 and K2 run without them."""
     from atom.config import get_current_atom_config
     from atom.models.kimi_k3.mono import config as mono_config
     from atom.mono.runtime import deployment
     from atom.mono.runtime.consensus import MonoUnsupported
 
     config = get_current_atom_config()
-    if config.decode_context_parallel_size > 1:
-        return found
     arch = arch_of(config)
     with (
         patch.object(deployment, "_gfx", lambda: arch),

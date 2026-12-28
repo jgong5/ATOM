@@ -329,7 +329,7 @@ class Module:
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
     token reads, elements a token writes), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (none: its floor alone), `pcp_gather` (bytes a row),
+    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -382,6 +382,7 @@ class Module:
     `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
     not import; `parts` holds the modules one such kernel runs.
+    `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds an SGLang latent attention's or `kv_b_proj`'s past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
@@ -429,6 +430,7 @@ class Module:
     latent_act: str = ""
     captured: int = 0
     quantized: tuple[float, ...] = ()
+    eager: bool = False
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -508,7 +510,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return Work({}, 2 * rows * d[0])
     if m.kind == "launch":
-        return Work()
+        return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
         # `d[0]` elements a token read and `d[1]` written, in bf16.

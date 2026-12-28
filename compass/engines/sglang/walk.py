@@ -39,6 +39,7 @@ TYPES = engines.LayerTypes(
     ),
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
+    refused=("sglang.srt.lora.layers.BaseLayerWithLoRA",),
 )
 # The head counts SGLang's aiter backend pads a prefill to at a value width: its own
 # table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
@@ -73,7 +74,8 @@ def compiled(modules, rows) -> list[Module]:
     two rows, one ahead of them for the test of the positions both read (from the code
     it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
     most = 3 if rows > 2 else 2
-    found = [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+    launched = [m for m in modules if not m.eager]
+    found = [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in launched]
     # The kernels quantizing on a decode alone step aside: take the prefill's bound.
     late = [m.quantized[0 if m.launches else 1 :][:1] + m.quantized[1:] for m in found]
     return [dataclasses.replace(m, quantized=q) for m, q in zip(found, late)]
