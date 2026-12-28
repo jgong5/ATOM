@@ -35,6 +35,7 @@ import ast
 import copy
 import json
 import pathlib
+import re
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -636,6 +637,10 @@ def test_an_assumption_that_names_nothing_is_refused(assumed):
         measured(1, assumed=assumed)
 
 
+#: A server's flag, or a name of ATOM's, in a text every engine's user reads.
+ENGINES_OWN = r"--\w|ATOM|ModelRunner|get_num_blocks|config\."
+
+
 def test_the_negative_box_refusal_carries_its_decomposition(spec, qwen):
     # A refusal carries its decomposition too: the reader has to see which of the
     # six terms does not fit, and three of them are declared coefficients.
@@ -650,12 +655,16 @@ def test_the_negative_box_refusal_carries_its_decomposition(spec, qwen):
     message = str(refusal.value)
     for term in ("weights", "buffers", "load residue", "persistent", "activations"):
         assert term in message, term
-    assert "gpu-memory-utilization" in message
+    assert f"{800_000_000_000 / (1 << 20):,.1f}" in message
+    assert not re.search(ENGINES_OWN, message)
 
 
 def test_the_eager_branch_mirrors_atom_and_is_analytical():
     # ATOM reserves nothing under enforce_eager; mirroring that is exact.
-    assert reserves(enforce_eager=True).terms[0].method is Method.ANALYTICAL
+    reading = reserves(enforce_eager=True)
+    assert reading.terms[0].method is Method.ANALYTICAL
+    # vLLM and SGLang log this table too.
+    assert not re.search(ENGINES_OWN, reading.table())
 
 
 # --- no device, structurally -------------------------------------------------

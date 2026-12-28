@@ -49,6 +49,8 @@ def test_a_windowed_layer_prices_its_attention_over_its_window_by_hand():
 
     assert not [m.name for m in walked if m.kind == "unclassified"]
     assert attn == [(0, (64, 8, 64, 128, 1), "fp8"), (1, (64, 8, 64), "fp8")]
+    # Its heads are too small for the fp8 prefill; both layers decode in fp8.
+    assert {m.backends for m in walked if m.kind == "attention"} == {("bf16", "fp8")}
     # Both layers write K and V in their rotary embedding's kernel.
     assert "roofline.kv_write" not in terms
     assert terms["roofline.attention"] == pytest.approx(

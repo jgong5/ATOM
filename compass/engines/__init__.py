@@ -118,8 +118,9 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     and LM head. ``attention(layer)`` reads an attention layer's head counts
     and head size, its KV cache's torch dtype and, where it is not `attention`,
     its `Module` kind, or None where it runs what no kind prices. A container
-    descends; a leaf of a class it does not match is one ``unclassified``
-    `Module` a class name, which the runner refuses the run by."""
+    descends; a leaf of a class it does not match, or a container with a parameter
+    of its own beside a linear, is one ``unclassified`` `Module` a class name, which
+    the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
@@ -193,6 +194,10 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)
         full = heads and heads * head
+        # One as wide as the TP group's projection runs over it, all-gathered first.
+        ranks = getattr(parent, "tp_size", 1)
+        if full and ranks > 1 and width == full * ranks:
+            return Module(name, "norm", (width,), ranks=ranks, gathers=True)
         return Module(name, "norm", (full,)) if full and width in (head, full) else None
     for cls, kernels in types.rotary.items():
         if _is(module, cls):
@@ -212,4 +217,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         )
     if _is(module, *types.silent):
         return NOTHING
+    # A weight beside its own linears is a product no branch reads; one a wrapper or an
+    # embedding holds can be one no text forward reads.
+    linear = any(_is(c, types.linear) for c in module.children())
+    if linear and next(module.parameters(recurse=False), None) is not None:
+        return None
     return DESCEND if next(module.children(), None) is not None else None
