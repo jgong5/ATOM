@@ -1241,8 +1241,10 @@ the user a printed calibration's GPU time, starts it in the background only on t
 user's yes, reruns `compass advice` later rather than waiting, and adds no judgement of
 its own. Within a GPU count or with no limit, it takes the step roofline first, to rule
 layouts out by their bounds, and step linear laws last, and recommends what D140's cell
-names under those laws. A step roofline result is an ideal-case reference, never the
-recommendation; the search's own results still hold none (D111).
+names under those laws, or a neighbour the bottleneck report (`23` D184) did not rule
+out, listed and simulated under those laws, where that does better. A step roofline result is an
+ideal-case reference, never the recommendation; the search's own results still hold none
+(D111).
 
 **Reason.** A calibration spends GPU hours and a search CPU minutes: apart, each half is
 built and replaced alone, and a rerun takes up whatever calibration has finished; a guide

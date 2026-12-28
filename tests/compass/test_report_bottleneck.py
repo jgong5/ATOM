@@ -341,6 +341,15 @@ def test_the_command_prints_the_report_and_titles_a_what_if(tmp_path, capsys):
     assert {p: p.read_bytes() for p in run.rglob("*") if p.is_file()} == before
 
 
+def test_the_help_says_what_each_line_means(capsys):
+    with pytest.raises(SystemExit) as left:
+        bottleneck.main(["--help"])
+    assert left.value.code == 0
+    out = capsys.readouterr().out
+    for part in ("turn", "cards", "limits", "neighbours"):
+        assert f"- ``{part}``: " in out
+
+
 def _lone(run):
     run.mkdir()
     (run / "run.json").write_text("{}")
