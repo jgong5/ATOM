@@ -106,6 +106,13 @@ def install(runtime: "LPRuntime | None") -> None:
     """Make every `now` in this process read `runtime`; None restores the real clock."""
     global _installed
     _installed = runtime
+    if runtime is not None:
+        # Measurement only, never landed: counters beside the run, off unless
+        # COMPASS_MEAS_DIR is set (`compass.core.meas`). `install` is
+        # `COMPASS_ONLY`, so `atom_digest` does not read this.
+        from compass.core import meas
+
+        meas.attach_runtime(runtime)
 
 
 def installed() -> "LPRuntime | None":
