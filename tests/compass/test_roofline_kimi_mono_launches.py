@@ -49,17 +49,26 @@ print(base64.b64encode(pickle.dumps(walks)).decode())
 
 
 @functools.cache
-def _walks() -> dict:
+def _walks(dcp: int = 1) -> dict:
     """Kimi-K3's first four layers at TP8, KDA ones but the third, a full
-    attention one, the first with a dense MLP, walked each way of `WALKS`."""
+    attention one, the first with a dense MLP, walked each way of `WALKS`, over
+    `dcp` decode context-parallel ranks."""
     linear = {**CONFIG["text_config"]["linear_attn_config"]}
     linear |= {"kda_layers": [1, 2, 4], "full_attn_layers": [3]}
     text = {"num_hidden_layers": 4, "linear_attn_config": linear}
     config = {**CONFIG, "text_config": {**CONFIG["text_config"], **text}}
     script = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
-    script = script.replace("dpa = dict(", f"dpa = dict(online_quant_config={QUANT}, ")
+    stated = f"online_quant_config={QUANT}, decode_context_parallel_size={dcp}, "
+    # A DCP MLA layer asks the device's arch as it builds.
+    declared = 'driverless.install(str(root), "gfx950")\n'
+    script = script.replace(declared, declared + 'driverless._mla_arch_as("gfx950")\n')
+    script = script.replace("dpa = dict(", f"dpa = dict({stated}")
     script = script[: script.index("walked = ")] + WALKS
     return pickle.loads(base64.b64decode(mla._printed(script, "tp8", config)))
+
+
+def _walk(name: str) -> list:
+    return _walks(8)["folded"] if name == "dcp8" else _walks()[name]
 
 
 #: What K1 runs of a KDA layer, K2 of any, and the folds, or no kernel, of an MLA one,
@@ -84,13 +93,15 @@ def _of(layer: int, names: set) -> set:
         ("folded", 17, set(), set(), set(), ATTENTION | PREP | UP | GATE),
         ("no post", 16, PREP, set(), UP, ATTENTION | GATE),
         ("99 blocks", 16, set(), GATE, UP, ATTENTION | PREP),
+        ("dcp8", 1, set(), set(), set(), ATTENTION | PREP | UP | GATE),
+        ("dcp8", 64, set(), set(), set(), ATTENTION | PREP | UP | GATE),
     ],
 )
 def test_atoms_binders_place_each_module_in_its_kernel(
     walk, rows, prep, post, up, alone
 ):
     placed = collections.defaultdict(set)
-    for m in _walks()[walk]:
+    for m in _walk(walk):
         if m.layer > 0 or m.mono:
             kernel = next((name for most, name in m.mono if rows <= most), None)
             name = m.name.split("layers.")[1]
@@ -117,14 +128,15 @@ def _step(*rows) -> BatchView:
     return BatchView(tuple(RequestShape(*r) for r in rows), produces_output=True)
 
 
-def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work():
-    walked, step = _walks()["folded"], _step((1, 1024, True))
+@pytest.mark.parametrize("walk", ["folded", "dcp8"])
+def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
+    walked, step = _walk(walk), _step((1, 1024, True))
     backend = StepRooflineBackend(_machine(), walked)
     cost = backend.price(step)
     by_name = {t.name: t.seconds for t in cost.terms}
     ran = collections.defaultdict(Work)
     for m in walked:
-        if m.mono:
+        if m.mono and m.mono[0][0]:  # a refused fold's width is 0
             moe = m.kind == "moe"
             work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
             ran[m.mono[0][1]] += work or Work()
@@ -147,15 +159,16 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work():
     "walk,step",
     [
         ("folded", _step(*[(8, 1024, True)] * 9)),
+        ("dcp8", _step(*[(8, 1024, True)] * 9)),
         ("folded", _step((4, 1024, True), (3, 1024, True))),
         ("folded", _step((32, 32, False))),
         ("folded", _step((1, 1024, False), (1, 1024, True))),
         ("no import", _step((1, 1024, True))),
     ],
-    ids=["72 rows", "uneven", "prefill", "mixed", "no import"],
+    ids=["72 rows", "dcp8, 72 rows", "uneven", "prefill", "mixed", "no import"],
 )
 def test_a_step_mono_does_not_run_prices_its_modules_alone(walk, step):
-    walked = _walks()[walk]
+    walked = _walk(walk)
     cost = StepRooflineBackend(_machine(), walked).price(step)
     bare = StepRooflineBackend(_machine(), _bare(walked)).price(step)
     said = {"kernels do not import" in t.provenance.detail for t in cost.terms}

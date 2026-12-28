@@ -185,6 +185,7 @@ def sgl(monkeypatch, tmp_path):
             enable_unified_cache_external_linker=False,
         ),
         overlap=NS(enable_two_batch_overlap=False),
+        lora=NS(enable_lora=None),
         prefill_graph=NS(backend="disabled"),
         kernel=NS(attention_backend="triton"),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
@@ -237,6 +238,7 @@ def sgl(monkeypatch, tmp_path):
                 overlap=ctx.overlap,
                 graph=NS(cuda_graph_config=NS(prefill=ctx.prefill_graph)),
             ),
+            "get_lora": lambda: ctx.lora,
             "get_memory": lambda: ctx.memory,
             "get_parallel": lambda: ctx.parallel,
             "get_schedule": lambda: ctx.schedule,
@@ -832,6 +834,7 @@ def _serve(sgl, run, server):
                 sgl.spec,
                 sgl.memory,
                 sgl.overlap,
+                sgl.lora,
                 sgl.prefill_graph,
                 sgl.kernel,
             )
@@ -930,6 +933,7 @@ def test_a_server_a_run_simulates_publishes(sgl, registered, run, server, use_zm
             "--cuda-graph-backend-prefill full:",
         ),
         ({}, {"enable_two_batch_overlap": True}, "--enable-two-batch-overlap:"),
+        ({"memory_readings": []}, {"enable_lora": True}, "--enable-lora:"),
         # Refused before the readings, whose refusal says to measure with the option.
         *(
             ({"memory_readings": []}, {name: value}, f"--{name.replace('_', '-')}:")

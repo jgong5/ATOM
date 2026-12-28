@@ -90,6 +90,8 @@ eagerly or its compile backend is `eager`, else one, as read off the code Induct
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launch floors
 more, for its pad of V and its output's cut: 7, with its copies of Q and K, where eager.
+Muse Glimmer's costs its output gate's product, and where eager its sigmoid and the
+scaling of Q, each at least a launch floor.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a

@@ -97,7 +97,8 @@ module's own per-rank parameter shapes and attributes:
   as before: the same FLOPs and weight bytes, the input read once, not three
   times.
 - Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
-  the model's) own, priced there; they run in it alone.
+  the model's) own, priced there; they run in it alone. A draft that reads a
+  layer's mixture (`KimiK3DSparkGQA`) has the next layer's run once more.
 - a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
   GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
@@ -250,7 +251,8 @@ the hyper-connections, which are priced whole:
   combine it materializes first (`hc_mix`); its projections and norms as
   theirs.
 - `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
-  root's `embed_tokens`, the model's held twice: nothing.
+  root's `embed_tokens`, the model's held twice (Qwen3-Next's too):
+  nothing.
 - `Qwen4ExpSparseMoeBlock` with its shared expert apart: the shared
   expert's gated output added to the routed experts' (`act`).
 - the drafter's predictor: its input sum over the streams (`hc_mix`), its
@@ -478,7 +480,11 @@ EAGLE3_LAYER = "atom.models.eagle3_llama.Eagle3LlamaDecoderLayer"
 #: Qwen4-Exp's modules, read apart (`_qwen`).
 QWEN, QWEN_OPS = "atom.models.qwen4_exp.", "atom.model_ops.qwen4_exp."
 QWEN_LAYER, QWEN_MODEL = QWEN + "Qwen4ExpDecoderLayer", QWEN + "Qwen4ExpModel"
-QWEN_ROOT = QWEN + "Qwen4ExpForConditionalGeneration"
+#: The roots that hold their model's `embed_tokens` a second time.
+QWEN_ROOTS = (
+    QWEN + "Qwen4ExpForConditionalGeneration",
+    "atom.models.qwen3_next.Qwen3NextForCausalLM",
+)
 QWEN_MOE = QWEN + "Qwen4ExpSparseMoeBlock"
 QWEN_GATED_NORM = QWEN + "Qwen4ExpRMSNormGated"
 QWEN_MTP = "atom.models.qwen4_exp_mtp.Qwen4ExpMultiTokenPredictor"
@@ -591,6 +597,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             p = dataclasses.replace(
                 p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
             )
+            if p.mailbox and (p.draft or passes):
+                held = min(p.mailbox, _draft_rows(p.draft or 1))
+                p = dataclasses.replace(p, mailbox=held)
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
                 rows = replay[2]
@@ -622,7 +631,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if any(_is(m, K3_LAYER) for m in tree.modules()):
-        found[:] = k3_kernels(tree, found)
+        found[:] = k3_kernels(tree, found) + _k3_taps(drafted, found)
     if drafted is None:
         return found
     if not _is(drafted, *SERIAL, EAGLE3):
@@ -670,6 +679,17 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     return found
 
 
+def _draft_rows(width: int) -> int:
+    """The rows the widest captured draft pass holds, `width` a request; 0
+    with `ATOM_DRAFT_CUDAGRAPH` off (`DraftGraph.will_capture`)."""
+    from atom.config import get_current_atom_config
+    from atom.utils import envs
+    from compass.engines.atom.runner.overrides import schedulable_ladder
+
+    ladder = schedulable_ladder(get_current_atom_config())
+    return envs.ATOM_DRAFT_CUDAGRAPH * max(ladder, default=0) * width
+
+
 def _dp_argmax(config) -> tuple[int, ...]:
     """The data-parallel group's width and the most rows of a draft pass it
     shards a TP-1 LM head's argmax over (`ATOM_DP_DRAFT_ARGMAX`,
@@ -680,6 +700,21 @@ def _dp_argmax(config) -> tuple[int, ...]:
     if dp <= 1 or not envs.ATOM_DP_DRAFT_ARGMAX:
         return ()
     return dp, envs.ATOM_DP_DRAFT_ARGMAX_MAX_ROWS
+
+
+def _k3_taps(drafted, found: list[Module]) -> list[Module]:
+    """The norm and score of the residual mixture Kimi-K3's `drafted` reads
+    after each target layer it taps (`target_aux_capture_spec`): the next
+    layer's, run once more. The mono decode runs them outside its kernels too
+    (`K3MonoDecodeRunner._write_aux`), so they name none."""
+    if getattr(drafted, "target_aux_capture_spec", None) is None:
+        return []
+    taps = {i for i in drafted.config.dspark_target_layer_ids if i >= 0}
+    return [
+        dataclasses.replace(m, name=f"{m.name}, tapped", layer=m.layer - 1)
+        for m in found
+        if m.layer - 1 in taps and ".self_attention_res_" in m.name
+    ]
 
 
 def _dp_head(head: Module) -> Module:
@@ -1505,7 +1540,8 @@ def _muse_experts(moe: Module, block) -> Module:
 
 def _qwen(module, name, parent, fmt):
     """A Qwen4-Exp module's classification, as `_classify` returns one, or
-    None for a module of any other model (the module docstring's list)."""
+    None for a module of any other model (the module docstring's list), but
+    for the embedding Qwen3-Next's root repeats."""
     if _is(module, QSA):
         return _qsa(module, name)
     if _is(module, QWEN_HC):
@@ -1548,7 +1584,7 @@ def _qwen(module, name, parent, fmt):
             f"{name}.streams", "hc_mix", (hidden, module.hc_count * hidden)
         )
         return streams, DESCEND
-    if _is(parent, QWEN_ROOT) and module is parent.embed_tokens:
+    if _is(parent, *QWEN_ROOTS) and module is parent.embed_tokens:
         return NOTHING  # the model's own embedding, held twice
     if _is(module, QWEN_MOE) and not module.fuse_shared:
         # The shared expert's output, gated by its sigmoid logit, added to

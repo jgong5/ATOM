@@ -89,6 +89,12 @@ QK_NORMS = {
     "vllm.model_executor.models.llama4.Llama4Attention": 2,
     "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": 2,
 }
+#: Each attention that multiplies its output by the sigmoid of a linear's, both as wide.
+GATES = {
+    "sglang.srt.models.minicpm.MiniCPMAttention": "o_gate",
+    "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+    "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+}
 
 
 @dataclass(frozen=True)
@@ -106,6 +112,7 @@ class LayerTypes:
     acts: tuple[str, ...]
     silent: tuple[str, ...]
     row_ranks: Callable[[object], int]
+    refused: tuple[str, ...] = ()  # containers whose work no kind prices
 
 
 def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
@@ -113,14 +120,14 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     roofline prices, in visiting order.
 
     It matches `types` by the qualified names of the classes and their bases,
-    a model's own only in `QK_NORMS`, so it imports no engine module: a dense decoder's
+    a model's own only in `QK_NORMS` and `GATES`, importing no engine: a dense decoder's
     embedding, linears, norms, rotary embedding, attention, gated activation
     and LM head. ``attention(layer)`` reads an attention layer's head counts
     and head size, its KV cache's torch dtype and, where it is not `attention`,
     its `Module` kind, or None where it runs what no kind prices. A container
-    descends; a leaf of a class it does not match, or a container with a parameter
-    of its own beside a linear, is one ``unclassified`` `Module` a class name, which
-    the runner refuses the run by."""
+    descends; a leaf of a class it does not match, or a container that holds beside a
+    linear a parameter of its own or a list of attentions, is one ``unclassified``
+    `Module` a class name, which the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
@@ -205,7 +212,13 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     if _is(module, types.attention):
         dims, dtype, *kind = attention(module) or ((), None)
         kv = _fmt(dtype)
-        return Module(name, *kind or ["attention"], dims, kv) if kv else None
+        found = [Module(name, *kind or ["attention"], dims, kv)]
+        gate = next((g for c, g in GATES.items() if _is(parent, c)), "")
+        if kv and getattr(parent, gate, None) is not None:
+            at, wide = name.rpartition(".")[0], dims[0] * dims[2]
+            found.append(Module(f"{at}.sigmoid", "launch", (wide, wide), eager=True))
+            found.append(Module(f"{at}.gated", "launch", (2 * wide, wide)))
+        return found if kv else None
     if _is(module, *types.acts):
         down = (
             [c for c in parent.children() if _is(c, types.row)]
@@ -221,5 +234,11 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     # embedding holds can be one no text forward reads.
     linear = any(_is(c, types.linear) for c in module.children())
     if linear and next(module.parameters(recurse=False), None) is not None:
+        return None
+    # An attention for each time a forward runs the layer (HRM's): its linears run as often.
+    lists = ([_is(a, types.attention) for a in c.children()] for c in module.children())
+    if linear and any(sum(attentions) > 1 for attentions in lists):
+        return None
+    if _is(module, *types.refused):
         return None
     return DESCEND if next(module.children(), None) is not None else None
