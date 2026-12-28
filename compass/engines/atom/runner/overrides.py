@@ -2836,8 +2836,8 @@ class NonAllocatingRunner(
         configured with. A reading built for a capturing deployment, installed
         on a runner told not to capture, holds back bytes ATOM would not and
         moves the block count with nothing to show for it. The eager branch
-        names the config field as the source of its only term, so the reading
-        says which deployment it was built for and a disagreement declines.
+        names the argument of `reserves()` as the source of its only term, so
+        the reading says which deployment it was built for and a disagreement declines.
         """
         reading = _installed_readings(self).cudagraph_overhead
         built_eager = any(term.source == EAGER_SOURCE for term in reading.terms)
