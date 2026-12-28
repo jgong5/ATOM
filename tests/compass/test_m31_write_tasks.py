@@ -42,6 +42,7 @@ from test_m31_contention import (  # noqa: F401
     CHUNK,
     SERVE,
     Authority,
+    called,
     launching,
     law_at,
     serving,
@@ -263,14 +264,14 @@ def half(clean, tmp_path, law_at):  # noqa: F811
 
 
 def asked(half, seq_factory, decode, prefill):
-    """The engines of `decode` and `prefill`'s laws, prefill done with three requests
+    """The engines of `decode` and `prefill`'s laws, prefill done with four requests
     and decode with a forward that ends on its device at 0.03 s, at whose end it asks
-    for the first one's transfer."""
+    for the first two's transfers."""
     d, p = half("engine-D", decode), half("engine-P-pp0", prefill)
     pd = SimpleNamespace(p=scheduler_with(p), rt_p=p._rt, d=scheduler_with(d))
     pd.rt_d, pd.stages = d._rt, (p, half("engine-P-pp1", prefill))
-    pd.xs = prefilled(pd, 3, 0.01)
-    pd.ys = queued(pd, pd.xs[:1], seq_factory, 0.02)
+    pd.xs = prefilled(pd, 4, 0.01)
+    pd.ys = queued(pd, pd.xs[:2], seq_factory, 0.02)
     returned(pd, 0.025, 0.03)
     polled(pd)
     return pd
@@ -302,27 +303,27 @@ CASES = {
 def test_each_rank_asks_for_its_write_and_a_stage_tells_decode_after_the_last(
     half, tasks_at, seq_factory, caplog, late
 ):
-    """Decode asks for a transfer at the end of each of two forwards, and for a third in
-    a step without one. A rank that asks late does so at the next forward's end, or
-    where none follows at the second poll, before those in time ask for the next
-    transfer. A stage takes the requests one by one. Unset, a transfer is one request
-    and its writes start together. Each stage leaves one notice a transfer, with its
-    last write; decode runs a request once both are in, and prefill then frees its
-    blocks. The third request prefill has aborted, which decode does not learn: it is
-    served and told as the others."""
+    """Decode asks for two transfers at the end of a forward, for a third at the next
+    one's and for a fourth in a step without one. A rank that asks late does so at the
+    next forward's end, or where none follows at the second poll, for each transfer in
+    turn and before those in time ask for the next one. A stage takes the requests one
+    by one. Unset, a transfer is one request and its writes start together. Each stage
+    leaves one notice a transfer, with its last write; decode runs a request once both
+    are in, and prefill then frees its blocks. The fourth request prefill has aborted,
+    which decode does not learn: it is served and told as the others."""
     caplog.set_level(logging.INFO, connector.logger.name)
     law = None if late is None else tasks_at(late=late, slow_share=0)
     pd = asked(half, seq_factory, law, law)
     d = pd.d.kv_connector
     assert d.has_pending_work() and d.owes_own_event() == bool(late and sum(late))
     idled(pd, 0.032)
-    pd.ys += queued(pd, pd.xs[1:2], seq_factory, 0.032)
+    pd.ys += queued(pd, pd.xs[2:3], seq_factory, 0.032)
     idled(pd, 0.035)
     returned(pd, 0.035, 0.045)  # the second forward
     polled(pd)
     idled(pd, 0.05)
-    assert pd.p.abort_request(pd.xs[2].id)
-    pd.ys += queued(pd, pd.xs[2:], seq_factory, 0.05)  # a step without one
+    assert pd.p.abort_request(pd.xs[3].id)
+    pd.ys += queued(pd, pd.xs[3:], seq_factory, 0.05)  # a step without one
     polled(pd)
     idled(pd, 0.055)
     at(pd.rt_d, 0.055)  # another, that schedules nothing
@@ -335,14 +336,15 @@ def test_each_rank_asks_for_its_write_and_a_stage_tells_decode_after_the_last(
     if late is not None:
         soon, later = (tuple(r for r in range(4) if late[r] == x) for x in (0, 1))
     asks = []  # (transfer, ranks, when their request is in)
-    for t, old, new in zip((0.03, 0.045, 0.05, 0.055), [None, *ids], [*ids, None]):
-        parts = (old, later), (new, soon)
-        asks += [(n, r, t + L) for n, r in parts if n is not None and r != ()]
+    groups = ids[:2], ids[2:3], ids[3:]
+    for t, old, new in zip((0.03, 0.045, 0.05, 0.055), ([], *groups), (*groups, [])):
+        parts = [(n, later) for n in old] + [(n, soon) for n in new]
+        asks += [(n, ranks, t + L) for n, ranks in parts if ranks != ()]
     taken, last, listener = [], {}, 0
     for n, ranks, a in asks:
         hows = ["arrived"] if ranks is None else [f"write {r} taken" for r in ranks]
         for how in hows:
-            last[n] = listener = max(a, listener + RECEIPT_S)
+            last[n] = listener = a if ranks is None else max(a, listener + RECEIPT_S)
             taken.append((n, how, pytest.approx(listener), pytest.approx(listener)))
 
     to_last = "engine-D->engine-P-pp1:kv_write_req"  # the head's has releases too
@@ -370,8 +372,8 @@ def test_each_rank_asks_for_its_write_and_a_stage_tells_decode_after_the_last(
         engine_step(pd.d, pd.rt_d, t)
         engine_step(pd.d, pd.rt_d, t)  # a poll reports what the one before it saw
         pd.d.schedule()
-        assert pd.ys[2].status is status
-    assert len(pd.p.deferred_free_blocks) == 3
+        assert pd.ys[3].status is status
+    assert len(pd.p.deferred_free_blocks) == 4
     at(pd.rt_d, pd.rt_d.now)
     for t in (0.1, 0.11):
         engine_step(pd.p, pd.rt_p, t)
@@ -588,12 +590,13 @@ def test_each_write_is_taken_starts_and_ends_where_an_event_loop_has_it(
 def test_each_write_pauses_a_launch_at_its_own_start(
     clean, law_at, tasks_at, streak, caplog  # noqa: F811
 ):
-    """Each launch, run again from its log line on the writes as the stage decided them
-    in the end, takes the seconds the clock ran."""
+    """Each launch, most of which begin before their forward's call, run again from its
+    log line on the writes as the stage decided them in the end, takes the seconds the
+    clock ran."""
     clean.setenv(WRITE_TASKS, tasks_at())
     clean.setattr(test_m31_contention, "Authority", Asks)
     caplog.set_level(logging.INFO, connector.logger.name)
-    lock, met = Contention.load(law_at(), 1, 2), 0
+    lock, met, early = Contention.load(law_at(), 1, 2), 0, 0
     pre = [batch for batch in streak if batch.total_seqs_num_prefill]
     for seed in range(12):
         caplog.clear()
@@ -602,8 +605,10 @@ def test_each_write_pauses_a_launch_at_its_own_start(
         st, rt, forward = launching(clean, lock, asks)
         tasked(st)
         for _ in range(12):
-            forward(rng.choice(pre))
-            rt.advance_to(rt.now + rng.uniform(0, 0.01))
+            host = rt.now  # it waits for its input's frame, and then calls the forward
+            rt.advance_to(host + rng.uniform(0, 0.04))
+            batch = called(rng.choice(pre), compass_pp_host=(host, at := rt.now))
+            early += forward(batch).device_window[0] < at
         rt.advance_to(rt.now + 3.0)
         assert not (st._jobs or st._pool_waiting)
 
@@ -626,7 +631,7 @@ def test_each_write_pauses_a_launch_at_its_own_start(
             assert end - start == pytest.approx(ran, abs=1e-4)
             met += any(start - lock.tau_s < s < end for s in starts)
         assert len(runs) == 12
-    assert met > 50
+    assert met > 50 and early > 50, (met, early)
 
 
 # -- the switch ------------------------------------------------------------------------

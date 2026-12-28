@@ -26,8 +26,8 @@ The file's ``write_tasks`` object states:
 On MiniMax-M3.1's CAL records at 160 sessions the requests of a transfer, sent within
 1.5 ms, came 0.55 ms apart on a stage where one thread wanted the lock, 1.8 ms where
 three or four did and 3.5 ms where seven to nine did; at 120 sessions 9 to 26 % less. A
-rank asked a step late for 2 to 6 % of its transfers, five ranks of 32 for 73 to 78 % of
-theirs, for as long as their server lived.
+rank asked a step late for 2 to 6 % of its transfers at 160 sessions and for 0.3 to 2 %
+at 120, five ranks of 32 for 73 to 78 % of theirs, for as long as their server lived.
 
 A stage's notice leaves with the last write of its transfer. Each write pauses a launch
 at its own start: `contention`'s ``spread_s`` and the serve model's ``stagger_s``, which
