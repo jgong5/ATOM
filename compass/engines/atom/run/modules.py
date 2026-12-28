@@ -250,7 +250,8 @@ the hyper-connections, which are priced whole:
   combine it materializes first (`hc_mix`); its projections and norms as
   theirs.
 - `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
-  root's `embed_tokens`, the model's held twice: nothing.
+  root's `embed_tokens`, the model's held twice (Qwen3-Next's too):
+  nothing.
 - `Qwen4ExpSparseMoeBlock` with its shared expert apart: the shared
   expert's gated output added to the routed experts' (`act`).
 - the drafter's predictor: its input sum over the streams (`hc_mix`), its
@@ -471,7 +472,11 @@ EAGLE3_LAYER = "atom.models.eagle3_llama.Eagle3LlamaDecoderLayer"
 #: Qwen4-Exp's modules, read apart (`_qwen`).
 QWEN, QWEN_OPS = "atom.models.qwen4_exp.", "atom.model_ops.qwen4_exp."
 QWEN_LAYER, QWEN_MODEL = QWEN + "Qwen4ExpDecoderLayer", QWEN + "Qwen4ExpModel"
-QWEN_ROOT = QWEN + "Qwen4ExpForConditionalGeneration"
+#: The roots that hold their model's `embed_tokens` a second time.
+QWEN_ROOTS = (
+    QWEN + "Qwen4ExpForConditionalGeneration",
+    "atom.models.qwen3_next.Qwen3NextForCausalLM",
+)
 QWEN_MOE = QWEN + "Qwen4ExpSparseMoeBlock"
 QWEN_GATED_NORM = QWEN + "Qwen4ExpRMSNormGated"
 QWEN_MTP = "atom.models.qwen4_exp_mtp.Qwen4ExpMultiTokenPredictor"
@@ -582,6 +587,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             p = dataclasses.replace(
                 p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
             )
+            if p.mailbox and (p.draft or passes):
+                held = min(p.mailbox, _draft_rows(p.draft or 1))
+                p = dataclasses.replace(p, mailbox=held)
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
                 rows = replay[2]
@@ -656,6 +664,17 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         if shards and head and not m.dims[0] % shards[0]:
             found[i] = dataclasses.replace(m, dims=m.dims + shards)
     return found
+
+
+def _draft_rows(width: int) -> int:
+    """The rows the widest captured draft pass holds, `width` a request; 0
+    with `ATOM_DRAFT_CUDAGRAPH` off (`DraftGraph.will_capture`)."""
+    from atom.config import get_current_atom_config
+    from atom.utils import envs
+    from compass.engines.atom.runner.overrides import schedulable_ladder
+
+    ladder = schedulable_ladder(get_current_atom_config())
+    return envs.ATOM_DRAFT_CUDAGRAPH * max(ladder, default=0) * width
 
 
 def _dp_argmax(config) -> tuple[int, ...]:
@@ -1457,7 +1476,8 @@ def _muse_experts(moe: Module, block) -> Module:
 
 def _qwen(module, name, parent, fmt):
     """A Qwen4-Exp module's classification, as `_classify` returns one, or
-    None for a module of any other model (the module docstring's list)."""
+    None for a module of any other model (the module docstring's list), but
+    for the embedding Qwen3-Next's root repeats."""
     if _is(module, QSA):
         return _qsa(module, name)
     if _is(module, QWEN_HC):
@@ -1500,7 +1520,7 @@ def _qwen(module, name, parent, fmt):
             f"{name}.streams", "hc_mix", (hidden, module.hc_count * hidden)
         )
         return streams, DESCEND
-    if _is(parent, QWEN_ROOT) and module is parent.embed_tokens:
+    if _is(parent, *QWEN_ROOTS) and module is parent.embed_tokens:
         return NOTHING  # the model's own embedding, held twice
     if _is(module, QWEN_MOE) and not module.fuse_shared:
         # The shared expert's output, gated by its sigmoid logit, added to

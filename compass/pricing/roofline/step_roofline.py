@@ -537,8 +537,10 @@ class StepRooflineBackend(CostBackend):
             dp = m.dims[6] if m.kind == "moe" else 1
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
-            # Replayed as a serial drafter's later passes are (`_serial`).
-            graph = len(rows) if view.prefill or view.graph_rows else None
+            # Replayed as a serial drafter's later passes are (`_serial`), an MLA
+            # one's merge only where a graph holds every row, unfinished too.
+            held = m.kind != "mla_attention" or len(view.requests) * width <= m.mailbox
+            graph = len(rows) if held and (view.prefill or view.graph_rows) else None
             return BatchView(block, graph_rows=graph), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
