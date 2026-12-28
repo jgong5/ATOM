@@ -468,11 +468,8 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
             (tmp_path / "new").replace(tmp_path / name)
 
     def ran(*ticks):  # each CPU's busy ticks, over every field but idle and iowait
-        tenths = "{0} {0} {1} {1} {0} {0} {0}"  # the first field takes the other half
-        cpus = (
-            f"cpu{c} {n // 2} {tenths.format(n // 10, 9 * n)}\n"
-            for c, n in enumerate(ticks)
-        )
+        line = "cpu{0} {1} {2} {2} {3} {3} {2} {2} {2}\n".format  # as the kernel's
+        cpus = (line(c, n // 2, n // 10, 9 * n) for c, n in enumerate(ticks))
         write({"proc/stat": "cpu  9 9 9 9\n" + "".join(cpus) + "intr 7 7\n"})
 
     def rows(enough):
