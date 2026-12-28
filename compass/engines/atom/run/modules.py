@@ -560,9 +560,14 @@ MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, then
     those of `drafted`, the model its drafter runs (`drafter`): a block
-    drafter's at its block width, a serial drafter's at its passes."""
+    drafter's at its block width, a serial drafter's at its passes.
+
+    An object several names reach in one layer (Kimi-K3's attention-residual
+    norms and projections) is priced once, under the first; one several layers
+    share (a rope) runs, and is priced, in each."""
     found: list[Module] = []
     seen: set[type] = set()
+    runs: set[tuple] = set()
     replay = _replay(tree)
     reduced = _reduced_after(tree)
 
@@ -573,6 +578,11 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             priced, then = [then], NOTHING
         layer = LAYER.search(name)
         layer = int(layer.group(1)) if layer else -1
+        run = (id(module), layer, draft, passes)
+        if priced and run in runs:
+            return
+        if priced:
+            runs.add(run)
         for p in priced:
             ranks = reduced.get(id(module), p.ranks)
             p = dataclasses.replace(
