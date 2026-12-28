@@ -71,14 +71,22 @@ def test_the_key_moves_with_all_that_may_move_a_steps_time(monkeypatch, tmp_path
     keys += [laws.key(other, view, ENVS, "sha256:a")]
     keys += [_key(lora_target_modules=["q"]), _key(disable_decode_cuda_graph=True)]
     keys += [_key(dp_size=2)]
-    monkeypatch.setenv("SGLANG_USE_AITER", "0")
-    keys += [_key()]
+    for name, value in {
+        "SGLANG_USE_AITER": "0",
+        "QKV_VERSION": "EXPERIMENTAL",
+        "HIP_LAUNCH_BLOCKING": "1",
+        "AMD_SERIALIZE_KERNEL": "3",
+    }.items():
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value)
+            keys += [_key()]
     assert all(key != plain for key in keys)
 
 
 def test_the_key_leaves_out_what_a_record_states_and_what_moves_no_time(monkeypatch):
     plain = _key()
     monkeypatch.setenv("AITER_JIT_DIR", "/kernels")
+    monkeypatch.setenv("GPU_PINNED_MIN_XFER_SIZE", "4194304")  # SGLang's own
     recorded = {"max_running_requests": 4, "schedule_policy": "lpm"}
     assert _key(**recorded, mem_fraction_static=0.7, log_level="warning") == plain
 

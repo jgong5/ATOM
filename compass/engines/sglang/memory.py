@@ -119,11 +119,17 @@ IMAGE_ON = {
     "SGLANG_ROCM_FUSED_DECODE_MLA",
     "SGLANG_USE_AITER",
 }
+#: What starts the names of the variables SGLang, AITER, HIP and HSA read.
+FAMILIES = "(SGLANG|AITER|ROCM_QUICK_REDUCE|QKV|HIP|HSA|AMD|GPU|ROC|DEBUG_(CLR|HIP))_"
+#: What the image and SGLang's own start set of those that are not in its registry.
+HELD = {"HSA_ENABLE_IPC_MODE_LEGACY": "1", "GPU_PINNED_MIN_XFER_SIZE": "4194304"}
 #: The variables that move neither, by why; a `*` ends the name of a whole family.
 IDLE_ENV = """
     # The image sets them: the host's cores, its build and the longer context's check.
     SGLANG_SET_CPU_AFFINITY SGLANG_DISABLE_CUDNN_CHECK SGLANG_USE_ROCM700A
     AITER_COMMIT* AITER_USE_SYSTEM_TRITON SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN
+    # The chips AITER builds for, and the cards a process takes.
+    GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
     # SGLang or AITER sets them off the arguments, which the key states, or off the card.
     SGLANG_ENABLE_TORCH_COMPILE SGLANG_ENABLE_DETERMINISTIC_INFERENCE AITER_FORCE_A8W4
     SGLANG_SYMM_MEM_PREALLOC_GB_SIZE SGLANG_MAMBA_SSM_DTYPE SGLANG_VLM_CACHE_SIZE_MB
@@ -141,6 +147,9 @@ IDLE_ENV = """
     # Logs, traces, profiles and the host's addresses.
     SGLANG_LOG_* SGLANG_LOGGING_CONFIG_PATH SGLANG_TRACE_LEVEL SGLANG_OTLP_* AITER_LOG_*
     SGLANG_PROFILE_* SGLANG_TORCH_PROFILER_DIR SGLANG_HOST_IP SGLANG_LOCAL_IP_NIC
+    AMD_LOG_* GPU_DUMP_* GPU_PRINT_CHILD_KERNEL DEBUG_HIP_GRAPH_DOT_PRINT HSA_COREDUMP_*
+    HSA_DISABLE_COREDUMP_ON_EXCEPTION HSA_ENABLE_VM_FAULT_MESSAGE HSA_IMAGE_PRINT_SRD
+    HSA_ENABLE_QUEUE_FAULT_MESSAGE HSA_TOOLS_REPORT_*
 """
 
 
@@ -157,7 +166,7 @@ def environment(envs, idle: str = IDLE_ENV) -> list[str]:
         elif name in IMAGE_ON:
             off = os.environ.get(name) != "1"
         else:
-            off = name.startswith(("SGLANG_", "AITER_", "ROCM_QUICK_REDUCE_"))
+            off = re.match(FAMILIES, name) and os.environ[name] != HELD.get(name)
         if off and not any(fnmatchcase(name, pattern) for pattern in idle):
             moved.append(name)
     return moved
