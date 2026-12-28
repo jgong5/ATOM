@@ -215,6 +215,26 @@ def test_a_per_head_norm_under_another_name_spans_the_ranks_projection(
     assert widths == {q: (4096,), k: (1024,), "index_q_norm": (128,)}
 
 
+@pytest.mark.parametrize(
+    "attention, widths",
+    [
+        ("muse_glimmer.MuseGlimmerAttention", [4096, 1024]),
+        ("llama4.Llama4Attention", [5120]),  # Q and K joined
+        ("other.OtherAttention", None),
+    ],
+)
+def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(attention, widths):
+    # The rank's own heads, as at TP2.
+    cls = _cls("sglang.srt.models." + attention)
+    attn = _with(cls, total_num_heads=64, num_heads=32, num_kv_heads=8)
+    attn.qk_norm = _with(RMSNorm, 128)
+    tree = nn.ModuleDict({"layers": nn.ModuleList([attn])})
+    name = "layers.0.qk_norm"
+    refused = [Module(f"RMSNorm at {name}", UNCLASSIFIED)]
+    norms = [Module(name, "norm", (w,), layer=0) for w in widths or ()]
+    assert walk.walk(tree) == (norms or refused)
+
+
 def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
     # OLMo2's at TP2: the rank holds half the heads.
     walked = _normed(2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM)
