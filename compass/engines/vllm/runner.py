@@ -155,7 +155,7 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
                     f"{f} {theirs.get(f)!r}, this run's {ours.get(f)!r}" for f in fields
                 )
             )
-    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS, laws.LOOP)
+    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS)
 
 
 class Worker(WorkerBase):
@@ -264,16 +264,11 @@ class Worker(WorkerBase):
                 bound = {"numa_bind_auto": host["key"].get("numa_bind_auto")}
                 node = json.dumps(host["node"] | bound)
                 logger.info("compass laws predict node and cards: %s", node)
-                absent = [
-                    f"host.laws.{kind}.{s}"
-                    for kind, law in host["laws"].items()
-                    for s in laws.LOOP
-                    if s not in law
-                ]
-                if absent:
+                if short := [k for k, v in host["laws"].items() if laws.LOOP not in v]:
                     logger.warning(
-                        "the run file states no %s: each is charged 0 s",
-                        ", ".join(absent),
+                        "host.laws states no %s for %s: charged 0 s",
+                        laws.LOOP,
+                        ", ".join(short),
                     )
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes

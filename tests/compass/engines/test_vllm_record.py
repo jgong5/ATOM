@@ -263,8 +263,8 @@ def recording(monkeypatch, tmp_path):
 
 
 def recorded(recording, vllm_config, outputs, ahead=0):
-    """The record of a serve of `outputs`, each step launched while `ahead` before it
-    have not been handed over: a schedule takes 2 ms and a hand-over 1 ms, around which
+    """The record of a serve of `outputs`, each step launched before the `ahead` ones
+    ahead of it are handed over: a schedule takes 2 ms and a hand-over 1 ms, around which
     the loop takes the step's `take_s` and `loop_s`, 0.2 ms of that in `post_step`."""
     device = recording.device
     worker = recording.module.Worker(vllm_config, device)
@@ -387,12 +387,10 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     # Steps 2, 6, 10 and 14 are launched straight from the wait for a held one.
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
     assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (3, 7, 8, 11, 15)}
-    # Less the lines written: the worker's before the take, the engine core's after it.
-    assert {n: steps[n]["W_take"] for n in host} == pytest.approx(
-        dict.fromkeys(host, 4e-4)
-    )
-    loop = {n: steps[n]["W_loop"] for n in host if "W_loop" in steps[n]}
-    assert loop == pytest.approx(dict.fromkeys((3, 8, 11, 15), 3e-4))
+    # 0.4 ms to the take and 0.3 ms from the hand-over, neither holding the 0.7 ms of a
+    # line written in it. Behind step 7 the loop waits for c.
+    loop = {s["step"]: s["W_loop"] for s in steps if "W_loop" in s}
+    assert loop == pytest.approx(dict.fromkeys((3, 8, 11, 15), 7e-4))
     # From c's first step on, a request asked for logprobs.
     assert [s["logprobs"] for s in steps] == [False] * 8 + [True] * 10
     assert steps[8]["read_s"] == pytest.approx(0.05)
@@ -429,6 +427,8 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     # An older record's row, which does not say whether a request asked for logprobs.
     file = recording.out / "engine-dp0.jsonl"
     lines = list(map(json.loads, file.read_text().splitlines()))
+    parts = lines[3]["W_take"], lines[4]["W_loop_before"]
+    assert parts == pytest.approx((4e-4, 3e-4))
     del next(line for line in lines if line.get("logprobs"))["logprobs"]
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
     late = serve_record.read(recording.out)["steps"]

@@ -96,7 +96,7 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
         for i, step in enumerate(steps):
             span = i * fitting.RUN_BLOCKS // len(steps) + 1
             run = f"{name} DP rank {dp} span {span} of {fitting.RUN_BLOCKS}"
-            host = {k: step[k] for k in (*SEGMENTS, *LOOP) if k in step}
+            host = {k: step[k] for k in (*SEGMENTS, LOOP) if k in step}
             if bad := [k for k, v in host.items() if v <= 0]:
                 raise ValueError(
                     f"{name} DP rank {dp} step {step['step']}: its {', '.join(bad)} is "
@@ -197,13 +197,13 @@ def fit_host(
     samples: list[Sample], kinds: Sequence[str], kind_of: Callable
 ) -> tuple[dict, dict, dict]:
     """The host laws of the free steps `samples`, by kind, `kind_of` of a step's
-    view, and segment, those of `LOOP` that any step has among them, each one's report,
-    and its relative errors on each span under the law of the others."""
+    view, and segment, each one's report, and its relative errors on each span under
+    the law of the others."""
     fitted, report, errors = {k: {} for k in kinds}, {k: {} for k in kinds}, {}
-    loop = [k for k in LOOP if any(k in s.host for s in samples)]
+    timed = [LOOP] if any(LOOP in s.host for s in samples) else []
     for kind in kinds:
         mine = [s for s in samples if kind_of(s.view) == kind]
-        for segment in (*SEGMENTS, *loop):
+        for segment in (*SEGMENTS, *timed):
             rows = [
                 (s.provenance["run"], fitting._host_x(s), s.host[segment])
                 for s in mine

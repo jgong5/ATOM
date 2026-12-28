@@ -24,8 +24,9 @@ to. A free step gives the host's: from the start of its schedule to its launch (
 its launch (`W_launch`), and from its output's arrival to its hand-over (`W_post`). It
 also gives the engine core's loop around `W_post`: from its last launch to the arrival
 (`W_take`), where the device needs no wait and the worker is the engine core's own, and
-from the hand-over to the next schedule (`W_loop`), where work is left. The recorder
-writes outside every span. A step that waits for KV reads is not held.
+from the hand-over to the next schedule (`W_loop_before`, on the next step's line),
+where work is left. The recorder writes outside every span. A step that waits for KV
+reads is not held.
 """
 
 import argparse
@@ -153,7 +154,7 @@ class Worker(gpu_worker.Worker):
 def stamp(core) -> None:
     """Have each engine core of vLLM's module `core` write what it is `_allowed`, then
     a line a step: when its schedule started, its output arrived and was handed over,
-    its requests, and where it has them `W_take` and the `W_loop` of the step before."""
+    its requests, and where it has them `W_take` and `W_loop_before`."""
     loop = core.EngineCoreProc.run_busy_loop
 
     def run_busy_loop(self):

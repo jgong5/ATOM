@@ -38,7 +38,6 @@ import multiprocessing
 import os
 import queue
 import threading
-from collections.abc import Callable
 from concurrent.futures import Future
 from unittest import mock
 
@@ -534,15 +533,7 @@ def _engine(run: dict, lp: LpId) -> None:
             )
         inline = isinstance(self.model_executor, UniProcExecutor)
         host = run["host"]["laws"] if "step_linear" in run else None
-        looped = _charge(self.model_executor, rt, transfers, inline, host)
-        if host is not None:
-            post_step = self.post_step
-
-            def posted(model_executed):
-                post_step(model_executed)
-                looped()
-
-            self.post_step = posted
+        _charge(self.model_executor, rt, transfers, inline, host)
         return busy_loop(self)
 
     EngineCoreProc.process_input_sockets = process_input_sockets
@@ -569,14 +560,14 @@ class _CoreTime:
 
 def _host_seconds(host: dict, so) -> list[float]:
     """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`, then
-    its `laws.LOOP`, 0 s each that they do not state."""
+    its `laws.LOOP`, 0 s where they do not state it."""
     rows = [n for _, n, _ in project.scheduled(so)]
     kind = laws.step_kind(rows)
     if kind not in host:
         raise ValueError(f"the run file's host laws price no {kind} step")
     x = (1, sum(rows), len(rows))
-    law = dict.fromkeys(laws.LOOP, ()) | host[kind]
-    return [sum(c * n for c, n in zip(law[s], x)) for s in (*laws.SEGMENTS, *laws.LOOP)]
+    law = {laws.LOOP: ()} | host[kind]
+    return [sum(c * n for c, n in zip(law[s], x)) for s in (*laws.SEGMENTS, laws.LOOP)]
 
 
 @dataclasses.dataclass(slots=True)
@@ -596,18 +587,17 @@ def _charge(
     transfers: kv.Transfers | None = None,
     inline: bool = False,
     host: dict | None = None,
-) -> Callable[[], None]:
+) -> None:
     """Charge each step `executor` runs on `rt`, the engine LP's clock, at the
     price its output carries (`runner.Priced`) and the host time the run file's
-    host laws `host` give it, none without them. What it returns charges the `W_loop`
-    of the last step handed over, once, and is called as the engine core loops on.
+    host laws `host` give it, none without them.
 
     A step is dispatched with its batch, launched once the host has launched the
     one before (`laws.launch`), and runs after that one on the device; its output
     is ready when the clock reaches its end (`laws.charge`), and handed over
-    `W_take` and `W_post` after the engine core turns to it. An `inline` executor,
-    which runs its worker in the engine core, holds the engine core until the step is
-    launched, so it turns to the output of the step before no sooner.
+    `W_post` and `W_loop` after the engine core takes it. An `inline` executor, which
+    runs its worker in the engine core, holds the engine core until the step is
+    launched, so it takes the output of the step before no sooner.
 
     With `transfers`, a prefill-decode run's, a step also starts after the KV
     reads its connector metadata names. They start at its launch, or, where
@@ -621,7 +611,6 @@ def _charge(
     # Each step whose reads have not started, its metadata, and the step they wait for.
     waiting: collections.deque[tuple[_Step, object, _Step]] = collections.deque()
     finish = launched = -math.inf  # of the last step settled, and of the last started
-    loop = 0.0
     execute, sample = executor.execute_model, executor.sample_tokens
 
     def start(step: _Step, reads, after: float) -> None:
@@ -640,7 +629,6 @@ def _charge(
         return step.end
 
     def ready(output):
-        nonlocal loop
         seconds = getattr(output, "seconds", None)
         if seconds is None:
             return output
@@ -653,9 +641,10 @@ def _charge(
                 behind, reads, _ = waiting.popleft()
                 start(behind, reads, rt.now)
             output = kv.reported(output, transfers.sent())
-        _, _, W_post, W_take, loop = step.host
-        if W_take + W_post:
-            rt.advance_to(rt.now + W_take + W_post)
+        # `W_loop` also holds the loop from the hand-over to the next schedule, by which
+        # charging it here hands the output over late.
+        if after := sum(step.host[2:]):
+            rt.advance_to(rt.now + after)
         return output
 
     def whole(out, then):
@@ -665,7 +654,7 @@ def _charge(
         tokens = scheduler_output.total_num_scheduled_tokens
         priced = host is not None and tokens
         step = _Step(
-            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 5
+            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 4
         )
         reads, ordered, after, sent = None, False, -math.inf, []
         if transfers is not None:
@@ -693,14 +682,7 @@ def _charge(
             steps[-1].output = out
         return whole(out, ready)
 
-    def looped():
-        nonlocal loop
-        if loop:
-            rt.advance_to(rt.now + loop)
-            loop = 0.0
-
     executor.execute_model, executor.sample_tokens = execute_model, sample_tokens
-    return looped
 
 
 class _Whole(Future):

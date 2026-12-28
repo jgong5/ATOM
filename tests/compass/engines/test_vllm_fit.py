@@ -48,15 +48,13 @@ HOST = {
         "E": (3e-3, 2e-5, 0),
         "W_launch": (2e-2, 4e-5, 0),
         "W_post": (1e-3, 0, 0),
-        "W_take": (1e-4, 3e-6, 0),
-        "W_loop": (4e-4, 0, 0),
+        "W_loop": (5e-4, 3e-6, 0),
     },
     "prefill": {
         "E": (4e-3, 1e-7, 3e-5),
         "W_launch": (5e-3, 1e-7, 2e-5),
         "W_post": (1e-3, 0, 0),
-        "W_take": (2e-4, 1e-8, 0),
-        "W_loop": (3e-4, 0, 5e-5),
+        "W_loop": (5e-4, 1e-8, 5e-5),
     },
 }
 LONG = {39, 40, 41}  # steps past the bound of vLLM's paged attention kernel
@@ -121,7 +119,7 @@ def serve(monkeypatch, start, request):  # noqa: F811
             x = (1, sum(q for q, _ in took), len(took))
             so.schedule_s = float(np.dot(host["E"], x))
             so.launch_s = float(np.dot(host["W_launch"], x)) + 0.003  # 3 ms blocked
-            so.take_s, so.loop_s = (float(np.dot(host[k], x)) for k in laws.LOOP)
+            so.take_s = so.loop_s = float(np.dot(host["W_loop"], x)) / 2
             so.device_s = slow * _device_s(took)
             steps.append(so)
         recorded(recorder, config, steps, ahead)
@@ -158,12 +156,6 @@ def _steps(rows, furthest=False):
     return [t for t in told if t[0].startswith("  furthest") == furthest]
 
 
-def _known(fitted, segments):
-    for kind, known in HOST.items():
-        for k in segments:
-            assert fitted[kind][k] == pytest.approx(known[k], rel=1e-5, abs=1e-10)
-
-
 def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys):
     record = serve(324)
     law, host, _, rows = _fit(record, capsys)
@@ -178,7 +170,10 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert all(t.provenance.validated for t in price.terms)
 
     assert set(host) == {"key", "node", "laws"}
-    _known(host["laws"], laws.SEGMENTS)
+    for kind, segments in HOST.items():
+        for k in laws.SEGMENTS:
+            known = pytest.approx(segments[k], rel=1e-5, abs=1e-10)
+            assert host["laws"][kind][k] == known
     head = json.loads((record / "worker-dp0-0.jsonl").read_text().splitlines()[0])
     assert law["vllm_key"] == head["keys"][Kind.STEP_LINEAR_LAW.value]
     assert host["key"] == head["keys"][Kind.HOST_LAWS.value]
@@ -210,10 +205,8 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
 
 
 def test_a_fit_gives_back_the_engine_cores_loop_where_the_record_has_it(serve, capsys):
-    # Each output is taken after the launch of the step behind it.
     record = serve(324, ahead=1)
     law, host, *_ = _fit(record, capsys)
-    _known(host["laws"], (*laws.SEGMENTS, *laws.LOOP))
     # As a record from before the recorder timed the loop.
     file = record / "engine-dp0.jsonl"
     lines = list(map(json.loads, file.read_text().splitlines()))
@@ -221,9 +214,10 @@ def test_a_fit_gives_back_the_engine_cores_loop_where_the_record_has_it(serve, c
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
     shutil.rmtree(record / "laws")
     older, without, *_ = _fit(record, capsys)
-    for fits in (host["laws"], law["host_fit"]):
-        for segments in fits.values():
-            assert all(segments.pop(k) for k in laws.LOOP)
+    for kind, known in HOST.items():
+        loop = pytest.approx(known["W_loop"], rel=1e-5, abs=1e-10)
+        assert host["laws"][kind].pop("W_loop") == loop
+        assert law["host_fit"][kind].pop("W_loop")["samples"] > 20
     assert (without["laws"], older["host_fit"]) == (host["laws"], law["host_fit"])
 
 

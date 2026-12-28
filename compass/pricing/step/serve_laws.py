@@ -13,9 +13,9 @@ from compass.cost.json_file import finite
 KINDS = ("decode", "prefill")
 #: A step's host time before its launch, over it and from when its output is taken.
 SEGMENTS = ("E", "W_launch", "W_post")
-#: The engine core's loop around `W_post`, which a law may leave out: from a step's end
-#: to when its output is taken, and from its hand-over to the next schedule.
-LOOP = ("W_take", "W_loop")
+#: The rest of the engine core's loop, which a law may leave out: from a launch's end to
+#: when an output is taken, and from its hand-over to the next schedule.
+LOOP = "W_loop"
 
 
 def step_kind(tokens: list[int]) -> str:
@@ -29,12 +29,10 @@ def launch(now: float, E: float, launch_end_before: float) -> float:
     return max(now + E, launch_end_before)
 
 
-def refuse_unfitted(
-    node: Mapping, host: Mapping, kinds: Sequence[str], optional: Sequence[str] = ()
-) -> None:
+def refuse_unfitted(node: Mapping, host: Mapping, kinds: Sequence[str]) -> None:
     """Raise unless `node`, a step law's, names the one node the host law `host` was
-    fitted on too, and `host` prices steps of `kinds` alone, each segment whole; it may
-    leave out the `optional` ones."""
+    fitted on too, and `host` prices steps of `kinds` alone, each segment whole, and
+    `LOOP` or not."""
     if not (node.get("host") and node.get("cards")) or node != host.get("node"):
         raise ValueError(
             f"step_linear.node is {node!r} and host.node {host.get('node')!r}: both "
@@ -44,7 +42,7 @@ def refuse_unfitted(
         if (
             kind not in kinds
             or not isinstance(segments, dict)
-            or set(segments) - set(optional) != set(SEGMENTS)
+            or set(segments) - {LOOP} != set(SEGMENTS)
             or not all(
                 isinstance(law, list)
                 and len(law) == 3

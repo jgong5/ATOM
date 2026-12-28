@@ -166,8 +166,8 @@ def _step(
         launch = worker["launch_end"] - launched
         step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
         step["W_post"] = engine["handed"] - engine["arrived"]
-        loop = {"W_take": engine.get("W_take"), "W_loop": after.get("W_loop_before")}
-        step |= {k: s for k, s in loop.items() if s is not None}
+        if "W_take" in engine and "W_loop_before" in after:
+            step["W_loop"] = engine["W_take"] + after["W_loop_before"]
     return step
 
 
@@ -180,7 +180,7 @@ def read(out) -> dict:
     ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
     KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
     free one that did not wait for the launch before it ``E``, ``W_launch`` and
-    ``W_post``, and ``W_take`` and ``W_loop`` where its engine core timed them."""
+    ``W_post``, and ``W_loop`` where its engine core timed both its parts."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}

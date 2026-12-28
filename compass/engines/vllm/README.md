@@ -201,16 +201,31 @@ has no factor, and is under `equal` in the vector's `hull`.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core
-takes the step's output. Two more hold its loop around `W_post`: `W_take`, from a step's
-end to when its output is taken, and `W_loop`, from its hand-over to the next schedule. A
-law may leave them out, as one fitted from an older record does, or, for `W_take`, from one
-at a TP width over 1: each is then charged 0 s, with one warning in the worker's log.
+takes the step's output. A step with a request of more than one token is a `prefill`,
+any other a `decode`. The engine core adds the two up by `laws.launch` and
+`laws.charge`: a step launches once the one before has launched, starts its KV reads
+there, and ends no earlier than its last kernel is launched. A TP1 engine core, which
+runs its worker itself, is held until that launch ends, and takes the output of the
+step before no sooner.
 
-A step with a request of more than one token is a `prefill`, any other a `decode`. The
-engine core adds the two up by `laws.launch` and `laws.charge`: a step launches once the
-one before has launched, starts its KV reads there, and ends no earlier than its last
-kernel is launched. A TP1 engine core, which runs its worker itself, is held until that
-launch ends, and takes the output of the step before no sooner.
+`W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
+output it then takes, and from that output's hand-over to the next schedule. A law may leave
+it out, as one fitted from an older record does, or at a TP width over 1, whose loop
+[#6031](https://github.com/jgong5/ATOM/issues/6031) has to time: the run charges 0 s for it
+and the worker logs one warning. In four real serves of one request at a time, timed without
+the recorder ([#6225](https://github.com/jgong5/ATOM/issues/6225)), the two parts of a decode
+step take 0.05 to 0.06 ms and 0.04 to 0.05 ms, the mean of each serve. Each step pays both at
+once, with `W_post`, which has two limits:
+
+- An output is handed over late by the second part, 0.04 to 0.05 ms, and so is TTFT. The time
+  between decode steps, and so TPOT, holds each part once.
+- A step whose device outlasts the launch behind it pays the first part too, though the
+  engine core spends some of it while the device still runs: up to 0.06 ms too much. The 28
+  such steps of those serves, all prefills, do not show it: from the end of the wait to the
+  update they took 0.05 to 0.10 ms, the mean of each serve.
+
+It does not bring a run within the 10% bar on TPOT p90, which is not met:
+[#6315](https://github.com/jgong5/ATOM/issues/6315) records these spans and owns closing it.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
