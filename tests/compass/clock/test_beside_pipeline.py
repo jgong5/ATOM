@@ -160,16 +160,16 @@ def test_a_standing_bound_never_falls_but_for_a_request_opened_since():
     (req,) = _of(ca._channels, P1, "kv_write_req", True)
     _idle(ca, P1, ED)
     # No promise yet: it says nothing of what it holds open, so its N.
-    assert ca._standing_start(P1, done, 0.0) == 0.0
+    assert ca._standing_start(P1, done) == 0.0
     ca.on_request(P1, "PROMISE", 0.0, [], promises=[(done, 1.0)])
-    # Its clock 0: a request not yet sent arrives no sooner, plus the notice.
-    assert ca._standing_start(P1, done, 0.0) == pytest.approx(NOTICE)
+    # Its clock 0: a request not yet released arrives no sooner, plus the notice.
+    assert ca._standing_start(P1, done) == pytest.approx(NOTICE)
     with pytest.raises(ClockAbort, match="never falls"):
         ca.on_request(P1, "PROMISE", 0.0, [], promises=[(done, 0.5)])
     # Decode sends a write request arriving at 0.2: it bounds the start, and
     # once released, a promise down to its arrival plus the notice stands.
     ca.on_request(ED, NER, INF, [(req, 0, 0.2)])
-    assert ca._standing_start(P1, done, 0.0) == pytest.approx(NOTICE)
+    assert ca._standing_start(P1, done) == pytest.approx(NOTICE)
     ca.on_request(P1, TAR, 0.3, [])
     assert ca._rsince[done] == pytest.approx(0.2)
     ca.on_request(P1, "PROMISE", 0.3, [], promises=[(done, 0.2 + NOTICE)])

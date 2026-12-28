@@ -1481,7 +1481,7 @@ class ClockAuthority:
                 own = self._target[j]
             for g, (name, provoked, group) in enumerate(self._groups[j]):
                 if name in standing:
-                    starts.append(self._standing_start(j, name, self._nv[j]))
+                    starts.append(self._standing_start(j, name))
                     continue
                 s = own if paired is None or answering[g] else math.inf
                 for k, delay in provoked:
@@ -1505,7 +1505,7 @@ class ClockAuthority:
             held = n if self._woke[j] else max(n, self._timer[j])
             for g, (name, provoked, group) in enumerate(self._groups[j]):
                 if name in standing:
-                    starts.append(self._standing_start(j, name, n))
+                    starts.append(self._standing_start(j, name))
                     continue
                 s = held if paired is None or answering[g] else math.inf
                 for k, delay in provoked:
@@ -1526,25 +1526,20 @@ class ClockAuthority:
         self._starts[j] = starts
         return starts
 
-    def _standing_start(self, j: LpId, name: str, n: float) -> float:
-        """The earliest `j` sends on its standing channel `name`, `n` its N:
-        no sooner than its promise; where messages in open sends on it, the
-        least of that promise, the least arrival of such a message released
-        since it or not yet released, and `j`'s clock (a message not yet
-        registered arrives no sooner), each of the two plus the least; and
-        never below `n`."""
+    def _standing_start(self, j: LpId, name: str) -> float:
+        """The earliest `j` sends on its standing channel `name`: no sooner
+        than its promise; where messages in open sends on it, the least of
+        that promise, the least arrival of such a message released since it,
+        and `j`'s clock (a message not yet released arrives no sooner), each
+        of the two plus the least; and never below `j`'s clock. Not its N: a
+        message on an offering channel can wake it before N, and a serving
+        stage under `COMPASS_KV_NOTICE_AT_DONE` decides writes there."""
+        now = self._now[j]
         p = self._promise.get(name, -math.inf)
         opened = self._opened.get(name)
-        if opened is not None:
-            into, least = opened
-            first = min(self._rsince[name], self._now[j])
-            pending = self._undelivered
-            for c in into:
-                for a in pending[c].values():
-                    if a < first:  # noqa: PLR1730
-                        first = a
-            p = min(p, first + least) if p > -math.inf else p
-        return max(n, p)
+        if opened is not None and p > -math.inf:
+            p = min(p, min(self._rsince[name], now) + opened[1])
+        return max(now, p)
 
     def _floor_start(self, j: LpId, group: str, floor: float) -> float:
         """The earliest `j` sends on its floor group `group` under `floor`:
