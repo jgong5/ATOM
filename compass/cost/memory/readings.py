@@ -350,11 +350,9 @@ def device_readings(
             f"the clean box is negative and there is no free memory to "
             f"report:\n{total.table()}\n{peak_torch.table()}\n"
             f"{non_torch.table()}",
-            "this configuration does not start on this card. Even "
-            "--gpu-memory-utilization 1.0 is insufficient -- the non-KV terms "
-            f"alone are {needed:.2f} of total -- so the lever ATOM names on "
-            "its own version of this failure (ModelRunner.get_num_blocks) will "
-            "not reach it; reduce the width, the model or the warmup shape, "
+            "this configuration does not start on this card, whatever share of "
+            f"it the server may use: the non-KV terms alone are {needed:.2f} of "
+            "total. Raise the TP width, reduce the model or the warmup shape, "
             "or name a larger card. A clamped zero here would be a free "
             "reading nobody could read as a refusal",
         )
