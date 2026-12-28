@@ -360,6 +360,7 @@ class StepRooflineBackend(CostBackend):
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
         plain = {"name": "", "layer": -1, "mono": (), "steps": (), "again": ()}
+        plain["mono_dims"] = ()
         self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
         #: Where Mono serves a decode, the target's modules, and by `_step` the
         #: kernels it runs them in (`_kernels`).
@@ -462,6 +463,8 @@ class StepRooflineBackend(CostBackend):
                     said = UNREAD if at == "" else said
                 if at and placed.again:  # on the input its own launch reduced
                     m = dataclasses.replace(m, dims=placed.again, ranks=1, fused=False)
+                elif at and placed.mono_dims:
+                    m = dataclasses.replace(m, dims=placed.mono_dims)
                 if at:
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():

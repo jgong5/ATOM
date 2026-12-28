@@ -322,12 +322,14 @@ def _glm52(tree, _, config) -> dict:
     steps = tuple((n, mono._query_length) for n in mono_config.AGENTX_BATCHES)
     cfg = weights.glm5_tp_config(tp)
     # Of the QKV product the kernel reads its own rows, no padding, no indexer's.
+    qkv, rows = "self_attn.fused_qkv_a_proj", (cfg.qkv_a_rows, cfg.hidden)
     again = {
         "input_layernorm": {"again": (cfg.hidden,)},
-        "self_attn.fused_qkv_a_proj": {"again": (cfg.qkv_a_rows, cfg.hidden)},
+        qkv: {"again": rows},
         "self_attn.q_a_layernorm": {"again": (cfg.q_lora,)},
     }
-    plain, selecting = (steps, (), {}), (steps, ("self_attn.indexer",), again)
+    plain = steps, (), {qkv: {"mono_dims": rows}}
+    selecting = steps, ("self_attn.indexer",), again
     return {
         (layer.layer_idx, False): selecting if layer in selects else plain
         for layer in layers

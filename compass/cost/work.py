@@ -383,7 +383,9 @@ class Module:
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
     decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
-    `again` the `dims` that kernel runs it at once more, after its own launch, () where not.
+    `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
+    `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
+    alike.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -431,6 +433,7 @@ class Module:
     steps: tuple[tuple[int, int], ...] = ()
     parts: tuple[Module, ...] = ()
     again: tuple[int, ...] = ()
+    mono_dims: tuple[int, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
