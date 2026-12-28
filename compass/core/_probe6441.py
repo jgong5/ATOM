@@ -269,6 +269,11 @@ class Probe:
         bm = getattr(s, "block_manager", None)
         if bm is not None:
             out["bm"] = _Walk()(bm)
+        mgr = getattr(e, "runner_mgr", None)
+        if mgr is not None:
+            out["mgr"] = _Walk(frozenset(("procs", "config")))(
+                {k: v for k, v in vars(mgr).items() if k not in ("procs", "config")}
+            )
         for i, m in enumerate(self.models):
             out[f"model{i}:{type(m).__name__}"] = _Walk(MODEL_SKIP)(
                 {k: v for k, v in vars(m).items() if k not in MODEL_SKIP}
