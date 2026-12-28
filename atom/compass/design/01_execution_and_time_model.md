@@ -2326,8 +2326,9 @@ c160    1566   0.77  |        1.74    2.38    2.32    |    0.93    1.79    2.45 
 c256    2346   1.34  |        3.09    3.77    3.75    |    1.46    2.79    3.81    3.77
 ```
 
-Every point reaches 2 but c120 on aiperf 0.12, 7 s short at the estimate and over it at the
-bound. What is left there: c120 has no trace of its own and takes c128's shares, and the
+Neither c120 point is shown to reach 2: on aiperf 0.12 it is 7 s short at the estimate and
+over it at the bound; on aiperf 0.16 its 2.02 needs a hidden share of at least 0.90, inside
+the estimate's overstatement above. Every other point reaches 2. What is left at c120: c120 has no trace of its own and takes c128's shares, and the
 authority, socket and clock seconds no drafted fix takes out are 37 s of it (#5855's
 `spec_rest`). The projection counts none of
 [#5853](https://github.com/jgong5/ATOM/issues/5853)'s worker round trip and GIL-call waits,
