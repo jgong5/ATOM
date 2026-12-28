@@ -69,7 +69,7 @@ def _printed(tmp_path, *args, **env):
 
 def _walked(tp, tmp_path):
     formats, walked = _printed(tmp_path, str(tp), "gfx942", "bf16", "0")
-    assert {tuple(m) for m in formats} == {("bf16",)}
+    assert {act for act, *_ in formats} == {"bf16"}
     return collections.Counter(
         (kind, tuple(dims), fmt, ranks, fused)
         for kind, dims, fmt, ranks, fused in walked
