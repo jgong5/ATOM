@@ -398,12 +398,16 @@ found = [[m.draft, m.replay, m.kind, m.dims, m.fmt, m.act] for m in modules]
 logits = [m.name for m in modules if m.logits]
 config.kv_cache_dtype = "fp8"  # the recipes' pool: fp8 rows, its window fp8
 fp8 = [[m.kind, m.fmt, m.act] for m in walk(tree, draft)]
+writes = {pool: sorted([m.draft, *m.dims, *m.write, m.kernels, m.replay] for m in walked
+                       if m.kind == "window_write")
+          for pool, walked in (("bf16", modules), ("fp8", walk(tree, draft)))}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
 config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
-                  "fp8_priced": fp8_priced, "other": other, "logits": logits}))
+                  "fp8_priced": fp8_priced, "other": other, "logits": logits,
+                  "writes": writes}))
 """
 
 
@@ -474,6 +478,14 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
         (128, "sparse_attention", (16, 512, 128, 1, 512, 0, 0)): 14,
         (1, "sparse_attention", (16, 512, 128, 1, 512, 0, 0)): 1,
     }
+    # Each layer writes its ring of 128 + 5 rows, of 512 bf16 values, or fp8
+    # bytes and a scale a 32, in its norms' launch on a decode; the drafter its
+    # three stages', a launch each at bf16, in one at fp8. A prefill replays the
+    # decoder, its last layer too, on the 128 rows its window keeps.
+    for pool, row, launches in ("bf16", 1024, 3), ("fp8", 512 + 16, 1):
+        kv_pass = [CONTEXT, 3 * row, 133, 0, 0, launches, 128]
+        each = [[0, row, 133, row, 0, 1, n] for n in [0] * 20 + [128] * 20]
+        assert done["writes"][pool] == sorted([kv_pass, *each])
     # The compressing layers write index keys from every row, at fp8.
     assert found[0, 0, "index_keys", (128, 512, 2), "fp8", "bf16"] == 3
     assert found[0, 0, "index_keys", (128, 512, 1), "fp8", "bf16"] == 1
@@ -523,9 +535,16 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
     # projections and its first stage's norm.
     for name in ("verify-1", "verify-16", "prefill"):
         kv = {n: s for n, s in priced[name][0].items() if n.startswith("draft_kv ")}
-        assert set(kv) == {"draft_kv roofline.gemm", "draft_kv roofline.norm"}
+        kinds = {"gemm", "norm", "window_write"}
+        assert set(kv) == {f"draft_kv roofline.{kind}" for kind in kinds}
         assert min(kv.values()) > 0
     assert not [n for n in priced["middle"][0] if n.startswith("draft_kv ")]
+    # A prefill launches a window write a layer, a decode's norms write it.
+    spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
+    assert priced["prefill"][0]["roofline.window_write"] == pytest.approx(
+        40 * _module(Work(), spec)
+    )
+    assert not any("window_write" in n for n in priced["verify-1"][0] if n[0] == "r")
     assert 0 < target["verify-1"] < target["verify-16"]
     assert 0 < draft["verify-1"] < draft["verify-16"]
     # A middle chunk stops at the first decoder layer's compression: no
