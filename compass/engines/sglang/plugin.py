@@ -347,7 +347,7 @@ def check_server(run: dict, server_args) -> None:
 
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
-    from compass.engines.sglang.memory import environment, rank_readings
+    from compass.engines.sglang.memory import IMAGE_ON, environment, rank_readings
     from compass.pricing.step.serve_laws import without_laws
     from compass.pricing.step.tokenizer import stated_term
 
@@ -392,11 +392,7 @@ def check_server(run: dict, server_args) -> None:
                 "scheduler that receives and polls on every pass, and one tokenizer and "
                 "one detokenizer process"
             )
-    if moved := environment(envs):
-        raise ValueError(
-            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
-            "and memory are the image's: start SGLang with it as the image has it"
-        )
+    compass.engines.refuse_environment("SGLang", environment(envs), IMAGE_ON)
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "

@@ -3,14 +3,17 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Each engine's adapter: `compass.engines.<engine>`, whose `ADAPTER` is an
 `EngineAdapter`; the start of an LP's runtime, which every adapter calls; and
-the walk the vLLM and SGLang walkers share."""
+the walk and the check of the environment that vLLM's and SGLang's share."""
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
-from collections.abc import Callable, Mapping
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -72,6 +75,62 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     rt = (cls or clock.LPRuntime)(lp, table, reach(lp, run["clock_endpoint"], member))
     clock.install(rt)
     return rt
+
+
+#: What starts the names of the variables HIP and HSA read.
+FAMILIES = "HIP|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+#: Those both engines' ROCm images set to 1 that move a kernel or device memory.
+IMAGE_ON = dict.fromkeys(
+    ("HIP_FORCE_DEV_KERNARG", "HSA_ENABLE_IPC_MODE_LEGACY", "HSA_NO_SCRATCH_RECLAIM"),
+    "1",
+)
+#: What both engines' own starts set of them.
+HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+#: Those that move neither, by why; a `*` ends the name of a whole family.
+IDLE_ENV = """
+    # The chips AITER builds for, and the cards a process takes.
+    GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+    # Where ROCm is installed.
+    HIP_PATH
+    # Logs and dumps.
+    AMD_LOG_* GPU_DUMP_* GPU_PRINT_CHILD_KERNEL DEBUG_HIP_GRAPH_DOT_PRINT HSA_COREDUMP_*
+    HSA_DISABLE_COREDUMP_ON_EXCEPTION HSA_ENABLE_VM_FAULT_MESSAGE HSA_IMAGE_PRINT_SRD
+    HSA_ENABLE_QUEUE_FAULT_MESSAGE HSA_TOOLS_REPORT_*
+"""
+
+
+def environment(
+    image: Mapping[str, str], idle=IDLE_ENV, families=FAMILIES, envs=None
+) -> list[str]:
+    """The variables of `families` that may move a step's kernels, or the memory held
+    before the pool is sized, off `image`, what an engine's ROCm image sets of them, by
+    name; `envs` is SGLang's registry, and `idle` lists those that move neither."""
+    registry, moved = vars(type(envs)), []
+    idle = re.sub("#.*", "", idle).split()
+    for name in sorted(image.keys() | os.environ):
+        if name in registry:
+            field = registry[name]
+            off = field.get() != (name in image or field._resolve_default())
+        elif name in image:
+            off = os.environ.get(name) != image[name]
+        else:
+            off = re.match(f"({families})_", name) and (
+                os.environ[name] != HELD.get(name)
+            )
+        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
+            moved.append(name)
+    return moved
+
+
+def refuse_environment(engine: str, moved: Iterable[str], image: Mapping) -> None:
+    """Raise if any variable is `moved` off `engine`'s `image`, with what to set each to."""
+    if moved:
+        held = HELD | image
+        start = (f"{n}={held[n]}" if n in held else f"{n} unset" for n in moved)
+        raise ValueError(
+            f"{', '.join(moved)}: not as {engine}'s ROCm image has it, and a run's "
+            f"kernels and memory are the image's: start {engine} with {', '.join(start)}"
+        )
 
 
 #: Weight and KV formats a module is priced at, by the torch dtype's name.
