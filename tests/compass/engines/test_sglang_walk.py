@@ -869,6 +869,39 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
         assert attended == pytest.approx(kernels * floor)
 
 
+@pytest.mark.parametrize("columns", [1, 4])
+@pytest.mark.parametrize("gfx95", [True, False])
+def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, columns):
+    deepseek, qwen = _up_projected(12, 128, "fp8_e4m3"), _layer()
+    deepseek.q_b_proj, deepseek.o_proj, deepseek.down_proj = (
+        _with(LinearBase, 512, 512) for _ in range(3)
+    )
+    block, one = gfx95 and columns > 1, (1, 1, 1)
+    fused, decode = ((0, 0, 0), (0, 1, 1)) if block else (one, one)
+    for layer, prefill, launches in (
+        (deepseek, "triton", ((1, *fused[1:]), fused, one, one)),
+        (deepseek, "aiter", ((1, fused[1], 1), fused, one, one)),
+        (deepseek, "unified", (one, fused, one, one)),
+        (qwen, "triton", (decode, one, decode, decode)),
+    ):
+        for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
+            linear.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(24, columns)
+        found = walk.walk(layer, torch.float8_e4m3fn, True, (prefill, "triton"), gfx95)
+        linears = [m for m in found if m.kind == "gemm"]
+        assert tuple(m.launches for m in linears) == launches
+        for m in linears:
+            # SGLang multiplies by `kv_b_proj` in latent space in bf16 on an MI308X. Over
+            # a prefix only aiter projects through the linear there.
+            latent = m.name == "kv_b_proj" and not gfx95
+            for view, bf16 in (
+                (_decode(8192), latent),
+                (_extend([_req("a")], [0], [8]), latent and prefill == "unified"),
+                (_extend([_req("a")], [8], [8]), latent and prefill != "aiter"),
+            ):
+                work = _work(m, project.batch_view(view), 8, 0)
+                assert list(work.flops_by_format) == ["bf16" if bf16 else "fp8"]
+
+
 @pytest.mark.parametrize(
     ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
     [

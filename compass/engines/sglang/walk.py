@@ -149,15 +149,29 @@ def walk(
             # over the new tokens, which aiter then drops, is not priced.
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
-        if m.name.endswith("kv_b_proj"):
-            # Two products in latent space. Else fp8 quantizes its input first, the new
-            # tokens' in their norm at a block scale (SGLang misses `weight_scale_inv`).
+        fp8 = m.kind == "gemm" and m.fmt == "fp8"
+        if fp8 or m.name.endswith("kv_b_proj"):
+            # An fp8 linear quantizes its input first, unless the kernel ahead does at a
+            # block scale on a gfx95 (DeepSeek's norms miss `weight_scale_inv`).
             up = tree.get_submodule(m.name)
             scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
             block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
-            own = not mha or backends[0] == "unified" or m.fmt == "fp8" and not block
-            again = not m.whole or m.fmt == "fp8" and not (dense and block)
-            m = dataclasses.replace(m, launches=(1, own, again))
+            m = dataclasses.replace(m, act="fp8" if fp8 else m.act)
+        if m.name.endswith("kv_b_proj"):
+            # Two products in latent space, in bf16 but on a gfx95.
+            latent = not mha or backends[0] == "unified"
+            late = m.act if gfx95 else "bf16"
+            again = not m.whole or fp8 and not (dense and block)
+            launches = 1, latent or fp8 and not block, again
+            act = late if latent else m.act
+            m = dataclasses.replace(m, launches=launches, act=act, latent_act=late)
+        elif fp8:
+            # DeepSeek's norms do for its attention but `o_proj`, and on a decode Qwen3's
+            # norms and SiLU-and-mul for all but `o_proj`.
+            apart = ("o_proj", "gate_up_proj", "down_proj") if mha else "o_proj"
+            late = not block or m.name.endswith(apart)
+            fresh = late or not mha
+            m = dataclasses.replace(m, launches=(late, fresh, fresh))
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found
