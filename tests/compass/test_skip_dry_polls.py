@@ -52,7 +52,7 @@ from compass.engines.atom.kv.mooncake_store import StoreShell
 from compass.engines.atom.kv.transfer import Wire
 
 with stubbed_aiter():
-    from atom.model_engine import async_proc, engine_core
+    from atom.model_engine import engine_core
     from atom.model_engine.async_proc import AsyncIOProcManager
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as STEP
     from atom.model_engine.pp_engine_core import PPEngineCoreProc
@@ -358,9 +358,9 @@ def _head(rt, max_inflight):
     middle-chunk batches in flight of `max_inflight`, its KV aggregation
     ATOM's own over one worker whose replies are empty, and a KV model with
     nothing to do. The token socket holds the oldest batch's completion once
-    a message is released: what each wait found (the pending aggregation's
-    start, the idle drain's next time, the batches in flight), when the
-    completion was taken, and each `schedule()` call."""
+    a message is released: what each wait found (the idle drain's next time,
+    the batches in flight, the scheduler's tick), when the completion was
+    taken, and each `schedule()` call."""
     core, mgr = object.__new__(PPEngineCoreProc), object.__new__(AsyncIOProcManager)
     log = SimpleNamespace(found=[], taken=[], scheduled=[], flushed=[])
     mgr.label, mgr.proc_num, mgr.kv_outputs_queues = "pp0", 1, [queue.Queue()]
@@ -397,11 +397,9 @@ def _head(rt, max_inflight):
         )
         ready = owner_poll(rt, [token], timeout_ms)
         if timeout_ms:
-            pending = mgr._pending_kv_aggregation
             log.found.append(
                 (
                     rt.now,
-                    pending.started_at,
                     core._next_idle_kv_drain,
                     len(core._in_flight),
                     getattr(core.scheduler, "_schedule_tick", None),
@@ -442,7 +440,6 @@ def _head_passes(monkeypatch, max_inflight, skip_head_polls, end=0.05, scheduler
     rt.start_run()
     monkeypatch.setattr(clock, "_installed", rt)
     monkeypatch.setattr(engine_core, "monotonic", lambda: rt.now)
-    monkeypatch.setattr(async_proc, "time", SimpleNamespace(monotonic=lambda: rt.now))
     monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "0.0105")
     core, log = _head(rt, max_inflight)
     if scheduler is not None:
@@ -515,7 +512,7 @@ def test_a_drained_head_ticks_its_scheduler_at_every_poll_it_passes(monkeypatch)
     last = every.found[-1][0]  # the loop's end; a jump may wait past it
     found = {f for f in passed.found if f[0] <= last}
     assert found <= set(every.found), "a wait found another tick"
-    assert every.found[-1][4] > every.found[0][4] + 30, "a schedule() a pass"
+    assert every.found[-1][3] > every.found[0][3] + 30, "a schedule() a pass"
     assert len(passed.asked) < len(every.asked) / 4
 
 

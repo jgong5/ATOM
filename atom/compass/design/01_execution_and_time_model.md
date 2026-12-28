@@ -2797,7 +2797,7 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
    each `skipped` once for every poll the wait passed, in order, with that poll's time: what
    the pass after it would have written. Each such write sets a value from the pass's clock or
    counts one, so replaying it gives the per-pass state exactly, every counter included, at a
-   few microseconds a pass against the pass's 0.43 ms and its clock round trip. Basis:
+   few microseconds a pass against the pass's 0.17 ms to 0.42 ms and its clock round trip. Basis:
    *make illegal states unrepresentable*: a closed form per counter (`ver += k`) is one more
    place for the count to drift. Rejected: #6213's single call with the last poll, which
    leaves a counter that a pass increments one step short.
@@ -2807,7 +2807,7 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
 
    | State | A parked pass at `q` | `skipped(q)`, or why none |
    |---|---|---|
-   | The pending KV aggregation (`AsyncIOProcManager._pending_kv_aggregation`) | drains the last one's replies, empty (each worker's `SimulatedKVConnector.get_finished`), and starts the next at `q` | its `started_at` set to `q` |
+   | The pending KV aggregation (`AsyncIOProcManager._pending_kv_aggregation`) | drains the last one's replies, empty (each worker's `SimulatedKVConnector.get_finished`), and starts the next, its start on the wall clock | none: the next pass drains the one pending; its start times a log line only (`_KEPT_REAL` in `compass/engines/atom/clock_modules.py`) |
    | The Store shell's look at the stage stream (`StoreShell._decide_and_forget`) | `_decided` to `q` less a note's margin; the stage timelines forget windows before `q − 600 s`, and under `COMPASS_STORE_GET_NIC` the P/D-done and Store wires before `q − 60 s`, each wire's `ver` counting the call | the same call at `q` |
    | The Store shell's held report (`_held`) | set to none: no rank reported | set to none |
    | The stage stream (`StreamCopies`) | advanced to `q` less the margin: no event before `quiet_until` | none: the instant stops before its next event (#6213) |
@@ -2854,8 +2854,8 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
    (`LPRuntime._past_dry_polls`) and the Store shell's `skipped` (`StoreShell`). Each is in
    code `atom_digest` leaves out, so no law is re-keyed. ATOM's semantics stay: the jump reads
    `_in_flight`, `pp_max_inflight` and the scheduler's queues and flags, and writes only what
-   ATOM's own pass would: the pending KV aggregation's start, and for a drained pass the
-   scheduler's and early load's ticks, the latter's prune through ATOM's own `prune`. The cost
+   ATOM's own pass would: for a drained pass the scheduler's and early load's ticks, the
+   latter's prune through ATOM's own `prune`. The cost
    is that the drained replay names two of `Scheduler._schedule`'s per-tick writes; a third
    one added there, or a changed empty path, fails the extended check and the drained test.
    Basis: the brief's preference for a wrapper and the overlay's *few ATOM hook points*.
@@ -2884,9 +2884,8 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
 #### Simpler alternative
 
 Pass a parked or drained head's polls with #6213's `skipped` as it is, keeping only the
-drain's next time and the Store's `_decided`. It leaves the pending aggregation's start, the
-Store's histories, their `ver` counts and its held report where the last pass that ran left
-them, states a per-pass run would have moved, so it fails the per-pass equivalence the
+drain's next time and the Store's `_decided`. It leaves the Store's histories, their `ver`
+counts and its held report where the last pass that ran left them, states a per-pass run would have moved, so it fails the per-pass equivalence the
 owner's rule asks.
 It also moves the drain's next time, which neither pass writes, and leaves a drained pass's
 ticks behind.

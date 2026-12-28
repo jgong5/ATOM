@@ -5305,10 +5305,9 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     (`PPEngineCoreProc._pp_head_step`, parked); or its batches in flight with
     nothing waiting and every running request's last token in flight, so
     `schedule()` builds an empty batch (drained), and with no delayer, delay, early load, rejection or
-    report that a tick acts on. A passed poll keeps what its pass wrote: the
-    KV aggregation it started at its clock (`call_func_with_aggregation`);
-    a drained pass's scheduling tick and early-load tick (with its prune) and
-    its metadata's second look at each KV model; an idle pass's drain time."""
+    report that a tick acts on. A passed poll keeps what its pass wrote: a
+    drained pass's scheduling tick and early-load tick (with its prune) and its
+    metadata's second look at each KV model; an idle pass's drain time."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -5348,7 +5347,7 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     loading = getattr(scheduler, "_still_loading", lambda seq: False)
     reconciles = head and abandon() > 0
     parks = head_polls and head and getattr(engine_core, "pp_size", 1) > 1
-    mgr, passing = getattr(engine_core, "runner_mgr", None), [None]
+    passing = [None]
     early = getattr(scheduler, "_early_load", None)
     early_ticks = (  # `Scheduler._early_load_tier_prefixes` ticks it
         early is not None
@@ -5411,10 +5410,6 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
         return u
 
     def skipped(t: float) -> None:
-        if parks:  # the aggregation the pass would have started
-            pending = getattr(mgr, "_pending_kv_aggregation", None)
-            if pending is not None:
-                pending.started_at = t
         if passing[0] == "drained":  # `Scheduler._schedule` on its empty path
             scheduler._schedule_tick += 1
             if early_ticks:
