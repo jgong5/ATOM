@@ -2900,9 +2900,12 @@ last poll passed.
    early load and the prefill order in it), the block manager, the runner manager, each KV
    model and the Store's ATOM half, walked whole. Left out, each named in the branch's module:
    the clock's bookkeeping and the check itself; the RPC transport to the workers (each RPC
-   moves its ring index and queue counts; a passed pass sends none); wall-clock diagnostics
-   (the pending aggregation's start, `_perf_last_log`); the connector's stop bookkeeping,
-   written in the wait itself at the same stops either way. Windows count apart as parked,
+   moves its ring index and queue counts; a passed pass sends none) and their process
+   handles; wall-clock diagnostics (the pending aggregation's start, `_perf_last_log`, the
+   Store half's microsecond sums); the connector's stop bookkeeping, written in the wait
+   itself at the same stops either way; locks, threads, sockets, and torch, ZMQ, queue and
+   asyncio objects (devices, events, channels; the engine core's state is plain Python and
+   NumPy, hashed by value). Windows count apart as parked,
    drained and #6213's idle. K2P c128 and c160 run untimed to the client's end; any count
    above 0 for a parked or drained window, and the key stays unused. Rejected: sampling
    windows under a CPU cap, which leaves most jumps unchecked.
