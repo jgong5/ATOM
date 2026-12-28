@@ -350,8 +350,8 @@ class Module:
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
-    `ranks` rather than all-reducing its output; `head` that it runs on the
-    rows the LM head samples, before it, none where that samples none;
+    `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
+    that it runs on the rows the LM head samples, before it, none where that samples none;
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
     decode context-parallel width a `gemm` (MLA's query projection under
@@ -547,7 +547,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
         moved += fused * sum_tokens(view.requests)
-        return Work({}, moved) + allreduce(m.ranks, width * act)
+        join = allgather if m.gathers else allreduce
+        return Work({}, moved) + join(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
     if m.kind == "gated_norm":
