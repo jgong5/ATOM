@@ -265,6 +265,49 @@ def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(
     assert walk.walk(tree) == (norms or refused)
 
 
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize(
+    "model, gate",
+    [
+        ("muse_glimmer.MuseGlimmer", "output_gate_proj"),
+        ("minicpm.MiniCPM", "o_gate"),
+    ],
+)
+def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, ranks):
+    layer, wide = _layer(), HEADS * HEAD_DIM // ranks
+    attn = layer.self_attn
+    attn.__class__ = _cls(f"sglang.srt.models.{model}Attention")
+    attn.attn.tp_q_head_num = HEADS // ranks
+    setattr(attn, gate, None)  # as MiniCPM's is with no gate
+    bare = walk.walk(layer, torch.bfloat16)
+    setattr(attn, gate, _with(Merged, wide, HIDDEN, tp_group=None))
+    walked = walk.walk(layer, torch.bfloat16)
+    launched = [m for m in walked if m not in bare and m.kind != "gemm"]
+    view = project.batch_view(_extend([_req("a")], [0], [512]))
+    # The sigmoid reads and writes a bf16 element, the product reads two and writes one.
+    assert [_work(m, view, 512, 0) for m in launched] == [
+        Work({}, 512 * wide * 4),
+        Work({}, 512 * wide * 6),
+    ]
+    fused = [m for m in walk.compiled(walked, 32) if m in launched]
+    assert fused == launched[1:]
+
+
+@pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])
+def test_a_lora_adapter_no_linear_holds_is_unclassified(layer):
+    Wrapper = _cls("sglang.srt.lora.layers.BaseLayerWithLoRA")
+    wrapped = _cls(f"sglang.srt.lora.layers.{layer}WithLoRA", Wrapper)()
+    tree = _qwen3_8b(layers=1)
+    owner, name = (
+        (tree, "lm_head") if "LMHead" in layer else (tree.model, "embed_tokens")
+    )
+    wrapped.base_layer = getattr(owner, name)
+    setattr(owner, name, wrapped)
+    odd = [m.name for m in walk.walk(tree, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    at = name if owner is tree else f"model.{name}"
+    assert odd == [f"{layer}WithLoRA at {at}"]
+
+
 def test_a_norm_as_wide_as_the_groups_projection_gathers_it_first():
     # OLMo2's at TP2: the rank holds half the heads.
     layer = _layer()

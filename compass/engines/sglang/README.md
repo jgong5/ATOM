@@ -119,7 +119,7 @@ A run serves TP and DP over one pipeline stage with no drafter: it refuses
 `--moe-dense-tp-size` past one TP rank, `--cuda-graph-backend-prefill` `breakable` or `full`
 except on a P/D decode server, `--disaggregation-decode-polling-interval` other than 1, DP
 attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_GRPC_PORT`,
-`--enable-two-batch-overlap`, a KV cache off the device (`--enable-hierarchical-cache`,
+`--enable-two-batch-overlap`, LoRA, a KV cache off the device (`--enable-hierarchical-cache`,
 `--enable-lmcache`, `--enable-flexkv`, `--enable-hisparse`,
 `--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
 or `--disaggregation-decode-retraction-backup host_pool`), the attention backend
