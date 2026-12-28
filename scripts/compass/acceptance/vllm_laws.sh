@@ -17,8 +17,8 @@
 # mvp_compare.sh's MODEL, TRACES, DURATION_S, WAIT_S, MVP_CONTAINER and MVP_RUN_ARGS, and:
 # GPUS, the one card, as HIP_VISIBLE_DEVICES, which no other process may use from the
 # first stage to the last; and OUT, which a later stage reads the earlier ones' results
-# from: record, operators.json, laws (mvp_compare.sh's LAWS), compare (its OUT), card.json
-# and each stage's log. The recorded serve, the operators and the fit run in
+# from: record, operators.json, laws (mvp_compare.sh's LAWS), compare (its OUT), card.json,
+# host.jsonl, tokenizer_host.jsonl and each stage's log. The recorded serve, the operators and the fit run in
 # <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted; mvp_compare.sh
 # takes compass out of the container of its real serve.
 # Prints VLLM_LAWS_RC=<rc> and exits with <rc>, mvp_compare.sh's 3 past its bar.
@@ -82,11 +82,14 @@ operators() {
 fit() { mvp_smi "$rec" python3 -m compass.engines.vllm.fit "$out/record" --operators "$out/operators.json" --out "$out/laws"; }
 tokenizer() { mvp_smi "$rec" python3 "$here/vllm_laws.py" tokenizer "$model" "$out/laws" "$(hostname)"; }
 compare() {
-    # The card's state beside the real serve; the recorder writes the recorded one's.
-    mvp_smi "$rec" python3 "$here/vllm_laws.py" card "$gpu" "$out/card.json" &
+    # The card's and the host's state beside the real serve, whose container alone shows
+    # its engine core; the recorder writes the recorded one's.
+    local real=${MVP_GPU_CONTAINER:-${MVP_CONTAINER}_gpu}
+    mvp_gpu vllm "$real" "$model" -v "$rocm:$rocm:ro" -v "$out:$out"
+    mvp_smi "$real" python3 "$here/vllm_laws.py" card "$gpu" "$out/card.json" &
     local rc=0
     LAWS=$out/laws OUT=$out/compare MVP_SERVER_ARGS=--enable-logging-iteration-details "$here/mvp_compare.sh" vllm tp1 || rc=$?
-    docker exec "$rec" pkill -f "vllm_laws.py card $gpu $out/card.json"
+    docker exec "$real" pkill -f "vllm_laws.py card $gpu $out/card.json"
     wait $! && return $rc
 }
 split() {

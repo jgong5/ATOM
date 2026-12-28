@@ -23,7 +23,7 @@ from compass.cost.artifacts import Kind
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.vllm import fit, laws
 from compass.pricing import StepLinearBackend, StepLinearLaw
-from compass.pricing.step import serve_fit
+from compass.pricing.step import serve_fit, serve_record
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import EAGER_DECODE, Operators
 
@@ -283,6 +283,32 @@ def test_a_step_near_a_queue_stop_is_out_of_the_laws_and_named(serve, capsys):
     assert launch == pytest.approx(price + 1000, abs=0.02)
     assert (stopped, step[0]) == ("queues stopped 500 ms", 112)
     assert law["prefill"]["fit"]["samples"] == 40
+
+
+def test_a_free_step_that_met_a_burst_is_out_of_the_host_law_alone(serve, capsys):
+    record = serve(324)
+    steps = serve_record.read(record)["steps"]
+    file = record / "worker-dp0-0.jsonl"
+    head, *lines = map(json.loads, file.read_text().splitlines())
+    lines[103]["blocked_s"] -= 1  # so its launch is 1 s longer
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    told = {"s": 1e-3, "load": 3.0, "mhz": 2900.0, "sibling": 0, "node": "node0"}
+    # A held step's, a free step's, and one of as many busy CPUs as is no burst.
+    rows = [(100, 31), (103, 31), (107, 30)]
+    rows = [{"at": steps[i]["launch_end"], "busy": n, "cost_s": i} for i, n in rows]
+    text = "".join(json.dumps(told | row) + "\n" for row in rows)
+    (record / "host.jsonl").write_text(text)
+    steps = serve_record.read(record)["steps"]
+    assert [s["step"] for s in steps if s["burst"]] == [100, 103]
+    law, host, printed, rows = _fit(record, capsys)
+    assert "free steps left out: 1 met a burst" in printed
+    assert 103 not in {step for _, step, *_ in _steps(rows)}
+    assert law["host_fit"]["prefill"]["W_launch"]["samples"] == 39
+    known = pytest.approx(HOST["prefill"]["W_launch"], rel=1e-5, abs=1e-10)
+    assert host["laws"]["prefill"]["W_launch"] == known
+    assert law["prefill"]["fit"]["samples"] == 41  # every held one
+    for node in (law["node"], host["node"]):
+        assert node["host_state"]["burst_share"] == pytest.approx(2 / 3)
 
 
 def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):

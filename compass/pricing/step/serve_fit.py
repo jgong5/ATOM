@@ -31,6 +31,8 @@ from compass.pricing.step.step_linear import (
 
 #: What every record holds, by its first DP rank.
 FILES = ("node.json", "engine-dp0.jsonl", "worker-dp0-0.jsonl")
+#: Why a free step that met a burst is in no host law.
+MET = "met a burst of the host's CPUs"
 HELD_OUT = (
     f"each of {fitting.RUN_BLOCKS} contiguous spans of a serve's steps is priced by "
     "the laws fitted on the rest; a recording serve steps through its concurrencies "
@@ -39,8 +41,9 @@ HELD_OUT = (
 
 
 def _fixed(node: dict) -> dict:
-    """`node` but for its cards' clocks."""
+    """`node` but for its cards' clocks and the host's state."""
     cards = [{k: v for k, v in c.items() if k != "core_mhz"} for c in node["cards"]]
+    node = {k: v for k, v in node.items() if k != "host_state"}
     return {**node, "cards": cards}
 
 
@@ -65,7 +68,7 @@ def _form(path: Path, records: Mapping[str, dict], form: dict) -> tuple[dict, di
 def _one_node(records: Mapping[str, dict]) -> dict:
     """The node of `records`, refused where a law's key, the host, a card but for
     its clock, or what a process may use differs between two. Of several serves, a
-    card's `core_mhz` lists each one's."""
+    card's `core_mhz` and `host_state` list each one's."""
     (name, first), *others = records.items()
     for other, record in others:
         told = {
@@ -84,7 +87,8 @@ def _one_node(records: Mapping[str, dict]) -> dict:
         *([c.get("core_mhz") for c in r["node"]["cards"]] for r in records.values())
     )
     cards = [c | {"core_mhz": list(m)} for c, m in zip(first["node"]["cards"], clocks)]
-    return {**first["node"], "cards": cards}
+    states = [r["node"].get("host_state") for r in records.values()]
+    return {**first["node"], "cards": cards, "host_state": states}
 
 
 def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
@@ -112,7 +116,8 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
             told = {"source": name, "run": run, "requests": []}
             device = step.get("device_s")
             ms = 1e3 * step["evicted_s"] if host else 0
-            cut = f"host W_launch, queues stopped {ms:.0f} ms" if ms else None
+            cut = MET if host and step.get("burst") else None
+            cut = f"host W_launch, queues stopped {ms:.0f} ms" if ms else cut
             sample = Sample(step["step"], 0, view, device, cut, host, False, told)
             rank.append((step, sample))
         yield rank
@@ -328,7 +333,7 @@ def main(
     left, cut = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free, kinds, kind_of)
-    for s in (s for s in samples if s.host and s.cut):
+    for s in (s for s in samples if s.host and s.cut not in (None, MET)):
         coef = host[kind_of(s.view)].get("W_launch", [np.nan] * 3)
         price = np.dot(coef, fitting._host_x(s))
         left.append(f"{s.cut} | {_told(s, s.host['W_launch'], price)}")
@@ -349,6 +354,7 @@ def main(
 
     print(f"node: {json.dumps(node)}")
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
+    print(f"free steps left out: {sum(s.cut == MET for s in samples)} {MET}")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
     print("\n".join(left) if left[1:] else "left out: none")
     for name, vector in fitting._vectors(law):

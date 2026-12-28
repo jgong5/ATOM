@@ -312,7 +312,7 @@ named alone reads the earlier ones' there:
   of, for another text's tokens take another time each. It prints the term's error at each
   length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm tp1` under them into `OUT/compare`, and samples the
-  card beside its real serve into `OUT/card.json`;
+  card beside its real serve into `OUT/card.json`, and the host into `OUT/host.jsonl`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
   inside the steps both ran, different batches and time outside steps, for TTFT and for
   decode. It names each turn in which KFD stopped the card's queues.
@@ -320,6 +320,12 @@ named alone reads the earlier ones' there:
 No other process may use the card from the first stage to the last, and its PTL state,
 partitions and power cap must stay as they are: `OUT/record/node.json` and `OUT/card.json`
 state them for the two serves. `vllm_laws.sh` changes none of them.
+
+Every 50 ms the host's state is read beside the recorded serve, the tokenizer's calls and the real
+serve, at 3% of one CPU: how many CPUs are busy, and the clock and NUMA node of the CPU the engine
+core runs on, with its sibling thread's busy time. A reading of more than 30 busy CPUs is a burst.
+The host law leaves out each free step that met one, `record` warns where bursts take over 3% of the
+serve, and `split` prints the real serve's. The laws hold for the state they were recorded in.
 
 The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, which
 `mvp_env.sh` makes when it is absent. `MODEL`, `TRACES`, `DURATION_S`, `WAIT_S`,

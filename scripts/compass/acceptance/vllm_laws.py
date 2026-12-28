@@ -7,7 +7,8 @@ gpu GPUS: the rocm-smi index of HIP's GPU GPUS
 check GPUS HOST: refuses a card at another PTL state than the step law's on stdin,
     and warns where it is not the card the law was recorded on
 drive URL MODEL LOG: sends the server at URL the recording's load
-card GPU OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPU
+card GPU OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPU, and beside it, in
+    host.jsonl, the host's, for the engine core of the container it runs in
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer and vLLM's hash of a prompt's blocks take here, timed alone on the text
     aiperf makes cc-traces' prompts of
@@ -27,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from statistics import median
+from threading import get_native_id
 from types import SimpleNamespace
 
 from compass.cost import node
@@ -154,6 +156,7 @@ def card(index: str, out: str) -> None:
     [told], at = node._device(gpus), node._nodes(gpus)[gpus[0]]
     kfd = (node.KFD / f"topology/nodes/{at}/gpu_id").read_text().strip()
     told, clocks, stops, held = serve_record._card(told), [], [], {}
+    serve_record.watch_host(Path(out).with_name("host.jsonl"))
     try:
         while True:
             for proc in (node.KFD / "proc").glob("*"):
@@ -278,6 +281,7 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     from vllm.v1.request import Request
 
     from compass.cost import json_file
+    from compass.pricing.step import serve_record
     from compass.pricing.step import step_linear_fit as fitting
     from compass.pricing.step.tokenizer import fingerprint
 
@@ -291,6 +295,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
     pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
+    rows = path.parent.with_name("tokenizer_host.jsonl")
+    serve_record.watch_host(rows, pool.submit(get_native_id).result())
 
     def timed(call, given):
         began = time.perf_counter()
@@ -335,9 +341,12 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     term["decode_stream"] = {"fixed_s": median(streamed)}
     json_file.write_json(entry | {"tokenizer": term}, path)
     print(json.dumps(term))
+    print(f"the host beside them: {json.dumps(serve_record.host_state(rows))}")
 
 
 def split(sim: str, serve: str, laws: str, card: str) -> None:
+    from compass.pricing.step import serve_record
+
     runs = Path(sim), Path(serve)
     ours, theirs = map(turns, runs)
     asked = dict(zip(ours, simulated(runs[0], Path(laws))))
@@ -392,6 +401,9 @@ def split(sim: str, serve: str, laws: str, card: str) -> None:
     ends = max(t["from"] + t["ttft"] + t["decode"] for t in theirs.values())
     stops = [(at, ms) for at, ms in state.pop("stops") if began <= at <= ends + 1]
     print(f"the real serve's card: {json.dumps(state)}")
+    rows = Path(card).with_name("host.jsonl")
+    state = serve_record.host_state(rows, began, ends, "time")
+    print(f"the real serve's host: {json.dumps(state)}")
     for at, ms in stops:
         turn = max(k[1] for k, t in theirs.items() if t["from"] <= at)
         print(f"KFD stopped its queues {ms} ms in turn {turn}, whose steps hold it")
