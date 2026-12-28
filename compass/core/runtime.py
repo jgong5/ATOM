@@ -342,7 +342,8 @@ class LPRuntime:
         self.n_released = 0  # messages released so far (`next_event` under `stop_fn`)
         # A KV-polling engine's loop and KV models (`run.skip_dry_polls`), each
         # ``(until, skipped)``: the earliest instant a poll may find anything to
-        # do, were no message to come, and what the last poll passed would keep.
+        # do, were no message to come, and what the pass after a poll passed
+        # would have written.
         self.quiet: list = []
         self.poll_s = math.inf  # the loop's KV poll interval
         # `calls` after a KV poll whose wait ended at its own poll, nothing
@@ -687,10 +688,11 @@ class LPRuntime:
 
     def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
         """Wait from the KV poll at `poll` to the first poll past every `until`,
-        stepped as the loop steps them, each the last plus `poll_s`; then tell
-        each `skipped` the last poll the wait passed. Only from a pass that
-        followed a quiet poll (`dry_from`): one that took a message may leave
-        its idle drain work, which the next poll dispatches."""
+        stepped as the loop steps them, each the last plus `poll_s`; then call
+        each `skipped` with each poll the wait passed, in order: what the pass
+        after that poll would have written. Only from a pass that followed a
+        quiet poll (`dry_from`): one that took a message may leave its idle
+        drain work, which the next poll dispatches."""
         step, tick, n = self.poll_s, poll, self.n_released
         if self.dry_from == self.calls:
             until = min(u(self.now) for u, _ in self.quiet)
@@ -700,12 +702,11 @@ class LPRuntime:
             tick if t == poll else t, tick if t_daemon == poll else t_daemon
         )
         self.dry_from = self.calls if G == tick and n == self.n_released else None
-        last, p = None, poll
+        p = poll
         while p < tick and p < G < math.inf:
-            last, p = p, p + step
-        if last is not None:
             for _, skipped in self.quiet:
-                skipped(last)
+                skipped(p)
+            p += step
         return G
 
     def _next_stops(self, t: float, t_daemon: float) -> float:

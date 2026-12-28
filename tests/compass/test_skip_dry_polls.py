@@ -20,6 +20,8 @@ defends, each against every poll run:
 
 import itertools
 import math
+import queue
+from collections import deque
 from types import SimpleNamespace
 
 import pytest
@@ -43,14 +45,17 @@ from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from compass.core import runtime as clock
 from compass.core.clock import LpId
-from compass.core.runtime import LPRuntime
+from compass.core.runtime import LPRuntime, owner_poll
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.kv import stage_stream
 from compass.engines.atom.kv.mooncake_store import StoreShell
+from compass.engines.atom.kv.transfer import Wire
 
 with stubbed_aiter():
-    from atom.model_engine import engine_core
+    from atom.model_engine import async_proc, engine_core
+    from atom.model_engine.async_proc import AsyncIOProcManager
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as STEP
+    from atom.model_engine.pp_engine_core import PPEngineCoreProc
 
 _PAIRS = itertools.count()
 
@@ -321,3 +326,224 @@ def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):
     compass_run.skip_dry_polls(core)
 
     assert rt.quiet == [] and rt.poll_s == math.inf
+
+
+# --- a pipeline head holding requests (#6441) -----------------------------------
+
+#: The last stage's completion of the oldest batch in flight arrives then.
+DONE_AT = 0.0347
+
+
+def test_each_poll_passed_is_replayed_in_order(monkeypatch):
+    """What the pass after each passed poll would have written, in order."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    replayed = []
+    rt.poll_s, rt.quiet = STEP, [(lambda now: 0.0105, replayed.append)]
+
+    clock.idle(lambda: rt.now + STEP)  # no pass yet followed a quiet poll
+    clock.idle(lambda: rt.now + STEP)
+
+    polls, p = [], STEP + STEP
+    while p < 0.0105:
+        polls.append(p)
+        p += STEP
+    assert replayed == polls
+    assert rt.conn.asked[-1][1] == p, "the wait ends at the first poll past the instant"
+
+
+def _head(rt, max_inflight):
+    """A pipeline head (`PPEngineCoreProc`) holding a running request, two
+    middle-chunk batches in flight of `max_inflight`, its KV aggregation
+    ATOM's own over one worker whose replies are empty, and a KV model with
+    nothing to do. The token socket holds the oldest batch's completion once
+    a message is released: what each wait found (the pending aggregation's
+    start, the idle drain's next time, the batches in flight), when the
+    completion was taken, and each `schedule()` call."""
+    core, mgr = object.__new__(PPEngineCoreProc), object.__new__(AsyncIOProcManager)
+    log = SimpleNamespace(found=[], taken=[], scheduled=[], flushed=[])
+    mgr.label, mgr.proc_num, mgr.kv_outputs_queues = "pp0", 1, [queue.Queue()]
+    mgr.kv_output_aggregator = mgr._pending_kv_aggregation = None
+    mgr.rpc_broadcast_mq = SimpleNamespace(
+        enqueue=lambda msg: mgr.kv_outputs_queues[0].put(KVConnectorOutput())
+    )
+    mgr.call_func = lambda name, *args, wait_out=False: log.flushed.append(rt.now)
+    model = SimpleNamespace(
+        quiet_until=lambda now: math.inf,
+        skipped=lambda t: None,
+        has_pending_work=lambda: True,
+        is_offload=False,
+    )
+    core.scheduler = SimpleNamespace(
+        kv_connector=model,
+        waiting=[],
+        running=[_sequence([1, 2, 3, 4])],
+        engine_stats=SimpleNamespace(
+            throughput_enabled=False, throughput_log_interval_steps=0
+        ),
+        _update_from_kv_xfer_finished=lambda output: None,
+        _reconcile_stalled_deferred_saves=lambda: 0,
+        release_pp_inflight=lambda batch: None,
+        schedule=lambda: log.scheduled.append(rt.now),
+        take_rejected=list,
+    )
+
+    def recv_completion(timeout_ms=None):
+        token = SimpleNamespace(
+            settle=lambda: None, ready=lambda: rt.released[KV] and not log.taken
+        )
+        ready = owner_poll(rt, [token], timeout_ms)
+        if timeout_ms:
+            pending = mgr._pending_kv_aggregation
+            log.found.append(
+                (
+                    rt.now,
+                    pending.started_at,
+                    core._next_idle_kv_drain,
+                    len(core._in_flight),
+                )
+            )
+        if not ready:
+            return None
+        log.taken.append(rt.now)
+        return tuple(core._in_flight[0][0].req_ids), None
+
+    core.pp_transport = SimpleNamespace(
+        recv_completion=recv_completion, recv_kv_status=lambda timeout_ms=0: []
+    )
+    core._in_flight = deque(
+        (
+            SimpleNamespace(req_ids=[i], is_final_chunk=None, total_seqs_num_decode=0),
+            {},
+            False,
+        )
+        for i in range(2)
+    )
+    core.runner_mgr, core.is_head, core.pp_size = mgr, True, 4
+    core.pp_max_inflight, core.kv_transfer_enabled = max_inflight, True
+    core._dynamic_chunking_enabled = core._stages_push_load_terminals = False
+    core._defer_prefix_hash, core._pp_kv_aggregator = False, None
+    core._next_idle_kv_drain, core.output_queue = 0.0, queue.Queue()
+    core._is_engine_held = lambda: False
+    core.utility_handler = SimpleNamespace(push_metrics=lambda: None)
+    return core, log
+
+
+def _head_passes(monkeypatch, max_inflight, skip_head_polls, end=0.05):
+    """A pipeline head's loop (`PPEngineCoreProc._head_busy_loop`): the metrics
+    push off the poll grid, the idle point, `_pp_head_step`; #6213's skip
+    installed with the key or without it, or not at all (`skip_head_polls`
+    None); what `_head` logs, and the waits asked of the authority."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants((KV, 0, DONE_AT)))
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    monkeypatch.setattr(engine_core, "monotonic", lambda: rt.now)
+    monkeypatch.setattr(async_proc, "time", SimpleNamespace(monotonic=lambda: rt.now))
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "0.0105")
+    core, log = _head(rt, max_inflight)
+    if skip_head_polls is not None:
+        compass_run.skip_dry_polls(core, skip_head_polls)
+    rt.advance_to(0.0)  # the pass before launched: it made a clock call
+    next_push = 0.0
+    while rt.now < end:
+        if rt.now >= next_push:
+            next_push = rt.now + 0.0105
+            core.utility_handler.push_metrics()
+        clock.idle(core._idle_deadline, next_push)
+        PPEngineCoreProc._pp_head_step(core)
+    log.asked = [r[:4] for r in rt.conn.asked]
+    return log
+
+
+def test_a_parked_head_takes_its_completion_where_every_poll_would(monkeypatch):
+    every = _head_passes(monkeypatch, 2, skip_head_polls=False)
+    passed = _head_passes(monkeypatch, 2, skip_head_polls=True)
+
+    assert passed.taken == every.taken == [DONE_AT]
+    assert passed.scheduled == every.scheduled, "a pass that schedules was passed"
+    assert set(passed.found) <= set(every.found), "a wait found another state"
+    assert [f for f in every.found if f[0] >= DONE_AT] == [
+        f for f in passed.found if f[0] >= DONE_AT
+    ], "a poll passed once a slot was free"
+    parked = [r for r in every.asked if r[3] <= DONE_AT]
+    assert len([r for r in passed.asked if r[3] <= DONE_AT]) < len(parked) / 4
+
+
+def test_a_head_with_a_free_slot_keeps_every_poll(monkeypatch):
+    every = _head_passes(monkeypatch, 3, skip_head_polls=False)
+    passed = _head_passes(monkeypatch, 3, skip_head_polls=True)
+
+    assert passed.asked == every.asked
+    assert passed.found == every.found and passed.scheduled == every.scheduled
+
+
+def test_without_the_key_a_parked_head_keeps_every_poll(monkeypatch):
+    unskipped = _head_passes(monkeypatch, 2, skip_head_polls=None)
+    off = _head_passes(monkeypatch, 2, skip_head_polls=False)
+
+    assert off.asked == unskipped.asked and off.found == unskipped.found
+
+
+def _shell(now):
+    """A head's Store shell on the stage stream, `now` its clock: two stages'
+    timelines and, under ``COMPASS_STORE_GET_NIC``, its wires, each holding a
+    second of history every few milliseconds up to 600 s and more back."""
+    copies = stage_stream.StreamCopies(
+        [{"load": 1, "save": 1}],
+        [stage_stream.StageTimeline()],
+        {"load": 0.0, "save": 0.0},
+    )
+    shell = object.__new__(StoreShell)
+    timelines, wires = [stage_stream.StageTimeline() for _ in range(2)], []
+    for k in range(400):
+        t = k * 0.0001
+        for timeline in timelines:
+            timeline.add(t, t + 0.0001, t + 0.0001, t + 0.0002)
+    for _ in range(3):
+        wire = Wire()
+        for k in range(400):
+            wire.add(540.0 + k * 0.0017, 540.0 + k * 0.0017 + 0.002)
+        wires.append(wire)
+    shell.__dict__.update(
+        _stage=copies,
+        _held=KVConnectorOutput(),  # a report aggregated empty
+        _offered=[],
+        _ranks=[],
+        _inner=SimpleNamespace(process_completions=lambda output: output),
+        counts={"late_notes": 0},
+        _rt=SimpleNamespace(read_clock=lambda: now[0]),
+        _timelines=[stage_stream.StageTimeline(), *timelines],
+        _get_nic=object(),
+        _pd_done=[wires[0]],
+        _win=[(wires[1], wires[2])],
+    )
+    return shell
+
+
+def _plain(shell):
+    lines = [vars(t) for t in shell._timelines]
+    wires = [vars(w) for w in (*shell._pd_done, *shell._win[0])]
+    return shell._decided, shell._held, lines, wires
+
+
+def test_a_passed_poll_keeps_what_the_store_s_poll_there_would(monkeypatch):
+    monkeypatch.setattr(stage_stream, "_READ", None)
+    monkeypatch.setattr(stage_stream, "_NOTES", deque())
+    now = [600.0]
+    polled, passed = _shell(now), _shell(now)
+    polls = [600.0 + k * STEP for k in range(1, 40)]
+    assert passed.quiet_until(polls[0]) == math.inf
+
+    for q in polls:
+        now[0] = q
+        polled.process_completions(KVConnectorOutput())
+        passed.skipped(q)
+
+    assert _plain(passed) == _plain(polled)
+    assert (
+        polled._held is None
+        and polled._decided == polls[-1] - stage_stream.NOTE_MARGIN_S
+    )
+    assert polled._pd_done[0].ver >= 400 + len(polls), "each poll counts a forget"
+    assert len(polled._timelines[1]._l0) < 400, "the polls forgot history"

@@ -1572,9 +1572,20 @@ class StoreShell:
                 if not held:
                     self._stage_pending.pop(note.seq, None)
         self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
+        self._decide_and_forget(now)
+        done = self._stage.done()
+        if self.__dict__.get("_past_get"):
+            done = self._replied(done, lambda copy: copy.extra)
+        for copy in done:
+            self._stage_finish(copy)
+
+    def _decide_and_forget(self, now: float) -> None:
+        """What a look at `now` keeps of the stage stream past its copies: where
+        it decided steps up to, for a late note's count, and the histories no
+        later step reads."""
         if "late_notes" in self.counts:
             self._decided = now - stage_stream.NOTE_MARGIN_S
-        for timeline in self._timelines:
+        for timeline in self.__dict__.get("_timelines", ()):
             timeline.forget_before(now - 600.0)
         if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: a minute back is plenty
             for w in self._pd_done:
@@ -1582,11 +1593,6 @@ class StoreShell:
             for gets, puts in self._win:
                 gets.forget_before(now - 60.0)
                 puts.forget_before(now - 60.0)
-        done = self._stage.done()
-        if self.__dict__.get("_past_get"):
-            done = self._replied(done, lambda copy: copy.extra)
-        for copy in done:
-            self._stage_finish(copy)
 
     def _stage_finish(self, copy) -> None:
         """Run `copy` as its rank's worker runs it at its end: a save's put
@@ -2083,10 +2089,13 @@ class StoreShell:
         return stage._events[0][0] if stage._events else math.inf
 
     def skipped(self, t: float) -> None:
-        """A KV poll passed at `t`: where it would have decided steps up to,
-        for a late note's count; it decided none."""
-        if "late_notes" in self.__dict__.get("counts", ()):  # an inert shell has none
-            self._decided = t - stage_stream.NOTE_MARGIN_S
+        """A KV poll passed at `t`: what its look at the stage stream would have
+        kept (`_decide_and_forget`), with no copy run or rank reporting, so
+        nothing held back; it decided no step."""
+        if self.__dict__.get("_inert") or self.__dict__.get("_stage") is None:
+            return  # a later stage's, or no stage stream: no poll is passed
+        self._decide_and_forget(t)
+        self._held = None
 
     def offload_statistics(self) -> dict:
         """ATOM's counters, rank 0's priced copies, the shell's counts, and

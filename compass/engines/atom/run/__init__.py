@@ -171,6 +171,10 @@ the sends are the same),
 ``rare_full_gc`` (optional, ``false``, the default, or ``true``: every
 process of the run, aiperf's in ``compass_harness`` included, raises CPython's
 generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
+``skip_head_polls`` (optional, ``false``, the default, or ``true``: a
+pipeline head holding requests passes its KV polls while its pipeline is full,
+each pass's writes kept as running it would, `skip_dry_polls`; the schedule and
+the sends are the same),
 ``host_additive`` (optional, ``false``, the default, or ``true``, which a
 pipeline stage and a ``replay`` refuse: each forward's device starts no
 earlier than its launch's end and its exit waits for its device end, so it
@@ -443,6 +447,7 @@ from compass.core.runfile import (
     IDS_BY_REF,
     RARE_FULL_GC,
     SELECT_SERVE,
+    SKIP_HEAD_POLLS,
     WORKER_ORDER,
 )
 from compass.core.runfile import configuration as run_configuration
@@ -1109,6 +1114,8 @@ def spec() -> dict | None:
         raise ValueError(
             f"{path}: {DECODE_IDLE_FLOOR} is {floor!r}; it is true or false"
         )
+    if type(polls := run.get(SKIP_HEAD_POLLS, False)) is not bool:
+        raise ValueError(f"{path}: {SKIP_HEAD_POLLS} is {polls!r}; it is true or false")
     if "lmcache" in run:
         from atom.utils import envs
 
@@ -5282,7 +5289,7 @@ def idle_floor_owed(engine_core):
     return owed
 
 
-def skip_dry_polls(engine_core) -> None:
+def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     """Let a simulated engine's KV polls that can find nothing pass
     (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
     head's throughput window and save reconcile, and at every poll while it
@@ -5290,7 +5297,15 @@ def skip_dry_polls(engine_core) -> None:
     or is held, and after a pass whose KV poll reported anything, which may
     leave its idle drain work; a poll passed keeps the drain's next time. Not
     where a KV model cannot say when, on a DP member, or with a quiet channel
-    in, whose messages wait for a look."""
+    in, whose messages wait for a look.
+
+    With `head_polls` (the run file's `SKIP_HEAD_POLLS`), a pipeline head
+    whose pipeline is full passes its polls while it holds requests too: such
+    a pass schedules nothing (`PPEngineCoreProc._pp_head_step`) and runs no
+    idle drain, and only a completion, a message, frees a slot. Each pass
+    starts the next KV aggregation at its clock (`call_func_with_aggregation`),
+    which a passed poll keeps; it keeps the drain's next time only where the
+    passes were idle ones."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -5329,16 +5344,27 @@ def skip_dry_polls(engine_core) -> None:
     abandon = getattr(scheduler, "_save_abandon_timeout_s", lambda: 0.0)
     loading = getattr(scheduler, "_still_loading", lambda seq: False)
     reconciles = head and abandon() > 0
+    parks = head_polls and head and getattr(engine_core, "pp_size", 1) > 1
+    mgr, passing = getattr(engine_core, "runner_mgr", None), [False]  # parked passes
+
+    def parked() -> bool:
+        return parks and len(engine_core._in_flight) >= engine_core.pp_max_inflight
 
     def until(now: float) -> float:
         if reported:
             reported.clear()
             return now
+        passing[0] = parked()
         if (
             not pushed
-            or scheduler.running
-            or not all(map(loading, scheduler.waiting))
-            or getattr(engine_core, "_in_flight", None)
+            or (
+                not passing[0]
+                and (
+                    scheduler.running
+                    or not all(map(loading, scheduler.waiting))
+                    or getattr(engine_core, "_in_flight", None)
+                )
+            )
             or engine_core._is_engine_held()
             or getattr(engine_core, "_dynamic_chunking_enabled", False)
             or (bm is not None and bm.has_pending_state_store_pins())
@@ -5354,7 +5380,12 @@ def skip_dry_polls(engine_core) -> None:
         return u
 
     def skipped(t: float) -> None:
-        engine_core._next_idle_kv_drain = t + step
+        if parks:  # the aggregation the pass would have started
+            pending = getattr(mgr, "_pending_kv_aggregation", None)
+            if pending is not None:
+                pending.started_at = t
+        if not passing[0]:
+            engine_core._next_idle_kv_drain = t + step
 
     rt.poll_s = step
     rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
@@ -5416,7 +5447,7 @@ def engine_loop(engine_core):
             _stamp_arrivals(engine_core)
         if run is not None:
             _end_steps_at_a_stop(engine_core)
-            skip_dry_polls(engine_core)
+            skip_dry_polls(engine_core, run.get(SKIP_HEAD_POLLS) is True)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)
