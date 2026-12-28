@@ -13,16 +13,10 @@
 #   stamped    the same serve recorded, no step held; not a compared one
 #   split      its gap, by the law the seconds are of
 #
-# Runs on the docker host of the card's node, whose /opt/rocm it mounts. Takes
-# mvp_compare.sh's MODEL, TRACES, DURATION_S, WAIT_S, SIM, MVP_CONTAINER and MVP_RUN_ARGS,
-# and: GPUS, the one card, as HIP_VISIBLE_DEVICES, which no other process may use from the
-# first stage to the last; and OUT, which holds operators.json, of
-# `python -m compass.engines.sglang.operators` on that card, and gets what a later stage
-# reads: record, laws (mvp_compare.sh's LAWS), compare (its OUT), stamped, card.json,
-# host.jsonl, tokenizer_host.jsonl and each stage's log. The recorded serves and the fit
-# run in <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted;
-# mvp_compare.sh takes compass out of the container of its real serve, which mounts OUT too.
-# Prints SGLANG_LAWS_RC=<rc> and exits with <rc>, mvp_compare.sh's 3 past its bar.
+# Runs where vllm_laws.sh does, with its inputs, containers and exit code, and mvp_compare.sh's
+# SIM. OUT must hold operators.json, of `python -m compass.engines.sglang.operators` on the
+# card GPUS names, and gets what a later stage reads: record, laws, compare, stamped, card.json,
+# host.jsonl, tokenizer_host.jsonl and each stage's log. Prints SGLANG_LAWS_RC=<rc>.
 set -euo pipefail
 
 trap 'rc=$?; echo "SGLANG_LAWS_RC=$rc"; exit $rc' EXIT
