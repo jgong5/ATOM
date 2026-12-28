@@ -108,7 +108,6 @@ vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot pars
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
 switch kernels, and each variable HIP or HSA reads that is not as vLLM's ROCm image has it,
 as `HIP_LAUNCH_BLOCKING=1`, but for those `IDLE_ENV` of `compass/engines/__init__.py` lists.
-The refusal says what to set each to.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
