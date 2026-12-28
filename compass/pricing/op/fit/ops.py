@@ -30,8 +30,8 @@ one answer. A prefill leaf's signature is read first by `prefill_leaf`, so a
 leaf whose sizes DeepSeek-V4's sparse prefill derives from T is one family
 over its token counts: a size equal to T or one more, and a size a fixed
 multiple of T, two or more, where a quarter or more of the skeleton's points
-hold one there (`_times_at`), as a ``[1, T, n]`` tensor's stride, an index
-buffer of 128 T or a flat buffer of T rows' bytes do.
+hold that multiple there (`_times_at`), as a ``[1, T, n]`` tensor's stride, an
+index buffer of 128 T or a flat buffer of T rows' bytes do.
 
 A point at a shape stating the rows its DP group's MoE gathers, ``G``, is
 keyed by G only where its leaf holds them (`holds_g`): those points are
@@ -115,6 +115,7 @@ import itertools
 import json
 import re
 import statistics
+from collections import Counter
 from pathlib import Path
 
 from compass.cost.artifacts import ArtifactStore, Key, Kind
@@ -136,7 +137,7 @@ MASK = "#"
 #: What a prefill leaf's integer equal to its token count, or one more, reads as.
 TOKENS = ("T", "T+1")
 #: The share of a prefill skeleton's points, run at one B with T two or more,
-#: that must hold a multiple of T at a position for it to read as one, and of
+#: that must hold a multiple of T at a position for it to read as that one, and of
 #: its points that may hold a count they state there, B or G, for it not to
 #: (`_times_at`): one instance of a leaf may size a buffer from T beside
 #: another's fixed buffer in one skeleton, and G is a multiple of T wherever
@@ -207,10 +208,11 @@ def prefill_leaf(leaf: dict, tokens: int, at=None, times=()) -> tuple[dict, set]
     aten operator's) masked, as ATOM's runner sizes it from the batch, its value
     a mark; then each integer equal to `tokens` or one more, or with `at` each at
     a position it holds (`_tokens_at`), read as `TOKENS` says, marked "T"; and
-    each at a position `times` holds (`_times_at`) that is `tokens` times k, k two
-    or more, read as "<k>T", marked "T"."""
+    each at a position `times` holds (`_times_at`, ``[position, multiples]``)
+    that is `tokens` times one of its multiples k, read as "<k>T", marked "T"."""
     # ponytail: the plan reads every int equal to T or T + 1 so, a stride of 1 at T = 1
     marks, kernel = set(), not leaf.get("op", "").startswith("aten.")
+    times = {i: set(ks) for i, ks in times}
 
     def sized(x, inside=False):
         if isinstance(x, list):
@@ -224,7 +226,7 @@ def prefill_leaf(leaf: dict, tokens: int, at=None, times=()) -> tuple[dict, set]
         return x
 
     def read(i, v):
-        if i in times and tokens and v >= 2 * tokens and v % tokens == 0:
+        if tokens and v % tokens == 0 and v // tokens in times.get(i, ()):
             marks.add("T")
             return f"{v // tokens}T"
         if v - tokens not in (0, 1) or at is not None and i not in at:
@@ -274,29 +276,32 @@ def _tokens_at(members) -> list[int]:
     ]
 
 
-def _times_at(members) -> list[int]:
+def _times_at(members) -> list[list]:
     """The positions `prefill_leaf` reads as a multiple of T in a prefill
-    skeleton's points: those whose values differ between shapes and are a
-    multiple of T, two or more, at `TIMES_SHARE` or more of its points that
-    ran their leaf at one B with T two or more, and hold a count they state,
-    B or G or one more, at fewer than `TIMES_SHARE` of its points: that
-    count's. Each point reads such a position where it holds a multiple, so an
-    instance whose buffer there is fixed keeps its integer, and one read as T
-    too (`_tokens_at`, which one point makes: a fixed 128 x 256 entries at
-    T = 32768) reads as T where it holds T."""
+    skeleton's points, each ``[position, multiples]``: those whose values
+    differ between shapes and hold a count the points state, B or G or one
+    more, at fewer than `TIMES_SHARE` of its points: that count's; with the
+    multiples k, two or more, each held as k T by `TIMES_SHARE` or more of its
+    points that ran their leaf at one B with T two or more. Each point reads
+    such a position where it holds one of those multiples, so an instance
+    whose buffer there is fixed keeps its integer, also where it happens to be
+    another multiple of its T, and one read as T too (`_tokens_at`, which one
+    point makes: a fixed 128 x 256 entries at T = 32768) reads as T where it
+    holds T."""
     each, held = _point_ints(members)
     out = []
     for i in range(len(each[0][0])):
         if not _moving(held, i):
             continue
         at = [(v[i], t) for v, t, ns in each if len(ns) == 1 and t >= 2]
-        hits = sum(x >= 2 * t and x % t == 0 for x, t in at)
+        ks = Counter(x // t for x, t in at if x >= 2 * t and x % t == 0)
         counted = sum(
             any(v[i] - c in (0, 1) for n in ns for k, c in n.items() if k != "T")
             for v, _, ns in each
         )
-        if at and hits >= TIMES_SHARE * len(at) and counted < TIMES_SHARE * len(each):
-            out.append(i)
+        held_ks = sorted(k for k, n in ks.items() if n >= TIMES_SHARE * len(at))
+        if at and held_ks and counted < TIMES_SHARE * len(each):
+            out.append([i, held_ks])
     return out
 
 

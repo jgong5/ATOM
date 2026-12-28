@@ -495,6 +495,19 @@ def test_a_fixed_pass_equal_to_t_at_one_point_leaves_the_multiples_of_t():
     assert fixed.seconds == pytest.approx(5e4 * 1e-9)
 
 
+def test_a_fixed_pass_another_multiple_of_t_at_the_asked_t_keeps_its_family():
+    # the fixed 200-row pass's stride, 800, is 2 T at T = 400, a multiple no
+    # point of the mix holds: it keeps its integer, and its family prices it
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=200) for tk in (256, 512, 1024)]
+    params = ops.fit(points)
+    at = ("prefill", 400, 1, None, 0, 0)
+
+    fixed = ops.PriceList(params).price((_mhc(400, rows=200), at, 0))
+
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
 def test_a_count_a_multiple_of_t_at_few_points_still_names_its_family():
     # a count beside the mix that is 2 T at one point in five, as G is where
     # both DP ranks run T tokens: the bar keeps it a count
