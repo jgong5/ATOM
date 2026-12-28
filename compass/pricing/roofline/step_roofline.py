@@ -16,7 +16,7 @@ Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `BatchView.graph_rows` rows of the decode rows' query length or
 `BatchView.graph_tokens` where the step prefills, or at the real rows when
 built with `padded=False` (the run file's ``padding: none``).
-Attention and a recurrence run over the real rows, a pad row holding no
+Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
 them) and on every row of a decode, a graph's pad rows too, which the runner

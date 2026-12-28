@@ -1111,7 +1111,8 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     worker = runner.Worker(
         enable_overlap=False, tokenizer=tokenizer, model_config=config
     )
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4], compiled={}, pads=True)
+    model = NS(rt=rt, backend=backend, graphs=[4], compiled={}, pads=False)
+    worker.model_runner = model
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
         forward_mode=NS(is_decode=lambda: True),
@@ -1126,7 +1127,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
         assert advanced == [2.25]
-        assert viewed == [project.batch_view(batch, [4])]
+        assert viewed == [project.batch_view(batch, [4], False)]
         assert viewed[0].logprobs.top == 2
     else:
         assert advanced == viewed == []

@@ -33,6 +33,11 @@ branch (a file that is not Python, outside the package, or deleted) stops the
 script before a container starts, naming the file. Without the branch the
 engine is the image's own.
 
+SGLang's container sets `SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=python`, so every
+start in it keeps the prefix cache in Python. SGLang's default is Rust, and in this
+image a start gives that toolchain's download 10 s, then serves from Python. A later
+start that finds it half installed can fail.
+
 A container of that name already present is refused; remove it yourself to
 start again. `MVP_RUN_ARGS`, a word list, is added to its `docker run`
 (`mvp_compare.sh` passes the GPUs there).
