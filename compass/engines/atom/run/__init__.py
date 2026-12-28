@@ -172,9 +172,9 @@ the sends are the same),
 process of the run, aiperf's in ``compass_harness`` included, raises CPython's
 generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
 ``skip_head_polls`` (optional, ``false``, the default, or ``true``: a
-pipeline head holding requests passes its KV polls while its pipeline is full,
-each pass's writes kept as running it would, `skip_dry_polls`; the schedule and
-the sends are the same),
+pipeline head holding requests passes its KV polls while its passes can act on
+nothing until a message, each pass's writes kept as running it would,
+`skip_dry_polls`; the schedule and the sends are the same),
 ``host_additive`` (optional, ``false``, the default, or ``true``, which a
 pipeline stage and a ``replay`` refuse: each forward's device starts no
 earlier than its launch's end and its exit waits for its device end, so it
