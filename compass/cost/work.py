@@ -497,7 +497,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "latent_attention":
         return _upcast(m, view, _latent_attention(m, view))
     if m.kind == "mla_attention":
-        return _mla_attention(m, view)
+        return _mla_attention(m, view) + Work(launches=_mla_launches(m, view))
     if m.kind == "mla_up":
         return _mla_up(m, view, tokens - sum_tokens(view.prefill))
     if m.kind == "lm_head":
@@ -696,6 +696,27 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     return work
 
 
+def _mla_launches(m: Module, view: BatchView) -> int:
+    """The fewest kernels ATOM launches a step for MLA's attention, past the first."""
+    split, rows = m.ranks > 1, view.prefill
+    launches = (2 + split if view.decode else 0) - 1  # reduce, DCP merge (a2a takes 2)
+    if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
+        if split and not _kv_transport(m, rows):
+            # Attention, its empty rows' mask, and the merge's one or packed two.
+            return launches + 3 + (not m.dims[8] or sum_tokens(rows) <= m.dims[8])
+        return launches + 1 + (m.fmt != ACT) + split  # a bf16 row needs no reduce
+    if not rows:
+        return launches
+    new, held, fp8 = sum_tokens(rows), sum_context(rows), m.act != ACT
+    chunks = _chunked(m.chunk, held - new, m.ranks)
+    values = (new if chunks else held) * m.dims[0] * max(sum(m.dims[3:5]), m.dims[5])
+    # The cache write, the attention, and K's join, which a one-pass gather does
+    # itself, or fp8's quantization, in two past 8192 values.
+    launches += 2 + (1 + (values > 8192) if fp8 else chunks > 0 or held == new)
+    # A chunk's attention and merge, its quantization, its read of the cache.
+    return launches + chunks * (2 + 2 * (fp8 and m.kv_out == ACT) + split)
+
+
 def _fp8_bytes(m: Module, new: int, held: int) -> float:
     """The bytes an `mla_attention`'s fp8 prefill moves for `new` new tokens
     over `held` context tokens, the new among them, as
@@ -719,13 +740,15 @@ def _fp8_bytes(m: Module, new: int, held: int) -> float:
     return moved + (new * heads * qk + read) * bf16 + (new * heads * qk + kv) * low
 
 
-def _chunked(chunk: int, cached: int, dcp: int) -> bool:
-    """Whether a prefill with `cached` cached tokens takes MLA's chunked
+def _chunked(chunk: int, cached: int, dcp: int) -> int:
+    """The chunks a prefill with `cached` cached tokens takes in MLA's chunked
     context path, which gathers those alone: past `chunk` of them, or under a
-    decode context-parallel group of `dcp` ranks any
+    decode context-parallel group of `dcp` ranks any, one at least
     (`_build_mla_chunk_meta_dcp`); else the one-pass path gathers the whole
     context."""
-    return bool(cached) and (dcp > 1 or 0 < chunk < cached)
+    if dcp > 1:
+        return int(cached > 0)
+    return -(-cached // chunk) if 0 < chunk < cached else 0
 
 
 def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
@@ -1010,7 +1033,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
         out = m.kv_out if chunked else ACT
         moved = gemm(gathered, width, latent, m.kv, m.fmt, out).bytes
-        work += Work({rate: 2 * gathered * width * latent}, moved)
+        work += Work({rate: 2 * gathered * width * latent}, moved, launches=chunked)
     return work
 
 
@@ -1019,6 +1042,7 @@ def _absorbed(rows: int, into: int, out: int, nope: int, v: int, latent: int):
     one weight a head: each query's no-rope part into the latent width at
     `into` heads, the latent output out to the value width at `out`."""
     work = grouped_gemm(rows * into, latent, nope, into, "fp8", "fp8")
+    work += Work(launches=1)
     return work + grouped_gemm(rows * out, v, latent, out, "fp8", "fp8")
 
 

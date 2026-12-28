@@ -19,6 +19,7 @@ from unittest import mock
 
 import pytest
 import zmq
+from test_vllm_plugin_ranks import _Rt
 
 from compass.core import clock_transport, loop, runfile
 from compass.core import runtime as clock
@@ -251,3 +252,37 @@ def test_an_engine_core_charges_the_run_files_host_laws(vllm, monkeypatch, fitte
     core.input_queue, core.model_executor = queue.Queue(), None
     assert core.run_busy_loop() == "ran"
     assert charge.call_args.args[-1] == ("its" if fitted else None)
+
+
+@pytest.mark.parametrize(
+    "priced, caching", [(True, True), (True, False), (False, True)]
+)
+def test_an_engine_core_finds_a_request_once_its_prompt_is_hashed(
+    vllm, monkeypatch, priced, caching
+):
+    cls, rt = vllm.core.EngineCoreProc, _Rt()
+    monkeypatch.setattr(cls, "run_busy_loop", lambda self: None)
+    monkeypatch.setattr(plugin, "_charge", mock.Mock())
+    rate = {"fixed_s": 1.0, "tokens_per_s": 100}
+    term = {"block_hash": rate} if priced else {"encode": rate}
+    runfile.spec()["host"] = {"tokenizer": term}
+    _as_engine_core(monkeypatch, 0)
+    core = object.__new__(cls)
+    core.input_queue, core.model_executor = queue.Queue(), None
+    core.request_block_hasher = mock.Mock() if caching else None
+    core.run_busy_loop()
+    monkeypatch.setattr(clock, "_installed", rt)
+    rt.calls = rt.idle_calls = 0
+    rt.next_event, rt.notify = lambda t, _: rt.advance_to(t), mock.Mock()
+    rt.in_run, waiting = True, core.input_queue
+    add, abort = NS(name="ADD"), (NS(name="ABORT"), ["a"])
+    for tokens in (200, 100):  # hashed at 3 s, then at 5 s
+        waiting.put_nowait((add, (NS(num_prompt_tokens=tokens), 0)))
+    waiting.put_nowait(abort)
+    rt.now = 2.0  # a step ends, which the hashes ran beside
+    assert waiting.empty() is (priced and caching)
+    found = []
+    for _ in range(3):
+        waiting.get()
+        found.append(rt.now)
+    assert found == ([3.0, 5.0, 5.0] if priced and caching else [2.0] * 3)

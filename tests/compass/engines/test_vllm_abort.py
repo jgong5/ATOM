@@ -123,6 +123,17 @@ def abort_a_running_one(engine, out, id_field, abort, flags):
         (0.05, *completion("second", "Pack my box with five dozen liquor jugs now. ")),
         (0.3, *abort),
     ]
+    first, *_ = answers(engine, out, requests, flags)
+    rows = [r.split() for r in (out / "step_table.txt").read_text().splitlines()]
+    steps = [(float(row[1]), float(row[2])) for row in rows if row[3:4] == ["TAR"]]
+    # The second's prompt is the longer, so its prefill is the longest step.
+    return first, max(steps, key=lambda step: step[1] - step[0])[0]
+
+
+def answers(engine, out, requests, flags):
+    """What `_ask` returns for each of `requests`, asked of a server of `engine`
+    started with `flags` under the run `out/run.json`, whose log is `out/log`."""
+    model, path = os.environ["COMPASS_TEST_QWEN3_8B"], out / "run.json"
     with ThreadPoolExecutor() as pool, held_ports(2) as (clock, port):
         endpoint = f"tcp://127.0.0.1:{clock}"
         run = json.loads(path.read_text()) | {"clock_endpoint": endpoint}
@@ -150,10 +161,7 @@ def abort_a_running_one(engine, out, id_field, abort, flags):
             traffic = pool.submit(_drive, run, url, requests, pool, asked)
             _until(ended, log)
             assert [p.wait(60) for p in (clock, server)] == [0, 0]
-    rows = [r.split() for r in (out / "step_table.txt").read_text().splitlines()]
-    steps = [(float(row[1]), float(row[2])) for row in rows if row[3:4] == ["TAR"]]
-    # The second's prompt is the longer, so its prefill is the longest step.
-    return asked[0].result(), max(steps, key=lambda step: step[1] - step[0])[0]
+    return [done.result() for done in asked]
 
 
 def test_an_abort_ends_a_running_completion_and_frees_its_memory(tmp_path):
