@@ -49,6 +49,7 @@ HEADS, KV_HEADS, SIZE = 32, 8, 128
 PASSES = {"prompts": 15, "decodes": 9}
 #: What of the key the launches below are for: one card, bfloat16 and AITER's kernels.
 TIMED = {
+    "device": "cuda",
     "dtype": "auto",
     "kv_cache_dtype": "auto",
     "quantization": None,
@@ -675,8 +676,10 @@ def main(argv=None) -> None:
     server.resolve_once()
     resolved = resolved_view(server)
     key = laws.key(server, resolved, envs, args.image)
-    if other := differ({n: v for n, v in key.items() if n not in FREE}, TIMED):
-        p.error(f"not what is timed: {({n: key.get(n) for n in other})}")
+    # The key holds the device only where `--device` states it.
+    asked = {"device": "cuda"} | {n: v for n, v in key.items() if n not in FREE}
+    if other := differ(asked, TIMED):
+        p.error(f"not what is timed: {({n: asked.get(n) for n in other})}")
     if not resolved.context_length:
         p.error("name the server's --context-length")
     backend = object.__new__(AiterAttnBackend)  # what its partitions follow

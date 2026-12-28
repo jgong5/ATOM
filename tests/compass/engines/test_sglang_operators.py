@@ -31,6 +31,7 @@ KEY = {
     "context_length": 262144,
     "decode_attention_backend": None,
     "decode_graphs": [1, 2, 4, 8, 12, 16],
+    "device": "cuda",
     "disable_cuda_graph_padding": False,
     "disaggregation_mode": "null",
     "disaggregation_transfer_backend": "mooncake",
@@ -267,6 +268,7 @@ def test_kernels_are_kept_apart_by_the_image_that_built_them(command, tmp_path):
 @pytest.mark.parametrize(
     "name, value",
     [
+        ("device", "cpu"),
         ("dtype", "float32"),
         ("kv_cache_dtype", "fp8_e4m3"),
         ("quantization", "fp8"),
@@ -310,6 +312,11 @@ def test_a_command_that_cannot_end_is_refused_before_the_card(
     with pytest.raises(SystemExit):
         command.main(*flags, **config)
     assert told in capsys.readouterr().err
+
+
+def test_a_server_whose_flags_name_no_device_is_timed(command):
+    del command.key["device"]
+    assert command.main()["operators"]
 
 
 def test_every_launch_is_behind_the_kernel_that_only_reads(command):
