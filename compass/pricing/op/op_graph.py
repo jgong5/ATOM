@@ -39,7 +39,9 @@ tokens: its target reads the graph at the bucket, its rows, G at its
 default, beside its own, and takes from its own each leaf of an eager region
 (`EAGER`) and each leaf the two hold alike (`_merged`), priced at the step's
 own bound, the rest from the bucket's, priced at the bucket's bound, which
-states the group's real gathered rows; such a step is priced whole.
+states the group's real gathered rows; such a step is priced whole, and
+refused, naming them, where an eager leaf of either graph pairs with none of
+the other's.
 A block drafter (`block`) runs its draft-KV pass between its target's forward
 and the sampling on a step that samples: that step also reads the pass's
 graph, `graph(..., draft=KV)`, at the target's shape, and prices it among the
@@ -728,8 +730,6 @@ class OpGraphBackend(CostBackend):
         # two graphs' ids, the region they make.
         self._own: tuple = ((), None)
         self._merges: dict[tuple, tuple] = {}
-        # The part `_whole` prices (`PREFIXES`), which `_own` holds for alone.
-        self._part = 0
         self.resolver = price_list and Resolver([price_list, _Roofline(self)])
 
     @property
@@ -770,7 +770,10 @@ class OpGraphBackend(CostBackend):
         bucket = region is not None and replayed_bucket(batch_view)
         if bucket:  # its recorded part the bucket's graph's, its eager part its own's
             at, padded = self._region(batch_view, bucket=bucket)
-            region, mine = self._merge(padded, region)
+            region, mine, unpaired = self._merge(padded, region)
+            if unpaired:
+                why = f"its bucket's graph pairs no eager leaf of its own: {unpaired}"
+                raise CostRefused(batch_view, [Refusal(SOURCE, why)])
             self._own = (mine, self.resolver and self._bound(batch_view))
         graph = (at, id(region), drafted_at, id(drafted), id(kv))
         # A graph's first step keeps only the graphs, whose ids `graph` names,
@@ -876,7 +879,6 @@ class OpGraphBackend(CostBackend):
         priced, refused = [], []
         for part, region in enumerate(held):
             if region:
-                self._part = part
                 got = self._priced(region, view, refused, bounds[part])
                 priced += (
                     [(PREFIXES[part] + p[0], *p[1:]) for p in got] if part else got
@@ -895,17 +897,26 @@ class OpGraphBackend(CostBackend):
         """`reads`, as the one object of its value the backend holds."""
         return self._interned.setdefault(reads, reads)
 
-    def _merge(self, padded: dict, own: dict) -> tuple[dict, frozenset]:
+    def _merge(self, padded: dict, own: dict) -> tuple[dict, frozenset, list]:
         """`_merged` of the bucket's region `padded` and the step's own `own`,
-        and its own leaves' ids, kept by the two."""
+        its own leaves' ids, and the eager leaves' ops (`EAGER`) it left the
+        bucket's or dropped of `own`, unpaired; kept by the two."""
         key = id(padded), id(own)
         if (got := self._merges.get(key)) is None:
             if len(self._merges) >= VIEWED:
                 self._merges.clear()
             mine: set = set()
             region = _merged(padded, own, mine)
-            got = self._merges[key] = (padded, own, region, frozenset(mine))
-        return got[2], got[3]
+            unpaired = sorted(
+                {
+                    x["op"]
+                    for r in (region, own)
+                    for x in _run(r)
+                    if x["op"] in EAGER and id(x) not in mine
+                }
+            )
+            got = self._merges[key] = (padded, own, region, frozenset(mine), unpaired)
+        return got[2:]
 
     def describe(self) -> str:
         rows = "the rows a graph pads to" if self.padded else "real rows"
@@ -1253,7 +1264,7 @@ class OpGraphBackend(CostBackend):
         pass's view. A `pooled` leaf is kept apart, since it carries its work.
         A replayed prefill's target's leaf its own graph gives is priced at the
         step's own bound (`_own`)."""
-        if self._part == 0 and id(leaf) in self._own[0]:
+        if id(leaf) in self._own[0]:
             bound = self._own[1]
         kept = self._kept.get(id(leaf))
         if kept is None:

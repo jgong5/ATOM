@@ -817,13 +817,14 @@ def _moe_class(head: str, leaf: dict, n: int) -> str:
 def moe_lines(families: dict) -> dict[str, list]:
     """By class (`_moe_class`), the prefill fused_moe_ families' gathered rows
     in order, each with its points' mean ns and the kernels its first point
-    launched; a family of real-row points apart (`_head`) holds none."""
+    launched; a family of real-row points apart (`_head`) holds none, its
+    rows masked as a G family's are."""
     held: dict = {}
     for name, f in families.items():
         if f["op"] != MOE or not name.startswith('["prefill') or not f["points"]:
             continue
         head, leaf = json.loads(name)[:2]
-        if head.endswith(" R") or not (n := _moe_rows(leaf)):
+        if not (n := _moe_rows(leaf)):
             continue
         got = held.setdefault(_moe_class(head, leaf, n), {}).setdefault(n, [])
         got += [(ns, k) for _, ns, k in f["points"]]
