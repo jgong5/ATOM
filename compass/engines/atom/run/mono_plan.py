@@ -21,10 +21,13 @@ of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
+
+logger = logging.getLogger("atom")
 
 #: The architecture whose model mono decodes here.
 ARCHITECTURE = "DeepseekV41ForCausalLM"
@@ -195,7 +198,8 @@ def k3_kernels(tree, found: list) -> list:
 
     A KDA layer runs K1 and K2, a full-attention one K2 alone. Up to the folds'
     widths (`build_plan._fold_fields`) that K2 also runs the layer's V up and gate,
-    and the K2 before it what precedes the attention, K's absorb with it. The MLA
+    and the K2 before it what precedes the attention. ATOM runs K's absorb in that
+    one too; here it is in the layer's own K2, one module with the V up. The MLA
     decode kernels stay their own.
 
     shortcut: under decode context parallelism K1 and K2 run too, and their
@@ -219,7 +223,12 @@ def k3_kernels(tree, found: list) -> list:
     try:
         from atom.models.kimi_k3.mono import build_plan, weights
         from atom.models.kimi_k3.mono.folds import MlaFolds
-    except ImportError:
+    except ImportError as error:
+        logger.warning(
+            "Kimi-K3 mono decodes are priced module by module: its kernels do not "
+            "import here (%s)",
+            error,
+        )
         return [m if m.layer < 0 else replace(m, mono=((most, ""),)) for m in found]
     # The runner's own order (`K3MonoDecodeRunner`), its buffers on meta.
     folds = MlaFolds()

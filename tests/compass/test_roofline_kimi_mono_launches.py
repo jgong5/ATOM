@@ -25,7 +25,7 @@ from test_run_modules_kimi_k3 import CONFIG, CONFIGURED, VISION
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, _work
 from compass.pricing import BatchView, RequestShape
-from compass.pricing.roofline.step_roofline import StepRooflineBackend
+from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
 
 #: The online fp8 quantization the MLA folds need, over the experts' own format.
 SKIP = "lm_head model.embed_tokens *conv1d* *.experts* *routed_expert_* *vision* *mm_*"
@@ -50,11 +50,11 @@ print(base64.b64encode(pickle.dumps(walks)).decode())
 
 @functools.cache
 def _walks() -> dict:
-    """Kimi-K3's first three layers at TP8, two KDA ones, the first with a dense
-    MLP, then a full attention one, walked each way of `WALKS`."""
+    """Kimi-K3's first four layers at TP8, KDA ones but the third, a full
+    attention one, the first with a dense MLP, walked each way of `WALKS`."""
     linear = {**CONFIG["text_config"]["linear_attn_config"]}
-    linear |= {"kda_layers": [1, 2], "full_attn_layers": [3]}
-    text = {"num_hidden_layers": 3, "linear_attn_config": linear}
+    linear |= {"kda_layers": [1, 2, 4], "full_attn_layers": [3]}
+    text = {"num_hidden_layers": 4, "linear_attn_config": linear}
     config = {**CONFIG, "text_config": {**CONFIG["text_config"], **text}}
     script = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
     script = script.replace("dpa = dict(", f"dpa = dict(online_quant_config={QUANT}, ")
@@ -99,6 +99,8 @@ def test_atoms_binders_place_each_module_in_its_kernel(
         "mono_k1.1": _of(1, K1),
         "mono_k2.1": _of(1, K2) | _of(2, prep),
         "mono_k2.2": _of(2, K2 | post),
+        "mono_k1.3": _of(3, K1),
+        "mono_k2.3": _of(3, K2),
         None: _of(2, alone),
     } | ({"mla_up.2": _of(2, up)} if up else {})
 
@@ -120,15 +122,22 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work():
     backend = StepRooflineBackend(_machine(), walked)
     cost = backend.price(step)
     by_name = {t.name: t.seconds for t in cost.terms}
-    ran = [m for m in walked if m.mono and m.mono[0][1] == "mono_k1.1"]
-    one = sum((_work(m, step, 1, 1) for m in ran), Work())
-    one = dataclasses.replace(one, launches=0)
+    ran = collections.defaultdict(Work)
+    for m in walked:
+        if m.mono:
+            moe = m.kind == "moe"
+            work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
+            ran[m.mono[0][1]] += work or Work()
 
-    assert len(ran) == len(K1)
-    assert by_name["roofline.mono_k1"] == pytest.approx(_module(one, _machine()))
+    for kernel in ("mono_k1", "mono_k2"):
+        works = [w for name, w in ran.items() if name.startswith(kernel)]
+        alone = [dataclasses.replace(w, launches=0) for w in works]
+        price = sum(_module(w, _machine()) for w in alone)
+        assert by_name[f"roofline.{kernel}"] == pytest.approx(price)
     held = collections.Counter()
     for m, count in backend._kernels(step, 1)[0].items():
-        held.update(m.parts or {m: count})
+        for part in m.parts or [m]:
+            held[part] += count
     assert held == backend.shapes
     bare = StepRooflineBackend(_machine(), _bare(walked)).price(step)
     assert cost.seconds < bare.seconds
@@ -137,13 +146,13 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work():
 @pytest.mark.parametrize(
     "walk,step",
     [
-        ("folded", _step(*[(1, 1024, True)] * 65)),
+        ("folded", _step(*[(8, 1024, True)] * 9)),
         ("folded", _step((4, 1024, True), (3, 1024, True))),
-        ("folded", _step((1024, 1024, False))),
-        ("folded", _step((128, 128, False), (1, 1024, True))),
+        ("folded", _step((32, 32, False))),
+        ("folded", _step((1, 1024, False), (1, 1024, True))),
         ("no import", _step((1, 1024, True))),
     ],
-    ids=["65 rows", "uneven", "prefill", "mixed", "no import"],
+    ids=["72 rows", "uneven", "prefill", "mixed", "no import"],
 )
 def test_a_step_mono_does_not_run_prices_its_modules_alone(walk, step):
     walked = _walks()[walk]
