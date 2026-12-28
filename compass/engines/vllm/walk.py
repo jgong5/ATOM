@@ -44,26 +44,26 @@ MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
-def walk(tree, gfx1250=False) -> list[Module]:
+def walk(tree) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, each
     attention followed by the launches beside it that no module makes."""
     found = []
     for m in engines.walk(tree, TYPES, _attention):
         if (m.kind, m.fmt) == ("attention", "fp8"):
-            m = replace(m, act="fp8", backends=_fp8_products(tree, m, gfx1250))
+            m = replace(m, act="fp8", backends=_fp8_products(tree, m))
         found += [m, *_beside(tree, m)] if m.kind == "attention" else [m]
     return found
 
 
-def _fp8_products(tree, m, gfx1250) -> tuple[str, str]:
+def _fp8_products(tree, m) -> tuple[str, str]:
     # For a batch with a prefill, then others. FLASH_ATTN's paged decode leaves sinks
-    # and heads under 64 to unified, in bf16, and has no gfx1250 kernel: bf16 there.
+    # and heads under 64 to unified, in bf16.
     layer = tree.get_submodule(m.name)
     name = layer.get_attn_backend().get_name()
     if name in ("ROCM_AITER_UNIFIED_ATTN", "TRITON_ATTN"):
         return "fp8", "fp8"
     paged = name == "FLASH_ATTN" and not layer.has_sink and layer.head_size >= 64
-    return "bf16", "fp8" if paged and not gfx1250 else "bf16"
+    return "bf16", "fp8" if paged else "bf16"
 
 
 def _beside(tree, m):
