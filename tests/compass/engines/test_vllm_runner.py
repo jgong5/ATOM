@@ -302,7 +302,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
     monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
     longrope = Module("rotary_emb", "rotary", (128,), kernels=15)
-    monkeypatch.setattr(runner.walk, "walk", lambda model: [longrope])
+    monkeypatch.setattr(runner.walk, "walk", lambda model, gfx1250: [longrope])
     built, priced = [], []
     backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5, terms=()))
     monkeypatch.setattr(

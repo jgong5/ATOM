@@ -24,7 +24,7 @@ from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module
+from compass.cost.work import UNCLASSIFIED, Module, _work
 from compass.engines.vllm import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -195,6 +195,36 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, la
     after = terms()
     assert after.pop("roofline.launch") == pytest.approx(2 * launches * floor)
     assert after == before
+
+
+@pytest.mark.parametrize(
+    "backend, attrs, formats",
+    [
+        ("ROCM_ATTN", {}, ("bf16", "bf16")),
+        ("FLASH_ATTN", {}, ("bf16", "fp8")),
+        ("FLASH_ATTN", {"has_sink": True}, ("bf16", "bf16")),
+        ("FLASH_ATTN", {"head_size": 32}, ("bf16", "bf16")),
+        ("ROCM_AITER_UNIFIED_ATTN", {}, ("fp8", "fp8")),
+        ("TRITON_ATTN", {}, ("fp8", "fp8")),
+    ],
+)
+def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, formats):
+    layer = _layer()
+    attn = layer.self_attn.attn
+    attn.__dict__.update(
+        {"has_sink": False, **attrs},
+        kv_cache_torch_dtype=torch.float8_e4m3fn,
+        get_attn_backend=lambda: NS(get_name=lambda: backend),
+    )
+    [m] = [m for m in walk.walk(layer) if m.kind == "attention"]
+    decode = BatchView((RequestShape(1, 512, decode=True),) * 8)
+    prefill = BatchView((RequestShape(512, 512, False),))
+    ran = [*_work(m, prefill, 0, 0).flops_by_format]
+    ran += _work(m, decode, 0, 0).flops_by_format
+    assert tuple(ran) == formats
+    # A gfx1250's kernels were not read: it keeps the default bf16.
+    [m] = [m for m in walk.walk(layer, gfx1250=True) if m.kind == "attention"]
+    assert m.act == "bf16"
 
 
 def test_a_layer_that_shares_anothers_cache_writes_none():

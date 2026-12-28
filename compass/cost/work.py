@@ -367,7 +367,8 @@ class Module:
     every row; `merged` that a `moe`'s experts are sharded over that group
     too; `backends` the attention backends SGLang runs an `attention`'s or a
     `latent_attention`'s batches with a prefill, and its others, on: `unified` for
-    the Triton kernel of deterministic inference; `upcast` that they run on a
+    the Triton kernel of deterministic inference; on ATOM and vLLM those batches'
+    `attention` products' formats over an fp8 cache; `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
@@ -541,8 +542,6 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     rows = view.requests
     if m.kind == "kda":
         return _kda(m, view)
-    if m.kind == "attention" and len(d) > 3:
-        return _windowed_attention(m, rows)
     if m.kind == "attention":
         return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
@@ -817,15 +816,17 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
 
 def _attention(m: Module, view: BatchView) -> Work:
     """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
-    not bf16, as SGLang's over an fp8 cache, its kernels cast Q and the weights to it
-    for their products. Triton's for a batch with a prefill reads the new tokens' K
+    not bf16, as over an fp8 cache, its kernels multiply in it, but on a batch whose
+    `backends` is bf16. Triton's for a batch with a prefill reads the new tokens' K
     and V in bf16, not from the cache, as a latent attention's does. ponytail: aiter's
     kernels on a gfx1250 were not read, and are counted in bf16."""
-    heads, kv_heads, dim = m.dims
+    heads, kv_heads, dim = m.dims[:3]
     rows, backend = view.requests, m.backends[not view.prefill]
     q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
     work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
-    if m.act == ACT or m.upcast and backend == "aiter":
+    if len(m.dims) > 3:
+        work = _windowed_attention(m, rows)
+    if ACT in (m.act, backend) or m.upcast and backend == "aiter":
         return work
     [total] = work.flops_by_format.values()
     if backend != "triton" or not view.prefill:

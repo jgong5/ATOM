@@ -29,7 +29,9 @@ def test_a_windowed_layer_prices_its_attention_over_its_window_by_hand():
     types = CONFIG["layer_types"][:2]
     walked = mla._build("tp1", {**CONFIG, "num_hidden_layers": 2, "layer_types": types})
     machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
-    attn = [(m.layer, m.dims, m.fmt) for m in walked if m.kind == "attention"]
+    attn = [
+        (m.layer, m.dims, m.fmt, m.backends) for m in walked if m.kind == "attention"
+    ]
     # A 2048-token chunk at context 4096 and four decodes there.
     step = view((2048, 4096, False), *[(1, 4096, True)] * 4)
     terms = {
@@ -48,7 +50,12 @@ def test_a_windowed_layer_prices_its_attention_over_its_window_by_hand():
     full = attention([2048, 1, 1, 1, 1], [4096] * 5, 64, 64, 8, kv_fmt="fp8")
 
     assert not [m.name for m in walked if m.kind == "unclassified"]
-    assert attn == [(0, (64, 8, 64, 128, 1), "fp8"), (1, (64, 8, 64), "fp8")]
+    # Its heads are too small for the fp8 prefill; both layers decode in fp8.
+    formats = "bf16", "fp8"
+    assert attn == [
+        (0, (64, 8, 64, 128, 1), "fp8", formats),
+        (1, (64, 8, 64), "fp8", formats),
+    ]
     assert terms["roofline.attention"] == pytest.approx(
         _module(windowed, machine) + _module(full, machine), rel=1e-12
     )
