@@ -111,7 +111,10 @@
 #                    points not yet covered are sent, and the last line says
 #                    whether the cell is swept. Refuses a server that
 #                    `compass record --sweep` did not start. Needs TRACES alone
-#   MODEL, TRACES    as cctraces_sim.sh takes them
+#   MODEL, TRACES    as cctraces_sim.sh takes them. Each request names the
+#                    model MODEL, or, against a simulated server whose run file
+#                    states served_model_name (ATOM's --served-model-name), that
+#                    name; the tokenizer is MODEL's directory either way
 #   HARNESS_PYTHON   the Python with agentx-harness, and with compass-harness
 #                    when the server is simulated and only then
 #   AIPERF_EXTRA_ARGS  more aiperf arguments, after client.sh's own, as
@@ -299,6 +302,16 @@ if ((sweep)); then
         fail "sweep: compass.engines.atom.drive.sweep cover exited $?"
     exit 0
 fi
+# The model each request names: the name a simulated server answers under where
+# its run file states one (compass/core/runfile.py, SERVED_MODEL_NAME), else MODEL.
+model_name=${MODEL-}
+if [[ -n $run_file ]]; then
+    served=$(cd / && python3 -c 'import json, sys
+from compass.core.runfile import SERVED_MODEL_NAME
+print(json.load(open(sys.argv[1])).get(SERVED_MODEL_NAME, ""))' "$run_file") ||
+        fail "server: cannot read its run file, $run_file"
+    model_name=${served:-$model_name}
+fi
 # The MLPerf client is the run's traffic LP itself (compass/engines/atom/mlperf):
 # no aiperf, no compass-harness. The session header is that of --traces, below.
 if [[ -n $mlperf ]]; then
@@ -334,7 +347,8 @@ if [[ -n $mlperf ]]; then
         [[ $dir == "$OUT" ]] || point+=(--server "$OUT")
         ((${#earlier[@]} == 0)) || point+=(--after "${earlier[@]}")
         (cd / && PYTHONPATH=$site${PYTHONPATH:+:$PYTHONPATH} exec python3 -m compass.engines.atom.mlperf run "$dir" "$mlperf" "${point[@]}" \
-            --model "$MODEL" --session-header "${header:-X-Session-ID}" "${mlperf_args[@]}" "${mlperf_extra[@]}") \
+            --model "$model_name" --tokenizer "$MODEL" --session-header "${header:-X-Session-ID}" \
+            "${mlperf_args[@]}" "${mlperf_extra[@]}") \
             >"$log" 2>&1 &
         wait $! || {
             rc=$?
@@ -467,7 +481,7 @@ trap 'set +e; kill -TERM $(jobs -p) 2>/dev/null; wait' EXIT
     AIPERF_DATASET_MMAP_BASE_PATH=$OUT/client AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID=$session \
     AIPERF_HTTP_X_SESSION_AFFINITY_FROM_CORRELATION_ID=$affinity \
     AIPERF_RECORD_STRIP_PAYLOAD_BYTES=true exec python3 -c "$default_int" "$HARNESS_PYTHON" "${aiperf[@]}" \
-    profile --url "${url#http://}" --model "$MODEL" --tokenizer "$MODEL" \
+    profile --url "${url#http://}" --model "$model_name" --tokenizer "$MODEL" \
     --input-file "$OUT/client/traces" --artifact-dir "$OUT/artifacts" "${scrape[@]}" \
     --export-level raw "${args[@]}") \
     >"$OUT/client/aiperf.log" 2>&1 &

@@ -11,6 +11,7 @@ import platforms
 import pytest
 from test_memory_readings import DOCUMENT
 
+from compass.core.runfile import SERVED_MODEL_NAME
 from compass.engines.atom import run as compass_run
 from compass.engines.atom import topology
 from compass.engines.atom.drive import runfile
@@ -73,3 +74,51 @@ def test_a_prefill_decode_run_file_reads_each_side_s_width_and_the_router_s_cost
     assert [table.lookahead(c) for c in write] == [topology.HOP_FLOOR_S] * 2
     relay = table.lookahead("frontend-P->frontend-D:relay")
     assert relay == topology.HOP_FLOOR_S
+
+
+def _stubbed(tmp_path):
+    stub = tmp_path / "stub.json"
+    stub.write_text(json.dumps(dataclasses.asdict(Coefficients())))
+    parser = argparse.ArgumentParser()
+    runfile.add_arguments(parser)
+    flags = [
+        "--step-stub",
+        str(stub),
+        *platforms.flags(tmp_path / "store", DOCUMENT, tmp_path),
+    ]
+    return parser.parse_args([*flags, "--store", str(tmp_path / "store")])
+
+
+@pytest.mark.parametrize(
+    "prefill, decode",
+    [
+        (None, None),
+        ("/models/m", "/models/m"),
+        ("/models/m", None),
+        (None, "/models/m"),
+        ("/models/m", "/models/n"),
+    ],
+    ids=["neither", "both", "prefill-only", "decode-only", "two"],
+)
+def test_a_prefill_decode_run_file_states_the_one_name_both_sides_serve_under(
+    tmp_path, prefill, decode
+):
+    """The client names one model and each side answers 400 to another: the
+    sides give one --served-model-name, which the run file states, or none.
+    Two, or one and none, refuse naming both."""
+    model = ["--model", str(tmp_path)]
+    named = [
+        [*model, *(("--served-model-name", n) if n else ())] for n in (prefill, decode)
+    ]
+    if prefill != decode:
+        with pytest.raises(ValueError, match="the prefill instance gives") as refused:
+            runfile.prefill_decode(_stubbed(tmp_path), *named, "intra_node")
+        message = str(refused.value)
+        for n in (prefill, decode):
+            assert (f"--served-model-name {n}" if n else "none") in message
+        return
+
+    run = runfile.prefill_decode(_stubbed(tmp_path), *named, "intra_node")
+
+    assert run.get(SERVED_MODEL_NAME) == prefill
+    assert (SERVED_MODEL_NAME in run) is (prefill is not None)

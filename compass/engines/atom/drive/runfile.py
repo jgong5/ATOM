@@ -90,7 +90,12 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   `run.kv_blocks_factor` refuses it, a side's on a single server among them
   (`build`): each engine's KV pool, the block count ATOM's budget arithmetic
   gives, times its factor, a side not named keeping its own, a what-if.
-- Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
+- Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments,
+  as is `compass.core.runfile.SERVED_MODEL_NAME`, written only where they give
+  ``--served-model-name``. A host entry stating the model name its recording
+  sent (`compass.core.runfile.RECORDED_MODEL_NAME`) apart from the one this
+  run's client sends, that or the model's path, gets a one-line notice on
+  stderr: its per-byte terms price each request's name.
   The server serves client runs until it is stopped.
 
 `prefill_decode` builds the one run file of a prefill and a decode instance,
@@ -103,6 +108,7 @@ import argparse
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -112,7 +118,9 @@ from compass.core.runfile import (
     IDS_BY_REF,
     LOCAL_GRANTS,
     RARE_FULL_GC,
+    RECORDED_MODEL_NAME,
     SELECT_SERVE,
+    SERVED_MODEL_NAME,
     STORE_PAIRED,
     WIDE_LOCAL_GRANTS,
 )
@@ -364,7 +372,8 @@ def _built(
             f"--host-skip {','.join(args.host_skip)}: a run without --host-laws "
             "charges no host time, so skipping a segment would take no effect"
         )
-    shard_headers.refuse(_engine_args(atom_args).model)
+    engine = _engine_args(atom_args)
+    shard_headers.refuse(engine.model)
     named = named_backend(args)
     store = ArtifactStore(Path(args.store).resolve())
     picked = {}
@@ -398,6 +407,8 @@ def _built(
         out[topology.DECODE_LEAD] = True
     if args.host_additive:  # and this
         out[run.HOST_ADDITIVE] = True
+    if engine.served_model_name:  # and this
+        out[SERVED_MODEL_NAME] = engine.served_model_name
     if aiter_by_side(args, store):  # and this
         out[run.AITER_BY_SIDE] = True
     if args.device_time_factor:  # and this
@@ -429,6 +440,7 @@ def _built(
             resolve(store, "host", k, machine, atom_args)[0] for k in args.host_laws
         ]
         out["host"] = hosts if len(hosts) > 1 else hosts[0]
+        _recorded_apart(hosts, engine.served_model_name or engine.model)
         if args.host_skip:
             # A stage's part holding its own skip too, which replaces its entry's;
             # one holding none inherits the entry's (`stage_part`).
@@ -451,9 +463,24 @@ def _built(
         if entry := getattr(args, name, None):
             out[name] = json.loads(Path(entry).read_text())
     # A pipeline above one stage: its width, which each stage's LP names.
-    if (pp := _engine_args(atom_args).pipeline_parallel_size) > 1:
+    if (pp := engine.pipeline_parallel_size) > 1:
         out["pipeline_parallel_size"] = pp
     return out, picked
+
+
+def _recorded_apart(hosts: list, sent: str) -> None:
+    """One line on stderr where a host entry of `hosts` states the model name
+    its recording's client runs sent apart from `sent`, the one this run's
+    client sends: their per-byte terms then price another name's bytes. It
+    refuses nothing."""
+    recorded = {h[RECORDED_MODEL_NAME] for h in hosts if RECORDED_MODEL_NAME in h}
+    if apart := sorted(recorded - {sent}):
+        print(
+            f"notice: the host laws' recording named the model "
+            f"{' and '.join(apart)}; this run's client names it {sent}, whose "
+            "bytes their per-byte terms price apart (--served-model-name sets it)",
+            file=sys.stderr,
+        )
 
 
 def priced_by(args) -> list[str]:
@@ -511,7 +538,8 @@ def prefill_decode(
     them, each by default one instance in this process's environment.
     Under ``--op-graph`` it names each side's price list the store holds
     (`_price_lists`). Either side's model lacking a shard's header refuses
-    (`build`). With ``args.acceptance_record``, a decode record, it names the
+    (`build`), as do sides that give two ``--served-model-name``s, or one
+    and none. With ``args.acceptance_record``, a decode record, it names the
     record as ``compass run`` does, refusing what either instance would refuse
     as it joins (`drive.run.joined_atom_args`). Without ``--ids-by-ref`` or
     ``--no-ids-by-ref``, ids go by reference when `one_host`: every instance
@@ -523,6 +551,14 @@ def prefill_decode(
     prefill_args = side_args("prefill", prefill_args, SIMULATED)
     decode_args = side_args("decode", decode_args, SIMULATED)
     shard_headers.refuse(_engine_args(decode_args).model)
+    names = [_engine_args(a).served_model_name for a in (prefill_args, decode_args)]
+    if names[0] != names[1]:
+        each = [f"--served-model-name {n}" if n else "none" for n in names]
+        raise ValueError(
+            f"the prefill instance gives {each[0]} and the decode instance "
+            f"{each[1]}: the client names one model, and ATOM answers 400 to a "
+            "request naming another, so both sides give one name or neither does"
+        )
     across = kv_link == "inter_node"
     sides = [prefill_args, decode_args]
     out, picked = _built(args, prefill_args, across, instances.get("prefill"), sides)

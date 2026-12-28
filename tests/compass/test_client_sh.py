@@ -34,6 +34,7 @@ from test_smoke_cell import _alive
 from test_validate_runs import GRADED, _four, _recorded
 
 from compass.core.carriers import EPOCH_NS
+from compass.core.runfile import SERVED_MODEL_NAME
 from compass.cost.records import NAME, RAW
 from compass.tools.validate.__main__ import WORKLOAD, _odd_workloads
 from compass.tools.validate.runs import CLIENT_RUN, grade
@@ -110,10 +111,11 @@ signal.signal(signal.SIGTERM, stop)
 signal.pause()
 """
 GOOD = ["--traces", "1-2", "--concurrency", "3"]
-SIM = {"url": "http://127.0.0.1:40165", "pid": 0, "run_file": "/sim/run_file.json"}
+#: A simulated server's server.json, its run file under the test's directory.
+SIM = {"url": "http://127.0.0.1:40165", "pid": 0, "run_file": "sim/run_file.json"}
 
 
-def _setup(tmp_path, server=None, ids=("a", "b")):
+def _setup(tmp_path, server=None, ids=("a", "b"), run=None):
     bin_, out, traces = tmp_path / "bin", tmp_path / "out", tmp_path / "traces.jsonl"
     bin_.mkdir(), out.mkdir()
     (bin_ / "curl").write_text('#!/bin/sh\n[ "$BREAK" != health ]\n')
@@ -124,6 +126,12 @@ def _setup(tmp_path, server=None, ids=("a", "b")):
         raw([sse(("data", json.dumps({"id": i})))], f"t{k}") for k, i in enumerate(ids)
     ]
     (tmp_path / "spec.json").write_text(json.dumps({"config": CONFIG, "raw": records}))
+    if "run_file" in (server or {}):
+        # client.sh reads it: `run`, by default a run file naming no model.
+        written = tmp_path / server["run_file"]
+        written.parent.mkdir(parents=True, exist_ok=True)
+        written.write_text(json.dumps(run or {}))
+        server = server | {"run_file": str(written)}
     if server is not None:
         (out / "server.json").write_text(json.dumps(server))
     traces.write_text("".join(f'{{"id": "s{k}"}}\n' for k in range(4)))
@@ -188,7 +196,9 @@ def test_a_run_file_makes_the_client_simulated(tmp_path, simulated):
     argv, aiperf_env, cwd = json.loads((tmp_path / "seen.json").read_text())
     assert (argv[:2] == ["-m", "aiperf"]) == simulated
     assert simulated or "uuid.UUID(int=0)" in argv[1]
-    assert aiperf_env.get("ATOM_COMPASS_RUN") == server.get("run_file")
+    assert aiperf_env.get("ATOM_COMPASS_RUN") == (
+        str(tmp_path / SIM["run_file"]) if simulated else None
+    )
     assert "ATOM_COMPASS_CLOCK_ENDPOINT" not in aiperf_env
     # aiperf then sends each request's X-Correlation-ID as its X-Session-ID too.
     assert aiperf_env["AIPERF_HTTP_X_SESSION_ID_FROM_CORRELATION_ID"] == "true"
@@ -209,6 +219,43 @@ def test_a_run_file_makes_the_client_simulated(tmp_path, simulated):
         "sessions": {"s1": 1, "s2": 2},
         "arguments": ARGUMENTS,
     } | (AXES if simulated else {})
+
+
+@pytest.mark.parametrize(
+    "server, run, sent",
+    [
+        (SIM, {SERVED_MODEL_NAME: "/models/dsv41"}, "/models/dsv41"),
+        (SIM, {}, "/m"),
+        ({k: SIM[k] for k in ("url", "pid")}, None, "/m"),
+    ],
+    ids=["simulated-named", "simulated", "real"],
+)
+def test_each_request_names_the_run_file_s_served_name_else_model_its_tokenizer_model(
+    tmp_path, server, run, sent
+):
+    """A simulated server's run file states the name ATOM's
+    --served-model-name gave its servers, which answer 400 to any other: each
+    request names it, and a run whose staged model path is longer sends the
+    same bytes. Without it, and against a real server, MODEL as before. The
+    tokenizer is MODEL's directory either way, and the workload names neither."""
+    out, env = _setup(tmp_path, server, run=run)
+    done = _client(out, *GOOD, env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    argv = json.loads((tmp_path / "seen.json").read_text())[0]
+    assert argv[argv.index("--model") + 1] == sent
+    assert argv[argv.index("--tokenizer") + 1] == env["MODEL"] == "/m"
+    hashed = json.loads((out / "artifacts/workload.json").read_text())["aiperf_args"]
+    assert not {"--model", "--tokenizer", sent} & set(hashed)
+
+
+def test_a_simulated_server_whose_run_file_cannot_be_read_refuses(tmp_path):
+    out, env = _setup(tmp_path, SIM)
+    (tmp_path / SIM["run_file"]).unlink()
+    done = _client(out, *GOOD, env=env)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "client: server: cannot read its run file, " in done.stderr
+    assert not (out / "client").exists()
 
 
 @pytest.mark.parametrize("deployed", [True, False])
@@ -238,7 +285,9 @@ def test_an_out_holding_a_copy_of_a_deployments_server_json_names_its_prefill(tm
     which waits for it for ever."""
     deploy = tmp_path / "deploy"
     (deploy / "prefill").mkdir(parents=True)
-    (deploy / "prefill/server.json").write_text(json.dumps({"url": "http://p:9", "pid": 1}))
+    (deploy / "prefill/server.json").write_text(
+        json.dumps({"url": "http://p:9", "pid": 1})
+    )
     out, env = _setup(tmp_path, SIM | {"run_file": str(deploy / "run_file.json")})
     done = _client(out, *GOOD, env=env)
     assert done.returncode == 0, done.stdout + done.stderr

@@ -38,6 +38,13 @@ spec must match, and ``fit_src``, the digest of the entry without its key
 another entry; the entry is keyed by that host key's values and holds the run
 file's `host` entry as its params.
 
+The entry's ``recorded_model_name`` is the model name its client runs sent,
+as aiperf's export beside each `--client-run` EXPORT names it
+(`records.AIPERF`): each request's body carries it, and the per-byte terms
+price it, so a run sending another name is told (`drive.runfile`). Client runs
+that sent two names refuse, naming both; one beside which aiperf left no
+export, as an MLPerf run's, leaves the field out, listed under ``unfitted``.
+
 `--stated-hop NAME=SECONDS` writes a hop no record times into the entry's
 ``hops``, as a committed law file states it: ``router_s``, the router's
 per-request forward, which a `deploy.sh run` with a `--dp-aware` router splits
@@ -86,11 +93,13 @@ from pathlib import Path
 
 import numpy as np
 
+from compass.core.runfile import RECORDED_MODEL_NAME
 from compass.cost import flydsl_signature
 from compass.cost.artifacts import Key, Kind, keyed_platform, publishing
 from compass.cost.cost import IDLE_GROUP_PERIOD
 from compass.cost.json_file import read_jsonl
 from compass.cost.records import (
+    AIPERF,
     DP_WAKE,
     INTAKE_RECORD,
     LOCAL,
@@ -553,6 +562,32 @@ def _client(record, exports) -> dict:
     return {"sent": sent, "acked": acked}
 
 
+def recorded_model_name(client_runs) -> tuple[str | None, str | None]:
+    """The model name the client runs `client_runs`, each ``(record,
+    export)``, sent, as aiperf's export beside each export names it (its
+    ``input_config.models``), or None and why where one has no aiperf export
+    beside it, as an MLPerf run has none. Runs that sent two names refuse,
+    naming both."""
+    names, missing = {}, []
+    for _, export in client_runs:
+        aiperf = Path(export).with_name(AIPERF)
+        if not aiperf.is_file():
+            missing.append(export)
+            continue
+        for model in json.loads(aiperf.read_text())["input_config"]["models"]["items"]:
+            names.setdefault(model["name"], export)
+    if len(names) > 1:
+        each = "; ".join(f"{name} ({export})" for name, export in names.items())
+        raise ValueError(
+            f"the client runs sent the model names {each}; one entry's recording "
+            "sends one, which its per-byte terms price"
+        )
+    if missing:
+        return None, f"no {AIPERF} beside {missing[0]} names the model it sent"
+    (name,) = names
+    return name, None
+
+
 def burst_spans(runs) -> list[tuple[str, str, tuple[int, int]]]:
     """``(record, export, span)`` for each client run `runs` names as
     ``(record, export)``, its span on the host clock: from its first send to
@@ -733,6 +768,7 @@ def main(argv: list[str]) -> None:
             busy.setdefault(Path(record), []).append(span)
     steady_runs = args.client_run
     args.client_run = [*args.client_run, *args.decode_client_run]
+    model_name, unnamed = recorded_model_name(args.client_run)
     samples, config = publish.inputs(args, ("record",))
     # The --client-runs' windows, once `publish.inputs` has checked their records.
     steady = host_blocks.steady_windows(steady_runs) if host_blocks.enabled() else None
@@ -752,6 +788,10 @@ def main(argv: list[str]) -> None:
     if ingress is not None:
         host[INGRESS] = ingress
         report["stated_ingress"] = {"file": args.ingress, INGRESS: ingress}
+    if model_name is None:
+        report["unfitted"][RECORDED_MODEL_NAME] = unnamed
+    else:
+        host[RECORDED_MODEL_NAME] = model_name
     k = host["key"]
     k |= keyed_platform(Kind.HOST_LAWS, config["platform"])
     k["fit_src"] = fit_src(host)
