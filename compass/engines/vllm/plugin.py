@@ -10,8 +10,9 @@ each engine core (``engine``, or ``engine-dp<r>`` per DP rank), as the engine
 core is constructed, and of the DP coordinator (``coordinator``), whose process
 runs `_coordinator`, each before its loop starts, and wires each process's
 sockets to its channels. A TP worker's process holds no runtime: its engine
-core charges the step (`_charge`). The API server's startup is answered
-outside the run; as it starts serving (`entry.serve_http`), each engine core
+core charges the step (`_charge`), and only an error of its own joins it to the
+clock (`tells`). The API server's startup is answered outside the run; as it
+starts serving (`entry.serve_http`), each engine core
 starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it. On a prefill-decode run each
 server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
@@ -39,6 +40,7 @@ import os
 import queue
 import threading
 from concurrent.futures import Future
+from socket import setdefaulttimeout
 from unittest import mock
 
 import zmq
@@ -156,8 +158,9 @@ def _serve(run: dict | None) -> None:
         if run is None:
             return cmd(args)
         kv.serve_side(run, args)
-        _frontend(run)
-        return cmd(args)
+        with _gives_reason():
+            _frontend(run)
+            return cmd(args)
 
     def run_multi_api_server(args):
         raise ValueError(
@@ -402,19 +405,53 @@ def _coordinator(**kwargs) -> None:
     from vllm.v1.engine import coordinator
 
     coordinator.zmq = _CoordinatorZmq(coordinator.zmq, rt)
-    with _gives_reason(rt):
+    with _gives_reason():
         coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
 
 
 @contextlib.contextmanager
-def _gives_reason(rt: clock.LPRuntime):
-    """An error out of a process's loop told to the clock before it leaves: vLLM then
-    stops the server, and with it this process."""
+def _gives_reason(runtime=clock.installed):
+    """An error out of a process's loop told to the clock, by the runtime `runtime`
+    gives, before it leaves: vLLM then stops the server, and with it this process."""
     try:
         yield
     except Exception as error:
-        rt.fail(error)
+        # The error leaves whether or not the clock is there to take it.
+        with contextlib.suppress(Exception):
+            if rt := runtime():
+                rt.fail(error)
         raise
+
+
+def _failed_start(rt: clock.LPRuntime, record) -> bool:
+    """A log filter that tells the clock an engine core's error before its loop: vLLM
+    builds the engine core in the call that loads this plugin, so nothing wraps that."""
+    if record.msg == "EngineCore failed to start.":
+        rt.fail(record.exc_info[1])
+    return True
+
+
+def tells(method):
+    """A worker's `method`, its error told to the clock: vLLM drops a step's error of
+    any TP rank but the output rank's, and the text of any rank's as it starts."""
+
+    @functools.wraps(method)
+    def telling(self, *args, **kwargs):
+        with _gives_reason(lambda: clock.installed() or _worker(self)):
+            return method(self, *args, **kwargs)
+
+    return telling
+
+
+def _worker(worker) -> clock.LPRuntime:
+    """The runtime of a TP `worker`'s process, which held no clock, for its error
+    alone: a member of its engine core's LP, named by its TP rank."""
+    run = runfile.spec()
+    dp = worker.vllm_config.parallel_config.data_parallel_index
+    # The clock answers a bind: one that hangs must not keep the error from the log.
+    setdefaulttimeout(10)
+    lp = LpId(engines(run, kv.side(run))[dp])
+    return compass.engines.runtime(lp, run, f"TP rank {worker.rank}")
 
 
 class _CoordinatorZmq:
@@ -495,19 +532,24 @@ def _engine(run: dict, lp: LpId) -> None:
 
     price = ((run.get("host") or {}).get("tokenizer") or {}).get("block_hash")
     EngineCoreProc = core.EngineCoreProc
+    core.logger.addFilter(functools.partial(_failed_start, rt))
     if kv.side(run):
         core.time = _CoreTime(core.time)
     relayed = threading.Event()
     inputs = EngineCoreProc.process_input_sockets
     outputs = EngineCoreProc.process_output_sockets
+    handle = EngineCoreProc._handle_client_request
     busy_loop = EngineCoreProc.run_busy_loop
+    # vLLM's loop takes one and does nothing with it.
+    WAKEUP = core.EngineCoreRequestType.WAKEUP
 
     def process_input_sockets(self, input_addresses, *args):
         r = self.engine_index
         clock.name_endpoints(r, input_addresses[0], "", self.addresses.outputs[0])
         relay = clock.relay_queue(self.vllm_config.parallel_config)
+        relay.__class__, relay.out = _Relay, relay.wsock.ch
+        relay.to_loop = lambda item: self.input_queue.put((WAKEUP, item))
         if self.addresses.coordinator_output is not None:
-            relay.__class__, relay.out = _Relay, relay.wsock.ch
             relay.stats = clock.channel_of(rt, f"stats#dp{r}")
             rt.endpoints[self.addresses.coordinator_output] = f"stats#dp{r}"
             rt.relays[relay.stats] = relay
@@ -521,7 +563,12 @@ def _engine(run: dict, lp: LpId) -> None:
         relayed.wait()  # the output thread reads the relay, not the queue it replaced
         return outputs(self, *args)
 
-    @_gives_reason(rt)
+    def _handle_client_request(self, request_type, request):
+        if request_type == WAKEUP and request is not None:
+            return self.output_queue.put(request)
+        return handle(self, request_type, request)
+
+    @_gives_reason()
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
         if price and self.request_block_hasher:
@@ -538,6 +585,7 @@ def _engine(run: dict, lp: LpId) -> None:
 
     EngineCoreProc.process_input_sockets = process_input_sockets
     EngineCoreProc.process_output_sockets = process_output_sockets
+    EngineCoreProc._handle_client_request = _handle_client_request
     EngineCoreProc.run_busy_loop = run_busy_loop
     setattr(EngineCoreProc, START_RUN, _start_run)
 
@@ -704,11 +752,15 @@ class _Whole(Future):
 
 
 class _Relay(clock.RelayQueue):
-    """An engine core's relay queue under a DP coordinator: its request counts,
-    the items it puts for client -1, go on its ``stats#dp<r>`` channel, through
-    its socket to the coordinator, and all else on its output channel."""
+    """An engine core's relay queue. The reply its input thread gives a request
+    it refuses in the run goes `to_loop`, the clock owner's: it leaves as the loop
+    next reads its input queue. Under a DP coordinator its request counts, the items
+    it puts for client -1, go on its ``stats#dp<r>`` channel, through its socket to
+    the coordinator, and all else on its output channel."""
 
     def put(self, item) -> None:
+        if self.rt.in_run and threading.current_thread() is not self.rt.owner:
+            return self.to_loop(item)
         ch = self.stats if isinstance(item, tuple) and item[0] == -1 else self.out
         stamp = self.rt.stamp_send(ch) if self.rt.in_run else (None, None)
         self.q.put((ch, stamp, item))

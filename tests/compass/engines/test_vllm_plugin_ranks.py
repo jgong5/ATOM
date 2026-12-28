@@ -7,6 +7,7 @@ poll, the request counts an engine core sends its coordinator, a step charged
 once on the engine LP's clock whatever the TP width, and the reason a run ends on."""
 
 import contextlib
+import logging
 import math
 import queue
 import sys
@@ -188,23 +189,13 @@ def test_an_engine_core_starts_its_run_once_the_server_starts_serving(monkeypatc
     assert core.input_queue.get() == "shutdown" and rt.starts == 1
 
 
-@pytest.mark.parametrize("lp", ["engine-dp1", "coordinator"])
-@pytest.mark.parametrize(
-    "error, reason",
-    [
-        (ValueError("no price"), "ended the run: ValueError: no price"),
-        (SystemExit(), "closed its connection, so the run ends here"),
-    ],
-)
-def test_an_error_out_of_a_loop_ends_the_run_with_its_text(
-    monkeypatch, error, reason, lp
-):
-    """Every other process gets it; vLLM ends a served loop by `SystemExit`."""
-    engine, loop = mock.Mock(), mock.Mock(side_effect=error)
-    core, coordinator = engine.core.EngineCoreProc, engine.coordinator.DPCoordinatorProc
-    core.run_busy_loop = coordinator.run_coordinator = loop
+@pytest.fixture
+def joined(monkeypatch):
+    """A DP2 run and another process's connection to its clock, with vLLM a stand-in."""
+    engine, uniproc = mock.Mock(), mock.Mock(UniProcExecutor=object)
+    engine.core.logger = logging.getLogger("core")
+    monkeypatch.setattr(engine.core.logger, "filters", [])
     monkeypatch.setitem(sys.modules, "vllm.v1.engine", engine)
-    uniproc = mock.Mock(UniProcExecutor=object)
     monkeypatch.setitem(sys.modules, "vllm.v1.executor.uniproc_executor", uniproc)
     run = {"engine": "vllm", "data_parallel_size": 2}
     authority = ClockAuthority(compass.engines.topology(run)[0])
@@ -213,14 +204,67 @@ def test_an_error_out_of_a_loop_ends_the_run_with_its_text(
         monkeypatch.setattr(runfile, "spec", lambda: run)
         monkeypatch.setattr(clock, "_installed", None)
         monkeypatch.setattr(plugin.hooks, "install", mock.Mock())
-        other = connect(LpId("frontend"), server.endpoint)
-        with pytest.raises(type(error)):
-            if lp == "coordinator":
-                plugin._coordinator(front_publish_address="", back_output_address="")
-            else:
-                plugin._engine(run, LpId(lp))
-                core.run_busy_loop(mock.Mock(input_queue=queue.Queue()))
-        clock.installed().conn.close()  # as its process ends
-        other.send((NER, math.inf, [], math.inf))
-        with pytest.raises(ClockAbort, match=f"^{lp} {reason}"):
-            other.recv()
+        yield engine, run, connect(LpId("traffic"), server.endpoint)
+
+
+@pytest.mark.parametrize("lp", ["engine-dp1", "coordinator"])
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (ValueError("no price"), "ended the run: ValueError: no price"),
+        (SystemExit(), "closed its connection, so the run ends here"),
+    ],
+)
+def test_an_error_out_of_a_loop_ends_the_run_with_its_text(joined, error, reason, lp):
+    """Every other process gets it; vLLM ends a served loop by `SystemExit`."""
+    engine, run, other = joined
+    loop = mock.Mock(side_effect=error)
+    core, coordinator = engine.core.EngineCoreProc, engine.coordinator.DPCoordinatorProc
+    core.run_busy_loop = coordinator.run_coordinator = loop
+    with pytest.raises(type(error)):
+        if lp == "coordinator":
+            plugin._coordinator(front_publish_address="", back_output_address="")
+        else:
+            plugin._engine(run, LpId(lp))
+            core.run_busy_loop(mock.Mock(input_queue=queue.Queue()))
+    clock.installed().conn.close()  # as its process ends
+    other.send((NER, math.inf, [], math.inf))
+    with pytest.raises(ClockAbort, match=f"^{lp} {reason}"):
+        other.recv()
+
+
+@pytest.mark.parametrize(
+    "who", ["engine-dp1 member TP rank 1", "engine-dp1", "frontend"]
+)
+def test_an_error_outside_the_loops_ends_the_run_with_its_text(
+    joined, monkeypatch, who
+):
+    """A TP worker's, an engine core's as it is built, and the API server's."""
+    engine, run, other = joined
+    fails = mock.Mock(side_effect=ValueError("no price"), __name__="fails")
+    if who == "frontend":
+        cli = mock.Mock()
+        cli.serve.ServeSubcommand.cmd = fails
+        monkeypatch.setitem(sys.modules, "vllm.entrypoints.cli", cli)
+        monkeypatch.setenv(plugin.laws.ASKED, "")
+        monkeypatch.setattr(plugin.kv, "serve_side", mock.Mock())
+        join = lambda run: compass.engines.runtime(LpId("frontend"), run)
+        monkeypatch.setattr(plugin, "_frontend", join)
+        plugin._serve(run)
+        with pytest.raises(ValueError, match="no price"):
+            cli.serve.ServeSubcommand.cmd(mock.Mock(disable_log_stats=0, numa_bind=0))
+    elif who == "engine-dp1":
+        plugin._engine(run, LpId(who))
+        try:
+            fails()
+        except ValueError:  # as vLLM's `run_engine_core` does
+            engine.core.logger.exception("EngineCore failed to start.")
+    else:
+        parallel = SimpleNamespace(data_parallel_index=1)
+        config = SimpleNamespace(parallel_config=parallel)
+        with pytest.raises(ValueError, match="no price"):
+            plugin.tells(fails)(SimpleNamespace(rank=1, vllm_config=config))
+    clock.installed().conn.close()  # as its process ends
+    other.send((NER, math.inf, [], math.inf))
+    with pytest.raises(ClockAbort, match=f"^{who} ended the run: ValueError: no price"):
+        other.recv()

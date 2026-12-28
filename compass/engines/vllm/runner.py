@@ -5,10 +5,10 @@
 
 It builds the model on the meta device and reads no weight, sizes the KV cache
 from its rank's memory readings by vLLM's own arithmetic, and prices each step
-off the scheduler output. It touches no device and holds no clock: its engine
-core charges the step on the engine LP's clock (`plugin._charge`), once whatever
-the TP width, since only the output rank's reply, which carries the price, reaches
-the engine core.
+off the scheduler output. It touches no device and holds no clock but to tell it an
+error of its own (`plugin.tells`): its engine core charges the step on the engine
+LP's clock (`plugin._charge`), once whatever the TP width, since only the output
+rank's reply, which carries the price, reaches the engine core.
 
 A step's tokens are all one id that has text, each of logprob 0.0 and rank 1: a
 client takes a reply with no text for a failed one. The output vLLM detokenizes is
@@ -52,7 +52,7 @@ from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, laws, memory, project, walk
+from compass.engines.vllm import kv, laws, memory, plugin, project, walk
 from compass.engines.vllm.topology import width
 from compass.pricing.step import serve_laws
 
@@ -163,6 +163,7 @@ class Worker(WorkerBase):
 
     token = 0  # the id of every sampled token
 
+    @plugin.tells
     def init_device(self) -> None:
         self.run = runfile.spec()
         refuse_unsimulated(self.vllm_config, self.run)
@@ -177,6 +178,7 @@ class Worker(WorkerBase):
         self.lens: dict[str, int] = {}
         self.asks: dict[str, int] = {}  # as `project.batch_view` keeps both
 
+    @plugin.tells
     def load_model(self, *, load_dummy_weights: bool = False) -> None:
         # The layers hold the kernel and no step runs one, so a name stands for it.
         kernels = ModuleType(UNIFIED_ATTENTION)
@@ -339,6 +341,7 @@ class Worker(WorkerBase):
     def take_draft_token_ids(self):
         return None
 
+    @plugin.tells
     def execute_model(self, scheduler_output):
         """Price the step; its output is `sample_tokens`'."""
         # vLLM's multiprocess executor raises a refusal once `sample_tokens` gives None.

@@ -58,7 +58,7 @@ hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor i
 of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
 engine LP's idle point.
 
-A TP worker's process holds no runtime. Every rank's worker
+A TP worker's process holds no runtime but to tell the clock its error. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
 sizes the KV cache from its rank's member of the run file's `memory_readings` entry
 whose key is this deployment's ([Memory readings](#memory-readings)), by vLLM's own
@@ -123,11 +123,17 @@ or `echo` with `logprobs`, stops the run at its first step, and every other requ
 it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
 refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
 
-An engine core or a DP coordinator that refuses midway tells the clock why before vLLM
-stops the server, and the traffic client ends on `ClockAbort: <LP> ended the run: <error>`,
-such as `engine ended the run: ValueError: prompt_logprobs: ...`. The authority's last error
-holds the same text, and the server's log the traceback. A server that ends without an
-error leaves `<LP> closed its connection`.
+A process that has joined the clock and ends on an error, an engine core before its loop
+too, tells the clock why before vLLM stops the server, and the traffic client ends on
+`ClockAbort: <LP> ended the run: <error>`, such as `engine ended the run: ValueError:
+prompt_logprobs: ...`. A TP worker's own error reads `engine member TP rank 1 ended the
+run: ...`; the first error told stands. The authority's last error holds the same text,
+and the server's log the traceback. A server that ends without an error leaves
+`<LP> closed its connection`.
+
+A request vLLM refuses on an engine core's input thread gets vLLM's own error reply and
+the run goes on. The reply leaves as the loop next reads its input queue, so at the end of
+a running step, where a real engine core sends it at once.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
