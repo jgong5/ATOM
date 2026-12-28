@@ -11,8 +11,9 @@ rank, under `Worker`, and serves until it is stopped. `H` is the node's name and
 `DIGEST` the image's, which a container cannot read itself. The environment names
 in ``ROCP_TOOL_LIBRARIES`` the tool ``python -m compass.tools.parity.blocked DIR``
 builds. `D`, a new directory, gets the server's log, a file of each DP rank's
-engine core (`stamp`) and one of each of its workers', and ``node.json`` once the
-serve has ended; `serve_record.read` joins them.
+engine core (`stamp`) and one of each of its workers', the host's state
+(`serve_record.watch_host`), and ``node.json`` once the serve has ended;
+`serve_record.read` joins them.
 
 Steps go in fours, the same on every rank. A long kernel is queued ahead of a
 held step, whose own kernels so wait until all are launched and then run back to
