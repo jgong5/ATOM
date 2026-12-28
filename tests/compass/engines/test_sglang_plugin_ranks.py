@@ -191,16 +191,17 @@ def test_an_error_out_of_a_loop_is_told_to_the_clock(
 def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
     registered, sglang, monkeypatch, hung
 ):
-    table, _ = compass.engines.topology(_run(2))
+    # Plain TP has no DP rank; the ranks of the other case differ.
+    dp, sglang.tp_rank, sglang.dp_rank = (1, 1, None) if hung else (2, 2, 1)
+    table, _ = compass.engines.topology(_run(dp))
     server = clock_transport.serve(ClockAuthority(table), "tcp://127.0.0.1:0")
     silent = socket.create_server(("127.0.0.1", 0))  # accepts, and never answers
     end = f"tcp://127.0.0.1:{silent.getsockname()[1]}" if hung else server.endpoint
-    monkeypatch.setattr(runfile, "spec", lambda: _run(2, clock_endpoint=end))
+    monkeypatch.setattr(runfile, "spec", lambda: _run(dp, clock_endpoint=end))
     monkeypatch.setattr(clock, "_installed", None)
     limit = socket.setdefaulttimeout
     if hung:
         monkeypatch.setattr(plugin, "setdefaulttimeout", lambda s: limit(s / 100))
-    sglang.tp_rank = sglang.dp_rank = 1
     frontend = clock_transport.connect(LpId("frontend"), server.endpoint)
     frontend.send((NER, float("inf"), [], float("inf")))
     error = ValueError("no price")
@@ -213,7 +214,7 @@ def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
         if not hung:
             assert select.select([frontend], [], [], 10)[0], "the clock was not told"
             named = (
-                "^scheduler-dp1 member TP rank 1 ended the run: ValueError: no price"
+                "^scheduler-dp1 member TP rank 2 ended the run: ValueError: no price"
             )
             with pytest.raises(ClockAbort, match=named):
                 frontend.recv()
