@@ -135,6 +135,7 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
 def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
     cache, stored, norm, triton, own
 ):
+    n = 2**16  # enough for each write to pass the kernel floor
     tree, heads = torch.nn.Module(), {"num_kv_heads": 4, "head_dim": 128}
     heads["kv_cache_dtype"] = cache
     tree.rotary_emb = _named("aiter.rotary_embedding.RotaryEmbedding", rotary_dim=128)
@@ -143,9 +144,9 @@ def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_i
     impl = _named(path, use_triton_attn=triton, **norms, **heads)
     path = "atom.model_ops.paged_attention.Attention"
     tree.attn = _named(path, num_heads=16, use_mla=False, impl=impl, **heads)
-    cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((8, 900, False)))
+    cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((n, n, False)))
     found = [t.seconds for t in cost.terms if t.name != "roofline.attention"]
-    rope, write = 8 * 128 * 4, 8 * 2 * 4 * 128 * (2 + stored)
+    rope, write = n * 128 * 4, n * 2 * 4 * 128 * (2 + stored)
     kernels = (rope, write) if own else (rope + write,)
     assert found == [_module(Work({}, moved)) for moved in kernels]
 
