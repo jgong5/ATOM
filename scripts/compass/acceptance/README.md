@@ -91,11 +91,13 @@ captures graphs, and sizes its extensible KV cache after warmup. Both runs'
 `server.log` states the KV cache size vLLM settles on.
 `mvp_compare.sh` takes these too. A `pd` pair takes none of them.
 
-`LAWS`, for `vllm tp1` alone, is a directory with a step law and a host law,
-`step_linear.json` and `host.json`, as `vllm_laws.sh` leaves them. The run then prices
-vLLM's steps by them instead of by the roofline. The run file states the digest of the
+`LAWS`, for `tp1` alone, is a directory with a step law and a host law,
+`step_linear.json` and `host.json`, as `<engine>_laws.sh` leaves them. The run then prices
+the steps by them instead of by the roofline. The run file states the digest of the
 container's image, and a law fitted in another image or on other server flags is refused. The
 tokenizer costs what the `tokenizer` term of `host.json` states, and a law without one is refused.
+An SGLang run under them serves closed loops of 1, 8 and 32 streams after aiperf's load, whose
+requests are in `streams.jsonl`.
 
 ### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -188,12 +190,16 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
 
-Under `mvp.sh`'s `LAWS`, for `vllm tp1` alone, the table states each metric's error and the
+Under `mvp.sh`'s `LAWS`, for `tp1` alone, the table states each metric's error and the
 script exits 3 where one is past its bar, 10%. Before either run it reads the real serve's
 card with the host's rocm-smi. It stops, naming `ptl`, where the card's PTL state is not the
 step law's. It prints a warning naming both nodes where the laws were recorded on another
 node or card, since the errors then hold the two cards' difference. The real server gets one
 more request after the load, because vLLM logs a step only once a later one has run.
+
+Under `LAWS`, SGLang's table states those errors for the conversation and for each of `mvp.sh`'s
+closed loops, which the real server runs once uncounted before aiperf too. `SIM`, the `sim` of
+an earlier run under the same laws and load, is compared instead of a new one.
 
 ### `mvp_compare.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -348,6 +354,35 @@ there, and all nine -0.2% to +0.3% on TTFT p90 and -8.1% to -0.3% on requests/s 
 - The laws hold for the host state they were recorded in. They price a one-request step's launch at
   21.96 ms, where the quietest serve took 18.01 ms a step: that puts TPOT p90 past the bar.
 - No real serve tests the step law's vector for decode steps of 6 and more requests.
+
+## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
+
+```
+GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
+  scripts/compass/acceptance/sglang_laws.sh
+```
+
+`vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
+`SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
+which `python -m compass.engines.sglang.operators` writes on that card. Its stages:
+
+- `record` serves Qwen3-8B on `mvp_compare.sh`'s flags under SGLang's recorder
+  (`compass/engines/sglang/README.md`), warms it as `mvp_compare.sh` does, and sends the load
+  `_calls` in `sglang_laws.py` draws: decodes of every row count to 34, wider ones to past the
+  largest graph, and prompt steps up to SGLang's limit, some beside a running decode. Their
+  contexts are cached prompts cut at a few fixed lengths, so that the prefix tree stays shallow;
+- `fit` fits both laws into `OUT/laws`, prints their held-out errors, and the step law's on the
+  prompt steps whose requests all have one new token;
+- `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
+  for a prompt over 10,000 tokens, and the decode of a batch's new tokens;
+- `compare` runs `mvp_compare.sh sglang tp1` under them into `OUT/compare`: the conversation, then
+  closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens. It
+  prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`;
+- `stamped` records the same serve with its loads, no step held. It is not a compared serve;
+- `split` divides each metric's gap between the simulated run and the stamped serve into the step
+  law's part, the host law's, the wait in a launch, which no law prices, and the rest. The serve's
+  own steps are timed again with one law at a time in place of their own seconds. It also prints
+  the results a launch's wait held up, the steps it lengthened and the cache slots taken.
 
 ## `engine_tests.sh`
 
