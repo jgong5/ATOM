@@ -61,7 +61,7 @@ EVERY = 2000
 #: (``jumps``: windows by the power of two at or above their polls); no state
 #: is hashed or replayed. The full check costs about a second of the head's CPU
 #: a window, which K2P c128 to its end does not fit in a lease.
-COUNT_ONLY = False
+COUNT_ONLY = True
 #: Worker calls a pass makes for its poll: the KV aggregation, the PP send flush.
 POLL_CALLS = frozenset({"async_proc_aggregation", "flush_pp_send"})
 #: Attribute names left out everywhere (the module docstring says why).
