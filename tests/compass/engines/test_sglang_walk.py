@@ -80,6 +80,15 @@ def _method(blocks=None, name="fp8.Fp8LinearMethod"):
     return method
 
 
+@pytest.fixture(autouse=True)
+def _tuned(monkeypatch):
+    """SGLang's table of tuned shapes: Llama-3-8B's `down_proj` at TP2, and the shape of
+    the DeepSeek linears here, whose norms quantize for a tuned one too."""
+    tuned = {(4096, 7168), (512, 512)}
+    fp8 = NS(use_aiter_triton_gemm_w8a8_tuned_gfx950=lambda n, k: (n, k) in tuned)
+    monkeypatch.setitem(sys.modules, "sglang.srt.layers.quantization.fp8", fp8)
+
+
 def _layer() -> nn.Module:
     """Qwen3's decoder layer, its children in the order SGLang builds them."""
     attn = _with(Qwen3Attention, num_heads=HEADS, num_kv_heads=KV_HEADS)
@@ -1100,6 +1109,24 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.quant_method = method
         assert launched(True) == (1, 1, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("ranks", "width", "launches"), [(1, 14336, 0), (2, 7168, 1), (4, 3584, 0)]
+)
+def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
+    ranks, width, launches
+):
+    layer = _layer()
+    layer.__class__ = _cls("sglang.srt.models.llama.LlamaDecoderLayer")
+    down = layer.mlp.down_proj = _with(Row, HIDDEN, width, reduce_results=False)
+    down.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(32, width // 128)
+    down.tp_group, down.quant_method = _group(ranks), _method([128, 128])
+    found = walk.walk(layer, torch.bfloat16, gfx95=True)
+    [m] = [m for m in found if m.name == "mlp.down_proj"]
+    for rows in (1, 32, 512):
+        view = project.batch_view(_decode(*[600] * rows))
+        assert _work(m, view, rows, 0).launches == launches
 
 
 @pytest.mark.parametrize(

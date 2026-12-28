@@ -6,6 +6,7 @@ off SGLang's model built on the meta device by `compass.engines.walk` over
 SGLang's layer types, so it imports no SGLang module."""
 
 import dataclasses
+import sys
 from math import inf
 
 from compass import engines
@@ -132,7 +133,11 @@ def _quantized(
     bare = getattr(up, "bias" if block else "input_scale", None) is None
     if block:
         small = 32 * (bare and m.dims in SMALL_M)
-        return inf if ahead else small, small, small
+        # No kernel ahead quantizes for a shape in SGLang's table, loaded with the model.
+        fp8 = sys.modules[FP8.rpartition(".")[0]]
+        if ahead and not fp8.use_aiter_triton_gemm_w8a8_tuned_gfx950(*m.dims):
+            return inf, small, small
+        return small, small, small
     # SiLU-and-mul also does at one scale a tensor, on one rank.
     one = bare and scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
     return 128 * (one and ahead and name == "down_proj"), 0, 0
