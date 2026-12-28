@@ -112,13 +112,16 @@ print(json.dumps([dataclasses.asdict(m) for m in walked]))
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
-    """The walk's modules, rebuilt from the build's process."""
-    root = tmp_path_factory.mktemp("k3_dspark")
+    return _walked(tmp_path_factory.mktemp("k3_dspark"), DRAFT)
+
+
+def _walked(root, draft):
+    """The walk's modules under `draft`, rebuilt from the build's process."""
     text = CONFIG["text_config"]
     kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
     text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
     target = {**CONFIG, "text_config": text}
-    for name, config in ("model", target), ("draft", DRAFT):
+    for name, config in ("model", target), ("draft", draft):
         (root / name).mkdir()
         (root / name / "config.json").write_text(json.dumps(config))
     done = subprocess.run(
@@ -179,6 +182,49 @@ def test_the_k3_mla_draft_at_tp8_classifies_every_module(built):
         ("lm_head", (20480, 7168), "bf16", 8): 1,
         ("markov", (163840, 256, 7), "bf16", 1): 1,
     }
+
+
+#: RadixArk/Kimi-K3-DSpark's published config, cut to two GQA layers.
+GQA = {
+    "architectures": ["DSparkDraftModel"],
+    "model_type": "qwen3",
+    "block_size": 7,
+    "dflash_config": {"mask_token_id": 163824, "target_layer_ids": [0, 1]},
+    "head_dim": 64,
+    "hidden_size": 7168,
+    "intermediate_size": 14336,
+    "num_attention_heads": 64,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 16,
+    "num_target_layers": 93,
+    "markov_rank": 256,
+    "markov_head_type": "vanilla",
+    "vocab_size": 163840,
+    "max_position_embeddings": 1048576,
+    "rms_norm_eps": 1e-05,
+    "torch_dtype": "bfloat16",
+    "rope_parameters": {**DRAFT["rope_parameters"], "rope_theta": 10000.0},
+}
+
+
+def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
+    modules = _walked(tmp_path, GQA)
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    verify = BatchView((RequestShape(8, 4096, True),), produces_output=True)
+    cost = StepRooflineBackend(spec, modules).price(verify)
+    terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+
+    assert not [m.name for m in modules if m.kind == "unclassified"]
+    # Each layer's K and V of 64 at a rank's 2 KV heads, read in bf16 and
+    # stored in fp8, a launch each on the target's 8 rows and the block's 7;
+    # its rotation holds none of them.
+    for draft, name, rows in (CONTEXT, "draft_kv", 8), (7, "draft", 7):
+        assert _counted(modules, draft)["kv_write", (8, 2, 64), "fp8", 1] == 2
+        write = _module(Work({}, rows * 2 * 2 * 64 * 3), spec)
+        assert terms[f"{name} roofline.kv_write"] == pytest.approx(2 * write)
+    assert not [
+        m.name for m in modules if m.kind == "rotary" and m.draft and any(m.write)
+    ]
 
 
 def test_a_k3_verify_step_prices_the_kv_pass_by_hand_and_the_block_apart(built):
