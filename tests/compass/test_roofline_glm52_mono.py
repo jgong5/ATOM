@@ -85,7 +85,8 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     for m in walked:
         if m.mono and not m.passes:
             if m.again:
-                m = dataclasses.replace(m, dims=m.again, ranks=1, fused=False)
+                dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
+                m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
                 twice[dataclasses.replace(m, **plain)] += 1
             layers[m.layer].append(m)
     terms = {t.name: t.seconds for t in backend.price(step).terms}

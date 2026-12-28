@@ -462,7 +462,8 @@ class StepRooflineBackend(CostBackend):
                     alone[m] += 1
                     said = UNREAD if at == "" else said
                 if at and placed.again:  # on the input its own launch reduced
-                    m = dataclasses.replace(m, dims=placed.again, ranks=1, fused=False)
+                    dims = placed.again + tuple(map(abs, m.dims[len(placed.again) :]))
+                    m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
                 if at:
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
