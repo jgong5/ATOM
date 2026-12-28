@@ -262,9 +262,7 @@ def elapsed(
             for (step, _), p in zip(behind, priced):
                 launched = launch(step["now"], p["E"], launch_end)
                 start, read_end = max(launched, end), launched + step["read_s"]
-                launch_end, end, _ = charge(
-                    read_end, p["W_launch"], p["D"], p["W_post"], end
-                )
+                launch_end, end = charge(read_end, p["W_launch"], p["D"], end)
             out[kind_of(sample.view)].append((free["elapsed_s"], end - start))
     return out
 

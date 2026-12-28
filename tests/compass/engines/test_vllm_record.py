@@ -516,16 +516,15 @@ def test_a_recording_that_does_not_name_its_node_is_refused(recording, host):
 
 
 def test_a_step_ends_by_its_device_or_by_its_launch():
-    W = {"W_launch": 20, "W_post": 1}
     # A prefill, which the device runs past its launch.
     assert laws.launch(0, 2, 0) == 2
-    assert laws.charge(2, D=50, end_before=0, **W) == (22, 52, 53)
+    assert laws.charge(2, W_launch=20, D=50, end_before=0) == (22, 52)
     # A decode scheduled as it launches: it launches next, and runs behind it.
     assert laws.launch(10, 2, 22) == 22
-    assert laws.charge(22, D=6, end_before=52, **W) == (42, 58, 59)
+    assert laws.charge(22, W_launch=20, D=6, end_before=52) == (42, 58)
     # A decode on an idle device ends with its launch.
     assert laws.launch(60, 2, 42) == 62
-    assert laws.charge(62, D=6, end_before=58, **W) == (82, 82, 83)
+    assert laws.charge(62, W_launch=20, D=6, end_before=58) == (82, 82)
     # One whose KV reads, started as it launches at 92, end at 122.
     assert laws.launch(90, 2, 82) == 92
-    assert laws.charge(122, D=30, end_before=82, **W) == (142, 152, 153)
+    assert laws.charge(122, W_launch=20, D=30, end_before=82) == (142, 152)

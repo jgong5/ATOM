@@ -11,7 +11,7 @@ from compass.cost.json_file import finite
 
 #: The kinds of step the host law prices, each by its own coefficients.
 KINDS = ("decode", "prefill")
-#: A step's host time before its launch, over it and after its end (an engine's `charge`).
+#: A step's host time before its launch, over it and from when its output is taken.
 SEGMENTS = ("E", "W_launch", "W_post")
 
 

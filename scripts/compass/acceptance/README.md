@@ -305,12 +305,12 @@ named alone reads the earlier ones' there:
 - `fit` fits both laws into `OUT/laws`, and prints their held-out errors and the check of a
   step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
-  term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode and a
-  whole decode by their tokens, and a streamed answer's detokenization per token. Each call
-  is alone, an encode or a whole decode on vLLM's own pool of tokenizer copies, on the text
-  aiperf makes cc-traces' prompts of, for another text's tokens take another time each. It
-  prints the term's error at each length from 500 to 216,000 tokens. Run it again after
-  `fit`, which writes `OUT/laws` anew;
+  term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode, a whole
+  decode and the hash of a prompt's blocks, of the size the law's key states, by their tokens,
+  and a streamed answer's detokenization per token. Each call is alone, an encode or a whole
+  decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
+  of, for another text's tokens take another time each. It prints the term's error at each
+  length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm tp1` under them into `OUT/compare`, and samples the
   card beside its real serve into `OUT/card.json`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
@@ -327,24 +327,19 @@ The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, whic
 both sides are inside the same turn, for percentiles over different turns do not compare. A
 turn still running 30 s later is cancelled, and the run fails.
 
-**The laws meet the bar on one MI308X card, for one request at a time.** They were fitted to one
-recording, and one simulated run under them was compared with three real serves of seven turns
-of #5874's conversation:
+**The 10% bar is not met**, and [#6315](https://github.com/jgong5/ATOM/issues/6315) owns closing it.
+Of nine real serves of the same seven turns, one request at a time on one MI308X card, five are past
+it on TPOT p90, by +10.9%, +12.2%, +13.5%, +14.5% and +21.0%. The other four read -0.4% to +4.0%
+there, and all nine -0.2% to +0.3% on TTFT p90 and -8.1% to -0.3% on requests/s and output tokens/s.
+[#6225](https://github.com/jgong5/ATOM/issues/6225) has each serve's errors.
 
-| Serve | TTFT p90 | TPOT p90 | requests/s | output tokens/s | one-request decode steps, mean |
-|---|---|---|---|---|---|
-| 1 | -0.2% | -0.8% | -0.6% | -0.6% | +4.0% |
-| 2 | -0.2% | -1.3% | +0.2% | +0.2% | +2.4% |
-| 3 | -0.1% | +1.8% | -1.0% | -1.0% | +5.0% |
-
-What the comparison leaves open:
-
-- The real decode step moves from one serve to the next. Two serves on the same card, 9 and
-  11 hours earlier, took 5 to 9% less time for it: against the same run their TPOT p90
-  reads +5.0% and +8.6%.
-- Two errors partly cancel. The run spends 1.0 to 2.1 s more than the real serve inside the steps
-  both ran, and 1.0 to 1.2 s less outside steps
-  ([#6225](https://github.com/jgong5/ATOM/issues/6225)).
+- Outside steps, `W_post` (0.2 ms a step) and the prompt's block hash (12 to 14 ms at 64,000 to 72,000
+  tokens) are charged, neither fitted to a serve above. The rest of the engine core's loop, about
+  0.14 ms a step, is not yet ([#6340](https://github.com/jgong5/ATOM/issues/6340)).
+- Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
+  and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
+- The laws hold for the host state they were recorded in. They price a one-request step's launch at
+  21.96 ms, where the quietest serve took 18.01 ms a step: that puts TPOT p90 past the bar.
 - No real serve tests the step law's vector for decode steps of 6 and more requests.
 
 ## `engine_tests.sh`
