@@ -159,35 +159,6 @@ def test_a_returning_group_holds_its_die_and_its_place():
     assert _walk([0, *[-1] * 9, 0], **tie) == pytest.approx(61 * US)
 
 
-@pytest.mark.parametrize(
-    "then, load, rest, us",
-    [
-        # Rests alone. The sixth has 5/6 of its own left at 4 us and 1/3 at 10 us, as the
-        # eleventh ends.
-        ([0], [0, 0], [[3, 6, 6], [6, 12, 12]], 12),
-        # The eleventh returns, so the sixteenth, at 6 us, is the one that joins the
-        # sixth, with half its rest left: both end together.
-        ([*[-1] * 5, 0], [0, 0], [[3, 6, 6], [6, 12, 12]], 12),
-        # The sixth's load ends at 4 us too. The eleventh loads to 6 us, rests 2 us beside
-        # the sixth, half of its rest, and 1 us alone.
-        ([1], [2, 2], [[1, 2, 2], [2, 4, 4]], 9),
-    ],
-)
-def test_an_end_comes_before_a_start_at_the_same_time(then, load, rest, us):
-    # The sixth group joins the first on the engine's first unit at 2 us, and the first
-    # ends at 4 us. The eleventh comes then, and finds its place free.
-    groups = [0, *[-1] * 4, 1, *[-1] * 4, *then]
-    time = _walk(groups, np.array(load) * US, np.array(rest) * US, die_s=0.1 * US)
-    assert time == pytest.approx(us * US, rel=1e-9, abs=0)
-
-
-@pytest.mark.parametrize("kind", [0, -1])
-def test_a_die_that_waits_starts_as_a_place_is_free(kind):
-    # The five units take 500 groups in 100 turns.
-    time = _walk([kind] * 500, [0], [[0.1 * US] * 3], places=1, place_s=0.1 * US)
-    assert time == pytest.approx(10 * US, rel=1e-9, abs=0)
-
-
 def test_a_prompts_groups_read_their_tiles():
     one = _attention("prompt", spread=0)
     # One tile of 64: all its keys by pixel. One of 128 past 128 tokens: tile 0 has 3

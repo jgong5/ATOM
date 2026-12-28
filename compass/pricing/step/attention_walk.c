@@ -145,7 +145,7 @@ static void end_rest(Walk *w, int unit) {
     set_next_rest(w, unit);
     w->end = fmax(w->end, w->now);
     Die *d = &w->die[unit / HOLDS];
-    if (d->waits && d->next / DIES % ENGINES == unit % HOLDS / UNITS) d->free = w->now;
+    if (d->waits && d->next / DIES % ENGINES == unit % HOLDS / UNITS) d->free = w->now + TOGETHER;
 }
 
 static void give_back(Unit *u, double at) {
@@ -170,7 +170,7 @@ static int free_unit(Walk *w, int die, double at) {
             return unit;
         }
         d->calm = -1;
-        if (u->held) d->free = least(d->free, u->until[0]);
+        if (u->held) d->free = least(d->free, u->until[0] + TOGETHER);
     }
     return -1;
 }
@@ -217,7 +217,7 @@ static void start_groups(Walk *w, int die) {
         u->until[u->held++] = at + w->place_s;
         w->end = fmax(w->end, at + w->place_s);
         if (++d->calm >= w->settled) skip_run(w, d);
-    } while (d->free + TOGETHER < event && next_kind(w, d) < 0);
+    } while (d->free < event && next_kind(w, d) < 0);
 }
 
 // The launch is `repeat` times the groups `kind`: a row of `load` and `rest` each,
@@ -243,7 +243,7 @@ double walk(const int *kind, int kinds, int repeat, int places, double die_s, do
         for (int d = 1; d < DIES; d++) if (w.die[d].free < w.die[die].free) die = d;
         double load_end = w.now + (w.loads[1] - w.work) * slow[w.loading];
         double event = least(load_end, w.rests[1]);
-        if (w.die[die].free + TOGETHER < event) {
+        if (w.die[die].free < event) {
             start_groups(&w, die);
         } else if (event == INFINITY) {
             return w.end;
