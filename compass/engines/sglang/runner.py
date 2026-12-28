@@ -313,17 +313,27 @@ class Runner(model_runner.ModelRunner):
         prefill, decode = attention_backends()
         if get_exec().deterministic.enable_deterministic_inference:
             prefill = "unified"
+        arch = self.machine.value("device.arch")
         modules = walk.walk(
             self.model,
             self.kv_cache_dtype,
             self.use_mla_backend,
             (prefill, decode),
-            *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
+            *(a in arch for a in ("gfx95", "gfx1250")),
             get_exec().kernel.enable_lean_attention,
         )
-        # A P/D decode server prefills nothing.
-        aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"
+        # A P/D decode server prefills nothing, and a prefill one decodes nothing.
+        side = get_disagg().disaggregation_mode
+        aiter = prefill == "aiter" and side != "decode"
+        plain = aiter or decode == "aiter" and side != "prefill"
+        plain = plain and "gfx1250" in arch
+        plain = plain and not envs.SGLANG_USE_AITER_UNIFIED_ATTN.get()
         for m in modules:
+            if plain and m.kind == "attention":
+                raise ValueError(
+                    "attention backend aiter: neither its prefill nor its decode has a "
+                    "kernel on a gfx1250; set --attention-backend triton"
+                )
             row = sum(m.dims[2:4])
             if m.kind == "latent_attention" and "aiter" in m.backends and row != 576:
                 raise ValueError(

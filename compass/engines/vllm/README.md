@@ -100,8 +100,10 @@ a compile backend other than `inductor` and `eager` where vLLM compiles, reading
 measured on another deployment, named by the fields that differ, a run file priced
 by any other backend, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
-where it asks for a GPU, named by its architectures with vLLM's message, and a model
-with a layer the step roofline does not match, named by its class. It also refuses
+where it asks for a GPU, named by its architectures with vLLM's message, a model
+with a layer the step roofline does not match, named by its class, and on a gfx1250 card
+the attention backends `ROCM_ATTN`, vLLM's default, and `FLASH_ATTN`, the name
+`ROCM_AITER_FA` goes by, where a decode would run the kernel they lack there. It also refuses
 each setting the memory readings' key does and, on a run priced by the step roofline, by
 name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
@@ -361,7 +363,8 @@ through
     jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
 
 Its `tp1_mi455-b0.json` is for a run file on the machine of
-`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`.
+`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`,
+for a server with `--attention-backend ROCM_AITER_UNIFIED_ATTN`.
 
 ## Prefill-decode
 

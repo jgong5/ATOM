@@ -5,7 +5,7 @@
   "dp": 1,
   "enable_dp_attention": false,
   "enable_expert_parallel": false,
-  "engine_config": "{\"engine\": \"sglang\"}",
+  "engine_config": "{\"attention_backend\": \"triton\", \"engine\": \"sglang\"}",
   "model": "sha256:98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803",
   "pcp": 1,
   "pp": 1,

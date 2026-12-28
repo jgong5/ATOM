@@ -19,9 +19,10 @@ from unittest.mock import MagicMock
 
 import pydantic
 import pytest
+import torch
 from test_vllm_abort import ACCEPTANCE, answers
 from test_vllm_walk import MACHINE as SPEC
-from test_vllm_walk import _engine, _step, _terms
+from test_vllm_walk import _engine, _layer, _step, _terms
 from torch import nn
 
 from compass.core import runfile
@@ -34,7 +35,10 @@ from compass.engines.vllm import project
 
 MACHINES = Path(__file__).parents[1] / "machines"
 MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
-MI455 = MachineSpec.from_mapping(json.loads((MACHINES / "mi455-b0.json").read_text()))
+MI455, MI308X = (
+    MachineSpec.from_mapping(json.loads((MACHINES / name).read_text()))
+    for name in ("mi455-b0.json", "mi308x-node1.json")
+)
 
 
 def get_model_loader_cls(load_config):
@@ -304,7 +308,7 @@ def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
 
 @pytest.mark.parametrize(
     "name, tokens, entry",
-    [("mi455-a0", 1_800_128, "tp1"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
+    [("mi455-a0", 1_800_128, "tp1_pd"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
 )
 def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     pytest.importorskip("vllm")
@@ -312,7 +316,7 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     held = json.loads((ACCEPTANCE / f"mvp_vllm/{entry}.json").read_text())
     (member,) = held["members"].values()
     capacity = machine["device"]["memory"]["capacity_bytes"]
-    if entry == "tp1":
+    if entry == "tp1_pd":
         # MI308X's readings, as if taken there: none are committed for the A0.
         platform = machine_platform(MachineSpec.from_mapping(machine))
         held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
@@ -325,14 +329,64 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
     flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
+    flags += ["--attention-backend", "ROCM_AITER_UNIFIED_ATTN"]
     [(reason, _)] = answers("vllm", tmp_path, [(0, "/v1/completions", body)], flags)
     assert reason == "length"
     log = (tmp_path / "log").read_text()
     assert f"GPU KV cache size: {tokens:,} tokens" in log
     # vLLM's platform is the machine's card, which has no custom all-reduce.
     assert "disable_custom_all_reduce=True" in log
-    method = "measured" if entry == "tp1" else "declared"
+    method = "measured" if entry == "tp1_pd" else "declared"
     assert re.search(rf"activations +1,616\.0 +{method}", log)
+
+
+@pytest.mark.parametrize(
+    "backend, attrs, refused",
+    [
+        ("ROCM_ATTN", {}, True),
+        ("ROCM_ATTN", {"head_size": 64, "block": 32}, True),
+        # vLLM decodes these by Triton.
+        ("ROCM_ATTN", {"head_size": 96}, False),
+        ("ROCM_ATTN", {"block": 64}, False),
+        ("ROCM_ATTN", {"num_kv_heads": 1}, False),
+        ("ROCM_ATTN", {"has_sink": True}, False),
+        ("ROCM_ATTN", {"dtype": torch.float32}, False),
+        ("FLASH_ATTN", {}, True),
+        ("FLASH_ATTN", {"head_size": 96, "block": 64}, True),
+        # And these by aiter's unified attention.
+        ("FLASH_ATTN", {"head_size": 32}, False),
+        ("FLASH_ATTN", {"has_sink": True}, False),
+        ("ROCM_AITER_UNIFIED_ATTN", {}, False),
+        ("TRITON_ATTN", {}, False),
+    ],
+)
+def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
+    runner, monkeypatch, backend, attrs, refused
+):
+    layer = _layer().self_attn.attn
+    given = {"has_sink": False, "block": 16, "dtype": torch.bfloat16} | attrs
+    layer.__dict__.update(given, get_attn_backend=lambda: NS(get_name=lambda: backend))
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    model = lambda vllm_config: nn.Sequential(layer)
+    monkeypatch.setattr(runner, "initialize_model", model)
+    built = MagicMock(side_effect=InterruptedError)  # what follows the refusals
+    monkeypatch.setattr(runner, "Deployment", built)
+    worker = runner.Worker()
+    worker.vllm_config = config = _engine("NONE")
+    config.compilation_config.__dict__.update(mode=0, backend="eager")
+    config.cache_config = NS(block_size=given["block"])
+    worker.model_config = config.model_config
+    text = NS(hidden_size=8)
+    worker.model_config.__dict__.update(dtype=given["dtype"], hf_text_config=text)
+    monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
+    message = (
+        f"^attention backend {backend}: .* ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN$"
+    )
+    for machine in (SPEC, MI308X, MI455):
+        worker.machine, refusal = machine, refused and machine is MI455
+        error = (ValueError, message) if refusal else (InterruptedError, None)
+        with pytest.raises(error[0], match=error[1]):
+            worker.load_model()
 
 
 def _params(**asked):
