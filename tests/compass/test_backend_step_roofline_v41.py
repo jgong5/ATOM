@@ -405,11 +405,24 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
+rotary = {}
+for case, pool, fused in [("bf16", "bf16", 0), ("fp4", "fp4", 0), ("fp8", "fp8", 0),
+                          ("fused", "fp8", 1)]:  # as gfx950 fuses an fp8 pool's
+    config.kv_cache_dtype = pool
+    for m in tree.modules():
+        if hasattr(m, "fused_attn"):
+            m.fused_attn = bool(fused)
+    prices = StepRooflineBackend(spec, walk(tree, draft))
+    rotary[case] = {}
+    for name, step in steps.items():
+        cost = prices.price(step)
+        rotary[case][name] = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)
+                              if t.name.endswith((".rotary", ".window_write"))}
 config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits,
-                  "writes": writes, "normed": normed}))
+                  "writes": writes, "normed": normed, "rotary": rotary}))
 """
 
 
@@ -481,15 +494,15 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
         (1, "sparse_attention", (16, 512, 128, 1, 512, 0, 0)): 1,
     }
     # Each layer writes its ring of 128 + 5 rows, of 512 bf16 values, or fp8
-    # bytes and a scale a 32, in its norms' launch on a decode; the drafter its
-    # three stages', a launch each at bf16, in one at fp8. A prefill replays the
-    # decoder, its last layer too, on the 128 rows its window keeps.
-    for pool, row, launches in ("bf16", 1024, 3), ("fp8", 512 + 16, 1):
-        kv_pass = [CONTEXT, 3 * row, 133, 0, 0, launches, 128]
+    # bytes and a scale a 32, in its rotation's launch on a decode; the drafter its
+    # three stages', a launch each at bf16, in its rotation's at fp8. A prefill
+    # replays the decoder, its last layer too, on the 128 rows its window keeps.
+    kv_pass = [CONTEXT, 3 * 1024, 133, 0, 0, 3, 128]
+    for pool, row, apart in ("bf16", 1024, [kv_pass]), ("fp8", 512 + 16, []):
         each = [[0, row, 133, row, 0, 1, n] for n in [0] * 20 + [128] * 20]
-        assert done["writes"][pool] == sorted([kv_pass, *each])
-    # The norms of an fp8 pool write that row in place of the bytes they count.
-    assert done["normed"] == {"bf16": [1024] * 40, "fp8": []}
+        assert done["writes"][pool] == sorted([*apart, *each])
+    # No norm writes it: the rotation runs after it, or in the norms' own launch.
+    assert done["normed"] == {"bf16": [], "fp8": []}
     # The compressing layers write index keys from every row, at fp8.
     assert found[0, 0, "index_keys", (128, 512, 2), "fp8", "bf16"] == 3
     assert found[0, 0, "index_keys", (128, 512, 1), "fp8", "bf16"] == 1
@@ -536,14 +549,14 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
         assert all(n.startswith(("roofline.", "draft_kv roofline.")) for n in terms)
         assert drafts and all(n.startswith("draft roofline.") for n in drafts)
     # A step that samples writes the drafter's KV in the target's time: its
-    # projections and its first stage's norm.
+    # projections, its norms and its rotation.
     for name in ("verify-1", "verify-16", "prefill"):
         kv = {n: s for n, s in priced[name][0].items() if n.startswith("draft_kv ")}
-        kinds = {"gemm", "norm", "window_write"}
+        kinds = {"gemm", "norm", "rotary", "window_write"}
         assert set(kv) == {f"draft_kv roofline.{kind}" for kind in kinds}
         assert min(kv.values()) > 0
     assert not [n for n in priced["middle"][0] if n.startswith("draft_kv ")]
-    # A prefill launches a window write a layer, a decode's norms write it.
+    # A prefill launches a window write a layer, a decode's rotation writes it.
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     assert priced["prefill"][0]["roofline.window_write"] == pytest.approx(
         40 * _module(Work(), spec)
@@ -559,6 +572,58 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
     # An fp8 pool reads each KV entry at half bf16's bytes: no step costs more.
     for name, seconds in done["fp8_priced"].items():
         assert 0 < seconds <= target[name] + draft[name]
+
+
+#: Bytes a token of a rotation's launch, 16 heads of 512, 64 of them rope lanes. Q:
+#: those lanes read and written in bf16, or all of an MXFP8 Q read in bf16 and
+#: written in fp8; and the KV row, read in bf16 and written at the window's format.
+Q_BF16, Q_FP8 = 16 * 64 * 4, 16 * 512 * 3
+KV_BF16, KV_FP8 = 512 * 4, 512 * 3
+
+
+@pytest.mark.parametrize(
+    "case, target, block, tail",
+    [
+        ("bf16", Q_BF16 + KV_BF16, Q_BF16 + KV_BF16, 3 * KV_BF16),
+        ("fp4", Q_BF16 + KV_FP8, Q_FP8 + KV_FP8, 3 * KV_FP8),
+        ("fp8", Q_FP8 + KV_FP8, Q_FP8 + KV_FP8, 3 * KV_FP8),
+        ("fused", 0, Q_FP8 + KV_FP8, 3 * KV_FP8),  # in the norms' launch
+    ],
+)
+def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
+    built, case, target, block, tail
+):
+    spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
+    priced = built[1]["rotary"][case]
+
+    def launch(tokens, row, more=0):
+        return _module(Work({}, tokens * row, launches=more), spec)
+
+    # A decode, 16 requests of 6 tokens and a block of 5 each: the target's 40
+    # layers, the drafter's pass over their rows, and its three stages. The
+    # target's launch writes its window: none is apart.
+    decode = {
+        "roofline.rotary": target and 40 * launch(16 * 6, target),
+        "draft_kv roofline.rotary": launch(16 * 6, tail),
+        "draft roofline.rotary": 3 * launch(16 * 5, block),
+    }
+    found = {n: s for n, s in priced["verify-16"].items() if n.endswith("rotary")}
+    assert found == pytest.approx({n: s for n, s in decode.items() if s})
+    assert "roofline.window_write" not in priced["verify-16"]
+    # A prefill of 4096 replays its decoder on 128 rows, where the last layer
+    # rotates its one query apart from the KV rows it stores.
+    kv = KV_BF16 if case == "bf16" else KV_FP8
+    layers = 20 * launch(4096, target) + 19 * launch(128, target) + launch(128, kv, 1)
+    if target:
+        assert priced["prefill"]["roofline.rotary"] == pytest.approx(layers)
+        assert priced["middle"]["roofline.rotary"] == pytest.approx(
+            20 * launch(4096, target)
+        )
+    else:
+        assert "roofline.rotary" not in priced["prefill"]
+    assert priced["prefill"]["draft_kv roofline.rotary"] == pytest.approx(
+        launch(128, tail)
+    )
 
 
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"

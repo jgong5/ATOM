@@ -377,7 +377,8 @@ class Module:
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
-    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
+    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, or a
+    V4.1 one its query, else 0.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
