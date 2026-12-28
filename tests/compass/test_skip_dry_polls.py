@@ -394,6 +394,25 @@ def test_a_pass_whose_kv_poll_reported_anything_is_followed_by_a_poll(monkeypatc
     assert until(0.2) > 0.2
 
 
+def test_a_pass_whose_kv_poll_consumed_a_milestone_is_followed_by_a_poll(monkeypatch):
+    """The offload filter consumes a connector milestone and clears it from the
+    output (`process_completions`): the pass still reported."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = _core(rt, [])
+    core.scheduler._update_from_kv_xfer_finished = (
+        lambda output: output.connector_completions.clear()
+    )
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+    until, _ = rt.quiet[0]
+
+    core.scheduler._update_from_kv_xfer_finished(
+        KVConnectorOutput(connector_completions={"a milestone"})
+    )
+    assert until(0.2) == 0.2, "its idle drain may owe the work the milestone left"
+
+
 def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):
     rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
     monkeypatch.setattr(clock, "_installed", rt)
