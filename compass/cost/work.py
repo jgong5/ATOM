@@ -376,8 +376,10 @@ class Module:
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
     moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
-    `launches` adds an SGLang latent attention's or its KV projection's past the first: on
-    a decode, on a prefill with nothing cached and on one of a cached prefix.
+    `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
+    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
+    is the `act` of such a linear's products in latent space, where it is another: on a
+    decode and, unless `whole`, over a cached prefix.
     """
 
     name: str
@@ -413,6 +415,7 @@ class Module:
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
     launches: tuple[int, ...] = ()
+    latent_act: str = ""
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -421,7 +424,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.launches:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
         past = Work(launches=m.launches[1 + cached if view.prefill else 0])
-        return past + _work(dataclasses.replace(m, launches=()), view, tokens, sampled)
+        projects = view.prefill and (m.whole or not cached)
+        act = m.act if projects else m.latent_act or m.act
+        m = dataclasses.replace(m, launches=(), act=act)
+        return past + _work(m, view, tokens, sampled)
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
