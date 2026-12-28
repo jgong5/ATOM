@@ -305,16 +305,20 @@ class Check:
                 json.dumps(list(paths)[:20], default=str)[:3000],
             )
 
-    def _close(self, w):
+    def _close(self, w, released):
         c0 = time.thread_time()
         kind = w["kind"]
         if not w["polls"]:
             return
         self.c[kind]["passed"] += len(w["polls"])
         diff = []
-        got, now = w["pre"]
-        if w["s0"] is not None:
+        got = w["pre"]
+        # The whole state only where no message ended the window: a released
+        # message changes it in either run, and the passes it follows are the
+        # same as in a window the clock ended.
+        if w["s0"] is not None and not released:
             self.c[kind]["deep"] = self.c[kind].get("deep", 0) + 1
+            now = self._snap()
             for root in sorted(w["s0"].keys() | now.keys()):
                 if w["s0"].get(root) != now.get(root):
                     _diff(w["s0"].get(root), now.get(root), root, diff)
@@ -345,9 +349,11 @@ class Check:
                 self.c[w["kind"]]["broken"] += 1
                 self.win = w = None
         if w is not None:
-            # The state after the window's passes so far, before this wait:
-            # where the jump's own wait would stand, whatever this one releases.
-            w["pre"] = (self._replayed(), self._snap() if w["s0"] is not None else None)
+            # The replayed fields after the window's passes so far, before this
+            # wait: where the jump's own wait would stand, whatever it releases.
+            c0 = time.thread_time()
+            w["pre"] = self._replayed()
+            self.c["cpu_s"] += time.thread_time() - c0
         if w is None and rt.dry_from == rt.calls:
             c0 = time.thread_time()
             until = min(u(rt.now) for u, _ in rt.quiet)
@@ -383,7 +389,7 @@ class Check:
             else:
                 self.c[w["kind"]]["msg_ends"] += released
                 self.win = None
-                self._close(w)
+                self._close(w, released)
                 windows = sum(self.c[k]["windows"] for k in ("parked", "drained", "idle"))
                 if windows % EVERY == 0:
                     self.log(G)
