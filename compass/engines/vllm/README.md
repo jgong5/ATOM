@@ -344,6 +344,9 @@ through
 
     jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
 
+Its `tp1_mi455-b0.json` is for a run file on the machine of
+`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`.
+
 ## Prefill-decode
 
 A run whose file states `router_s` serves one prefill and one decode instance behind
