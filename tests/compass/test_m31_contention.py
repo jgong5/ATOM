@@ -21,11 +21,21 @@ import logging
 import math
 import random
 import statistics
+import weakref
 from types import SimpleNamespace
 
 import pytest
+import test_pp_stage_laws
 from test_host_device_recurrence import streak  # noqa: F401
-from test_m31_kv_serve import BASE, ENVS, doc, done_at, stage
+from test_m31_kv_serve import (
+    BASE,
+    ENVS,
+    doc,
+    done_at,
+    law_file,
+    served,  # noqa: F401
+    stage,
+)
 from test_m31_pp import LAWS, TERM
 from test_parity_record import _config, _Runner
 
@@ -38,10 +48,17 @@ from compass.engines.atom import parity
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import bundle
 from compass.engines.atom.kv import connector, stage_stream
-from compass.engines.atom.kv.contention import LAUNCH_RUN, SEED_ENV, Contention
+from compass.engines.atom.kv.contention import KINDS, LAUNCH_RUN, SEED_ENV, Contention
 from compass.engines.atom.kv.helper_host import HELPER_HOST, SIZES, HelperHost
-from compass.engines.atom.kv.transfer import CallLaw, PSLaw, first_done
-from compass.engines.atom.runner.overrides import HostDeviceRecurrence
+from compass.engines.atom.kv.transfer import (
+    CALL_GAP,
+    CALL_LAW,
+    CALL_NIC_PS,
+    CallLaw,
+    PSLaw,
+    first_done,
+)
+from compass.engines.atom.runner.overrides import LAUNCH_POOL, HostDeviceRecurrence
 from compass.engines.atom.topology import single_engine_table
 
 INF = math.inf
@@ -53,6 +70,8 @@ SHARED = PSLaw(2e-4, 2e10, 3e10, 1.5, 0.5, 1.5e-4)
 #: No call slows another or waits for its post.
 ALONE = PSLaw(2e-4, 2e10, 1e15, 0.0, 0.0, 0.0)
 SCATTER = {"mu": -0.08, "sigma": 0.48, "theta": 0.34}
+#: `LAWS`, a later stage running 5 ms of its launch before it takes its input.
+RECV = {kind: law | {"W_recv": [0.005, 0.0, 0.0]} for kind, law in LAWS.items()}
 #: What a forward's reply states a time in, beside its price.
 REPLY_TIMES = ("device_end", "device_window", "pp_send", "out_s", "group_out")
 
@@ -138,6 +157,9 @@ def test_a_file_without_the_law_and_a_seed_that_is_no_number_are_refused(
         Contention.load(str(tmp_path / "old.json"))
     clean.setenv(SEED_ENV, "-1")
     with pytest.raises(ValueError, match=f"{SEED_ENV}='-1' is refused"):
+        Contention.load(law_at(scatter=SCATTER), 1, 2)
+    clean.setenv(SEED_ENV, "3")
+    with pytest.raises(ValueError, match=f"{SEED_ENV}='3' is refused: .* no scatter"):
         Contention.load(law_at(), 1, 2)
 
 
@@ -207,7 +229,7 @@ def serving(law, ps=SHARED, rt=None, **kw):
     vars(st).update(
         (k, v) for k, v in vars(double).items() if not isinstance(v, functools.partial)
     )
-    st.is_producer, st._pauses = True, []
+    st.is_producer = True
     st._notice, st._stop_proj, st._stop_new = True, None, INF
     st._rt = rt or st._rt
     if law is not None:
@@ -316,7 +338,7 @@ def test_each_write_ends_where_an_event_loop_ends_it(clean, law_at, caplog, late
                 a: pytest.approx(x + st._latency_s, abs=1e-9) for a, x in done.items()
             }
         st._serve_settle(1e3)  # it keeps nothing that no later pass reads
-        assert not (len(st._nic.ended) or len(st._nic.idle))
+        assert not any(map(len, (st._wspans, st._nic.ended, st._nic.idle)))
     assert waits > 8
 
 
@@ -325,10 +347,12 @@ def test_each_write_ends_where_an_event_loop_ends_it(clean, law_at, caplog, late
 
 class Authority:
     """A clock authority that grants each time asked; the write requests of
-    `arrivals`, bytes by time, are in the stage's socket once the clock passes them."""
+    `arrivals`, bytes by time, are in the stage's socket once the clock passes them,
+    `late` after they arrived."""
 
     def __init__(self, arrivals):
         self.arrivals, self.stage = collections.deque(sorted(arrivals.items())), None
+        self.late = 0.0
 
     def send(self, request):
         self.t = request[1]
@@ -336,7 +360,7 @@ class Authority:
     def recv(self):
         while self.arrivals and self.arrivals[0][0] <= self.t:
             a, nbytes = self.arrivals.popleft()
-            self.stage._pending.append(("A", (a, nbytes, a, 0)))
+            self.stage._pending.append(("A", (a, nbytes, a - self.late, 0)))
         return self.t, {}
 
 
@@ -354,7 +378,7 @@ def launching(monkeypatch, law, arrivals):
     monkeypatch.setattr(connector, "_SERVING", [st])
     hooks = [st.serial_priced, connector._launch_priced]
     monkeypatch.setattr(stage_stream, "PRICE_HOOKS", hooks)
-    r = priced_by(law, lambda: rt.now)
+    r = priced_by(law, lambda: rt.now, laws=RECV)
 
     def call_func(name, *args, wait_out):
         fields = getattr(r, name)(*args)
@@ -400,17 +424,14 @@ def test_every_stop_and_launch_reads_the_writes_and_launches_as_decided(
 ):
     """Every stop is the one a projection made there gives, so none kept outlives a
     launch that began, moved or ended. The writes there read the launch's end as
-    they leave it so far; and each launch, run again from its log line on the writes
-    the stage decided in the end, takes the seconds the clock ran."""
+    they leave it so far; and each launch, most of which begin before their
+    forward's call, run again from its log line on the writes the stage decided in
+    the end, takes the seconds the clock ran."""
     law = Contention.load(law_at(scatter=scatter), 1, 2)
     caplog.set_level(logging.INFO, connector.logger.name)
     pre = [b for b in streak if b.total_seqs_num_prefill]
-    cls, asked, met, paused = connector.SimulatedKVConnectorScheduler, 0, 0, set()
-    next_stop, launch_pauses = cls._next_stop, cls.launch_pauses
-
-    def noted_pauses(self, t):
-        paused.update(starts := launch_pauses(self, t))
-        return starts
+    cls, asked, met, early = connector.SimulatedKVConnectorScheduler, 0, 0, 0
+    next_stop = cls._next_stop
 
     def checked_stop(self):
         nonlocal asked
@@ -423,18 +444,16 @@ def test_every_stop_and_launch_reads_the_writes_and_launches_as_decided(
         begun, end = (self._nic.launches or [(INF, INF)])[-1]
         if begun <= self._rt.now < end:
             (start, work, z), state = self.launch, self.contention_at
-            cuts = self.contention_cuts(start)
-            so_far = law.run(start, work, state, cuts, paused, z=z)[0]
+            cuts, pauses = self.contention_cuts(start), self.launch_pauses(start)
+            so_far = law.run(start, work, state, cuts, pauses, z=z)[0]
             assert end == pytest.approx(so_far, abs=1e-6)
             # What a write waiting for the device reads.
             assert self._serial_tl._lk[-1] == pytest.approx(end, abs=1e-9)
         return at
 
     clean.setattr(cls, "_next_stop", checked_stop)
-    clean.setattr(cls, "launch_pauses", noted_pauses)
     for seed in range(40):
         caplog.clear()
-        paused.clear()
         rng = random.Random(seed)
         arrivals = {
             rng.uniform(0, 0.8): 4 * rng.choice((1, 3, 9)) * CHUNK
@@ -446,11 +465,14 @@ def test_every_stop_and_launch_reads_the_writes_and_launches_as_decided(
             if rng.random() < 0.3:
                 at = rt.now + rng.uniform(0, 0.02)
                 connector.add_store_windows([("get", at, at + 0.01)])
-            window = forward(rng.choice(pre)).device_window
+            host = rt.now  # it waits for its input's frame, and then calls the forward
+            rt.advance_to(host + rng.uniform(0, 0.04))
+            batch = called(rng.choice(pre), compass_pp_host=(host, at := rt.now))
+            window = forward(batch).device_window
+            early += window[0] < at
             tl = st._serial_tl
             joined = tl._l0[-1], tl._l1[-1], tl._d0[-1], tl._d1[-1]
             assert joined == pytest.approx(window, abs=1e-9)
-            rt.advance_to(rt.now + rng.uniform(0, 0.01))
         rt.advance_to(rt.now + 2.0)
         assert not (st._jobs or st._pool_waiting or rt.conn.arrivals)
 
@@ -475,7 +497,24 @@ def test_every_stop_and_launch_reads_the_writes_and_launches_as_decided(
             assert again == pytest.approx(ran, abs=1e-4) and (z != 1.0) == bool(scatter)
             met += m > 0
         assert len(writes) == 96 and len(lines("compass: launch run")) == 12
-    assert asked > 10000 and met > 200
+    assert asked > 10000 and met > 200 and early > 200
+
+
+def test_a_launch_s_line_tells_of_a_pause_that_it_ran_on_through(
+    clean, law_at, streak, caplog  # noqa: F811
+):
+    """The stage learns of a transfer 58 ms after its writes started, when they have
+    ended and the launch has run on. Its line's second duration, on the writes as
+    decided, holds their pauses."""
+    law = Contention.load(law_at(W_launch={kind: [0.1, 0.1] for kind in KINDS}), 1, 2)
+    caplog.set_level(logging.INFO, connector.logger.name)
+    _, rt, forward = launching(clean, law, {0.06: 4 * CHUNK})
+    rt.conn.late = 0.058
+    forward(next(b for b in streak if b.total_seqs_num_prefill))
+    said = [r.args for r in caplog.records if r.msg.startswith("compass: launch run")]
+    ((_, start, work, ran, again, *_),) = said
+    assert start < 0.002 and ran == pytest.approx(work)
+    assert again == pytest.approx(ran + law.tau_s + 3 * law.spread_s)
 
 
 # -- the forward priced again ----------------------------------------------------------
@@ -610,7 +649,9 @@ def test_a_run_hands_the_law_to_a_prefill_stage_and_the_call_to_its_forward(
 
     clean.setenv(connector.HOST_LAUNCH_POOL, "1")
     st = serving(law)
-    st._rt.in_run, st._rt.now, st._pauses = True, 1.0, [0.5, 0.995, 1.002]
+    st._rt.in_run, st._rt.now = True, 1.0
+    st._wspans.add(0.5, 0.6)
+    st._wspans.add(0.986, 0.999)  # its writes pause a launch from 0.986, 0.989, ... on
     clean.setattr(clock, "_installed", st._rt)
     clean.setattr(connector, "_SERVING", [st])
     with stubbed_aiter():
@@ -620,5 +661,35 @@ def test_a_run_hands_the_law_to_a_prefill_stage_and_the_call_to_its_forward(
         compass_run._watch_forwards()
         manager, batch = object.__new__(AsyncIOProcManager), SimpleNamespace()
         manager.call_func("forward", batch)
-    assert batch.compass_launch_run == ((0.995, 1.002), (0, 0))
+    assert batch.compass_launch_run == (pytest.approx((0.992, 0.995)), (0, 0))
     assert st._workers is manager
+
+
+def test_a_serving_stage_s_scheduler_is_built_with_the_law(clean, tmp_path, request):
+    """Stage 1 of `test_m31_kv_serve`'s three, as ATOM's factory builds it from the
+    variables, each law in one file."""
+    three = {"W_launch": {kind: [0.02] * 3 for kind in KINDS}, "gap_s": 3 * [[0.1, 1]]}
+    path = law_file(tmp_path, helper_host=doc(), **document(**three))
+    on = (connector.SEND_POOL, connector.SERIAL_SLOTS, stage_stream.LAUNCHED_ENV)
+    on += (CALL_GAP, CALL_NIC_PS, HELPER_HOST, connector.NOTICE_AT_DONE)
+    for name in (*on, connector.HOST_LAUNCH_POOL):
+        clean.setenv(name, "1")
+    for name in (CALL_LAW, LAUNCH_RUN):
+        clean.setenv(name, path)
+    clean.setattr(connector, "_SERVING", weakref.WeakSet())
+    clean.setattr(connector, "_PRICE_HOOKED", [])
+    clean.setattr(stage_stream, "PRICE_HOOKS", [])
+    st = request.getfixturevalue("served").mid
+    assert st._nic.contention == Contention.load(path, 1, 3)
+    assert stage_stream.PRICE_HOOKS[1:] == [connector._launch_priced]
+
+
+def test_a_run_s_runner_prices_a_stage_s_launches_by_the_law(clean, law_at, tmp_path):
+    kv = {"kv_connector": "compass", "kv_role": "kv_producer"}
+    built = functools.partial(test_pp_stage_laws.deployment, kv_transfer_config=kv)
+    clean.setattr(test_pp_stage_laws, "deployment", built)
+    clean.setenv(connector.HOST_LAUNCH_POOL, "1")
+    clean.setenv(LAUNCH_RUN, law_at())
+    host = {"stages": [p | {LAUNCH_POOL: TERM} for p in test_pp_stage_laws.HOST_PARTS]}
+    r = test_pp_stage_laws._installed(clean, tmp_path, 1, host=host)
+    assert r.compass_host.launch_run == Contention.load(law_at(), 1, 2)

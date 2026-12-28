@@ -791,7 +791,7 @@ def run_launch(rt, stage, reply) -> None:
     from compass.engines.atom.kv.stage_stream import window_of
 
     law, called, (start, work, z) = _contention(stage), rt.now, reply.launch_run
-    t, left, steps, paused, launch = start, work, 0, set(), [start, math.inf]
+    t, left, steps, launch = start, work, 0, [start, math.inf]
     stage._nic.launches.append(launch)
     del stage._nic.launches[:-8]
     stage._stop_at = None
@@ -799,7 +799,6 @@ def run_launch(rt, stage, reply) -> None:
         rt.advance_to(start)
     while rt.now < math.inf:
         starts, cuts = stage.launch_pauses(t), stage.contention_cuts(t)
-        paused.update(starts)
         t, left = law.run(t, left, stage.contention_at, cuts, starts, rt.now, z)
         if not left:
             break
@@ -812,8 +811,10 @@ def run_launch(rt, stage, reply) -> None:
         steps += 1
     if rt.now == math.inf:
         return  # the run ended in it
+    # Again whole, on the writes as decided by now and not as its stops read them.
     ran, cuts = t - start, stage.contention_cuts(start)
-    again, _ = law.run(start, work, stage.contention_at, cuts, paused, z=z)
+    starts = stage.launch_pauses(start)
+    again, _ = law.run(start, work, stage.contention_at, cuts, starts, z=z)
     m, r = stage.contention_mean(start, t)
     logger.info(
         "compass: launch run, stage %d: from %r, %r s of work took %r s (%r s on the "
@@ -1148,9 +1149,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 self._nic.done, self._nic.done_new = Wire(), []
         # COMPASS_KV_HELPER_HOST: the send workers' host time under contention (None: unset).
         self._hh = helper_host_check(self)
-        # COMPASS_HOST_LAUNCH_RUN: the fluid holds the law (unset: none), and here
-        # the latest write starts, some of them still to come, that pause a launch.
-        self._pauses: list = []
+        # COMPASS_HOST_LAUNCH_RUN: the fluid holds the law (None: unset).
         launch_run_check(self)
         # COMPASS_KV_SEND_CARD: the fluid's law is the card's, the Store's copies on it.
         send_card_check(self)
@@ -2439,10 +2438,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         return list(self._tasks_ended) + [(job.a, math.inf, job.serve.writes) for job, *_ in self._jobs]
 
     def launch_pauses(self, t: float) -> list[float]:
-        """`contention.LAUNCH_RUN`: this stage's write starts that may pause a
-        launch at `t` or later; the earlier ones are forgotten."""
-        self._pauses[:] = [s for s in self._pauses if s > t - _contention(self).tau_s]
-        return list(self._pauses)
+        """`contention.LAUNCH_RUN`: the starts of this stage's writes, as far as
+        decided, whose pause of a launch is not over at `t`. They are read off the
+        writes, and none is forgotten by it: a later stage's launch can begin before
+        its forward's call."""
+        law, writes = _contention(self), self._serve.writes
+        begun = {job.a for job, *_ in self._jobs}
+        begun.update(self._wspans.started(t - law.tau_s - writes * law.spread_s))
+        starts = (s for a in sorted(begun) for s in law.write_starts(a, writes))
+        return [s for s in starts if s > t - law.tau_s]
 
     def _in_service(self, t: float) -> tuple[int, int, int]:
         """`contention.LAUNCH_RUN`: at `t`, this stage's write tasks in
@@ -2536,10 +2540,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
             if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
-            # COMPASS_HOST_LAUNCH_RUN: its heads, and the pauses its writes make
-            if (law := _contention(self)) is not None:
+            if _contention(self) is not None:  # COMPASS_HOST_LAUNCH_RUN: its heads
                 SimulatedKVConnectorScheduler._contention_heads(self, job, t)
-                self._pauses += law.write_starts(t, self._serve.writes)
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
                 self._stop_new = -math.inf
