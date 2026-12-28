@@ -363,7 +363,7 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
 
 BUILD = """
 import json, sys
-ep, root = sys.argv[1] == "1", sys.argv[2]
+root, ep = sys.argv[1], sys.argv[2] == "1"
 from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8", "--method",
         "dspark", "--num-speculative-tokens", "5"]
@@ -409,7 +409,7 @@ fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items(
 rotary, rotations = {}, {}
 for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
-    ("fp4", "fp4", 0, "bf16"), ("fp4-fused", "fp4", 1, "bf16"),
+    ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
     ("fp8", "fp8", 0, "bf16"), ("fp8-fused", "fp8", 1, "bf16"),
     ("fp8-draft", "fp8", 0, "fp8")]:  # gfx950 sets `fused_attn` at every pool
     config.kv_cache_dtype, config.dspark.draft_kv_dtype = pool, draft_kv
@@ -434,22 +434,28 @@ print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
 """
 
 
-@pytest.fixture(scope="module", params=[False, True], ids=["ep-off", "ep4"])
-def built(request, tmp_path_factory):
-    root = tmp_path_factory.mktemp("v41")
-    (root / "model").mkdir()
+def _printed(script, root, *argv):
+    """What `script` prints as JSON, run in its own process on the V4.1 config."""
+    (root / "model").mkdir(exist_ok=True)
     (root / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+    env = {k: v for k, v in os.environ.items() if k != "ATOM_DP_LM_HEAD_MODE"}
     done = subprocess.run(
-        [sys.executable, "-c", BUILD, str(int(request.param)), str(root), str(MI455)],
+        [sys.executable, "-c", script, str(root), *map(str, argv)],
         capture_output=True,
         text=True,
         check=False,
         timeout=900,
         cwd=TREE,
-        env={**os.environ, "PYTHONPATH": str(TREE)},
+        env={**env, "PYTHONPATH": str(TREE)},
     )
     assert done.returncode == 0, done.stderr[-4000:]
-    return request.param, json.loads(done.stdout.splitlines()[-1])
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["ep-off", "ep4"])
+def built(request, tmp_path_factory):
+    root = tmp_path_factory.mktemp("v41")
+    return request.param, _printed(BUILD, root, int(request.param), MI455)
 
 
 def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
@@ -489,8 +495,6 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     assert counted[0, 0, "mhc", (4, 5120)] == 2 * 20
     assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19
     assert counted[0, 1, "mhc", (4, 5120)] == 2
-    # The KV row rotates on that window in the last layer too, which stores it.
-    assert counted[0, 128, "rotary", (512,)] == counted[0, 0, "rotary", (512,)] == 20
     # Window-only layers 0 and 1; the ratio-2 encoder, layers 2, 8 and 14
     # choosing the top 512 for the rest; layer 20 choosing for the decoder,
     # which chooses again at 24, 28, 32 and 36 among 2048 blocks of 8.
@@ -597,10 +601,10 @@ KV_BF16, KV_FP8 = 512 * 4, 512 * 3
         ("bf16", "bf16", Q_BF16, Q_BF16),
         ("bf16-fused", "bf16", Q_BF16, Q_BF16),
         ("fp4", "fp4", Q_BF16, Q_BF16),
-        ("fp4-fused", "fp4", Q_BF16, Q_BF16),
+        ("fp4-draft", "fp4", Q_BF16, Q_FP8),  # `draft_kv_dtype` of fp8
         ("fp8", "fp8", Q_FP8, Q_BF16),
         ("fp8-fused", "fp8", 0, Q_BF16),  # in the norms' launch
-        ("fp8-draft", "fp8", Q_FP8, Q_FP8),  # `draft_kv_dtype` of fp8
+        ("fp8-draft", "fp8", Q_FP8, Q_FP8),
     ],
 )
 def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
@@ -645,7 +649,7 @@ MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: V4.1-Flash as its recipe serves it at DP4 on MI355X (`--enable-dp-attention
 #: -tp 4 --enable-expert-parallel`: four ranks, each at TP 1, EP4), built on
 #: gfx950's meta device, its walk's LM heads as JSON, under ATOM's default
-#: `ATOM_DP_LM_HEAD_MODE`, and its first layer's attention over an fp4 pool.
+#: `ATOM_DP_LM_HEAD_MODE`, and every layer's attention over an fp4 pool.
 DEP4 = """
 import json, os, sys
 root = sys.argv[1]
@@ -658,8 +662,8 @@ heads = [[m.name, m.dims, m.fmt, m.ranks] for m in walk(tree) if m.kind == "lm_h
 config.kv_cache_dtype, a8w4 = "fp4", {}
 for mode in "auto", "off":
     os.environ["ATOM_DSV41_A8W4_ATTN"] = mode
-    a8w4[mode] = [[m.act, m.dims, m.write] for m in walk(tree)
-                  if m.kind in ("rotary", "sparse_attention") and m.layer == 0]
+    a8w4[mode] = [[[m.dims, m.write] for m in walk(tree) if m.kind == "rotary"],
+                  [m.act for m in walk(tree) if m.kind == "sparse_attention"]]
 print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads,
                   "a8w4": a8w4}))
 """
@@ -667,33 +671,78 @@ print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": head
 
 @pytest.fixture(scope="module")
 def dep4(tmp_path_factory):
-    root = tmp_path_factory.mktemp("dep4")
-    (root / "model").mkdir()
-    (root / "model" / "config.json").write_bytes(CONFIG.read_bytes())
-    env = {k: v for k, v in os.environ.items() if k != "ATOM_DP_LM_HEAD_MODE"}
-    done = subprocess.run(
-        [sys.executable, "-c", DEP4, str(root)],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=900,
-        cwd=TREE,
-        env={**env, "PYTHONPATH": str(TREE)},
-    )
-    assert done.returncode == 0, done.stderr[-4000:]
-    return json.loads(done.stdout.splitlines()[-1])
+    return _printed(DEP4, tmp_path_factory.mktemp("dep4"))
 
 
 def test_a_v41_layer_over_an_fp4_pool_takes_atoms_choice_of_q(dep4):
     # MI355X runs A8W4, an MXFP8 Q, unless it is switched off; then a bf16 Q, whose
-    # prefill attends a bf16 copy of the KV row. At TP 1 a rank holds all 64 heads.
-    attention = [64, 512, 128, 0, 0, 0, 0]
-    for mode, act, write in (
-        ("auto", "fp8", [4 * Q_FP8] * 2),
-        ("off", "bf16", [4 * Q_BF16, 4 * Q_BF16 + 512 * 2]),
+    # prefill attends a bf16 copy of the KV row, on each of its 40 layers; the last
+    # rotates its one query apart. At TP 1 a rank holds all 64 heads.
+    for mode, act, query, copy in (
+        ("auto", "fp8", 4 * Q_FP8, 0),
+        ("off", "bf16", 4 * Q_BF16, 512 * 2),
     ):
-        rotation = ["bf16", [512, 512], write]
-        assert dep4["a8w4"][mode] == [rotation, [act, attention, [0, 0]]]
+        rotary, acts = dep4["a8w4"][mode]
+        assert acts == [act] * 40
+        assert rotary[:-1] == [[[512] * 2, [query, query + copy]]] * 39
+        assert rotary[-1] == [[512] * 2, [query, copy]]
+
+
+#: V4.1-Flash at TP4 under DSpark5 on MI355X with no GPU, its walks' modules over
+#: an fp8 and an fp4 pool as JSON: a simulated server's, which declares the arch
+#: and builds and walks as its runner does, or `_build`'s, driverless.
+SERVED = """
+import json, os, pathlib, sys
+from types import SimpleNamespace
+root, machine, served = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
+os.environ["ROCR_VISIBLE_DEVICES"] = ""
+import torch
+from atom.utils import resolve_obj_by_qualname
+from compass.cost.spec import MachineSpec
+from compass.engines.atom import run
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.drive.on_arch import declare
+from compass.engines.atom.run.modules import _build, drafter, walk
+from compass.engines.atom.runner.overrides import NonAllocatingRunner, simulated_arch
+if served:
+    declare("gfx950")
+    driverless.install = lambda *args: None  # `_build` for its config alone
+args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--num-speculative-tokens", "5",
+        "--spec-decode-acceptance-length", "1"]
+config, tree = _build(str(root / "model"), 4, args, "gfx950", str(root))
+stated, walks = json.loads(pathlib.Path(machine).read_text()), {}
+(root / "run.json").write_text(json.dumps({"machine": stated, "step_roofline": True,
+                                           "bound_s": 60.0}))
+os.environ[run.ENV] = str(root / "run.json")
+for pool in "fp8", "fp4":
+    config.kv_cache_dtype = pool
+    if served:
+        from atom.models.registry import support_model_arch_dict
+        run.runner = lambda runner, tree: walks.update({pool: run.deployment(
+            run.spec(), config, MachineSpec.from_mapping(stated), tree).modules})
+        config.compilation_config.static_forward_context.clear()
+        model = support_model_arch_dict[config.hf_config.architectures[0]]
+        NonAllocatingRunner._build_and_load_model(
+            SimpleNamespace(config=config), config, resolve_obj_by_qualname(model), None)
+    else:
+        walks[pool] = walk(tree, drafter(config))
+if served:  # the process has no GPU again, after a block that raised too
+    try:
+        with simulated_arch():
+            raise ZeroDivisionError
+    except ZeroDivisionError:
+        assert not torch.cuda.is_available()
+    driverless._declared = dict  # no datasheet: the arch's device is not declared
+    with simulated_arch():
+        assert not torch.cuda.is_available()
+print(json.dumps({pool: [repr(m) for m in mods] for pool, mods in walks.items()}))
+"""
+
+
+def test_a_simulated_v41_server_with_no_gpu_walks_the_declared_archs_kernels(tmp_path):
+    served, installed = (_printed(SERVED, tmp_path, MI355X, mode) for mode in "10")
+    for pool, modules in installed.items():
+        assert modules and served[pool] == modules
 
 
 def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(dep4):

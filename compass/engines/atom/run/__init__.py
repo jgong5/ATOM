@@ -3790,9 +3790,12 @@ def deployment(
         fields["stack_layers"] = end - start
     if roofline:
         from compass.engines.atom.run.modules import drafter, walk
+        from compass.engines.atom.runner.overrides import simulated_arch
 
-        # A stage's walk holds only its own layers; it states their share.
-        fields["modules"] = walk(tree, drafter(config))
+        # A stage's walk holds only its own layers; it states their share. It asks
+        # the modules what the build asked, of the same device.
+        with simulated_arch():
+            fields["modules"] = walk(tree, drafter(config))
         hf = config.hf_config
         fields["hidden"] = getattr(hf, "text_config", hf).hidden_size
     if roofline or DEVICE_TIME_FACTOR in run:

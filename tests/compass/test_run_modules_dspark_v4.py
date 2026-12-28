@@ -249,9 +249,11 @@ def test_a_bf16_stage_passes_its_kv_through_fp8_once_a_pass(built):
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     # One request verifying 5 drafts: its 6 rows, then a block of 5.
     verify = BatchView((RequestShape(6, 4096, True),), produces_output=True)
+    # A prompt past the window's 128 rows passes every row through.
+    prefill = BatchView((RequestShape(4096, 4096, False),), produces_output=True)
 
-    def trips(build):
-        cost = StepRooflineBackend(spec, built[build]).price(verify)
+    def trips(build, step=verify):
+        cost = StepRooflineBackend(spec, built[build]).price(step)
         terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
         return [terms.get(f"{n} roofline.hc_mix", 0) for n in ("draft_kv", "draft")]
 
@@ -260,6 +262,7 @@ def test_a_bf16_stage_passes_its_kv_through_fp8_once_a_pass(built):
         return 3 * sum(_module(w, spec) for w in launches)
 
     assert trips("bf16") == pytest.approx([stages(6), stages(5)])
+    assert trips("bf16", prefill) == pytest.approx([stages(4096), stages(5)])
     # Beside an fp8 window, the pack into its two planes alone.
     pack = 3 * _module(Work({}, 6 * (512 * 2 + 512 + 64 * 2)), spec)
     assert trips("tp8") == pytest.approx([pack, 0])
