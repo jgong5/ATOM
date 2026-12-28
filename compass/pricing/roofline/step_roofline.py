@@ -331,7 +331,13 @@ class StepRooflineBackend(CostBackend):
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
-        self.shapes = Counter(dataclasses.replace(m, name="", layer=-1) for m in target)
+        plain = {"name": "", "layer": -1, "mono": ()}
+        self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
+        #: Where Kimi-K3 Mono serves a decode, the target's modules, and by a
+        #: step's tokens the kernels it runs them in (`_kernels`).
+        self.mono = [(m.mono, dataclasses.replace(m, **plain)) for m in target]
+        self.mono = self.mono if any(m.mono for m in target) else []
+        self.served: dict[int, Counter] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -364,7 +370,18 @@ class StepRooflineBackend(CostBackend):
         a refusal's text, or None if `m` runs nothing on this step."""
         if m.kind == "moe" and m.dims[6] > 1 and view.moe_routed_rows is None:
             return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
-        if m.kind == "moe":
+        if m.kind == "mono":
+            works = [
+                (
+                    sum(_moe(p, view, tokens), Work())
+                    if p.kind == "moe"
+                    else _work(p, view, tokens, sampled) or Work()
+                )
+                for p in m.parts
+            ]
+            one = dataclasses.replace(sum(works, Work()), launches=0)
+            pieces = (Work(), one, Work())
+        elif m.kind == "moe":
             pieces = _moe(m, view, tokens)
         else:
             pieces = (Work(), _work(m, view, tokens, sampled), Work())
@@ -398,6 +415,26 @@ class StepRooflineBackend(CostBackend):
         comm = [bounds(w, self.machine)["comm"] if w.comm else 0.0 for w in pieces]
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
+
+    def _kernels(self, view: BatchView, tokens: int) -> Counter:
+        """The target's modules by shape; on a decode Kimi-K3 Mono serves, whose
+        requests all run as many tokens, those one of its kernels runs are one
+        `mono` module, priced on their summed work: a bandwidth curve's times
+        hold a launch each, so dropping their floors alone would keep them."""
+        even = len({r.query_tokens for r in view.requests}) == 1
+        if not self.mono or view.prefill or not even:
+            return self.shapes
+        if tokens not in self.served:
+            kernels, alone = {}, Counter()
+            for mono, m in self.mono:
+                at = next((name for most, name in mono if tokens <= most), None)
+                if at is None:
+                    alone[m] += 1
+                else:
+                    kernels.setdefault(at, []).append(m)
+            alone.update(Module("", "mono", parts=tuple(k)) for k in kernels.values())
+            self.served[tokens] = alone
+        return self.served[tokens]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
@@ -464,7 +501,8 @@ class StepRooflineBackend(CostBackend):
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        for m, count in (self.outside if split else self.shapes).items():
+        whole = self._kernels(batch_view, tokens)
+        for m, count in (self.outside if split else whole).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
         logprobs = batch_view.logprobs
@@ -634,7 +672,8 @@ class StepRooflineBackend(CostBackend):
     def least_output_step_s(self) -> float:
         """The price of its smallest batch that produces output: one prefill
         row of one token, a data-parallel MoE's gather carrying it alone; 0 s
-        where it refuses that batch. No output batch prices below it
+        where it refuses that batch. No output batch prices below it, a decode
+        Kimi-K3 Mono serves aside, which no prefill engine runs
         (`tests/compass/test_decode_lead_backends.py`), though one can price
         below a smaller one where a layer replays its decoder on the least
         finishing row."""

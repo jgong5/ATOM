@@ -380,6 +380,7 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
+from compass.engines.atom.run.mono_plan import k3_kernels
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -606,6 +607,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if pcp_is_enabled():
         found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
+    if any(_is(m, K3_LAYER) for m in tree.modules()):
+        found[:] = k3_kernels(tree, found)
     if drafted is None:
         return found
     if not _is(drafted, *SERIAL, EAGLE3):
