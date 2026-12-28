@@ -1,6 +1,6 @@
 ---
 name: compass-advice
-description: Route 2 of the `compass` skill, a configuration search with `compass advice`: load `compass` first, which sends a search here. Takes a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit, step by step. It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case.
+description: "Route 2 of the `compass` skill, a configuration search with `compass advice`: load `compass` first, which sends a search here. Takes a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit, step by step. It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case."
 ---
 
 # compass-advice

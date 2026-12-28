@@ -843,8 +843,9 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 
 ## With an agent
 
-An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
-which takes it through these steps in order, and keeps these rules:
+An agent loads the [compass skill](../../.claude/skills/compass/SKILL.md), which sends a
+search to the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md). That one
+takes it through these steps in order, and keeps these rules:
 
 1. Ask which search the user wants, unless their words settle it: listed
    configurations (`dimensions`), the best within a GPU count, or the best with

@@ -26,23 +26,36 @@ def _entries():
 
 def test_the_lessons_are_numbered_in_order():
     numbers = [re.match(r"L(\d+)\. \S", title) for title, _ in _entries()]
+    assert numbers, "no lesson is read"
     assert [int(n[1]) for n in numbers] == list(range(1, len(numbers) + 1))
 
 
 @pytest.mark.parametrize("title, body", _entries(), ids=lambda v: v.split(".")[0])
-def test_a_lesson_states_its_four_fields_and_only_routes_the_skill_has(title, body):
+def test_a_lesson_states_its_fields_its_evidence_and_routes_the_skill_has(title, body):
     assert re.findall(r"(?m)^- \*\*(\w+):\*\* \S", body) == FIELDS
+    assert re.search(r"Evidence:\s+\[", body), "nothing a reader can check"
     skill = (ENTRY / "SKILL.md").read_text(encoding="utf-8")
     known = set(re.findall(r"(?m)^### (\d+)\. ", skill))
     routes = re.search(r"\*\*Routes:\*\* (.*)", body)[1].split(", ")
     assert set(routes) <= known
 
 
+def _description(name):
+    """`name`'s description: one double-quoted YAML scalar, since a plain one ends
+    at a " #" and may hold no ": "."""
+    text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
+    return re.search(r'(?m)^description: "([^"\\]+)"$', text)[1]
+
+
+@pytest.mark.parametrize("name", ["compass", *ROUTED])
+def test_a_description_is_one_scalar_yaml_reads_whole(name):
+    assert _description(name)
+
+
 @pytest.mark.parametrize("name", ROUTED)
 def test_a_skill_the_entry_routes_to_says_to_load_the_entry_first(name):
+    assert "load `compass` first" in _description(name)
     text = (SKILLS / name / "SKILL.md").read_text(encoding="utf-8")
-    description = re.search(r"(?m)^description: (.*)$", text)[1]
-    assert "load `compass` first" in description
     assert "(../compass/SKILL.md)" in text
 
 
