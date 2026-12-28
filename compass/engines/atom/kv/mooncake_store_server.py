@@ -839,3 +839,299 @@ class MooncakeStoreLP(StationLP):
         raise MooncakeStoreRefusal(
             f"a frame on {ch} sent outside the run: ATOM's Store calls are in it"
         )
+
+
+# --- jgong5/ATOM#5814 check: measurement only, never to land -------------------------
+# The base's Master (319aa23842) runs beside every Master on every call, fed the same
+# calls; every answer, and the used bytes, filed objects, objects and groups after each
+# call, are compared. Pools' key-to-pool lookups are compared with the per-key regex.
+import atexit as _atexit  # noqa: E402
+import logging as _logging  # noqa: E402
+import os as _os  # noqa: E402
+from collections import Counter as _Counter  # noqa: E402
+
+_check_log = _logging.getLogger("compass.check5814")
+CHECK5814 = _Counter()
+
+
+def _check_report(tag="at"):
+    _check_log.warning("compass check5814: %s pid %d %s", tag, _os.getpid(), dict(CHECK5814))
+
+
+_atexit.register(_check_report, "exit")
+
+
+def _check_miss(what, *detail):
+    CHECK5814["mismatch"] += 1
+    CHECK5814["mismatch_" + what] += 1
+    if CHECK5814["mismatch"] <= 20:
+        _check_log.warning("compass check5814: MISMATCH pid %d %s %r", _os.getpid(), what, detail)
+@dataclass
+class _BaseObject:
+    group: str
+    publisher: str
+    published: bool = False
+
+
+@dataclass
+class _BaseGroup:
+    deadline: float = -math.inf  # the lease its members share
+    published: list = field(default_factory=list)  # filed members, by key
+    pending: int = 0  # members put and not yet published
+    rank: int | None = None  # the bucket it is filed in, None while unfiled
+    order: int = 0  # its place among its bucket's groups
+
+
+class _BaseMaster:
+    """A Mooncake Store master's objects, groups, leases and eviction, holding
+    no bytes; every call passes the LP clock in."""
+
+    def __init__(self, entry: dict) -> None:
+        flags = check_entry(entry)
+        self.ttl = flags.default_kv_lease_ttl
+        self.mark, self.ratio = (
+            flags.eviction_high_watermark_ratio,
+            flags.eviction_ratio,
+        )
+        self.threads = flags.rpc_thread_num
+        self.chunk_bytes = entry["chunk_bytes"]
+        self._entry = entry
+        self.reset(entry["capacity_bytes"])
+
+    def size(self, key: str) -> int:
+        """The bytes object `key` takes: the entry's ``chunk_bytes``, or the
+        one of the rank its key names where it states one a rank."""
+        if not isinstance(self.chunk_bytes, list):
+            return self.chunk_bytes
+        m = KEY_RANK.search(key)
+        if m is None:
+            raise MooncakeStoreRefusal(
+                f"key {key!r} names no rank, and the {ENTRY} entry states its "
+                "chunk bytes a rank"
+            )
+        return of_rank(self._entry, "chunk_bytes", int(m[1]))
+
+    def reset(self, capacity: int) -> None:
+        """An empty Store of `capacity` bytes: every object, group, lease and
+        eviction deadline gone, as a cleared and remounted Store has none."""
+        self.capacity = capacity
+        self.objects: dict[str, _BaseObject] = {}
+        self.groups: dict[str, _BaseGroup] = {}
+        self.used = 0
+        self.filed = 0  # published objects
+        self._filing: list = []  # heap of (bucket, order, group id), lazily stale
+        self._deadlines: list = []  # heap of (deadline, group id), lazily stale
+        self._order = itertools.count()
+        self._last_wake = -math.inf  # the wake of the latest round
+
+    def put(self, keys: list[str], groups: list[str], publisher: str, now: float):
+        """A put's start at `now`: take the bytes of the keys the Store does not
+        hold, a read of those it has published; return the keys it took."""
+        new = []
+        for key, gid in zip(keys, groups, strict=True):
+            if (obj := self.objects.get(key)) is None:
+                new.append((key, gid))
+            elif obj.published:
+                self._lease(obj.group, now + self.ttl)
+        need = sum(self.size(key) for key, _ in new)
+        if self.used + need > self.capacity:
+            raise MooncakeStoreRefusal(
+                f"a put of {len(new)} objects ({need} B) at {now:.6f} s, with "
+                f"{self.used} of the Store's {self.capacity} B in use: Mooncake "
+                "fails it at once, which ATOM answers with its failed-save path"
+            )
+        for key, gid in new:
+            self.objects[key] = _BaseObject(gid, publisher)
+            self.groups.setdefault(gid, _BaseGroup()).pending += 1
+        self.used += need
+        return [key for key, _ in new]
+
+    def publish(self, keys: list[str], now: float) -> None:
+        """A put's end at `now`: its objects become visible, and each group is
+        filed at its lease deadline, which reaches at least `now`."""
+        for key in keys:
+            obj = self.objects[key]
+            obj.published = True
+            g = self.groups[obj.group]
+            g.pending -= 1
+            g.published.append(key)
+            self.filed += 1
+            self._lease(obj.group, now)
+            self._file(obj.group, _bucket(g.deadline))
+
+    def exists(self, keys: list[str], now: float) -> dict[str, str]:
+        """Each of `keys` the Store has published, with the engine LP that put
+        it; each one's group leased until `now` plus the lease TTL."""
+        present = {}
+        for key in keys:
+            obj = self.objects.get(key)
+            if obj is not None and obj.published:
+                present[key] = obj.publisher
+                self._lease(obj.group, now + self.ttl)
+        return present
+
+    def next_tick(self, now: float) -> float:
+        """When the eviction thread next runs a round: the first 10 ms boundary
+        at or after both `now` and the earliest lease deadline among filed
+        groups, while used bytes are above the mark; else never."""
+        if not self.used / self.capacity > self.mark:
+            return math.inf
+        heap = self._deadlines
+        while heap and not self._live(*heap[0]):
+            heapq.heappop(heap)
+        if not heap:
+            return math.inf
+        return max(_wake(max(now, heap[0][0])), self._last_wake + 1) / TICKS_PER_S
+
+    def evict(self, now: float) -> Round:
+        """One eviction round at `now`."""
+        target = max(self.ratio, self.used / self.capacity - self.mark + self.ratio)
+        goal = math.ceil(self.filed * min(target, 1.0))
+        self._last_wake = _wake(now)
+        last, evicted, gone, skipped, kept = _bucket(now), 0, [], [], []
+        while evicted < goal and self._filing and self._filing[0][0] <= last:
+            rank, order, gid = heapq.heappop(self._filing)
+            g = self.groups.get(gid)
+            if g is None or (g.rank, g.order) != (rank, order):
+                continue
+            if (real := _bucket(g.deadline)) > rank:
+                self._file(gid, real)
+                skipped.append((gid, "moved"))
+            elif now < g.deadline:
+                kept.append((rank, order, gid))
+                skipped.append((gid, "lease"))
+            else:
+                for key in g.published:
+                    del self.objects[key]
+                evicted += len(g.published)
+                self.used -= sum(self.size(key) for key in g.published)
+                self.filed -= len(g.published)
+                g.published, g.rank = [], None
+                if not g.pending:
+                    del self.groups[gid]
+                gone.append(gid)
+        for entry in kept:
+            heapq.heappush(self._filing, entry)
+        return Round(target, goal, evicted, gone, skipped)
+
+    def _lease(self, gid: str, deadline: float) -> None:
+        """Extend group `gid`'s lease to `deadline`; it never shortens."""
+        g = self.groups[gid]
+        if deadline > g.deadline:
+            g.deadline = deadline
+            if g.rank is not None:
+                self._push_deadline(gid, g)
+
+    def _file(self, gid: str, rank: int) -> None:
+        """File group `gid` last in bucket `rank`, unless it is filed there."""
+        g = self.groups[gid]
+        if g.rank != rank:
+            g.rank, g.order = rank, next(self._order)
+            heapq.heappush(self._filing, (rank, g.order, gid))
+            self._push_deadline(gid, g)
+
+    def _push_deadline(self, gid: str, g: _BaseGroup) -> None:
+        heapq.heappush(self._deadlines, (g.deadline, gid))
+        if len(self._deadlines) > 4 * len(self.groups) + 64:  # drop the stale
+            self._deadlines = [e for e in self._deadlines if self._live(*e)]
+            heapq.heapify(self._deadlines)
+
+    def _live(self, deadline: float, gid: str) -> bool:
+        g = self.groups.get(gid)
+        return g is not None and g.rank is not None and g.deadline == deadline
+
+
+class _CheckedMaster(Master):
+    def __init__(self, entry: dict) -> None:
+        self._twin = _BaseMaster(entry)
+        super().__init__(entry)
+
+    def reset(self, capacity: int) -> None:
+        super().reset(capacity)
+        self._twin.reset(capacity)
+
+    def _same(self, what, a, b) -> None:
+        CHECK5814["calls"] += 1
+        CHECK5814["calls_" + what] += 1
+        t = self._twin
+        mine = (self.used, self.filed, len(self.objects), len(self.groups))
+        base = (t.used, t.filed, len(t.objects), len(t.groups))
+        if a != b or mine != base:
+            _check_miss(what, a, b, mine, base)
+        if CHECK5814["calls"] % 2_000_000 == 0:
+            _check_report()
+
+    def put(self, keys, groups, publisher, now):
+        try:
+            a = super().put(keys, groups, publisher, now)
+        except MooncakeStoreRefusal as e:
+            a = e
+        try:
+            b = self._twin.put(keys, groups, publisher, now)
+        except MooncakeStoreRefusal as e:
+            b = e
+        self._same("put", a if isinstance(a, list) else "refused", b if isinstance(b, list) else "refused")
+        if not isinstance(a, list):
+            raise a
+        return a
+
+    def publish(self, keys, now):
+        super().publish(keys, now)
+        self._twin.publish(keys, now)
+        self._same("publish", None, None)
+
+    def exists(self, keys, now):
+        a, b = super().exists(keys, now), self._twin.exists(keys, now)
+        self._same("exists", a, b)
+        return a
+
+    def next_tick(self, now):
+        a, b = super().next_tick(now), self._twin.next_tick(now)
+        self._same("next_tick", a, b)
+        return a
+
+    def evict(self, now):
+        a, b = super().evict(now), self._twin.evict(now)
+        CHECK5814["rounds"] += 1
+        CHECK5814["evicted_objects"] += a.objects
+        for _, why in a.skipped:
+            CHECK5814["skipped_" + why] += 1
+        self._same("evict", tuple(a), tuple(b))
+        if CHECK5814["rounds"] % 2000 == 0:
+            _check_report()
+        return a
+
+    def _lease(self, gid, deadline):
+        # A lease a caller makes directly (the shell's shadow, off a reply) reaches the
+        # base's Master too; one this Master's own calls make reaches it again from the
+        # base's own call, at the same deadline, where it changes nothing.
+        super()._lease(gid, deadline)
+        if gid in self._twin.groups:
+            self._twin._lease(gid, deadline)
+        else:
+            _check_miss("lease_group", gid)
+
+
+class _CheckedPools(Pools):
+    def _pool(self, key):
+        a = super()._pool(key)
+        m = KEY_RANK.search(key)
+        CHECK5814["pool_lookups"] += 1
+        if m is None or self.masters[int(m[1])] is not a:
+            _check_miss("pool", key)
+        return a
+
+    def _split(self, keys, groups=None):
+        a = super()._split(keys, groups)
+        by = {}
+        for i, key in enumerate(keys):
+            held = by.setdefault(id(self.masters[int(KEY_RANK.search(key)[1])]), ([], []))
+            held[0].append(key)
+            held[1].append(None if groups is None else groups[i])
+        if [(id(p), v) for p, v in a] != list(by.items()):
+            _check_miss("split", len(keys))
+        CHECK5814["splits"] += 1
+        return a
+
+
+Master, Pools = _CheckedMaster, _CheckedPools  # noqa: F811
