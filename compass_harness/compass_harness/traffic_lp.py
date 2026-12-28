@@ -504,7 +504,8 @@ class TrafficLP:
 
     def wait(self, t: float, phase_deadline: bool = False) -> asyncio.Future:
         """A clock wait for ``t``, resolved at the grant that reaches it or by
-        ``withdraw``.
+        ``withdraw``; one still pending once aiperf has finished (`finish`) is
+        cancelled at the ``+inf`` grant instead.
 
         A `phase_deadline` is asked for as a daemon deadline while a request
         is open, and a wait due at or past it only once it has fired.
