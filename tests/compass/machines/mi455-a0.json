@@ -33,6 +33,9 @@
       "device.count_per_node": {
         "origin": "datasheet"
       },
+      "device.capability": {
+        "origin": "probed"
+      },
       "device.memory.bandwidth_bytes_per_s": {
         "origin": "datasheet"
       },
@@ -118,7 +121,7 @@
       "ptl",
       "peaks"
     ],
-    "notes": "probe_device.py's record at b71c071d3 | MI455X product page and brochure (07/26), read 2026-10-09 | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples | product name: AMD's datasheet of 07/26 names it, \"The AMD Instinct MI455X GPU is based on 5th Gen AMD CDNA architecture\", and its product page titles it alike (https://www.amd.com/content/dam/amd/en/documents/products/accelerators/instinct/amd-instinct-mi455x_brochure.pdf, https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html, both read 2026-12-28); card 0 of the A0 node reads \"AMD Radeon Graphics\""
+    "notes": "probe_device.py's record at b71c071d3 | MI455X product page and brochure (07/26), read 2026-10-09 | no probe fills these | no card has a ptl directory | probe_device.py: GEMM, read, write, copy, graph and link samples | product name: AMD's datasheet of 07/26 names it, \"The AMD Instinct MI455X GPU is based on 5th Gen AMD CDNA architecture\", and its product page titles it alike (https://www.amd.com/content/dam/amd/en/documents/products/accelerators/instinct/amd-instinct-mi455x_brochure.pdf, https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html, both read 2026-12-28); card 0 of the A0 node reads \"AMD Radeon Graphics\" | capability: the major and minor HIP reports for card 0 of the A0 node, read by the driverless capture on 2026-11-04"
   },
   "device": {
     "vendor": "amd",
@@ -126,6 +129,7 @@
     "name": "MI455X",
     "arch": "gfx1250",
     "count_per_node": 4,
+    "capability": [12, 5],
     "ptl": "disabled",
     "memory": {
       "capacity_bytes": 309237645312,
