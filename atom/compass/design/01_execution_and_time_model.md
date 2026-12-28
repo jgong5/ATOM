@@ -2691,7 +2691,7 @@ In `atom/kv_transfer/disaggregation/`:
   simulator should log, once at startup, exactly which K8 bounds it configured, so a hung
   run is diagnosable.
 
-### D5.2. A pipeline head's parked polls, passed in one step
+### D5.2. A pipeline head's parked and drained polls, passed in one step
 
 **Status:** designed 2026-12-28 for [#6441](https://github.com/jgong5/ATOM/issues/6441), under
 the run-file key `skip_head_polls` (`13`), off by default. It extends the dry-poll skip of
@@ -2718,16 +2718,19 @@ the engine holds nothing it can act on. Its `until` answers the clock while `run
 a waiting request not loading or `_in_flight` is non-empty, so it passes 12.4% of the head's
 polls on c128.
 
-A held pass is not idle. One that runs `schedule()` and launches nothing still spends a step
-of a waiting request's tier-hit memo (`OffloadSchedulerMixin._remembered_tier_hit`), counts
-`_schedule_tick` and the Store scheduler's lookups, and may send lookups and connector
-metadata at a tick no message decides (#6213's ruling request; PR #6223's Dev record). A pass
-whose pipeline is full runs no `schedule()`: `_pp_head_step`'s loop stops at
-`pp_max_inflight`. #6213's dry-poll check on K2P c128 bounds the first kind: of the head's
-first 100,000 polls (to 426 simulated s) it counted 117,738 KV aggregations against 100,508
-`flush_pp_send` calls and 4,641 forwards. A parked pass makes one of each; a pass that runs
-`schedule()` and launches nothing makes one aggregation more, in its idle drain. So at most
-17,230 of those polls followed such a pass, and at least about 82,000 a parked one.
+A held pass is not idle. One that runs `schedule()` for a waiting request spends a step of
+its tier-hit memo (`OffloadSchedulerMixin._remembered_tier_hit`), and a tick may send lookups
+and connector metadata no message decides (#6213's ruling request; PR #6223's Dev record).
+Two kinds of held pass act on nothing until a message, though. A *parked* pass, the pipeline
+full, runs no `schedule()`: `_pp_head_step`'s loop stops at `pp_max_inflight`. A *drained*
+pass, its batches in flight with nothing waiting and every running request's last token in
+flight (`Scheduler.mark_pp_inflight`), runs `schedule()`, which builds an empty batch.
+The head-pass probe (branch `task-6441-probe`, measurement only: every poll runs and each
+pass is classified) followed K2P c128's prefill head to 1,230 simulated s: 590,000 polls,
+436,000 of them after a pass that held requests and launched nothing. 28,700 such passes were
+parked, at 0.17 ms of LP CPU each, and 388,000 ran `schedule()` for nothing, at 0.42 ms each.
+At 251,000 held polls nothing waited and the pipeline had room: drained passes, or a partial
+prefill's. At 74,000 every waiting request was loading; at 53,000 a request waited.
 
 #### Scenarios
 
@@ -2752,7 +2755,15 @@ key on: NER(tick), tick the first poll at or past e; no message: G = tick
         doorbell and reports the load, as the pass at that poll did
 ```
 
-**A head with a free slot.** The pass runs `schedule()`:
+**A drained head.** Every running request's last token is in flight, nothing waits:
+
+```text
+engine-P-pp0, 2 of 4 in flight: each pass schedule() -> empty batch, no worker call, no send
+key on: NER(tick) as above; skipped(q) for each poll q passed, in order:
+        _schedule_tick + 1, the early load's tick, the metadata's look at each KV model
+```
+
+**A head with a waiting request or a partial prefill.** The pass sizes or admits:
 
 ```text
 engine-P-pp0, 3 of 4 in flight, a waiting request the KV pool cannot take
@@ -2763,18 +2774,24 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
 
 #### Decisions
 
-1. **Only a parked pass is passed.** A parked pass is a pipeline head's pass while its
-   `_in_flight` holds `pp_max_inflight` batches. It calls no `schedule()` (code:
-   `PPEngineCoreProc._pp_head_step`), and only a completion on the token socket, a message,
-   frees a slot (`_collect_pp_completions`). Every other held pass keeps every poll.
-   Basis: principles *KISS* and *high cohesion*. A pass that runs `schedule()` writes the memo
-   budget, `_schedule_tick`, the Store scheduler's counters and lookup client, and the early
-   load's and prefill order's per-tick state, and may send lookups and a connector-only batch
-   (the second table below). Its one-step form would restate the dry path of
-   `Scheduler._schedule` and the Store scheduler in Compass, which change with ATOM. Rejected:
-   passing those too. It needs ATOM's memo and per-tick work to count time rather than passes,
-   an ATOM change for the owner's ruling (#6213's option (b)), for at most one poll in six on
-   K2P c128 (*Problem*).
+1. **Parked and drained passes are passed.** A parked pass is a pipeline head's pass while
+   its `_in_flight` holds `pp_max_inflight` batches: it calls no `schedule()` (code:
+   `PPEngineCoreProc._pp_head_step`). A drained pass is one while batches are in flight,
+   nothing waits, no prefill is partial and every running request's last token is in flight
+   (`Scheduler._inflight_token_block`): `Scheduler._schedule` finds no chunk to resume, no
+   head to admit and no row to decode, and returns an empty batch whose metadata holds no work.
+   It also needs no rejection, no abort awaiting metadata, no transfer report, no prefill
+   delayer, no scheduler delay, and no early load in flight or run ahead of the tick. In both,
+   only a completion on the token socket or a new request, each a message, changes what a pass
+   can do (`_collect_pp_completions`, `pull_and_process_input_queue`). Every other held pass
+   keeps every poll. Basis: principles *KISS* and *high cohesion*: a pass with a waiting head
+   or a partial prefill writes the memo budget, the Store scheduler's lookup client, the
+   prefill order's and early load's per-request state, and may send lookups or a
+   connector-only batch (the third table below). Its one-step form would restate
+   `Scheduler._schedule`'s admission in Compass, which changes with ATOM. Rejected: passing
+   those too, which needs ATOM's memo and per-tick work to count time rather than passes, an
+   ATOM change for the owner's ruling (#6213's option (b)), for the held polls with a request
+   waiting or loading: about 127,000 of K2P c128's 436,000 (*Problem*).
 
 2. **A pass's writes are replayed, the clock advanced once.** `LPRuntime._past_dry_polls` calls
    each `skipped` once for every poll the wait passed, in order, with that poll's time: what
@@ -2786,7 +2803,7 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
    leaves a counter that a pass increments one step short.
 
    Each state a parked pass writes, with what `skipped(q)` writes for it, from the code at
-   `task-6213`'s head:
+   `task-6213`'s head and the probe's sampled passes (*Problem*):
 
    | State | A parked pass at `q` | `skipped(q)`, or why none |
    |---|---|---|
@@ -2802,31 +2819,46 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
    | State pins, orphan load slots, a held engine, dynamic chunking's countdown | written by time-based reclaims or per pass | none: `until` answers the clock while any is present (#6213) |
    | `rt.calls`, `rt.idle_calls`, the idle point's promise under `decode_lead` | one clock call and one idle point a pass | none: clock bookkeeping, which paces other LPs' grants, not their events; the authority's step table is left out of the comparison ([Ruling on #6213](https://github.com/jgong5/ATOM/issues/6213#issuecomment-8142797974)) |
    | The Store scheduler's `_perf_last_log` | the wall-clock pacing of ATOM's once-a-minute `[OFFLOAD-PERF]` line | none: no simulation state |
+   | The RPC ring to the workers (`rpc_broadcast_mq`'s write index) and the KV reply queue's unfinished count | moved by the pass's two RPCs, `flush_pp_send` and the aggregation | none: transport bookkeeping no result reads; a passed pass sends its workers nothing, and each worker would have answered empty |
 
-   What a pass that runs `schedule()` and launches nothing writes, which decision 1 refuses:
+   A drained pass writes all of the above, and in `schedule()`:
+
+   | State | A drained pass at `q` | `skipped(q)`, or why none |
+   |---|---|---|
+   | `Scheduler._schedule_tick` | one more | one more |
+   | The early load's tick (`EarlyLoadState.tick`), where the Store loads early | one more, and at each multiple of `PRUNE_TICKS` a `prune` to the waiting requests, none | the same |
+   | The empty batch's metadata (`build_connector_meta`) | each KV model looked at once more: the Store shell's `_run_due`, so a second `_decide_and_forget` | each model's `skipped(q)` once more |
+   | The running requests' order | each popped and put back in order (`skipped_inflight`) | none: unchanged |
+   | State loads and stores to publish, scheduled tokens noted, `_abort_awaits_meta`, the pool's flush, the state batch, the throughput window's counts | nothing: none pending, no token scheduled | none |
+   | The early load's log pacing and counts (`EarlyLoadState.maybe_log`) | its wall-clock log line | none: no simulation state (`compass/engines/atom/clock_modules.py`, K9) |
+
+   What a held pass that is neither writes besides, which decision 1 refuses:
 
    | State | Per pass |
    |---|---|
-   | `Scheduler._schedule_tick` | one more; its multiples of 100 and 1,000 log lines |
    | A waiting head's tier-hit memo (`_tier_hit_memo`) and `total_lookups_skipped_by_memo` | one step of its budget spent, one lookup counted; at 0, a fresh lookup |
    | The Store scheduler's lookup client and `_perf` counts | `prefetch_lookups` pumps and submits; `matched_n` counted |
-   | Early loads, the prefill order and delayer, `_arrived_requests` | one tick each |
-   | The idle drain (`_advance_idle_kv_transfer`) | `_next_idle_kv_drain`, `publish_idle_state_work`, the Store's metadata build and, with work in it, a connector-only batch to every stage |
+   | Early loads in flight, the prefill order and delayer, a partial prefill's chunk sizing | each request's per-tick state |
+   | The idle drain (`_advance_idle_kv_transfer`), where `schedule()` returns none | `_next_idle_kv_drain`, `publish_idle_state_work`, the Store's metadata build and, with work in it, a connector-only batch to every stage |
 
-3. **The instant.** Under the key a parked head's `until` is #6213's for an idle engine: the
-   least of its next metrics push, a head's throughput window less one poll, its save
-   reconcile and each KV model's `quiet_until`. It answers the clock after a pass whose KV poll
+3. **The instant.** Under the key a parked or drained head's `until` is #6213's for an idle
+   engine: the least of its next metrics push, a head's throughput window less one poll,
+   its save reconcile and each KV model's `quiet_until`. It answers the clock after a pass whose KV poll
    reported anything, while the engine is held, under dynamic chunking, and with a state pin
    or an orphan load slot (`skip_dry_polls`). Nothing a parked pass reads changes before that
    instant but by a message, which ends the wait where it would have woken the pass reading it.
+   A drained pass's own writes are counters and history no pass reads back before the instant.
 
 4. **Where it lives: Compass, no ATOM file.** The engine's `until` and `skipped`
    (`compass/engines/atom/run/__init__.py`, `skip_dry_polls`), the wait
    (`LPRuntime._past_dry_polls`) and the Store shell's `skipped` (`StoreShell`). Each is in
    code `atom_digest` leaves out, so no law is re-keyed. ATOM's semantics stay: the jump reads
-   `_in_flight`, `pp_max_inflight` and the scheduler's queues, and writes the start time of the
-   pending KV aggregation, an attribute ATOM's `AsyncIOProcManager` holds. Basis: the brief's
-   preference for a wrapper and the overlay's *few ATOM hook points*.
+   `_in_flight`, `pp_max_inflight` and the scheduler's queues and flags, and writes only what
+   ATOM's own pass would: the pending KV aggregation's start, and for a drained pass the
+   scheduler's and early load's ticks, the latter's prune through ATOM's own `prune`. The cost
+   is that the drained replay names two of `Scheduler._schedule`'s per-tick writes; a third
+   one added there, or a changed empty path, fails the extended check and the drained test.
+   Basis: the brief's preference for a wrapper and the overlay's *few ATOM hook points*.
 
 5. **The key.** `skip_head_polls` in the run file, from `--skip-head-polls` among `compass
    serve`'s run-file flags, off by default and written only when on. It is a per-run key
@@ -2844,24 +2876,31 @@ until answers its clock: every poll runs, as under #6213, the memo spent pass by
    Store's ATOM half. It checks every pass the jump would pass for clock calls, stamped sends
    and worker calls past the poll's own (`flush_pp_send`, `async_proc_aggregation`). At the
    wait the jump would return from, it compares the state with the first snapshot after the
-   jump's `skipped` writes. Any path that changed and is not written, or is written to
-   another value, counts. K2P c128 and c160 run untimed to the client's end. Any count above
-   0, and the key stays unused.
+   jump's `skipped` writes, less the clock's bookkeeping and the RPC transport (the first
+   table). Any path that changed and is not written, or is written to another value, counts,
+   apart for parked, drained and #6213's idle windows. K2P c128 and c160 run untimed to the
+   client's end. Any count above 0, and the key stays unused.
 
 #### Simpler alternative
 
-Pass a parked head's polls with #6213's `skipped` as it is, keeping only the drain's next time
-and the Store's `_decided`. It leaves the pending aggregation's start, the Store's histories,
-their `ver` counts and its held report where the last pass that ran left them, states a
-per-pass run would have moved, so it fails the per-pass equivalence the owner's rule asks.
-It also moves the drain's next time, which a parked pass never writes.
+Pass a parked or drained head's polls with #6213's `skipped` as it is, keeping only the
+drain's next time and the Store's `_decided`. It leaves the pending aggregation's start, the
+Store's histories, their `ver` counts and its held report where the last pass that ran left
+them, states a per-pass run would have moved, so it fails the per-pass equivalence the
+owner's rule asks.
+It also moves the drain's next time, which neither pass writes, and leaves a drained pass's
+ticks behind.
 
 #### Low confidence
 
-- How much of the 212 s parked passes hold, and how many of their polls the KV models let
-  pass: the P/D connector answers its clock while it serves a write, and the Store shell
-  while a copy waits. The probe on branch `task-6441-probe` (measurement only) counts both on
-  K2P c128 per state; the untimed runs count the clock requests.
+- How many parked and drained polls the KV models let pass: the P/D connector answers its
+  clock while it serves a write, and the Store shell while a copy waits. On K2P c128 they
+  answered past the poll at half the held polls that followed a quiet pass (203,000 of
+  407,000), and at 42% of the parked ones (the probe). The untimed runs count the clock
+  requests the key saves.
+- Whether a drained pass writes anything the table misses in a configuration K2P does not
+  run (a prefill delayer, mixed prefill and decode): the guards refuse those named, and the
+  extended check covers K2P only.
 - Whether the saved polls become wall time: the timed pair on a quiet whole node decides
   (#6441's exit). Until then the gain is below the upper bound #6441's brief states by the
   refused passes' share.
@@ -2876,11 +2915,11 @@ It also moves the drain's next time, which a parked pass never writes.
 
 #### Summary
 
-- **Deliverable:** under `skip_head_polls`, a pipeline head with its pipeline full passes its
-  KV polls up to the first instant a pass can act, each passed pass's writes replayed.
-- **Scope:** pipeline heads (`PPEngineCoreProc`, `pp_size > 1`), parked passes only.
-- **Non-goals:** a pass that runs `schedule()`; DP members and LPs with a quiet channel in,
-  which #6213 already refuses; any change to ATOM.
+- **Deliverable:** under `skip_head_polls`, a pipeline head that is parked or drained passes
+  its KV polls up to the first instant a pass can act, each passed pass's writes replayed.
+- **Scope:** pipeline heads (`PPEngineCoreProc`, `pp_size > 1`), parked and drained passes.
+- **Non-goals:** a held pass with a waiting request, a partial prefill or per-tick work; DP
+  members and LPs with a quiet channel in, which #6213 already refuses; any change to ATOM.
 - **Change per file:** `compass/engines/atom/run/__init__.py` (`skip_dry_polls`'s parked
   passes, the key's check in `spec`); `compass/core/runtime.py` (`_past_dry_polls` replays
   each passed poll); `compass/engines/atom/kv/mooncake_store.py` (`StoreShell.skipped`,
