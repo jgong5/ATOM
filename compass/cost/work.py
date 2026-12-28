@@ -346,7 +346,8 @@ class Module:
     `mla_attention` reads them too; `kv_out` the format that chunked gather
     writes the cached K and V in, for both; `block` the KV cache's block;
     `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
-    the rows up to which its replayed decode merges in one kernel; `passes` a
+    the rows up to which its replayed decode merges in one kernel;
+    `splits_rows` that a reduce joins its "q" prefill's partials; `passes` a
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
@@ -370,14 +371,17 @@ class Module:
     too; `backends` the attention backends SGLang runs an `attention`'s or a
     `latent_attention`'s batches with a prefill, and its others, on: `unified` for
     the Triton kernel of deterministic inference; on ATOM and vLLM those batches'
-    `attention` products' formats over an fp8 cache; `upcast` that they run on a
+    `attention` products' formats over an fp8 cache, then, for a serial drafter, its
+    later passes' (`_attention`); `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
     moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
-    `launches` adds an SGLang latent attention's or its KV projection's past the first: on
-    a decode, on a prefill with nothing cached and on one of a cached prefix.
+    `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
+    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
+    is the `act` of such a linear's products in latent space, where it is another: on a
+    decode and, unless `whole`, over a cached prefix.
     """
 
     name: str
@@ -398,6 +402,7 @@ class Module:
     block: int = 1
     zero_rope: bool = False
     mailbox: int = 0
+    splits_rows: bool = False
     passes: int = 0
     gathers: bool = False
     head: bool = False
@@ -407,12 +412,13 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
-    backends: tuple[str, str] = ("triton", "triton")
+    backends: tuple[str, ...] = ("triton", "triton")
     upcast: bool = False
     lean: bool | None = None
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
     launches: tuple[int, ...] = ()
+    latent_act: str = ""
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -421,7 +427,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.launches:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
         past = Work(launches=m.launches[1 + cached if view.prefill else 0])
-        return past + _work(dataclasses.replace(m, launches=()), view, tokens, sampled)
+        projects = view.prefill and (m.whole or not cached)
+        act = m.act if projects else m.latent_act or m.act
+        m = dataclasses.replace(m, launches=(), act=act)
+        return past + _work(m, view, tokens, sampled)
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
@@ -693,7 +702,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
         work += _latent(m, rows, m.dims[7], dcp)
         return work + _dcp_merge(q, heads, dcp, v, packed=not past or q <= past)
     if rows:
-        width, new, held = nope + rope + v, sum_tokens(rows), sum_context(rows)
+        width = nope + rope * (not m.zero_rope) + v  # ATOM slices the pad off
+        new, held = sum_tokens(rows), sum_context(rows)
         moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
         if m.act != ACT:
             moved = _fp8_bytes(m, new, held, _chunked(m, rows, dcp))
@@ -709,14 +719,14 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
 def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
     """The fewest kernels ATOM launches a step for MLA's attention, past the first."""
     split, rows = m.ranks > 1, view.prefill
-    # DCP's all-to-all merge takes two; a drafter's view does not say it is eager.
-    eager = view.graph_rows is None and not (m.draft or m.passes)
-    merge = 1 + (eager or tokens - sum_tokens(rows) > m.mailbox)
+    # DCP's all-to-all merge, an eager step's, takes two.
+    merge = 1 + (view.graph_rows is None or tokens - sum_tokens(rows) > m.mailbox)
     launches = (2 + split * merge if view.decode else 0) - 1  # reduce, DCP merge
     if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
         if split and not _kv_transport(m, rows):
-            # Attention, its empty rows' mask, and the merge's one or packed two.
-            return launches + 3 + (not m.dims[8] or sum_tokens(rows) <= m.dims[8])
+            # Attention, split rows' reduce, empty rows' mask, merge (packed in two).
+            packed = not m.dims[8] or sum_tokens(rows) <= m.dims[8]
+            return launches + 3 + m.splits_rows + packed
         return launches + 1 + (m.fmt != ACT) + split  # a bf16 row needs no reduce
     if not rows:
         return launches
@@ -861,12 +871,15 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
 def _attention(m: Module, view: BatchView) -> Work:
     """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
     not bf16, as over an fp8 cache, its kernels multiply in it, but on a batch whose
-    `backends` is bf16. Triton's for a batch with a prefill reads the new tokens' K
-    and V in bf16, not from the cache, as a latent attention's does. ponytail: aiter's
-    kernels on a gfx1250 were not read, and are counted in bf16."""
+    `backends` is bf16: its last on a decode of one token a request, as a serial
+    drafter's later passes run. Triton's for a batch with a prefill reads the new
+    tokens' K and V in bf16, not from the cache, as a latent attention's does.
+    ponytail: aiter's kernels on a gfx1250 were not read, and are counted in bf16."""
     heads, kv_heads, dim = m.dims[:3]
-    rows, backend = view.requests, m.backends[not view.prefill]
+    rows = view.requests
     q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
+    decode = -1 if all(n == 1 for n in q) else 1
+    backend = m.backends[0 if view.prefill else decode]
     work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
     if len(m.dims) > 3:
         work = _windowed_attention(m, rows)
@@ -1329,7 +1342,7 @@ def _block_attention(m: Module, rows) -> Work:
         moved += (held + q) * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
     else:
         moved = q * (2 * heads + 1) * dim * act + held * dim * ELEMENT_BYTES[m.fmt]
-    return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved)
+    return Work({_wider(m.act, m.fmt): 4 * heads * dim * keys}, moved)
 
 
 def _markov(m: Module, tokens: int) -> Work:

@@ -821,6 +821,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     from atom.utils import resolve_obj_by_qualname
     from compass.engines.atom.capture import driverless
     from compass.engines.atom.capture.forward import _config
+    from compass.engines.atom.drive import runfile
     from compass.engines.atom.run.step_grid import pin_quantization
     from compass.engines.atom.runner.overrides import (
         FactoriesOnMeta,
@@ -857,6 +858,8 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
         tree = model_class(config)
         process_weights_after_loading(tree)
     pin_quantization(config)
+    # `_config` forces it on, for the capture; the walk reads the server's own.
+    config.enforce_eager = runfile._engine_args(atom_args).enforce_eager
     return config, tree
 
 
@@ -928,7 +931,9 @@ def _draft(module, name, width: int):
             parts = ("fused_qkv_a_proj", "kv_a_layernorm", "rotary_emb")
         elif _is(layer, GQA_DRAFT_LAYER) and kv:
             dims = (attn.num_heads, attn.head_dim, window, attn.num_kv_heads)
-            found.append(Module(where, "block_attention", dims, kv))
+            read = getattr(attn, "block_attn", None)
+            act = "fp8" if getattr(read, "casts_q", False) else ACT
+            found.append(Module(where, "block_attention", dims, kv, act=act))
             parts = ("qkv_proj", "k_norm", "rotary_emb")
         else:
             what = f"{type(attn).__name__} at {where}"
@@ -1718,13 +1723,18 @@ def _fp8_products(impl, name: str) -> dict:
     from atom.config import get_current_atom_config
 
     spec = get_current_atom_config().speculative_config
-    drafts = spec.num_speculative_tokens if spec and "drafter" not in name else 0
-    decode = impl._dispatch_decode(1 + drafts) != impl.paged_attention_unified
+    lengths = [1 + (spec.num_speculative_tokens if spec else 0)]
+    lengths += [1] if "drafter" in name else []
+    unified = impl.paged_attention_unified
+    decodes = [impl._dispatch_decode(n) != unified for n in lengths]
     q = torch.empty(0, impl.head_dim, device="meta")
     step = NS(context=NS(is_prefill=True), attn_metadata=None)
     prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention
     prefill &= impl._can_use_fp8_prefill_attention(q, q, q, step)
-    return {"act": "fp8", "backends": tuple((ACT, "fp8")[f] for f in (prefill, decode))}
+    return {
+        "act": "fp8",
+        "backends": tuple((ACT, "fp8")[f] for f in (prefill, *decodes)),
+    }
 
 
 def _fp8_prefill(impl) -> bool:
@@ -1888,18 +1898,33 @@ def _dcp(impl) -> int:
 
 def _mla_paths(impl) -> dict:
     """The fields an MLA module's launches are counted from; `mailbox` by the
-    config, not the impl: a meta build maps no peer memory."""
+    config, not the impl: a meta build maps no peer memory. 0 with graphs off."""
     from atom.config import get_current_atom_config
     from atom.model_ops.dcp_ops import _MAILBOX_MAX_ELEMS
 
     config, row = get_current_atom_config(), impl.num_heads * impl.v_head_dim
-    peers = config.dcp_config.comm_backend == "mailbox"
+    peers = config.dcp_config.comm_backend == "mailbox" and not config.enforce_eager
     return {
         "chunk": config.attn_prefill_chunk_size,
         "block": config.kv_cache_block_size,
         "zero_rope": impl.rope_is_zero_pad,
         "mailbox": peers * _MAILBOX_MAX_ELEMS // (_dcp(impl) * row),
+        "splits_rows": _splits_rows(impl),
     }
+
+
+def _splits_rows(impl) -> bool:
+    """Whether an MLA impl's "q" sparse prefill splits rows, which a reduce
+    then joins, as `MLAAttention._forward_prefill_mla` runs it."""
+    if _dcp(impl) == 1 or not impl.is_sparse_mla or impl.dcp_sparse_prefill_nonps:
+        return False
+    if not impl.dcp_sparse_prefill_persistent:
+        return True
+    from atom.model_ops import attention_mla as mla
+
+    dtype = mla.mla_cache_dtype(impl.kv_cache_dtype)
+    whole = mla.sparse_prefill_rows_whole(dtype, dtype)
+    return not (whole or impl.dcp_sparse_prefill_plan_native)
 
 
 def _qrep_width(impl) -> int:

@@ -537,7 +537,9 @@ class StepRooflineBackend(CostBackend):
             dp = m.dims[6] if m.kind == "moe" else 1
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
-            return BatchView(block), width * len(rows)
+            # Replayed as a serial drafter's later passes are (`_serial`).
+            graph = len(rows) if view.prefill or view.graph_rows else None
+            return BatchView(block, graph_rows=graph), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
         # A data-parallel dummy forward finishes no prompt, though its view
@@ -575,7 +577,10 @@ class StepRooflineBackend(CostBackend):
             later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
-            at = BatchView(later, moe_routed_rows=gathered), width
+            # The first pass always runs eagerly; a later one replays its own graph but
+            # after an eager decode. With graphs off, `m.mailbox` is 0.
+            graph = width if view.prefill or view.graph_rows else None
+            at = BatchView(later, graph_rows=graph, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
