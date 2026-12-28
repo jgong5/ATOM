@@ -363,7 +363,9 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
         attn.__dict__.update(has_sink=sink, get_attn_backend=lambda named=named: named)
     ratio = layer.num_heads // layer.num_kv_heads
     native = [(torch.bfloat16, layer.head_size, b, ratio) for b in (16, 32)]
-    custom = lambda *kernel, **batch: kernel in native
+    custom = lambda *kernel, max_seq_len, sliding_window, **_: (
+        kernel in native and max_seq_len <= 131072 and not sliding_window
+    )
     rocm = NS(use_rocm_custom_paged_attention=custom)
     monkeypatch.setitem(sys.modules, "vllm.platforms.rocm", rocm)
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())

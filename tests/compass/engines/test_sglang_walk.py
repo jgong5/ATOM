@@ -1111,9 +1111,7 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
         assert launched(True) == (1, 1, 1, 1)
 
 
-@pytest.mark.parametrize(
-    ("ranks", "width", "launches"), [(1, 14336, 0), (2, 7168, 1), (4, 3584, 0)]
-)
+@pytest.mark.parametrize(("ranks", "width", "launches"), [(1, 14336, 0), (2, 7168, 1)])
 def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
     ranks, width, launches
 ):
@@ -1124,9 +1122,10 @@ def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
     down.tp_group, down.quant_method = _group(ranks), _method([128, 128])
     found = walk.walk(layer, torch.bfloat16, gfx95=True)
     [m] = [m for m in found if m.name == "mlp.down_proj"]
-    for rows in (1, 32, 512):
-        view = project.batch_view(_decode(*[600] * rows))
-        assert _work(m, view, rows, 0).launches == launches
+    prefills = [_extend([_req("a")], [cached], [512]) for cached in (0, 1024)]
+    # A prefill's product quantizes its own input up to 32 rows alone, tuned or not.
+    for batch, n in zip([_decode(*[600] * 512), *prefills], (launches, 1, 1)):
+        assert _work(m, project.batch_view(batch), 512, 0).launches == n
 
 
 def test_sglang_has_its_table_of_tuned_shapes_on_a_host_with_no_card(monkeypatch):

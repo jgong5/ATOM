@@ -87,4 +87,6 @@ def _attention(layer):
     if layer.sliding_window is not None:
         return None
     heads = (layer.num_heads, layer.num_kv_heads, layer.head_size)
-    return heads, layer.kv_cache_torch_dtype
+    # vLLM holds every quantized cache as uint8: only its name tells the format.
+    fp8 = layer.kv_cache_dtype in ("fp8", "fp8_e4m3")
+    return heads, "torch.float8_e4m3fn" if fp8 else layer.kv_cache_torch_dtype
