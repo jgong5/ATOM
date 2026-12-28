@@ -2,9 +2,9 @@
 """End-to-end figures of one cell at p90 (steps 0.6 and 0.8), from aiperf's
 exports, beside `python -m compass.tools.validate CELL`, which grades them:
 its verdict reads the distance to each real (`validate.runs._grade`), so none
-is given here.
+is given here, but for c128's 1800 s TTFT p90 (`--scatter`).
 
-    python3 grade.py RUN... [--window 150]
+    python3 grade.py RUN... [--window 150] [--scatter SECONDS]
 
 Each RUN is a run directory of one cell, with its client's
 ``artifacts/profile_export_aiperf.json``: a real (named real*, a
@@ -16,13 +16,23 @@ output token throughput (avg); each real's value, their mean and spread
 mean. Then TTFT p90 per window of the profiling phase,
 from its first request's send, and where the client first starts a
 session past the trace's last (session_num at or past the trace count).
-Stdlib only.
+
+With ``--scatter SECONDS``, c128's 1800 s TTFT p90 by the owner's ruling on
+#5075 (2026-12-28, (a) with a bound on the scatter): each run's TTFT p90 over
+the requests it sends in its first SECONDS of profiling, the reals the 1800 s
+runs and the 3600 s runs read over that one window, every simulation of the
+round given; it passes when the simulations' mean lies within `TARGET` of the
+reals' mean and each simulation lies between the lowest real less `TARGET`
+and the highest real plus `TARGET` (`scatter_bound`). Every other figure is
+graded run by run, as `validate.runs._grade` does. Stdlib only.
 """
 
 import json
 import sys
 from pathlib import Path
 
+#: The end-to-end target, `validate.runs.TARGET`.
+TARGET = 0.10
 METRICS = {
     "TTFT p90 (ms)": ("time_to_first_token", "p90"),
     "TPOT p90 (ms)": ("inter_token_latency", "p90"),
@@ -41,6 +51,34 @@ def p90(values: list[float]) -> float | None:
         return None
     v = sorted(values)
     return v[min(len(v) - 1, round(0.9 * (len(v) - 1)))]
+
+
+def scatter_bound(reals: list[float], sims: list[float], target=TARGET) -> dict:
+    """The owner's ruling on #5075's c128 1800 s TTFT p90: pass where the mean
+    of `sims` lies within `target` of the mean of `reals`, and each of `sims`
+    between the lowest real less `target` and the highest real plus `target`,
+    so a high run and a low run cannot cancel in the mean."""
+    mean = sum(sims) / len(sims) / (sum(reals) / len(reals)) - 1.0
+    band = min(reals) * (1.0 - target), max(reals) * (1.0 + target)
+    outside = [s for s in sims if not band[0] <= s <= band[1]]
+    passes = abs(mean) <= target and not outside
+    verdict = "pass" if passes else "fail"
+    return {"mean_error": mean, "band": band, "outside": outside, "verdict": verdict}
+
+
+def ttft_p90_within(run: Path, seconds: float) -> float | None:
+    """`run`'s TTFT p90 over the profiling requests it sends in its first
+    `seconds`, from its first request's send."""
+    rows = []
+    for text in (run / "artifacts/profile_export.jsonl").read_text().splitlines():
+        r = json.loads(text)
+        m, x = r.get("metadata", {}), r.get("metrics", {})
+        if m.get("benchmark_phase") == "profiling" and "time_to_first_token" in x:
+            rows.append((m["request_start_ns"], x["time_to_first_token"]["value"]))
+    if not rows:
+        return None
+    t0 = min(start for start, _ in rows)
+    return p90([v for start, v in rows if (start - t0) / 1e9 < seconds])
 
 
 def windows(run: Path, width: float, traces: int) -> tuple[list, float | None]:
@@ -69,15 +107,31 @@ def windows(run: Path, width: float, traces: int) -> tuple[list, float | None]:
 
 
 def main(argv: list[str]) -> None:
-    width = 150.0
+    width, scatter = 150.0, None
     if "--window" in argv:
         at = argv.index("--window")
         width, argv = float(argv[at + 1]), argv[:at] + argv[at + 2 :]
+    if "--scatter" in argv:
+        at = argv.index("--scatter")
+        scatter, argv = float(argv[at + 1]), argv[:at] + argv[at + 2 :]
     runs = [Path(a) for a in argv]
     reals = [d for d in runs if d.name.startswith("real")]
     sims = [d for d in runs if d not in reals]
     if not reals:
         raise SystemExit("no real*/ run given")
+    if scatter is not None:
+        read = {d.name: ttft_p90_within(d, scatter) for d in runs}
+        got = scatter_bound([read[d.name] for d in reals], [read[d.name] for d in sims])
+        lo, hi = got["band"]
+        print(
+            f"TTFT p90 (ms) over the first {scatter:.0f} s: "
+            + ", ".join(f"{k} {v:.0f}" for k, v in read.items())
+        )
+        print(
+            f"scatter bound: simulations' mean {got['mean_error']:+.1%} against the reals', "
+            f"band {lo:.0f} to {hi:.0f} ms, outside {got['outside']}: {got['verdict']}"
+        )
+        return
     workload = json.loads((reals[0] / "artifacts/workload.json").read_text())
     traces = len(workload["traces_sha256"])
     got = {d.name: metrics(d) for d in runs}
