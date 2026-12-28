@@ -379,9 +379,9 @@ class Module:
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
     `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
     `kernels` counts those an eager step launches in turn, each a launch floor.
-    `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
-    does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
-    not import; `parts` holds the modules one such kernel runs.
+    `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
+    does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
+    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -426,6 +426,7 @@ class Module:
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
     mono: tuple[tuple[int, str], ...] = ()
+    steps: tuple[tuple[int, int], ...] = ()
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
