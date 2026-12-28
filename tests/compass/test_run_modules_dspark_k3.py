@@ -245,9 +245,10 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
 
 
 def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_path):
-    # Its taps: the embedding, which has no mixture, and layer 0, whose mixture is
-    # layer 1's, a KDA one: that seam runs in its K1, the tap in no mono kernel.
-    tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0]}
+    # Its taps: the embedding, which has no mixture, and layers 0 and 1, whose
+    # mixtures are the next layers': layer 1's seam runs in its K1, its tap in no
+    # mono kernel.
+    tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0, 1]}
     modules = _walked(tmp_path, {**GQA, "dflash_config": tapped}, (1, 2), "1")
     taps = [m for m in modules if m.name.endswith(", tapped")]
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
@@ -259,13 +260,14 @@ def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_p
     seam = [m.mono for m in modules if m.mono and ".1.self_attention_res_" in m.name]
     assert [mono[0][1] for mono in seam] == ["mono_k1.1"] * 2
     assert [(m.kind, m.dims, m.layer, m.mono) for m in taps] == [
-        ("norm", (7168,), 0, ()),
-        ("gemm", (1, 7168), 0, ()),
+        (kind, dims, layer, ())
+        for layer in (0, 1)
+        for kind, dims in (("norm", (7168,)), ("gemm", (1, 7168)))
     ]
     assert seconds(modules) - seconds([m for m in modules if m not in taps]) == (
         pytest.approx(
-            _module(Work({}, elementwise(8 * 7168).bytes), spec)
-            + _module(gemm(8, 1, 7168), spec)
+            2 * _module(Work({}, elementwise(8 * 7168).bytes), spec)
+            + 2 * _module(gemm(8, 1, 7168), spec)
         )
     )
     # The MLA draft and Kimi-K3.1's (`KimiK3DSparkGQASWA`) read the running prefix.
