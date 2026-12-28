@@ -1418,9 +1418,10 @@ Consequences worth noting:
   device moves, is a datasheet's, a file no fingerprint guards; its tokenizer terms are
   the host laws' (#2309). A `probe_record` and the `platform_readings` folded from it time
   vendor kernels on the cards, so the stack, the device and PTL invalidate them, and torch
-  through the Triton and `torch._scaled_mm` kernels the probes launch; no model, engine
-  config or ATOM engine code runs in a probe, and a record's provenance names the tree it
-  ran from.
+  through the Triton and `torch._scaled_mm` kernels the probes launch, and the adds and
+  sleeps the fork-and-join probe replays in a two-stream graph (`05` D26); no model,
+  engine config or ATOM engine code runs in a probe, and a record's provenance names the
+  tree it ran from.
 - `host_laws` time the host, so the host CPU invalidates them. The device and the
   software stack invalidate them too, through the device and stack in their key:
   `W_launch` is time spent launching into the HIP runtime, and `W_post` and `L_mtp` wait

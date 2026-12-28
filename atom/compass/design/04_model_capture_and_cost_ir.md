@@ -732,6 +732,15 @@ is wrong once both branches are compute-heavy:
   *"side streams ~25us, main Q/KV chain ~87us"*, so the join is free.
 - **`resource_bound`** — both branches compute-heavy: `max(t_a, t_b, (w_a + w_b) / peak)`.
 
+A `Par` a CUDA graph replays also takes one fork and join, the machine spec's
+`device.fork_join_s`, on top of its join's price: HIP replays a forked graph by segment,
+and its fork, join and side stream cost a platform constant the branches' own kernels do
+not ([#5980 Ruling](https://github.com/jgong5/ATOM/issues/5980#issuecomment-8153044026)).
+An eager step's regions take none, and neither does a spec without the field. What
+DeepSeek-V4.1's own regions take past the constant grows with the rung, 2.9 to 14.2 us
+over rungs 1 to 64 (rung 4 aside); it is stated by rung and not priced
+([#6487](https://github.com/jgong5/ATOM/issues/6487) asks why).
+
 **MORI dispatch and combine do not hold the whole device.**
 `MoriPrepareAndFinalize._get_dispatch_config`
 (`atom/model_ops/fused_moe/mori_prepare_finalize.py`) launches `min(128, get_cu_num())`
