@@ -344,25 +344,10 @@ GLM53 = {
 #: modules the walk reads off it and its drafter, as a simulated run walks
 #: them.
 BUILD = """
-import dataclasses, json, sys, torch
+import dataclasses, json, sys
 root, rank, *atom_args = sys.argv[1:]
-from compass.engines.atom.capture import driverless, forward
-driverless.install(root, "gfx950")
-driverless._mla_arch_as("gfx950")
-config = forward._config(root + "/model", 1, atom_args)
-pp, rank = config.pipeline_parallel_size, int(rank)
-driverless.group(config.tensor_parallel_size, 1, pp, rank)
-from atom.config import set_current_atom_config
-set_current_atom_config(config)
-from atom.models.registry import support_model_arch_dict
-from atom.utils import resolve_obj_by_qualname
-from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
-from compass.engines.atom.run.modules import drafter, walk
-model = resolve_obj_by_qualname(support_model_arch_dict[config.hf_config.architectures[0]])
-torch.set_default_dtype(config.torch_dtype)
-with FactoriesOnMeta():
-    tree = model(config)
-    process_weights_after_loading(tree)
+from compass.engines.atom.run.modules import _build, drafter, walk
+config, tree = _build(root + "/model", 1, atom_args, "gfx950", root, int(rank))
 print(json.dumps([dataclasses.asdict(m) for m in walk(tree, drafter(config))]))
 """
 #: GLM-5.3's MTP3 at an fp8 KV cache, a prefill instance's under a pipeline.
@@ -536,12 +521,17 @@ DSPARK += ("--num-speculative-tokens", "7")
 #: checkpoint's own configuration code, taken from config.json as
 #: `test_run_modules_kimi_k3` takes it.
 K31_BUILD = BUILD.replace(
-    "set_current_atom_config(config)\n",
-    "set_current_atom_config(config)\n"
+    "config, tree = ",
+    "import atom.config\n"
     "from types import SimpleNamespace\n"
     'raw = json.load(open(root + "/model/config.json"))\n'
     'vision = SimpleNamespace(**raw["vision_config"])\n'
-    "config.multimodal_config = SimpleNamespace(vision_config=vision)\n",
+    "put = atom.config.set_current_atom_config\n"
+    "def put_vision(config):\n"
+    "    config.multimodal_config = SimpleNamespace(vision_config=vision)\n"
+    "    put(config)\n"
+    "atom.config.set_current_atom_config = put_vision\n"
+    "config, tree = ",
 )
 #: The DSA layer's attention in the cut.
 K31_LAYER = "language_model.model.layers.1.self_attn"

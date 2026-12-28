@@ -817,6 +817,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     from atom.utils import resolve_obj_by_qualname
     from compass.engines.atom.capture import driverless
     from compass.engines.atom.capture.forward import _config
+    from compass.engines.atom.drive import runfile
     from compass.engines.atom.run.step_grid import pin_quantization
     from compass.engines.atom.runner.overrides import (
         FactoriesOnMeta,
@@ -853,6 +854,8 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
         tree = model_class(config)
         process_weights_after_loading(tree)
     pin_quantization(config)
+    # `_config` forces it on, for the capture; the walk reads the server's own.
+    config.enforce_eager = runfile._engine_args(atom_args).enforce_eager
     return config, tree
 
 
