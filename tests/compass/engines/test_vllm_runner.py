@@ -8,6 +8,7 @@ stand-ins for the vLLM modules it imports, as a module no other test sees."""
 import dataclasses
 import importlib.util
 import json
+import logging
 import os
 import re
 import sys
@@ -126,6 +127,8 @@ def init_device(runner, monkeypatch):
     file, and the KV cache's bytes are `stated`. Returns the backend its process
     group starts on."""
     started = []
+    logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
+    monkeypatch.setattr(logger, "filters", [])  # the worker adds one; put back after
     monkeypatch.setattr(
         runner,
         "init_worker_distributed_environment",

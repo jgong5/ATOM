@@ -15,6 +15,7 @@ import queue
 import sys
 import threading
 from concurrent.futures import Future
+from socket import setdefaulttimeout
 from types import SimpleNamespace
 from unittest import mock
 
@@ -275,7 +276,10 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
         worker = SimpleNamespace(rank=1, vllm_config=config, execute_model=fails)
         plugin.tells(worker)
         rank = SimpleNamespace(rank=1, worker=worker, handle_output=mock.Mock())
-        WorkerProc._execute_worker_rpc(rank, ("execute_model", (), {}, 0))
+        try:
+            WorkerProc._execute_worker_rpc(rank, ("execute_model", (), {}, 0))
+        finally:
+            setdefaulttimeout(None)  # `tells` limits the whole process
         rank.handle_output.assert_not_called()
     clock.installed().conn.close()  # as its process ends
     other.send((NER, math.inf, [], math.inf))
