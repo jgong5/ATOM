@@ -849,7 +849,7 @@ that tests each, and a bound and a verdict per neighbouring xPyD. It is neither 
 switch, so D163 stands, nor a field or a step of `compass advice`: it changes no run and
 starts none, and the `compass` skill's route 7 and `compass-advice` name it.
 
-- Basis. Phi-C's approval of the task plan, 2026-12-28. code: `request_split.json`, the cost lines and the decode engines' histograms
+- Basis. Phi-C's decision, 2026-12-28 ([#6500](https://github.com/jgong5/ATOM/issues/6500)). code: `request_split.json`, the cost lines and the decode engines' histograms
   already hold every number it prints. S2 (D172) keeps the operator-level reading, L1's.
 - Rejected: a part of `compass advice`. A run that no search started, a user's own
   deployment, would then have no reading.
@@ -863,7 +863,7 @@ one with fewer cards on one side slows what reaches the other, whose waits then 
 amount one run does not give. No line recommends a deployment, and what follows a candidate is a
 simulation, never a real run.
 
-- Basis. Phi-C's approval of the task plan, 2026-12-28. code: a bound assumes the parts a change
+- Basis. Phi-C's decision, 2026-12-28 ([#6500](https://github.com/jgong5/ATOM/issues/6500)). code: a bound assumes the parts a change
   acts on fall to 0 and holds the run's prefix hits and lengths fixed, so it is not a
   prediction; `19` D111 leaves the recommendation to simulated points.
 - Rejected: a predicted gain per neighbour. It would need the neighbour's queueing and

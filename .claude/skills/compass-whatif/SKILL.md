@@ -189,7 +189,7 @@ Report as printed, each number beside its backend and tier:
 
 | Situation | What to do |
 |---|---|
-| "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first. For a P/D deployment with a simulated run, start from what limits it: `python -m compass.tools.report.bottleneck OUT` names each part's switch |
+| "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first. For a P/D deployment with a simulated run, start from what limits it: `python -m compass.tools.report.bottleneck OUT` names each part and, where there is one, the switch that tests it. A neighbouring xPyD it says to simulate next is a candidate: simulate it before any real run |
 | `--check` prints `stale (env.X)` for a variable the user did not mean to change | A keyed variable differs from the law's records (`AITER_LOG_LEVEL` is the usual one). Match the records' value, or treat the change as a calibration |
 | A what-if on `--cudagraph-mode` (or another unpriced setting) shows no change | Expected: the law prices the kernels its records ran. Compass has no answer without a calibration under the new value |
 | The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Offer the nearest simulatable setting, labelled as a different one |
