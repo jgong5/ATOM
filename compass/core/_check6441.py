@@ -131,7 +131,11 @@ class _Walk:
             if isinstance(s, str) and hasattr(x, s):
                 attrs[s] = getattr(x, s)
         if not attrs:
-            return f"<{type(x).__name__}:{str(x)[:40]}>"
+            # a buffer such as `array.array`: its length and ends, never its text
+            try:
+                return ("#buf", type(x).__name__, len(x), hash((tuple(x[:8]), tuple(x[-8:]))))
+            except (TypeError, KeyError, IndexError):
+                return f"<{type(x).__name__}>"
         out = {k: self(v, depth + 1) for k, v in attrs.items() if k not in self.skip}
         out["__type__"] = type(x).__name__
         return out
