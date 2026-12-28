@@ -26,6 +26,7 @@ import sys
 import pytest
 from test_backend_step_roofline_v4 import BOUND, _module, view
 
+from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, allgather, gemm
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import (
@@ -374,6 +375,20 @@ def test_a_verify_step_prices_the_block_apart_and_the_kv_pass_in_the_targets_tim
         "draft roofline.rotary",
     }
     assert target["middle"] < target["prefill"]
+
+
+def test_the_m3_drafts_rotary_embedding_writes_k_and_v_on_both_passes(built):
+    # Each layer rotates 64 dims and writes K and V of 128 at the rank's one
+    # KV head, read in bf16 and stored in fp8, in one launch: the target's 8
+    # rows, then the block's 7.
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    target, draft = built["priced"]["verify-1"]
+    for terms, name, rows in (target, "draft_kv", 8), (draft, "draft", 7):
+        write = Work({}, rows * (64 * 4 + 2 * 128 * 3))
+        assert terms[f"{name} roofline.rotary"] == pytest.approx(
+            2 * _module(write, spec)
+        )
+        assert f"{name} roofline.kv_write" not in terms
 
 
 @BOUND
