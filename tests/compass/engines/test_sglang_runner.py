@@ -1024,6 +1024,9 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
     )
     monkeypatch.setattr(runner, "_initialize_model", build)
     monkeypatch.setattr(runner, "reserve_rope_cache_for_long_sequences", reserve)
+    monkeypatch.setattr(runner, "get_model", lambda: NS(kv_cache_dtype="fp8_e4m3"))
+    scales = mock.Mock()
+    monkeypatch.setattr(runner, "load_kv_cache_scales", scales)
     for name in ("_get_quantization_config", "resolve_sliding_window_size"):
         monkeypatch.setattr(runner, name, lambda *_: None)
     r = runner.Runner()
@@ -1032,6 +1035,10 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
     table = r.model.table
     assert (table.dtype, len(table), table.device.type) == (torch.float32, 10, "meta")
     assert fp32 == [False]
+    # `--quantization-param-path`'s.
+    scales.assert_called_once_with(
+        model=r.model, kv_cache_dtype="fp8_e4m3", device="meta"
+    )
 
 
 @pytest.mark.parametrize("tp", [1, 2])

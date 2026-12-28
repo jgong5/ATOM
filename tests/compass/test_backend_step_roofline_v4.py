@@ -555,6 +555,10 @@ def test_the_v4_pro_dpa_tp8_build_classifies_every_module(ep, tmp_path):
     assert not [m for m in found if m[0] == "unclassified"]
     assert {layer for *_, layer in walked} == set(range(61)) | {-1}
     assert found[("mhc", (4, 7168), "bf16", "bf16")] == 2 * 61
+    # Each layer's window of 128 rows is written a plane at a time: 512 fp8
+    # bytes a row, then 64 bf16 rope values.
+    for plane in 512, 64 * 2:
+        assert found[("window_write", (plane, 128), "bf16", "bf16")] == 61
     # The fp8 KV cache's kernels take Q in fp8.
     for ratio, top in ((128, (0, 0, 0)), (4, (1024, 64, 128))):
         dims = (128, 512, 128, ratio) + top

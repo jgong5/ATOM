@@ -53,10 +53,10 @@ returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
 after another and beside its steps, and finds a request once that has taken the
-term's `block_hash` price, which holds for the block size of the entry's `key`; the
-hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
-of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
-engine LP's idle point.
+term's `block_hash` price, which holds for the block size of the entry's `key`; an abort
+or a refusal behind that prompt waits for it too. The hash's wait for the interpreter
+lock (GIL) the steps hold is not modelled. An empty input queue is an engine LP's idle
+point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -106,7 +106,8 @@ each setting the memory readings' key does and, on a run priced by the step roof
 name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
-switch kernels.
+switch kernels, and each variable HIP or HSA reads that is not as vLLM's ROCm image has it,
+as `HIP_LAUNCH_BLOCKING=1`, but for those `IDLE_ENV` of `compass/engines/__init__.py` lists.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
@@ -131,9 +132,6 @@ run: <error>`, such as `engine ended the run: ValueError: prompt_logprobs: ...`.
 rank's own error reads `engine member TP rank 1 ended the run: ...`, and the first error
 stands. The authority's last error holds the same text, and the server's log the
 traceback. A server that ends without an error leaves `<LP> closed its connection`.
-
-A request vLLM refuses on an engine core's input thread gets vLLM's error reply, but at the
-end of a running step, where a real engine core sends it at once.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
@@ -323,17 +321,19 @@ A setting a later vLLM adds is refused until it is listed. With
 loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
-refused by that name for a start without it.
-`IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
-A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
+off its default, and each that HIP or HSA reads off the image's value, so readings taken
+with one, `VLLM_ROCM_USE_AITER=1` for example, are refused by that name for a start without it.
+`IDLE_ENV` of `memory.py` lists vLLM's that leave the profile alone, each with its reason,
+and `IDLE_ENV` of `compass/engines/__init__.py` lists HIP's and HSA's.
+A variable neither lists is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
 holds on the device, or chooses RCCL's connections, set in the environment or in a
 configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
 is checked. RCCL's are stated only of an engine that connects ranks: not at TP1, `-dp 2`
 of a dense model included. Take again any readings taken with one of `SIZING` set that
 their key does not name, as keys did not at first, and those of one rank whose key names
-one of RCCL's.
+one of RCCL's. Take again, too, any readings taken with a variable of HIP or HSA off the
+image's value that a key states and theirs does not name, as keys did not at first.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,

@@ -12,6 +12,7 @@ replaced, by signature.
 """
 
 import importlib.util
+import math
 import queue
 import sys
 import threading
@@ -63,9 +64,6 @@ class EngineCoreProc:
     def run_busy_loop(self):
         pass
 
-    def _handle_client_request(self, request_type, request):
-        pass
-
 
 @pytest.fixture
 def vllm(monkeypatch):
@@ -74,7 +72,6 @@ def vllm(monkeypatch):
         coordinator = NS(DPCoordinatorProc=DPCoordinatorProc, zmq=zmq)
         core = NS(
             EngineCoreProc=EngineCoreProc,
-            EngineCoreRequestType=NS(WAKEUP="wakeup"),
             EngineZmqAddresses=NS,
         )
         stand_ins = {
@@ -276,26 +273,30 @@ def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatc
     assert calls == [(LpId(lp), channels)]
 
 
-def test_a_refusal_on_the_input_thread_is_sent_by_the_loop(vllm, monkeypatch):
-    """Only the clock's owner, which runs the loop, may stamp the reply."""
-    cls, handled = vllm.core.EngineCoreProc, mock.Mock()
+@pytest.mark.parametrize("hashed, leaves", [(-math.inf, 2.0), (5.0, 5.0)])
+def test_a_refusal_during_a_step_leaves_as_it_arrives(
+    vllm, monkeypatch, hashed, leaves
+):
+    """One trip after it arrives, or after the hash of the prompt before it. The
+    clock's owner alone stamps a send, so it makes the input thread's."""
+    cls = vllm.core.EngineCoreProc
     _opened(monkeypatch, cls, "process_input_sockets", lambda *_: ())
-    monkeypatch.setattr(cls, "_handle_client_request", lambda _, *item: handled(*item))
     _as_engine_core(monkeypatch, 1)
     core, rt = _engine_core(vllm, 1), clock.installed()
-    rt.in_run, rt.stamp_send = True, lambda ch: (rt.owner, ch)
+    request, out = "frontend->engine-dp1:request#dp1", "engine-dp1->frontend:output#dp1"
+    assert rt.table.offering(request)  # a step's grant ends as a request arrives
+    core.input_queue.hashed = hashed
+    rt.in_run, rt.now = True, 2.0
+    rt.stamp_send = lambda ch, at: (threading.current_thread(), at)
     refusal = (0, "vLLM's error reply")
     refusing = threading.Thread(target=core.output_queue.put_nowait, args=(refusal,))
     refusing.start()
     refusing.join()
     assert core.output_queue.q.empty()
-    core._handle_client_request(*core.input_queue.get_nowait())
-    out = "engine-dp1->frontend:output#dp1"
-    assert core.output_queue.q.get_nowait() == (out, (rt.owner, out), refusal)
-    handled.assert_not_called()
-    wakeup = (vllm.core.EngineCoreRequestType.WAKEUP, None)
-    core._handle_client_request(*wakeup)
-    handled.assert_called_once_with(*wakeup)
+    (send,) = rt.offers
+    send()
+    stamp = (rt.owner, leaves + rt.table.lookahead(out))
+    assert core.output_queue.q.get_nowait() == (out, stamp, refusal)
 
 
 @pytest.mark.parametrize("fitted", [{}, {"step_linear": {}, "host": {"laws": "its"}}])
@@ -314,7 +315,7 @@ def test_an_engine_core_charges_the_run_files_host_laws(vllm, monkeypatch, fitte
 @pytest.mark.parametrize(
     "priced, caching", [(True, True), (True, False), (False, True)]
 )
-def test_an_engine_core_finds_a_request_once_its_prompt_is_hashed(
+def test_an_engine_core_finds_an_input_once_the_prompts_before_it_are_hashed(
     vllm, monkeypatch, priced, caching
 ):
     cls, rt = vllm.core.EngineCoreProc, _Rt()
@@ -327,19 +328,29 @@ def test_an_engine_core_finds_a_request_once_its_prompt_is_hashed(
     core = object.__new__(cls)
     core.input_queue, core.model_executor = queue.Queue(), None
     core.request_block_hasher = mock.Mock() if caching else None
+    core.aborts_queue = queue.Queue()
     core.run_busy_loop()
     monkeypatch.setattr(clock, "_installed", rt)
     rt.calls = rt.idle_calls = 0
     rt.next_event, rt.notify = lambda t, _: rt.advance_to(t), mock.Mock()
-    rt.in_run, waiting = True, core.input_queue
+    rt.in_run, waiting, aborts = True, core.input_queue, core.aborts_queue
+    aborts.put_nowait("no prompt before it")
+    assert not aborts.empty() and aborts.get_nowait() == "no prompt before it"
     add, abort = NS(name="ADD"), (NS(name="ABORT"), ["a"])
     for tokens in (200, 100):  # hashed at 3 s, then at 5 s
         waiting.put_nowait((add, (NS(num_prompt_tokens=tokens), 0)))
     waiting.put_nowait(abort)
+    aborts.put_nowait(["a"])
     rt.now = 2.0  # a step ends, which the hashes ran beside
-    assert waiting.empty() is (priced and caching)
+    assert waiting.empty() is aborts.empty() is (priced and caching)
+    if priced and caching:
+        rt.now = 3.0  # the first prompt is hashed; the second, before the abort, is not
+        assert aborts.empty()
+        rt.now = 2.0
+        aborts.queue.clear()  # as vLLM's idle loop does
     found = []
     for _ in range(3):
         waiting.get()
         found.append(rt.now)
     assert found == ([3.0, 5.0, 5.0] if priced and caching else [2.0] * 3)
+    assert not aborts.empty() and aborts.get_nowait() == ["a"]
