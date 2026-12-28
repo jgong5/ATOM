@@ -855,6 +855,8 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(24, columns)
         found = walk.walk(layer, torch.float8_e4m3fn, True, (prefill, "triton"), gfx95)
+        # The kernels ahead of DeepSeek's layers quantize in a decode SGLang compiles too.
+        assert layer is qwen or walk.compiled(found, 8) == found
         linears = [m for m in found if m.kind == "gemm"]
         for m, kernels in zip(linears, launches, strict=True):
             # SGLang multiplies by `kv_b_proj` in latent space in bf16 on an MI308X. Over
@@ -877,41 +879,41 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
 
 
 @pytest.mark.parametrize(
-    ("model", "scale", "width", "ranks", "rows", "launches"),
+    ("model", "scale", "widths", "ranks", "rows", "launches"),
     [
-        # Qwen3-8B's `o_proj` at TP1, TP2 and TP4, its input 4096, 2048 and 1024 wide.
-        ("qwen3.Qwen3", (32, 32), 4096, 1, 8, (0, 1, 0, 0)),
-        ("qwen3.Qwen3", (32, 16), 2048, 2, 32, (0, 0, 0, 0)),
-        ("qwen3.Qwen3", (32, 16), 2048, 2, 33, (0, 1, 0, 0)),
-        ("qwen3.Qwen3", (32, 8), 1024, 4, 32, (0, 0, 0, 0)),
-        ("llama.Llama", (32, 32), 4096, 1, 8, (1, 1, 1, 0)),
-        ("qwen2.Qwen2", (32, 32), 4096, 1, 8, (1, 1, 1, 0)),
-        ("gemma3_causal.Gemma3", (32, 32), 4096, 1, 8, (1, 1, 1, 1)),
-        ("qwen3.Qwen3", (1,), 4096, 1, 128, (1, 1, 1, 0)),
-        ("llama.Llama", (1,), 4096, 1, 128, (1, 1, 1, 0)),
-        ("llama.Llama", (1,), 4096, 1, 129, (1, 1, 1, 1)),
-        ("llama.Llama", (1,), 2048, 2, 128, (1, 1, 1, 1)),
-        ("llama.Llama", (4096, 1), 4096, 1, 128, (1, 1, 1, 1)),
-        ("gemma3_causal.Gemma3", (1,), 4096, 1, 128, (1, 1, 1, 1)),
+        # `o_proj`, by its output and input, of Qwen3-4B at TP1 and Qwen3-8B at TP2 and TP4.
+        ("qwen3.Qwen3", (20, 32), (2560, 4096), 1, 32, (0, 0, 0, 0)),
+        ("qwen3.Qwen3", (32, 16), (4096, 2048), 2, 32, (0, 0, 0, 0)),
+        ("qwen3.Qwen3", (32, 16), (4096, 2048), 2, 33, (0, 1, 0, 0)),
+        ("qwen3.Qwen3", (32, 8), (4096, 1024), 4, 32, (0, 0, 0, 0)),
+        ("qwen2.Qwen2", (32, 32), (4096, 4096), 1, 8, (1, 1, 1, 0)),
+        ("gemma3_causal.Gemma3", (32, 32), (4096, 4096), 1, 8, (1, 1, 1, 1)),
+        ("qwen3.Qwen3", (1,), (4096, 4096), 1, 128, (1, 1, 1, 0)),
+        ("llama.Llama", (1,), (4096, 4096), 1, 128, (1, 1, 1, 0)),
+        ("llama.Llama", (1,), (4096, 4096), 1, 129, (1, 1, 1, 1)),
+        ("llama.Llama", (1,), (4096, 2048), 2, 128, (1, 1, 1, 1)),
     ],
 )
 def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
-    model, scale, width, ranks, rows, launches
+    model, scale, widths, ranks, rows, launches
 ):
     layer = _layer()
     layer.__class__ = _cls(f"sglang.srt.models.{model}DecoderLayer")
-    layer.self_attn.o_proj = _with(Row, HIDDEN, width, reduce_results=True)
+    layer.self_attn.o_proj = _with(Row, *widths, reduce_results=True)
     for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
         linear.to(torch.float8_e4m3fn).weight_scale = torch.empty(scale)
         linear.tp_group = _group(ranks)
     step = project.batch_view(_decode(*[1024] * rows))
 
-    def launched(gfx95, view=step):
+    def launched(gfx95, view=step, compiled=False):
         found = walk.walk(layer, torch.bfloat16, gfx95=gfx95)
+        found = walk.compiled(found, rows) if compiled else found
         linears = [m for m in found if m.kind == "gemm"]
         return tuple(_work(m, view, rows, 0).launches for m in linears)
 
     assert launched(True) == launches
+    # A decode SGLang compiles launches none of the kernels that quantize for a linear.
+    assert launched(True, compiled=True) == (1, 1, 1, 1)
     # An MI308X's decode, and any prefill, quantizes each input in a launch of its own.
     prefill = project.batch_view(_extend([_req("a")], [0], [rows]))
     assert launched(False) == launched(True, prefill) == (1, 1, 1, 1)

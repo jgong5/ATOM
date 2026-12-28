@@ -385,9 +385,9 @@ class Module:
     `launches` adds an SGLang latent attention's or `kv_b_proj`'s past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
-    decode and, unless `whole`, over a cached prefix. `captured` counts its outputs a row
-    that a decode in a captured graph multiplies in `fmt`. `quantized` holds, for those
-    three steps, the most rows whose input to an fp8 linear another kernel quantizes.
+    decode and, unless `whole`, over a cached prefix.
+    A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
+    the most rows whose input to an fp8 linear another kernel quantizes.
     """
 
     name: str
@@ -441,7 +441,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         projects = view.prefill and (m.whole or not cached)
         act = m.act if projects else m.latent_act or m.act
         if m.captured and view.graph_rows:
-            flops = 2 * tokens * m.captured * m.dims[1]
+            flops = 2 * tokens * (m.dims[0] - m.captured) * m.dims[1]
             past += Work({act: -flops, m.fmt: flops})
         if m.quantized:
             # A launch of its own reads two bytes a value of its input and writes one.

@@ -47,14 +47,12 @@ REDUCE_HEADS = {
     128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
     512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
 }
-# The decoder layers whose SiLU-and-mul quantizes the next linear's input on a decode; others
-# that build the same MLP do not tell it of a decode. The norms of the first do too.
+# The layers whose SiLU-and-mul, and the first's norms, quantize a linear's input on a decode.
 DECODERS = tuple(
     f"sglang.srt.models.{n}DecoderLayer"
     for n in ("qwen3.Qwen3", "qwen2.Qwen2", "llama.Llama")
 )
-# The output and input widths at which one kernel quantizes up to 32 rows and multiplies
-# them by a block-fp8 weight (`smallm_fp8_blockscale_gfx950.SHAPES`).
+# (Output, input) widths of `smallm_fp8_blockscale_gfx950`: it quantizes up to 32 rows.
 SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
 
 
@@ -75,7 +73,12 @@ def compiled(modules, rows) -> list[Module]:
     two rows, one ahead of them for the test of the positions both read (from the code
     it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
     most = 3 if rows > 2 else 2
-    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+    found = [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+    # The kernels that quantize a linear's input on a decode alone step aside when compiled.
+    bounds = [
+        m.quantized if m.launches else m.quantized[1:2] + m.quantized[1:] for m in found
+    ]
+    return [dataclasses.replace(m, quantized=q) for m, q in zip(found, bounds)]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
@@ -105,12 +108,11 @@ def _quantized(m, tree, gfx95, mha, dense) -> tuple[float, float, float]:
         return inf, inf, inf
     names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
     ahead = gfx95 and engines._is(tree.get_submodule(path.rpartition(".")[0]), *names)
+    bare = getattr(up, "bias" if block else "input_scale", None) is None
     if block:
-        small = m.dims in SMALL_M and getattr(up, "bias", None) is None
-        return inf if ahead else 32 * small, 0, 0
+        return inf if ahead else 32 * (bare and m.dims in SMALL_M), 0, 0
     # SiLU-and-mul also does at one scale a tensor, on one rank.
-    one = scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
-    one = one and getattr(up, "input_scale", None) is None
+    one = bare and scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
     return 128 * (one and ahead and name == "down_proj"), 0, 0
 
 
@@ -191,8 +193,7 @@ def walk(
             if mha and fp8 and not gfx95 and not gfx1250:
                 # An MI308X's captured decode takes aiter's fp8 kernel for the queries.
                 up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
-                query = m.dims[0] - up.tp_q_head_num * up.v_head_dim
-                m = dataclasses.replace(m, captured=query)
+                m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
         if fp8:
             m = dataclasses.replace(m, quantized=_quantized(m, tree, gfx95, mha, dense))
         if not m.name.endswith("attn_mha"):
