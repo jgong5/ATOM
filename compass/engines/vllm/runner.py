@@ -167,7 +167,7 @@ class Worker(WorkerBase):
                     + ", ".join(self.model_config.architectures)
                     + f" on the simulated worker ({err}); the vLLM worker refuses the run"
                 ) from err
-        modules = walk.walk(self.model, "gfx1250" in self.machine.value("device.arch"))
+        modules = walk.walk(self.model)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -175,6 +175,29 @@ class Worker(WorkerBase):
                 + ", ".join(unmatched)
                 + "; the vLLM worker refuses the run"
             )
+        # Its module reads the GPU's arch as it loads, which only a run stands in for.
+        from vllm.platforms.rocm import use_rocm_custom_paged_attention
+
+        gfx1250 = "gfx1250" in self.machine.value("device.arch")
+        for m in (m for m in modules if gfx1250 and m.kind == "attention"):
+            # ROCM_ATTN's native decode traps there, and aiter's paged one is not built.
+            # Other kernels decode the layers that take neither. A block size nobody gave
+            # becomes ROCM_ATTN's 16 after the load.
+            layer = self.model.get_submodule(m.name)
+            name, (heads, kv_heads, size) = layer.get_attn_backend().get_name(), m.dims
+            cache = self.vllm_config.cache_config
+            block = cache.block_size if cache.user_specified_block_size else 16
+            kernel = (self.model_config.dtype, size, block, heads // kv_heads)
+            # The walk matches no sliding window, and the length is a batch's.
+            batch = {"max_seq_len": 0, "sliding_window": 0, "kv_cache_dtype": "auto"}
+            if (name == "FLASH_ATTN" and not layer.has_sink) or (
+                name == "ROCM_ATTN"
+                and use_rocm_custom_paged_attention(*kernel, **batch)
+            ):
+                raise ValueError(
+                    f"attention backend {name}: its decode has no kernel on a gfx1250; "
+                    "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"
+                )
         hidden = self.model_config.hf_text_config.hidden_size
         cc = self.vllm_config.compilation_config
         compiled = has_compiled_submodule(self.model)
