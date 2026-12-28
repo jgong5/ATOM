@@ -57,9 +57,12 @@ def test_an_entry_may_state_its_per_rank_fields_a_rank():
     [
         ("chunk_bytes", [3, 3, 3]),  # not one a rank
         ("chunk_bytes", [3, 3, 3, 0]),
+        pytest.param("chunk_bytes", [3, 3, 3, 10**400], id="chunk-past-a-float"),
+        pytest.param("capacity_bytes", 10**400, id="pool-past-a-float"),
         ("save_workers", [1, 1, 1, 1]),  # not a field a rank may state
         ("store_s", [[1e-3, 1e-4]] * 3),
         ("lookup_s", [[1e-3, 1e-4]] * 4),
+        pytest.param("capacity_by_client_run", [10**400], id="run-past-a-float"),
     ],
 )
 def test_an_entry_s_per_rank_field_is_one_valid_value_a_rank(field, value):

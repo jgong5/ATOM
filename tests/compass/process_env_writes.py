@@ -57,10 +57,17 @@ COMPASS_WRITES = {
         "a simulated rank on the host: the rendezvous address "
         "torch.distributed's init reads from the environment"
     ),
+    "compass/engines/sglang/operators.py::_keep_in": f"{_ENTRY}: where AITER compiles",
+    "compass/engines/sglang/operators.py::main": f"{_ENTRY}: the GPU it measures on",
+    "compass/engines/vllm/operators.py::main": f"{_ENTRY}: the GPU it measures on",
     "compass/tools/authority.py::main": f"{_ENTRY}: its run file",
     "compass/engines/vllm/plugin.py::_frontend": (
         f"{_ENTRY}: a simulated vLLM API server's multiprocessing method, spawn, "
         "which vLLM reads as it starts the engine core"
+    ),
+    "compass/engines/vllm/plugin.py::_serve.serve": (
+        f"{_ENTRY}: what this vLLM server was asked and its config does not say, "
+        "for the workers it starts"
     ),
     "compass/engines/vllm/kv.py::serve_side": (
         f"{_ENTRY}: which side of a prefill-decode run this vLLM server is, for "

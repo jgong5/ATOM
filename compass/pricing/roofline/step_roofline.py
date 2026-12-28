@@ -6,20 +6,22 @@
 `StepRooflineBackend` prices a step from `Module`s, plain descriptors of one
 rank's modules that `compass.engines.atom.run.modules.walk` reads off the meta build.
 Each module's work comes from its per-rank shapes and the batch (`work`), and
-the module costs one roofline, `max(t0, F / peak, M / BW(M))`, plus the
+the module costs one roofline, `max(kernels t0, F / peak, M / BW(M))`, plus the
 collective it joins; a module whose collective runs inside its own kernel
 (`fused`) takes the collective inside that max instead. The step is the sum
 over modules, device busy time only: host time is the runner's host
 recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
-pads to, `BatchView.graph_rows` rows of the decode rows' query length, or at the real
-rows when built with `padded=False` (the run file's ``padding: none``).
-Attention and a recurrence run over the real rows, a pad row holding no
+pads to, `BatchView.graph_rows` rows of the decode rows' query length or
+`BatchView.graph_tokens` where the step prefills, or at the real rows when
+built with `padded=False` (the run file's ``padding: none``).
+Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
 them) and on every row of a decode, a graph's pad rows too, which the runner
-hands it (`running_tokens`); on none of a step that produces no output. A
+hands it (`running_tokens`), unless the step runs its head outside the graph
+(`BatchView.lm_head_unpadded`); on none of a step that produces no output. A
 target LM head at TP 1 that its data-parallel group shards (`lm_head`'s group
 width) does so on a decode every rank of the group runs, none prefilling
 (`ParallelLMHead._can_use_dp_sharded_head`): it gathers every rank's rows,
@@ -29,6 +31,10 @@ on a step some rank prefills it runs the whole vocabulary on its own rows. The
 modules the model's `compute_logits` runs before it (`Module.logits`: V4's
 `hc_head`, which reduces the residual copies, and V4's and V4.1's final
 norm) run on every row of a step whose LM head samples, on none of another.
+Output logprobs (`BatchView.logprobs`) follow a target LM head as kernels of
+their own, one a pass over the whole vocabulary of each row they are computed
+for, and one the top-k; the few elements a row a pass gathers or writes beside
+them are left out, a lower bound.
 Routed experts run on the real rows among those the data-parallel group's
 gather carries (`moe_routed_rows`, `moe_tokens`), on one rank on the step's own
 tokens, and under expert parallelism on the busiest rank's expected share of
@@ -106,7 +112,8 @@ modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
 term. Modules outside the layers run once over the whole step.
 
-Terms. One per module kind, `roofline.<kind>`. A term is `declared`, its
+Terms. One per module kind, `roofline.<kind>`, and on a decode Kimi-K3 Mono serves one
+each for its K1 and K2, `roofline.mono_k1` and `roofline.mono_k2` (`_kernels`). A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -161,6 +168,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import (
     IMAGES,
     BatchView,
+    Logprobs,
     RequestShape,
     sum_tokens,
 )
@@ -192,6 +200,8 @@ from compass.cost.work import (
 )
 
 SOURCE = "step-roofline"
+#: Stated on a decode Kimi-K3 Mono would serve, priced without its kernels.
+UNREAD = ", module by module: Kimi-K3 Mono's kernels do not import here"
 DRAFT = "draft "
 DRAFT_KV = "draft_kv "
 
@@ -283,6 +293,16 @@ def _finishing(view: BatchView) -> tuple[RequestShape, ...]:
     return (least,)
 
 
+def _logprobs(head: Module, logprobs: Logprobs) -> list[Module]:
+    """The kernels of `logprobs`, over the whole vocabulary `head` gathers."""
+    vocab = head.dims[0] * head.ranks
+    kernels = [(fmt, (vocab, *moves, 0)) for fmt, *moves in logprobs.passes]
+    if logprobs.top:
+        top = vocab if logprobs.top < 0 else min(logprobs.top, vocab)
+        kernels.append((logprobs.passes[-1][0], (vocab, 1, 0, top)))
+    return [Module("", "logprobs", dims, fmt) for fmt, dims in kernels]
+
+
 class StepRooflineBackend(CostBackend):
     """A step as the sum of one roofline per module.
 
@@ -314,7 +334,13 @@ class StepRooflineBackend(CostBackend):
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
-        self.shapes = Counter(dataclasses.replace(m, name="", layer=-1) for m in target)
+        plain = {"name": "", "layer": -1, "mono": ()}
+        self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
+        #: Where Kimi-K3 Mono serves a decode, the target's modules, and by a
+        #: step's tokens the kernels it runs them in (`_kernels`).
+        self.mono = [(m.mono, dataclasses.replace(m, **plain)) for m in target]
+        self.mono = self.mono if any(m.mono for m in target) else []
+        self.served: dict[int, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -347,7 +373,18 @@ class StepRooflineBackend(CostBackend):
         a refusal's text, or None if `m` runs nothing on this step."""
         if m.kind == "moe" and m.dims[6] > 1 and view.moe_routed_rows is None:
             return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
-        if m.kind == "moe":
+        if m.parts:
+            works = [
+                (
+                    sum(_moe(p, view, tokens), Work())
+                    if p.kind == "moe"
+                    else _work(p, view, tokens, sampled) or Work()
+                )
+                for p in m.parts
+            ]
+            one = dataclasses.replace(sum(works, Work()), launches=0)
+            pieces = (Work(), one, Work())
+        elif m.kind == "moe":
             pieces = _moe(m, view, tokens)
         else:
             pieces = (Work(), _work(m, view, tokens, sampled), Work())
@@ -371,6 +408,7 @@ class StepRooflineBackend(CostBackend):
                 f"scale-up domain of {self.domain} devices"
             )
         p = parts(work, self.machine)
+        p["floor"] *= m.kernels
         kernel = max(KERNEL, key=p.get)
         won = [kernel, "comm"] if p[COMM[0]] + p[COMM[1]] else [kernel]
         notes = [s for w in won for f in reads[w] if (s := self._stated(f))]
@@ -380,6 +418,29 @@ class StepRooflineBackend(CostBackend):
         comm = [bounds(w, self.machine)["comm"] if w.comm else 0.0 for w in pieces]
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
+
+    def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str]:
+        """The target's modules by shape; on a decode Kimi-K3 Mono serves, whose
+        requests all run as many tokens, those one of its kernels runs are one
+        module of its name, priced on their summed work: a bandwidth curve's
+        times hold a launch each, so dropping their floors alone would keep them.
+        And what the price says where Mono's kernels do not import."""
+        even = len({r.query_tokens for r in view.requests}) == 1
+        if not self.mono or view.prefill or not even:
+            return self.shapes, ""
+        if tokens not in self.served:
+            kernels, alone, said = {}, Counter(), ""
+            for mono, m in self.mono:
+                at = next((name for most, name in mono if tokens <= most), None)
+                if not at:
+                    alone[m] += 1
+                    said = UNREAD if at == "" else said
+                else:
+                    kernels.setdefault(at, []).append(m)
+            for at, held in kernels.items():
+                alone[Module("", at.split(".")[0], parts=tuple(held))] += 1
+            self.served[tokens] = alone, said
+        return self.served[tokens]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
@@ -435,18 +496,26 @@ class StepRooflineBackend(CostBackend):
         if self.padded and batch_view.graph_rows:
             pad = batch_view.graph_rows - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
+        if self.padded and batch_view.graph_tokens:
+            tokens = batch_view.graph_tokens
         # The rows the LM head runs on: a prefill's last ones, or a decode's
-        # every row, its graph's pad rows too.
+        # every row, its graph's pad rows too unless the head runs outside it.
         sampled = 0
         if batch_view.produces_output is not False:
             sampled = tokens
-            if batch_view.prefill:
+            if batch_view.prefill or batch_view.lm_head_unpadded:
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        for m, count in (self.outside if split else self.shapes).items():
+        whole, said = self._kernels(batch_view, tokens)
+        for m, count in (self.outside if split else whole).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
+        logprobs = batch_view.logprobs
+        head = next((m for m in self.shapes if m.kind == "lm_head"), None)
+        if logprobs and head:
+            for m in _logprobs(head, logprobs):
+                self._add(m, 1, (batch_view, tokens), logprobs.rows, refuse, target)
         if split:
             split = self._overlapped(batch_view, refuse, target[0], target[2])
         drafts: tuple[dict, dict, dict] = ({}, {}, {})
@@ -473,8 +542,11 @@ class StepRooflineBackend(CostBackend):
         if refuse:
             reasons = dict.fromkeys(refuse)
             raise CostRefused(batch_view, [Refusal(SOURCE, r) for r in reasons])
-        tbo = {"tbo": f"the layers' two micro-batches of {split} tokens overlapped"}
-        terms = self._terms(target, "", f"at {tokens} tokens", tbo)
+        details = {
+            "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
+            "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
+        }
+        terms = self._terms(target, "", f"at {tokens} tokens{said}", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)
@@ -509,7 +581,11 @@ class StepRooflineBackend(CostBackend):
             dp = m.dims[6] if m.kind == "moe" else 1
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
-            return BatchView(block), width * len(rows)
+            # Replayed as a serial drafter's later passes are (`_serial`), an MLA
+            # one's merge only where a graph holds every row, unfinished too.
+            held = m.kind != "mla_attention" or len(view.requests) * width <= m.mailbox
+            graph = len(rows) if held and (view.prefill or view.graph_rows) else None
+            return BatchView(block, graph_rows=graph), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
         # A data-parallel dummy forward finishes no prompt, though its view
@@ -547,7 +623,10 @@ class StepRooflineBackend(CostBackend):
             later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
-            at = BatchView(later, moe_routed_rows=gathered), width
+            # The first pass always runs eagerly; a later one replays its own graph but
+            # after an eager decode. With graphs off, `m.mailbox` is 0.
+            graph = width if view.prefill or view.graph_rows else None
+            at = BatchView(later, graph_rows=graph, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
@@ -606,7 +685,8 @@ class StepRooflineBackend(CostBackend):
     def least_output_step_s(self) -> float:
         """The price of its smallest batch that produces output: one prefill
         row of one token, a data-parallel MoE's gather carrying it alone; 0 s
-        where it refuses that batch. No output batch prices below it
+        where it refuses that batch. No output batch prices below it, a decode
+        Kimi-K3 Mono serves aside, which no prefill engine runs
         (`tests/compass/test_decode_lead_backends.py`), though one can price
         below a smaller one where a layer replays its decoder on the least
         finishing row."""

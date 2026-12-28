@@ -52,7 +52,6 @@ from atom.process_env import (
     setup_model_runner_process,
 )
 from atom.utils import (
-    clock,
     envs,
     get_engine_inbound_addr,
     get_mp_context,
@@ -67,6 +66,7 @@ from atom.utils import (
 from atom.utils.gc_utils import maybe_attach_gc_debug_callback, tune_gc
 from atom.utils.numa_utils import numa_bind_to_node
 from atom.utils.zmq_push import PushSender
+from compass.core import runtime as clock
 
 logger = logging.getLogger("atom")
 

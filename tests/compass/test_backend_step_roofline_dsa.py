@@ -344,25 +344,10 @@ GLM53 = {
 #: modules the walk reads off it and its drafter, as a simulated run walks
 #: them.
 BUILD = """
-import dataclasses, json, sys, torch
+import dataclasses, json, sys
 root, rank, *atom_args = sys.argv[1:]
-from compass.engines.atom.capture import driverless, forward
-driverless.install(root, "gfx950")
-driverless._mla_arch_as("gfx950")
-config = forward._config(root + "/model", 1, atom_args)
-pp, rank = config.pipeline_parallel_size, int(rank)
-driverless.group(config.tensor_parallel_size, 1, pp, rank)
-from atom.config import set_current_atom_config
-set_current_atom_config(config)
-from atom.models.registry import support_model_arch_dict
-from atom.utils import resolve_obj_by_qualname
-from compass.engines.atom.runner.overrides import FactoriesOnMeta, process_weights_after_loading
-from compass.engines.atom.run.modules import drafter, walk
-model = resolve_obj_by_qualname(support_model_arch_dict[config.hf_config.architectures[0]])
-torch.set_default_dtype(config.torch_dtype)
-with FactoriesOnMeta():
-    tree = model(config)
-    process_weights_after_loading(tree)
+from compass.engines.atom.run.modules import _build, drafter, walk
+config, tree = _build(root + "/model", 1, atom_args, "gfx950", root, int(rank))
 print(json.dumps([dataclasses.asdict(m) for m in walk(tree, drafter(config))]))
 """
 #: GLM-5.3's MTP3 at an fp8 KV cache, a prefill instance's under a pipeline.
@@ -383,15 +368,17 @@ def _glm53(*atom_args: str, env: tuple = ()) -> tuple:
 def _stages(build: str, configs: dict, atom_args, env=()) -> tuple:
     """The models of `configs`, each written to its name under a root, walked
     by `build` at `atom_args`, ``<root>`` in them that root, and the `env`
-    pairs, a process of its own a pipeline stage."""
+    pairs, a process and a root of its own a pipeline stage."""
     pp = int(atom_args[atom_args.index("-pp") + 1]) if "-pp" in atom_args else 1
-    with tempfile.TemporaryDirectory() as root:
-        for name, config in configs.items():
-            (pathlib.Path(root) / name).mkdir()
-            (pathlib.Path(root) / name / "config.json").write_text(json.dumps(config))
-        args = [a.replace("<root>", root) for a in atom_args]
 
-        def stage(rank):
+    def stage(rank):
+        with tempfile.TemporaryDirectory() as root:
+            for name, config in configs.items():
+                (pathlib.Path(root) / name).mkdir()
+                (pathlib.Path(root) / name / "config.json").write_text(
+                    json.dumps(config)
+                )
+            args = [a.replace("<root>", root) for a in atom_args]
             done = subprocess.run(
                 [sys.executable, "-c", build, root, str(rank), *args],
                 capture_output=True,
@@ -401,11 +388,11 @@ def _stages(build: str, configs: dict, atom_args, env=()) -> tuple:
                 cwd=mla.TREE,
                 env={**os.environ, **dict(env), "PYTHONPATH": str(mla.TREE)},
             )
-            assert done.returncode == 0, done.stderr[-4000:]
-            return json.loads(done.stdout.splitlines()[-1])
+        assert done.returncode == 0, done.stderr[-4000:]
+        return json.loads(done.stdout.splitlines()[-1])
 
-        with concurrent.futures.ThreadPoolExecutor(pp) as pool:
-            stages = list(pool.map(stage, range(pp)))
+    with concurrent.futures.ThreadPoolExecutor(pp) as pool:
+        stages = list(pool.map(stage, range(pp)))
     return tuple(
         tuple(
             Module(**{k: tuple(v) if isinstance(v, list) else v for k, v in m.items()})
@@ -536,24 +523,29 @@ DSPARK += ("--num-speculative-tokens", "7")
 #: checkpoint's own configuration code, taken from config.json as
 #: `test_run_modules_kimi_k3` takes it.
 K31_BUILD = BUILD.replace(
-    "set_current_atom_config(config)\n",
-    "set_current_atom_config(config)\n"
+    "config, tree = ",
+    "import atom.config\n"
     "from types import SimpleNamespace\n"
     'raw = json.load(open(root + "/model/config.json"))\n'
     'vision = SimpleNamespace(**raw["vision_config"])\n'
-    "config.multimodal_config = SimpleNamespace(vision_config=vision)\n",
+    "put = atom.config.set_current_atom_config\n"
+    "def put_vision(config):\n"
+    "    config.multimodal_config = SimpleNamespace(vision_config=vision)\n"
+    "    put(config)\n"
+    "atom.config.set_current_atom_config = put_vision\n"
+    "config, tree = ",
 )
 #: The DSA layer's attention in the cut.
 K31_LAYER = "language_model.model.layers.1.self_attn"
 
 
 @functools.cache
-def _k31(*atom_args: str) -> tuple:
+def _k31(*atom_args: str, env: tuple = ()) -> tuple:
     """`K31` walked at the recipe's caches and `atom_args`, a process of its
     own a pipeline stage, under Kimi-K3's MLA draft where they name it."""
     assert K31_BUILD.count("multimodal_config") == 1
     configs = {"model": K31, "draft": dspark_k3.DRAFT}
-    return _stages(K31_BUILD, configs, (*K31_CACHES, *atom_args))
+    return _stages(K31_BUILD, configs, (*K31_CACHES, *atom_args), env)
 
 
 def _dsa_layer(walked) -> set:
@@ -652,6 +644,46 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
     }
     assert attends == ({((8, 16, 512, 64, 128, 128, 64), 8)} if drafted else set())
     _priced(walked, drafted)
+
+
+@pytest.mark.parametrize("drafter", ["serial", "block"])
+@pytest.mark.parametrize(
+    "args,env,rows",
+    [
+        (("--enforce-eager",), (), 1),
+        ((), (("ATOM_DRAFT_CUDAGRAPH", "0"),), 1),
+        (("--cudagraph-capture-sizes", "[1,2]"), (), 3),
+    ],
+    ids=["graphs-off", "draft-graphs-off", "past-the-ladder"],
+)
+def test_a_draft_pass_no_graph_holds_merges_in_two_kernels(drafter, args, env, rows):
+    # A merge replayed from a graph takes one kernel, an eager one two. After a
+    # prefill the first of the serial drafter's 3 passes is eager either way,
+    # which leaves 2 merges of its one layer; the block drafter's one pass
+    # merges in each of its 2 layers.
+    def walked(*args, env=()):
+        if drafter == "serial":
+            dcp = ("-tp", "4", "--decode-context-parallel-size", "4")
+            return _glm53(*dcp, *MTP3, *args, env=env)[0]
+        return _k31(*DCP8, *DSPARK, *args, env=env)[0]
+
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+
+    def draft(modules, rows):
+        step = BatchView((RequestShape(128, 128, False),) * rows, produces_output=True)
+        cost = StepRooflineBackend(machine, modules).price(step)
+        return sum(t.seconds for t in cost.draft_terms)
+
+    built, graphs = walked(*args, env=env), walked()
+    more = draft(built, rows) - draft(graphs, rows)
+    assert more == pytest.approx(2 * machine.value("device.kernel_floor_s"))
+    if rows > 1:  # on the ladder it replays
+        assert draft(built, 2) == draft(graphs, 2)
+    if "--enforce-eager" not in args:  # the target replays still
+        target = [
+            [m for m in w if not m.draft and not m.passes] for w in (built, graphs)
+        ]
+        assert target[0] == target[1]
 
 
 def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():

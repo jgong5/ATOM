@@ -6,8 +6,8 @@ Two ranks of a gloo group, through `test_dp_step_max`'s `dp2`. The real side is
 ATOM's own `ModelRunner.prepare_model`, compiled from its source with the
 helpers it calls before `ForwardMode.decide` and stopped once `decide` returns;
 the simulated side is `projection.forward_mode` on `CompassModelRunner` over
-that same class. Importing the real runner needs a driver, which is why it is
-compiled. Each side's `all_gather` payload is recorded per rank.
+that same class. Importing the real runner needs a driver or a declared arch, so
+it is compiled. Each side's `all_gather` payload is recorded per rank.
 """
 
 import ast

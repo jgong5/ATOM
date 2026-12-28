@@ -9,7 +9,13 @@
 //! carries a `ceiling`, each request asks for its messages `ahead`, and carries
 //! the `steps` the LP took on its own since the previous one ([`ClockClient::step`]).
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use serde_json::{json, Value};
 use tokio::{
@@ -58,6 +64,10 @@ pub struct ClockClient {
     steps: Vec<(f64, f64, usize)>,
     /// A grant has carried a ceiling: ask for messages ahead.
     ahead: bool,
+    /// A stop's `+inf` grant that no request asked for, kept for the next one.
+    end: Option<Value>,
+    /// Set once a stop's grant is read, which an ordinary `+inf` grant is not.
+    pub stopped: Arc<AtomicBool>,
 }
 
 impl ClockClient {
@@ -72,6 +82,8 @@ impl ClockClient {
             log: Vec::new(),
             steps: Vec::new(),
             ahead: false,
+            end: None,
+            stopped: Default::default(),
         };
         client.write(&json!({"kind": "BIND", "lp": lp})).await?;
         let joined = client.reply("JOINED").await?;
@@ -123,7 +135,10 @@ impl ClockClient {
         frame.insert("t".into(), t);
         frame.insert("t_daemon".into(), t_daemon);
         self.write(&Value::Object(frame)).await?;
-        let grant = self.reply("GRANT").await?;
+        let grant = match self.end.take() {
+            Some(end) => end,
+            None => self.reply("GRANT").await?,
+        };
         self.ahead |= grant.get("ceiling").is_some();
         let mut released = Vec::new();
         for (channel, pairs) in grant["released"].as_object().into_iter().flatten() {
@@ -144,6 +159,26 @@ impl ClockClient {
             time: time_in(&grant["G"])?,
             released,
         })
+    }
+
+    /// What `wait` comes to, unless the clock refuses the run or its connection
+    /// ends first, frames no request asks for. A stop's `+inf` grant is another:
+    /// it is kept for the next request, and `wait` goes on.
+    pub async fn unless_refused<T>(
+        &mut self,
+        wait: impl std::future::Future<Output = T>,
+    ) -> Result<T, ClockError> {
+        let mut wait = std::pin::pin!(wait);
+        let mut first = [0];
+        tokio::select! {
+            biased;
+            // It takes no byte, so `wait` may end it at any point. The authority
+            // may be gone after a stop.
+            _ = self.stream.peek(&mut first), if self.end.is_none() => {}
+            got = &mut wait => return Ok(got),
+        }
+        self.end = Some(self.reply("GRANT").await?);
+        Ok(wait.await)
     }
 
     async fn write(&mut self, message: &Value) -> Result<(), ClockError> {
@@ -167,7 +202,12 @@ impl ClockClient {
             ClockError::Malformed(format!("{e}: {}", String::from_utf8_lossy(&body)))
         })?;
         match message["kind"].as_str() {
-            Some(k) if k == kind => Ok(message),
+            Some(k) if k == kind => {
+                if message["stopped"] == true {
+                    self.stopped.store(true, Ordering::Relaxed);
+                }
+                Ok(message)
+            }
             Some("REFUSED") => Err(ClockError::Refused {
                 error: message["error"].as_str().unwrap_or_default().to_owned(),
                 reason: message["reason"].as_str().unwrap_or_default().to_owned(),

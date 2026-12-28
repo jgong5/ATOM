@@ -32,8 +32,8 @@ _ATOM = os.path.join(
 #: ATOM's core: every module and package under `atom/` outside `NOT_CORE`, read
 #: off the tree so a new package is gated the day it lands, and the event loop
 #: ATOM's frontend runs on in a simulated run, the authority that records the
-#: run, and the LP runtime. Paths are relative to the repository root; the
-#: clock-source and set-iteration gates both scan these.
+#: run, the LP runtime, and the shims the clock hooks bind. Paths are relative to
+#: the repository root; the clock-source and set-iteration gates both scan these.
 CORE_ROOTS = (
     *(
         f"atom/{name}"
@@ -41,9 +41,11 @@ CORE_ROOTS = (
         if name not in NOT_CORE + ("__pycache__",)
         and (name.endswith(".py") or os.path.isdir(os.path.join(_ATOM, name)))
     ),
+    "compass/core/datetime_shim.py",
     "compass/core/loop.py",
     "compass/core/recording.py",
     "compass/core/runtime.py",
+    "compass/core/time_shim.py",
 )
 
 

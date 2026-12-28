@@ -3,10 +3,11 @@
 
 The real side is the estimator and the runner methods it calls, compiled from
 this checkout's `model_runner.py` as `test_tbo_forward_mode.py` compiles
-`prepare_model`: importing the real runner needs a driver. Its device reads are
-planted: the warmup's activation gap is the one the simulated side is given and
-the card's total memory is the machine's capacity. Both sides run on the same
-runner, so `_graph_pool` asks ATOM's own graph-mode check which branch applies.
+`prepare_model`: importing the real runner needs a driver or a declared arch. Its
+device reads are planted: the warmup's activation gap is the one the simulated
+side is given and the card's total memory is the machine's capacity. Both sides
+run on the same runner, so `_graph_pool` asks ATOM's own graph-mode check which
+branch applies.
 """
 
 import ast

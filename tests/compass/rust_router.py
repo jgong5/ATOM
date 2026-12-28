@@ -98,7 +98,9 @@ _GRPC = "the gRPC engine, for grpc:// workers; a simulated launch's are http://"
 _KEPT = (
     ("compass_clock.rs", "RandomState", LATENCY, "next seq per channel, " + _LOOKUP, 1),
     ("compass_router.rs", "tokio::time", LATENCY,
-     "re-arms the wait for a released message and warns; the message ends it", 1),
+     "re-arms the wait for a released message and warns; the message ends it. "
+     "Gives a clock refusal a second to end the run before an unstamped failure "
+     "does", 2),
     ("middleware.rs", "Instant::now", LATENCY, _TIMING, 1),
     ("server.rs", "Instant::now", LATENCY, _STARTUP, 1),
     ("server.rs", "tokio::time", LATENCY, _STARTUP, 1),

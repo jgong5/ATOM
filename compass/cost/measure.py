@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""One real start of an engine's server, for the memory readings its ranks write.
+
+`run` is an engine's measuring command: it starts the engine's server on the
+GPUs `--gpu` names, one a rank, and stops it once it serves. No process holds
+memory of those GPUs before the start or after it. The engine's own hook writes
+each rank's file, ``{key, member}``, at the platform it is told: the cards',
+this process's ROCm, aiter, RCCL and torch. The ranks agree on their key. The
+directory `--out` names, a new one, gets the server's log, each rank's file and
+``readings.json``, the ``{key, members}`` a run file's ``memory_readings`` entry
+holds. `sizing_env` gives the environment variables an engine's key states.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+from importlib.metadata import version
+from pathlib import Path
+
+import torch
+
+from compass.core import runfile
+from compass.core.recording import write_whole
+from compass.cost import node
+from compass.cost.artifacts import platform_of
+from compass.cost.spec import across_ranks
+
+START_TIMEOUT_S = 3600
+SERVES = "Application startup complete"
+#: The variables that size what torch's allocator and RCCL hold on a device, each
+#: with what it reads as when unset, nothing where that is no single value.
+SIZING = dict(
+    entry.split("=")
+    for entries in (
+        # c10/core/AllocatorConfig.cpp and c10/cuda/CUDACachingAllocator.cpp.
+        "PYTORCH_CUDA_ALLOC_CONF= PYTORCH_HIP_ALLOC_CONF= PYTORCH_ALLOC_CONF=",
+        "PYTORCH_NO_CUDA_MEMORY_CACHING=0 PYTORCH_NO_HIP_MEMORY_CACHING=0",
+        # A channel's buffers: `computeBuffSizes` of RCCL's init.cc.
+        "NCCL_BUFFSIZE=4194304 NCCL_LL_BUFFSIZE= NCCL_LL128_BUFFSIZE=",
+        # The channels: RCCL's init.cc, graph/connect.cc and graph/paths.cc.
+        "NCCL_MIN_NCHANNELS=2 NCCL_MAX_NCHANNELS= NCCL_MIN_NRINGS= NCCL_MAX_NRINGS=",
+        "NCCL_MIN_CTAS= NCCL_MAX_CTAS= NCCL_WORK_ARGS_BYTES= NCCL_NCHANNELS_PER_PEER=",
+        "NCCL_MIN_P2P_NCHANNELS=1 NCCL_MAX_P2P_NCHANNELS= RCCL_SATURATE_P2P_NCHANNELS=",
+        # What connects two ranks, made with the communicator, before any KV pool:
+        # RCCL's graph/paths.cc, transport/, init.cc, misc/rocmwrap.cc and misc/msccl/.
+        "NCCL_P2P_DISABLE=0 NCCL_P2P_LEVEL= NCCL_SHM_DISABLE=0 NCCL_NET_DISABLE_INTRA=1",
+        "NCCL_P2P_USE_CUDA_MEMCPY=0 NCCL_SHM_USE_CUDA_MEMCPY=0 NCCL_SHM_MEMCPY_MODE=1",
+        "RCCL_ENABLE_INTRANET=-2 RCCL_P2P_NET_DISABLE=1 NCCL_CUMEM_ENABLE=",
+        "NCCL_RUNTIME_CONNECT=0 RCCL_MSCCL_WORK_FIFO_DEPTH=262144",
+        # The topology and what they connect over: graph/topo.cc and search.cc.
+        "NCCL_TOPO_FILE= NCCL_GRAPH_FILE= NCCL_RINGS= RCCL_TREES=",
+        "RCCL_MODEL_MATCHING_DISABLE=0 RCCL_MSCCL_ENABLE=1 RCCL_MSCCL_FORCE_ENABLE=0",
+    )
+    for entry in entries.split()
+)
+
+
+def sizing_env(ranks: int, home: str | None, **image: str) -> dict[str, str]:
+    """The variables of `SIZING` this process's environment, or a configuration
+    file of RCCL's, takes off the value they have unset, or off the one the engine
+    or its `image` sets, by name; one that names a file, with its digest.
+    RCCL looks for the user's configuration file in `home`, and its variables size
+    nothing in an engine of one of `ranks`, which connects to none."""
+    env = dict(os.environ)
+    # As `initEnvFunc` of RCCL's misc/param.cc: a line sets what nothing before it did.
+    user = env.get("NCCL_CONF_FILE") or ("" if home is None else f"{home}/.rccl.conf")
+    for file in filter(os.path.isfile, (user, "/etc/rccl.conf")):
+        lines = [os.fsdecode(x) for x in Path(file).read_bytes().splitlines()]
+        env = dict(x.split("=", 1) for x in reversed(lines) if "=" in x) | env
+    now = {name: env.get(name) or unset for name, unset in SIZING.items()}
+    stated = {n: v for n, v in now.items() if v != image.get(n, SIZING[n])}
+    if ranks == 1:
+        return {n: v for n, v in stated.items() if n.startswith("PYTORCH_")}
+    loads = "NCCL_ENV_PLUGIN", "MSCCL_SCHEDULER", "MSCCL_ALGO_DIR"
+    if loaded := [name for name in loads if env.get(name)]:
+        raise ValueError(
+            f"{', '.join(loaded)}: gives RCCL settings or algorithms of its own, "
+            "which the memory readings' key cannot state; start without it"
+        )
+    # RCCL's graph/search.cc skips its preset graphs with one of these set, if empty.
+    stated |= {n: "" for n in ("NCCL_RINGS", "RCCL_TREES") if env.get(n) == ""}
+    for name in sorted(stated.keys() & {"NCCL_TOPO_FILE", "NCCL_GRAPH_FILE"}):
+        stated[name] = hashlib.sha256(Path(stated[name]).read_bytes()).hexdigest()
+    return stated
+
+
+def _platform(gpus: tuple[int, ...]) -> dict:
+    """The platform of the rocm-smi GPUs `gpus` and this process's stack; aiter
+    is the engine image's own wheel, which has a version and no commit."""
+    devices = sorted({f"{gpu['name']} {gpu['arch']}" for gpu in node._device(gpus)})
+    if len(devices) != 1:
+        raise ValueError(f"the cards are {devices}; start on one device")
+    root = os.environ.get("ROCM_PATH", "/opt/rocm")
+    stack = {
+        "rocm": Path(root, ".info", "version").read_text().strip(),
+        "aiter": version("amd-aiter"),
+        "rccl": ".".join(map(str, torch.cuda.nccl.version())),
+        "torch": torch.__version__,
+    }
+    return platform_of(devices[0], stack, node._ptl(gpus))
+
+
+def _quiet(gpus: tuple[int, ...], when: str) -> None:
+    """Refuse where KFD charges a process, this one aside, memory of a GPU of
+    `gpus`."""
+    nodes, me = node._nodes(gpus), node.kfd_pid()
+    for gpu in gpus:
+        at = node.KFD / f"topology/nodes/{nodes[gpu]}/gpu_id"
+        vram = f"vram_{at.read_text().strip()}"
+        for pid in sorted(node._kfd() - {me}):
+            try:
+                held = int((node.KFD / "proc" / pid / vram).read_text())
+            except FileNotFoundError:  # it has exited
+                continue
+            if held:
+                raise node.GpuRefusal(
+                    f"GPU {gpu} has PID {pid} on it, holding {held} bytes, {when}"
+                )
+
+
+def entry(ranks: dict[str, dict], cards: int, log: Path, check) -> dict:
+    """The ``memory_readings`` entry of the files `ranks` of a start on `cards`
+    cards, by member name, each member's ``record`` the digest of `log`;
+    `check(member, name, key)` refuses a member the engine cannot read back."""
+    if len(ranks) != cards:
+        raise ValueError(
+            f"{len(ranks)} ranks wrote readings on {cards} cards; see {log}"
+        )
+    first = next(iter(ranks.values()))["key"]
+    if any(held["key"] != first for held in ranks.values()):
+        raise ValueError(f"the ranks disagree on the key: {ranks}")
+    record = "sha256:" + hashlib.sha256(log.read_bytes()).hexdigest()
+    members = {
+        name: held["member"] | {"record": record} for name, held in ranks.items()
+    }
+    for name, member in members.items():
+        check(member, name, first)
+    reserve = "driver_and_collective_reserve_bytes"
+    across_ranks("non_torch", [member[reserve] for member in members.values()])
+    return {"key": first, "members": members}
+
+
+def run(argv, *, doc: str, serve: str, env: str, command, check) -> None:
+    """The measuring command of the engine `doc` describes, whose server is
+    `serve`. `command` gives the server's command line from the arguments after
+    ``--``. `env` names the variable that tells each rank ``out``, where it
+    writes its file, the ``cards`` of the start and their ``platform``, as JSON;
+    `check` is `entry`'s."""
+    p = argparse.ArgumentParser(description=doc.split("\n\n")[0])
+    node.add_gpu_flag(p)
+    p.add_argument("--out", required=True, type=Path, help="a new directory")
+    p.add_argument("serve", nargs="+", help=f"after --, the arguments of {serve}")
+    args = p.parse_args(argv)
+    platform, log = _platform(args.gpu), args.out / "server.log"
+    _quiet(args.gpu, "before the start")
+    ranks = (args.out / "ranks").absolute()
+    ranks.mkdir(parents=True)
+    told = {"out": str(ranks), "cards": len(args.gpu), "platform": platform}
+    told = {env: json.dumps(told), "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu)}
+    drop = (runfile.ENV, runfile.CLOCK_ENV)
+    environ = {k: v for k, v in os.environ.items() if k not in drop} | told
+    with node._stop_signals() as stopped, log.open("w") as sink:
+        kfd = node._kfd()
+        server = subprocess.Popen(
+            command(args.serve),
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+            env=environ,
+            start_new_session=True,
+        )
+        try:
+            for _ in range(int(START_TIMEOUT_S / node.POLL_S)):
+                if stopped or SERVES in log.read_text(errors="replace"):
+                    break
+                try:
+                    server.wait(node.POLL_S)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+            serves = SERVES in log.read_text(errors="replace")
+        finally:
+            node._stop(server.pid, kfd)
+            server.wait()
+    _quiet(args.gpu, "after the start")
+    if stopped or not serves:
+        raise ValueError(f"the server did not start, so nothing is read; see {log}")
+    held = {f.name: json.loads(f.read_text()) for f in ranks.glob("*.json")}
+    entry_file = args.out / "readings.json"
+    taken = entry(held, len(args.gpu), log, check)
+    write_whole(entry_file, json.dumps(taken, indent=1, sort_keys=True) + "\n")
+    print(entry_file)

@@ -5,6 +5,8 @@
 vLLM's model built on the meta device by `compass.engines.walk` over vLLM's
 layer types, so it imports no vLLM module."""
 
+from dataclasses import replace
+
 from compass import engines
 from compass.cost.work import Module
 
@@ -15,7 +17,17 @@ TYPES = engines.LayerTypes(
     linear=LAYERS + "linear.LinearBase",
     row=LAYERS + "linear.RowParallelLinear",
     norms=tuple(LAYERS + "layernorm." + n for n in ("RMSNorm", "GemmaRMSNorm")),
-    rotary=LAYERS + "rotary_embedding.base.RotaryEmbedding",
+    # LongRoPE's class is no subclass of the plain one. It too reads one table row a
+    # token, of the short or the long table, whose scale the build multiplied in.
+    # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
+    # and 2 cat; the long table's positions take full_like and add first.
+    # Inductor fuses them all, with the copies into the attention's inputs, into one.
+    # Read off the code it generates for MiniCPM3-4B in vLLM's default and stock modes.
+    rotary={
+        LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
+        LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"
+        ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 15 + 2 * rope.use_long_rope,
+    },
     attention=LAYERS + "attention.attention.Attention",
     acts=(LAYERS + "activation.SiluAndMul",),
     # The logits processor samples from the LM head's output (the LM head is
@@ -26,11 +38,47 @@ TYPES = engines.LayerTypes(
     ),
     row_ranks=lambda linear: linear.tp_size,
 )
+MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
+GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
-def walk(tree) -> list[Module]:
-    """The modules of `tree` the step roofline prices, in visiting order."""
-    return engines.walk(tree, TYPES, _attention)
+def walk(tree, gfx1250=False) -> list[Module]:
+    """The modules of `tree` the step roofline prices, in visiting order, each
+    attention followed by the launches beside it that no module makes."""
+    found = []
+    for m in engines.walk(tree, TYPES, _attention):
+        if (m.kind, m.fmt) == ("attention", "fp8") and not gfx1250:
+            m = replace(m, act="fp8", backends=_fp8_products(tree, m))
+        found += [m, *_beside(tree, m)] if m.kind == "attention" else [m]
+    return found
+
+
+def _fp8_products(tree, m) -> tuple[str, str]:
+    # For a batch with a prefill, then others. FLASH_ATTN's paged decode leaves sinks
+    # and heads under 64 to unified, in bf16. ponytail: a gfx1250 was not read: bf16.
+    layer = tree.get_submodule(m.name)
+    name = layer.get_attn_backend().get_name()
+    if name in ("ROCM_AITER_UNIFIED_ATTN", "TRITON_ATTN"):
+        return "fp8", "fp8"
+    paged = name == "FLASH_ATTN" and not layer.has_sink and layer.head_size >= 64
+    return "bf16", "fp8" if paged else "bf16"
+
+
+def _beside(tree, m):
+    # `Attention.forward` writes K and V, unless the layer reads another one's cache.
+    if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
+        yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
+    owner = m.name.rpartition(".")[0]
+    if engines._is(tree.get_submodule(owner), MINICPM3):
+        # Run eagerly, the pad of V is a fill and a copy, and Q and K take 4 copies
+        # more, which Inductor fuses into the rotary embedding's kernel.
+        # shortcut: a long prompt's bytes cost more; charge them once one is measured.
+        yield Module(f"{owner}.pad", "launch", layer=m.layer, kernels=6)
+        yield Module(f"{owner}.slice", "launch", layer=m.layer)
+    if engines._is(tree.get_submodule(owner), GLIMMER):
+        # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
+        q = (m.dims[0] * m.dims[2],) * 2
+        yield Module(f"{owner}.scale", "launch", q, layer=m.layer, eager=True)
 
 
 def _attention(layer):

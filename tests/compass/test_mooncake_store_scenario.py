@@ -39,7 +39,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import pytest
-import test_dp_slice
 from capabilities import capability
 from test_dp_slice import DP_MACHINE
 from test_lmcache_mp_scenario import Workload
@@ -267,9 +266,7 @@ def store_runs(tmp_path_factory):
     if not DSV41:
         pytest.skip("a run needs ATOM_COMPASS_DSPARK_MODEL")
     root = tmp_path_factory.mktemp("mooncake_store")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(test_dp_slice, "MODEL", DSV41)
-        return [run_store(root / f"seed{s}", s) for s in ("1", "2")]
+    return [run_store(root / f"seed{s}", s) for s in ("1", "2")]
 
 
 def _hand_ins(out: Path) -> dict:

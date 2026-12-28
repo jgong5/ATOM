@@ -179,7 +179,7 @@ argument, a module global or a class attribute. ATOM keeps explicit calls where 
 carries more than a clock read, such as the engine's idle point.
 
 The vLLM and SGLang adapters share one model walk. It matches the engine's layer classes
-and no model class, so a dense decoder built from those layers needs no code of its own.
+and a model's attention only where they hide its launches, so a dense decoder of them needs no code.
 A layer it does not know stops the run and is named.
 
 These two adapters are a minimum, written to test the interface. They cover Qwen3-8B,
@@ -299,7 +299,8 @@ it stood in a small file under the later file's name. Every case that stays pass
 exceptions:
 
 - `test_kv_budget_engine.py`, `test_cctraces_sim_smoke.py` and one case of `test_drive_gpu.py`
-  skip where no GPU driver is found, so they did not run.
+  skip where no GPU driver is found, so they did not run. The first now declares an arch and
+  runs without a driver.
 - Two cases of `test_loop_post_order.py` are marked as expected to fail, and they do.
 - `test_pp_launch_send.py`, `test_pp_recv_wake.py`, `test_pp_send_allgather.py`,
   `test_pp_send_parts.py` and `test_pp_stream_holds.py` each leave a stand-in module behind.
@@ -351,12 +352,12 @@ The cut is an edit, not a copy. These are the edits the assignment assumes:
   The rest of our `tests/conftest.py` stays out of stage 1: the undo of the metrics samplers
   comes with the Metrics stage, and `driver_run_skips.py`, with the lines that call it, serves
   only the development branch's own test runs.
-- **Names.** Compass began inside ATOM, as `atom.compass` and a few modules under
-  `atom/utils/` such as `atom.utils.clock`. At the commit above, ATOM's hook calls and part
-  of Compass still use those names, through a temporary alias package and four small
-  modules. The development branch replaces every use with the `compass` name and deletes
-  the alias before the pull requests are cut. The descriptions of our own machines that some
-  tests read are renamed then too. No pull request brings an old name or an alias.
+- **Names.** Compass began inside ATOM, as a subpackage of `atom` and a few modules under
+  `atom/utils/`. At the commit above, ATOM's hook calls and part of Compass still use the
+  old names, through a temporary alias package and four small modules. The development
+  branch has since replaced every use with the `compass` name and deleted the alias. The
+  descriptions of our own machines that some tests read are renamed when the pull requests
+  are cut. No pull request brings an old name or an alias.
 
 The pull requests are cut from the development branch after this RFC is accepted, so their
 sizes will move with it. The [appendix](#appendix-the-test-files-of-each-pull-request) names

@@ -14,11 +14,22 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
-from test_gate_cpu_mesh import BUILD, CARGO, TARGETS, TIMED
+from test_gate_cpu_mesh import (
+    BUILD,
+    CARGO,
+    GATE,
+    GROUP,
+    STOPS,
+    TARGETS,
+    TIMED,
+    assert_stopped,
+    stoppable,
+)
 from test_gate_gpu_driver_run import ROUTER
 from test_gate_gpu_verdict_through_pipe import _torch
 
@@ -65,7 +76,7 @@ def _tree(root):
     return root
 
 
-def _run(root, *args, **env):
+def _run(root, *args, session=False, **env):
     clean = {
         k: v
         for k, v in os.environ.items()
@@ -79,6 +90,7 @@ def _run(root, *args, **env):
         [BASH, "scripts/compass/gate_targeted.sh", *args],
         cwd=root,
         env={**clean, **env},
+        start_new_session=session,
         capture_output=True,
         text=True,
         check=False,
@@ -774,6 +786,15 @@ def test_each_file_run_alone_writes_its_own_junit_and_basetemp(
     assert len({m.read_text() for m in ran.iterdir()}) == len(want)
 
 
+@pytest.mark.parametrize("args", [["--basetemp=bt/"], ["--basetemp", "bt//"]])
+def test_a_basetemp_with_a_trailing_slash_holds_no_other_process_s(tree, args):
+    lst, _ = _recording(tree)
+    (tree / "scripts/compass/cpu_gate_alone.txt").write_text(RECORDED[0] + "\n")
+    out = _run(tree, *args, COMPASS_CHANGED_FILES=lst, COMPASS_GATE_JOBS="1")
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert (tree / "bt.alone1").is_dir() and (tree / "bt").is_dir()
+
+
 @pytest.mark.parametrize(
     "args, addopts, where",
     [
@@ -853,7 +874,7 @@ PROBE = "true metadata --format-version 1"
 SKIPS = TARGETS[TARGETS.index(" -- ") :]
 
 
-def _mesh(tree, *changed, metadata=0, test=0):
+def _mesh(tree, *changed, metadata=0, test=0, stand_in=CARGO, session=False):
     """Run the gate for `changed` on `tree` with an atom/mesh and a stand-in
     cargo; the run and what the stand-in was called with."""
     for name in (LOADS, ROUTING, EXT_PROC):
@@ -861,10 +882,11 @@ def _mesh(tree, *changed, metadata=0, test=0):
         (tree / name).write_text("")
     cargo = tree.parent / "bin" / "cargo"
     cargo.parent.mkdir()
-    cargo.write_text(CARGO.format(metadata=metadata, test=test))
+    cargo.write_text(stand_in.format(metadata=metadata, test=test))
     cargo.chmod(0o755)
     out = _run(
         tree,
+        session=session,
         COMPASS_CHANGED_FILES=_changed(tree, *changed),
         PATH=os.pathsep.join(
             [str(cargo.parent), os.path.dirname(sys.executable), os.environ["PATH"]]
@@ -924,3 +946,188 @@ def test_an_ext_proc_change_exits_98_naming_it_after_the_rest_ran(tree, name):
 def test_an_ext_proc_change_alone_exits_98_with_no_cargo_run(tree):
     out, log = _mesh(tree, EXT_PROC)
     assert out.returncode == 98 and log == [], out.stdout + out.stderr
+
+
+#: A test that sends a SIGTERM from the process that writes {report}, once
+#: own.xml is there or {polls} polls have passed. The gate leads its session.
+SENDS = """import os
+import signal
+import sys
+import time
+
+
+def test_first():
+    pass
+
+
+def test_sends():
+    open(f"ran.{{os.getpid()}}", "x").close()
+    if "--junitxml={report}" in sys.argv:
+        for _ in range({polls}):
+            if os.path.exists("own.xml"):
+                break
+            time.sleep(0.1)
+        time.sleep(1)
+        os.{kill}(os.getsid(0), signal.SIGTERM)
+        time.sleep(1)
+"""
+
+
+def _stopped(tree, kill, report="own.xml", polls=0, **env):
+    """Run two files at once, and after them one that must not start."""
+    names = ["tests/test_a.py", "tests/test_b.py", "tests/compile_only/test_c.py"]
+    (tree / "tests" / "compile_only").mkdir()
+    for name in names[:2]:
+        (tree / name).write_text(SENDS.format(kill=kill, report=report, polls=polls))
+    (tree / names[2]).write_text("open('started', 'x').close()\n")
+    env["COMPASS_CHANGED_FILES"] = _changed(tree, *names)
+    out = _run(tree, "--junitxml=own.xml", session=True, **env)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
+    assert not (tree / "started").exists(), out.stdout
+
+
+# The second case's signal finds the gate waiting for process 2, process 1 done.
+@pytest.mark.parametrize("report, polls", [("own.xml", 0), ("own.xml.shard2", 600)])
+def test_a_sigterm_to_the_gate_alone_leaves_the_callers_reports(tree, report, polls):
+    _stopped(tree, "kill", report, polls)
+    for name in ("own.xml", "own.xml.shard2"):
+        assert len(list(ET.parse(tree / name).iter("testcase"))) == 2, name
+    ran = [p.name[len("ran.") :] for p in tree.glob("ran.*")]
+    assert len(ran) == 2 and not [p for p in ran if Path("/proc", p).exists()], ran
+
+
+def test_a_sigterm_to_the_gates_process_group_prints_the_verdict(tree):
+    # Process 2's output, printed last, then ends in a line cut short.
+    _stopped(tree, "killpg", "own.xml.shard2")
+
+
+def test_a_stopped_gate_ends_a_process_whose_test_took_the_sigterm(tree):
+    names = ["tests/test_a.py", "tests/test_b.py"]  # processes 1 and 2
+    stoppable(tree, *names)
+    changed = _changed(tree, *names)
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=changed)
+    assert_stopped(tree, out, "GATE_TARGETED_RC")
+
+
+#: Of two processes that each run this, the first to see both up, or to wait 60 s for
+#: it, sends the gate's group a SIGTERM. Neither's teardown returns, and an alarm does
+#: not interrupt it.
+HANGS = """import os, signal, time
+from pathlib import Path
+
+import pytest
+
+@pytest.fixture
+def hangs():
+    signal.signal(signal.SIGALRM, lambda *_: None)
+    yield
+    Path(f"hung.{os.getpid()}").touch()
+    time.sleep(100)
+
+def test_hangs(hangs):
+    Path(f"up.{os.getpid()}").touch()
+    for _ in range(600):
+        if len(list(Path().glob("up.*"))) == 2:
+            break
+        time.sleep(0.1)
+    os.killpg(os.getpgrp(), signal.SIGTERM)
+"""
+#: A test that terminates each child as soon as it has forked it: before some of them run.
+FORKS = """import multiprocessing, signal, time
+
+def test_forks():
+    for _ in range(100):
+        child = multiprocessing.get_context("fork").Process(target=time.sleep, args=(60,))
+        child.start()
+        child.terminate()
+        child.join()
+        assert child.exitcode == -signal.SIGTERM
+"""
+#: A test whose first fork sends the gate's group a SIGTERM from a callback, where
+#: Python drops the exit. It then forks without a pause for 3 s.
+DROPS = """import os, signal, time
+from pathlib import Path
+
+import pytest
+
+@pytest.fixture
+def torn():
+    yield
+    Path(f"torn.{os.getpid()}").touch()
+    time.sleep(2)  # past the gate's next SIGTERM
+    Path("torn_down").touch()
+
+def test_drops(torn):
+    unsent = [signal.SIGTERM]
+    os.register_at_fork(before=lambda: unsent and os.killpg(0, unsent.pop()))
+    # A child lives to show a teardown it wrongly starts.
+    os.register_at_fork(after_in_child=lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN))
+    end = time.time() + 3
+    while time.time() < end:
+        if os.fork() == 0:
+            os._exit(0)
+        os.wait()
+    Path("ran_on").touch()
+"""
+
+
+def _hooked(tree, text, *names):
+    """Write `text` to each of `names`, under the suite's own SIGTERM hook."""
+    stoppable(tree, names[0], names[-1])
+    for name in names:
+        (tree / name).write_text(text)
+    return _changed(tree, *names)
+
+
+def test_a_stopped_gate_ends_a_teardown_that_hangs(tree):
+    lst = _hooked(tree, HANGS, "tests/test_a.py", "tests/test_b.py")
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=lst)
+    hung = list(tree.glob("hung.*"))
+    assert len(hung) == 2, out.stdout
+    assert time.time() - min(p.stat().st_mtime for p in hung) < 50, out.stdout
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert not [p for p in hung if Path("/proc", p.suffix[1:]).exists()], hung
+
+
+def test_a_forked_child_its_test_terminates_dies_by_the_sigterm(tree):
+    lst = _hooked(tree, FORKS, "tests/test_a.py")
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_a_stopped_gate_interrupts_a_test_that_is_forking(tree):
+    lst = _hooked(tree, DROPS, "tests/test_a.py")
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert not (tree / "ran_on").exists(), out.stdout
+    assert len(list(tree.glob("torn.*"))) == 1, out.stdout  # not in the child
+    assert (tree / "torn_down").exists(), out.stdout
+
+
+def test_a_sigterm_while_the_gate_lists_the_test_files_prints_the_verdict(tree):
+    # A list longer than a pipe holds: `sort` ends only once the gate has read it.
+    find = tree / "find"
+    find.write_text(
+        "#!/bin/sh\nsleep 1\nkill $(ps -o sid= $$)\nprintf '%0100000d\\n' 0\n"
+    )
+    find.chmod(0o755)
+    path = [str(tree), os.path.dirname(sys.executable), os.environ["PATH"]]
+    _stopped(tree, "kill", PATH=os.pathsep.join(path))
+
+
+@pytest.mark.parametrize(
+    "when, to",
+    [("test", GROUP), ("test", GATE), ("metadata", GATE)],
+    ids=["group", "gate", "gate-before-cargo-test"],
+)
+def test_a_sigterm_while_cargo_runs_prints_the_verdict_and_starts_no_test(
+    tree, when, to
+):
+    (tree / "tests" / "test_ok.py").write_text("open('started', 'x').close()\n")
+    stand_in = STOPS.format(when=when, n=1, to=to)
+    out, pids = _mesh(tree, LOADS, "tests/test_ok.py", stand_in=stand_in, session=True)
+    assert out.returncode == 143, out.stdout + out.stderr
+    assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
+    assert not (tree / "started").exists(), out.stdout
+    assert len(pids) == 1, pids

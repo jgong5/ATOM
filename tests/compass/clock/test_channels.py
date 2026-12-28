@@ -435,10 +435,10 @@ def test_a_duplicate_name_is_refused():
     assert table.lookahead("a->b:x") == 1.0
 
 
-@pytest.mark.parametrize("bad", [-1.0e-6, math.nan, math.inf])
+@pytest.mark.parametrize("bad", [-1.0e-6, math.nan, math.inf, 10**400, -(10**400)])
 def test_a_lookahead_that_is_not_a_finite_non_negative_duration_is_refused(bad):
     a, b = LpId("a"), LpId("b")
-    with pytest.raises(ValueError, match="must be a finite number of seconds"):
+    with pytest.raises(ValueError, match="'a->b:x' must be a finite number of seconds"):
         _table(a, b).declare("a->b:x", a, b, bad, "inline")
 
 

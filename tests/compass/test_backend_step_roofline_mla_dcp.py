@@ -175,7 +175,7 @@ BUILD = (
     )
     .replace('kv_cache_dtype="fp8", **dpa)', 'kv_cache_dtype="fp8", **dpa, **dcp)')
     .replace(k3.CONFIGURED, k3.CONFIGURED + k3.VISION)
-    .replace("m.fused, m.layer]", "m.fused, m.layer, m.qrep]")
+    .replace("m.fused, m.layer, m.write]", "m.fused, m.layer, m.qrep]")
 )
 
 

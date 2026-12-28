@@ -2,7 +2,8 @@
 """ATOM's own runner, reading its rank's memory as it starts: the runner
 `compass measure memory` starts the engine with.
 
-Kept apart from the command because importing `ModelRunner` needs a driver.
+Kept apart from the command because importing `ModelRunner` needs a driver or
+a declared arch (`drive.on_arch.declare`).
 """
 
 import json

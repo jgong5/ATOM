@@ -61,9 +61,8 @@ TREE = {
         "    from compass.engines.atom import drive\n\n"
         "    return drive.via()\n"
     ),
-    "compass/tools/cli.py": 'COMMANDS = {"cmd": ("atom.compass.drive.cmd", "doc")}\n',
-    "atom/compass/moved.py": (
-        'MOVED = {"atom.compass.drive.cmd": "compass.engines.atom.drive.cmd"}\n'
+    "compass/tools/cli.py": (
+        'COMMANDS = {"cmd": ("compass.engines.atom.drive.cmd", "doc")}\n'
     ),
     "compass/cost/user.py": (
         "from compass.engines.atom.drive.mix import shared\n\n\n"

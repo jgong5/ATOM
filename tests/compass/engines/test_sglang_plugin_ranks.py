@@ -4,23 +4,32 @@
 """SGLang's plugin at TP2 and DP2: each manager's constructor hook wires its
 sockets to channels its LP holds in the adapter's topology, and a scheduler
 past TP rank 0 installs no runtime. Under a load-aware dispatch method the
-ranks' loads cross real zmq sockets to the controller, on channels.
+ranks' loads cross real zmq sockets to the controller, on channels. Every
+scheduler refuses a beam search, and the HTTP server an endpoint that is neither
+chat nor completion, a profile, and a pause that stops the schedulers.
 
 SGLang is in no gate image, so the modules the hooks read are stand-ins:
 `get_parallel` with the rank's coordinates, and the loads' address and shared
-memory reader.
+memory reader. The HTTP server's module is SGLang's own where it is installed.
 """
 
+import asyncio
+import functools
+import importlib.util
+import select
+import socket
 import sys
 import types
+from unittest import mock
 
+import fastapi
 import pytest
 import zmq
 
 import compass.engines
-from compass.core import clock_transport
+from compass.core import clock_transport, hooks, loop, runfile
 from compass.core import runtime as clock
-from compass.core.clock import LpId
+from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
 from compass.core.runtime import LPRuntime
 from compass.engines.sglang import plugin
 from tests.compass.clock.test_lp_runtime import FakeConn
@@ -80,15 +89,24 @@ def _run(dp: int, **more) -> dict:
     } | more
 
 
-def _construct(hook, manager):
+def _named(runtimes) -> dict[str, tuple[str, ...]]:
+    """The channels of each address the last installed runtime names, or {} if its
+    run has started or none is installed."""
+    return {
+        a: clock.socket_channels(rt, k)
+        for rt in runtimes[-1:]
+        if not rt.started
+        for a, k in rt.endpoints.items()
+    }
+
+
+def _construct(hook, manager, runtimes) -> dict[str, tuple[str, ...]]:
+    """What is `_named` inside the constructor, where SGLang opens its sockets."""
     calls = []
-    hook(lambda self, *a: calls.append(a), manager, None, PORTS)
-    return calls
-
-
-def _kinds(rt) -> dict[str, str]:
-    """Each endpoint's kind, resolved to the LP's one channel of that kind."""
-    return {kind: clock.channel_of(rt, kind) for kind in rt.endpoints.values()}
+    hook(lambda self, *a: calls.append((a, _named(runtimes))), manager, None, PORTS)
+    ((args, opened),) = calls
+    assert args == (None, PORTS)
+    return opened
 
 
 @pytest.mark.parametrize("dp", [1, 2])
@@ -97,35 +115,192 @@ def test_each_dp_rank_scheduler_installs_its_own_lp(sglang, runtimes, dp):
     sglang.dp_size = dp
     for r in range(dp):
         sglang.dp_rank = r if dp > 1 else None
-        assert _construct(hook, object()) == [(None, PORTS)]
-    assert [rt.me for rt in runtimes] == [
-        LpId("scheduler" if dp == 1 else f"scheduler-dp{r}") for r in range(dp)
-    ]
-    for r, rt in enumerate(runtimes):
-        lp = rt.me.name
-        assert rt.started
-        assert _kinds(rt) == {
-            f"request#dp{r}": f"{'frontend' if dp == 1 else 'controller'}->{lp}:request#dp{r}",
-            f"output#dp{r}": f"{lp}->detokenizer:output#dp{r}",
-            f"reply#dp{r}": f"{lp}->frontend:reply#dp{r}",
+        lp = "scheduler" if dp == 1 else f"scheduler-dp{r}"
+        sender = "frontend" if dp == 1 else "controller"
+        assert _construct(hook, object(), runtimes) == {
+            "ipc://request": (f"{sender}->{lp}:request#dp{r}",),
+            "ipc://output": (f"{lp}->detokenizer:output#dp{r}",),
+            "ipc://reply": (f"{lp}->frontend:reply#dp{r}",),
         }
+        assert len(runtimes) == r + 1
+        assert runtimes[r].me == LpId(lp) and runtimes[r].started
 
 
 def test_a_scheduler_past_tp_rank_0_joins_its_rank_0(sglang, runtimes):
     sglang.tp_rank = 1
     hook = plugin._lp(_run(1), plugin._scheduler)
-    assert _construct(hook, object()) == [(None, PORTS)]
+    assert _construct(hook, object(), runtimes) == {}
     assert runtimes == []
+
+
+@pytest.fixture
+def registered(monkeypatch):
+    """The hook `plugin.general` registers on each target under a run."""
+    registered = {}
+    registry = types.SimpleNamespace(
+        HookRegistry=types.SimpleNamespace(
+            register=lambda target, hook, hook_type: registered.update({target: hook}),
+            apply_hooks=None,
+        ),
+        HookType=types.SimpleNamespace(AROUND="around", REPLACE="replace"),
+    )
+    managers = types.SimpleNamespace(io_struct=types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", registry)
+    monkeypatch.setitem(sys.modules, "sglang.srt.managers", managers)
+    monkeypatch.setitem(sys.modules, "sglang.srt.environ", mock.Mock())
+    monkeypatch.setattr(hooks, "install", lambda modules: None)
+    monkeypatch.setattr(runfile, "spec", lambda: _run(1))
+    plugin.general()
+    return registered
+
+
+@pytest.mark.parametrize(
+    "loop",
+    [
+        "scheduler.Scheduler.run_event_loop",
+        "detokenizer_manager.DetokenizerManager.event_loop",
+        "data_parallel_controller.DataParallelController.event_loop",
+    ],
+)
+@pytest.mark.parametrize(
+    "error, told",
+    [
+        (ValueError("logprob_start_len 0"), ["ValueError: logprob_start_len 0"]),
+        (SystemExit(1), []),
+        (KeyboardInterrupt(), []),
+    ],
+)
+def test_an_error_out_of_a_loop_is_told_to_the_clock(
+    registered, monkeypatch, loop, error, told
+):
+    conn = FakeConn()
+    table, _ = compass.engines.topology(_run(1))
+    rt = LPRuntime(LpId("scheduler"), table, conn)
+    monkeypatch.setattr(clock, "_installed", rt)
+    broken = mock.Mock(side_effect=error)
+    # The controller's loop is Compass's own, which first idles on the clock.
+    monkeypatch.setattr(clock, "idle", broken)
+    hook = registered[plugin.MANAGERS + loop]
+    with pytest.raises(type(error)) as left:
+        hook(*([] if "DataParallel" in loop else [broken]), mock.Mock())
+    assert left.value is error
+    assert conn.sent == [("FAILED", text) for text in told]
+
+
+@pytest.mark.parametrize("hung", [False, True])
+def test_a_scheduler_past_tp_rank_0_tells_the_clock_its_error(
+    registered, sglang, monkeypatch, hung
+):
+    # Plain TP has no DP rank; the ranks of the other case differ.
+    dp, sglang.tp_rank, sglang.dp_rank = (1, 1, None) if hung else (2, 2, 1)
+    table, _ = compass.engines.topology(_run(dp))
+    server = clock_transport.serve(ClockAuthority(table), "tcp://127.0.0.1:0")
+    silent = socket.create_server(("127.0.0.1", 0))  # accepts, and never answers
+    end = f"tcp://127.0.0.1:{silent.getsockname()[1]}" if hung else server.endpoint
+    monkeypatch.setattr(runfile, "spec", lambda: _run(dp, clock_endpoint=end))
+    monkeypatch.setattr(clock, "_installed", None)
+    limit = socket.setdefaulttimeout
+    if hung:
+        monkeypatch.setattr(plugin, "setdefaulttimeout", lambda s: limit(s / 100))
+    frontend = clock_transport.connect(LpId("frontend"), server.endpoint)
+    frontend.send((NER, float("inf"), [], float("inf")))
+    error = ValueError("no price")
+    try:
+        with pytest.raises(ValueError) as left:
+            registered[plugin.MANAGERS + "scheduler.Scheduler.run_event_loop"](
+                mock.Mock(side_effect=error), mock.Mock()
+            )
+        assert left.value is error
+        if not hung:
+            assert select.select([frontend], [], [], 10)[0], "the clock was not told"
+            named = (
+                "^scheduler-dp1 member TP rank 2 ended the run: ValueError: no price"
+            )
+            with pytest.raises(ClockAbort, match=named):
+                frontend.recv()
+    finally:
+        limit(None)
+        silent.close()
+        server.close()
+
+
+def test_a_scheduler_refuses_a_beam_search_by_name(registered):
+    coordinator = "sglang.srt.beam_search.coordinator.BeamCoordinator."
+    refuse = registered[coordinator + "validate_and_init"]
+    # As the scheduler calls it: the text it returns is the HTTP 400's.
+    assert refuse(None, req=None, recv_req=None).startswith("beam_width: ")
+
+
+@pytest.mark.parametrize(
+    "module, name, served",
+    [
+        ("serving_chat", "OpenAIServingChat", True),
+        ("serving_completions", "OpenAIServingCompletion", True),
+        ("serving_score", "OpenAIServingScore", False),
+    ],
+)
+def test_only_chat_and_completion_requests_are_served(registered, module, name, served):
+    async def handle_request(self, request, raw_request):
+        return "served"
+
+    def convert(self): ...
+
+    convert.__module__ = "sglang.srt.entrypoints.openai." + module
+    convert.__qualname__ = name + "._convert_to_internal_request"
+    serving = mock.Mock(create_error_response=lambda message: message)
+    type(serving)._convert_to_internal_request = convert
+    base = "sglang.srt.entrypoints.openai.serving_base.OpenAIServingBase."
+    raw = types.SimpleNamespace(url=types.SimpleNamespace(path="/v1/x"))
+    hook = registered[base + "handle_request"]
+    reply = asyncio.run(hook(handle_request, serving, None, raw))
+    assert (reply == "served") is served and (served or reply.startswith("/v1/x: "))
+
+
+CONTROL = plugin.MANAGERS + "tokenizer_control_mixin.TokenizerControlMixin."
+
+
+@pytest.mark.parametrize(
+    "target, route",
+    [
+        (CONTROL + "start_profile", "/start_profile"),
+        (CONTROL + "stop_profile", "/stop_profile"),
+        (
+            plugin.OPENAI
+            + "serving_transcription.OpenAIServingTranscription.create_transcription",
+            "/v1/audio/transcriptions",
+        ),
+    ],
+)
+def test_a_route_a_run_cannot_serve_is_refused_by_name(registered, target, route):
+    with pytest.raises(fastapi.HTTPException) as refused:
+        asyncio.run(registered[target](mock.Mock()))
+    assert refused.value.status_code == 400
+    assert refused.value.detail.startswith(route + ": ")
+
+
+@pytest.mark.parametrize("mode", ["abort", "in_place", "retract"])
+def test_only_a_pause_that_aborts_reaches_the_manager(registered, mode):
+    manager = plugin.MANAGERS + "tokenizer_manager.TokenizerManager."
+    pause = registered[manager + "pause_generation"]
+    orig, obj = mock.AsyncMock(), types.SimpleNamespace(mode=mode)
+    if mode == "abort":
+        asyncio.run(pause(orig, "manager", obj))
+        orig.assert_awaited_once_with("manager", obj)
+        return
+    with pytest.raises(
+        fastapi.HTTPException, match=f"/pause_generation: mode '{mode}'"
+    ):
+        asyncio.run(pause(orig, "manager", obj))
+    orig.assert_not_called()
 
 
 def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
     controller = types.SimpleNamespace(workers=[Socket(), Socket()])
-    _construct(
-        plugin._lp(_run(2), plugin._controller, plugin._controller_wired), controller
-    )
+    hook = plugin._lp(_run(2), plugin._controller, plugin._controller_wired)
+    opened = _construct(hook, controller, runtimes)
     (rt,) = runtimes
     assert rt.me == LpId("controller") and rt.started
-    assert _kinds(rt) == {"request": "frontend->controller:request"}
+    assert opened == {"ipc://request": ("frontend->controller:request",)}
     assert [w.channels for w in controller.workers] == [
         {"controller->scheduler-dp0:request#dp0"},
         {"controller->scheduler-dp1:request#dp1"},
@@ -133,16 +308,62 @@ def test_the_controller_hands_each_rank_its_own_channel(sglang, runtimes):
 
 
 def test_the_detokenizer_takes_every_rank_s_outputs(sglang, runtimes):
-    detokenizer = types.SimpleNamespace(recv_from_scheduler=Socket())
-    _construct(
-        plugin._lp(_run(2), plugin._detokenizer, plugin._detokenizer_wired),
-        detokenizer,
-    )
-    (rt,) = runtimes
-    assert _kinds(rt) == {"output": "detokenizer->frontend:output"}
+    run = _run(2)
+    detokenizer = types.SimpleNamespace(recv_from_scheduler=Socket(), tokenizer=None)
+    wired = functools.partial(plugin._detokenizer_wired, run)
+    hook = plugin._lp(run, plugin._detokenizer, wired)
+    opened = _construct(hook, detokenizer, runtimes)
+    assert opened == {"ipc://reply": ("detokenizer->frontend:output",)}
     assert detokenizer.recv_from_scheduler.channels == {
         "scheduler-dp0->detokenizer:output#dp0",
         "scheduler-dp1->detokenizer:output#dp1",
+    }
+
+
+class TokenizerManager:
+    def __init__(self, server_args, port_args):
+        pass
+
+
+@pytest.fixture
+def http_server(monkeypatch):
+    """SGLang's HTTP server module, its app a mock."""
+    if importlib.util.find_spec("sglang") is None:
+        server = types.SimpleNamespace(app=None, TokenizerManager=TokenizerManager)
+        entrypoints = types.SimpleNamespace(http_server=server)
+        environ = types.SimpleNamespace(envs=None)
+        monkeypatch.setitem(sys.modules, "sglang.srt.entrypoints", entrypoints)
+        monkeypatch.setitem(sys.modules, "sglang.srt.environ", environ)
+    from sglang.srt.entrypoints import http_server
+
+    monkeypatch.setattr(http_server, "app", mock.MagicMock())
+    monkeypatch.setattr(loop, "_parts", {})
+    return http_server
+
+
+@pytest.mark.parametrize(
+    "dp, request_channel",
+    [(1, "frontend->scheduler:request#dp0"), (2, "frontend->controller:request")],
+)
+def test_the_frontend_sends_its_requests_to_the_lp_that_takes_them(
+    http_server, runtimes, dp, request_channel
+):
+    manager = types.SimpleNamespace(recv_from_detokenizer=Socket())
+    opened = {}
+
+    init = mock.create_autospec(
+        http_server.TokenizerManager.__init__,
+        side_effect=lambda *_: opened.update(_named(runtimes)),
+    )
+    plugin._frontend(_run(dp))(init, manager, None, PORTS)
+    init.assert_called_once_with(manager, None, PORTS)
+    (rt,) = runtimes
+    assert rt.me == LpId("frontend") and rt.started
+    assert opened == {"ipc://request": (request_channel,)}
+    ranks = ["scheduler"] if dp == 1 else ["scheduler-dp0", "scheduler-dp1"]
+    assert manager.recv_from_detokenizer.channels == {
+        "detokenizer->frontend:output",
+        *(f"{lp}->frontend:reply#dp{r}" for r, lp in enumerate(ranks)),
     }
 
 
@@ -152,10 +373,8 @@ LOADS = {f"scheduler-dp{r}->controller:load#dp{r}" for r in (0, 1)}
 def test_a_load_aware_scheduler_names_the_address_of_its_loads(sglang, runtimes):
     sglang.dp_size, sglang.dp_rank = 2, 1
     run = _run(2, load_balance_method="total_requests")
-    _construct(plugin._lp(run, plugin._scheduler), object())
-    (rt,) = runtimes
-    assert rt.endpoints["ipc://load"] == "load#dp1"
-    assert _kinds(rt)["load#dp1"] == "scheduler-dp1->controller:load#dp1"
+    opened = _construct(plugin._lp(run, plugin._scheduler), object(), runtimes)
+    assert opened["ipc://load"] == ("scheduler-dp1->controller:load#dp1",)
 
 
 def test_a_rank_s_loads_reach_the_controller_on_its_channel(

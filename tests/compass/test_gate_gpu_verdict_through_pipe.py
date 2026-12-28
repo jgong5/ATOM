@@ -258,17 +258,18 @@ def _tree(root, case):
     return root
 
 
-def _run(tmp_path, case, pipe):
+def _run(tmp_path, case, pipe, session=False):
     root = _tree(tmp_path / "ATOM", case)
     cwd = _tree(tmp_path / "other", case) if case == "other-checkout" else root
     env = {k: v for k, v in os.environ.items() if not k.startswith("COMPASS_")}
     env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env["PATH"]
     env["GIT_CEILING_DIRECTORIES"] = str(tmp_path)
-    command = f"{root / GATE}{CASES[case][3]} {pipe}"
+    command = f"exec {root / GATE}{CASES[case][3]} {pipe}"
     return subprocess.run(
         [BASH, "-c", command],
         cwd=cwd,
         env=env,
+        start_new_session=session,
         capture_output=True,
         text=True,
         check=False,
@@ -293,6 +294,47 @@ def test_the_verdict_key_is_printed_exactly_once_and_last(tmp_path, case):
     assert not lines[-1].endswith(":"), lines[-1]
     if CASES[case][0] == 0:
         assert lines[-1] == head, lines[-1]
+
+
+# A test that signals the gate, which leads its session, or the gate's group.
+SENDS = """import os, signal, time
+def test_first():
+    pass
+def test_sends():
+    open({pid!r}, "w").write(str(os.getpid()))
+    time.sleep(1)
+    os.{kill}(os.getsid(0), signal.SIGTERM)
+    time.sleep(1)
+"""
+
+
+@pytest.mark.parametrize(
+    "kill, sender",
+    [
+        ("killpg", "tests/compass/test_c.py"),
+        ("kill", "tests/compass/test_c.py"),
+        ("kill", "tests/test_suite.py"),
+    ],
+)
+def test_a_sigterm_ends_the_gate_on_its_verdict_with_nothing_left(
+    tmp_path, monkeypatch, kill, sender
+):
+    pid, started = tmp_path / "pid", tmp_path / "started"
+    files = {
+        "scripts/compass/gpu_gate_driver_run.txt": "tests/compass/test_c.py\n",
+        "tests/compass/test_c.py": "def test_c():\n    pass\n",
+        "tests/test_suite.py": f"open({str(started)!r}, 'w').close()\n",
+        sender: SENDS.format(pid=str(pid), kill=kill),
+    }
+    monkeypatch.setitem(CASES, "stopped", (143, "stopped by a SIGTERM", files, ""))
+    out = _run(tmp_path, "stopped", "", session=True)
+    lines = out.stdout.splitlines()
+    head, why = _expected("stopped")
+    assert out.returncode == 143, out.stdout
+    assert [line for line in lines if "GATE_GPU_RC=" in line] == lines[-1:], lines
+    assert lines[-1].startswith(head) and why in lines[-1], lines[-1]
+    assert not started.exists(), out.stdout
+    assert not Path("/proc", pid.read_text()).exists(), out.stdout
 
 
 def test_an_erroring_test_is_named_by_the_summary_alone(tmp_path):

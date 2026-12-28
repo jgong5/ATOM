@@ -146,6 +146,7 @@ from types import SimpleNamespace
 
 from compass.core import hooks
 from compass.core.switches import switch_on
+from compass.cost.json_file import finite
 from compass.engines.atom.kv import stage_stream
 from compass.engines.atom.kv.connector import SimulatedKVConnector
 
@@ -225,7 +226,7 @@ def put_owner_law(world: int):
     coef = {}
     for name in PUT_OWNER_FIELDS:
         value = a[name]
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not finite(value) or value < 0:
             raise ValueError(f"{PUT_OWNER} law {path}: {name} is {value!r}, not finite non-negative seconds per byte")
         coef[name] = float(value)
     numa = law.get("numa_of_rank")
@@ -257,7 +258,7 @@ def save_perkernel_law(world: int) -> dict | None:
         if not (
             isinstance(value, list)
             and len(value) == world
-            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0 for v in value)
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) and finite(v) and v >= 0 for v in value)
         ):
             raise ValueError(f"{SAVE_PERKERNEL} law {path}: {name} is {value!r}, not {world} non-negative seconds")
     return {name: [float(v) for v in law[name]] for name in PERKERNEL_FIELDS}

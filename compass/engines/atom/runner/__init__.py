@@ -8,9 +8,9 @@ The modules here, split by what each is allowed to import:
 - `overrides` holds the behaviour -- the methods that keep construction off the
   device -- and imports nothing from the engine at module scope. That is not a
   stylistic preference. Importing `atom.model_engine.model_runner` runs aiter's
-  architecture probe, which shells out to `rocminfo` and raises in a container
-  with no driver, so anything reachable from that import cannot be exercised by
-  a test that runs without one. The engine names it needs are imported where
+  architecture probe, which raises with no driver and no declared arch
+  (`drive.on_arch.declare`), so anything reachable from that import cannot be
+  exercised by a test with neither. The engine names it needs are imported where
   they are used -- `ScheduledBatchOutput` inside `forward`, and
   `DeviceMemoryReadings` inside `_read_device_memory` -- and both of those only
   ever run on a worker that has imported the engine already.
@@ -18,9 +18,9 @@ The modules here, split by what each is allowed to import:
   the token ids -- over numpy and nothing else, so it has no engine import to
   defer.
 - `model_runner` binds those overrides onto `ModelRunner`, and is therefore the
-  only module here that needs a driver to import. It is also where the composed
-  class is checked against `overrides.RPC_SURFACE`, the table of names a worker
-  dispatches.
+  only module here that needs a driver or a declared arch to import. It is also
+  where the composed class is checked against `overrides.RPC_SURFACE`, the table
+  of names a worker dispatches.
 
 A hole in that surface is quiet either way: the worker skips a name the runner
 lacks and carries on without raising. It is not one failure, though, and
@@ -56,7 +56,7 @@ class needs no change to ATOM.
 COMPASS_RUNNER_QUALNAME = "compass.engines.atom.runner.model_runner.CompassModelRunner"
 #: Its RapidServe form, which a simulated RapidServe run names.
 COMPASS_RAPIDSERVE_QUALNAME = (
-    "atom.compass.runner.model_runner.CompassRapidServeModelRunner"
+    "compass.engines.atom.runner.model_runner.CompassRapidServeModelRunner"
 )
 
 __all__ = ["COMPASS_RAPIDSERVE_QUALNAME", "COMPASS_RUNNER_QUALNAME"]

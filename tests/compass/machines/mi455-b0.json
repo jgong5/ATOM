@@ -9,6 +9,9 @@
       "device.vendor": {
         "origin": "datasheet"
       },
+      "device.product_name": {
+        "origin": "datasheet"
+      },
       "device.compute_units": {
         "origin": "assumed"
       },
@@ -109,10 +112,11 @@
       "ratios",
       "carried"
     ],
-    "notes": "MI455X product page and brochure (07/26), read 2026-10-09; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | no B0 card ran: mi355x-node2's derates, and its bandwidth curve over its datasheet bandwidth times MI455X's | no B0 card ran: mi355x-node2's values where no datasheet states one: its probed kernel floor and intra-node link latency, its stack, and the inter-node link latency it assumes"
+    "notes": "MI455X product page and brochure (07/26), read 2026-10-09; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | no B0 card ran: mi355x-node2's derates, and its bandwidth curve over its datasheet bandwidth times MI455X's | no B0 card ran: mi355x-node2's values where no datasheet states one: its probed kernel floor and intra-node link latency, its stack, and the inter-node link latency it assumes | product name: AMD's datasheet of 07/26 names it, \"The AMD Instinct MI455X GPU is based on 5th Gen AMD CDNA architecture\", and its product page titles it alike (https://www.amd.com/content/dam/amd/en/documents/products/accelerators/instinct/amd-instinct-mi455x_brochure.pdf, https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html, both read 2026-12-28); no B0 driver was read"
   },
   "device": {
     "vendor": "amd",
+    "product_name": "AMD Instinct MI455X",
     "compute_units": 256,
     "capability": [12, 5],
     "revision": 1,

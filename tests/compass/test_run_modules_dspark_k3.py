@@ -19,6 +19,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from test_backend_step_roofline_v4 import _module
@@ -26,6 +27,7 @@ from test_run_modules_kimi_k3 import CONFIG
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, elementwise, gemm
+from compass.engines.atom.run.modules import _k3_taps
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRooflineBackend
 
@@ -112,13 +114,18 @@ print(json.dumps([dataclasses.asdict(m) for m in walked]))
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
-    """The walk's modules, rebuilt from the build's process."""
-    root = tmp_path_factory.mktemp("k3_dspark")
-    text = CONFIG["text_config"]
-    kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
-    text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
+    return _walked(tmp_path_factory.mktemp("k3_dspark"), DRAFT)
+
+
+def _walked(root, draft, kda=(1,), mono="0"):
+    """The walk's modules under `draft`, rebuilt from the build's process: KDA layers
+    `kda` and a full attention one, Kimi-K3's mono decode on at `mono` "1"."""
+    text, full = CONFIG["text_config"], len(kda) + 1
+    cut = {"kda_layers": list(kda), "full_attn_layers": [full]}
+    cut = {**text["linear_attn_config"], **cut}
+    text = {**text, "num_hidden_layers": full, "linear_attn_config": cut}
     target = {**CONFIG, "text_config": text}
-    for name, config in ("model", target), ("draft", DRAFT):
+    for name, config in ("model", target), ("draft", draft):
         (root / name).mkdir()
         (root / name / "config.json").write_text(json.dumps(config))
     done = subprocess.run(
@@ -128,7 +135,7 @@ def built(tmp_path_factory):
         check=False,
         timeout=900,
         cwd=TREE,
-        env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": "0"},
+        env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": mono},
     )
     assert done.returncode == 0, done.stderr[-4000:]
     rows = json.loads(done.stdout.splitlines()[-1])
@@ -179,6 +186,78 @@ def test_the_k3_mla_draft_at_tp8_classifies_every_module(built):
         ("lm_head", (20480, 7168), "bf16", 8): 1,
         ("markov", (163840, 256, 7), "bf16", 1): 1,
     }
+
+
+#: RadixArk/Kimi-K3-DSpark's published config, cut to two GQA layers.
+GQA = {
+    "architectures": ["DSparkDraftModel"],
+    "model_type": "qwen3",
+    "block_size": 7,
+    "dflash_config": {"mask_token_id": 163824, "target_layer_ids": [0, 1]},
+    "head_dim": 64,
+    "hidden_size": 7168,
+    "intermediate_size": 14336,
+    "num_attention_heads": 64,
+    "num_hidden_layers": 2,
+    "num_key_value_heads": 16,
+    "num_target_layers": 93,
+    "markov_rank": 256,
+    "markov_head_type": "vanilla",
+    "vocab_size": 163840,
+    "max_position_embeddings": 1048576,
+    "rms_norm_eps": 1e-05,
+    "torch_dtype": "bfloat16",
+    "rope_parameters": {**DRAFT["rope_parameters"], "rope_theta": 10000.0},
+}
+
+
+def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
+    modules = _walked(tmp_path, GQA)
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    verify = BatchView((RequestShape(8, 4096, True),), produces_output=True)
+    cost = StepRooflineBackend(spec, modules).price(verify)
+    terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+
+    assert not [m.name for m in modules if m.kind == "unclassified"]
+    # Each layer's K and V of 64 at a rank's 2 KV heads, read in bf16 and
+    # stored in fp8, a launch each on the target's 8 rows and the block's 7;
+    # its rotation holds none of them.
+    for draft, name, rows in (CONTEXT, "draft_kv", 8), (7, "draft", 7):
+        assert _counted(modules, draft)["kv_write", (8, 2, 64), "fp8", 1] == 2
+        write = _module(Work({}, rows * 2 * 2 * 64 * 3), spec)
+        assert terms[f"{name} roofline.kv_write"] == pytest.approx(2 * write)
+    assert not [
+        m.name for m in modules if m.kind == "rotary" and m.draft and any(m.write)
+    ]
+
+
+def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_path):
+    # Its taps: the embedding, which has no mixture, and layer 0, whose mixture is
+    # layer 1's, a KDA one: that seam runs in its K1, the tap in no mono kernel.
+    tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0]}
+    modules = _walked(tmp_path, {**GQA, "dflash_config": tapped}, (1, 2), "1")
+    taps = [m for m in modules if m.name.endswith(", tapped")]
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    verify = BatchView((RequestShape(8, 1024, True),), produces_output=True)
+
+    def seconds(walked):
+        return StepRooflineBackend(spec, walked).price(verify).seconds
+
+    seam = [m.mono for m in modules if m.mono and ".1.self_attention_res_" in m.name]
+    assert [mono[0][1] for mono in seam] == ["mono_k1.1"] * 2
+    assert [(m.kind, m.dims, m.layer, m.mono) for m in taps] == [
+        ("norm", (7168,), 0, ()),
+        ("gemm", (1, 7168), 0, ()),
+    ]
+    assert seconds(modules) - seconds([m for m in modules if m not in taps]) == (
+        pytest.approx(
+            _module(Work({}, elementwise(8 * 7168).bytes), spec)
+            + _module(gemm(8, 1, 7168), spec)
+        )
+    )
+    # The MLA draft and Kimi-K3.1's (`KimiK3DSparkGQASWA`) read the running prefix.
+    assert not [m for m in built if m.name.endswith(", tapped")]
+    assert not _k3_taps(SimpleNamespace(target_aux_capture_spec=None), modules)
 
 
 def test_a_k3_verify_step_prices_the_kv_pass_by_hand_and_the_block_apart(built):

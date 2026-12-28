@@ -134,6 +134,7 @@ def next_pass(rows, sampled: int, tokens: int = 0) -> float:
         attention(
             [r.query_tokens for r in rows], [r.context_tokens for r in rows], q, d, kv
         ),
+        Work({}, sum_tokens(rows) * 2 * kv * d * 4),  # K and V, written in bf16
         # The router and the shared expert's gate in one product, 513 rows
         # padded to 528 (`MergedReplicatedLinear(output_row_alignment=16)`).
         gemm(t, -(-(experts + 1) // 16) * 16, h),
@@ -182,6 +183,7 @@ def mimo_pass(rows, sampled: int) -> float:
         gemm(t, (q + kv) * d + kv * v, h, "fp8", "fp8"),  # qkv_proj
         elementwise(t * rotary),  # rotary_emb, a third of the head
         mimo_window(rows),
+        Work({}, t * 2 * kv * d * 4),  # K and V, written in bf16
         gemm(t, h, q * v) + allreduce(TP, t * h * 2),  # o_proj
         gemm(t, 2 * inter, h, "fp8", "fp8"),  # gate_up_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
@@ -210,8 +212,11 @@ def test_each_drafter_is_built_and_walked_its_passes_one_a_draft_token(built, na
 def test_qwen3_next_classifies_every_module_and_gathers_its_fc(built):
     modules = built["qwen3-next-mtp2"]["modules"]
     fc = next(m for m in modules if m.name == "drafter.model.fc")
+    lookups = [m.name for m in modules if m.kind == "embedding" and not m.passes]
 
     assert [m.name for m in modules if m.kind == UNCLASSIFIED] == []
+    # Its root holds the model's embedding again, looked up once.
+    assert lookups == ["model.embed_tokens"]
     assert (fc.dims, fc.ranks, fc.gathers) == ((2048 // TP, 2 * 2048), TP, True)
 
 

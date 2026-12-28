@@ -10,6 +10,7 @@ floor, once memory-bound and once compute-bound. The builds own their
 processes because the driverless declarations are process-global.
 """
 
+import dataclasses
 import functools
 import json
 import os
@@ -17,18 +18,23 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 import torch
 from test_backend_step_roofline_v4 import BOUND, EP_OFF, LINK, _module, _price, view
 
+from atom.distributed.dcp_utils import mla_cache_dtype
 from compass.cost.spec import MachineSpec
 from compass.cost.work import (
     Work,
+    _work,
     activated_experts,
+    bounds,
     gemm,
     max_rank_load,
 )
+from compass.engines.atom.run.modules import _mla_paths, _splits_rows
 from compass.engines.atom.runner.overrides import FactoriesOnMeta
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
@@ -38,6 +44,8 @@ CONFIG = pathlib.Path(__file__).with_name("deepseek_v3_config.json")
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node2.json"
 #: Heads, the decode kernel's padded heads, latent, rope, no-rope and value.
 MLA = (2, 4, 8, 4, 6, 5)
+#: The same over two DCP ranks: the group's heads, a "q" prefill's, and its tail.
+DCP = {"dims": (*MLA, 4, 4, 16), "ranks": 2}
 
 
 def _causal_pairs(rows):
@@ -80,6 +88,10 @@ def test_a_prefill_step_up_projects_each_context_by_hand(spec):
 
     assert pairs == 34
     assert by_name["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
+    # A zero rope pad is sliced off: QK at 6.
+    kernel = Work({"bf16": pairs * 2 * (2 * 6 + 2 * 5)}, (7 + 13) * 2 * (6 + 5) * 2)
+    padded = _price([dataclasses.replace(attn, zero_rope=True)], view(*rows), spec)
+    assert padded["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
     assert by_name["roofline.mla_up"] == pytest.approx(
         _module(gemm(13, 22, 8, "fp8", "fp8"), spec)
     )
@@ -176,22 +188,20 @@ if mode.endswith("a2a"):
             m.expert_layout = dataclasses.replace(
                 m.expert_layout, mode=SharedExpertMode.LOCAL_REPLICA
             )
-walked = [[m.name, m.kind, list(m.dims), m.fmt, m.act, m.ranks, m.fused, m.layer]
+walked = [[m.name, m.kind, list(m.dims), m.fmt, m.act, m.ranks, m.fused, m.layer, m.write]
           for m in walk(tree)]
 print(json.dumps(walked))
 """
 
 
-def _build(mode: str, config: dict) -> tuple:
-    """`config`'s model walked in a process of its own at `mode`: `tp<N>`,
-    `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
-    `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
-    parallelism, `ep8`."""
+def _printed(script: str, mode: str, config: dict) -> str:
+    """The last line `script`, a form of `BUILD`, prints in a process of its own
+    for `config` at `mode`."""
     with tempfile.TemporaryDirectory() as root:
         (pathlib.Path(root) / "model").mkdir()
         (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(config))
         done = subprocess.run(
-            [sys.executable, "-c", BUILD, mode, root],
+            [sys.executable, "-c", script, mode, root],
             capture_output=True,
             text=True,
             check=False,
@@ -200,9 +210,20 @@ def _build(mode: str, config: dict) -> tuple:
             env={**os.environ, "PYTHONPATH": str(TREE)},
         )
     assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout.splitlines()[-1]
+
+
+def _build(mode: str, config: dict) -> tuple:
+    """`config`'s model walked in a process of its own at `mode`: `tp<N>`,
+    `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
+    `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
+    parallelism, `ep8`."""
+    script = BUILD.replace("m.write]", "m.write, m.backends]")
     return tuple(
-        Module(n, k, tuple(d), f, r, x, a, layer)
-        for n, k, d, f, a, r, x, layer in json.loads(done.stdout.splitlines()[-1])
+        Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w), backends=tuple(b))
+        for n, k, d, f, a, r, x, layer, w, b in json.loads(
+            _printed(script, mode, config)
+        )
     )
 
 
@@ -307,7 +328,7 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
     )
     # Per head, 64 rows from 128 to 512 and 512 to 128 against fp8 weights.
     head = gemm(64, 512, 128, "fp8", "fp8") + gemm(64, 128, 512, "fp8", "fp8")
-    up = Work({"fp8": 16 * head.flops_by_format["fp8"]}, 16 * head.bytes)
+    up = Work({"fp8": 16 * head.flops_by_format["fp8"]}, 16 * head.bytes, launches=1)
 
     assert attention.flops_by_format["fp8"] == pytest.approx(9.127e9, rel=1e-3)
     assert attention.bytes == pytest.approx(152.6e6, rel=1e-3)
@@ -315,6 +336,151 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         61 * _module(attention, machine)
     )
     assert by_name["roofline.mla_up"] == pytest.approx(61 * _module(up, machine))
+
+
+@pytest.mark.parametrize(
+    "fields,row,kernels",
+    [
+        ({}, (1, 64, True), (2, 2)),
+        (DCP, (1, 64, True), (4, 2)),  # merged by `a2a`
+        ({**DCP, "mailbox": 8}, (1, 64, True), (4, 2)),  # eager: `a2a`
+        ({**DCP, "mailbox": 8}, (1, 64, True, 8), (3, 2)),
+        ({**DCP, "mailbox": 8}, (1, 64, True, 9), (4, 2)),
+        ({**DCP, "mailbox": 8, "passes": 1}, (1, 64, True), (4, 2)),
+        ({}, (32, 32, False), (3, 1)),
+        ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
+        ({"act": "fp8"}, (512, 512, False), (4, 1)),
+        ({}, (32, 96, False), (2, 1)),
+        ({"act": "fp8"}, (32, 1032, False), (4, 1)),
+        ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 4)),
+        ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 4)),
+        (DCP, (32, 32, False), (3, 1)),
+        ({"chunk": 40}, (32, 132, False), (9, 4)),
+        ({"zero_rope": True}, (32, 32, False), (2, 1)),
+        ({"zero_rope": True, "chunk": 40}, (32, 132, False), (8, 4)),
+        ({**DCP, "chunk": 64}, (32, 96, False), (6, 2)),
+        # Runs of 32 // 8 * 8 = 32 and 8 cached tokens on each of the two ranks.
+        ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 5)),
+        ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 5)),
+        # Over 32, 32, 32, 200 and 0 cached, a chunk is 128 // (4 * 2) = 16 a rank of
+        # each request, and the longest holds 13 blocks of 8 a rank: 7 chunks.
+        (
+            {**DCP, "chunk": 128, "block": 8},
+            (32, (64, 64, 64, 232, 32), False),
+            (24, 8),
+        ),
+        ({"sparse": (64,)}, (32, 96, False), (2, 2)),
+        ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
+        ({**DCP, "sparse": (64, 0, 9, 999)}, (32, 96, False), (3, 2)),  # "kv"
+        ({**DCP, "sparse": (64, 0, 0, 0)}, (32, 96, False), (3, 2)),  # "q"
+        ({**DCP, "sparse": (64, 0, 0, 0)}, (8, 96, False), (4, 2)),  # packed
+        # Its split rows reduced.
+        (
+            {**DCP, "sparse": (64, 0, 0, 0), "splits_rows": True},
+            (32, 96, False),
+            (4, 2),
+        ),
+        (
+            {**DCP, "dims": (*MLA, 4, 4, 0), "sparse": (64, 0, 0, 0)},  # always packed
+            (32, 96, False),
+            (4, 2),
+        ),
+    ],
+)
+def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
+    machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    floor, dcp = machine.value("device.kernel_floor_s"), fields.get("ranks", 1)
+    fields = {"fmt": "fp8", "dims": MLA, **fields}
+    shared = ("chunk", "block", "kv_out", "sparse")
+    shared = {k: fields[k] for k in shared if k in fields}
+    up = Module("up", "mla_up", (2, 6, 5, 8, dcp), "fp8", act="fp8", **shared)
+    (new, held, decode), (graph_rows, *_) = row[:3], (*row[3:], None)
+    held = held if isinstance(held, tuple) else (held,)
+    step = BatchView(
+        tuple(RequestShape(new, n, decode) for n in held), graph_rows=graph_rows
+    )
+    tokens = new * len(held) * (graph_rows or 1)
+    for module, count in zip(
+        (Module("attn", "mla_attention", **fields), up), kernels, strict=True
+    ):
+        launched = bounds(_work(module, step, tokens, 0), machine)["floor"]
+        assert launched == pytest.approx(count * floor)
+
+
+@pytest.mark.parametrize("drafter,passes", [({"passes": 3}, 2), ({"draft": 4}, 1)])
+@pytest.mark.parametrize(
+    "row,graph,replayed",
+    [((1, 64, True), None, 0), ((1, 64, True), 1, 1), ((64, 64, False), None, 1)],
+)
+def test_a_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
+    drafter, passes, row, graph, replayed
+):
+    # A serial drafter's first pass is never captured; its two later ones, and a
+    # block drafter's one, are after a captured decode or a prefill.
+    machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    step = BatchView((RequestShape(*row),), graph_rows=graph, produces_output=True)
+
+    def price(mailbox):
+        fields = {"fmt": "fp8", "mailbox": mailbox, **DCP, **drafter}
+        m = Module("attn", "mla_attention", **fields)
+        return StepRooflineBackend(machine, (m,)).price(step).seconds
+
+    saved = replayed * passes * machine.value("device.kernel_floor_s")
+    assert price(0) - price(8) == pytest.approx(saved)
+
+
+@pytest.mark.parametrize(
+    "backend,eager,rows",
+    [("mailbox", False, 128), ("mailbox", True, 0), ("a2a", False, 0)],
+)
+def test_an_mla_module_states_what_its_launches_are_counted_from(
+    monkeypatch, backend, eager, rows
+):
+    config = SimpleNamespace(
+        attn_prefill_chunk_size=16384,
+        kv_cache_block_size=64,
+        dcp_config=SimpleNamespace(comm_backend=backend),
+        enforce_eager=eager,
+    )
+    monkeypatch.setattr("atom.config.get_current_atom_config", lambda: config)
+    # The meta build's own backend: it maps no peer memory, on any card.
+    impl = SimpleNamespace(num_heads=16, v_head_dim=128, rope_is_zero_pad=True)
+    impl.dcp_world_size, impl.dcp_comm_backend, impl.is_sparse_mla = 8, "a2a", True
+    impl.dcp_sparse_prefill_nonps = impl.dcp_sparse_prefill_persistent = False
+    assert _mla_paths(impl) == {
+        "chunk": 16384,
+        "block": 64,
+        "zero_rope": True,
+        "mailbox": rows,
+        "splits_rows": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "dcp,cache,settled,splits",
+    [
+        (4, "fp8", "", True),  # no work plan: several KV splits
+        (4, "bf16", "", True),
+        (1, "fp8", "", False),
+        (4, "fp8", "nonps", False),  # the fp8 kernel, at one split
+        (4, "fp8", "persistent", True),
+        (4, "bf16", "persistent", False),
+        (4, "fp8", "persistent plan_native", False),
+    ],
+)
+def test_a_sparse_prefill_splits_rows_where_atom_reduces_them(
+    monkeypatch, dcp, cache, settled, splits
+):
+    # ATOM's module needs aiter, and aiter a driver.
+    mla = SimpleNamespace(
+        mla_cache_dtype=mla_cache_dtype,
+        sparse_prefill_rows_whole=lambda q, kv: q == kv == torch.bfloat16,
+    )
+    monkeypatch.setitem(sys.modules, "atom.model_ops.attention_mla", mla)
+    impl = SimpleNamespace(is_sparse_mla=True, dcp_world_size=dcp, kv_cache_dtype=cache)
+    for name in ("nonps", "persistent", "plan_native"):
+        setattr(impl, f"dcp_sparse_prefill_{name}", name in settled.split())
+    assert _splits_rows(impl) == splits
 
 
 #: A dense model whose second layer attends a sliding window.

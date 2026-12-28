@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MIT
-"""A budget space's Mooncake Store entry a prefill world (`space.expand`,
-`space.pairs`): each pair holds the entry of its prefill layout's world, or
-none where the space names none there; a key its entry's ``world`` is not, a
+"""A budget space's Mooncake Store entry a prefill world or layout
+(`space.expand`, `space.pairs`): each pair holds the entry of its prefill
+layout, else of its world, or none where the space names neither; a key its
+entry's ``world`` is not, a key naming no generated prefill layout, a
 relative path, and the object outside a budget space are refused by name.
 
 The space is the case's, MiniMax-M3.1-Flash's 12-GPU budget space in
 `scripts/compass/spaces`, on the suite's platform (`budget_space`), its
-entries temporary files at worlds 1, 2 and 4."""
+entries temporary files at worlds 1, 2 and 4 and at prefill layouts."""
 
 import json
 
@@ -44,6 +45,13 @@ def entries(tmp_path, worlds) -> dict:
     return held
 
 
+def entry(tmp_path, layout: str, world: int) -> str:
+    """An entry file stating `world`, for prefill layout `layout`."""
+    path = tmp_path / f"store-{layout}.json"
+    path.write_text(json.dumps({"world": world}))
+    return str(path)
+
+
 def case(tmp_path, store) -> dict:
     """The case's budget space, its ``common.mooncake_store`` `store`,
     expanded."""
@@ -79,6 +87,47 @@ def test_each_pair_holds_its_prefill_world_s_entry_and_none_where_none_is_named(
         assert entry == stores.get(str(world)), prefill
     # No entry at world 8: the pair names none, and its start refuses.
     assert "mooncake_store" not in held["TP8"]
+
+
+def test_each_pair_holds_its_prefill_layout_s_entry_else_its_world_s_else_none(
+    tmp_path,
+):
+    named = {"TP1.PP2": entry(tmp_path, "TP1.PP2", 2), "TP4": entry(tmp_path, "TP4", 4)}
+    stores = entries(tmp_path, (1, 2, 4)) | named
+
+    held = paired(case(tmp_path, stores))
+
+    for prefill, world in WORLDS.items():
+        given = held[prefill].get("mooncake_store")
+        print(f"{held[prefill]['name']}: world {world}, {given}")
+        assert given == named.get(prefill, stores.get(str(world))), prefill
+    # Beside TP1.PP2 and TP4, their worlds' other layouts hold the world's.
+    assert held["TP2"]["mooncake_store"] == stores["2"]
+    assert held["TP1.PP4"]["mooncake_store"] == stores["4"]
+    assert "mooncake_store" not in held["TP8"]
+
+
+def test_a_layout_key_its_entry_s_world_is_not_is_refused_by_name(tmp_path):
+    wrong = entry(tmp_path, "TP4", 2)
+
+    with pytest.raises(ValueError) as refused:
+        case(tmp_path, {"TP4": wrong})
+
+    assert (
+        f"common.mooncake_store.TP4: {wrong} is an entry of world 2, not 4, TP4's "
+        "Store world"
+    ) in str(refused.value)
+
+
+@pytest.mark.parametrize("key", ["TP4.PP4", "TP4.PP1"], ids=["over-a-node", "unnamed"])
+def test_a_key_naming_no_generated_prefill_layout_is_refused_by_name(tmp_path, key):
+    with pytest.raises(ValueError) as refused:
+        case(tmp_path, {key: entry(tmp_path, key, 4)})
+
+    assert (
+        f"common.mooncake_store: {key!r} takes a prefill world, from 1, or a prefill "
+        "layout's name within the budget"
+    ) in str(refused.value)
 
 
 def test_one_path_is_every_pair_s_entry_as_before(tmp_path):

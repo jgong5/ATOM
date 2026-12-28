@@ -3,7 +3,7 @@
 // Copyright (c) 2026 ATOM Project Contributors
 //! gRPC workers through the local worker registration workflow and its tokenizer job:
 //! an ATOM worker's detection, labels, chat template, DP ranks and KV event sources;
-//! vLLM's.
+//! vLLM's. And an SGLang HTTP worker whose metadata cannot be read.
 
 use std::{
     sync::{Arc, Mutex},
@@ -918,4 +918,22 @@ async fn a_vllm_grpc_worker_registers_and_is_not_followed() {
     // And its sources are not asked for. Asked as ATOM's are, the read fails and the step
     // retries it for seconds, after which the worker registers all the same.
     assert!(read_sources(&ctx, &worker).await.is_none());
+}
+
+#[tokio::test]
+async fn an_sglang_worker_whose_server_info_hangs_still_registers() {
+    // Every attempt of the metadata step times out, and the workflow goes on past it.
+    let app = axum::Router::new()
+        .route("/health", axum::routing::get(|| async { "ok" }))
+        .route(
+            "/server_info",
+            axum::routing::get(futures::future::pending::<()>),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+
+    let ctx = context();
+    register(&ctx, json!({ "url": url })).await.unwrap();
+    assert!(ctx.worker_registry.get_by_url(&url).is_some());
 }

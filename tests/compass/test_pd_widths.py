@@ -162,15 +162,41 @@ def test_decode_writes_to_the_prefill_rank_that_served_it_across_two_widths(
 # --- a run at each pair of widths -------------------------------------------
 
 
-@pytest.fixture(
-    scope="module",
-    params=[(form, sides) for form in FORMS for sides in SIDES],
-    ids=lambda x: f"{x[0]}-P{x[1][0]}D{x[1][1]}",
-)
-def runs(request, tmp_path_factory):
+DISPATCH, ROUTER_LP = FORMS
+
+
+def _cases(form):
+    return [pytest.param((form, (p, d)), id=f"{form}-P{p}D{d}") for p, d in SIDES]
+
+
+def _runs(request, tmp_path_factory, *priced):
+    """The widths and the form's two runs at them, priced by `run_pd_dp`'s
+    backend and machine or by `priced`'s."""
     form, sides = request.param
-    root = tmp_path_factory.mktemp(f"pd_widths_{form}_{sides[0]}{sides[1]}")
-    return sides, [run_pd_dp(root / f"seed{s}", s, form, sides) for s in ("1", "2")]
+    root = tmp_path_factory.mktemp(f"{request.fixturename}_{sides[0]}{sides[1]}")
+    return sides, [
+        run_pd_dp(root / f"seed{s}", s, form, sides, *priced) for s in ("1", "2")
+    ]
+
+
+@pytest.fixture(scope="module", params=_cases(DISPATCH))
+def dispatch_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=_cases(ROUTER_LP))
+def router_lp_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory)
+
+
+@pytest.fixture(scope="module", params=_cases(DISPATCH))
+def dispatch_roofline_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory, ROOFLINE, ROOFLINE_MACHINE)
+
+
+@pytest.fixture(scope="module", params=_cases(ROUTER_LP))
+def router_lp_roofline_runs(request, tmp_path_factory):
+    return _runs(request, tmp_path_factory, ROOFLINE, ROOFLINE_MACHINE)
 
 
 def _two_widths_with_a_transfer_per_request(sides, runs, stub=True) -> None:
@@ -214,29 +240,7 @@ def _two_widths_with_a_transfer_per_request(sides, runs, stub=True) -> None:
     )
 
 
-@NEEDS_A_PD_RUN
-@capability("pd_widths")
-def test_two_widths_meet_every_scenario_check_with_a_transfer_per_request(runs):
-    _two_widths_with_a_transfer_per_request(*runs)
-
-
-@pytest.fixture(
-    scope="module",
-    params=[(form, sides) for form in FORMS for sides in SIDES],
-    ids=lambda x: f"{x[0]}-P{x[1][0]}D{x[1][1]}",
-)
-def roofline_runs(request, tmp_path_factory):
-    form, sides = request.param
-    root = tmp_path_factory.mktemp(f"pd_widths_roofline_{form}_{sides[0]}{sides[1]}")
-    return sides, [
-        run_pd_dp(root / f"seed{s}", s, form, sides, ROOFLINE, ROOFLINE_MACHINE)
-        for s in ("1", "2")
-    ]
-
-
-@NEEDS_A_PD_RUN
-@capability("pd_widths", 1)
-def test_two_widths_meet_every_scenario_check_under_the_step_roofline(roofline_runs):
+def _two_widths_under_the_step_roofline(roofline_runs) -> None:
     """The level-0 case's checks but two, as `test_pd_dp`'s roofline case
     leaves them: the hand-computed timelines, which `check_run` computes only
     for a constant step stub, and that the transfers spread over every rank of
@@ -245,3 +249,33 @@ def test_two_widths_meet_every_scenario_check_under_the_step_roofline(roofline_r
     sides, runs = roofline_runs
     print(f"\n{runs[0]['summary']['schedule']['seconds_by_method']}")
     _two_widths_with_a_transfer_per_request(sides, runs, stub=False)
+
+
+@NEEDS_A_PD_RUN
+@capability("pd_widths")
+def test_dispatch_meets_every_scenario_check_with_a_transfer_per_request(dispatch_runs):
+    _two_widths_with_a_transfer_per_request(*dispatch_runs)
+
+
+@NEEDS_A_PD_RUN
+@capability("pd_widths")
+def test_router_lp_meets_every_scenario_check_with_a_transfer_per_request(
+    router_lp_runs,
+):
+    _two_widths_with_a_transfer_per_request(*router_lp_runs)
+
+
+@NEEDS_A_PD_RUN
+@capability("pd_widths", 1)
+def test_dispatch_meets_every_scenario_check_under_the_step_roofline(
+    dispatch_roofline_runs,
+):
+    _two_widths_under_the_step_roofline(dispatch_roofline_runs)
+
+
+@NEEDS_A_PD_RUN
+@capability("pd_widths", 1)
+def test_router_lp_meets_every_scenario_check_under_the_step_roofline(
+    router_lp_roofline_runs,
+):
+    _two_widths_under_the_step_roofline(router_lp_roofline_runs)

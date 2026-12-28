@@ -10,10 +10,12 @@ use std::{
     time::Duration,
 };
 
+/// On a busy host a job can wait longer than the default 250 ms for a thread, so
+/// it may wait the whole preparation deadline.
 fn default_pool() -> PoolConfig {
-    crate::config::RouterConfig::default()
-        .resolved_prepare_pool()
-        .unwrap()
+    let mut config = crate::config::RouterConfig::default();
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
+    config.resolved_prepare_pool().unwrap()
 }
 
 #[test]
@@ -655,11 +657,7 @@ async fn a_regular_server_or_transport_error_releases_the_session_binding() {
         tokio::spawn(async move { axum::serve(listener, engine).await.unwrap() });
         url
     }
-    // Bound but never listening: connects are refused, and the port stays
-    // taken for the whole test, so no engine below can be handed it.
-    let closed_socket = tokio::net::TcpSocket::new_v4().unwrap();
-    closed_socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let closed = format!("http://{}", closed_socket.local_addr().unwrap());
+    let (closed, _held) = crate::routers::test_mocks::closed_worker_url();
     for (bound, next) in [
         (
             engine(http::StatusCode::BAD_REQUEST).await,
@@ -840,18 +838,15 @@ async fn running_preparation_keeps_raw_input_after_cancel_or_timeout() {
             .load("gated-cancel", "m", "gated", || async { Ok(tokenizer) })
             .await
             .unwrap();
-        let mut request =
+        let request =
             InferenceEnvelope::parse("/generate".parse().unwrap(), json_headers(), raw, &app)
                 .await
                 .unwrap();
-        if !cancel {
-            request.prepare_deadline = Instant::now() + Duration::from_millis(200);
-        }
         let routing = IngressRouting::new(&app);
         let worker_handle = handle.clone();
         let task =
             tokio::spawn(async move { request.prepare_routing(&worker_handle, &routing).await });
-        tokio::time::timeout(Duration::from_secs(2), running)
+        tokio::time::timeout(Duration::from_secs(5), running)
             .await
             .unwrap()
             .unwrap();
@@ -859,7 +854,10 @@ async fn running_preparation_keeps_raw_input_after_cancel_or_timeout() {
             task.abort();
             assert!(matches!(task.await, Err(error) if error.is_cancelled()));
         } else {
+            // The paused clock jumps to the job's deadline, which a slow thread start cannot use up.
+            tokio::time::pause();
             let result = task.await.unwrap();
+            tokio::time::resume();
             assert_eq!(result.err().unwrap().code, "prepare_timeout");
         }
         assert_eq!(handle.stats().busy_workers, 1);
@@ -1199,7 +1197,10 @@ async fn tokenize_endpoint_encodes_on_the_prepare_pool() {
     let task = tokio::spawn(async move {
         crate::routers::comm::tokenize::tokenize(&task_context, request).await
     });
-    started_rx.await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .unwrap()
+        .unwrap();
     tokio::task::yield_now().await;
     let _ = progress_tx.send(());
     assert!(watchdog.join().unwrap(), "tokenize encode blocked Tokio");

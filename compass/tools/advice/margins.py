@@ -1,16 +1,21 @@
 # SPDX-License-Identifier: MIT
 """The margins a budget cell's bounds take, measured over simulated points.
 
-    python -m compass.tools.advice.margins [--budget OUT]... \
-        [--backtest FILE --summaries DIR...] --out FILE
+    python -m compass.tools.advice.margins [--budget OUT [LISTED...]]... \
+        [--backtest FILE --summaries DIR... --client VERSION] --out FILE
 
 Each OUT is a budget search `compass advice` made: each of its cells rebuilt
 as `compass advice` builds it, from OUT's expansion and states and the starts
-they name (`__main__._searches`, `size.Cell`), beside its result rows. FILE
-is the sizing backtest's ``backtest.json`` (`size.backtest`), each counted
-point's record beside its row in the summaries the DIRs hold, which states
-its throughput per GPU (``y``) and its TTFT p90; such a point meets the SLO
-as the backtest calls a point stable, TTFT p90 at most `size.STABLE_TTFT_S`.
+they name (`__main__._searches`, `size.Cell`), beside its result rows. Each
+LISTED beside it is a search of listed P/D points of the same space, each
+read as a point of OUT's cell at its concurrency: its pair the one whose
+instances its candidate's are, its counts its own (`_listed`). A budget or
+listed point's client is the aiperf version its run's export states
+(`results.client`). FILE is the sizing backtest's ``backtest.json``
+(`size.backtest`), each counted point's record beside its row in the
+summaries the DIRs hold, which states its throughput per GPU (``y``) and its
+TTFT p90, and no client: VERSION names it. Such a point meets the SLO as the
+backtest calls a point stable, TTFT p90 at most `size.STABLE_TTFT_S`.
 
 Each point is printed with its deployment, its GPUs, its binding check and
 ratio, its SLO mark, and its simulated throughput per GPU over its estimate
@@ -27,8 +32,11 @@ the others, each with its point, output and concurrency:
 - the closed-loop margin: the worst simulated over B1 less 1 among the
   points at `bounds.BOUNDED_FROM` and up, below which neither bound skips.
 
-Each is 0 at least. FILE, the ``--out``, gets the points and the margins as
-JSON. It sets no margin.
+Each is 0 at least, and each holds for the client its points ran: points of
+two clients, or of one and of none stated, are refused by name, since a
+margin measures one client's traffic against the replay's lanes. FILE, the
+``--out``, gets the points and the margins, each with its client, as JSON.
+It sets no margin.
 """
 
 import argparse
@@ -51,18 +59,24 @@ SAID = {
 }
 
 
-def budget(out: Path) -> list[dict]:
+def budget(out: Path, listed=()) -> list[dict]:
     """Each point a cell of the budget search in `out` planned, in its
-    results' order: its estimate from its cell rebuilt as `compass advice`
-    builds it, beside its result row."""
+    results' order, then each point of each listed search in `listed`, read
+    as a point of `out`'s cells (`_listed`): its estimate from its cell
+    rebuilt as `compass advice` builds it, beside its result row, and its
+    client (`results.client`)."""
     expansion = json.loads((out / advice.CANDIDATES).read_text())
     if "budget" not in expansion:
         raise ValueError(f"{out}: a search of a space with no budget")
     found = json.loads((out / STATES).read_text())
-    rows = json.loads((out / results.RESULTS).read_text())["rows"]
+    rows = [
+        (at, r)
+        for at in (out, *listed)
+        for r in json.loads((at / results.RESULTS).read_text())["rows"]
+    ]
     searches = advice._searches(expansion, found, advice._lanes(expansion))
     candidates = {c["name"]: c for c in expansion["candidates"]}
-    keys = {}
+    keys, cells = {}, {}
     for c in expansion["workload"]["concurrency"]:
         held = {}
         for point, search, _ in searches.values():
@@ -76,15 +90,18 @@ def budget(out: Path) -> list[dict]:
             held[point["candidate"]] = search
         if held:
             sides = {pair: candidates[pair]["values"] for pair in held}
-            cell = size.Cell(held, sides, expansion["budget"])
-            keys |= {cell.named(k): (cell, k) for k in cell.placed}
+            cell = cells[c] = size.Cell(held, sides, expansion["budget"])
+            keys |= {(out, cell.named(k)): (cell, k) for k in cell.placed}
+    instances = {pair: c["instances"] for pair, c in candidates.items()}
+    for at in listed:
+        keys |= {(at, p): k for p, k in _listed(at, cells, instances).items()}
     reported = []
-    for row in (r for r in rows if r["point"] in keys):
-        cell, key = keys[row["point"]]
+    for at, row in ((at, r) for at, r in rows if (at, r["point"]) in keys):
+        cell, key = keys[at, row["point"]]
         (x, y), sides, judged = key[1], cell.sides[key[0]], cell.row(key)
         one = {
             "point": row["point"],
-            "output": str(out),
+            "output": str(at),
             "concurrency": cell.concurrency,
             "deployment": f"{x}P{y}D P {sides['prefill']} + D {sides['decode']}",
             "gpus": judged.gpus,
@@ -93,6 +110,7 @@ def budget(out: Path) -> list[dict]:
             "met": bool(row["slo_met"]) and not row["refusal"],
             "slo_mark": row["slo_mark"],
             "refusal": row["refusal"],
+            "client": results.client(row),
         }
         loop = bounds.closed_loop(cell.lanes, judged.gpus)
         reported.append(
@@ -101,9 +119,40 @@ def budget(out: Path) -> list[dict]:
     return reported
 
 
-def backtest(path: Path, dirs: list) -> list[dict]:
+def _listed(at: Path, cells: dict, instances: dict) -> dict:
+    """Each point of the listed search in `at` by name, as a deployment of a
+    budget search's cell in `cells` at its concurrency, and its key there:
+    its pair the one whose `instances` its candidate's are, its counts its
+    own. A candidate no pair's instances are, or a point no cell places, is
+    refused by name."""
+    expansion = json.loads((at / advice.CANDIDATES).read_text())
+    pairs = {}
+    for c in expansion["candidates"]:
+        same = [pair for pair, held in instances.items() if held == c["instances"]]
+        if len(same) != 1:
+            raise ValueError(
+                f"{at}: candidate {c['name']}'s instances are {len(same)} pairs' of"
+                " the budget search; a listed point is one pair's"
+            )
+        pairs[c["name"]] = same[0]
+    held = {}
+    for point in expansion["points"]:
+        counts, cell = point["counts"] or {}, cells.get(point["concurrency"])
+        key = pairs[point["candidate"]], (counts.get("prefill"), counts.get("decode"))
+        if not cell or key not in cell.placed:
+            raise ValueError(
+                f"{at}: point {point['name']}, pair {key[0]} at counts {key[1]}, is"
+                f" no deployment the budget search's cell at c = {point['concurrency']}"
+                " places"
+            )
+        held[point["name"]] = cell, key
+    return held
+
+
+def backtest(path: Path, dirs: list, client: str) -> list[dict]:
     """Each point of the backtest's record `path`, in its order, beside its
-    row in the summaries `dirs` hold."""
+    row in the summaries `dirs` hold, its client `client`, which they do not
+    state."""
     summaries = {}
     for summary in sorted(f for d in map(Path, dirs) for f in d.glob("*.jsonl")):
         for line in summary.read_text().splitlines():
@@ -129,6 +178,7 @@ def backtest(path: Path, dirs: list) -> list[dict]:
             "met": not missed,
             "slo_mark": "; ".join(missed) or "met",
             "refusal": entry.get("refused"),
+            "client": client,
         }
         if one["refusal"]:
             reported.append(_rated(one, None, None, None))
@@ -164,15 +214,29 @@ def margins(points: list, stability: float) -> dict:
     """The stability, the estimate's and the closed-loop margins over
     `points`, those with a throughput and no refusal, the last two over those
     at `bounds.BOUNDED_FROM` and up, by name, s the larger of the stability
-    margin and `stability`."""
+    margin and `stability`; each with the client its points ran. Points of
+    two clients, none stated counting as one, are refused, naming a point of
+    each."""
     counted = [p for p in points if p["throughput"] is not None and not p["refusal"]]
-    held = {"stability": _worst([p for p in counted if p["met"]], "ratio")}
+    ran = {p["client"]: p for p in counted}
+    if len(ran) > 1:
+        named = ", ".join(
+            f"{_client(c)} ({p['point']}, {p['output']})" for c, p in ran.items()
+        )
+        raise ValueError(f"points of two clients, {named}: a margin is one client's")
+    client = {"client": next(iter(ran), None)}
+    held = {"stability": _worst([p for p in counted if p["met"]], "ratio") | client}
     s = max(held["stability"]["value"], stability)
     bounded = [p for p in counted if p["concurrency"] >= bounds.BOUNDED_FROM]
     within = [p for p in bounded if p["ratio"] <= 1 + s]
-    held["estimate"] = _worst(within, "over_estimate") | {"s": s}
-    held["closed-loop"] = _worst(bounded, "over_closed_loop")
+    held["estimate"] = _worst(within, "over_estimate") | {"s": s} | client
+    held["closed-loop"] = _worst(bounded, "over_closed_loop") | client
     return held
+
+
+def _client(client: str | None) -> str:
+    """A client as a line names it."""
+    return f"aiperf {client}" if client else "no aiperf version stated"
 
 
 def _worst(points: list, ratio: str) -> dict:
@@ -191,8 +255,8 @@ def lines(points: list, held: dict) -> list[str]:
     """Each point of `points` and each margin of `held` as a line."""
     said = []
     for p in points:
-        head = f"{p['point']} ({p['output']}), c{p['concurrency']}: {p['deployment']}"
-        head += f", {p['gpus']} GPUs"
+        head = f"{p['point']} ({p['output']}), c{p['concurrency']}, "
+        head += f"{_client(p['client'])}: {p['deployment']}, {p['gpus']} GPUs"
         if p["binds"]:
             head += f"; {p['binds']} {p['ratio']:.2f}"
         if p["throughput"] is not None:
@@ -205,6 +269,7 @@ def lines(points: list, held: dict) -> list[str]:
         if p["refusal"]:
             head += f"; in no margin: {p['refusal']}"
         said.append(head)
+    said.append(f"the margins, over points of {_client(held['stability']['client'])}:")
     for name, m in held.items():
         called, what = SAID[name]
         line = f"{called} {m['value']:.3f}: {what.format(bounds.BOUNDED_FROM)}"
@@ -225,10 +290,11 @@ def main(argv: list[str]) -> None:
     parser.add_argument(
         "--budget",
         type=Path,
+        nargs="+",
         action="append",
         default=[],
-        metavar="OUT",
-        help="a budget search's directory",
+        metavar=("OUT", "LISTED"),
+        help="a budget search's directory, then listed searches beside it",
     )
     parser.add_argument(
         "--backtest", type=Path, metavar="FILE", help="the backtest's backtest.json"
@@ -236,15 +302,22 @@ def main(argv: list[str]) -> None:
     parser.add_argument(
         "--summaries", nargs="+", default=[], metavar="DIR", help="its summaries"
     )
+    parser.add_argument(
+        "--client", metavar="VERSION", help="the aiperf version its points ran"
+    )
     parser.add_argument("--out", type=Path, required=True, help="the JSON written")
     args = parser.parse_args(argv)
-    if bool(args.backtest) != bool(args.summaries):
-        raise ValueError("--backtest and --summaries: each needs the other")
+    if len({bool(args.backtest), bool(args.summaries), bool(args.client)}) > 1:
+        raise ValueError("--backtest, --summaries and --client: each needs the others")
     if not args.budget and not args.backtest:
         raise ValueError("no --budget and no --backtest: no point to read")
-    points = [p for out in args.budget for p in budget(out.resolve())]
+    points = [
+        p
+        for out, *listed in args.budget
+        for p in budget(out.resolve(), [at.resolve() for at in listed])
+    ]
     if args.backtest:
-        points += backtest(args.backtest.resolve(), args.summaries)
+        points += backtest(args.backtest.resolve(), args.summaries, args.client)
     held = margins(points, bounds.MARGINS["stability"].value)
     print("\n".join(lines(points, held)))
     text = json.dumps({"points": points, "margins": held}, indent=1)

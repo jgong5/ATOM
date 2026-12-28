@@ -722,7 +722,7 @@ class _AtomRunner(_Runner):
 
 
 def _atom_runner(monkeypatch):
-    """`_AtomRunner` in place of ATOM's, whose module imports need a driver."""
+    """`_AtomRunner` for ATOM's, whose import needs a driver or a declared arch."""
     engine = SimpleNamespace(ModelRunner=_AtomRunner, RapidServeModelRunner=None)
     monkeypatch.setitem(sys.modules, "atom.model_engine.model_runner", engine)
     monkeypatch.setattr(_AtomRunner, "built", [])
