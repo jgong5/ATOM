@@ -385,7 +385,8 @@ class Module:
     `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
-    decode and, unless `whole`, over a cached prefix.
+    decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
+    request it runs on at most, 0 for all.
     """
 
     name: str
@@ -425,6 +426,7 @@ class Module:
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
+    most: int = 0
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
