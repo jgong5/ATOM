@@ -53,10 +53,10 @@ returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
 after another and beside its steps, and finds a request once that has taken the
-term's `block_hash` price, which holds for the block size of the entry's `key`; the
-hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
-of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
-engine LP's idle point.
+term's `block_hash` price, which holds for the block size of the entry's `key`; an abort
+or a refusal behind that prompt waits for it too. The hash's wait for the interpreter
+lock (GIL) the steps hold is not modelled. An empty input queue is an engine LP's idle
+point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -129,9 +129,6 @@ run: <error>`, such as `engine ended the run: ValueError: prompt_logprobs: ...`.
 rank's own error reads `engine member TP rank 1 ended the run: ...`, and the first error
 stands. The authority's last error holds the same text, and the server's log the
 traceback. A server that ends without an error leaves `<LP> closed its connection`.
-
-A request vLLM refuses on an engine core's input thread gets vLLM's error reply, but at the
-end of a running step, where a real engine core sends it at once.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
