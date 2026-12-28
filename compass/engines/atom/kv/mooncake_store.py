@@ -1572,7 +1572,7 @@ class StoreShell:
                 if not held:
                     self._stage_pending.pop(note.seq, None)
         self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
-        self._decide_and_forget(now)
+        StoreShell._decide_and_forget(self, now)
         done = self._stage.done()
         if self.__dict__.get("_past_get"):
             done = self._replied(done, lambda copy: copy.extra)
@@ -2094,7 +2094,7 @@ class StoreShell:
         nothing held back; it decided no step."""
         if self.__dict__.get("_inert") or self.__dict__.get("_stage") is None:
             return  # a later stage's, or no stage stream: no poll is passed
-        self._decide_and_forget(t)
+        StoreShell._decide_and_forget(self, t)
         self._held = None
 
     def offload_statistics(self) -> dict:
