@@ -561,7 +561,6 @@ def _price_tokenizer(run: dict, tok) -> None:
     Its ``encode`` stays its own: SGLang splits no long prompt of a tokenizer
     whose ``encode`` is replaced."""
     from compass.core import loop
-    from compass.engines import refuse_environment
     from compass.pricing.step.tokenizer import served
 
     term = served(run, _tokenizer_term(run), tok)
@@ -950,7 +949,6 @@ def _kv_class(orig, transfer_backend, class_type):
 
 def _frontend(run: dict):
     from compass.core import loop
-    from compass.engines import refuse_environment
     from compass.core.carriers import tracestate_stamp
     from compass.core.clock.channels import FRONTEND
 
