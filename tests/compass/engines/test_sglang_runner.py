@@ -16,6 +16,7 @@ absent.
 """
 
 import contextlib
+import copy
 import dataclasses
 import importlib.util
 import json
@@ -490,7 +491,15 @@ def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
 def test_a_server_on_mi455_b0_serves_a_request_from_its_assumed_readings(tmp_path):
     pytest.importorskip("sglang")
     held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
-    stated = {"on_refusal": "abort", "memory_readings": [held]}
+    machine = copy.deepcopy(MI455)
+    # Triton multiplies in fp32 there, at a rate the machine file does not state.
+    compute = machine["device"]["compute"]
+    compute["fp32_flops"] = compute["bf16_flops"] / 2
+    compute["derate"]["fp32"] = compute["derate"]["bf16"]
+    origins = machine["provenance"]["origins"]
+    for key in ("fp32_flops", "derate.fp32"):
+        origins[f"device.compute.{key}"] = {"origin": "assumed"}
+    stated = {"on_refusal": "abort", "memory_readings": [held], "machine": machine}
     _run_file(tmp_path, "mi455-b0", **stated)
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
@@ -1121,8 +1130,8 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     monkeypatch.setattr(torch.cuda, "synchronize", mock.Mock())
     # As SGLang's paged allocator warms up the GPU on ROCm.
     build = r.kv_cache_configurator._build_token_to_kv_pool_allocator
-    build.side_effect = lambda **_: (
-        torch.cuda.is_available() and torch.cuda.synchronize()
+    build.side_effect = (
+        lambda **_: torch.cuda.is_available() and torch.cuda.synchronize()
     )
     r.alloc_memory_pool()
     torch.cuda.synchronize.assert_not_called()

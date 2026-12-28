@@ -176,8 +176,22 @@ class Worker(WorkerBase):
                 + ", ".join(unmatched)
                 + "; the vLLM worker refuses the run"
             )
-        if gfx1250:
-            self._refuse_attention_without_a_kernel(modules)
+        for m in (m for m in modules if gfx1250 and m.kind == "attention"):
+            # ROCM_ATTN's native decode traps there, and aiter's paged one is not built.
+            # Other kernels decode the layers that fail these tests. A block size nobody
+            # gave becomes ROCM_ATTN's 16 after the load.
+            layer = self.model.get_submodule(m.name)
+            name, (heads, kv_heads, size) = layer.get_attn_backend().get_name(), m.dims
+            cache = self.vllm_config.cache_config
+            block = cache.block_size if cache.user_specified_block_size else 16
+            native = size in (64, 128) and heads // kv_heads <= 16 and block in (16, 32)
+            native &= self.model_config.dtype in (torch.half, torch.bfloat16)
+            paged = {"ROCM_ATTN": native, "FLASH_ATTN": size >= 64}.get(name)
+            if paged and not layer.has_sink:
+                raise ValueError(
+                    f"attention backend {name}: its decode has no kernel on a gfx1250; "
+                    "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"
+                )
         hidden = self.model_config.hf_text_config.hidden_size
         cc = self.vllm_config.compilation_config
         compiled = has_compiled_submodule(self.model)
@@ -213,26 +227,6 @@ class Worker(WorkerBase):
             self.token = next(
                 i for i in ids if decode([i], skip_special_tokens=True).strip()
             )
-
-    def _refuse_attention_without_a_kernel(self, modules) -> None:
-        # On a gfx1250 ROCM_ATTN's native decode traps and aiter's paged one is not
-        # built. vLLM decodes by another kernel the layers that fail the tests here.
-        for m in (m for m in modules if m.kind == "attention"):
-            layer = self.model.get_submodule(m.name)
-            name = layer.get_attn_backend().get_name()
-            heads, kv_heads, size = m.dims
-            native = (
-                self.model_config.dtype in (torch.half, torch.bfloat16)
-                and size in (64, 128)
-                and heads // kv_heads <= 16
-                and self.vllm_config.cache_config.block_size in (16, 32)
-            )
-            paged = {"ROCM_ATTN": native, "FLASH_ATTN": size >= 64}.get(name)
-            if paged and not layer.has_sink:
-                raise ValueError(
-                    f"attention backend {name}: its decode has no kernel on a gfx1250; "
-                    "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"
-                )
 
     def get_model(self):
         return self.model

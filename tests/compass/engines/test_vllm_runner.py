@@ -308,7 +308,7 @@ def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
 
 @pytest.mark.parametrize(
     "name, tokens, entry",
-    [("mi455-a0", 1_800_128, "tp1_pd"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
+    [("mi455-a0", 1_800_128, "tp1_pd"), ("mi455-b0", 2_764_800, "tp1_mi455-b0")],
 )
 def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
     pytest.importorskip("vllm")
@@ -364,7 +364,7 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
     runner, monkeypatch, backend, attrs, refused
 ):
     layer = _layer().self_attn.attn
-    given = {"has_sink": False, "block": 16, "dtype": torch.bfloat16} | attrs
+    given = {"has_sink": False, "block": None, "dtype": torch.bfloat16} | attrs
     layer.__dict__.update(given, get_attn_backend=lambda: NS(get_name=lambda: backend))
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     model = lambda vllm_config: nn.Sequential(layer)
@@ -374,7 +374,11 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
     worker = runner.Worker()
     worker.vllm_config = config = _engine("NONE")
     config.compilation_config.__dict__.update(mode=0, backend="eager")
-    config.cache_config = NS(block_size=given["block"])
+    # vLLM's own 64 until the engine has loaded the model.
+    block = given["block"]
+    config.cache_config = NS(
+        block_size=block or 64, user_specified_block_size=block is not None
+    )
     worker.model_config = config.model_config
     text = NS(hidden_size=8)
     worker.model_config.__dict__.update(dtype=given["dtype"], hf_text_config=text)

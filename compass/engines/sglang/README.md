@@ -109,7 +109,7 @@ measure with the environment the run stands for, and SGLang's own variables as i
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
 `compass/engines/vllm/README.md` describes. Its `tp1_mi455-b0.json` is for a run file on the machine of
 `tests/compass/machines/mi455-b0.json`, where no engine has started: MI308X's readings, `assumed`,
-for a server with `--attention-backend triton`.
+for `--attention-backend triton` and a machine file that states its fp32 rate too.
 
 ## The simulated serve
 
@@ -127,8 +127,8 @@ attention, speculative decoding, `SGLANG_RUST_SERVER`, `--grpc-port` or `SGLANG_
 `--enable-unified-cache-external-linker`, `--disaggregation-decode-enable-offload-kvcache`
 or `--disaggregation-decode-retraction-backup host_pool`), the attention backend
 `fa3`, whose package SGLang's ROCm image lacks, and prefills of Sarvam's MLA models on the
-attention backend `aiter`, which has no kernel for them, and on a gfx1250 card `aiter`,
-the default there, for any other model than an MLA one, and runs only with the run file's
+attention backend `aiter`, which has no kernel for them, and any but
+an MLA model on a gfx1250 with `aiter`, the default, and runs only with the run file's
 `on_refusal` `abort`. The scheduler builds `runner.Worker` in
 place of SGLang's worker. Its model runner builds the model on the meta device
 and reads no weight. It sizes the KV pool by SGLang's own arithmetic over its
