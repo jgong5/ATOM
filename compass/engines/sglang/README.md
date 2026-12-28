@@ -49,10 +49,12 @@ its traceback; SGLang alone would log it and serve on without the hooks.
 
 A run can also refuse midway, such as where a prefill has no price. The process
 that refuses tells the clock why before SGLang kills its server, and every other
-process of the run, the authority and the traffic client among them, ends on
+process of the run, the traffic client among them, ends on
 `ClockAbort: <LP> ended the run: <error>`, such as `scheduler-D ended the run:
-RuntimeError: ...`. The refused server's log has the traceback. A server that ends
-without an error leaves `<LP> closed its connection`.
+RuntimeError: ...`. The authority's last message is `the run ended before its
+finish: <LP> ended the run: <error>`. A TP rank past the first is named after its
+scheduler, `scheduler-D member TP rank 1`. The refused server's log has the
+traceback. A server that ends without an error leaves `<LP> closed its connection`.
 
 A DP run dispatches by the run file's `load_balance_method`: `round_robin`,
 SGLang's default except on a prefill server, or `total_requests` or
@@ -104,7 +106,8 @@ measure with the environment the run stands for, and SGLang's own variables as i
 
 `scripts/compass/acceptance/mvp_sglang/` holds the readings `mvp.sh sglang` serves with, of
 Qwen3-8B at 262144 tokens on one MI308X a rank, with the `config.json` that
-`compass/engines/vllm/README.md` describes.
+`compass/engines/vllm/README.md` describes. Its `tp1_mi455-b0.json` is for a run file on the machine of
+`tests/compass/machines/mi455-b0.json`, where no engine has started: MI308X's readings, `assumed`.
 
 ## The simulated serve
 
@@ -142,6 +145,7 @@ nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
+A plain attention's KV write is a launch too, but part of a Qwen3 decode's plain RoPE kernel.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
 on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and

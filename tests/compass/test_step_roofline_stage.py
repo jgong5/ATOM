@@ -157,6 +157,7 @@ def by_hand(stage):
         elementwise(rows * d),  # q_norm, at its head's width
         elementwise(rows * d),  # k_norm
         elementwise(rows * d),  # rotary_emb, over its rotary_dim
+        elementwise(rows * 2 * kv * d),  # the write of K and V, its own kernel
         attention([1] * rows, [600 + i for i in range(rows)], heads, d, kv),
         elementwise(rows * inter, reads=2),  # SiluAndMul
     ]

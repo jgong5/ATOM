@@ -175,7 +175,7 @@ class MemoryReadings:
                 f"{source} holds {sorted(fields)}, not one rank's readings",
                 f"a member states exactly {', '.join(ENTRY_FIELDS)}, and "
                 f"{ASSUMED} or {PAGE_BOUND} where they are; take the entry again "
-                "with compass measure memory",
+                "with a measuring start of this engine",
             )
         assumed = member.get(ASSUMED)
         if ASSUMED in fields and not (isinstance(assumed, str) and assumed.strip()):
@@ -211,7 +211,7 @@ class MemoryReadings:
         if self.assumed:
             method = Method.DECLARED
             note = (
-                f"{self.assumed}; a compass measure memory start on this "
+                f"{self.assumed}; a measuring start of this engine on this "
                 "platform replaces it"
             )
         return Term(

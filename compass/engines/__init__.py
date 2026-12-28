@@ -81,6 +81,14 @@ FORMATS = {
     "torch.float8_e4m3fnuz": "fp8",
 }
 DESCEND, NOTHING = object(), object()
+#: Each attention that norms Q and K with one `qk_norm` -> its launches on an AMD GPU:
+#: 2, one for each, or 1 over both joined.
+QK_NORMS = {
+    "sglang.srt.models.llama4.Llama4Attention": 1,
+    "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": 2,
+    "vllm.model_executor.models.llama4.Llama4Attention": 2,
+    "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": 2,
+}
 
 
 @dataclass(frozen=True)
@@ -105,7 +113,7 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     roofline prices, in visiting order.
 
     It matches `types` by the qualified names of the classes and their bases,
-    never a model class, so it imports no engine module: a dense decoder's
+    a model's own only in `QK_NORMS`, so it imports no engine module: a dense decoder's
     embedding, linears, norms, rotary embedding, attention, gated activation
     and LM head. ``attention(layer)`` reads an attention layer's head counts
     and head size, its KV cache's torch dtype and, where it is not `attention`,
@@ -120,11 +128,11 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
 
     def visit(module, name, parent):
         m = _classify(module, name, parent, types, attention)
-        if isinstance(m, Module):
+        if isinstance(m, (Module, list)):
             layer = LAYER.search(name)
-            found.append(
-                dataclasses.replace(m, layer=int(layer.group(1)) if layer else -1)
-            )
+            layer = int(layer.group(1)) if layer else -1
+            launches = m if isinstance(m, list) else [m]
+            found.extend(dataclasses.replace(n, layer=layer) for n in launches)
         elif m is DESCEND:
             for child, sub in module.named_children():
                 visit(sub, f"{name}.{child}" if name else child, module)
@@ -148,7 +156,7 @@ def _fmt(dtype) -> str | None:
 
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
-    """`module`'s `Module`, `NOTHING`, `DESCEND`, or None if unclassified."""
+    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified."""
     from compass.cost.work import Module
 
     weight = getattr(module, "weight", None)
@@ -165,12 +173,23 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         return Module(name, "gemm", tuple(weight.shape), fmt, ranks)
     if _is(module, *types.norms):
         width = weight.shape[0]
-        if module is getattr(parent, "q_norm", None):
-            heads = getattr(parent, "num_heads", None)
-        elif module is getattr(parent, "k_norm", None):
-            heads = getattr(parent, "num_kv_heads", None)
+        # Some attentions state the whole model's `num_heads` beside the rank's own.
+        last = name.rpartition(".")[2]
+        if last in ("q_norm", "q_layernorm", "query_layernorm"):
+            counts = "num_local_q_heads", "num_local_heads", "num_heads"
+        elif last in ("k_norm", "k_layernorm", "key_layernorm"):
+            counts = "num_local_kv_heads", "num_kv_heads"
+        elif last == "qk_norm":
+            launches = next((n for c, n in QK_NORMS.items() if _is(parent, c)), None)
+            q, k = (
+                getattr(parent, c, 0) * width for c in ("num_heads", "num_kv_heads")
+            )
+            # A module each, not `kernels`, which a compiled serve sets to 1.
+            widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
+            return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
             return Module(name, "norm", (width,))
+        heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)
         full = heads and heads * head

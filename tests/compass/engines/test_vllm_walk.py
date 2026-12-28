@@ -85,6 +85,7 @@ def _layer() -> nn.Module:
         head_size=HEAD_DIM,
         kv_cache_torch_dtype=torch.bfloat16,
         sliding_window=None,
+        kv_sharing_target_layer_name=None,
     )
     attn.q_norm = _with(RMSNorm, HEAD_DIM)
     attn.k_norm = _with(RMSNorm, HEAD_DIM)
@@ -120,6 +121,13 @@ def _expected_layer(i: int) -> list[Module]:
         Module(
             p + "self_attn.attn",
             "attention",
+            (HEADS, KV_HEADS, HEAD_DIM),
+            "bf16",
+            layer=i,
+        ),
+        Module(
+            p + "self_attn.attn.kv_write",
+            "kv_write",
             (HEADS, KV_HEADS, HEAD_DIM),
             "bf16",
             layer=i,
@@ -167,6 +175,50 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     assert before.pop("roofline.rotary") == pytest.approx(floor)
     assert after.pop("roofline.rotary") == pytest.approx(kernels * floor)
     assert after == before
+
+
+@pytest.mark.parametrize("eager, launches", [(False, 2), (True, 7)])
+def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, launches):
+    MiniCPM3Attention = _cls("vllm.model_executor.models.minicpm3.MiniCPM3Attention")
+    tree = _qwen3_8b()
+
+    def terms():
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    before = terms()
+    floor = MACHINE.value("device.kernel_floor_s")
+    assert before["roofline.kv_write"] >= 2 * floor
+    for layer in tree.model.layers:
+        layer.self_attn.__class__ = MiniCPM3Attention
+    after = terms()
+    assert after.pop("roofline.launch") == pytest.approx(2 * launches * floor)
+    assert after == before
+
+
+@pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
+@pytest.mark.parametrize("eager", [False, True])
+def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eager):
+    def terms(attention, *norms):
+        attn = _with(attention, head_dim=128, num_heads=16, num_kv_heads=4)
+        for name in norms:
+            setattr(attn, name, _with(RMSNorm, 128))
+        d = Deployment(machine=MACHINE, modules=walk.walk(attn), eager=eager)
+        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    shared = _cls(f"vllm.model_executor.models.{model}Attention")
+    two = terms(Qwen3Attention, "q_norm", "k_norm")
+    assert terms(shared, "qk_norm") == two
+    assert two["roofline.norm"] >= 2 * MACHINE.value("device.kernel_floor_s")
+
+
+def test_a_layer_that_shares_anothers_cache_writes_none():
+    tree = _qwen3_8b()
+    tree.model.layers[1].self_attn.attn.kv_sharing_target_layer_name = "layers.0"
+    writes = [m.layer for m in walk.walk(tree) if m.kind == "kv_write"]
+    assert writes == [0]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -285,7 +337,7 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
         roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens, {})
     )
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
-    assert prefill.keys() == {f"roofline.{k}" for k in kinds}
+    assert prefill.keys() == {f"roofline.{k}" for k in (*kinds, "kv_write")}
     assert all(s > 0 for s in prefill.values())
     # A decode's attention reads the context the projection carried over.
     near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens, {}))
@@ -370,8 +422,9 @@ def test_the_step_roofline_prices_a_step_at_its_graph():
         eager, all_eager = terms(real)
         assert padded == terms(full)[0]
         assert all(p > e for p, e in zip(padded, eager))
-        # Attention runs over the real rows, and vLLM's LM head on those it samples.
-        for kind in ("roofline.attention", "roofline.lm_head"):
+        # Attention and the cache write run over the real rows, and vLLM's LM head on
+        # those it samples.
+        for kind in ("roofline.attention", "roofline.kv_write", "roofline.lm_head"):
             assert all_padded[kind] == all_eager[kind]
 
 

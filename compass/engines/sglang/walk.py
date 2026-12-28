@@ -8,7 +8,7 @@ SGLang's layer types, so it imports no SGLang module."""
 import dataclasses
 
 from compass import engines
-from compass.cost.work import TRITON_PREFIX_TOKENS, Module
+from compass.cost.work import ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
 
 LAYERS = "sglang.srt.layers."
 TYPES = engines.LayerTypes(
@@ -48,6 +48,17 @@ REDUCE_HEADS = {
 }
 
 
+def _fused_write(layer, kv_dtype) -> tuple[float, float]:
+    """A `layer`'s `Module.write`: a Qwen3 decode's, by its `use_fused_qk_norm_rope`, which
+    is off on a host with no card."""
+    if not engines._is(layer, "sglang.srt.models.qwen3.Qwen3Attention"):
+        return 0, 0
+    rope, size = type(layer.rotary_emb).__name__, layer.attn.head_dim
+    fused = rope == "RotaryEmbedding" and size in (64, 128, 256, 512)
+    moved = 2 + ELEMENT_BYTES.get(engines._fmt(kv_dtype), 0)
+    return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
+
+
 def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
@@ -55,6 +66,20 @@ def compiled(modules, rows) -> list[Module]:
     it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
     most = 3 if rows > 2 else 2
     return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+
+
+def _launches(m, joined) -> tuple[int, int, int]:
+    """`Module.launches`; `joined`: the rotary embedding's kernel joins and writes too."""
+    fp8, dense = m.fmt == "fp8", m.act == "fp8"
+    # The joins, the write and its cast; the casts of the new latents' parts and the write.
+    latent, write = 3 + fp8, 1 + 2 * fp8
+    decode = (0 if joined else latent) + (m.backends[1] == "aiter")  # its reduction
+    if len(m.dims) == 4 or m.backends[0] == "unified":
+        return decode, latent, latent
+    if m.backends[0] == "aiter":  # K's join, three casts, a reduction, a prefix's fetch
+        return decode, write + 1 + 4 * dense, 2 * write + 1 + 4 * dense
+    fresh = write + 2 + 3 * dense  # K's two parts are copied one by one
+    return decode, fresh, fresh if dense else latent
 
 
 def walk(
@@ -97,8 +122,15 @@ def walk(
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
-        if m.kind == "latent_attention" or gfx1250 and m.kind == "attention":
+        if m.kind in ("rotary", "attention"):
+            layer = tree.get_submodule(m.name.rpartition(".")[0])
+            m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
+        if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
+        if m.kind == "attention":  # its kernels cast Q to the cache's format
+            write = f"{m.name}.kv_write"
+            found.append(dataclasses.replace(m, name=write, kind="kv_write"))
+            m = dataclasses.replace(m, act=m.fmt)
         if m.kind == "latent_attention":
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
             # table, and in bf16 where that has none.
@@ -108,11 +140,22 @@ def walk(
                 m = dataclasses.replace(m, act="fp8")
             elif gfx95 and backends[0] == "aiter" and padded:
                 m = dataclasses.replace(m, act="fp8", dims=(*m.dims, *padded))
+            joined = mha and (gfx1250 or gfx95 and backends[1] == "aiter")
+            m = dataclasses.replace(m, launches=_launches(m, joined))
         elif mha and (dense or backends[0] == "aiter") and m.name.endswith("kv_b_proj"):
             # Either projects the context it reads from the cache. The model's own product
             # over the new tokens, which aiter then drops, is not priced.
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
+        if m.name.endswith("kv_b_proj"):
+            # Two products in latent space. Else fp8 quantizes its input first, the new
+            # tokens' in their norm at a block scale (SGLang misses `weight_scale_inv`).
+            up = tree.get_submodule(m.name)
+            scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
+            block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
+            own = not mha or backends[0] == "unified" or m.fmt == "fp8" and not block
+            again = not m.whole or m.fmt == "fp8" and not (dense and block)
+            m = dataclasses.replace(m, launches=(1, own, again))
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found

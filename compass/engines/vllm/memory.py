@@ -3,7 +3,8 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """A vLLM rank's memory readings: the key they are matched by, the split of
 vLLM's memory profile into them, and the rank's member off the run file. It
-imports vLLM only in `environment`: each other function takes vLLM's own objects."""
+imports vLLM only in `environment` and `_moved`: each other function takes vLLM's
+own objects."""
 
 import dataclasses
 import json
@@ -171,6 +172,11 @@ def _moved(config, listed, path=""):
         value = getattr(value, "initial", value)
         if name in listed or not (field.init or name == UNTIED):
             continue
+        if value and name == "parallel_config.disable_custom_all_reduce":
+            from vllm.platforms import current_platform
+
+            # vLLM sets it itself on a platform without custom all-reduce.
+            value = current_platform.use_custom_allreduce()
         declared = type(config).__pydantic_fields__[field.name]
         default = declared.get_default(call_default_factory=True)
         # Every start has a model_config, though vLLM declares its default None.

@@ -117,7 +117,7 @@ def test_one_fp4_linear_by_hand(spec):
 CACHE_BUILD = BUILD.replace(
     'kv_cache_dtype="fp8", **dpa)',
     "kv_cache_dtype=sys.argv[3], attn_prefill_chunk_size=int(sys.argv[4]), **dpa)",
-).replace("m.fused, m.layer]", "m.kv, m.chunk]")
+).replace("m.fused, m.layer, m.write]", "m.kv, m.chunk]")
 
 
 def test_an_fp4_up_projection_gathers_at_the_cache_and_chunk_atom_states(tmp_path):

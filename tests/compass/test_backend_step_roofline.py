@@ -57,6 +57,14 @@ LAYER = [
 ]
 
 
+def _named(path, **attrs):
+    """A module of the class at `path`, with `attrs`."""
+    where, _, name = path.rpartition(".")
+    module = type(name, (torch.nn.Module,), {"__module__": where})()
+    vars(module).update(attrs)
+    return module
+
+
 def roofline():
     return StepRooflineBackend(MACHINE, STACK)
 
@@ -118,6 +126,29 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
     )
     assert cost.seconds == sum(by_name.values())
     assert roofline().granularity is Granularity.STEP
+
+
+@pytest.mark.parametrize(("cache", "stored"), [("bf16", 2), ("fp8", 1)])
+@pytest.mark.parametrize(
+    ("norm", "triton", "own"), [(None, False, 1), (None, True, 0), ("RMS", False, 0)]
+)
+def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
+    cache, stored, norm, triton, own
+):
+    n = 2**16  # enough for each write to pass the kernel floor
+    tree, heads = torch.nn.Module(), {"num_kv_heads": 4, "head_dim": 128}
+    heads["kv_cache_dtype"] = cache
+    tree.rotary_emb = _named("aiter.rotary_embedding.RotaryEmbedding", rotary_dim=128)
+    norms = {"q_norm": norm, "k_norm": norm, "rotary_emb": tree.rotary_emb}
+    path = "atom.model_ops.attention_mha.PagedAttentionImpl"
+    impl = _named(path, use_triton_attn=triton, **norms, **heads)
+    path = "atom.model_ops.paged_attention.Attention"
+    tree.attn = _named(path, num_heads=16, use_mla=False, impl=impl, **heads)
+    cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((n, n, False)))
+    found = [t.seconds for t in cost.terms if t.name != "roofline.attention"]
+    rope, write = n * 128 * 4, n * 2 * 4 * 128 * (2 + stored)
+    kernels = (rope, write) if own else (rope + write,)
+    assert found == [_module(Work({}, moved)) for moved in kernels]
 
 
 def test_modules_of_one_shape_are_counted_once_and_priced_by_their_count():

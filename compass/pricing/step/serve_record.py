@@ -141,10 +141,12 @@ def _lines(file: Path) -> list[dict]:
     return [json.loads(line) for line in lines if line.endswith("\n")]
 
 
-def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dict:
+def _step(
+    dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float, after: dict
+) -> dict:
     """The step of its engine core's line and its workers', whose first one gives
     its times, with the label it gives, if any. The host was free to launch it at
-    `free_at`."""
+    `free_at`, and the engine core's next line is `after`."""
     worker = ranks[0]
     requests = tuple(RequestShape(*row) for row in engine["requests"])
     tokens = sum(r.query_tokens for r in requests)
@@ -167,6 +169,8 @@ def _step(dp: int, engine: dict, ranks: tuple[dict, ...], free_at: float) -> dic
         launch = worker["launch_end"] - launched
         step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
         step["W_post"] = engine["handed"] - engine["arrived"]
+        if "W_take" in engine and "W_loop_before" in after:
+            step["W_loop"] = engine["W_take"] + after["W_loop_before"]
     return step
 
 
@@ -179,7 +183,7 @@ def read(out) -> dict:
     ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
     KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
     free one that did not wait for the launch before it ``E``, ``W_launch`` and
-    ``W_post``."""
+    ``W_post``, and ``W_loop`` where its engine core timed both its parts."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
@@ -198,8 +202,8 @@ def read(out) -> dict:
         processes |= {f.stem: r.get("allowed") for f, r in zip(files, (head, *others))}
         free_at = -math.inf
         # The last steps' device seconds, or their outputs, may be of no line.
-        for engine, lines in zip(ran, ranks):
-            steps.append(_step(dp, engine, lines, free_at))
+        for engine, lines, after in zip(ran, ranks, [*ran[1:], {}]):
+            steps.append(_step(dp, engine, lines, free_at, after))
             free_at = lines[0]["launch_end"]
     first = heads[0]
     for head in heads:

@@ -9,6 +9,7 @@ import dataclasses
 import importlib.util
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -17,19 +18,21 @@ from unittest.mock import MagicMock
 
 import pydantic
 import pytest
+from test_vllm_abort import ACCEPTANCE, answers
 from test_vllm_walk import MACHINE as SPEC
 from test_vllm_walk import _engine, _step, _terms
 from torch import nn
 
 from compass.core import runfile
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.registry import build_backend
 from compass.cost.shape import BatchView, Logprobs, RequestShape
+from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import Module
 from compass.engines.vllm import project
 
-MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
-)
+MACHINES = Path(__file__).parents[1] / "machines"
+MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
 
 
 def get_model_loader_cls(load_config):
@@ -270,6 +273,39 @@ def test_the_worker_starts_with_a_setting_that_changes_no_price(init_device, cas
 @pytest.mark.parametrize("mode", project.MODES)
 def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
     assert init_device(mode=mode) == ["gloo"]
+
+
+@pytest.mark.parametrize(
+    "name, tokens, entry",
+    [("mi455-a0", 1_800_128, "tp1"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
+)
+def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
+    pytest.importorskip("vllm")
+    machine = json.loads((MACHINES / f"{name}.json").read_text())
+    held = json.loads((ACCEPTANCE / f"mvp_vllm/{entry}.json").read_text())
+    (member,) = held["members"].values()
+    capacity = machine["device"]["memory"]["capacity_bytes"]
+    if entry == "tp1":
+        # MI308X's readings, as if taken there: none are committed for the A0.
+        platform = machine_platform(MachineSpec.from_mapping(machine))
+        held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
+        member["capacity_bytes"] = capacity
+    # The server sizes from the machine's, so a wrong one here would pass unseen.
+    assert member["capacity_bytes"] == capacity
+    run = {"engine": "vllm", "bound_s": 600.0, "step_roofline": True}
+    run |= {"machine": machine, "on_refusal": "abort", "memory_readings": [held]}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
+    body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
+    flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
+    [(reason, _)] = answers("vllm", tmp_path, [(0, "/v1/completions", body)], flags)
+    assert reason == "length"
+    log = (tmp_path / "log").read_text()
+    assert f"GPU KV cache size: {tokens:,} tokens" in log
+    # vLLM's platform is the machine's card, which has no custom all-reduce.
+    assert "disable_custom_all_reduce=True" in log
+    method = "measured" if entry == "tp1" else "declared"
+    assert re.search(rf"activations +1,616\.0 +{method}", log)
 
 
 def _params(**asked):
