@@ -325,6 +325,64 @@ def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, rank
     assert fused == launched[1:]
 
 
+def _sandwich(self, h):  # Muse Glimmer's
+    h = h + self.post_norm(self.self_attn(self.input_layernorm(h)))
+    return h + self.post_norm(self.mlp(self.input_layernorm(h)))
+
+
+def _scaled(self, h):  # MiniCPM's
+    h = h + self.self_attn(self.input_layernorm(h)) * 0.5
+    h += self.mlp(self.input_layernorm(h)) * 0.5
+    return h
+
+
+def _multiplied(self, h, residual):  # Granite's: its norms add the residual
+    h, residual = self.input_layernorm(h, residual)
+    h = self.self_attn(h) * 0.5
+    h, residual = self.input_layernorm(h, residual)
+    return self.mlp(h) * 0.5, residual
+
+
+def _halved(self, h):  # as DeepSeek's scales fp16 alone
+    if h.dtype == torch.float16:
+        h = h * 0.5 + h
+    return self.mlp(self.self_attn(h))
+
+
+@pytest.mark.parametrize(
+    ("forward", "stages", "moved", "compiled"),
+    [
+        pytest.param(_sandwich, 0, (6, 6), (6, 6), id="sums"),
+        pytest.param(_scaled, 0, (4, 4, 6, 6), (6, 6), id="scaled-sums"),
+        pytest.param(_multiplied, 0, (4, 4), (4, 4), id="scalings"),
+        pytest.param(_halved, 0, (), (), id="branch"),
+        pytest.param(_halved, 2, (6, 6), (6, 6), id="stages"),  # EXAONE 4's
+    ],
+)
+def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
+    forward, stages, moved, compiled
+):
+    tree = _qwen3_8b(layers=2)
+    layer = tree.model.layers[1]
+    layer.self_attn.attn.tp_q_head_num = HEADS // 2  # a rank of two
+    bare = walk.walk(tree, torch.bfloat16)
+    layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    tree.model.__class__ = layer.__class__  # adds and scales too, but is no layer
+    post = _cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
+    for i in range(stages):
+        setattr(layer, f"stage{i}", NS(declaration=NS(update=post)))
+    walked = walk.walk(tree, torch.bfloat16)
+    view = project.batch_view(_extend([_req("a")], [0], [512]))
+    for modules, each in (walked, moved), (walk.compiled(walked, 32), compiled):
+        own = [m for m in modules if m.kind == "launch"]
+        # Bytes an element: a sum reads two bf16 and writes one, a scaling reads one.
+        assert [_work(m, view, 512, 0) for m in own] == [
+            Work({}, 512 * HIDDEN * n) for n in each
+        ]
+        assert {m.layer for m in own} <= {1}
+    assert [m for m in walked if m.kind != "launch"] == bare
+
+
 @pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])
 def test_a_lora_adapter_no_linear_holds_is_unclassified(layer):
     Wrapper = _cls("sglang.srt.lora.layers.BaseLayerWithLoRA")
