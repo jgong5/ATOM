@@ -328,7 +328,8 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `kv_write` (as `attention`),
+    token reads, elements a token writes, and the rows a request it runs on where
+    not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
     writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pick_rows` (as
     `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
@@ -528,7 +529,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
         # `d[0]` elements a token read and `d[1]` written, in bf16.
-        return Work({}, tokens * (d[0] + d[1]) * act)
+        rows = len(view.requests) * d[2] if d[2:] else tokens
+        return Work({}, rows * (d[0] + d[1]) * act)
     if m.kind == "qsa_attention":
         return _qsa_attention(m, view.requests)
     if m.kind == "sparse_attention":

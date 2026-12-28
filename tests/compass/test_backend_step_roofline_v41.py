@@ -397,6 +397,7 @@ for name, step in steps.items():
                     for terms in (cost.terms, cost.draft_terms)]
 found = [[m.draft, m.replay, m.kind, m.dims, m.fmt, m.act] for m in modules]
 logits = [m.name for m in modules if m.logits]
+last = [[m.name, m.replay] for m in modules if m.layer == 39 and not m.draft]
 config.kv_cache_dtype = "fp8"  # the recipes' pool: fp8 rows, its window fp8
 fp8 = [[m.kind, m.fmt, m.act] for m in walk(tree, draft)]
 pools = {"bf16": modules, "fp8": walk(tree, draft)}
@@ -406,31 +407,35 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
-rotary, rotations = {}, {}
+rotary, rotations, backs = {}, {}, {}
 for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
     ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
     ("fp8", "fp8", 0, "bf16"), ("fp8-fused", "fp8", 1, "bf16"),
-    ("fp8-draft", "fp8", 0, "fp8")]:  # gfx950 sets `fused_attn` at every pool
+    ("fp8-draft", "fp8", 0, "fp8"), ("bf16-out", "bf16", 0, "bf16")]:  # gfx950 sets `fused_attn` at every pool
     config.kv_cache_dtype, config.dspark.draft_kv_dtype = pool, draft_kv
     for m in tree.modules():
         if hasattr(m, "fused_attn"):
             m.fused_attn = bool(fused)
+    for m in (*tree.modules(), *draft.modules()):
+        if hasattr(m, "wo_a"):  # as where aiter has no group-32 GEMM for it
+            m.wo_a.runs_bf16 = case == "bf16-out"
     mods = walk(tree, draft)
     prices = StepRooflineBackend(spec, mods)
     rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
                        for m in mods if m.kind == "rotary"]
+    backs[case] = [[m.draft, m.replay] for m in mods if m.kind == "hc_mix"]
     rotary[case] = {}
     for name, step in steps.items():
         cost = prices.price(step)
         rotary[case][name] = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)
-                              if t.name.endswith((".rotary", ".window_write"))}
+                              if t.name.endswith((".rotary", ".window_write", ".hc_mix"))}
 config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
-                  "fp8_priced": fp8_priced, "other": other, "logits": logits,
+                  "fp8_priced": fp8_priced, "other": other, "logits": logits, "last": last,
                   "writes": writes, "normed": normed, "rotary": rotary,
-                  "rotations": rotations}))
+                  "rotations": rotations, "backs": backs}))
 """
 
 
@@ -491,10 +496,18 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
         "DraftAttention at drafter.mtp.0.attn",
     ]
     # Two mixes a block: the first decoder layer's and the decoder's on the
-    # window, the last layer's on its last row.
+    # window, the last layer's second on its last row.
     assert counted[0, 0, "mhc", (4, 5120)] == 2 * 20
-    assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19
-    assert counted[0, 1, "mhc", (4, 5120)] == 2
+    assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19 + 1
+    assert counted[0, 1, "mhc", (4, 5120)] == 1
+    # The last layer stores the KV of the window: its first mix, its Q and KV
+    # projection, norms and rotation run there before it drops to its last row.
+    last = {name.partition("layers.39.")[2]: rows for name, rows in done["last"]}
+    whole = {n for n, rows in last.items() if rows == 128}
+    assert whole == {"attn_hc"} | {
+        f"attn.{n}" for n in ("wqkv_a", "qk_norm", "rotary_emb", "window_write")
+    }
+    assert {last[n] for n in last.keys() - whole} == {1} and "attn.wq_b" in last
     # Window-only layers 0 and 1; the ratio-2 encoder, layers 2, 8 and 14
     # choosing the top 512 for the rest; layer 20 choosing for the decoder,
     # which chooses again at 24, 28, 32 and 36 among 2048 blocks of 8.
@@ -605,6 +618,7 @@ KV_BF16, KV_FP8 = 512 * 4, 512 * 3
         ("fp8", "fp8", Q_FP8, Q_BF16),
         ("fp8-fused", "fp8", 0, Q_BF16),  # in the norms' launch
         ("fp8-draft", "fp8", Q_FP8, Q_FP8),
+        ("bf16-out", "bf16", Q_BF16, Q_BF16),
     ],
 )
 def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
@@ -643,6 +657,33 @@ def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
         "middle": encoder,
     }.items():
         assert priced[step].get("roofline.rotary", 0) == pytest.approx(seconds)
+
+
+@pytest.mark.parametrize(
+    "case", ["bf16", "bf16-fused", "fp4", "fp8", "fp8-fused", "bf16-out"]
+)
+def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, case):
+    """On the rows `wo_a` runs on: all 16 heads of 512, bf16 to the fp8 it reads, or
+    their rope lanes in place where it runs in bf16; none for a target's layer whose
+    attention's kernel does it."""
+    spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
+    layers = [[0, 0]] * 20 + [[0, 1]] + [[0, 128]] * 19
+    fused = case == "fp8-fused"
+    assert sorted(built[1]["backs"][case]) == layers * (not fused) + [[5, 0]] * 3
+
+    def back(rows):
+        width = Q_BF16 if case == "bf16-out" else Q_FP8
+        return _module(Work({}, rows * width), spec)
+
+    priced = built[1]["rotary"][case]
+    for step, target, blocks in (
+        ("verify-16", 40 * back(16 * 6), 16),
+        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1),
+        ("middle", 20 * back(4096), 0),
+    ):
+        got = [priced[step].get(f"{n}roofline.hc_mix", 0) for n in ("", "draft ")]
+        drafts = blocks and 3 * back(blocks * 5)
+        assert got == pytest.approx([0 if fused else target, drafts])
 
 
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"

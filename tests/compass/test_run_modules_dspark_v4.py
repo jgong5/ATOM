@@ -136,7 +136,9 @@ def test_the_v4_pro_dspark_at_tp8_classifies_every_module(built):
     assert draft["lm_head", (16160, 7168), "bf16", "bf16", 8] == 1
     assert draft["markov", (129280, 512, 5), "bf16", "bf16", 1] == 1
     assert draft["gemm", (1, 7680), "bf16", "bf16", 1] == 1
-    assert sum(draft.values()) == 48
+    # Each stage's attention output, rotated back into the fp8 its `wo_a` reads.
+    assert draft["hc_mix", (16 * 512, 16 * 512 // 2), "bf16", "bf16", 1] == 3
+    assert sum(draft.values()) == 51
 
 
 def test_under_dp_attention_a_stage_attends_at_every_head_on_an_unsharded_head(
@@ -253,7 +255,8 @@ def test_a_bf16_stage_passes_its_kv_through_fp8_once_a_pass(built):
     prefill = BatchView((RequestShape(4096, 4096, False),), produces_output=True)
 
     def trips(build, step=verify):
-        cost = StepRooflineBackend(spec, built[build]).price(step)
+        held = [m for m in built[build] if ".fake_fp8." in m.name or m.draft == CONTEXT]
+        cost = StepRooflineBackend(spec, held).price(step)
         terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
         return [terms.get(f"{n} roofline.hc_mix", 0) for n in ("draft_kv", "draft")]
 
@@ -266,3 +269,33 @@ def test_a_bf16_stage_passes_its_kv_through_fp8_once_a_pass(built):
     # Beside an fp8 window, the pack into its two planes alone.
     pack = 3 * _module(Work({}, 6 * (512 * 2 + 512 + 64 * 2)), spec)
     assert trips("tp8") == pytest.approx([pack, 0])
+
+
+@pytest.mark.parametrize("build", ["tp8", "bf16"])
+def test_a_v4_layer_rotates_its_output_back_and_a_bf16_stage_joins_its_window(
+    built, build
+):
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    # Two requests, each verifying 5 drafts, then a block of 5 each.
+    verify = BatchView((RequestShape(6, 4096, True),) * 2, produces_output=True)
+    held = [
+        m
+        for m in built[build]
+        if m.kind == "hc_mix" and m.draft != CONTEXT and ".fake_fp8." not in m.name
+    ]
+    cost = StepRooflineBackend(spec, held).price(verify)
+
+    def launch(rows, width):
+        return _module(Work({}, rows * width), spec)
+
+    # 16 heads of 512, read in bf16 and written in the fp8 `wo_a` reads.
+    target, stage = (launch(rows, 16 * 512 * 3) for rows in (2 * 6, 2 * 5))
+    if build == "bf16":
+        # Each request's window of 128 rows of 512 zeroed, then copied from the
+        # ring, then read and written with the block's 5.
+        row = 512 * 2
+        stage += launch(2 * 128, row) + launch(2 * 128, 2 * row)
+        stage += launch(2 * (128 + 5), 2 * row)
+    assert [t.seconds for t in (*cost.terms, *cost.draft_terms)] == pytest.approx(
+        [3 * target, 3 * stage]
+    )
