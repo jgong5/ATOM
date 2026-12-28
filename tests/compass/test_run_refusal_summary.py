@@ -6,6 +6,7 @@ read back as `engine_done` reads them over the worker RPC, and the frontend's
 `frontend_done` writes ``summary.json``.
 """
 
+import contextlib
 import json
 import math
 import time
@@ -18,7 +19,7 @@ from test_dp_step_max import prefill, runner
 from test_runner_control_refusals import Worker
 
 from compass.core import runtime as clock
-from compass.core.runtime import LPRuntime
+from compass.core.runtime import LPRuntime, Straggler
 from compass.cost.cost import GROUPS
 from compass.engines.atom import run as compass_run
 from compass.pricing import (
@@ -280,3 +281,39 @@ def test_the_summary_counts_every_stall_diagnostic_and_says_how_the_run_ended(
     assert hand_ins["frontend"] == {"refusals": []}
     assert out["cost"]["diagnostics"] == 1 + 2
     assert out["schedule"]["ended_by"] == "end_workload"
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["one-late", "none-late"])
+def test_a_frame_read_past_its_arrival_is_a_straggler_the_summary_counts(
+    monkeypatch, tmp_path, late
+):
+    """The engine reads a request whose arrival its clock has passed: its loop
+    raises `Straggler` and hands the raise in, and the summary counts one
+    straggler and names the raise as the run's end. A clean run hands in no
+    count, and its summary reads 0."""
+    run = {"admission_s": 0.54e-3, "ipc_s": 0.001, "stream_s": 0.002}
+    run |= {"bound_s": 10.0, "clock_endpoint": "inproc:unused"}
+    run["out_dir"] = str(tmp_path)
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    monkeypatch.setenv(compass_run.ENV, str(tmp_path / "run.json"))
+    monkeypatch.setattr(compass_run, "_member", None)
+    authority = compass_run._RecordingAuthority(run)
+    for row in authority.lp_table():
+        authority.on_request(row.lp, "NER", math.inf, [])
+    engine = LPRuntime(compass_run.ENGINE, compass_run.channel_table(run), None)
+    engine.now = 1.0 if late else math.inf
+    monkeypatch.setattr(clock, "_installed", engine)
+    said = {"refused_commands": [], "priced_steps": {}, "predicted_memory": {}}
+    workers = SimpleNamespace(call_func=lambda name, wait_out: said[name])
+    raised = pytest.raises(Straggler) if late else contextlib.nullcontext()
+    with raised, compass_run.engine_loop(SimpleNamespace(runner_mgr=workers)):
+        if late:  # sent at 0.5, read once the engine has released up to 1.0
+            engine.check_arrival("frontend->engine:request#dp0", 0.5, 0)
+    compass_run._write_summary(run, authority, ended=True)
+    hand_in = (tmp_path / compass_run.LP_FILE.format("engine")).read_text()
+    out = json.loads((tmp_path / compass_run.SUMMARY_FILE).read_text())
+
+    assert ("stragglers" in json.loads(hand_in)) == late
+    assert out["schedule"]["stragglers"] == (1 if late else 0)
+    ended_by = "engine raised Straggler(" if late else "end_workload"
+    assert out["schedule"]["ended_by"].startswith(ended_by)
