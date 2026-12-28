@@ -181,7 +181,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             counts = "num_local_kv_heads", "num_kv_heads"
         elif last == "qk_norm":
             launches = next((n for c, n in QK_NORMS.items() if _is(parent, c)), None)
-            q, k = parent.num_heads * width, parent.num_kv_heads * width
+            q, k = (
+                getattr(parent, c, 0) * width for c in ("num_heads", "num_kv_heads")
+            )
             # A module each, not `kernels`, which a compiled serve sets to 1.
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
             return [Module(name, "norm", (w,)) for w in widths] or None

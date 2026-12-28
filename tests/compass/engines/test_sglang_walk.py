@@ -226,7 +226,8 @@ def test_a_per_head_norm_under_another_name_spans_the_ranks_projection(
 def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(attention, widths):
     # The rank's own heads, as at TP2.
     cls = _cls("sglang.srt.models." + attention)
-    attn = _with(cls, total_num_heads=64, num_heads=32, num_kv_heads=8)
+    heads = {"total_num_heads": 64, "num_heads": 32, "num_kv_heads": 8}
+    attn = _with(cls, **(heads if widths else {}))
     attn.qk_norm = _with(RMSNorm, 128)
     tree = nn.ModuleDict({"layers": nn.ModuleList([attn])})
     name = "layers.0.qk_norm"
