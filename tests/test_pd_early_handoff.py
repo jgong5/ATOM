@@ -959,7 +959,7 @@ def test_unequal_prompts_progress_without_an_abort(monkeypatch, seq_factory):
     """Copilot's unequal case, which #3773's 50% cap could only end in a
     60 s stall and an abort: P has 6 pages, D 4; A takes 3, B 4. 3 + 4 > 6,
     so B is answered only once A no longer waits on D; both finish."""
-    monkeypatch.setattr(mc, "PREFILL_LOOKUP_TIMEOUT", 0.05)
+    monkeypatch.setattr(mc, "PREFILL_LOOKUP_TIMEOUT", 2)
     p = _p_scheduler(monkeypatch, num_blocks=6)
     d = _d_scheduler(monkeypatch, num_blocks=4)
     pa, da = _pair(seq_factory, "early-a", _prompt(3))
@@ -996,7 +996,7 @@ def test_late_larger_request_is_answered_only_when_p_allocates_it(
     reserve B ahead of A while P had no room for B, until the lookup timeout
     aborted A. Now B is not answered while it cannot allocate, so D never
     holds it early: A completes, then B, nothing is aborted."""
-    monkeypatch.setattr(mc, "PREFILL_LOOKUP_TIMEOUT", 0.05)
+    monkeypatch.setattr(mc, "PREFILL_LOOKUP_TIMEOUT", 2)
     monkeypatch.setenv("ATOM_PD_FAILED_WRITE_HOLD_S", "0")
     p = _p_scheduler(monkeypatch, num_blocks=6)
     d = _d_scheduler(monkeypatch, num_blocks=4)
@@ -1394,6 +1394,7 @@ def test_p_stall_past_the_lookup_timeout_releases_the_early_source(
 
     # The rank is not wedged: the next early request allocates (its state
     # slot included) and completes with D.
+    monkeypatch.setattr(mc, "PREFILL_LOOKUP_TIMEOUT", 2)
     ps2, ds2 = _pair(seq_factory, "early-next", _prompt(3, 100))
     ps2.has_per_req_cache = per_req_state
     p.extend([ps2])
