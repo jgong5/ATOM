@@ -37,8 +37,8 @@ STORE_PAIRED = "store_paired"
 #: every rank of it idles (`LPRuntime.advance_group`).
 DECODE_IDLE_FLOOR = "decode_idle_floor"
 #: The run-file key that lets a pipeline head holding requests pass the KV
-#: polls whose passes, with its pipeline full, launch nothing and write nothing
-#: a later pass reads (`compass.engines.atom.run.skip_dry_polls`).
+#: polls whose passes can act on nothing until a message, each pass's writes
+#: replayed (`compass.engines.atom.run.skip_dry_polls`).
 SKIP_HEAD_POLLS = "skip_head_polls"
 #: The run-file key of the router LP's queue of servers.
 ROUTER_QUEUE = "router_queue"

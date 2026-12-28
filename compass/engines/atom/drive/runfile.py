@@ -75,8 +75,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   simulated process's generation-2 collection threshold (`run.rare_full_gc`);
   ``--host-additive``, off unless given, which charges each forward its host
   segments plus its device time (`run.HOST_ADDITIVE`); ``--skip-head-polls``,
-  off unless given, which lets a pipeline head holding requests pass its polls
-  while its pipeline is full (`compass.core.runfile.SKIP_HEAD_POLLS`).
+  off unless given, which lets a pipeline head holding requests pass the polls
+  whose passes can act on nothing until a message
+  (`compass.core.runfile.SKIP_HEAD_POLLS`).
 - ``--host-skip SEG[,SEG...]``, each of `runner.overrides.SEGMENTS`: every
   host entry skips them beside any it skips already (its ``skip``,
   `run.HOST_SKIP`), as does a pipeline stage's part holding a ``skip`` of its

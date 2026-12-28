@@ -495,10 +495,15 @@ def _drained():
     """A real scheduler holding one request, its whole prompt prefilled by a
     batch whose last token is in flight (`Scheduler.mark_pp_inflight`), nothing
     waiting: each `schedule()` builds an empty batch."""
-    scheduler = scheduler_with(None)
-    scheduler.add(_sequence(list(range(8))))
-    batch, _ = scheduler.schedule()
-    scheduler.mark_pp_inflight(batch)
+    scheduler, seq = scheduler_with(None), _sequence(list(range(8)))
+    scheduler.add(seq)
+    scheduler.schedule()
+    scheduler.mark_pp_inflight(  # the batch of its prompt's last chunk
+        SimpleNamespace(
+            req_ids=[seq.id], is_final_chunk=[True], total_seqs_num_decode=0
+        )
+    )
+    assert not seq.is_partial_prefill and not scheduler.waiting
     return scheduler
 
 
@@ -507,7 +512,9 @@ def test_a_drained_head_ticks_its_scheduler_at_every_poll_it_passes(monkeypatch)
     passed = _head_passes(monkeypatch, 3, True, scheduler=_drained())
 
     assert passed.taken == every.taken == [DONE_AT]
-    assert set(passed.found) <= set(every.found), "a wait found another tick"
+    last = every.found[-1][0]  # the loop's end; a jump may wait past it
+    found = {f for f in passed.found if f[0] <= last}
+    assert found <= set(every.found), "a wait found another tick"
     assert every.found[-1][4] > every.found[0][4] + 30, "a schedule() a pass"
     assert len(passed.asked) < len(every.asked) / 4
 
