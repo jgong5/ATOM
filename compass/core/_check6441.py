@@ -38,6 +38,8 @@ Left out of the hashes, each for a reason no replay can change:
   modules (torch, zmq, queues, asyncio): no pass the skip passes writes one.
 
 Each difference counts as not dry and is logged with the attribute it names.
+With `COUNT_ONLY` the hashes and replays are left out: windows, their passes'
+dryness (clock calls, sends, worker calls) and the polls each passes count.
 Windows are counted apart by the head's kind: parked, drained (the key's) or
 idle (#6213's). Counts every `EVERY` windows and at the run's end, as
 ``check6441 <lp> {...}``.
@@ -55,6 +57,11 @@ import types
 logger = logging.getLogger("compass")
 
 EVERY = 2000
+#: Only count windows and the polls each passes, by kind and by jump length
+#: (``jumps``: windows by the power of two at or above their polls); no state
+#: is hashed or replayed. The full check costs about a second of the head's CPU
+#: a window, which K2P c128 to its end does not fit in a lease.
+COUNT_ONLY = False
 #: Worker calls a pass makes for its poll: the KV aggregation, the PP send flush.
 POLL_CALLS = frozenset({"async_proc_aggregation", "flush_pp_send"})
 #: Attribute names left out everywhere (the module docstring says why).
@@ -64,7 +71,9 @@ SKIP = frozenset(
     "_stops _stop_new _stop_at _stop_of _stop_proj procs".split()
 )
 #: The Store half's wall-clock microsecond sums in `_perf_counters`.
-WALL_KEYS = frozenset("build_meta_us matched_us prefetch_us lookup_us lookup_max_us".split())
+WALL_KEYS = frozenset(
+    "build_meta_us matched_us prefetch_us lookup_us lookup_max_us".split()
+)
 #: Each root's references to another root, hashed there.
 ROOT_REFS = frozenset("scheduler runner_mgr kv_connector block_manager _inner".split())
 #: The early load's fields a drained pass's tick writes (its prune's sets).
@@ -85,7 +94,16 @@ _OPAQUE = (
     types.BuiltinFunctionType,
     types.ModuleType,
 )
-_FOREIGN = ("zmq", "torch", "queue", "concurrent", "asyncio", "logging", "multiprocessing", "socket")
+_FOREIGN = (
+    "zmq",
+    "torch",
+    "queue",
+    "concurrent",
+    "asyncio",
+    "logging",
+    "multiprocessing",
+    "socket",
+)
 
 
 class _Hash:
@@ -158,7 +176,9 @@ def _copied(x):
     """A copy deep enough for the replays: each list, tuple, set and object of
     lists the replayed fields hold, its lists copied, floats shared."""
     if isinstance(x, list):
-        return [_copied(v) for v in x] if x and not isinstance(x[0], _ATOMS) else list(x)
+        return (
+            [_copied(v) for v in x] if x and not isinstance(x[0], _ATOMS) else list(x)
+        )
     if isinstance(x, tuple):
         return tuple(_copied(v) for v in x)
     if isinstance(x, dict):
@@ -183,6 +203,8 @@ class Check:
             k: dict.fromkeys(("windows", "passed", "nondry", "broken", "msg_ends"), 0)
             for k in ("parked", "drained", "idle")
         }
+        for k in ("parked", "drained", "idle"):
+            self.c[k]["jumps"] = {}
         self.c["cpu_s"] = 0.0
         self.why, self.paths = {}, {}
         self.work = {}
@@ -229,7 +251,9 @@ class Check:
         pairs = frozenset((id(o), k) for o, k in self._fields())
         hasher, out = _Hash(pairs), {}
         roots = [(f"model{i}", m) for i, m in enumerate(self.models)]
-        roots += [(f"inner{i}", vars(m).get("_inner")) for i, m in enumerate(self.models)]
+        roots += [
+            (f"inner{i}", vars(m).get("_inner")) for i, m in enumerate(self.models)
+        ]
         roots += [("bm", getattr(s, "block_manager", None)), ("mgr", self.mgr)]
         roots += [("sched", s), ("engine", e)]
         for name, root in roots:
@@ -286,6 +310,11 @@ class Check:
         if not w["polls"]:
             return
         self.c[kind]["passed"] += len(w["polls"])
+        at_most = str(1 << (len(w["polls"]) - 1).bit_length())
+        jumps = self.c[kind]["jumps"]
+        jumps[at_most] = jumps.get(at_most, 0) + 1
+        if COUNT_ONLY:
+            return
         fields, (got, now) = self._fields(), w["pre"]
         bad = [k for k in w["s0"].keys() | now.keys() if w["s0"].get(k) != now.get(k)]
         want = self._replay(w["shadow"], w["polls"])
@@ -306,11 +335,13 @@ class Check:
                 self._bad(
                     w["kind"],
                     "pass",
-                    [f"calls {rt.calls - calls} sends {self._sends() - sends} work {self._works() - works}"],
+                    [
+                        f"calls {rt.calls - calls} sends {self._sends() - sends} work {self._works() - works}"
+                    ],
                 )
                 self.c[w["kind"]]["broken"] += 1
                 self.win = w = None
-        if w is not None:
+        if w is not None and not COUNT_ONLY:
             # The state after the window's passes so far, before this wait:
             # where the skip's own wait would stand, whatever this one releases.
             w["pre"] = (self._replayed(), self._digests())
@@ -325,8 +356,8 @@ class Check:
                     "tick": tick,
                     "kind": kind,
                     "polls": [],
-                    "s0": self._digests(),
-                    "shadow": self._shadow(),
+                    "s0": None if COUNT_ONLY else self._digests(),
+                    "shadow": None if COUNT_ONLY else self._shadow(),
                     "base": None,
                 }
                 self.c[kind]["windows"] += 1
@@ -345,7 +376,9 @@ class Check:
                 self.win = None
                 self._close(w)
                 self.c["cpu_s"] += time.thread_time() - c0
-                windows = sum(self.c[k]["windows"] for k in ("parked", "drained", "idle"))
+                windows = sum(
+                    self.c[k]["windows"] for k in ("parked", "drained", "idle")
+                )
                 if windows % EVERY == 0:
                     self.log(G)
         if G == math.inf:
