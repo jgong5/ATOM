@@ -954,8 +954,11 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(24, columns)
             linear.quant_method = _method([128, 128] if columns > 1 else None)
-        found = walk.walk(layer, torch.float8_e4m3fn, True, (prefill, "triton"), gfx95)
-        # The kernels ahead of DeepSeek's layers quantize in a decode SGLang compiles too.
+        flags = torch.float8_e4m3fn, True, (prefill, "triton"), gfx95
+        found = walk.walk(layer, *flags)
+        # The kernels ahead of DeepSeek's layers quantize whatever `--fp8-gemm-backend`.
+        assert layer is qwen or walk.walk(layer, *flags, fp8_gemm="triton") == found
+        # So they do in a decode SGLang compiles.
         assert layer is qwen or walk.compiled(found, 8) == found
         linears = [m for m in found if m.kind == "gemm"]
         for m, kernels in zip(linears, launches, strict=True):
@@ -1006,9 +1009,9 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
         linear.quant_method = _method([128, 128] if len(scale) > 1 else None)
     step = project.batch_view(_decode(*[1024] * rows))
 
-    def launched(gfx95, view=step, compiled=False, prefill="triton"):
-        backends = prefill, "triton"
-        found = walk.walk(layer, torch.bfloat16, backends=backends, gfx95=gfx95)
+    def launched(gfx95, view=step, compiled=False, prefill="triton", gemm="auto"):
+        flags = {"backends": (prefill, "triton"), "fp8_gemm": gemm}
+        found = walk.walk(layer, torch.bfloat16, gfx95=gfx95, **flags)
         found = walk.compiled(found, rows) if compiled else found
         linears = [m for m in found if m.kind == "gemm"]
         return tuple(_work(m, view, rows, 0).launches for m in linears)
@@ -1016,6 +1019,10 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
     assert launched(True) == launches
     # A decode SGLang compiles launches none of the kernels that quantize for a linear.
     assert launched(True, compiled=True) == (1, 1, 1, 1)
+    # Nor does one under `--fp8-gemm-backend triton`, for weights in blocks.
+    assert launched(True, gemm="aiter") == launches
+    triton = (1, 1, 1, 1) if len(scale) > 1 else launches
+    assert launched(True, gemm="triton") == triton
     # An MI308X's decode quantizes each input in a launch of its own.
     assert launched(False) == (1, 1, 1, 1)
     # So does a prefill, but of `o_proj`'s where its product quantizes as it multiplies.
@@ -1028,10 +1035,10 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
     layer.self_attn.o_proj.bias = torch.empty(HIDDEN)
     layer.mlp.down_proj.input_scale = torch.empty(1)
     assert launched(True)[1::2] == (1, launches[3] if len(scale) > 1 else 1)
-    # Nor for weights of another quantization method, or in MXFP8's blocks.
+    # Nor for weights of another quantization method, or in other blocks.
     layer.self_attn.o_proj.bias = layer.mlp.down_proj.input_scale = None
     other = "compressed_tensors.compressed_tensors.CompressedTensorsLinearMethod"
-    for method in _method([128, 128], other), _method([1, 32]):
+    for method in _method([128, 128], other), _method([1, 32]), _method([32, 32]):
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.quant_method = method
         assert launched(True) == (1, 1, 1, 1)
