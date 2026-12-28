@@ -42,7 +42,7 @@ SCHED_SKIP = frozenset(["kv_connector", "block_manager", "config", "kv_event_pub
 #: Model attributes left out (as #6213's check): the clock and its sockets,
 #: static models and config.
 MODEL_SKIP = frozenset(
-    ["_rt", "rt", "_socks", "_done_socks", "_lock", "_offer", "config", "_transfer", "_serve", "_call_law", "_hh", "_answers", "_timelines", "_win", "_pd_done", "_queue", "_serial_tl", "_wspans", "_getfab", "_inner"]
+    ["_rt", "rt", "_socks", "_done_socks", "_lock", "_offer", "config", "_transfer", "_call_law", "_getfab", "_inner"]
 )
 _ATOMS = (int, float, str, bytes, bool, type(None), complex)
 _OPAQUE = (
