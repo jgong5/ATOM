@@ -5,6 +5,8 @@
 vLLM's model built on the meta device by `compass.engines.walk` over vLLM's
 layer types, so it imports no vLLM module."""
 
+from dataclasses import replace
+
 from compass import engines
 from compass.cost.work import Module
 
@@ -36,11 +38,29 @@ TYPES = engines.LayerTypes(
     ),
     row_ranks=lambda linear: linear.tp_size,
 )
+MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
 
 
 def walk(tree) -> list[Module]:
-    """The modules of `tree` the step roofline prices, in visiting order."""
-    return engines.walk(tree, TYPES, _attention)
+    """The modules of `tree` the step roofline prices, in visiting order, each
+    attention followed by the launches beside it that no module makes."""
+    found = []
+    for m in engines.walk(tree, TYPES, _attention):
+        found += [m, *_beside(tree, m)] if m.kind == "attention" else [m]
+    return found
+
+
+def _beside(tree, m):
+    # `Attention.forward` writes K and V, unless the layer reads another one's cache.
+    if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
+        yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
+    owner = m.name.rpartition(".")[0]
+    if engines._is(tree.get_submodule(owner), MINICPM3):
+        # Run eagerly, the pad of V is a fill and a copy, and Q and K take 4 copies
+        # more, which Inductor fuses into the rotary embedding's kernel.
+        # shortcut: a long prompt's bytes cost more; charge them once one is measured.
+        yield Module(f"{owner}.pad", "launch", layer=m.layer, kernels=6)
+        yield Module(f"{owner}.slice", "launch", layer=m.layer)
 
 
 def _attention(layer):
