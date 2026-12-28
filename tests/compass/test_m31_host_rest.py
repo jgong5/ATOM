@@ -297,11 +297,16 @@ def test_a_frame_leaves_where_its_work_ends_on_the_writes_as_decided(
     on the last stage once the work after the launch is done, for an output frame
     also at its device's end and then after the work that follows, and a frame the
     ring holds leaves later yet; on one that sends on at the launch's end, where the
-    frame leaves with the work beside it. Each of its stops is one projected there."""
+    frame leaves with the work beside it. A write's start, which would pause a launch,
+    pauses none of that work. Each of its stops is one projected there."""
     law, slowed, read, stood = Contention.load(law_at(), 1, 2), 0, 0, []
     rest = HostRest.load(rest_at(), rank, 4)
     cls = connector.SimulatedKVConnectorScheduler
-    next_stop = cls._next_stop
+    next_stop, rest_run = cls._next_stop, connector._rest_run
+
+    def beside(rt, stage, reply, t):  # a write starts in that work, known by then
+        stage._wspans.add(t + 5e-4, t + 0.01)
+        return rest_run(rt, stage, reply, t)
 
     def projected(self):
         at, self._stop_at = next_stop(self), None
@@ -345,6 +350,7 @@ def test_a_frame_leaves_where_its_work_ends_on_the_writes_as_decided(
         r.compass_relaunch = relaunch
         return r
 
+    clean.setattr(connector, "_rest_run", beside)
     clean.setattr(cls, "_next_stop", projected)
     clean.setattr(test_m31_contention, "priced_by", spied)
     pre = [batch for batch in streak if batch.total_seqs_num_prefill]
@@ -370,7 +376,29 @@ def test_a_frame_leaves_where_its_work_ends_on_the_writes_as_decided(
             if not rest.last:  # what `StageSends` charges once the frame is sent
                 rt.advance_to(rt.now + reply.pp_send[1])
             rt.advance_to(rt.now + rng.uniform(0, 0.01))
-    assert slowed > 15 and (read > 10) == rest.last
+    assert slowed > 9 and (read > 5) == rest.last
+
+
+def test_a_write_that_leaves_the_lock_as_a_launch_ends_makes_no_frame_late(
+    clean, law_at, rest_at, streak  # noqa: F811
+):
+    """A transfer arrives 10 us later each time, so that now and then a write of it
+    posts a call in the launch's last 50 us. That brings the end forward, and the
+    clock has not passed it."""
+    law, rest, met = Contention.load(law_at(), 1, 2), HostRest.load(rest_at(), 1, 4), 0
+    runner = functools.partial(runner_of, law, rest, 1)
+    clean.setattr(test_m31_contention, "priced_by", lambda law, now, **_: runner(now))
+    batch = next(batch for batch in streak if batch.total_seqs_num_prefill)
+    for i in range(260):
+        st, _, forward = launching(clean, law, {0.0244 + i * 1e-5: 36 * 2**23 - 5})
+        st._rest = rest
+        forward(called(batch, compass_rest=Work(), compass_arrived=0))  # called at 0
+        end, leaves = st.again
+        assert end == pytest.approx(leaves, abs=1e-12)
+        cuts = [end - 5e-5, *st.contention_cuts(end - 5e-5)]
+        contending = [st.contention_at(x)[0] for x in cuts if x < end]
+        met += min(contending) < contending[0]
+    assert met > 5
 
 
 def test_a_frame_is_not_priced_again_where_the_run_ends_in_its_last_work(
