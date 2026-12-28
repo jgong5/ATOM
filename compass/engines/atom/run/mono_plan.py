@@ -31,7 +31,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from compass.cost.work import ANY
+from compass.cost.work import ANY, UNCLASSIFIED
 
 logger = logging.getLogger("atom")
 
@@ -318,6 +318,8 @@ def v41_kernels(tree, found: list) -> list:
 
     config = get_current_atom_config()
     if refusal(config, arch_of(config)) is not None:
+        return found
+    if any(m.kind == UNCLASSIFIED for m in found):  # no step of it is priced
         return found
     try:
         from atom.model_ops.deepseek_v41.index_plane import FP4_MFMA
