@@ -256,8 +256,8 @@ class Contention:
         holds from each of `cuts` to the next, and each of `starts` pauses it."""
         if left <= DONE_S:
             return t, 0.0
-        paused = {x for s in starts for x in (s, s + self.tau_s)}
-        for x in [*sorted(x for x in {*cuts, *paused} if t < x < until), until]:
+        paused = [x for s in starts for x in (s, s + self.tau_s)]
+        for x in [*sorted({x for x in (*cuts, *paused) if t < x < until}), until]:
             if x <= t:
                 break
             if not any(s <= t < s + self.tau_s for s in starts):

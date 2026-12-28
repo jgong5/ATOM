@@ -2408,7 +2408,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         law, writes = _contention(self), self._serve.writes
         begun = {job.a for job, *_ in self._jobs}
         begun.update(self._wspans.started(t - law.tau_s - writes * law.spread_s))
-        starts = (s for a in begun for s in law.write_starts(a, writes))
+        starts = (s for a in sorted(begun) for s in law.write_starts(a, writes))
         return [s for s in starts if s > t - law.tau_s]
 
     def _in_service(self, t: float) -> tuple[int, int, int]:
