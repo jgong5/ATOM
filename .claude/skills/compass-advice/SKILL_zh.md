@@ -29,7 +29,7 @@
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
 3. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
 4. **按打印的报告**，不加自己的判断：每个点都带上它的 SLO 标记、评分状态和外推 step 占比。场景 1 不挑任何一个，由用户
-   选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark)）。
+   选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
    场景 2 和 3 的推荐就是用 step linear law 搜索时 cell 的最后一行，它写明找到的最佳配置
    （[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)）：给出它，说明其他部署是都被界排除了，
    还是有的仍 open。除了[从瓶颈提出候选](#从瓶颈提出候选)里仿真过的点（要注明来源），不另外加自己的选择。没有仿真点满足
