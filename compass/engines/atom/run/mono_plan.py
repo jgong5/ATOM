@@ -15,20 +15,30 @@ it is given.
 inputs ATOM's plans read beyond the keyed engine config, so a key imports none
 of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 (`arch_of`).
+
+`k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
+
+logger = logging.getLogger("atom")
 
 #: The architecture whose model mono decodes here.
 ARCHITECTURE = "DeepseekV41ForCausalLM"
 #: Where a config resolved in a process that declared a device arch states
 #: that arch (`drive.run._declared`), for the process it is handed to.
 RESOLVED_ARCH = "compass_resolved_arch"
+#: By the start of a module's name in a Kimi-K3 full-attention layer, what the
+#: layer's own K2 runs, and what the K2 before it runs under the prep fold.
+K3_K2 = ("self_attn.o_proj", "post_attention_layernorm", "mlp_", "block_sparse_moe.")
+K3_PREP = ("input_layernorm", "self_attention_", "self_attn.fused_qkv_a_proj")
+K3_PREP += ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "self_attn.q_b_proj")
 
 
 def refusal(config, arch: str) -> str | None:
@@ -180,6 +190,91 @@ def keyed_entry(config) -> dict | None:
     return entry
 
 
+def k3_kernels(tree, found: list) -> list:
+    """`found`, the walk of Kimi-K3's `tree`, with the kernel its mono decode runs
+    each module in (`Module.mono`), as ATOM's refusal and binders place them;
+    `found` itself where mono does not serve it, and the kernel unnamed where
+    mono's kernels do not import, which the price then states.
+
+    A KDA layer runs K1 and K2, a full-attention one K2 alone. Up to the folds'
+    widths (`build_plan._fold_fields`) that K2 also runs the layer's V up and gate,
+    and the K2 before it what precedes the attention. ATOM runs K's absorb in that
+    one too; here it is in the layer's own K2, one module with the V up. The MLA
+    decode kernels stay their own.
+
+    shortcut: under decode context parallelism K1 and K2 run too, and their
+    modules are priced one by one until a decode there is priced by kernel."""
+    from atom.config import get_current_atom_config
+    from atom.models.kimi_k3.mono import config as mono_config
+    from atom.mono.runtime import deployment
+    from atom.mono.runtime.consensus import MonoUnsupported
+
+    config = get_current_atom_config()
+    if config.decode_context_parallel_size > 1:
+        return found
+    arch = arch_of(config)
+    with (
+        patch.object(deployment, "_gfx", lambda: arch),
+        patch.object(deployment, "_takes_weight_updates", lambda c: False),
+    ):
+        if mono_config.config_refusal(_Folded(config)) is not None:
+            return found
+    most = mono_config.MAX_ROWS
+    try:
+        from atom.models.kimi_k3.mono import build_plan, weights
+        from atom.models.kimi_k3.mono.folds import MlaFolds
+    except ImportError as error:
+        logger.warning(
+            "Kimi-K3 mono decodes are priced module by module: its kernels do not "
+            "import here (%s)",
+            error,
+        )
+        return [m if m.layer < 0 else replace(m, mono=((most, ""),)) for m in found]
+    # The runner's own order (`K3MonoDecodeRunner`), its buffers on meta.
+    folds = MlaFolds()
+    folds.inner = getattr(tree, "language_model", tree).model
+    folds.dims = mono_config.Dims(config.tensor_parallel_size)
+    folds.rank, folds.max_rows, folds.device = 0, most, "meta"
+    try:
+        folds.plans = weights.bind_model(folds.inner, folds.dims, 0)
+        folds._bind_mla_post()
+        folds._bind_mla_prep()
+    except MonoUnsupported:  # ATOM runs its own modules
+        return found
+    post, prep = {}, {}
+    for c in folds._fold_constants(build_plan.k2_constants(folds.plans)):
+        at = [(s, build_plan._fold_fields(c, s)) for s in range(1, most + 1)]
+        post[c.layer_id] = max((s for s, f in at if f["mla_post"]), default=0)
+        prep[c.layer_id + 1] = max((s for s, f in at if "mla_prep" in f), default=0)
+
+    kernels = {}
+    for n, plan in ((p.layer_id, p) for p in folds.plans):
+        k2 = f"mono_k2.{n}"
+        if plan.mono:
+            kernels[n] = {K3_K2: ((most, k2),), "": ((most, f"mono_k1.{n}"),)}
+        elif plan.ffn_only:
+            up, seam = post[n], prep.get(n, 0)
+            kernels[n] = {
+                K3_K2: ((most, k2),),
+                "self_attn.g_proj": ((up, k2),),
+                K3_PREP: ((seam, f"mono_k2.{n - 1}"),),
+                # Past one fold's width alone, the other's half is one launch.
+                "self_attn.kv_b_proj": (
+                    (min(up, seam), k2),
+                    (max(up, seam), f"mla_up.{n}"),
+                ),
+            }
+
+    def placed(m):
+        if m.layer not in kernels or m.kind == "mla_attention":
+            return m
+        name = m.name.split(f"layers.{m.layer}.", 1)[1]
+        at = (k for start, k in kernels[m.layer].items() if name.startswith(start))
+        return replace(m, mono=next(at, ()))
+
+    return [placed(m) for m in found]
+
+
 def poll_sleep_units(config) -> int:
     """``ATOM_MONO_POLL_SLEEP_UNITS`` as `config`'s model runner reads it: the
     value its engine settled (`Config.mono_poll_sleep_units`: ``COPY_SAFE``
@@ -206,8 +301,8 @@ def arch_of(config) -> str:
         return get_gfx()
     except Exception as error:  # noqa: BLE001 - aiter's probe raises its own
         raise ValueError(
-            "DeepSeek-V4.1's mono decode keys a deployment by the device arch "
-            "its config was resolved for, and this process neither declares "
+            "ATOM's mono decode depends on the device arch a deployment's "
+            "config was resolved for, and this process neither declares "
             "one nor was handed a config resolved for one: resolve it on the "
             f"machine's arch (drive.run._config with an arch); aiter: {error}"
         ) from None
