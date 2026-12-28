@@ -977,6 +977,10 @@ def _aten(op, view, tp, kv) -> Work | None:
 
 #: The extractor of each op kind but aten's, by the name a leaf carries.
 MOE = "atom.model_ops.moe:"
+#: The DP all-gather, whose `x` holds the calling rank's rows (`exchange._own_rows`).
+GATHERV = MOE + "all_gatherv"
+#: Lifted collectives every ATOM caller passes aiter's DP group.
+DP_GROUP = (GATHERV, MOE + "reduce_scatterv")
 MORI = "mori.ops.dispatch_combine:EpDispatchCombineOp."
 V4_INDICES = "atom.model_ops.v4_kernels.paged_"
 V4 = "atom.model_ops.v4_kernels."
