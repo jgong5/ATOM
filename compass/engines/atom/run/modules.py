@@ -263,7 +263,8 @@ Above TP 1, where ATOM shards a large forward's tokens over the ranks
 (`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are unclassified
 (#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
 program a layer (`atom/models/qwen38/mono/`), the drafter's too, and so the
-roofline prices them (`mono_plan.mono_layers`).
+roofline prices them (`mono_plan.mono_layers`). DeepSeek-V4.1 Mono runs a served
+decode's in the kernels `mono_plan.v41_kernels` names.
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
@@ -653,7 +654,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         if _producer():
             # A P/D producer writes the draft's KV and never drafts a block.
             found[start:] = [m for m in found[start:] if m.draft <= 0]
-        return found
+        return mono_layers(tree, drafted, found)
     from atom.config import get_current_atom_config
 
     config = get_current_atom_config()

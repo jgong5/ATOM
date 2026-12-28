@@ -118,7 +118,8 @@ term. Modules outside the layers run once over the whole step.
 
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
 kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
-GLM-5.2's and Qwen3.8's `roofline.mono_layer`. A term is `declared`, its
+GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
+`roofline.mono_compress` and `roofline.mono_engram`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -179,6 +180,7 @@ from compass.cost.shape import (
 )
 from compass.cost.work import (
     ACT,
+    ANY,
     COMM,
     CONTEXT,
     ELEMENT_BYTES,
@@ -205,25 +207,30 @@ from compass.cost.work import (
 )
 
 SOURCE = "step-roofline"
-#: Stated on a decode Kimi-K3 Mono would serve, priced without its kernels.
-UNREAD = ", module by module: Kimi-K3 Mono's kernels do not import here"
+#: Stated on a decode ATOM's Mono would serve, priced without its kernels.
+UNREAD = ", module by module: Mono's kernels do not import here"
 DRAFT = "draft "
 DRAFT_KV = "draft_kv "
 
 
 def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
-    """A decode's requests, pad rows too, and the tokens each runs if all alike."""
+    """A decode's requests, pad rows too, and the tokens each runs, or, not all alike,
+    its rows and 0; None on another step."""
     each = {r.query_tokens for r in view.requests}
-    if view.prefill or len(each) != 1:
+    if view.prefill or not each:
         return None
-    return tokens / min(each), min(each)
+    return (tokens / min(each), min(each)) if len(each) == 1 else (tokens, 0)
 
 
-def _kernel(m: Module, step: tuple[float, int] | None) -> str | None:
-    """The kernel Mono runs `m` in on `step`, None where alone, "" if unread."""
-    if step is None or m.steps and step not in m.steps:
+def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
+    """The kernel Mono runs `m` in on `step`, None where alone, "" if unread;
+    `peer`, whether another rank prefills, which an `ANY` module's mono refuses."""
+    if step is None:
         return None
-    return next((name for most, name in m.mono if step[0] * step[1] <= most), None)
+    if peer if m.steps == ANY else not (step in m.steps if m.steps else step[1]):
+        return None
+    rows = step[0] * (step[1] or 1)
+    return next((name for most, name in m.mono if rows <= most), None)
 
 
 def _launch(kernel: str, run) -> Module:
@@ -398,8 +405,9 @@ class StepRooflineBackend(CostBackend):
         """`m`'s seconds as (exchange before, the rest, exchange after) with
         the notes of the inputs that decided them and its seconds by bound,
         a refusal's text, or None if `m` runs nothing on this step."""
-        if m.kind == "moe" and m.dims[6] > 1 and view.moe_routed_rows is None:
-            return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
+        dp = max((p.dims[6] for p in m.parts or (m,) if p.kind == "moe"), default=1)
+        if dp > 1 and view.moe_routed_rows is None:
+            return f"a MoE over {dp} data-parallel ranks, and no moe_rows"
         if m.parts:
             works = [
                 (
@@ -455,10 +463,11 @@ class StepRooflineBackend(CostBackend):
         step = _step(view, tokens)
         if not self.mono or step is None:
             return self.shapes, ""
-        if step not in self.served:
+        key = step, view.group_prefills
+        if key not in self.served:
             kernels, alone, said = {}, Counter(), ""
             for placed, m in self.mono:
-                at = _kernel(placed, step)
+                at = _kernel(placed, *key)
                 if not at or placed.again:
                     alone[m] += 1
                     said = UNREAD if at == "" else said
@@ -470,8 +479,8 @@ class StepRooflineBackend(CostBackend):
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
                 alone[_launch(at, held)] += 1
-            self.served[step] = alone, said
-        return self.served[step]
+            self.served[key] = alone, said
+        return self.served[key]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
