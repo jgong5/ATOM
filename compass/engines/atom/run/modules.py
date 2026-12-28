@@ -97,7 +97,8 @@ module's own per-rank parameter shapes and attributes:
   as before: the same FLOPs and weight bytes, the input read once, not three
   times.
 - Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
-  the model's) own, priced there; they run in it alone.
+  the model's) own, priced there; they run in it alone. A draft that reads a
+  layer's mixture (`KimiK3DSparkGQA`) has the next layer's run once more.
 - a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
   GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
@@ -615,7 +616,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
     if any(_is(m, K3_LAYER) for m in tree.modules()):
-        found[:] = k3_kernels(tree, found)
+        found[:] = k3_kernels(tree, found) + _k3_taps(drafted, found)
     if drafted is None:
         return found
     if not _is(drafted, *SERIAL, EAGLE3):
@@ -673,6 +674,21 @@ def _dp_argmax(config) -> tuple[int, ...]:
     if dp <= 1 or not envs.ATOM_DP_DRAFT_ARGMAX:
         return ()
     return dp, envs.ATOM_DP_DRAFT_ARGMAX_MAX_ROWS
+
+
+def _k3_taps(drafted, found: list[Module]) -> list[Module]:
+    """The norm and score of the residual mixture Kimi-K3's `drafted` reads
+    after each target layer it taps (`target_aux_capture_spec`): the next
+    layer's, run once more. The mono decode runs them outside its kernels too
+    (`K3MonoDecodeRunner._write_aux`), so they name none."""
+    if getattr(drafted, "target_aux_capture_spec", None) is None:
+        return []
+    taps = {i for i in drafted.config.dspark_target_layer_ids if i >= 0}
+    return [
+        dataclasses.replace(m, name=f"{m.name}, tapped", layer=m.layer - 1)
+        for m in found
+        if m.layer - 1 in taps and ".self_attention_res_" in m.name
+    ]
 
 
 def _dp_head(head: Module) -> Module:
