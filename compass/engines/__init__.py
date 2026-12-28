@@ -77,11 +77,12 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     return rt
 
 
-#: What starts the names of the HIP and HSA variables a start is checked for; two are
-#: whole names.
+#: What starts the names of the HIP and HSA variables a start is checked for; one that
+#: looks ahead is a whole name.
 FAMILIES = (
     "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
-    "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)"
+    "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)|OPENCL_USE_NC_MEMORY(?=_POLICY$)"
+    "|LOADER_ENABLE(?=_TRAMPOLINE$)|LOADER_OPTIONS(?=_APPEND$)"
 )
 #: What both engines' own starts set of them.
 HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
