@@ -394,7 +394,7 @@ def fit(points) -> dict:
     compressor's stating no rows, by its shape, operator and why, and each
     coordinate whose points launched other kernels, by its family, operator,
     coordinates and why, a family left with no point dropped;
-    ``tokens`` (`_tokens_at`); ``times`` (`_times_at`); ``g_held_only``,
+    ``tokens`` (`_tokens_at`); ``multiples`` (`_times_at`); ``g_held_only``,
     true: G keys a family only where its leaf holds G (`_head`), which a list
     without it did for every leaf at a shape stating G; ``gatherv_path``, true: an ``all_gatherv``
     family holds the kernel its points launched, which a list without it
@@ -559,7 +559,7 @@ def fit(points) -> dict:
         "free": free_of,
         "tokens": t_at,
         "g_held_only": True,
-        "times": m_at,
+        "multiples": m_at,
         "gatherv_path": True,
         "split_rest": True,
         "families": families,
@@ -869,10 +869,11 @@ class PriceList(CostSource):
 
     def _family(self, shape: str, sig: str) -> str | None:
         """The family of a leaf of signature `sig` at `shape`, or None; a list
-        fitted before ``times`` reads no multiple of T."""
+        fitted before ``multiples`` reads no multiple of T, #5384's too, whose
+        ``times`` held positions alone."""
         bare = skeleton(shape, sig)
         at = self.params.get("tokens", {}).get(bare, ())
-        times = self.params.get("times", {}).get(bare, ())
+        times = self.params.get("multiples", {}).get(bare, ())
         free = self.params["free"].get(skeleton(shape, sig, at, times))
         name = None if free is None else family(shape, sig, free, at, times)
         return name if name in self.params["families"] else None

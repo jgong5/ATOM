@@ -508,6 +508,24 @@ def test_a_fixed_pass_another_multiple_of_t_at_the_asked_t_keeps_its_family():
     assert fixed.seconds == pytest.approx(5e4 * 1e-9)
 
 
+def test_a_list_holding_5384_s_positions_alone_reads_no_multiple_of_t():
+    # #5384's fit wrote `times` as positions alone, as #5075's graded SD9 list
+    # holds it: such a list loads and reads no multiple of T, so the mix at an
+    # unmeasured T refuses as the lists before it did, and the fixed pass prices
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=100) for tk in (256, 512, 1024)]
+    params = ops.fit(points)
+    held = params.pop("multiples", None) or params["times"]
+    params["times"] = {skel: [i for i, _ in each] for skel, each in held.items()}
+    at = ("prefill", 768, 1, None, 0, 0)
+
+    got = ops.PriceList(params).price((_mhc(768), at, 0))
+    fixed = ops.PriceList(params).price((_mhc(768, rows=100), at, 0))
+
+    assert isinstance(got, Refusal)
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
 def test_a_count_a_multiple_of_t_at_few_points_still_names_its_family():
     # a count beside the mix that is 2 T at one point in five, as G is where
     # both DP ranks run T tokens: the bar keeps it a count
