@@ -324,6 +324,27 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
         load(change)
 
 
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("HIP_LAUNCH_BLOCKING", "1"),
+        ("AMD_SERIALIZE_KERNEL", "3"),
+        ("HSA_ENABLE_SDMA", "0"),
+        ("HIP_FORCE_DEV_KERNARG", None),
+    ],
+)
+def test_laws_of_a_start_with_another_hip_variable_are_refused(
+    load, monkeypatch, name, value
+):
+    monkeypatch.setenv("HIP_FORCE_DEV_KERNARG", "1")
+
+    def change(run):  # the laws are of the start without it
+        monkeypatch.setenv(name, value) if value else monkeypatch.delenv(name)
+
+    with pytest.raises(ValueError, match=f"vllm_key is another engine's: {name} None"):
+        load(change)
+
+
 def test_a_host_law_prices_the_kinds_its_engine_names_alone():
     host = {"node": NODE, "laws": {"wide": SEGMENTS["decode"]}}
     serve_laws.refuse_unfitted(NODE, host, ("narrow", "wide"))

@@ -3,14 +3,17 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Each engine's adapter: `compass.engines.<engine>`, whose `ADAPTER` is an
 `EngineAdapter`; the start of an LP's runtime, which every adapter calls; and
-the walk the vLLM and SGLang walkers share."""
+the walk and the check of the environment that vLLM's and SGLang's share."""
 
 from __future__ import annotations
 
 import dataclasses
 import importlib
+import os
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -72,6 +75,55 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     rt = (cls or clock.LPRuntime)(lp, table, reach(lp, run["clock_endpoint"], member))
     clock.install(rt)
     return rt
+
+
+#: What starts the names of the variables HIP and HSA read.
+FAMILIES = "HIP|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+#: What both engines' own starts set of them.
+HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+#: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
+IDLE_ENV = """
+    # The chips AITER builds for, and the cards a process takes.
+    GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+    # Where ROCm is installed.
+    HIP_PATH
+    # Logs and dumps.
+    AMD_LOG_* GPU_DUMP_* GPU_PRINT_CHILD_KERNEL DEBUG_HIP_GRAPH_DOT_PRINT HSA_COREDUMP_*
+    HSA_DISABLE_COREDUMP_ON_EXCEPTION HSA_ENABLE_VM_FAULT_MESSAGE HSA_IMAGE_PRINT_SRD
+    HSA_ENABLE_QUEUE_FAULT_MESSAGE HSA_TOOLS_REPORT_*
+"""
+
+
+def environment(
+    image: Mapping, idle=IDLE_ENV, families=FAMILIES, registry=()
+) -> dict[str, str | None]:
+    """The variables that may move a step's kernels, or the memory held before the
+    pool is sized, off what an engine's ROCm `image` sets -> the value to start with,
+    None for unset; `idle` lists those that move neither, `registry` holds SGLang's."""
+    moved = {}
+    idle = re.sub("#.*", "", idle).split()
+    for name in sorted(image.keys() | os.environ):
+        if name in registry:
+            field = registry[name]
+            off = field.get() != (name in image or field._resolve_default())
+        elif name in image:
+            off = os.environ.get(name) != image[name]
+        else:
+            family = re.match(f"({families})_", name)
+            off = family and os.environ[name] != HELD.get(name)
+        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
+            moved[name] = (HELD | image).get(name)
+    return moved
+
+
+def refuse_environment(engine: str, moved: Mapping[str, str | None]) -> None:
+    """Raise if any variable is `moved`, with what to start `engine` with."""
+    if moved:
+        start = (f"{n} unset" if v is None else f"{n}={v}" for n, v in moved.items())
+        raise ValueError(
+            f"{', '.join(moved)}: not as {engine}'s ROCm image has it, and a run's "
+            f"kernels and memory are the image's: start {engine} with {', '.join(start)}"
+        )
 
 
 #: Weight and KV formats a module is priced at, by the torch dtype's name.

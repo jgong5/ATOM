@@ -11,6 +11,7 @@ import json
 import os
 from unittest import mock
 
+from compass import engines
 from compass.cost import measure
 from compass.cost.artifacts import Key, Kind, keyed_platform, machine_platform
 from compass.cost.artifacts.naming import RankCoords, Topology, member_name
@@ -90,6 +91,18 @@ EAGER_IDLE = {
         "inductor_compile_config",
         "pass_config",
     )
+}
+#: Where vLLM's ROCm image has its ROCm.
+SDK = "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_"
+#: The variables of HIP and HSA vLLM's ROCm image sets that move a kernel or device
+#: memory, or choose the compiler of one.
+IMAGE_ENV = {
+    "HIP_FORCE_DEV_KERNARG": "1",
+    "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
+    "DEBUG_CLR_DEVICE_ORDERING_EDGE": "2",
+    "HIP_CLANG_PATH": f"{SDK}devel/lib/llvm/bin",
+    "HIP_DEVICE_LIB_PATH": f"{SDK}core/lib/llvm/amdgcn/bitcode",
 }
 #: Whether vLLM takes the graph pool it estimates off the KV cache.
 ESTIMATE = "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS"
@@ -189,7 +202,8 @@ def _moved(config, listed, path=""):
 
 def environment(idle) -> dict:
     """The variables of vLLM's `compile_factors` that this process's environment
-    takes off the value vLLM reads without them, by name, less those of `idle`."""
+    takes off the value vLLM reads without them, by name, less those of `idle`, and
+    those HIP and HSA read that it has off the image's."""
     from vllm.envs import compile_factors
 
     with mock.patch.object(os, "environ", {}):
@@ -203,7 +217,7 @@ def environment(idle) -> dict:
         if n not in idle
         and now[n] != default[n]
         and (now[n], default[n]) != (("",), ())
-    }
+    } | {n: os.environ.get(n, "unset") for n in engines.environment(IMAGE_ENV)}
 
 
 def settings(vllm_config) -> tuple[bool, dict]:
