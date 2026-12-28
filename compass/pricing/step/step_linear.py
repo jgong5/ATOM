@@ -1205,6 +1205,7 @@ def dummy_view(view: BatchView) -> BatchView:
         target_bs=None,
         image_tokens=0,
         recurrent_state=None if view.recurrent_state is None else (0,) * len(view.recurrent_state),
+        checkpoint_offsets=(),
     )
 
 
