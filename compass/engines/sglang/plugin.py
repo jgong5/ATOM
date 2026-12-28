@@ -332,6 +332,7 @@ def check_server(run: dict, server_args) -> None:
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.arg_groups.model_override_base import use_mla_backend
     from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         attention_backends,
@@ -444,6 +445,16 @@ def check_server(run: dict, server_args) -> None:
             "attention backend fa3: SGLang's ROCm image lacks its package, sgl_fa3, so "
             "a real server fails to start on it; --enable-deterministic-inference "
             "picks it where none is named: add --attention-backend triton"
+        )
+    prefill, decode = attention_backends()
+    # A P/D decode server prefills nothing, and a prefill one decodes nothing.
+    runs = {"prefill": [prefill], "decode": [decode]}.get(mode, [prefill, decode])
+    gfx1250 = "gfx1250" in _machine().value("device.arch")
+    if gfx1250 and "aiter" in runs and not use_mla_backend(server_args):
+        raise ValueError(
+            "attention backend aiter: neither its prefill nor its decode has a kernel "
+            "on a gfx1250 but for an MLA model; set --attention-backend triton, with "
+            "aiter in neither --prefill-attention-backend nor --decode-attention-backend"
         )
     side = _side(run)
     dp = topology.dp_width(run, side)

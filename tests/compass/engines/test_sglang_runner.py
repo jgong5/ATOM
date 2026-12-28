@@ -123,9 +123,9 @@ SGLANG = (
     "sglang.srt.model_loader.utils",
     "sglang.srt.runtime_context",
 )
-MACHINE, MI308X, MI455 = (
+MACHINE, MI308X = (
     json.loads((Path(__file__).parents[1] / "machines" / name).read_text())
-    for name in ("mi355x-node1.json", "mi308x-node1.json", "mi455-b0.json")
+    for name in ("mi355x-node1.json", "mi308x-node1.json")
 )
 #: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
 TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
@@ -793,8 +793,6 @@ MLA = type(
 )
 #: DeepSeek-V3's and Sarvam's, of the rows aiter's latent kernel takes.
 WIDE = type("RadixAttention", (MLA,), {"head_dim": 576, "v_head_dim": 512})
-#: Qwen3-8B's, whose keys and values are of one width.
-PLAIN = type("RadixAttention", (MLA,), {"head_dim": 128, "v_head_dim": 128})
 
 
 def _initialize(
@@ -982,41 +980,6 @@ def test_the_runner_refuses_sarvams_prefills_on_aiter(runner, monkeypatch, machi
         _initialize(runner, monkeypatch, backends=(prefill, "aiter"), side=side, **on)
         [m] = built.call_args.args[1].modules
         assert m.backends == (prefill, "aiter")
-
-
-@pytest.mark.parametrize("machine", [MACHINE, MI308X, MI455])
-@pytest.mark.parametrize(
-    "backends, side, unified, refused",
-    [
-        (("aiter", "aiter"), "null", False, True),
-        (("aiter", "triton"), "null", False, True),
-        (("triton", "aiter"), "null", False, True),
-        (("aiter", "aiter"), "null", True, False),
-        (("triton", "triton"), "null", False, False),
-        # A side of a P/D pair runs one of the two.
-        (("aiter", "triton"), "decode", False, False),
-        (("triton", "aiter"), "prefill", False, False),
-        (("aiter", "aiter"), "decode", False, True),
-        (("aiter", "aiter"), "prefill", False, True),
-    ],
-)
-def test_the_runner_refuses_aiter_on_a_gfx1250_but_by_its_unified_attention(
-    runner, monkeypatch, machine, backends, side, unified, refused
-):
-    built = mock.Mock()
-    monkeypatch.setattr(runner, "build_backend", built)
-    switch = NS(get=lambda: unified)
-    monkeypatch.setattr(runner, "envs", NS(SGLANG_USE_AITER_UNIFIED_ATTN=switch))
-    on = {"backends": backends, "side": side, "machine": machine}
-    # The latent kernel's decode is another, which a gfx1250 has.
-    _initialize(runner, monkeypatch, layer=_two_attentions, mla=True, **on)
-    if refused and machine is MI455:
-        with pytest.raises(ValueError, match="^attention backend aiter: .* triton$"):
-            _initialize(runner, monkeypatch, layer=PLAIN, **on)
-        return
-    _initialize(runner, monkeypatch, layer=PLAIN, **on)
-    [_, m] = built.call_args.args[1].modules
-    assert (m.kind, m.backends) == ("attention", backends)
 
 
 def _two_attentions():

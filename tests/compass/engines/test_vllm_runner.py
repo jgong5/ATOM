@@ -54,6 +54,7 @@ VLLM = {
     "vllm.config": MagicMock(),
     "vllm.model_executor.model_loader": NS(get_model_loader_cls=get_model_loader_cls),
     "vllm.model_executor.model_loader.utils": MagicMock(),
+    "vllm.platforms.rocm": MagicMock(),
     "vllm.tokenizers": NS(cached_tokenizer_from_config=lambda config: None),
     "vllm.utils.torch_utils": MagicMock(),
     "vllm.v1.attention.backend": MagicMock(),
@@ -341,33 +342,31 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
 
 
 @pytest.mark.parametrize(
-    "backend, attrs, refused",
+    "backend, block, sink, refused",
     [
-        ("ROCM_ATTN", {}, True),
-        ("ROCM_ATTN", {"head_size": 64, "block": 32}, True),
-        # vLLM decodes these by Triton.
-        ("ROCM_ATTN", {"head_size": 96}, False),
-        ("ROCM_ATTN", {"block": 64}, False),
-        ("ROCM_ATTN", {"num_kv_heads": 1}, False),
-        ("ROCM_ATTN", {"has_sink": True}, False),
-        ("ROCM_ATTN", {"dtype": torch.float32}, False),
-        ("FLASH_ATTN", {}, True),
-        ("FLASH_ATTN", {"head_size": 96, "block": 64}, True),
-        # And these by aiter's unified attention.
-        ("FLASH_ATTN", {"head_size": 32}, False),
-        ("FLASH_ATTN", {"has_sink": True}, False),
-        ("ROCM_AITER_UNIFIED_ATTN", {}, False),
-        ("TRITON_ATTN", {}, False),
+        ("ROCM_ATTN", None, False, True),
+        ("ROCM_ATTN", 32, False, True),
+        ("ROCM_ATTN", 64, False, False),  # vLLM decodes it by Triton
+        ("FLASH_ATTN", None, False, True),
+        ("FLASH_ATTN", None, True, False),  # and this by aiter's unified attention
+        ("ROCM_AITER_UNIFIED_ATTN", None, False, False),
+        ("TRITON_ATTN", None, False, False),
     ],
 )
 def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
-    runner, monkeypatch, backend, attrs, refused
+    runner, monkeypatch, backend, block, sink, refused
 ):
-    layer = _layer().self_attn.attn
-    given = {"has_sink": False, "block": None, "dtype": torch.bfloat16} | attrs
-    layer.__dict__.update(given, get_attn_backend=lambda: NS(get_name=lambda: backend))
+    first, layer = (_layer().self_attn.attn for _ in range(2))
+    # vLLM picks a backend a layer: the second alone is refused.
+    for attn, name in ((first, "TRITON_ATTN"), (layer, backend)):
+        named = NS(get_name=lambda name=name: name)
+        attn.__dict__.update(has_sink=sink, get_attn_backend=lambda named=named: named)
+    ratio = layer.num_heads // layer.num_kv_heads
+    native = [(torch.bfloat16, layer.head_size, b, ratio) for b in (16, 32)]
+    custom = lambda *kernel, **batch: kernel in native
+    monkeypatch.setattr(runner, "use_rocm_custom_paged_attention", custom)
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
-    model = lambda vllm_config: nn.Sequential(layer)
+    model = lambda vllm_config: nn.Sequential(first, layer)
     monkeypatch.setattr(runner, "initialize_model", model)
     built = MagicMock(side_effect=InterruptedError)  # what follows the refusals
     monkeypatch.setattr(runner, "Deployment", built)
@@ -375,13 +374,12 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
     worker.vllm_config = config = _engine("NONE")
     config.compilation_config.__dict__.update(mode=0, backend="eager")
     # vLLM's own 64 until the engine has loaded the model.
-    block = given["block"]
     config.cache_config = NS(
         block_size=block or 64, user_specified_block_size=block is not None
     )
     worker.model_config = config.model_config
     text = NS(hidden_size=8)
-    worker.model_config.__dict__.update(dtype=given["dtype"], hf_text_config=text)
+    worker.model_config.__dict__.update(dtype=torch.bfloat16, hf_text_config=text)
     monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
     message = (
         f"^attention backend {backend}: .* ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN$"
@@ -402,7 +400,6 @@ def _decode(ids, skip_special_tokens):
     return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
 
 
-@pytest.mark.parametrize("machine, gfx1250", [(SPEC, False), (MI455, True)])
 @pytest.mark.parametrize(
     "submodule, mode, compiler, eager",
     [
@@ -416,7 +413,7 @@ def _decode(ids, skip_special_tokens):
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, compiler, eager, machine, gfx1250
+    runner, monkeypatch, caplog, submodule, mode, compiler, eager
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -436,7 +433,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
     worker = runner.Worker()
-    worker.run, worker.machine, worker.rank = {}, machine, 0
+    worker.run, worker.machine, worker.rank = {}, SPEC, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
     config.compilation_config.__dict__.update(mode=mode, backend=compiler)
     worker.model_config = config.model_config
@@ -456,7 +453,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             worker.load_model()
         return
     worker.load_model()
-    walk.assert_called_once_with(worker.model, gfx1250)
+    walk.assert_called_once_with(worker.model)
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
@@ -472,7 +469,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     view = BatchView((RequestShape(1, 512, decode=True),))
     [rotary] = _terms(build_backend({"step_roofline": True}, *built), view).values()
     floors = longrope.kernels if eager else 1
-    assert rotary == pytest.approx(floors * machine.value("device.kernel_floor_s"))
+    assert rotary == pytest.approx(floors * SPEC.value("device.kernel_floor_s"))
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]

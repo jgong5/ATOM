@@ -32,6 +32,7 @@ from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import CompilationMode, set_current_vllm_config
 from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
+from vllm.platforms.rocm import use_rocm_custom_paged_attention
 from vllm.tokenizers import cached_tokenizer_from_config
 from vllm.utils.torch_utils import set_default_torch_dtype
 from vllm.v1.attention.backend import AttentionCGSupport
@@ -167,8 +168,7 @@ class Worker(WorkerBase):
                     + ", ".join(self.model_config.architectures)
                     + f" on the simulated worker ({err}); the vLLM worker refuses the run"
                 ) from err
-        gfx1250 = "gfx1250" in self.machine.value("device.arch")
-        modules = walk.walk(self.model, gfx1250)
+        modules = walk.walk(self.model)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -176,18 +176,22 @@ class Worker(WorkerBase):
                 + ", ".join(unmatched)
                 + "; the vLLM worker refuses the run"
             )
+        gfx1250 = "gfx1250" in self.machine.value("device.arch")
         for m in (m for m in modules if gfx1250 and m.kind == "attention"):
             # ROCM_ATTN's native decode traps there, and aiter's paged one is not built.
-            # Other kernels decode the layers that fail these tests. A block size nobody
-            # gave becomes ROCM_ATTN's 16 after the load.
+            # Other kernels decode the layers that take neither. A block size nobody gave
+            # becomes ROCM_ATTN's 16 after the load.
             layer = self.model.get_submodule(m.name)
             name, (heads, kv_heads, size) = layer.get_attn_backend().get_name(), m.dims
             cache = self.vllm_config.cache_config
             block = cache.block_size if cache.user_specified_block_size else 16
-            native = size in (64, 128) and heads // kv_heads <= 16 and block in (16, 32)
-            native &= self.model_config.dtype in (torch.half, torch.bfloat16)
-            paged = {"ROCM_ATTN": native, "FLASH_ATTN": size >= 64}.get(name)
-            if paged and not layer.has_sink:
+            kernel = (self.model_config.dtype, size, block, heads // kv_heads)
+            # The walk matches no sliding window, and the length is a batch's.
+            batch = {"max_seq_len": 0, "sliding_window": 0, "kv_cache_dtype": "auto"}
+            if (name == "FLASH_ATTN" and not layer.has_sink) or (
+                name == "ROCM_ATTN"
+                and use_rocm_custom_paged_attention(*kernel, **batch)
+            ):
                 raise ValueError(
                     f"attention backend {name}: its decode has no kernel on a gfx1250; "
                     "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"

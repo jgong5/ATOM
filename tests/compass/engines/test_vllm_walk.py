@@ -223,10 +223,6 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     ran = [*_work(m, prefill, 0, 0).flops_by_format]
     ran += _work(m, decode, 0, 0).flops_by_format
     assert tuple(ran) == formats
-    # Alike on a gfx1250, but for FLASH_ATTN's paged decode: it has no kernel there.
-    [m] = [m for m in walk.walk(layer, gfx1250=True) if m.kind == "attention"]
-    there = ("bf16", "bf16") if backend == "FLASH_ATTN" else formats
-    assert (m.act, m.backends) == ("fp8", there)
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
