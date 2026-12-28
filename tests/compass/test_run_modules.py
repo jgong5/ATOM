@@ -22,11 +22,17 @@ CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 BUILD = """
 import json, pathlib, sys, torch
 tp, root = int(sys.argv[1]), pathlib.Path(sys.argv[2])
+gfx, kv, drafts = sys.argv[3], sys.argv[4], int(sys.argv[5])
 from compass.engines.atom.capture import driverless
-driverless.install(str(root), "gfx942")
+driverless.install(str(root), gfx)
 driverless.group(tp, 1)
-from atom.config import Config, set_current_atom_config
-config = Config(model=str(root / "model"), tensor_parallel_size=tp, load_dummy="empty")
+from atom.config import Config, SpeculativeConfig, set_current_atom_config
+config = Config(
+    model=str(root / "model"),
+    tensor_parallel_size=tp,
+    load_dummy="empty",
+    kv_cache_dtype=kv,
+)
 set_current_atom_config(config)
 from atom.models.registry import support_model_arch_dict
 from atom.utils import resolve_obj_by_qualname
@@ -36,28 +42,98 @@ model = support_model_arch_dict[config.hf_config.architectures[0]]
 torch.set_default_dtype(config.torch_dtype)
 with FactoriesOnMeta():
     tree = resolve_obj_by_qualname(model)(config)
-found = [[m.kind, list(m.dims), m.fmt, m.ranks, m.fused] for m in walk(tree)]
-print(json.dumps(found))
+if drafts:
+    config.speculative_config = object.__new__(SpeculativeConfig)
+    config.speculative_config.num_speculative_tokens = drafts
+walked = walk(tree)
+print(json.dumps([[m.act, *m.backends] for m in walked if m.kind == "attention"]))
+print(json.dumps([[m.kind, m.dims, m.fmt, m.ranks, m.fused] for m in walked]))
 """
 
 
-def _walked(tp, tmp_path):
+#: The products by format of each pass of the MTP drafter's attention on a decode
+#: of two requests at its verify width.
+DRAFTED = """
+import json, sys
+root, drafts = sys.argv[1], int(sys.argv[2])
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec import MachineSpec
+from compass.cost.work import _work
+from compass.engines.atom.run.modules import _build, drafter, walk
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+args = ["--kv_cache_dtype", "fp8", "--method", "mtp"]
+args += ["--num-speculative-tokens", sys.argv[2]]
+config, tree = _build(root + "/model", 1, args, "gfx950", root)
+walked = walk(tree, drafter(config))
+[own] = [m for m in walked if m.kind == "attention" and m.passes]
+spec = MachineSpec.from_mapping(json.loads(open(sys.argv[3]).read()))
+step = BatchView((RequestShape(1 + drafts, 4096, True),) * 2)
+passes = StepRooflineBackend(spec, [own])._serial(own, step, True)
+print(json.dumps([_work(m, *at, n).flops_by_format for m, at, n, _ in passes]))
+"""
+
+
+def _printed(tmp_path, *args, **env):
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+    lines = _ran([BUILD, args[0], str(tmp_path), *args[1:]], env)
+    return [json.loads(line) for line in lines[-2:]]
+
+
+def _ran(argv, env):
     done = subprocess.run(
-        [sys.executable, "-c", BUILD, str(tp), str(tmp_path)],
+        [sys.executable, "-c", *argv],
         capture_output=True,
         text=True,
         check=False,
         timeout=900,
         cwd=TREE,
-        env={**os.environ, "PYTHONPATH": str(TREE)},
+        env={**os.environ, "PYTHONPATH": str(TREE), **env},
     )
     assert done.returncode == 0, done.stderr[-4000:]
+    return done.stdout.splitlines()
+
+
+def _walked(tp, tmp_path):
+    formats, walked = _printed(tmp_path, str(tp), "gfx942", "bf16", "0")
+    assert {act for act, *_ in formats} == {"bf16"}
     return collections.Counter(
         (kind, tuple(dims), fmt, ranks, fused)
-        for kind, dims, fmt, ranks, fused in json.loads(done.stdout.splitlines()[-1])
+        for kind, dims, fmt, ranks, fused in walked
     )
+
+
+@pytest.mark.parametrize(
+    "gfx, drafts, env, formats",
+    [
+        ("gfx950", "3", {}, ("fp8", "fp8")),
+        ("gfx942", "3", {}, ("bf16", "fp8")),
+        # Past what the gluon kernel takes, a decode runs unified attention.
+        ("gfx950", "4", {}, ("fp8", "bf16")),
+        ("gfx950", "0", {"ATOM_AITER_FP8_PREFILL_ATTN": "0"}, ("bf16", "fp8")),
+        ("gfx950", "0", {"ATOM_USE_UNIFIED_ATTN": "1"}, ("bf16", "bf16")),
+    ],
+)
+def test_an_fp8_cache_is_multiplied_in_the_format_of_the_kernel_dispatched(
+    gfx, drafts, env, formats, tmp_path
+):
+    found = _printed(tmp_path, "1", gfx, "fp8", drafts, **env)[0]
+    assert {tuple(m) for m in found} == {("fp8", *formats)}
+
+
+@pytest.mark.parametrize("drafts, first", [("3", "fp8"), ("4", "bf16")])
+def test_a_serial_drafters_first_pass_decodes_in_the_format_of_the_targets_query_length(
+    drafts, first, tmp_path
+):
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+    machine = str(CONFIG.with_name("machines") / "mi355x-node1.json")
+    passes = json.loads(_ran([DRAFTED, str(tmp_path), drafts, machine], {})[-1])
+    q = 1 + int(drafts)
+    # Two requests, two products a key at each of 24 heads of 256.
+    flops = 2 * 4 * 24 * 256
+    keys = q * 4096 - q * (q - 1) // 2
+    assert passes == [{first: flops * keys}, {"fp8": flops * 4096}]
 
 
 @pytest.mark.parametrize("tp", [1, 2])

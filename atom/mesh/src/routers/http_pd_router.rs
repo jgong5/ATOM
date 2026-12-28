@@ -4403,12 +4403,12 @@ mod tests {
         .await
     }
 
-    /// A D that sends its headers only after `delay_ms`.
-    async fn slow_decode_mock(delay_ms: u64) -> String {
+    /// A D that sends its headers only once `answer` is notified.
+    async fn slow_decode_mock(answer: Arc<tokio::sync::Notify>) -> String {
         serve(axum::Router::new().route(
             "/v1/chat/completions",
             axum::routing::post(move || async move {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                answer.notified().await;
                 axum::Json(json!({"decoded": true}))
             }),
         ))
@@ -4457,10 +4457,10 @@ mod tests {
 
     #[tokio::test]
     async fn early_prefill_body_failing_after_its_done_line_is_a_prefill_error() {
-        // P reports ok, then its body fails, all before D's headers: that is
+        // P reports ok, then its body fails, and D never answers: that is
         // a failed prefill (502 prefill_error), not a success to wait D out.
         let p_url = early_prefill_body_mock(30, true).await;
-        let d_url = slow_decode_mock(1500).await;
+        let d_url = slow_decode_mock(Arc::default()).await;
         let prefill = early_test_worker(
             &p_url,
             WorkerType::Prefill {
@@ -4469,19 +4469,17 @@ mod tests {
         );
         let decode = early_test_worker(&d_url, WorkerType::Decode);
         let end = early_prefill_end(&p_url, &prefill).await;
-        let started = Instant::now();
-        let result = PDRouter::send_decode_during_early_prefill(
+        let send = PDRouter::send_decode_during_early_prefill(
             slow_decode_send(&d_url, &decode),
             end,
             &p_url,
             "rid",
-        )
-        .await;
-        let Err(response) = result else {
+        );
+        let result = tokio::time::timeout(Duration::from_secs(60), send).await;
+        let Err(response) = result.expect("P's failure waited for D") else {
             panic!("a P body that fails after its done line must answer 502");
         };
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert!(started.elapsed() < Duration::from_millis(1000));
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -4492,10 +4490,11 @@ mod tests {
 
     #[tokio::test]
     async fn early_prefill_success_releases_its_load_before_decode_answers() {
-        // P completes successfully long before D's headers: P's load guard
-        // goes at P's end, not at D's answer.
+        // D answers only once P's load is back to 0: P's load guard goes at
+        // P's end, not at D's answer.
         let p_url = early_prefill_body_mock(30, false).await;
-        let d_url = slow_decode_mock(600).await;
+        let answer = Arc::new(tokio::sync::Notify::new());
+        let d_url = slow_decode_mock(answer.clone()).await;
         let prefill = early_test_worker(
             &p_url,
             WorkerType::Prefill {
@@ -4505,7 +4504,7 @@ mod tests {
         let decode = early_test_worker(&d_url, WorkerType::Decode);
         let end = early_prefill_end(&p_url, &prefill).await;
         assert_eq!(prefill.load(), 1);
-        let (result, load_while_d_runs) = tokio::join!(
+        let (result, released) = tokio::join!(
             PDRouter::send_decode_during_early_prefill(
                 slow_decode_send(&d_url, &decode),
                 end,
@@ -4513,11 +4512,17 @@ mod tests {
                 "rid",
             ),
             async {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                prefill.load()
+                let ended = async {
+                    while prefill.load() > 0 {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                };
+                let released = tokio::time::timeout(Duration::from_secs(60), ended).await;
+                answer.notify_one();
+                released
             }
         );
-        assert_eq!(load_while_d_runs, 0, "P stayed charged until D answered");
+        assert!(released.is_ok(), "P stayed charged until D answered");
         let Ok((Ok(response), None)) = result else {
             panic!("D's answer must come back with P's end already consumed");
         };

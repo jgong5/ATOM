@@ -52,7 +52,7 @@ from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend, priced_key
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, laws, memory, project, walk
+from compass.engines.vllm import kv, laws, memory, plugin, project, walk
 from compass.engines.vllm.topology import width
 from compass.pricing.step import serve_laws
 
@@ -164,6 +164,7 @@ class Worker(WorkerBase):
     token = 0  # the id of every sampled token
 
     def init_device(self) -> None:
+        plugin.tells(self)
         self.run = runfile.spec()
         refuse_unsimulated(self.vllm_config, self.run)
         self.machine = MachineSpec.from_mapping(self.run["machine"])
@@ -195,7 +196,7 @@ class Worker(WorkerBase):
                     + ", ".join(self.model_config.architectures)
                     + f" on the simulated worker ({err}); the vLLM worker refuses the run"
                 ) from err
-        modules = walk.walk(self.model)
+        modules = walk.walk(self.model, "gfx1250" in self.machine.value("device.arch"))
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(

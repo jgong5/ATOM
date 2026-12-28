@@ -123,11 +123,15 @@ or `echo` with `logprobs`, stops the run at its first step, and every other requ
 it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
 refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
 
-An engine core or a DP coordinator that refuses midway tells the clock why before vLLM
-stops the server, and the traffic client ends on `ClockAbort: <LP> ended the run: <error>`,
-such as `engine ended the run: ValueError: prompt_logprobs: ...`. The authority's last error
-holds the same text, and the server's log the traceback. A server that ends without an
-error leaves `<LP> closed its connection`.
+An API server, an engine core or a DP coordinator that refuses midway tells the clock why
+before vLLM stops the server, and the traffic client ends on `ClockAbort: <LP> ended the
+run: <error>`, such as `engine ended the run: ValueError: prompt_logprobs: ...`. A TP
+rank's own error reads `engine member TP rank 1 ended the run: ...`, and the first error
+stands. The authority's last error holds the same text, and the server's log the
+traceback. A server that ends without an error leaves `<LP> closed its connection`.
+
+A request vLLM refuses on an engine core's input thread gets vLLM's error reply, but at the
+end of a running step, where a real engine core sends it at once.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
@@ -344,8 +348,11 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank, `default*.json` of starts
-with no flag but the width's. Their `config.json`, sha256
+Qwen3-8B on one MI308X a rank. They stand for a server with `--max-model-len 262144`,
+and `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1` in its environment, beside the width's flags. All but
+`default*.json` also take `--enforce-eager --no-enable-extensible-kv-cache`, and `*_pd.json`
+the `--kv-transfer-config` of [a prefill or decode server](#prefill-decode). Their
+`config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 
