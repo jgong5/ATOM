@@ -56,7 +56,7 @@ import types
 
 logger = logging.getLogger("compass")
 
-EVERY = 2000
+EVERY = 250  # the count run: its last line within 250 windows of the end
 #: Only count windows and the polls each passes, by kind and by jump length
 #: (``jumps``: windows by the power of two at or above their polls); no state
 #: is hashed or replayed. The full check costs about a second of the head's CPU
