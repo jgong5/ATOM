@@ -13,7 +13,6 @@ keys.
 
 import copy
 import dataclasses
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -136,7 +135,7 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
 def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
     cache, stored, norm, triton, own, monkeypatch
 ):
-    config = SimpleNamespace(speculative_config=None)
+    config = _named("Config", speculative_config=None)
     monkeypatch.setattr("atom.config._current_atom_config", config)
     # What the walk asks of an fp8 cache's impl: which kernels it dispatches.
     asked = ("_dispatch_decode", "dispatch_backend", "_can_use_fp8_prefill_attention")
