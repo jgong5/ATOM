@@ -81,8 +81,7 @@ def start(monkeypatch, tmp_path):
                 kernel_config=vllm.KernelConfig(ir_op_priority=ops),
                 device_config=vllm.DeviceConfig(device="cpu"),
             )
-            # The base platform resolves these off the ROCm one's.
-            made.parallel_config.disable_custom_all_reduce = False
+            # The base platform resolves this off the ROCm one's.
             made.scheduler_config.disable_hybrid_kv_cache_manager = None
         else:
             made.scheduler_config.async_scheduling = True

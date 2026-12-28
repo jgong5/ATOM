@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's step law and host law: the key a recorded serve and a run that prices
 by its laws are matched by, and how a step's device and host seconds add up. It
-imports vLLM only through `memory.environment`."""
+imports vLLM only through `memory`."""
 
 import json
 import os
