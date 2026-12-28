@@ -1707,9 +1707,13 @@ async fn vllm_prefill_failure_interrupts_buffered_decode_body() {
 
 #[tokio::test]
 async fn vllm_prefill_failure_reports_transport_error() {
-    let (p, d) = servers().await;
-    p.task.abort();
-    tokio::task::yield_now().await;
+    let (mut p, d) = servers().await;
+    let (closed, _held) = crate::routers::test_mocks::closed_worker_url();
+    p.worker = Arc::new(
+        BasicWorkerBuilder::new(closed)
+            .worker_type(p.worker.worker_type().clone())
+            .build(),
+    );
     let response = result(dispatch(DispatchKind::Vllm, &p, &d, false)).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = response.into_body().collect().await.unwrap().to_bytes();

@@ -170,6 +170,13 @@ is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` state
 cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
 have to be timed again.
 
+A cached tile has one cost, whether or not a die's cache holds it. Fitted on one MI308X's
+launches, nine in ten are priced within 4%. Farthest are 16 prompts of 128 tokens with
+1,024 cached each, 5% dear. Requests that share cached blocks were timed in one launch,
+16 prompts of 128 tokens with 1,536 cached each, every fourth reading the same ones: 7%
+dear. One row of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes
+that price: a step without a prompt takes its seconds from the decode vector.
+
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
 step of one row. So a decode step's are timed whole. A step with a prompt has too many row
@@ -343,6 +350,9 @@ with no flag but the width's. Their `config.json`, sha256
 through
 
     jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
+
+Its `tp1_mi455-b0.json` is for a run file on the machine of
+`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`.
 
 ## Prefill-decode
 

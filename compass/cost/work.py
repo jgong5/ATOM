@@ -373,6 +373,8 @@ class Module:
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
     moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
+    `launches` adds an SGLang latent attention's or its KV projection's past the first: on
+    a decode, on a prefill with nothing cached and on one of a cached prefix.
     """
 
     name: str
@@ -404,11 +406,16 @@ class Module:
     lean: bool | None = None
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
+    launches: tuple[int, ...] = ()
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
     `sampled` rows; None if it runs none."""
+    if m.launches:
+        cached = sum_context(view.requests) > sum_tokens(view.requests)
+        past = Work(launches=m.launches[1 + cached if view.prefill else 0])
+        return past + _work(dataclasses.replace(m, launches=()), view, tokens, sampled)
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
@@ -783,7 +790,7 @@ def _prefix_chunks(rows, most: int) -> int:
 def _latent_attention(m: Module, view: BatchView) -> Work:
     """SGLang's latent attention over the step's rows, the KV cache at `fmt`. Where
     the layer also has up-projected keys, a batch with a prefill attends those: on
-    aiter every such batch, on Triton one with no cached prefix, in bf16, and any
+    aiter every such batch, on Triton one with no cached prefix, and any
     other in fp8 where `act` is. The rest run the backend's latent kernel. aiter's
     multiplies in bf16, at 16 heads or more. On a gfx1250 a decode batch runs aiter's
     Triton kernel, which multiplies the heads in a tile of a power of two (`BLOCK_M`
@@ -798,8 +805,6 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     rows, backend = view.requests, m.backends[not view.prefill]
     q, pairs, scored = sum_tokens(rows), _pairs(rows), 2 * latent + rope
     whole = backend == "triton" and sum_context(rows) == q
-    if whole:
-        m = dataclasses.replace(m, act=ACT)
     if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
         # A row that decodes in the batch runs as a prefill of its one token.
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
@@ -809,10 +814,7 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
         moved = -spared * _size(ACT)
         chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
-        # A layer casts the parts of its new latents in two launches, stores them in
-        # one, copies K's two parts in two and casts Q, K and V in three. One chunk
-        # adds its fetch and its cast; the new tokens' own launch attends it.
-        launches = 10 if chunks else 0
+        launches = chunks * (4 if chunks > 1 else 2)  # fetch and cast, attend and merge
         if chunks > 1:
             # Each chunk's launch reads Q again and writes a state, its output and the
             # log-sum; `merge_state` reads two states and writes one. The new tokens'
@@ -821,7 +823,6 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
             state = up[1] * _size(ACT) + _size("fp32")
             each = (up[0] + rope) * _size(m.act) + 4 * state
             moved += q * heads * (chunks * each + _size("fp32"))
-            launches = 8 + 4 * chunks
         return _mla_attention(m, BatchView(rows)) + Work({}, moved, launches=launches)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     tiled = backend == "aiter" and m.upcast and not view.prefill
@@ -839,8 +840,10 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         heads = -(-heads // 16) * 16
     elif tiled:  # it masks the same
         heads = max(16, 1 << (heads - 1).bit_length())
+    # Triton's Lean kernel runs a decode's two stages in one.
+    two = backend == "triton" and not view.prefill and not _lean(m, view)
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
-    return cached + Work({ACT: 2 * heads * wide})
+    return cached + Work({ACT: 2 * heads * wide}, launches=int(two))
 
 
 def _attention(m: Module, view: BatchView) -> Work:
