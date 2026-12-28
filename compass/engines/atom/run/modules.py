@@ -710,8 +710,6 @@ def _on(module, *switches) -> bool:
 
 def _feed(tree, found: list[Module], root: str = "") -> None:
     """Settles which launch quantizes each fp8 linear's input, and a norm's fp8 output."""
-    from atom.models.minimax_m3 import model as m3
-
     mods = dict(tree.named_modules(prefix=root, remove_duplicate=False))
     norms = {m.name: i for i, m in enumerate(found) if m.kind == "norm"}
     for i, m in enumerate(found):
@@ -722,7 +720,8 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
         _, layer, _ = above = [mods.get(path) for path in paths]
         norm, *switches = FEEDS.get(leaf, ("",))
         where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
-        n, per_token = mods.get(where), m3._linear_consumes_per_token_fp8(linear)
+        n, quant = mods.get(where), getattr(linear, "quant_type", None)
+        per_token = getattr(quant, "name", None) == "per_Token"
         fed = any(_on(module, s) for module in above for s in switches)
         # A Gemma norm quantizes per token in one launch only with its all-reduce.
         apart = _on(n, "per_token_quant") and not _on(n, "fused_allreduce")
@@ -736,8 +735,7 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             first = leaf == "qkv_proj"
             mxfp8 = layer.input_ar_mxfp8 if first else layer.post_attention_ar_mxfp8
             apart = per_token and (_tp_width() == 1 or first and layer.input_reduced)
-            fed = m3._fused_ar_rms_quant(linear, mxfp8) and not apart
-            fed = fed and _m3_reduces(n, where, layer)
+            fed = (per_token or mxfp8) and not apart and _m3_reduces(n, where, layer)
         if not fed and not _on(linear, "runs_bf16"):
             found[i] = dataclasses.replace(m, quantized=(0, 0, 0))
         elif fed and where in norms:
