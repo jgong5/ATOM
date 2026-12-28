@@ -707,6 +707,7 @@ from compass.engines.atom.runner.overrides import NonAllocatingRunner, simulated
 if served:
     declare("gfx950")
     driverless.install = lambda *args: None  # `_build` for its config alone
+    torch.cuda.get_device_properties = host = lambda device=None: None  # another card
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--num-speculative-tokens", "5",
         "--spec-decode-acceptance-length", "1"]
 config, tree = _build(str(root / "model"), 4, args, "gfx950", str(root))
@@ -732,6 +733,7 @@ if served:  # the process has no GPU again, after a block that raised too
             raise ZeroDivisionError
     except ZeroDivisionError:
         assert not torch.cuda.is_available()
+        assert torch.cuda.get_device_properties is host
     driverless._declared = dict  # no datasheet: the arch's device is not declared
     with simulated_arch():
         assert not torch.cuda.is_available()
@@ -743,6 +745,8 @@ def test_a_simulated_v41_server_with_no_gpu_walks_the_declared_archs_kernels(tmp
     served, installed = (_printed(SERVED, tmp_path, MI355X, mode) for mode in "10")
     for pool, modules in installed.items():
         assert modules and served[pool] == modules
+        attention = [m for m in modules if "sparse_attention" in m]
+        assert attention and all("act='fp8'" in m for m in attention)
 
 
 def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(dep4):
