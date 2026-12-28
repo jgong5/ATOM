@@ -206,7 +206,8 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
 
 def test_a_fit_gives_back_the_engine_cores_loop_where_the_record_has_it(serve, capsys):
     record = serve(324, ahead=1)
-    law, host, *_ = _fit(record, capsys)
+    law, host, _, rows = _fit(record, capsys)
+    assert {f"host {kind} W_loop" for kind in HOST} < {r[0] for r in rows}
     # As a record from before the recorder timed the loop.
     file = record / "engine-dp0.jsonl"
     lines = list(map(json.loads, file.read_text().splitlines()))

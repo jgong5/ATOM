@@ -220,9 +220,9 @@ once, with `W_post`, which has two limits:
 - An output is handed over late by the second part, 0.04 to 0.05 ms, and so is TTFT. The time
   between decode steps, and so TPOT, holds each part once.
 - A step whose device outlasts the launch behind it pays the first part too, though the
-  engine core spends some of it while the device still runs: up to 0.06 ms too much. The 28
+  engine core spends some of it while the device still runs: up to 0.06 ms too much. The 40
   such steps of those serves, all prefills, do not show it: from the end of the wait to the
-  update they took 0.05 to 0.10 ms, the mean of each serve.
+  update they took 0.05 to 0.14 ms, the mean of each serve, and one of them 0.75 ms.
 
 It does not bring a run within the 10% bar on TPOT p90, which is not met:
 [#6315](https://github.com/jgong5/ATOM/issues/6315) records these spans and owns closing it.

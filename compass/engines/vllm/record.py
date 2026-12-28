@@ -189,7 +189,7 @@ def stamp(core) -> None:
         def posted(model_executed):
             nonlocal taken, count, resumed, loop_s
             handed = time.monotonic()
-            Worker.left = None
+            Worker.left = resumed = None
             if taken is None:
                 return post_step(model_executed)
             arrived, left, now, so = taken

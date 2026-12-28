@@ -140,14 +140,16 @@ LOOP = {"W_loop": [0.3, 0.0, 0.05]}
 
 def test_the_engine_cores_loop_is_charged_once_a_step(monkeypatch):
     host = {kind: law | LOOP for kind, law in SEGMENTS.items()}
+    host["prefill"]["W_loop"] = [0.4, 0.0, 0.05]
     core = _Core(monkeypatch, True, host=host)
     first = core.step(PREFILL)
     for _ in range(2):
         second = core.step(_so(cached=[("a", 100)], a=1))
         first.result()
         first = second
-    # W_loop 0.35 s with W_post, 0.06 s and 0.03 s; the launch behind each takes 0.72 s.
-    assert core.moves == pytest.approx([0.65, 1.37, 2.22, 2.63, 3.35, 3.73])
+    # W_loop, 0.45 s and 0.35 s, with W_post, 0.06 s and 0.03 s; the launch behind each
+    # takes 0.72 s.
+    assert core.moves == pytest.approx([0.65, 1.37, 2.22, 2.73, 3.45, 3.83])
 
 
 def test_an_output_waits_for_the_launch_that_holds_the_engine_core(monkeypatch):
