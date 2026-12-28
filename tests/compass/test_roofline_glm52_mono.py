@@ -53,11 +53,11 @@ def walks(config: dict, skip: list, online: list, *args, envs=()) -> list:
 
 @functools.cache
 def _glm52(drafts=3) -> list:
-    """GLM-5.2's first eight layers at TP4, three dense ones, then MoE ones the
-    fourth of which selects its own top k, and its MTP drafter: as served, with
-    the indexer in the kernel, and with mono off."""
-    config = {**GLM53, "num_hidden_layers": 8}
-    own = ["lm_head", "*embed_tokens*", "*.mlp.gate", "model.layers.8*"]
+    """GLM-5.2's first eleven layers at TP4, three dense ones, then MoE ones the
+    fourth and eighth of which select their own top k, and its MTP drafter: as
+    served, with the indexer in the kernel, and with mono off."""
+    config = {**GLM53, "num_hidden_layers": 11}
+    own = ["lm_head", "*embed_tokens*", "*.mlp.gate", "model.layers.11*"]
     skip = [*own, "*self_attn.*", "model.layers.[012].*"]
     envs = {"ATOM_GLM52_FUSED_INDEXER": "1"}, {"ATOM_MONO_ENABLE": "0"}
     args = "-tp", "4", "--block-size", "16", *MTP3[:-1], str(drafts)
@@ -65,23 +65,37 @@ def _glm52(drafts=3) -> list:
 
 
 def launched(modules, step) -> float:
-    """The price of one kernel that runs `modules` on `step`, on their summed work."""
+    """The price of one kernel that runs `modules` on `step`, a `head` one on a row a
+    request, on their summed work."""
     tokens, work = sum_tokens(step.requests), Work()
     for m in modules:
-        moe = m.kind == "moe"
-        alone = sum(_moe(m, step, tokens), Work()) if moe else None
-        work += alone or _work(m, step, tokens, tokens) or Work()
+        rows = len(step.requests) if m.head else tokens
+        alone = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
+        work += alone or _work(m, step, tokens, rows) or Work()
     own = dataclasses.replace(work, launches=0, comm=())
     return max(_module(w, _machine()) for w in (own, Work(comm=work.comm)))
 
 
+#: The fields that place a module in a kernel, as one that ATOM launches holds them.
+NATIVE = {"mono": (), "steps": (), "again": (), "mono_dims": ()}
+
+
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
-    modules' summed work, and holds each module once."""
+    modules' summed work, and holds each module once, at its `mono_dims` where it has
+    them, and those run `again` twice."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
-    layers = collections.defaultdict(list)
+    layers, moved = collections.defaultdict(list), collections.Counter()
+    plain = {"name": "", "layer": -1, **NATIVE}
     for m in walked:
         if m.mono and not m.passes:
+            if m.again:
+                m = dataclasses.replace(m, dims=m.again, ranks=1, fused=False)
+                moved[dataclasses.replace(m, **plain)] += 1
+            elif m.mono_dims:
+                moved[dataclasses.replace(m, **plain)] -= 1
+                m = dataclasses.replace(m, dims=m.mono_dims)
+                moved[dataclasses.replace(m, **plain)] += 1
             layers[m.layer].append(m)
     terms = {t.name: t.seconds for t in backend.price(step).terms}
     assert len(layers) == kernels
@@ -91,23 +105,37 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     for m, count in backend._kernels(step, tokens)[0].items():
         for part in m.parts or [m]:
             held[part] += count
-    assert held == backend.shapes
+    assert held == backend.shapes + moved
 
 
-INDEXER = {"input_layernorm", "self_attn.fused_qkv_a_proj", "self_attn.q_a_layernorm"}
+#: The QKV projection's `dims` in the kernel, which pads no product, and launched alone.
+UNPADDED, PADDED = (2048 + 512 + 64, 6144), (2688, 6144)
+#: What feeds the indexer, and its `dims` in the kernel.
+INDEXER = {
+    "input_layernorm": (6144,),
+    "self_attn.fused_qkv_a_proj": UNPADDED,
+    "self_attn.q_a_layernorm": (2048,),
+}
 
 
 def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds_it():
     served, fused, off = _glm52()
 
-    apart = [m for m in served if 3 <= m.layer < 8 and not m.mono]
-    names = {m.name.split("layers.6.")[1] for m in apart}
-    assert {n for n in names if ".indexer" not in n} == INDEXER
-    assert "self_attn.indexer.wq_b" in names
-    assert not [m for m in fused if 3 <= m.layer < 8 and not m.mono]
+    at = {(m.layer, m.name.split(f"layers.{m.layer}.")[-1]): m for m in served}
+    apart = {key for key, m in at.items() if key[0] >= 3 and not (m.mono or m.passes)}
+    assert {(6, "self_attn.indexer.wq_b"), (10, "self_attn.indexer.wq_b")} <= apart
+    assert all(name.startswith("self_attn.indexer") for _, name in apart)
+    again = {key: m.again for key, m in at.items() if m.again}
+    assert again == {(n, name): dims for n in (6, 10) for name, dims in INDEXER.items()}
+    assert not [m for m in fused if 3 <= m.layer < 11 and (m.again or not m.mono)]
     for walked in (served, fused):
         assert not [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
-    assert off == [dataclasses.replace(m, mono=(), steps=()) for m in served]
+    for walked, once in (served, {3, 4, 5, 7, 8, 9}), (fused, set(range(3, 11))):
+        qkv = [m for m in walked if m.layer >= 3 and m.name.endswith("qkv_a_proj")]
+        assert {m.dims for m in qkv if not m.passes} == {PADDED}
+        own = {m.layer: m.mono_dims for m in qkv if m.mono_dims}
+        assert own == dict.fromkeys(once, UNPADDED)
+    assert off == [dataclasses.replace(m, **NATIVE) for m in served]
     # A checkpoint whose experts are no MXFP4 the kernels read.
     assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
 
@@ -115,7 +143,7 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
 @pytest.mark.parametrize("requests,drafts", [(1, 3), (2, 3), (1, 4)])
 def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
     for walked in _glm52(drafts)[:2]:
-        one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 5)
+        one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
 
 
 @pytest.mark.parametrize(

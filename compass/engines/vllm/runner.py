@@ -192,7 +192,7 @@ class Worker(WorkerBase):
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=compiler == "eager",
+            fuses=compiler == "inductor",
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not

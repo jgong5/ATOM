@@ -1111,6 +1111,9 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
         ("DISABLE_DEFERRED_ALLOC", "1"),
         ("REMOTE_ALLOC", "1"),
         ("HIPRTC_COMPILE_OPTIONS_APPEND", "-O1"),
+        ("OPENCL_USE_NC_MEMORY_POLICY", "1"),
+        ("LOADER_ENABLE_TRAMPOLINE", "1"),
+        ("LOADER_OPTIONS_APPEND", "-substitute=0=a.co"),
     ],
 )
 def test_a_variable_off_the_image_s_is_refused_by_name(
@@ -1133,6 +1136,7 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
         "GPUS": "0",
         "ROCR_VISIBLE_DEVICES": "0",
         "CUDA_VISIBLE_DEVICES": "0",
+        "REMOTE_URL": "x",
     }.items():
         monkeypatch.setenv(*allowed)
     _publish(registered)

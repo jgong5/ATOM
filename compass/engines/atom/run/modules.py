@@ -344,7 +344,7 @@ ATOM joins its layers' K and V rows (`_context_kv_weight`), once over them all, 
 does the one launch that then norms, rotates and writes them. A draft that keeps
 its window in a ring (`window_ring`, Kimi-K3.1's) runs that pass on the last rows
 of a request the ring holds (`Module.most`), picked out of each tap first
-(`pick_rows`).
+(`pick_rows`), and copies the ring into each checkpoint image's slot (`image_copy`).
 Its block (`block_backbone`, `head_and_sample`):
 the block's tokens through the target's embedding, each layer as a decoder
 layer runs it, its attention over the block and the context before it (the
@@ -990,6 +990,8 @@ def _draft(module, name, width: int):
         row = module.fc.weight.shape[1]
         taps = {"kernels": row // module.hidden_size, "draft": CONTEXT}
         found.append(Module(f"{name}.taps", "pick_rows", (row, row), **taps))
+        copied = (ring.slot_bytes,)
+        found.append(Module(f"{name}.ring", "image_copy", copied, draft=CONTEXT))
     joined = getattr(module, "_context_kv_weight", lambda: None)()
     drafted = get_current_atom_config().speculative_config.draft_kv_dtype
     for i, layer in enumerate(module.layers):
@@ -1823,7 +1825,10 @@ def _kda(module, name):
     state at the pool's format (`GDNStateMixin._state_dtypes`: a KDA model's
     is `ATOM_GDN_SSM_DTYPE`, fp32 by default, a 2-byte one at bf16's bytes);
     then 1 where its decode rows run ReplaySSM, as the GDN builder decides it:
-    under speculative decoding unless `ATOM_ENABLE_REPLAYSSM` says otherwise."""
+    under speculative decoding unless `ATOM_ENABLE_REPLAYSSM` says otherwise.
+    A prefill also gathers what the recurrence runs again (`_prefill_kda`), and
+    writes each checkpoint image, its state and the convolution's window
+    (`write_state_checkpoints`)."""
     from atom.config import get_current_atom_config
     from atom.utils import envs
 
@@ -1832,10 +1837,16 @@ def _kda(module, name):
     if replayssm is None:
         replayssm = bool(spec and spec.num_speculative_tokens)
     state = "fp32" if envs.ATOM_GDN_SSM_DTYPE == "fp32" else "bf16"
-    dims = (module.num_local_heads, module.head_dim, int(replayssm))
+    heads, dim = module.num_local_heads, module.head_dim
+    qkv = 3 * module.local_proj_size
+    image = heads * dim * dim * ELEMENT_BYTES[state]
+    image += (module.conv_kernel_size - 1) * qkv * ELEMENT_BYTES[ACT]
     return (
-        Module(f"{name}.conv", "conv", (3 * module.local_proj_size,)),
-        Module(name, "kda", dims, state),
+        Module(f"{name}.conv", "conv", (qkv,)),
+        Module(name, "kda", (heads, dim, int(replayssm)), state),
+        # q, k, v, the gate, beta and the states it starts from, a launch each.
+        Module(f"{name}.gather", "kda_gather", (heads, dim), state, kernels=6),
+        Module(f"{name}.images", "image_copy", (image,)),
     )
 
 

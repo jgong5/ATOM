@@ -320,6 +320,7 @@ class Runner(model_runner.ModelRunner):
             (prefill, decode),
             *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
             get_exec().kernel.enable_lean_attention,
+            get_exec().kernel.fp8_gemm_runner_backend,
         )
         # A P/D decode server prefills nothing.
         aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"
@@ -348,9 +349,9 @@ class Runner(model_runner.ModelRunner):
         self.attn_backend = None
 
     def _backend(self, modules):
-        # As eager, compiled or not, so that each module costs the kernels it counts.
+        # `fuses` stays off, compiled or not: the walk counts what a compiled step fuses.
         hidden = self.model_config.hidden_size
-        d = Deployment(machine=self.machine, modules=modules, hidden=hidden, eager=True)
+        d = Deployment(machine=self.machine, modules=modules, hidden=hidden)
         return build_backend(self.run, d)
 
     def load_model(self):

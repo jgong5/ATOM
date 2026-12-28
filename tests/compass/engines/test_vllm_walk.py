@@ -166,7 +166,7 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     before = _terms(StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b())), decode)
 
     def built(eager):
-        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), fuses=not eager)
         return _terms(build_backend({"step_roofline": True}, d), decode)
 
     after = built(eager=True)
@@ -183,7 +183,7 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, la
     tree = _qwen3_8b()
 
     def terms():
-        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), fuses=not eager)
         decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
         return _terms(build_backend({"step_roofline": True}, d), decode)
 
@@ -241,13 +241,35 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     attn.attn.num_heads = HEADS // ranks
     attn.output_gate_proj = _with(QKV, wide, HIDDEN, tp_size=ranks)
     prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
-    d = Deployment(machine=MACHINE, modules=walk.walk(layer), eager=eager)
+    d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
     terms = _terms(build_backend({"step_roofline": True}, d), prefill)
     # Bytes an element, over the machine's own bandwidth for them.
     each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
     want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
     assert terms["roofline.launch"] == pytest.approx(want)
     assert want > len(moved) * MACHINE.value("device.kernel_floor_s")
+
+
+def _scaled_sums(self, h):  # Granite's and MiniCPM's
+    h = h + self.self_attn(self.input_layernorm(h)) * 0.5
+    return h + self.mlp(self.post_attention_layernorm(h)) * 0.5
+
+
+def test_a_layers_own_sums_and_scalings_are_launches_an_eager_serve_alone_makes():
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+
+    def terms(layer, eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
+        return _terms(build_backend({"step_roofline": True}, d), prefill)
+
+    layer = _layer()
+    bare = terms(layer, False)
+    layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in (4, 4, 6, 6)]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms(layer, True)["roofline.launch"] == pytest.approx(want)
+    assert terms(layer, False) == bare
 
 
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
@@ -257,7 +279,7 @@ def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eage
         attn = _with(attention, head_dim=128, num_heads=16, num_kv_heads=4)
         for name in norms:
             setattr(attn, name, _with(RMSNorm, 128))
-        d = Deployment(machine=MACHINE, modules=walk.walk(attn), eager=eager)
+        d = Deployment(machine=MACHINE, modules=walk.walk(attn), fuses=not eager)
         decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
         return _terms(build_backend({"step_roofline": True}, d), decode)
 
