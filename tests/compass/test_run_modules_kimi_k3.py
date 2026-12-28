@@ -72,6 +72,9 @@ def test_every_module_is_classified_and_the_kda_layer_is_priced_as_atom_runs_it(
     assert layer == {
         ("", "kda", (12, 128, 0), "fp32", 1),
         (".conv", "conv", (3 * 1536,), "bf16", 1),
+        # A prefill's gather for the tokens run again, and an image: state and window.
+        (".gather", "kda_gather", (12, 128), "fp32", 1),
+        (".images", "image_copy", (12 * 128 * 128 * 4 + 3 * 4608 * 2,), "bf16", 1),
         (".in_proj", "gemm", (4 * 1536 + 12 + 128, 7168), "bf16", 1),
         (".f_b_proj", "gemm", (1536, 128), "bf16", 1),
         (".o_norm", "gated_norm", (1536,), "bf16", 1),

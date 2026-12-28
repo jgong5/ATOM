@@ -82,6 +82,7 @@ def _walk(name: str) -> list:
 #: the MoE block one name.
 SEAM = {"input_layernorm", "self_attention_res_norm", "self_attention_res_proj"}
 K1 = {"self_attn" + s for s in ("", ".conv", ".in_proj", ".f_b_proj", ".o_norm")} | SEAM
+K1 |= {"self_attn.gather", "self_attn.images"}  # no work on a decode
 K2 = {"self_attn.o_proj", "post_attention_layernorm", "mlp_res_norm", "mlp_res_proj"}
 K2 |= {"block_sparse_moe"}
 PREP = {f"self_attn.{s}" for s in ("fused_qkv_a_proj", "q_b_proj", "q_a_layernorm")}

@@ -385,15 +385,17 @@ class TestRowsTheShapesAreNotDefinedOver:
     and a step with nothing to price."""
 
     def test_a_checkpoint_sits_after_the_tokens_the_forward_runs_before_it(self, trace):
-        """The scheduler states its position in the prompt; one into the
-        request's live slot is the forward's own last state, no write."""
+        """The scheduler states its position in the prompt, and its request's row
+        apart; one into the request's live slot is the forward's own last state,
+        no write."""
         batch, rows = next(s for s in trace if s.rows[-1].cached_tokens)
         assert [r.cached_tokens for r in rows] == [CHUNK, CHUNK]
         assert view(batch, runner()).checkpoint_offsets == ()
         batch.context_lens = np.asarray(batch.context_lens) + [0, 64]
         batch.state_rows, batch.state_slots_committed = [1, 0], [3, 4]
         batch.state_save_all = [[(8, 400), (9, 576)], [(4, 512), (7, 300)]]
-        assert view(batch, runner()).checkpoint_offsets == (80, 256, 44)
+        offsets = view(batch, runner()).checkpoint_offsets
+        assert offsets == ((1, 80), (1, 256), (0, 44))
 
     def test_a_row_reading_less_than_it_writes_is_refused(self):
         with pytest.raises(ValueError, match="fewer than"):

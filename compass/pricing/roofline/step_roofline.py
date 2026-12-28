@@ -361,6 +361,7 @@ class StepRooflineBackend(CostBackend):
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
         plain = {"name": "", "layer": -1, "mono": (), "steps": (), "again": ()}
+        plain["mono_dims"] = ()
         self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
         #: Where Mono serves a decode, the target's modules, and by `_step` the
         #: kernels it runs them in (`_kernels`).
@@ -464,6 +465,8 @@ class StepRooflineBackend(CostBackend):
                 if at and placed.again:  # on the input its own launch reduced
                     dims = placed.again + tuple(map(abs, m.dims[len(placed.again) :]))
                     m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
+                elif at and placed.mono_dims:
+                    m = dataclasses.replace(m, dims=placed.mono_dims)
                 if at:
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
@@ -603,11 +606,12 @@ class StepRooflineBackend(CostBackend):
         own, or with an `m.most` the last of each request's and of those before
         each checkpoint it writes, which `pick_rows` alone skips where that is all."""
         if m.most:
-            ends = [r.query_tokens for r in view.requests] + [*view.checkpoint_offsets]
+            saves = view.checkpoint_offsets
+            ends = [r.query_tokens for r in view.requests] + [n for _, n in saves]
             if len(ends) > len(view.requests) or max(ends) > m.most:
                 kept = [min(n, m.most) for n in ends]
                 rows = tuple(RequestShape(n, n, False) for n in kept)
-                return BatchView(rows), sum(kept)
+                return BatchView(rows, checkpoint_offsets=saves), sum(kept)
             if m.kind == "pick_rows":
                 return None
         if m.pcp > 1 and view.prefill:
