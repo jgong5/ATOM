@@ -346,8 +346,8 @@ def check_server(run: dict, server_args) -> None:
 
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
-    from compass.cost.registry import priced_key
     from compass.engines.sglang.memory import environment, rank_readings
+    from compass.pricing.step.serve_laws import without_laws
     from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
@@ -461,7 +461,7 @@ def check_server(run: dict, server_args) -> None:
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
-    if stated_term(run, TOKENIZER_KINDS, "SGLang") is not None:
+    if stated_term(without_laws(run), TOKENIZER_KINDS, "SGLang") is not None:
         _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
@@ -470,17 +470,54 @@ def check_server(run: dict, server_args) -> None:
             "the run file marks refused steps; the SGLang runner writes no run "
             "summary to mark them in, so it runs only with on_refusal abort"
         )
-    if priced_key(run) is not None:
-        raise ValueError(
-            f"the run file prices its steps from {priced_key(run)}; the "
-            "SGLang runner prices them by the step roofline alone"
-        )
+    _check_laws(run, server_args)
     for r in range(dp * p.tp_size):
         rank_readings(run, server_args, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size)
     if side:
         from compass.engines.sglang import kv
 
         kv.check(run)
+
+
+def _check_laws(run: dict, server_args) -> None:
+    """Refuse the run file's step law and host law, if it states either, where they were
+    not fitted on the engine `server_args` describe, on one node, or do not price every
+    kind of pass. The host CPU is the laws' own: they predict the host they timed, from
+    any."""
+    from sglang.srt.runtime_context import get_disagg, get_parallel
+
+    from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+    from compass.engines.sglang import laws
+    from compass.pricing.step import serve_laws
+
+    host, p = run.get("host") or {}, get_parallel()
+    mode = get_disagg().disaggregation_mode
+    wide = mode in SIDES or p.tp_size > 1 or p.dp_size > 1
+    if wide and (serve_laws.STEP_LAW in run or host.get("laws")):
+        width = f"TP {p.tp_size}, DP {p.dp_size}"
+        where = f"a {mode} server" if mode in SIDES else width
+        raise ValueError(
+            "the run file prices its steps by fitted laws, which are of one card's "
+            f"serve, and this is {where}: the SGLang runner prices them by the step "
+            "roofline alone"
+        )
+    if not serve_laws.priced_by_laws(run, "SGLang runner", "sglang_image"):
+        return
+    from sglang.srt.arg_groups.overrides import resolved_view
+    from sglang.srt.environ import envs
+
+    step, platform = run["step_linear"], machine_platform(_machine())
+    stated = server_args, resolved_view(server_args), envs, run["sglang_image"]
+    for name, kind, key, theirs in (
+        ("step_linear.sglang_key", Kind.STEP_LINEAR_LAW, laws.key, step),
+        ("host.key", Kind.HOST_LAWS, laws.host_key, host),
+    ):
+        theirs = theirs.get(name.rpartition(".")[2]) or {}
+        ours = key(*stated) | keyed_platform(kind, platform)
+        if "host_cpu" in ours:
+            ours["host_cpu"] = theirs.get("host_cpu")
+        serve_laws.refuse_key(name, theirs, ours)
+    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS, ("idle",))
 
 
 def _tokenizer_term(run: dict) -> dict | None:
@@ -866,15 +903,17 @@ async def _pause(orig, self, obj) -> None:
     await orig(self, obj)
 
 
-def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
+def _on_idle(orig, self, deadline=None) -> None:
     orig(self)
     # The delayer counts the passes it holds a prefill for, so none of them waits.
     delayer = self.prefill_delayer
     if delayer is not None and delayer._curr_state is not None:
+        if deadline is None:  # no laws price a prefill-decode run, which states one
+            self.tp_worker.hold()
         return
     # The scheduler's loop never blocks: an idle pass waits on its LP's clock,
     # and after the run it waits for the harness to stop it.
-    if clock.idle(deadline):
+    if clock.idle(deadline or (lambda: math.inf)):
         threading.Event().wait()
 
 

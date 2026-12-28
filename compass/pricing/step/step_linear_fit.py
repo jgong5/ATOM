@@ -5160,12 +5160,18 @@ def filled_warning(law: dict) -> str | None:
 
 
 def mark_held_out(
-    law: dict, report: dict, samples, options=None, seed: int = 0, draft=False
+    law: dict,
+    report: dict,
+    samples,
+    options=None,
+    seed: int = 0,
+    draft=False,
+    figures=True,
 ):
     """Write the held-out errors: under each of `law`'s vectors, as `held_out`,
     the hull of the rank rows `_held_out` priced its steps by, their errors per
-    band; under `report`'s `held_out`, each run's errors per band; and, unless
-    `draft`, under both's `figures`, `fold_figures`' on the same folds. A draft
+    band; under `report`'s `held_out`, each run's errors per band; and, with
+    `figures` and no `draft`, under both's `figures`, `fold_figures`' on the same folds. A draft
     law fitted on an EAGLE3 drafter's passes (`_mark_passes`), or above `dp` 1
     (`_mark_dp_passes`), its vectors alike, on the steps each is fitted on,
     their bands named `draft`; `draft` says `law` is a draft law."""
@@ -5177,7 +5183,7 @@ def mark_held_out(
         for r in _held_out(samples, options, seed, law, draft, folds)
         if not math.isnan(r[4])
     ]
-    if not draft:
+    if figures and not draft:
         law["figures"] = report["figures"] = fold_figures(folds)
     for run in dict.fromkeys(r[0] for r in rows):
         report["held_out"][run] = _bands([r for r in rows if r[0] == run])

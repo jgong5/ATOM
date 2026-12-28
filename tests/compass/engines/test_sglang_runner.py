@@ -1076,8 +1076,8 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     monkeypatch.setattr(torch.cuda, "synchronize", mock.Mock())
     # As SGLang's paged allocator warms up the GPU on ROCm.
     build = r.kv_cache_configurator._build_token_to_kv_pool_allocator
-    build.side_effect = (
-        lambda **_: torch.cuda.is_available() and torch.cuda.synchronize()
+    build.side_effect = lambda **_: (
+        torch.cuda.is_available() and torch.cuda.synchronize()
     )
     r.alloc_memory_pool()
     torch.cuda.synchronize.assert_not_called()
@@ -1225,6 +1225,118 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     worker.model_runner.rt = None  # past TP rank 0: SGLang's own event stays
     _launch(worker).synchronize()
     assert rt.now == 6.0
+
+
+#: Host seconds per step, token and row of a pass's segments, by its kind.
+HOST = {
+    "graph_decode": {
+        "E": [0.25, 0, 0],
+        "W_launch": [0.125, 0, 0],
+        "W_post": [0, 0, 1 / 32],
+    },
+    "prefill": {
+        "E": [0.125, 0, 0.0625],
+        "W_launch": [0, 1 / 256, 0],
+        "W_post": [0.125, 0, 0],
+    },
+    "idle": {"E": [1 / 32, 0, 0]},
+}
+
+
+def _priced_by_laws(runner, now, overlap, *device_s):
+    """A worker on an LP at `now` that prices its host's time by `HOST` and its
+    device's by `device_s`, a step each."""
+    worker = runner.Worker(enable_overlap=overlap, tokenizer=None)
+    seconds = iter(device_s)
+    backend = NS(price=lambda view: NS(seconds=next(seconds)))
+    worker.model_runner = NS(
+        rt=_lp(now), backend=backend, graphs=[4], compiled={}, pads=True
+    )
+    worker.host = HOST
+    return worker
+
+
+def _decode(rows):
+    batch = NS(forward_mode=NS(is_decode=lambda: True), return_logprob=False)
+    batch.seq_lens_cpu, batch.reqs = [5] * rows, [_req() for _ in range(rows)]
+    return batch
+
+
+def _passes(worker, batches):
+    """The clock after each pass of SGLang's loop on `batches`, None one that launches
+    nothing: the overlap loop reads the step before once it launched, the other its
+    own."""
+    last, clocks = None, []
+    for batch in batches:
+        ran = worker.forward_batch_generation(batch) if batch else None
+        if worker.enable_overlap:
+            if last:
+                last.end.synchronize()
+            last = ran
+        clocks.append(worker.model_runner.rt.now)
+    return clocks
+
+
+def test_the_overlap_schedule_charges_a_pass_up_to_the_read_of_the_step_before(runner):
+    worker = _priced_by_laws(runner, 0.0, True, 1.0, 0.5, 0.0625, 1.0)
+    decode = _decode(2)  # its W_post 0.0625
+    assert _passes(worker, [decode, decode, None, decode, None, decode, None]) == [
+        0.375,  # launched at 0.25, to end at 1.25
+        1.3125,  # queued behind the first, which it waits for, to end at 1.75
+        1.8125,  # read at its end, past the idle pass's own time
+        2.1875,  # launched at 2.0625, on an idle device, whose 0.0625 end first
+        2.28125,  # so read as its launch returned, and the idle pass's time after
+        2.65625,
+        3.59375,
+    ]
+
+
+def test_the_normal_schedule_charges_a_pass_up_to_the_read_of_its_own_step(runner):
+    worker = _priced_by_laws(runner, 0.0, False, 1.0, 0.0625)
+    # Launched at 0.25 and at 1.5625, whose 0.0625 on the device its launch outlasts.
+    assert _passes(worker, [_decode(2), _decode(2)]) == [1.3125, 1.75]
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_a_decode_in_a_prompts_batch_is_a_request_of_one_token(runner, overlap):
+    worker = _priced_by_laws(runner, 1.0, overlap, 0.5)
+    prompt, decode = _req(), _req()
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False),
+        reqs=[prompt, decode],
+        decoding_reqs=[decode],
+        prefix_lens=[0, 5],
+        extend_lens=[31, 1],
+        extend_logprob_start_lens=[31, 1],
+        return_logprob=False,
+    )
+    end = worker.forward_batch_generation(batch).end
+    launched = 1.0 + 0.125 + 2 * 0.0625
+    if overlap:
+        assert worker.model_runner.rt.now == launched + 32 / 256
+    end.synchronize()
+    assert worker.model_runner.rt.now == launched + 0.5 + 0.125
+
+
+def test_a_kind_of_step_the_host_law_leaves_out_is_refused(runner):
+    worker = _priced_by_laws(runner, 0.0, True, 1.0)
+    with pytest.raises(ValueError, match="host laws price no eager_decode step"):
+        worker.forward_batch_generation(_decode(5))
+
+
+def test_a_pass_that_holds_a_prefill_takes_an_idle_ones_time(runner, monkeypatch):
+    waits = []
+    monkeypatch.setattr(clock, "idle", lambda deadline: waits.append(deadline()))
+    worker = _priced_by_laws(runner, 1.0, True)
+    held = NS(prefill_delayer=NS(_curr_state="delaying"), tp_worker=worker)
+    plugin._on_idle(lambda self: None, held)
+    assert (worker.model_runner.rt.now, waits) == (1.03125, [])
+    worker.host = None  # a run by the step roofline
+    plugin._on_idle(lambda self: None, held)
+    # And one with nothing to run waits, at no charge.
+    worker.host, held.prefill_delayer = HOST, None
+    plugin._on_idle(lambda self: None, held)
+    assert (worker.model_runner.rt.now, waits) == (1.03125, [math.inf])
 
 
 @pytest.mark.parametrize("top", [0, 5])

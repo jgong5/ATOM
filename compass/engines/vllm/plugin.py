@@ -171,15 +171,13 @@ def _serve(run: dict | None) -> None:
 
 
 def _frontend(run: dict) -> None:
+    from compass.pricing.step.serve_laws import without_laws
     from compass.pricing.step.tokenizer import stated_term
 
     side = kv.side(run)
     dp = width(run, side)
-    host = run.get("host")
-    if isinstance(host, dict) and "laws" in host:
-        # The engine cores charge these.
-        host = {k: v for k, v in host.items() if k not in ("laws", "node")}
-    term = stated_term(run | {"host": host}, TOKENIZER_KINDS, "vLLM")
+    # The engine cores charge the host laws.
+    term = stated_term(without_laws(run), TOKENIZER_KINDS, "vLLM")
     # Forked, an engine core would hold this process's runtime and plugins.
     os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "spawn"
     from vllm import envs
@@ -562,12 +560,8 @@ def _host_seconds(host: dict, so) -> list[float]:
     """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`, then
     its `laws.LOOP`, 0 s where they do not state it."""
     rows = [n for _, n, _ in project.scheduled(so)]
-    kind = laws.step_kind(rows)
-    if kind not in host:
-        raise ValueError(f"the run file's host laws price no {kind} step")
-    x = (1, sum(rows), len(rows))
-    law = {laws.LOOP: ()} | host[kind]
-    return [sum(c * n for c, n in zip(law[s], x)) for s in (*laws.SEGMENTS, laws.LOOP)]
+    law = laws.seconds(host, laws.step_kind(rows), sum(rows), len(rows))
+    return [law.get(s, 0.0) for s in (*laws.SEGMENTS, laws.LOOP)]
 
 
 @dataclasses.dataclass(slots=True)
