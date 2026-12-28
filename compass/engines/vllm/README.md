@@ -92,6 +92,8 @@ Each attention also costs the write of its KV cache. MiniCPM3's costs two launch
 more, for its pad of V and its output's cut: 7, with its copies of Q and K, where eager.
 Muse Glimmer's costs its output gate's product, and where eager its sigmoid and the
 scaling of Q, each at least a launch floor.
+The additions and scalings a decoder layer runs over its hidden states outside its
+modules, as Muse Glimmer's two and Granite's four, are launches where eager.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
@@ -106,8 +108,9 @@ each setting the memory readings' key does and, on a run priced by the step roof
 name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
-switch kernels, and each variable HIP or HSA reads that is not as vLLM's ROCm image has it,
-as `HIP_LAUNCH_BLOCKING=1`, but for those `IDLE_ENV` of `compass/engines/__init__.py` lists.
+switch kernels, and each HIP or HSA variable that is not as vLLM's ROCm image has it, as
+`HIP_LAUNCH_BLOCKING=1`: only the names `FAMILIES` of `compass/engines/__init__.py` covers
+are checked, but for those its `IDLE_ENV` lists.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
@@ -321,10 +324,11 @@ A setting a later vLLM adds is refused until it is listed. With
 loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, and each that HIP or HSA reads off the image's value, so readings taken
-with one, `VLLM_ROCM_USE_AITER=1` for example, are refused by that name for a start without it.
-`IDLE_ENV` of `memory.py` lists vLLM's that leave the profile alone, each with its reason,
-and `IDLE_ENV` of `compass/engines/__init__.py` lists HIP's and HSA's.
+off its default, and each HIP or HSA one off the image's value whose name `FAMILIES` of
+`compass/engines/__init__.py` covers, so readings taken with one, `VLLM_ROCM_USE_AITER=1`
+for example, are refused by that name for a start without it. `IDLE_ENV` of `memory.py`
+lists vLLM's that leave the profile alone, each with its reason, and `IDLE_ENV` of
+`compass/engines/__init__.py` lists HIP's and HSA's.
 A variable neither lists is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
 holds on the device, or chooses RCCL's connections, set in the environment or in a

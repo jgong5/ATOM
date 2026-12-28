@@ -76,7 +76,8 @@ every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
 KV, and replays as the target's modules do, or on the last `most` rows of each
-request where it has a `most`. On a step that samples, a decode
+request, and of its rows before each checkpoint the forward writes, where it has
+a `most`. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
 
@@ -91,7 +92,9 @@ each later pass runs a row a request at its context: at `draft_bs` rows, the
 step's `running_bs`, where the view states it, its MoE gathering every
 rank's `draft_bs`, or `draft_rows` where a record states those. A module
 with `head` (V4's head input, its `hc_head` and `norm`) runs on the rows the
-LM head samples alone. Every pass prices among the step's `draft_terms`. Its
+LM head samples alone, and so does the MLP half of the layer Qwen3.8's Mono
+wraps on a verify's first pass (`MonoDraftModel.forward_with_head`). Every
+pass prices among the step's `draft_terms`. Its
 LM head's TP group gathers each rank's argmax alone, a (value, id) pair a row
 in fp32 (`compute_argmax_token`), not the logits. A head at TP 1 whose
 data-parallel group shards the argmax (`ATOM_DP_DRAFT_ARGMAX`) does so on a
@@ -113,8 +116,9 @@ modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
 term. Modules outside the layers run once over the whole step.
 
-Terms. One per module kind, `roofline.<kind>`, and on a decode Kimi-K3 Mono serves one
-each for its K1 and K2, `roofline.mono_k1` and `roofline.mono_k2` (`_kernels`). A term is `declared`, its
+Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
+kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
+GLM-5.2's and Qwen3.8's `roofline.mono_layer`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -205,6 +209,27 @@ SOURCE = "step-roofline"
 UNREAD = ", module by module: Kimi-K3 Mono's kernels do not import here"
 DRAFT = "draft "
 DRAFT_KV = "draft_kv "
+
+
+def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
+    """A decode's requests, pad rows too, and the tokens each runs if all alike."""
+    each = {r.query_tokens for r in view.requests}
+    if view.prefill or len(each) != 1:
+        return None
+    return tokens / min(each), min(each)
+
+
+def _kernel(m: Module, step: tuple[float, int] | None) -> str | None:
+    """The kernel Mono runs `m` in on `step`, None where alone, "" if unread."""
+    if step is None or m.steps and step not in m.steps:
+        return None
+    return next((name for most, name in m.mono if step[0] * step[1] <= most), None)
+
+
+def _launch(kernel: str, run) -> Module:
+    """`run`, the modules one `kernel` runs, as one module of its name."""
+    fused = any(m.fused for m in run)  # its collective runs in it, as theirs
+    return Module("", kernel.split(".")[0], parts=tuple(run), fused=fused)
 
 
 def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
@@ -335,13 +360,13 @@ class StepRooflineBackend(CostBackend):
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
-        plain = {"name": "", "layer": -1, "mono": ()}
+        plain = {"name": "", "layer": -1, "mono": (), "steps": (), "again": ()}
         self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
-        #: Where Kimi-K3 Mono serves a decode, the target's modules, and by a
-        #: step's tokens the kernels it runs them in (`_kernels`).
-        self.mono = [(m.mono, dataclasses.replace(m, **plain)) for m in target]
+        #: Where Mono serves a decode, the target's modules, and by `_step` the
+        #: kernels it runs them in (`_kernels`).
+        self.mono = [(m, dataclasses.replace(m, **plain)) for m in target]
         self.mono = self.mono if any(m.mono for m in target) else []
-        self.served: dict[int, tuple[Counter, str]] = {}
+        self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -377,7 +402,7 @@ class StepRooflineBackend(CostBackend):
         if m.parts:
             works = [
                 (
-                    sum(_moe(p, view, tokens), Work())
+                    sum(_moe(p, view, sampled if p.head else tokens), Work())
                     if p.kind == "moe"
                     else _work(p, view, tokens, sampled) or Work()
                 )
@@ -386,7 +411,7 @@ class StepRooflineBackend(CostBackend):
             one = dataclasses.replace(sum(works, Work()), launches=0)
             pieces = (Work(), one, Work())
         elif m.kind == "moe":
-            pieces = _moe(m, view, tokens)
+            pieces = _moe(m, view, sampled if m.head else tokens)
         else:
             pieces = (Work(), _work(m, view, tokens, sampled), Work())
             if pieces[1] is None:
@@ -421,27 +446,29 @@ class StepRooflineBackend(CostBackend):
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
     def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str]:
-        """The target's modules by shape; on a decode Kimi-K3 Mono serves, whose
+        """The target's modules by shape; on a decode Mono serves, whose
         requests all run as many tokens, those one of its kernels runs are one
         module of its name, priced on their summed work: a bandwidth curve's
         times hold a launch each, so dropping their floors alone would keep them.
         And what the price says where Mono's kernels do not import."""
-        even = len({r.query_tokens for r in view.requests}) == 1
-        if not self.mono or view.prefill or not even:
+        step = _step(view, tokens)
+        if not self.mono or step is None:
             return self.shapes, ""
-        if tokens not in self.served:
+        if step not in self.served:
             kernels, alone, said = {}, Counter(), ""
-            for mono, m in self.mono:
-                at = next((name for most, name in mono if tokens <= most), None)
-                if not at:
+            for placed, m in self.mono:
+                at = _kernel(placed, step)
+                if not at or placed.again:
                     alone[m] += 1
                     said = UNREAD if at == "" else said
-                else:
+                if at and placed.again:  # on the input its own launch reduced
+                    m = dataclasses.replace(m, dims=placed.again, ranks=1, fused=False)
+                if at:
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
-                alone[Module("", at.split(".")[0], parts=tuple(held))] += 1
-            self.served[tokens] = alone, said
-        return self.served[tokens]
+                alone[_launch(at, held)] += 1
+            self.served[step] = alone, said
+        return self.served[step]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
@@ -524,17 +551,23 @@ class StepRooflineBackend(CostBackend):
         samples = bool(decode or batch_view.produces_output)
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
+        held: dict[tuple, list] = {}  # by pass, what one kernel of a drafter runs
         for m, count in ({} if idle else self.drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
                 for own, at, heads, alike in self._serial(m, batch_view, drafting):
-                    self._add(own, count * alike, at, heads, refuse, sums)
+                    if k := _kernel(own, _step(*at)):
+                        held.setdefault((k, at, heads, alike), []).extend([own] * count)
+                    else:
+                        self._add(own, count * alike, at, heads, refuse, sums)
                 continue
             at = self._at(m, batch_view, tokens)
             # Every row of a block samples: a standalone draft's LM head runs
             # on each.
             block = at[1] if at and m.draft > 0 else 0
             self._add(m, count, at, block, refuse, sums)
+        for (kernel, at, heads, alike), run in held.items():
+            self._add(_launch(kernel, run), alike, at, heads, refuse, drafts)
         if self.drafted and not drafts[0] and not idle:
             # A drafter that only writes its KV (a P/D producer's) still states
             # its draft, at 0 s, on a step whose KV pass is the target's.
@@ -566,16 +599,16 @@ class StepRooflineBackend(CostBackend):
         """The batch `m` runs on in this step and its tokens, or None if it
         runs on none: a drafter's block, this rank's share of a split
         prefill's tokens, a replayed prefill's finishing rows, or the step's
-        own, each request's cut to `m.most`."""
-        if m.most and any(r.query_tokens > m.most for r in view.requests):
-            # shortcut: a checkpoint image taken inside the forward adds its own
-            # window's rows, left out of this lower bound; count them once a view
-            # says where images are taken.
-            rows = tuple(
-                dataclasses.replace(r, query_tokens=min(r.query_tokens, m.most))
-                for r in view.requests
-            )
-            view, tokens = dataclasses.replace(view, requests=rows), sum_tokens(rows)
+        own, or with an `m.most` the last of each request's and of those before
+        each checkpoint it writes, which `pick_rows` alone skips where that is all."""
+        if m.most:
+            ends = [r.query_tokens for r in view.requests] + [*view.checkpoint_offsets]
+            if len(ends) > len(view.requests) or max(ends) > m.most:
+                kept = [min(n, m.most) for n in ends]
+                rows = tuple(RequestShape(n, n, False) for n in kept)
+                return BatchView(rows), sum(kept)
+            if m.kind == "pick_rows":
+                return None
         if m.pcp > 1 and view.prefill:
             # The step's tokens padded to a multiple of the group, dealt round
             # robin.
@@ -591,10 +624,11 @@ class StepRooflineBackend(CostBackend):
             dp = m.dims[6] if m.kind == "moe" else 1
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
-            # Replayed as a serial drafter's later passes are (`_serial`), an MLA
-            # one's merge only where a graph holds every row, unfinished too.
-            held = m.kind != "mla_attention" or len(view.requests) * width <= m.mailbox
-            graph = len(rows) if held and (view.prefill or view.graph_rows) else None
+            # ATOM replays a draft at its own padded batch, the target's replay
+            # aside: an MLA one's merge takes one kernel where that batch fits.
+            bs = view.graph_rows or view.draft_group_bs or view.target_bs
+            bs = (self.padded and bs) or len(view.requests)
+            graph = len(rows) if bs * width <= m.mailbox else None
             return BatchView(block, graph_rows=graph), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
@@ -621,10 +655,15 @@ class StepRooflineBackend(CostBackend):
         first = BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows), sum_tokens(
             rows
         )
-        if not drafting:
-            return [(own, first, 0, 1)]
         width = (self.padded and view.draft_bs) or len(rows)
-        runs = [(own, first, width, 1)]
+        # Mono takes a first pass whose rows are its verify's of `width` requests, pads
+        # counted, splitting it at its MLP, and runs the layer on every row of another.
+        alone, split = own, drafting and not view.prefill and first[1] > width
+        if own.steps and not (split and (width, first[1] / width) in own.steps):
+            alone = dataclasses.replace(own, mono=(), head=False)
+        if not drafting:
+            return [(alone, first, 0, 1)]
+        runs = [(alone, first, width, 1)]
         if m.passes > 1:
             gathered = view.draft_rows
             if gathered is None and view.draft_moe_routed_rows is not None:
@@ -633,10 +672,9 @@ class StepRooflineBackend(CostBackend):
             later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
-            # The first pass always runs eagerly; a later one replays its own graph but
-            # after an eager decode. With graphs off, `m.mailbox` is 0.
-            graph = width if view.prefill or view.graph_rows else None
-            at = BatchView(later, graph_rows=graph, moe_routed_rows=gathered), width
+            # The first pass always runs eagerly; a later one replays its own graph
+            # wherever `m.mailbox` holds its batch: 0 rows with graphs off.
+            at = BatchView(later, graph_rows=width, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
@@ -696,7 +734,7 @@ class StepRooflineBackend(CostBackend):
         """The price of its smallest batch that produces output: one prefill
         row of one token, a data-parallel MoE's gather carrying it alone; 0 s
         where it refuses that batch. No output batch prices below it, a decode
-        Kimi-K3 Mono serves aside, which no prefill engine runs
+        ATOM's Mono serves aside, which no prefill engine runs
         (`tests/compass/test_decode_lead_backends.py`), though one can price
         below a smaller one where a layer replays its decoder on the least
         finishing row."""

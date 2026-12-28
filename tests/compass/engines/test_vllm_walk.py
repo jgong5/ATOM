@@ -205,6 +205,7 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, la
         ("FLASH_ATTN", {"has_sink": True}, ("bf16", "bf16")),
         ("FLASH_ATTN", {"head_size": 32}, ("bf16", "bf16")),
         ("ROCM_AITER_UNIFIED_ATTN", {}, ("fp8", "fp8")),
+        ("ROCM_AITER_UNIFIED_ATTN", {"has_sink": True}, ("fp8", "fp8")),
         ("TRITON_ATTN", {}, ("fp8", "fp8")),
     ],
 )
@@ -222,9 +223,10 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     ran = [*_work(m, prefill, 0, 0).flops_by_format]
     ran += _work(m, decode, 0, 0).flops_by_format
     assert tuple(ran) == formats
-    # A gfx1250's kernels were not read: it keeps the default bf16.
+    # Alike on a gfx1250, but for FLASH_ATTN's paged decode: it has no kernel there.
     [m] = [m for m in walk.walk(layer, gfx1250=True) if m.kind == "attention"]
-    assert m.act == "bf16"
+    there = ("bf16", "bf16") if backend == "FLASH_ATTN" else formats
+    assert (m.act, m.backends) == ("fp8", there)
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -246,6 +248,28 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
     assert terms["roofline.launch"] == pytest.approx(want)
     assert want > len(moved) * MACHINE.value("device.kernel_floor_s")
+
+
+def _scaled_sums(self, h):  # Granite's and MiniCPM's
+    h = h + self.self_attn(self.input_layernorm(h)) * 0.5
+    return h + self.mlp(self.post_attention_layernorm(h)) * 0.5
+
+
+def test_a_layers_own_sums_and_scalings_are_launches_an_eager_serve_alone_makes():
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+
+    def terms(layer, eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(layer), eager=eager)
+        return _terms(build_backend({"step_roofline": True}, d), prefill)
+
+    layer = _layer()
+    bare = terms(layer, False)
+    layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in (4, 4, 6, 6)]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms(layer, True)["roofline.launch"] == pytest.approx(want)
+    assert terms(layer, False) == bare
 
 
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
@@ -303,7 +327,8 @@ def test_a_layer_run_several_times_a_forward_is_unclassified():
     assert UNCLASSIFIED not in [m.kind for m in walk.walk(layer)]  # a single run
     attn.attn_per_step["1"] = _layer().self_attn.attn
     odd = [m for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
-    assert odd == [Module("HrmTextAttention at self_attn", UNCLASSIFIED)]
+    why = "HrmTextAttention at self_attn, which a forward runs 2 times"
+    assert odd == [Module(why, UNCLASSIFIED)]
 
 
 def _new(req_id, prompt, computed=0, **asked):

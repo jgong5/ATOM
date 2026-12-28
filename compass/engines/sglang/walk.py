@@ -39,7 +39,11 @@ TYPES = engines.LayerTypes(
     ),
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
-    refused=("sglang.srt.lora.layers.BaseLayerWithLoRA",),
+    # A lightning layer runs a linear attention over a state, under the plain one's class.
+    refused=(
+        "sglang.srt.lora.layers.BaseLayerWithLoRA",
+        "sglang.srt.models.minicpm.MiniCPMLightningMixer",
+    ),
 )
 # The head counts SGLang's aiter backend pads a prefill to at a value width: its own
 # table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
@@ -53,6 +57,7 @@ DECODERS = tuple(
     f"sglang.srt.models.{n}DecoderLayer"
     for n in ("qwen3.Qwen3", "qwen2.Qwen2", "llama.Llama")
 )
+FP8 = "sglang.srt.layers.quantization.fp8.Fp8LinearMethod"
 # (Output, input) widths of `smallm_fp8_blockscale_gfx950`: it quantizes up to 32 rows.
 SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
 
@@ -77,13 +82,12 @@ def compiled(modules, rows) -> list[Module]:
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
+        # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
+        if not m.launches and inf not in m.quantized[1:]:
+            m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 
-    launched = [m for m in modules if not m.eager]
-    found = [fused(m) for m in launched]
-    # The kernels quantizing on a decode alone step aside: take the prefill's bound.
-    late = [m.quantized[0 if m.launches else 1 :][:1] + m.quantized[1:] for m in found]
-    return [dataclasses.replace(m, quantized=q) for m, q in zip(found, late)]
+    return [fused(m) for m in modules if not m.eager]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
@@ -100,8 +104,10 @@ def _launches(m, joined) -> tuple[int, int, int]:
     return decode, fresh, fresh if dense else latent
 
 
-def _quantized(m, tree, gfx95, mha, dense) -> tuple[float, float, float]:
-    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense` as in `walk`."""
+def _quantized(
+    m, tree, backends, gfx95, mha, dense, fp8_gemm
+) -> tuple[float, float, float]:
+    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense`, `fp8_gemm` as in `walk`."""
     up, (path, _, name) = tree.get_submodule(m.name), m.name.rpartition(".")
     scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
     block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
@@ -111,11 +117,22 @@ def _quantized(m, tree, gfx95, mha, dense) -> tuple[float, float, float]:
     # DeepSeek's norms do for its attention but `o_proj` (they miss `weight_scale_inv`).
     if block and mha and name not in ("o_proj", "gate_up_proj", "down_proj"):
         return inf, inf, inf
+    # Any other's input is quantized by a kernel ahead of it, on a decode, or by its own
+    # product up to 32 rows, both only for the weights of SGLang's own fp8 method.
+    # `--enable-deterministic-inference`, which alone sets "unified", stops the first.
+    # `--fp8-gemm-backend triton` stops both for weights in blocks, not at one scale.
+    method = getattr(up, "quant_method", None)
+    blocks = getattr(method, "weight_block_size", None)
+    fused = (None,) if fp8_gemm == "triton" else (None, [128, 128])
+    if not (gfx95 and engines._is(method, FP8) and blocks in fused):
+        return 0, 0, 0
     names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
-    ahead = gfx95 and engines._is(tree.get_submodule(path.rpartition(".")[0]), *names)
+    layer = tree.get_submodule(path.rpartition(".")[0])
+    ahead = backends[0] != "unified" and engines._is(layer, *names)
     bare = getattr(up, "bias" if block else "input_scale", None) is None
     if block:
-        return inf if ahead else 32 * (bare and m.dims in SMALL_M), 0, 0
+        small = 32 * (bare and m.dims in SMALL_M)
+        return inf if ahead else small, small, small
     # SiLU-and-mul also does at one scale a tensor, on one rank.
     one = bare and scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
     return 128 * (one and ahead and name == "down_proj"), 0, 0
@@ -129,16 +146,18 @@ def walk(
     gfx95=False,
     gfx1250=False,
     lean=None,
+    fp8_gemm="auto",
 ) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
     keeps on the runner, not the layer (None: the attention is unclassified).
     Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
     `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
-    and `lean` are `Module`'s. A model that builds two attentions a layer runs one of
-    them a step, `attn_mqa` over the latent or `attn_mha` over up-projected keys:
-    they are one module. A layer without `dispatch_attn_forward_method`, which alone
-    picks `attn_mha` on these backends, runs `attn_mqa` every step (Sarvam's)."""
+    and `lean` are `Module`'s, `fp8_gemm` is `--fp8-gemm-backend`. A model that builds
+    two attentions a layer runs one of them a step, `attn_mqa` over the latent or
+    `attn_mha` over up-projected keys: they are one module. A layer without
+    `dispatch_attn_forward_method`, which alone picks `attn_mha` on these backends,
+    runs `attn_mqa` every step (Sarvam's)."""
     two = "attn_mha", "dispatch_attn_forward_method"
     layers = [m for m in tree.modules() if all(hasattr(m, n) for n in two)]
     mha = {m.attn_mqa: m.attn_mha for m in layers}
@@ -207,7 +226,8 @@ def walk(
                 up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
                 m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
         if fp8:
-            m = dataclasses.replace(m, quantized=_quantized(m, tree, gfx95, mha, dense))
+            quantized = _quantized(m, tree, backends, gfx95, mha, dense, fp8_gemm)
+            m = dataclasses.replace(m, quantized=quantized)
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found

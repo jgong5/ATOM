@@ -2,8 +2,8 @@
 
 # compass：Compass 的入口
 
-agent 从本 skill 进入 Compass。它把用户的需求带到一条路线上，问清由哪个后端给每一步计价（寻优除外），再交给
-这条路线的指南或 skill，命令都由它们给出。本 skill 和指南或代码不一致时，以指南和代码为准，并告诉用户。
+所有仿真任务都从本 skill 进入 Compass，也在这里收尾。它先读以前的任务留下的经验，把用户的需求带到一条路线上，问清由
+哪个后端给每一步计价（寻优除外），再交给这条路线的指南或 skill，命令都由它们给出；路线走完后，把这次学到的记下来。本 skill 和指南或代码不一致时，以指南和代码为准，并告诉用户。
 
 ## Compass 是什么
 
@@ -42,7 +42,7 @@ agent 从本 skill 进入 Compass。它把用户的需求带到一条路线上�
 
 ## 第 0 步：先读
 
-在 `origin/feature/atomcompass_new` 的 head 上，给用户看任何东西之前，先把路线那一行 **先读** 列出的文档读完，
+在 `origin/feature/atomcompass_new` 的 head 上，给用户看任何东西之前，先把经验（[见下](#经验走路线之前读走完之后写)）和路线那一行 **先读** 列出的文档读完，
 再按它的指南或 skill 走。
 
 ## 路线
@@ -55,6 +55,7 @@ agent 从本 skill 进入 Compass。它把用户的需求带到一条路线上�
 | 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
 | 改一个或几个设置（ATOM 参数或环境变量、router 阈值、负载，或者 Compass 自己的某个假设）会对部署有什么影响，哪些设置对它重要，或者某个改动在 Compass 里要花什么代价 | 6. what-if | [`compass-whatif`](../compass-whatif/SKILL_zh.md) skill，哪种后端都可以 |
+| 是什么限制了一个 P/D 部署、一个请求的时间花在哪里，或者下一步该试哪个配置 | 7. 找瓶颈 | `python -m compass.tools.report.bottleneck` 的帮助 |
 
 一个需求对上两行时，比如先仿真一个 case、再想寻优，就依次走；问用户先走哪个。
 
@@ -98,6 +99,34 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 `compass-whatif` 给每个改动定档：在基线的 law 上直接可算（free）、不计价（unpriced）、要新读数（readings）、
 要校准（calibration）或被拒绝（refused），并在每一侧用 `compass run --check` 证明。Compass 自己的假设（`--host-skip`、`--host-additive`、
 `--kv-blocks-factor`、`--device-time-factor`）没有档位：它用基线的输入跑成一次 what-if 运行，所有评分器都会拒绝它。比较很多 P/D 配比或布局是路线 2 的寻优。
+
+### 7. 找瓶颈
+
+`python -m compass.tools.report.bottleneck OUT` 读一次已经跑完的 P/D 仿真，不启动任何东西。没有这样的仿真时，先走路线 1。
+问用户要 TTFT 和 interactivity 的限制，用 `--slo` 传入；有同一配置的真跑时，加上 `--against REAL`，它会指出两者在一轮的哪个部分有差别。
+
+- 按打印的报告。各项限制按损失的吞吐排序：如果这次运行没有满足 TTFT 的限制，先讲首 token 之前的各个部分，以及可能满足它的
+  相邻配置。限制这次运行的部分如果给出了开关，就用路线 6 验证。
+- 如果等 prefill 的主要是要加载已存 KV 的请求，等的可能是加载，而不是卡。用 `--device-time-factor prefill=0.8` 把两者分开：
+  等的是卡，等待应当明显缩短；等的是加载，应当几乎不变。
+- 没有被排除的相邻配置只是候选，不是推荐：先按路线 2 的
+  [从瓶颈提出候选](../compass-advice/SKILL_zh.md#从瓶颈提出候选)安排仿真，再谈真跑。
+  有两个候选时，先做这次运行的校准就能用的那个，也就是多一个或少一个实例；换 stage 数可能要用 GPU 重新校准。
+
+## 经验：走路线之前读，走完之后写
+
+以前的任务学到、而指南里没有的东西，记在两个文件里。[LESSONS.md](LESSONS.md) 是本仓库的，公开（只有英文版）。**私有笔记**
+`~/.claude/compass/LESSONS.md` 是用户自己在这台机器上的：公开仓库不能写的可以写在这里；它可能还不存在。
+
+1. **走路线之前**，把两个文件读完。告诉用户这次的需求碰到了哪几条经验、每条会改变什么，一条一行；留着这份清单，写报告时要用。经验只改变你的提议：
+   它不替用户回答规则 1 的问题，也不代替规则 2 的同意。
+2. **过程中**，遇到下面的事就当场记下：一次运行作废了，以及原因；一个结果被你、用户或审查者纠正了；找到了比寻优结果更好的
+   配置，以及是怎么找到的；遇到指南没解释的设置或拒绝；时间或规模达到你告诉用户的两倍以上，或者不到一半。
+3. **写最终报告之前**，把每一件写进私有笔记，用 LESSONS.md 的四个字段，带证据和日期，不用问用户。私有笔记里已有条目讲的是同一件事，
+   就改那一条，或者把新案例加进它的 **Why**；LESSONS.md 里已有的，就在私有笔记里记下新案例，并写明是哪一条。然后在报告里说明这次用了哪几条经验、新加了哪几条；没有就说没有。
+4. **从私有笔记到 LESSONS.md**：一条经验不只对一个部署成立、证据是本仓库读者能看到的、又不涉及任何私有内容时，才提议放进去。
+   先把正文给用户看，用户同意后用 PR 提交，不能只改在 clone 里。指南、skill 或命令能写明或检查这条规则时，就改它们，
+   不加经验。
 
 ## 不在范围内
 
