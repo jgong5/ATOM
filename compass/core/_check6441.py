@@ -27,12 +27,15 @@ Left out of the hashes, each for a reason no replay can change:
   `outputs_queue`, `_block_table_encoder`): each RPC moves its ring index and
   queue counts, and a passed pass sends no RPC, each worker answering a poll
   empty (`SimulatedKVConnector.get_finished`);
-* wall-clock diagnostics: the pending KV aggregation (its start, `_KEPT_REAL`)
-  and the Store half's `_perf_last_log` (its `_perf_counters` are hashed);
+* wall-clock diagnostics: the pending KV aggregation (its start, `_KEPT_REAL`),
+  the Store half's `_perf_last_log` and its `_perf_counters`' microsecond sums
+  (`WALL_KEYS`, from `time.perf_counter`); its counts are replayed fields;
 * the connector's stop bookkeeping under ``COMPASS_KV_NOTICE_AT_DONE``
   (`_stops`, `_stop_new`, `_stop_at`, `_stop_of`, `_stop_proj`), written in
   the wait itself, at the same stops either way;
-* locks, threads, sockets, functions and modules.
+* the worker processes' handles (`procs`);
+* locks, threads, sockets, functions and modules, and objects of `_FOREIGN`'s
+  modules (torch, zmq, queues, asyncio): no pass the skip passes writes one.
 
 Each difference counts as not dry and is logged with the attribute it names.
 Windows are counted apart by the head's kind: parked, drained (the key's) or
@@ -60,6 +63,8 @@ SKIP = frozenset(
     "outputs_queue _block_table_encoder _pending_kv_aggregation _perf_last_log "
     "_stops _stop_new _stop_at _stop_of _stop_proj procs".split()
 )
+#: The Store half's wall-clock microsecond sums in `_perf_counters`.
+WALL_KEYS = frozenset("build_meta_us matched_us prefetch_us lookup_us lookup_max_us".split())
 #: Each root's references to another root, hashed there.
 ROOT_REFS = frozenset("scheduler runner_mgr kv_connector block_manager _inner".split())
 #: The early load's fields a drained pass's tick writes (its prune's sets).
@@ -116,7 +121,9 @@ class _Hash:
             if isinstance(x, dict):
                 h.update(b"{%d" % len(x))
                 for k, v in x.items():
-                    if isinstance(k, str) and (k in SKIP or (id(x), k) in self.skip_pairs):
+                    if isinstance(k, str) and (
+                        k in SKIP or k in WALL_KEYS or (id(x), k) in self.skip_pairs
+                    ):
                         continue
                     stack += [v, k]
             elif isinstance(x, (set, frozenset)):
@@ -155,7 +162,7 @@ def _copied(x):
     if isinstance(x, tuple):
         return tuple(_copied(v) for v in x)
     if isinstance(x, dict):
-        return dict(x)
+        return copy.copy(x)  # its own type: a Counter stays one
     if isinstance(x, (set, frozenset)):
         return set(x)
     if hasattr(x, "__dict__") and not isinstance(x, _OPAQUE):
@@ -202,7 +209,7 @@ class Check:
     def _fields(self):
         """Each replay-written field as ``(object, name)``: the engine's drain
         time, the scheduler's tick, the early load's tick and what its prune
-        keeps, each KV model's Store fields."""
+        keeps, each KV model's Store fields and its ATOM half's counts."""
         e, s = self.engine, self.sched
         out = [(e, "_next_idle_kv_drain"), (s, "_schedule_tick")]
         early = getattr(s, "_early_load", None)
@@ -210,6 +217,9 @@ class Check:
             out += [(early, k) for k in EARLY_FIELDS]
         for m in self.models:
             out += [(m, k) for k in STORE_FIELDS if k in vars(m)]
+            inner = vars(m).get("_inner")
+            if hasattr(inner, "_perf_bump"):  # the counter is made at its first count
+                out.append((inner, "_perf_counters"))
         return out
 
     def _digests(self):
