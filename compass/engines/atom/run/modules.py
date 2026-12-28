@@ -1276,7 +1276,6 @@ def _classify(module, name, parent):
             # V4 quantizes the input to the weight's fp8 for its batched GEMM.
             act = FORMATS.get(parent._wo_a_fp8_dtype)
         if attention := _mla_up_of(module, parent):
-            from atom.config import get_current_atom_config
             from atom.utils import envs
 
             if envs.ATOM_USE_TRITON_MXFP4_BMM:
@@ -1286,7 +1285,6 @@ def _classify(module, name, parent):
             dims += (_in_width(module),)
             if (dcp := _dcp(mla)) > 1:
                 dims += (dcp,)
-            chunk = get_current_atom_config().attn_prefill_chunk_size
             # A sparse form not priced leaves its attention unclassified.
             sparse = _sparse(mla) or ()
             return kv and Module(
@@ -1296,9 +1294,9 @@ def _classify(module, name, parent):
                 fmt,
                 act=act,
                 kv=kv,
-                chunk=chunk,
                 kv_out=_kv_out(mla),
                 sparse=sparse,
+                **_mla_paths(mla),
             )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
@@ -1337,7 +1335,8 @@ def _classify(module, name, parent):
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
-            return kv and _mla(module.impl, name, kv, _is(parent, *DSA))
+            mla = kv and _mla(module.impl, name, kv, _is(parent, *DSA))
+            return mla and dataclasses.replace(mla, **_mla_paths(module.impl))
         # An impl a model plugs in, even one derived from the dense one (as
         # MiniMax-M3's sparse attention is), runs a kernel of its own.
         impl = type(module.impl)
@@ -1686,9 +1685,8 @@ def _mla(impl, name, kv, dsa=False):
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
     (`dcp_sparse_prefill_num_heads`) and the rows past which its merge goes
     head-major (`_head_major_past`). Dense, where it runs its prefill
-    attention in fp8 (`_fp8_prefill`), its `act` is fp8, `chunk` the cached
-    tokens past which a prefill takes the chunked context path, and `kv_out`
-    the format that path's gather writes (`_kv_out`)."""
+    attention in fp8 (`_fp8_prefill`), its `act` is fp8, and `kv_out` the
+    format the chunked context path's gather writes (`_kv_out`)."""
     sparse = _sparse(impl) if dsa or not impl.is_sparse_mla else None
     if sparse is None or (sparse and impl.use_flydsl_fp8_prefill_attn):
         return None
@@ -1705,10 +1703,7 @@ def _mla(impl, name, kv, dsa=False):
             dims += (impl.dcp_sparse_prefill_num_heads, _head_major_past(impl))
     fp8 = {}
     if _fp8_prefill(impl):
-        from atom.config import get_current_atom_config
-
-        chunk = get_current_atom_config().attn_prefill_chunk_size
-        fp8 = {"act": "fp8", "chunk": chunk, "kv_out": _kv_out(impl)}
+        fp8 = {"act": "fp8", "kv_out": _kv_out(impl)}
     return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse, **fp8)
 
 
@@ -1885,6 +1880,22 @@ def _dcp(impl) -> int:
     """The decode context-parallel width an attention impl's KV is sharded
     over."""
     return max(getattr(impl, "dcp_world_size", 1), 1)
+
+
+def _mla_paths(impl) -> dict:
+    """The fields an MLA module's launches are counted from; `mailbox` by the
+    config, not the impl: a meta build maps no peer memory."""
+    from atom.config import get_current_atom_config
+    from atom.model_ops.dcp_ops import _MAILBOX_MAX_ELEMS
+
+    config, row = get_current_atom_config(), impl.num_heads * impl.v_head_dim
+    peers = config.dcp_config.comm_backend == "mailbox"
+    return {
+        "chunk": config.attn_prefill_chunk_size,
+        "block": config.kv_cache_block_size,
+        "zero_rope": impl.rope_is_zero_pad,
+        "mailbox": peers * _MAILBOX_MAX_ELEMS // (_dcp(impl) * row),
+    }
 
 
 def _qrep_width(impl) -> int:

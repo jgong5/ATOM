@@ -17,6 +17,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -31,6 +32,7 @@ from compass.cost.work import (
     gemm,
     max_rank_load,
 )
+from compass.engines.atom.run.modules import _mla_paths
 from compass.engines.atom.runner.overrides import FactoriesOnMeta
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
@@ -326,7 +328,11 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
     "fields,row,kernels",
     [
         ({}, (1, 64, True), (2, 2)),
-        (DCP, (1, 64, True), (3, 2)),
+        (DCP, (1, 64, True), (4, 2)),  # merged by `a2a`
+        ({**DCP, "mailbox": 8}, (1, 64, True), (4, 2)),  # eager: `a2a`
+        ({**DCP, "mailbox": 8}, (1, 64, True, 8), (3, 2)),
+        ({**DCP, "mailbox": 8}, (1, 64, True, 9), (4, 2)),
+        ({**DCP, "mailbox": 8, "passes": 1}, (1, 64, True), (3, 2)),  # not known
         ({}, (32, 32, False), (3, 1)),
         ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
         ({"act": "fp8"}, (512, 512, False), (4, 1)),
@@ -335,7 +341,20 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 4)),
         ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 4)),
         (DCP, (32, 32, False), (3, 1)),
-        (DCP, (32, 96, False), (6, 2)),
+        ({"chunk": 40}, (32, 132, False), (9, 4)),
+        ({"zero_rope": True}, (32, 32, False), (2, 1)),
+        ({"zero_rope": True, "chunk": 40}, (32, 132, False), (8, 4)),
+        ({**DCP, "chunk": 64}, (32, 96, False), (6, 2)),
+        # Runs of 32 // 8 * 8 = 32 and 8 cached tokens on each of the two ranks.
+        ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 5)),
+        ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 5)),
+        # Over 32, 32, 32, 200 and 0 cached, a chunk is 128 // (4 * 2) = 16 a rank of
+        # each request, and the longest holds 13 blocks of 8 a rank: 7 chunks.
+        (
+            {**DCP, "chunk": 128, "block": 8},
+            (32, (64, 64, 64, 232, 32), False),
+            (24, 8),
+        ),
         ({"sparse": (64,)}, (32, 96, False), (2, 2)),
         ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
         ({**DCP, "sparse": (64, 0, 9, 999)}, (32, 96, False), (3, 2)),  # "kv"
@@ -352,14 +371,41 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     floor, dcp = machine.value("device.kernel_floor_s"), fields.get("ranks", 1)
     fields = {"fmt": "fp8", "dims": MLA, **fields}
-    shared = {k: fields[k] for k in ("chunk", "kv_out", "sparse") if k in fields}
+    shared = ("chunk", "block", "kv_out", "sparse")
+    shared = {k: fields[k] for k in shared if k in fields}
     up = Module("up", "mla_up", (2, 6, 5, 8, dcp), "fp8", act="fp8", **shared)
-    step = view(row)
+    (new, held, decode), (graph_rows, *_) = row[:3], (*row[3:], None)
+    held = held if isinstance(held, tuple) else (held,)
+    step = BatchView(
+        tuple(RequestShape(new, n, decode) for n in held), graph_rows=graph_rows
+    )
+    tokens = new * len(held) * (graph_rows or 1)
     for module, count in zip(
         (Module("attn", "mla_attention", **fields), up), kernels, strict=True
     ):
-        launched = bounds(_work(module, step, row[0], 0), machine)["floor"]
+        launched = bounds(_work(module, step, tokens, 0), machine)["floor"]
         assert launched == pytest.approx(count * floor)
+
+
+@pytest.mark.parametrize("backend,rows", [("mailbox", 128), ("a2a", 0)])
+def test_an_mla_module_states_what_its_launches_are_counted_from(
+    monkeypatch, backend, rows
+):
+    config = SimpleNamespace(
+        attn_prefill_chunk_size=16384,
+        kv_cache_block_size=64,
+        dcp_config=SimpleNamespace(comm_backend=backend),
+    )
+    monkeypatch.setattr("atom.config.get_current_atom_config", lambda: config)
+    # The meta build's own backend: it maps no peer memory, on any card.
+    impl = SimpleNamespace(num_heads=16, v_head_dim=128, rope_is_zero_pad=True)
+    impl.dcp_world_size, impl.dcp_comm_backend = 8, "a2a"
+    assert _mla_paths(impl) == {
+        "chunk": 16384,
+        "block": 64,
+        "zero_rope": True,
+        "mailbox": rows,
+    }
 
 
 #: A dense model whose second layer attends a sliding window.
