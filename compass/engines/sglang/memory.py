@@ -114,6 +114,7 @@ IDLE = frozenset(
 #: The variables SGLang's ROCm image sets to 1 that move a kernel or device memory.
 IMAGE_ON = {
     "HIP_FORCE_DEV_KERNARG",
+    "HSA_ENABLE_IPC_MODE_LEGACY",
     "HSA_NO_SCRATCH_RECLAIM",
     "SGLANG_MOE_PADDING",
     "SGLANG_ROCM_FUSED_DECODE_MLA",
@@ -121,8 +122,8 @@ IMAGE_ON = {
 }
 #: What starts the names of the variables SGLang, AITER, HIP and HSA read.
 FAMILIES = "(SGLANG|AITER|ROCM_QUICK_REDUCE|QKV|HIP|HSA|AMD|GPU|ROC|DEBUG_(CLR|HIP))_"
-#: What the image and SGLang's own start set of those that are not in its registry.
-HELD = {"HSA_ENABLE_IPC_MODE_LEGACY": "1", "GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+#: What SGLang's own start sets of those that are not in its registry.
+HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
 #: The variables that move neither, by why; a `*` ends the name of a whole family.
 IDLE_ENV = """
     # The image sets them: the host's cores, its build and the longer context's check.
@@ -130,6 +131,8 @@ IDLE_ENV = """
     AITER_COMMIT* AITER_USE_SYSTEM_TRITON SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN
     # The chips AITER builds for, and the cards a process takes.
     GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+    # Where ROCm is installed.
+    HIP_PATH
     # SGLang or AITER sets them off the arguments, which the key states, or off the card.
     SGLANG_ENABLE_TORCH_COMPILE SGLANG_ENABLE_DETERMINISTIC_INFERENCE AITER_FORCE_A8W4
     SGLANG_SYMM_MEM_PREALLOC_GB_SIZE SGLANG_MAMBA_SSM_DTYPE SGLANG_VLM_CACHE_SIZE_MB

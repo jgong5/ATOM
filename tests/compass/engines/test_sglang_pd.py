@@ -1090,6 +1090,7 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
         ("HSA_NO_SCRATCH_RECLAIM", None),
         ("SGLANG_DISAGGREGATION_QUEUE_SIZE", "1"),
         ("HIP_FORCE_DEV_KERNARG", None),
+        ("HSA_ENABLE_IPC_MODE_LEGACY", "0"),
         # Outside SGLang's registry.
         ("SGLANG_USE_AITER_AR", "false"),
         ("AITER_ENABLE_FMHA_OPUS", "1"),
@@ -1118,7 +1119,7 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
         # The image's, and what SGLang sets as it starts.
         "GPU_ARCH_LIST": "gfx942",
         "GPU_PINNED_MIN_XFER_SIZE": "4194304",
-        "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+        "HIP_PATH": "/opt/rocm",
         "HIP_VISIBLE_DEVICES": "0",
         "AMD_LOG_LEVEL": "0",
     }.items():
