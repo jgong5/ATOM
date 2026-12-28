@@ -215,9 +215,9 @@ def simulated(run: Path, laws: Path) -> list[dict]:
     for line in logged:
         [(request, tokens, before, *_)] = json.loads(line)
         kind = added.step_kind([tokens])
-        E, W_launch, W_post = (
-            sum(c * n for c, n in zip(host[kind][s], (1, tokens, 1)))
-            for s in added.SEGMENTS
+        E, W_launch, *after = (
+            sum(c * n for c, n in zip(host[kind].get(s, ()), (1, tokens, 1)))
+            for s in (*added.SEGMENTS, added.LOOP)
         )
         shape = RequestShape(tokens, before + tokens, decode=tokens == 1)
         device = price(BatchView((shape,), produces_output=True)).seconds
@@ -231,7 +231,7 @@ def simulated(run: Path, laws: Path) -> list[dict]:
         launched, end = added.charge(start, W_launch, device, ended)
         if now < taken + post - 1e-9:  # it launches before the last output is taken
             taken = max(taken, launched)
-        handed, ended, post = taken + post, end, W_post
+        handed, ended, post = taken + post, end, sum(after)
         found[request][before, tokens] = ended - free
         known |= {launched, ended, handed}
     known.add(max(ended, handed) + post)

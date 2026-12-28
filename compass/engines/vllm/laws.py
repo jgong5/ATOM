@@ -3,7 +3,7 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's step law and host law: the key a recorded serve and a run that prices
 by its laws are matched by, and how a step's device and host seconds add up. It
-imports vLLM only through `memory.environment`."""
+imports vLLM only through `memory`."""
 
 import json
 import os
@@ -15,6 +15,7 @@ from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
 from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this module's
     KINDS,
+    LOOP,
     SEGMENTS,
     launch,
     step_kind,

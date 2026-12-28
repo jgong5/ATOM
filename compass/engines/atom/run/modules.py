@@ -1332,7 +1332,8 @@ def _classify(module, name, parent):
         dims = (parent.num_local_heads * weight.shape[0],)
         return out and Module(name, "gated_norm", dims, out)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
-        return Module(name, "rotary", (module.rotary_dim,))
+        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", None))
+        return Module(name, "rotary", (module.rotary_dim,), write=write)
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
@@ -1354,7 +1355,10 @@ def _classify(module, name, parent):
             alone = envs.ATOM_USE_UNIFIED_ATTN or module.impl.use_flash_layout
             dims += (window, int(not alone))
         fp8 = _fp8_products(module.impl, name) if kv == "fp8" else {}
-        return kv and Module(name, "attention", dims, kv, **fp8) or None
+        attention = Module(name, "attention", dims, kv, **fp8)
+        write = Module(f"{name}.kv_write", "kv_write", dims[:3], kv)
+        write = dataclasses.replace(write, write=_fused_write(module.impl))
+        return kv and (attention, write, NOTHING) or None
     if _is(module, OPS + "base_attention.LinearAttention"):
         tp, state = module.impl.tp_size, FORMATS.get(module.A_log.dtype)
         dims = (module.num_v_heads // tp, module.num_k_heads // tp)
@@ -1370,6 +1374,19 @@ def _classify(module, name, parent):
     if type(module).__module__.startswith(SILENT):
         return NOTHING
     return DESCEND if next(module.children(), None) is not None else None
+
+
+def _fused_write(impl) -> tuple[float, float]:
+    """The `Module.write` of a plain attention's `impl` (`PagedAttentionImpl.rope_cache`)."""
+    plain = any(n.endswith("." + type(impl).__name__) for n in DENSE_MHA)
+    if not plain or impl.rotary_emb is None:
+        return 0, 0
+    # shortcut: a prefill past ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS under Gemma's
+    # norms launches it apart; charge that floor once a price of such a prefill is graded.
+    fused = impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
+    moved = 2 + ELEMENT_BYTES.get(impl.kv_cache_dtype, 0)
+    moved *= 2 * impl.num_kv_heads * impl.head_dim * fused
+    return moved, moved
 
 
 def _eagle3(module, name, parent):

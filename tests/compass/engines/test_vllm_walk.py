@@ -227,6 +227,23 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     assert m.act == "bf16"
 
 
+@pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
+@pytest.mark.parametrize("eager", [False, True])
+def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eager):
+    def terms(attention, *norms):
+        attn = _with(attention, head_dim=128, num_heads=16, num_kv_heads=4)
+        for name in norms:
+            setattr(attn, name, _with(RMSNorm, 128))
+        d = Deployment(machine=MACHINE, modules=walk.walk(attn), eager=eager)
+        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    shared = _cls(f"vllm.model_executor.models.{model}Attention")
+    two = terms(Qwen3Attention, "q_norm", "k_norm")
+    assert terms(shared, "qk_norm") == two
+    assert two["roofline.norm"] >= 2 * MACHINE.value("device.kernel_floor_s")
+
+
 def test_a_layer_that_shares_anothers_cache_writes_none():
     tree = _qwen3_8b()
     tree.model.layers[1].self_attn.attn.kv_sharing_target_layer_name = "layers.0"

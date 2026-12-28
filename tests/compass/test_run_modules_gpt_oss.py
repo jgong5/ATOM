@@ -56,6 +56,8 @@ def test_a_windowed_layer_prices_its_attention_over_its_window_by_hand():
         (0, (64, 8, 64, 128, 1), "fp8", formats),
         (1, (64, 8, 64), "fp8", formats),
     ]
+    # Both layers write K and V in their rotary embedding's kernel.
+    assert "roofline.kv_write" not in terms
     assert terms["roofline.attention"] == pytest.approx(
         _module(windowed, machine) + _module(full, machine), rel=1e-12
     )

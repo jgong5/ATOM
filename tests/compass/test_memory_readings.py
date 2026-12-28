@@ -587,8 +587,9 @@ def test_the_entry_measures_the_activations_at_its_own_warmup():
     ],
 )
 def test_a_member_that_is_not_one_ranks_readings_is_refused(readings):
-    with pytest.raises(MemoryRefusal, match=SOURCE):
+    with pytest.raises(MemoryRefusal, match=SOURCE) as refusal:
         measured(1, **readings)
+    assert "compass" not in str(refusal.value)
 
 
 @pytest.mark.parametrize("field", [*ENTRY_FIELDS[:-1], PAGE_BOUND])
@@ -623,7 +624,8 @@ def test_an_assumed_member_declares_every_term_built_on_it(qwen):
         "free.less non_torch",
     )
     for term in (*readings.peak_torch.terms[2:], *readings.non_torch.terms):
-        assert term.note.startswith(f"{ASSUMED}; a compass measure memory start")
+        note = f"{ASSUMED}; a measuring start of this engine on this platform "
+        assert term.note == note + "replaces it"
     pool = predicts(measured(1, assumed=ASSUMED, cudagraph_pool_bytes=420_000_000))
     assert pool.declared == ("pool",)
 

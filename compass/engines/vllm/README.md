@@ -208,6 +208,25 @@ there, and ends no earlier than its last kernel is launched. A TP1 engine core, 
 runs its worker itself, is held until that launch ends, and takes the output of the
 step before no sooner.
 
+`W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
+output it then takes, and from that output's hand-over to the next schedule. A law may leave
+it out, as one fitted from an older record does, or at a TP width over 1, whose loop
+[#6031](https://github.com/jgong5/ATOM/issues/6031) has to time: the run charges 0 s for it
+and the worker logs one warning. In four real serves of one request at a time, timed without
+the recorder ([#6225](https://github.com/jgong5/ATOM/issues/6225)), the two parts of a decode
+step take 0.05 to 0.06 ms and 0.04 to 0.05 ms, the mean of each serve. Each step pays both at
+once, with `W_post`, which has two limits:
+
+- An output is handed over late by the second part, 0.04 to 0.05 ms, and so is TTFT. The time
+  between decode steps, and so TPOT, holds each part once.
+- A step whose device outlasts the launch behind it pays the first part too, though the
+  engine core spends some of it while the device still runs: up to 0.06 ms too much. The 40
+  such steps of those serves, all prefills, do not show it: from the end of the wait to the
+  update they took 0.05 to 0.14 ms, the mean of each serve, and one of them 0.75 ms.
+
+It does not bring a run within the 10% bar on TPOT p90, which is not met:
+[#6315](https://github.com/jgong5/ATOM/issues/6315) records these spans and owns closing it.
+
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
 (`laws.key`), and refuses the run naming each field that differs. The host CPU is the
@@ -284,9 +303,11 @@ The command and the simulated worker, with `--kv-cache-memory-bytes` or without,
 refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
-`--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass,
-but for a format vLLM has no loader for, `gguf` for example, refused either way.
+`--enable-lora` or a quantization, for example. `--disable-custom-all-reduce` is refused
+only on a device vLLM has custom all-reduce for; on another, MI455X, vLLM sets it itself.
+A setting a later vLLM adds is refused until it is listed. With
+`--kv-cache-memory-bytes`, `--load-format` and its like pass, but for a format vLLM has no
+loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
 off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
