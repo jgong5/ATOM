@@ -102,19 +102,22 @@ class Prompt:
         normal = [NormalDist().inv_cdf((i + 0.5) / ENGINES) for i in range(ENGINES)]
         self.spread = _times("spread", costs["spread"]) * np.array(normal)
 
-    def seconds(self, prompts: tuple[tuple[int, int], ...], heads: int) -> float:
+    def seconds(
+        self, prompts: tuple[tuple[int, int], ...], heads: int, longest: int = 0
+    ) -> float:
         """A launch over `prompts`, each request's (query tokens, cached tokens) in
-        the batch's order.
+        the batch's order, with the tiles of a query of `longest` tokens if that is more.
 
         The heads vary fastest over its groups, then the requests, then the query
         tiles from the last of the longest request's. A group reads its request's
         cache and query up to its tile's end. A part-filled tile checks all of it by
         pixel, a full one what lies past its first row's own token."""
         query, cached = np.array(prompts).T
-        alone = len(prompts) == 1 and query[0] <= self.TILE
+        longest = max(longest, query.max())
+        alone = len(prompts) == 1 and longest <= self.TILE
         size = self.SHORT if alone else self.TILE
         launch, group, row, key, pixel, returning = self.tiles[size]
-        first = np.arange(-(-query.max() // size))[::-1, None] * size
+        first = np.arange(-(-longest // size))[::-1, None] * size
         rows = np.clip(query - first, 0, size)
         keys = -(-(cached + np.minimum(query, first + size)) // KEYS)
         plain = np.where(rows == size, (cached + first + 1) // KEYS, 0)

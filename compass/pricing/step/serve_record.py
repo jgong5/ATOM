@@ -45,6 +45,9 @@ CPUS = Path("/sys/devices/system/cpu")
 HOST_S, BURST, BUSY_SHARE = 0.05, 30, 0.03
 #: How often each launch is timed.
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
+#: How often in a row a launch is taken before it is refused. Of the runs that ended,
+#: none took one more than 272 times.
+TAKES = 1000
 
 
 def _event():
@@ -384,30 +387,29 @@ def timed(
     calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
 ) -> dict[object, list[float]]:
     """Each of `calls`' seconds in every pass, by its key; where `ahead` is given, of
-    its kernels back to back, launched while the card still runs `ahead`."""
+    its kernels back to back, launched while the card still runs `ahead`. A launch
+    that `TAKES` takes in a row do not time is refused."""
     stops = node.KFD / "proc" / node.kfd_pid()
 
     def stopped():
         return [int(ms.read_text()) for ms in stops.glob("stats_*/evicted_ms")]
 
-    def seconds(call):
-        while True:
+    def seconds(key):
+        for _ in range(TAKES):
             before = stopped()
             start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
             if ahead:
                 ahead()
             start.record()
-            call()
+            calls[key]()
             end.record()
             late = ahead and start.query()
             end.synchronize()
             if not late and stopped() == before:
                 return start.elapsed_time(end) / 1e3
-            print(
-                "a launch KFD stopped the queues of, or one that outlasted the kernel "
-                "ahead of it, is dropped",
-                flush=True,
-            )
+            why = "it outlasted the kernel ahead" if late else "KFD stopped its queues"
+            print(f"a launch of {key} is dropped: {why}", flush=True)
+        raise ValueError(f"{TAKES} launches of {key} in a row dropped, the last: {why}")
 
     out, order = collections.defaultdict(list), list(calls)
     for key in order[:3]:  # the kernels' first launches, which compile them
@@ -415,7 +417,7 @@ def timed(
     for i in range(passes):
         random.Random(i).shuffle(order)
         for key in order:
-            out[key].append(seconds(calls[key]))
+            out[key].append(seconds(key))
     return out
 
 
@@ -425,11 +427,15 @@ def median(*timing) -> dict[object, float]:
 
 
 def products(
-    config: Mapping, rows: int, step: Callable | None = None
+    config: Mapping,
+    rows: int,
+    step: Callable | None = None,
+    layer: Callable | None = None,
 ) -> Callable[[int], None]:
     """What launches the four matrix products of a layer of `config` over a number
-    of rows, to `rows`; with `step`, every layer's and the head's, by it: the function
-    the engine's layers call, which picks the kernel by the rows and the weight."""
+    of rows, to `rows`, by `layer` if given; with `step`, every layer's and the head's,
+    by it. Either is the function the engine's layers call, which picks the kernel by
+    the rows and the weight."""
     hidden, inner = config["hidden_size"], config["intermediate_size"]
     size, kv = config["head_dim"], config["num_key_value_heads"]
     out = config["num_attention_heads"] * size
@@ -443,7 +449,7 @@ def products(
             (hidden, inner),
         )
     ]
-    product = step or torch.nn.functional.linear
+    product = step or layer or torch.nn.functional.linear
     if step:
         weights *= config["num_hidden_layers"]
         weights.append(torch.randn(config["vocab_size"], hidden, **half))
@@ -463,12 +469,20 @@ def time_operators(
     attention: Callable,
     product: Callable,
     step_rows: int,
+    ahead: Callable | None = None,
+    stated: Mapping | None = None,
+    passes: Mapping | int = ATTENTION_PASSES,
 ) -> None:
     """Time the operators of the model of `config` alone on the one GPU `args.gpu`,
     and write them to `args.out` for the start `key` describes but for its platform.
     `attention`, given what times launches, behind a kernel that outlasts each, and the
     card's counts, gives its launches' seconds and its `Operators.COSTS`; `product` is
-    `products`' `step`, for a step of up to `step_rows` rows."""
+    `products`' `step`, for a step of up to `step_rows` rows. With 0 of them none is
+    timed and `product` launches the layer's.
+
+    `ahead` launches that kernel, a matrix product unless given; the layer's products
+    run behind a given one too, and else on an idle card. `stated` is laid over the
+    file's operators, and `passes` is what it states of the attention's."""
     (gpu,) = args.gpu
     platform, (card,) = measure._platform(args.gpu), node._device(args.gpu)
     measure._quiet(args.gpu, "before the launches")
@@ -476,33 +490,36 @@ def time_operators(
     layers, heads = config["num_hidden_layers"], config["num_attention_heads"]
     began = time.monotonic()
     with torch.inference_mode():
-        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
-        ahead = partial(torch.mm, long, long)
+        idle = ahead
+        if ahead is None:
+            long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
+            ahead = partial(torch.mm, long, long)
         took, costs = attention(
             lambda calls: median(calls, ATTENTION_PASSES, ahead), units
         )
         print(f"attention costs {json.dumps(costs)}", flush=True)
-        layer = products(config, args.rows)
+        layer = products(config, args.rows, layer=None if step_rows else product)
         calls = {n: partial(layer, n) for n in range(1, args.rows + 1)}
-        by_rows = median(calls, PRODUCT_PASSES)
-        step = products(config, step_rows, product)
-        steps = {n: partial(step, n) for n in range(1, step_rows + 1)}
-        decoding = median(steps, DECODE_PASSES, ahead)
+        by_rows = median(calls, PRODUCT_PASSES, idle)
+        if step_rows:
+            step = products(config, step_rows, product)
+            steps = {n: partial(step, n) for n in range(1, step_rows + 1)}
+            decoding = median(steps, DECODE_PASSES, ahead)
     measure._quiet(args.gpu, "after the launches")
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
     operators["kv_heads"] = config["num_key_value_heads"]
     operators["attention_timed"] = Operators.TIMED
     operators["products_s"] = [by_rows[n] for n in calls]
-    operators["step_products_s"] = [decoding[n] for n in steps]
+    timed_passes = {"attention": passes, "products": PRODUCT_PASSES}
+    if step_rows:
+        operators["step_products_s"] = [decoding[n] for n in steps]
+        timed_passes["step_products"] = DECODE_PASSES
+    operators |= stated or {}
     Operators(operators)  # refuses what no law could hold
     held = {
         "key": {**key, **keyed_platform(Kind.STEP_LINEAR_LAW, platform)},
         "node": {"host": args.host, "cards": [card]},
-        "passes": {
-            "attention": ATTENTION_PASSES,
-            "products": PRODUCT_PASSES,
-            "step_products": DECODE_PASSES,
-        },
+        "passes": timed_passes,
         "seconds": time.monotonic() - began,
         "launches": [[*at, s] for at, s in took.items()],
         "operators": operators,
