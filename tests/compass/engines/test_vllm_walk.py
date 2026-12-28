@@ -205,6 +205,7 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, la
         ("FLASH_ATTN", {"has_sink": True}, ("bf16", "bf16")),
         ("FLASH_ATTN", {"head_size": 32}, ("bf16", "bf16")),
         ("ROCM_AITER_UNIFIED_ATTN", {}, ("fp8", "fp8")),
+        ("ROCM_AITER_UNIFIED_ATTN", {"has_sink": True}, ("fp8", "fp8")),
         ("TRITON_ATTN", {}, ("fp8", "fp8")),
     ],
 )
@@ -222,9 +223,10 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     ran = [*_work(m, prefill, 0, 0).flops_by_format]
     ran += _work(m, decode, 0, 0).flops_by_format
     assert tuple(ran) == formats
-    # A gfx1250's kernels were not read: it keeps the default bf16.
+    # Alike on a gfx1250, but for FLASH_ATTN's paged decode: it has no kernel there.
     [m] = [m for m in walk.walk(layer, gfx1250=True) if m.kind == "attention"]
-    assert m.act == "bf16"
+    there = ("bf16", "bf16") if backend == "FLASH_ATTN" else formats
+    assert (m.act, m.backends) == ("fp8", there)
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -291,6 +293,20 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
         Module("Attention at model.layers.0.self_attn.attn", UNCLASSIFIED),
         Module("Mystery at model.extra", UNCLASSIFIED),
     ]
+
+
+def test_a_layer_run_several_times_a_forward_is_unclassified():
+    # HRM's, which holds an attention for each run beside the linears all of them share.
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls("vllm.model_executor.models.hrm_text.HrmTextAttention")
+    attn.attn_per_step = nn.ModuleDict({"0": attn.attn})
+    del attn.attn
+    assert UNCLASSIFIED not in [m.kind for m in walk.walk(layer)]  # a single run
+    attn.attn_per_step["1"] = _layer().self_attn.attn
+    odd = [m for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
+    why = "HrmTextAttention at self_attn, which a forward runs 2 times"
+    assert odd == [Module(why, UNCLASSIFIED)]
 
 
 def _new(req_id, prompt, computed=0, **asked):

@@ -909,7 +909,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._done_socks: dict = {}  # each pair's write-done notice socket
         self._listening: dict = (
             {}
-        )  # decode: transfer id -> [request, notices due, latest]
+        )  # decode: `_listens` -> [request, notices due, latest]
         self._stage = int(getattr(parallel, "pipeline_parallel_rank", 0) or 0)
         # Prefill head: each chunked send it admitted, told to the stages in
         # every connector metadata until its own send is done or aborted.
@@ -1463,14 +1463,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # Its prompt pages, not the lookahead past them (`_prompt_block_ids`).
             page = self._block_size * self._dcp_size
             blocks = max(0, -(-seq.num_prompt_tokens // page) - offset)
-            self._listening[params["transfer_id"]] = [
+            self._listening[self._listens(params)] = [
                 seq,
                 params.get("remote_pp_size", 1),
                 -math.inf,
             ]
         elif self._serve is not None:
             # Each stage serves its own writes and tells decode (`_heard`).
-            self._listening[params["transfer_id"]] = [seq, stages, -math.inf]
+            self._listening[self._listens(params)] = [seq, stages, -math.inf]
         self._queued.append((seq.id, params, blocks))
 
     def device_done(self, end: float | None) -> None:
@@ -1510,6 +1510,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         notice that none will come, to the prefill deployment and rank that
         served it, arriving at `a`, by default after the channel's latency;
         its rank pair and its arrival there."""
+        key = self._source(params)
+        a = self._rt.now + self._latency_s if a is None else a
+        said = (params["transfer_id"], blocks, a, key[1])
+        chunked = bool(params.get("chunked_transfer"))
+        message = pickle.dumps(said + (True,) if chunked else said)
+        self._socks[key].send(message, at=a)
+        return key, a
+
+    def _source(self, params) -> tuple[str, int]:
+        """Decode: the prefill engine LP and its DP rank that send the request
+        of `params`, as `_socks` keys them."""
         peers = self._peers
         chunked = bool(params.get("chunked_transfer"))
         if len(peers) == 1:
@@ -1523,12 +1534,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # A chunked request was sent here by the router, which names prefill's
         # DP rank as remote_dp_rank, never prefill's own dp_rank.
         rank = params.get("remote_dp_rank", 0) if chunked else params.get("dp_rank")
-        key = peer, rank if self._wide else 0
-        a = self._rt.now + self._latency_s if a is None else a
-        said = (params["transfer_id"], blocks, a, key[1])
-        message = pickle.dumps(said + (True,) if chunked else said)
-        self._socks[key].send(message, at=a)
-        return key, a
+        return peer, rank if self._wide else 0
+
+    def _listens(self, params) -> tuple[str, int, object]:
+        """Decode: the `_listening` key of the request of `params`. Unless the
+        transfer is chunked, its id is the request's number on the prefill rank
+        that ran it, which each rank counts from 0, so ranks repeat each
+        other's ids."""
+        peer, rank = self._source(params)
+        return engine_id(peer), rank, params["transfer_id"]
 
     def request_finished(self, seq) -> None:
         """Record prefill's data-ready time, once, and attach the relayed blob.
@@ -1838,10 +1852,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def _heard(self) -> None:
         """Decode: each write-done notice released so far: its request is
         ready at the notice's arrival, its first token the prompt's last."""
-        for sock in self._done_socks.values() if not self.is_producer else ():
+        for (peer, rank), sock in (
+            self._done_socks.items() if not self.is_producer else ()
+        ):
             while sock.poll(0):
                 transfer_id, at, *ok = pickle.loads(sock.recv())
-                held = self._listening.get(transfer_id)
+                key = engine_id(peer), rank, transfer_id
+                held = self._listening.get(key)
                 if held is None:
                     continue
                 seq, left, latest = held
@@ -1854,14 +1871,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     # consumer reports the failure once a write that may still
                     # land cannot (``ATOM_PD_FAILED_WRITE_HOLD_S``), and the
                     # scheduler aborts the request (`_abort_failed_remote_receive`).
-                    del self._listening[transfer_id]
+                    del self._listening[key]
                     self._failed[seq.id] = at + envs.ATOM_PD_FAILED_WRITE_HOLD_S
                     continue
                 latest = max(latest, at)
                 if left > 1:
-                    self._listening[transfer_id] = [seq, left - 1, latest]
+                    self._listening[key] = [seq, left - 1, latest]
                     continue
-                del self._listening[transfer_id]
+                del self._listening[key]
                 params = seq.kv_transfer_params
                 params.setdefault("first_token_id", int(seq.prompt_token_ids[-1]))
                 params.setdefault("draft_token_ids", [])

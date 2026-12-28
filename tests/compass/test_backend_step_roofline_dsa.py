@@ -646,6 +646,30 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
     _priced(walked, drafted)
 
 
+PROMPT = RequestShape(128, 128, False)
+
+
+def _dcp_drafted(drafter: str, *args, env=()):
+    """GLM-5.3 under its serial drafter, or Kimi-K3.1 under its block one, over a
+    decode context-parallel group."""
+    if drafter == "serial":
+        dcp = ("-tp", "4", "--decode-context-parallel-size", "4")
+        return _glm53(*dcp, *MTP3, *args, env=env)[0]
+    return _k31(*DCP8, *DSPARK, *args, env=env)[0]
+
+
+def _draft_s(walked, row, rows: int, card="mi355x-node2", **stated) -> float:
+    """The draft's seconds on a step of `rows` times `row`."""
+    step = BatchView((row,) * rows, produces_output=True, **stated)
+    cost = StepRooflineBackend(_machine(card), walked).price(step)
+    return sum(t.seconds for t in cost.draft_terms)
+
+
+def _machine(card="mi355x-node2") -> MachineSpec:
+    path = mla.MI355X.with_name(f"{card}.json")
+    return MachineSpec.from_mapping(json.loads(path.read_text()))
+
+
 @pytest.mark.parametrize("drafter", ["serial", "block"])
 @pytest.mark.parametrize(
     "args,env,rows",
@@ -661,29 +685,50 @@ def test_a_draft_pass_no_graph_holds_merges_in_two_kernels(drafter, args, env, r
     # prefill the first of the serial drafter's 3 passes is eager either way,
     # which leaves 2 merges of its one layer; the block drafter's one pass
     # merges in each of its 2 layers.
-    def walked(*args, env=()):
-        if drafter == "serial":
-            dcp = ("-tp", "4", "--decode-context-parallel-size", "4")
-            return _glm53(*dcp, *MTP3, *args, env=env)[0]
-        return _k31(*DCP8, *DSPARK, *args, env=env)[0]
-
-    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
-
-    def draft(modules, rows):
-        step = BatchView((RequestShape(128, 128, False),) * rows, produces_output=True)
-        cost = StepRooflineBackend(machine, modules).price(step)
-        return sum(t.seconds for t in cost.draft_terms)
-
-    built, graphs = walked(*args, env=env), walked()
-    more = draft(built, rows) - draft(graphs, rows)
-    assert more == pytest.approx(2 * machine.value("device.kernel_floor_s"))
+    built, graphs = _dcp_drafted(drafter, *args, env=env), _dcp_drafted(drafter)
+    more = _draft_s(built, PROMPT, rows) - _draft_s(graphs, PROMPT, rows)
+    assert more == pytest.approx(2 * _machine().value("device.kernel_floor_s"))
     if rows > 1:  # on the ladder it replays
-        assert draft(built, 2) == draft(graphs, 2)
+        assert _draft_s(built, PROMPT, 2) == _draft_s(graphs, PROMPT, 2)
     if "--enforce-eager" not in args:  # the target replays still
         target = [
             [m for m in w if not m.draft and not m.passes] for w in (built, graphs)
         ]
         assert target[0] == target[1]
+
+
+@pytest.mark.parametrize("drafter", ["serial", "block"])
+def test_an_eager_decodes_draft_is_priced_as_a_captured_ones(drafter):
+    # ATOM looks a draft's graph up by its padded batch alone: 9 requests pad to 16.
+    row, bs = RequestShape(8, 128, True), 16 if drafter == "serial" else None
+    eager, captured = (
+        _draft_s(_dcp_drafted(drafter), row, 9, draft_bs=bs, **{pad: 16})
+        for pad in ("target_bs", "graph_rows")
+    )
+    assert eager == captured
+
+
+@pytest.mark.parametrize(
+    "card,row,padded",
+    [
+        ("mi355x-node2", PROMPT, {"target_bs": 48}),
+        ("mi455-b0", RequestShape(8, 128, True), {"graph_rows": 48}),
+    ],
+    ids=["prefill", "captured decode"],
+)
+def test_a_block_drafts_merge_takes_two_kernels_where_its_padded_batch_does(
+    card, row, padded
+):
+    # The mailbox holds 256 rows, 36 blocks of 7; 33 requests pad to 48.
+    walked = _dcp_drafted("block")
+    more = _draft_s(walked, row, 33, card, **padded) - _draft_s(walked, row, 33, card)
+    assert more == pytest.approx(2 * _machine(card).value("device.kernel_floor_s"))
+
+
+def test_a_block_draft_past_the_mailbox_merges_in_two_kernels_on_the_ladder():
+    # The default ladder captures 64 requests; their 448 rows pass the mailbox's 256.
+    seconds = _draft_s(_dcp_drafted("block"), PROMPT, 64)
+    assert seconds == pytest.approx(259.02e-6, abs=5e-9)
 
 
 def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():

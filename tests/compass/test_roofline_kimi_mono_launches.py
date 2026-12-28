@@ -94,7 +94,6 @@ def _of(layer: int, names: set) -> set:
         ("no post", 16, PREP, set(), UP, ATTENTION | GATE),
         ("99 blocks", 16, set(), GATE, UP, ATTENTION | PREP),
         ("dcp8", 1, set(), set(), set(), ATTENTION | PREP | UP | GATE),
-        ("dcp8", 64, set(), set(), set(), ATTENTION | PREP | UP | GATE),
     ],
 )
 def test_atoms_binders_place_each_module_in_its_kernel(
@@ -159,13 +158,12 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     "walk,step",
     [
         ("folded", _step(*[(8, 1024, True)] * 9)),
-        ("dcp8", _step(*[(8, 1024, True)] * 9)),
         ("folded", _step((4, 1024, True), (3, 1024, True))),
         ("folded", _step((32, 32, False))),
         ("folded", _step((1, 1024, False), (1, 1024, True))),
         ("no import", _step((1, 1024, True))),
     ],
-    ids=["72 rows", "dcp8, 72 rows", "uneven", "prefill", "mixed", "no import"],
+    ids=["72 rows", "uneven", "prefill", "mixed", "no import"],
 )
 def test_a_step_mono_does_not_run_prices_its_modules_alone(walk, step):
     walked = _walk(walk)

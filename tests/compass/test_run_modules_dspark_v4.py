@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 import pytest
-from test_backend_step_roofline_v4 import _module
+from test_backend_step_roofline_v4 import _module, machine
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, elementwise, gemm
@@ -64,11 +64,13 @@ def built(tmp_path_factory):
     """By build, TP8 or DP attention over 8 ranks, the walk's modules."""
     root = tmp_path_factory.mktemp("v4_dspark")
 
-    def build(dpa):
-        (root / str(dpa) / "model").mkdir(parents=True)
-        (root / str(dpa) / "model" / "config.json").write_text(json.dumps(V4))
+    def build(dpa, kv):
+        home = root / f"{kv}-{dpa}"
+        (home / "model").mkdir(parents=True)
+        (home / "model" / "config.json").write_text(json.dumps(V4))
+        script = BUILD.replace('"fp8"', f'"{kv}"')
         done = subprocess.run(
-            [sys.executable, "-c", BUILD, str(root / str(dpa)), str(int(dpa))],
+            [sys.executable, "-c", script, str(home), str(int(dpa))],
             capture_output=True,
             text=True,
             check=False,
@@ -82,9 +84,9 @@ def built(tmp_path_factory):
             for m in json.loads(done.stdout.splitlines()[-1])
         ]
 
-    with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        tp8, dpa = pool.map(build, (False, True))
-    return {"tp8": tp8, "dpa": dpa}
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        builds = pool.map(build, (False, True, False), ("fp8", "fp8", "bf16"))
+    return dict(zip(("tp8", "dpa", "bf16"), builds))
 
 
 def _counted(modules, draft):
@@ -99,15 +101,16 @@ def test_the_v4_pro_dspark_at_tp8_classifies_every_module(built):
     assert not [m.name for m in modules if m.kind == "unclassified"]
     # The pass over the target's rows: the first stage's main_proj over the
     # three joined taps and main_norm, then each stage's whole QKV A
-    # projection, KV norm and rotation of its 64 rope dims, and the copies to
-    # its window's two planes, 512 fp8 and 64 bf16 elements a row, the last
-    # 128 + 5 rows of a request at most.
+    # projection, KV norm and rotation of its 64 rope dims, its 512 bf16
+    # values packed into two planes, and the copies to its window's, 512 fp8 and
+    # 64 bf16 elements a row, the last 128 + 5 rows of a request at most.
     assert _counted(modules, CONTEXT) == {
         ("gemm", (7168, 21504), "fp8", "fp8", 1): 1,
         ("norm", (7168,), "bf16", "bf16", 1): 1,
         ("gemm", (2048, 7168), "fp8", "fp8", 1): 3,
         ("norm", (512,), "bf16", "bf16", 1): 3,
         ("rotary", (64,), "bf16", "bf16", 1): 3,
+        ("hc_mix", (512, (512 + 64 * 2) // 2), "bf16", "bf16", 1): 3,
         ("window_write", (512, 128 + 5), "bf16", "bf16", 1): 3,
         ("window_write", (64 * 2, 128 + 5), "bf16", "bf16", 1): 3,
     }
@@ -149,15 +152,29 @@ def test_under_dp_attention_a_stage_attends_at_every_head_on_an_unsharded_head(
 
 
 def test_a_v4_prefill_writes_each_requests_last_rows_to_the_window(built):
-    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    spec = machine(1e18)  # bound by bytes
+    writes = [m for m in built["tp8"] if m.kind == "window_write"]
     # 4096 rows of one request, of which 133 are kept, and all 100 of another.
     rows = RequestShape(4096, 4096, False), RequestShape(100, 100, False)
-    cost = StepRooflineBackend(spec, built["tp8"]).price(
+    cost = StepRooflineBackend(spec, writes).price(
         BatchView(rows, produces_output=True)
     )
-    [write] = [t.seconds for t in cost.terms if t.name.endswith("window_write")]
-    planes = [Work({}, (133 + 100) * 2 * row) for row in (512, 64 * 2)]
-    assert write == pytest.approx(3 * sum(_module(w, spec) for w in planes))
+    terms = {t.name: t.seconds for t in cost.terms}
+    # The target's three layers keep the window's 128 of the first.
+    for name, kept in ("draft_kv roofline", 133), ("roofline", 128):
+        planes = [Work({}, (kept + 100) * 2 * row) for row in (512, 64 * 2)]
+        assert terms[f"{name}.window_write"] == (
+            pytest.approx(3 * sum(_module(w, spec) for w in planes))
+        )
+
+
+@pytest.mark.parametrize("kv, target, stage", [("tp8", 640, 640), ("bf16", 1024, 0)])
+def test_a_v4_decodes_kv_norm_writes_the_window(built, kv, target, stage):
+    # In its launch: both planes of a row at fp8, or its 512 bf16 values. A
+    # DSpark stage writes no bf16 window from the block, and the pass over the
+    # target's rows writes either apart.
+    norms = {(m.draft, m.write) for m in built[kv] if m.name.endswith(".kv_norm")}
+    assert norms == {(0, (target, 0)), (5, (stage, 0)), (CONTEXT, (0, 0))}
 
 
 def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
@@ -183,6 +200,8 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
                 + 3 * _module(gemm(6, 2048, 7168, "fp8", "fp8"), spec),
                 "draft_kv roofline.norm": passes(7168, 512, 512, 512),
                 "draft_kv roofline.rotary": passes(64, 64, 64),
+                "draft_kv roofline.hc_mix": 3
+                * _module(Work({}, 6 * (512 * 2 + 512 + 64 * 2)), spec),
                 "draft_kv roofline.window_write": 3
                 * sum(_module(Work({}, 6 * 2 * row), spec) for row in (512, 64 * 2)),
             }
@@ -203,6 +222,12 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
     assert draft["draft roofline.block_attention"] == pytest.approx(
         3 * _module(attention, spec)
     )
+    # The block's window rows, 640 bytes each, in the KV norms' own launches.
+    norms = [(1536, 0)] * 3 + [(512, 640)] * 3 + [(7168, 0)]
+    assert draft["draft roofline.norm"] == pytest.approx(
+        sum(_module(Work({}, 5 * (n * 4 + kept)), spec) for n, kept in norms)
+    )
+    assert "draft roofline.window_write" not in draft
     assert draft["draft roofline.hc_head"] == pytest.approx(_module(reduction, spec))
     assert min(draft.values()) > 0
     print(
