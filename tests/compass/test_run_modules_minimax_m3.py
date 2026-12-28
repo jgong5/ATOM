@@ -181,6 +181,35 @@ def test_a_layer_reusing_the_selection_runs_no_indexer(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize("kv, index", [("fp8", "fp8"), ("fp8", "fp4"), ("fp4", "fp4")])
+def test_a_sparse_layers_rotary_embedding_writes_its_caches(kv, index, monkeypatch):
+    monkeypatch.setenv("ATOM_MONO_ENABLE", "0")
+    # Both layers sparse, the second reusing the first's selection.
+    sparse = {**M3["sparse_attention_config"], "sparse_attention_freq": [1, 1]}
+    sparse["use_sparse_attention"] = True
+    config = {**M3, "sparse_attention_config": sparse}
+    config.update(use_index_cache=True, index_topk_freq=2)
+    caches = f'kv_cache_dtype="{kv}", index_cache_dtype="{index}",'
+    caches += " kv_cache_block_size=128,"
+    script = BUILD.replace('kv_cache_dtype="fp8",', caches)
+    script += "print(json.dumps([m.write for m in walk(tree) if m.kind == 'rotary']))\n"
+    writes = _run(script, config)
+
+    # A token's K and V of 128 at the rank's one KV head, and the first
+    # layer's index key of 128, each read in bf16 and stored at its cache's
+    # format; the write shares the rotation's one launch, over 64 rope dims.
+    stored = {"fp8": 1, "fp4": 0.5}
+    held = 2 * 128 * (2 + stored[kv])
+    moved = [held + 128 * (2 + stored[index]), held]
+    assert writes == [[b, b] for b in moved]
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    rotary = [Module("rope", "rotary", (64,), write=tuple(w)) for w in writes]
+    for rows in (8192, 8192, False), (1, 8192, True):
+        by_hand = [_module(Work({}, rows[0] * (64 * 4 + b)), spec) for b in moved]
+        price = _price(rotary, view(rows), spec)["roofline.rotary"]
+        assert price == pytest.approx(sum(by_hand))
+
+
 def _walk_index(index: str) -> list:
     """`M3` walked as `_build` walks it at TP4, over an fp8 KV cache and an
     `index` index cache in pages of 128 tokens, as M3's recipe runs: the
