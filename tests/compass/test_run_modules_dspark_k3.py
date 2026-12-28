@@ -282,18 +282,34 @@ def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
 
     assert not [m.name for m in modules if m.kind == "unclassified"]
     assert _counted(modules, 7)["block_attention", (8, 64, 2048, 2), "fp8", 1] == 2
+    assert [m.kernels for m in modules if m.kind == "pick_rows"] == [2]  # a tap each
     # The ring: the window of 2048, two drafts of 7 past the anchor and a read
     # page of 64 in slack, in whole pages, is 34 pages. A request's rows before
-    # its last 2176 are not written.
-    for prefills, rows in ([8192], 2176), ([8192, 100], 2276), ([2176], 2176):
+    # its last 2176 are not written; a checkpoint n tokens into its forward is
+    # written the last 2176 of those n again.
+    for prefills, saves, rows in (
+        ([8192], (), 2176),
+        ([8192, 100], (), 2276),
+        ([2176], (), 2176),
+        ([8192], (8192,), 2 * 2176),
+        ([8192], (100,), 2176 + 100),
+        ([8192], (4096, 8192), 3 * 2176),
+        ([8192, 4096], (8192, 100), 3 * 2176 + 100),
+        ([2000], (2000,), 2 * 2000),
+    ):
         chunks = tuple(RequestShape(n, 100_000 + n, False) for n in prefills)
-        cost = roofline.price(BatchView(chunks, produces_output=True))
+        view = BatchView(chunks, produces_output=True, checkpoint_offsets=saves)
+        cost = roofline.price(view)
         terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
         kv_pass = {
             "gemm": [gemm(rows, 7168, 14336)] + [gemm(rows, 256, 7168)] * 2,
             "norm": [Work({}, elementwise(rows * w).bytes) for w in (7168, 64, 64)],
             "rotary": [Work({}, elementwise(rows * 64).bytes)] * 2,
             "kv_write": [Work({}, rows * 2 * 2 * 64 * 3)] * 2,
+            # Those rows are copied out of each of the two taps in bf16, unless
+            # they are the step's own.
+            "pick_rows": [Work({}, rows * 2 * 7168 * 4, launches=1)]
+            * (rows != sum(prefills)),
         }
         for kind, works in kv_pass.items():
             seconds = sum(_module(w, spec) for w in works)

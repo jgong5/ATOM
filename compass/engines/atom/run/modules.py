@@ -339,7 +339,8 @@ MiniMax-M3's rotation makes that write, and its projection runs whole, or, where
 ATOM joins its layers' K and V rows (`_context_kv_weight`), once over them all, as
 does the one launch that then norms, rotates and writes them. A draft that keeps
 its window in a ring (`window_ring`, Kimi-K3.1's) runs that pass on the last rows
-of a request the ring holds (`Module.most`).
+of a request the ring holds (`Module.most`), picked out of each tap first
+(`pick_rows`).
 Its block (`block_backbone`, `head_and_sample`):
 the block's tokens through the target's embedding, each layer as a decoder
 layer runs it, its attention over the block and the context before it (the
@@ -977,6 +978,10 @@ def _draft(module, name, width: int):
     found = [Module(f"{name}.markov", "markov", markov)]
     ring = getattr(module, "window_ring", None)
     window = ring.window if ring else int(getattr(module, "sliding_window", 0) or 0)
+    if ring:
+        row = module.fc.weight.shape[1]
+        taps = {"kernels": row // module.hidden_size, "draft": CONTEXT}
+        found.append(Module(f"{name}.taps", "pick_rows", (row, row), **taps))
     joined = getattr(module, "_context_kv_weight", lambda: None)()
     drafted = get_current_atom_config().speculative_config.draft_kv_dtype
     for i, layer in enumerate(module.layers):
