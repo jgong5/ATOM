@@ -13,6 +13,7 @@ keys.
 
 import copy
 import dataclasses
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -21,8 +22,16 @@ from test_memory_readings import DOCUMENT
 
 from compass.cost.shape import Logprobs
 from compass.cost.spec import MachineSpec
-from compass.cost.work import Work, attention, bounds, elementwise, gemm
-from compass.engines.atom.run.modules import walk
+from compass.cost.work import (
+    ELEMENT_BYTES,
+    Work,
+    attention,
+    bounds,
+    elementwise,
+    gemm,
+    join_kv_writes,
+)
+from compass.engines.atom.run.modules import _kv_write, walk
 from compass.pricing import (
     BatchView,
     CostRefused,
@@ -55,6 +64,10 @@ LAYER = [
     Module("norm", "norm", (4096,), ranks=2, fused=True),
     Module("attn", "attention", (16, 4, 128)),
 ]
+
+
+Gemma = type("GemmaRMSNorm", (), {"__module__": "atom.model_ops.layernorm"})
+RMS = type("RMSNorm", (), {"__module__": "atom.model_ops.layernorm"})
 
 
 def roofline():
@@ -118,6 +131,34 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
     )
     assert cost.seconds == sum(by_name.values())
     assert roofline().granularity is Granularity.STEP
+
+
+@pytest.mark.parametrize(
+    ("norm", "triton", "tokens", "launches"),
+    [(None, False, 8, 1), (None, True, 8, 0), (RMS, False, 9000, 0)]
+    + [(Gemma, False, 8192, 0), (Gemma, False, 8193, 1), (Gemma, True, 8193, 0)],
+)
+@pytest.mark.parametrize("fmt", ["bf16", "fp8"])
+def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
+    norm, triton, tokens, launches, fmt
+):
+    q_norm = norm and norm()
+    impl = SimpleNamespace(
+        q_norm=q_norm, k_norm=q_norm, rotary_emb=object(), use_triton_attn=triton
+    )
+    write = _kv_write(impl, "attn.attn", (16, 4, 128), fmt)
+    modules = join_kv_writes([Module("attn.rotary_emb", "rotary", (128,)), write])
+    step = view((tokens, tokens, False))
+    terms = {
+        t.name: t.seconds
+        for t in StepRooflineBackend(MACHINE, modules).price(step).terms
+    }
+    rope = tokens * 128 * 4
+    moved = tokens * 2 * 4 * 128 * (2 + ELEMENT_BYTES[fmt])
+    want = [_module(Work({}, rope + moved))]
+    if launches:
+        want = [_module(Work({}, rope)), _module(Work({}, moved))]
+    assert list(terms.values()) == pytest.approx(want)
 
 
 def test_modules_of_one_shape_are_counted_once_and_priced_by_their_count():
