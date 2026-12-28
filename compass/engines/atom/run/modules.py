@@ -974,20 +974,22 @@ def _v4_stage(attn, name, most: int):
     window's KV from the target's rows (`_compute_main_kv`): the whole QKV A
     projection, the KV norm and the rotation of its rope dims, which V4's
     rotary tables run inside the kernel that reads them; and the copy of each
-    request's last rows into the window (`write_context_kv_rows`)."""
+    request's last rows into the window (`write_context_kv_rows`), a launch a
+    plane, of which an fp8 window has two (`swa_write_2buff_prepacked`)."""
     from atom.config import get_current_atom_config
     from atom.model_ops.v4_kernels.v4_quant import V4_DIM_QK_PACKED, V4_DIM_ROPE
 
     window = "fp8" if get_current_atom_config().kv_cache_dtype == "fp8" else "bf16"
     dims = (attn.n_local_heads, attn.head_dim, attn.window_size)
     rotary = Module(f"{name}.rotary_emb", "rotary", (attn.rope_head_dim,))
-    row = V4_DIM_QK_PACKED + 2 * V4_DIM_ROPE if window == "fp8" else 2 * attn.head_dim
-    write = Module(f"{name}.window_write", "window_write", (row, most))
+    fp8 = V4_DIM_QK_PACKED, 2 * V4_DIM_ROPE
+    planes = fp8 if window == "fp8" else (2 * attn.head_dim,)
+    writes = [Module(f"{name}.window_write", "window_write", (n, most)) for n in planes]
     return (
         Module(name, "block_attention", dims, window),
         *_context(attn, name, ("wqkv_a", "kv_norm")),
         dataclasses.replace(rotary, draft=CONTEXT),
-        dataclasses.replace(write, draft=CONTEXT),
+        *(dataclasses.replace(write, draft=CONTEXT) for write in writes),
     )
 
 
