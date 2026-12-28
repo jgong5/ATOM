@@ -645,8 +645,8 @@ class Operators:
             raise ValueError(
                 "the operators state no products_s or step_products_s, or attention_s "
                 f"{sorted(costs)}, not {sorted(self.COSTS)}: the engine's attention_costs "
-                "fits those again from their file's launches, with no card, and the law "
-                "is then fitted on them"
+                "fits those again from their file's launches, with no card, or its "
+                "operators command times them again, and the law is then fitted on them"
             )
         times = (*costs.values(), *self.products, *self.step_products)
         if not all(finite(s) and s >= 0 for s in times):

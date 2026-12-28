@@ -57,15 +57,17 @@ def test_the_queue_gives_the_kernels_slowdown_at_uneven_request_counts(
 
 @pytest.mark.parametrize("cached, seconds", [(0, 5), (1024, 5 + 8 * 7)])
 def test_a_group_past_its_prompts_end_takes_that_and_its_prompts_cache(cached, seconds):
-    # One engine of one unit runs the groups in turn: the long prompt's three, then
-    # of the short one's three the two past its end.
-    costs, one = (0, 0, 0, 7, 5, 0), (1, 1, 1)
-    assert attention_s(((128, cached), (384, 0)), 1, one, costs) == 2 * seconds + (
-        cached / 128 * 7
+    # One engine of one unit runs every group, one at a time: the one-token row's three
+    # return, the long prompt's have one, two and three own tiles, and of the short
+    # one's three, one has its own tile and two are past its end.
+    costs, one = (11, 0, 1, 7, 5, 2), (1, 1, 1)
+    launch = ((1, 0), (128, cached), (384, 0))
+    assert attention_s(launch, 1, one, costs) == 2 * seconds + (
+        cached / 128 * 7 + 11 + 3 * 2 + 1 + 2 + 3 + 1
     )
     # A launch asked for a longer grid has the groups the longest prompt has not.
     assert attention_s(((128, cached),), 1, one, costs, 3) == 2 * seconds + (
-        cached / 128 * 7
+        cached / 128 * 7 + 11 + 1
     )
 
 

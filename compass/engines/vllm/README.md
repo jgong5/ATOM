@@ -172,9 +172,10 @@ have to be timed again.
 
 A cached tile has one cost, whether or not a die's cache holds it. Fitted on one MI308X's
 launches, nine in ten are priced within 4%. Farthest are 16 prompts of 128 tokens with
-1,024 cached each, 5% dear, and requests that share cached blocks, up to 7% dear. One row
-of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes that price: a step
-without a prompt takes its seconds from the decode vector.
+1,024 cached each, 5% dear. Requests that share cached blocks were timed in one launch,
+16 prompts of 128 tokens with 1,536 cached each, every fourth reading the same ones: 7%
+dear. One row of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes
+that price: a step without a prompt takes its seconds from the decode vector.
 
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
