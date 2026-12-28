@@ -230,6 +230,24 @@ def test_path_checks_hold_out_an_own_line_read_where_kernels_change_along_it(
     assert got["answers"] is True
 
 
+def test_path_checks_hold_out_an_own_line_read_inside_a_gap_the_fit_declined(
+    monkeypatch,
+):
+    monkeypatch.setattr(ops, "PATH_READS", 1)
+    # one kernel along the line; context 2000 reads far off its neighbours
+    line = [
+        [[8, 1, c], 1000.0 + c + (5000.0 if c == 2000 else 0.0), ["a"]]
+        for c in (0, 1000, 2000, 3000, 4000)
+    ]
+    declined = [["context", [8, 1], 1000, 3000, "context = 2000 reads far off"]]
+    family = {"op": OP, "dims": ["T", "B", "context"], "points": line}
+    family["declined"] = declined
+    got = ops.path_checks({"families": {FAMILY: family}})["own"][OP]
+    # 2000 alone, off its line less it: 3000 ns against 8000 measured
+    assert got["points"] == 1 and got["unread"] == 0
+    assert got["mean_error"] == pytest.approx(0.625) and got["answers"] is False
+
+
 def test_a_0_ns_reading_holds_no_relative_error_and_stops_no_fit():
     zeros = [((t, 1, 0), 0.0) for t in (100, 200, 300)]
     got = ops.path_checks({"families": {FAMILY: _family(zeros)}})["across"][OP]
