@@ -47,17 +47,12 @@ REDUCE_HEADS = {
     128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
     512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
 }
-# The decoder layers where, on a decode, the kernel ahead quantizes a linear's input: Qwen3's
-# norms, and SiLU-and-mul. Others that build the same MLP do not tell it of a decode.
-QWEN3, QWEN2, LLAMA = (
+# The decoder layers whose SiLU-and-mul quantizes the next linear's input on a decode; others
+# that build the same MLP do not tell it of a decode. The norms of the first do too.
+DECODERS = tuple(
     f"sglang.srt.models.{n}DecoderLayer"
     for n in ("qwen3.Qwen3", "qwen2.Qwen2", "llama.Llama")
 )
-AHEAD = {
-    "qkv_proj": (QWEN3,),
-    "gate_up_proj": (QWEN3,),
-    "down_proj": (QWEN3, QWEN2, LLAMA),
-}
 # The output and input widths at which one kernel quantizes up to 32 rows and multiplies
 # them by a block-fp8 weight (`smallm_fp8_blockscale_gfx950.SHAPES`).
 SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
@@ -108,8 +103,8 @@ def _quantized(m, tree, gfx95, mha, dense) -> tuple[float, float, float]:
     # DeepSeek's norms do for its attention but `o_proj` (they miss `weight_scale_inv`).
     if block and mha and name not in ("o_proj", "gate_up_proj", "down_proj"):
         return inf, inf, inf
-    layer = tree.get_submodule(path.rpartition(".")[0])
-    ahead = gfx95 and engines._is(layer, *AHEAD.get(name, ()))
+    names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
+    ahead = gfx95 and engines._is(tree.get_submodule(path.rpartition(".")[0]), *names)
     if block:
         small = m.dims in SMALL_M and getattr(up, "bias", None) is None
         return inf if ahead else 32 * small, 0, 0
@@ -190,7 +185,8 @@ def walk(
             # Two products in latent space, in bf16 but on a gfx95.
             latent = not mha or backends[0] == "unified"
             late = m.act if gfx95 else "bf16"
-            launches, act = (1, latent, not m.whole), late if latent else m.act
+            launches = 1, latent, not m.whole
+            act = late if latent else m.act
             m = dataclasses.replace(m, launches=launches, act=act, latent_act=late)
             if mha and fp8 and not gfx95 and not gfx1250:
                 # An MI308X's captured decode takes aiter's fp8 kernel for the queries.
