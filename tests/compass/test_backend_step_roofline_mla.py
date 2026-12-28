@@ -194,8 +194,9 @@ def _build(mode: str, config: dict) -> tuple:
     with tempfile.TemporaryDirectory() as root:
         (pathlib.Path(root) / "model").mkdir()
         (pathlib.Path(root) / "model" / "config.json").write_text(json.dumps(config))
+        script = BUILD.replace("m.write]", "m.write, m.backends]")
         done = subprocess.run(
-            [sys.executable, "-c", BUILD, mode, root],
+            [sys.executable, "-c", script, mode, root],
             capture_output=True,
             text=True,
             check=False,
@@ -205,8 +206,8 @@ def _build(mode: str, config: dict) -> tuple:
         )
     assert done.returncode == 0, done.stderr[-4000:]
     return tuple(
-        Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w))
-        for n, k, d, f, a, r, x, layer, w in json.loads(done.stdout.splitlines()[-1])
+        Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w), backends=tuple(b))
+        for n, k, d, f, a, r, x, layer, w, b in json.loads(done.stdout.splitlines()[-1])
     )
 
 

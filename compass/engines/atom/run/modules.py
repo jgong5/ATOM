@@ -375,6 +375,7 @@ split prefill is not priced under: a drafter, two-batch overlap.
 
 import dataclasses
 import tempfile
+from types import SimpleNamespace as NS
 
 import torch
 
@@ -1353,9 +1354,10 @@ def _classify(module, name, parent):
             # decode too (`_dispatch_decode`).
             alone = envs.ATOM_USE_UNIFIED_ATTN or module.impl.use_flash_layout
             dims += (window, int(not alone))
+        fp8 = _fp8_products(module.impl, name) if kv == "fp8" else {}
         write = Module(f"{name}.kv_write", "kv_write", dims[:3], kv)
         write = dataclasses.replace(write, write=_fused_write(module.impl))
-        return kv and (Module(name, "attention", dims, kv), write, NOTHING) or None
+        return kv and (Module(name, "attention", dims, kv, **fp8), write, NOTHING)
     if _is(module, OPS + "base_attention.LinearAttention"):
         tp, state = module.impl.tp_size, FORMATS.get(module.A_log.dtype)
         dims = (module.num_v_heads // tp, module.num_k_heads // tp)
@@ -1708,6 +1710,22 @@ def _mla(impl, name, kv, dsa=False):
         chunk = get_current_atom_config().attn_prefill_chunk_size
         fp8 = {"act": "fp8", "chunk": chunk, "kv_out": _kv_out(impl)}
     return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse, **fp8)
+
+
+def _fp8_products(impl, name: str) -> dict:
+    """The formats a dense impl's prefills and decodes multiply in over an fp8 cache:
+    unified attention casts it to Q's bf16. ponytail: on a gfx1250 FlyDSL's decode,
+    not read there, takes some of its calls; they are counted in bf16."""
+    from atom.config import get_current_atom_config
+
+    spec = get_current_atom_config().speculative_config
+    drafts = spec.num_speculative_tokens if spec and "drafter" not in name else 0
+    decode = impl._dispatch_decode(1 + drafts) != impl.paged_attention_unified
+    q = torch.empty(0, impl.head_dim, device="meta")
+    step = NS(context=NS(is_prefill=True), attn_metadata=None)
+    prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention
+    prefill &= impl._can_use_fp8_prefill_attention(q, q, q, step)
+    return {"act": "fp8", "backends": tuple((ACT, "fp8")[f] for f in (prefill, decode))}
 
 
 def _fp8_prefill(impl) -> bool:
