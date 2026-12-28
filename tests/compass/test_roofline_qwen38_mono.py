@@ -41,33 +41,29 @@ def test_every_layer_is_one_kernel_but_the_block_before_it_the_drafters_too():
 
 @pytest.mark.parametrize("requests", [1, 4])
 def test_a_served_verify_prices_a_layer_as_one_launch_and_moves_no_work(requests):
-    walked, step = _qwen38()[0], _step(*[(4, 1024, True)] * requests)
-    one_launch_a_kernel(walked, step, 48)
-    # The drafter's first pass, then two of a row a request.
-    layer = [m for m in walked if m.mono and m.passes]
-    price = launched(layer, step)
-    price += 2 * launched(layer, _step(*[(1, 1024, True)] * requests))
-    drafts = StepRooflineBackend(_machine(), walked).price(step).draft_terms
-    (term,) = (t for t in drafts if t.name.endswith("mono_layer"))
-    assert term.seconds == pytest.approx(price)
+    one_launch_a_kernel(_qwen38()[0], _step(*[(4, 1024, True)] * requests), 48)
 
 
 @pytest.mark.parametrize(
-    "rows,drafts",
+    "rows,first,later",
     [
-        ([(4, 1024, True)], 2),
-        ([(3, 1024, True)], 1),
-        ([(4, 1024, False)], 1),
-        ([(4, 1024, True)] * 5, 0),
+        ([(4, 1024, True)] * 4, 1, 2),
+        ([(3, 1024, True)], 0, 2),
+        ([(1, 1024, True)], 0, 2),
+        ([(4, 1024, False)], 0, 2),
+        ([(4, 1024, True)] * 5, 0, 0),
     ],
-    ids=["verify", "3 tokens", "prefill", "5 requests"],
+    ids=["verify", "3 tokens", "1 token", "prefill", "5 requests"],
 )
-def test_the_drafter_runs_its_kernel_on_the_passes_mono_takes(rows, drafts):
+def test_the_drafter_runs_its_kernel_on_the_passes_mono_takes(rows, first, later):
     walked, step = _qwen38()[0], _step(*rows)
     cost = StepRooflineBackend(_machine(), walked).price(step)
     alone = StepRooflineBackend(_machine(), _bare(walked)).price(step)
-    kernels = [t for t in cost.draft_terms if t.name.endswith("mono_layer")]
+    kernels = [t.seconds for t in cost.draft_terms if t.name.endswith("mono_layer")]
+    layer = [m for m in walked if m.mono and m.passes]
+    price = later * launched(layer, _step(*[(1, 1024, True)] * len(rows)))
+    price += first * launched(layer, step)
 
-    assert (cost.terms == alone.terms) == (drafts < 2)
-    assert bool(kernels) == bool(drafts)
-    assert (cost.draft_terms == alone.draft_terms) == (not drafts)
+    assert (cost.terms == alone.terms) == (not first)
+    assert sum(kernels) == pytest.approx(price)
+    assert (cost.draft_terms == alone.draft_terms) == (not later)

@@ -545,15 +545,13 @@ class StepRooflineBackend(CostBackend):
         samples = bool(decode or batch_view.produces_output)
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
-        held: dict[int, tuple] = {}  # by pass, what one kernel of a drafter runs
+        held: dict[tuple, list] = {}  # by pass, what one kernel of a drafter runs
         for m, count in ({} if idle else self.drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
-                runs = self._serial(m, batch_view, drafting)
-                for i, (own, at, heads, alike) in enumerate(runs):
-                    if kernel := _kernel(own, _step(*at)):
-                        one = held.setdefault(i, (kernel, at, heads, alike, []))
-                        one[-1].extend([own] * count)
+                for own, at, heads, alike in self._serial(m, batch_view, drafting):
+                    if k := _kernel(own, _step(*at)):
+                        held.setdefault((k, at, heads, alike), []).extend([own] * count)
                     else:
                         self._add(own, count * alike, at, heads, refuse, sums)
                 continue
@@ -562,7 +560,7 @@ class StepRooflineBackend(CostBackend):
             # on each.
             block = at[1] if at and m.draft > 0 else 0
             self._add(m, count, at, block, refuse, sums)
-        for kernel, at, heads, alike, run in held.values():
+        for (kernel, at, heads, alike), run in held.items():
             self._add(_launch(kernel, run), alike, at, heads, refuse, drafts)
         if self.drafted and not drafts[0] and not idle:
             # A drafter that only writes its KV (a P/D producer's) still states
@@ -644,7 +642,9 @@ class StepRooflineBackend(CostBackend):
         if not drafting:
             return [(own, first, 0, 1)]
         width = (self.padded and view.draft_bs) or len(rows)
-        runs = [(own, first, width, 1)]
+        # Mono runs no first pass of one row a request.
+        alone = dataclasses.replace(own, mono=()) if first[1] == len(rows) else own
+        runs = [(alone, first, width, 1)]
         if m.passes > 1:
             gathered = view.draft_rows
             if gathered is None and view.draft_moe_routed_rows is not None:
