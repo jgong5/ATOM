@@ -658,15 +658,16 @@ def _dcp_drafted(drafter: str, *args, env=()):
     return _k31(*DCP8, *DSPARK, *args, env=env)[0]
 
 
-def _draft_s(walked, row, rows: int, **stated) -> float:
+def _draft_s(walked, row, rows: int, card="mi355x-node2", **stated) -> float:
     """The draft's seconds on a step of `rows` times `row`."""
     step = BatchView((row,) * rows, produces_output=True, **stated)
-    cost = StepRooflineBackend(_mi355x(), walked).price(step)
+    cost = StepRooflineBackend(_machine(card), walked).price(step)
     return sum(t.seconds for t in cost.draft_terms)
 
 
-def _mi355x() -> MachineSpec:
-    return MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+def _machine(card="mi355x-node2") -> MachineSpec:
+    path = mla.MI355X.with_name(f"{card}.json")
+    return MachineSpec.from_mapping(json.loads(path.read_text()))
 
 
 @pytest.mark.parametrize("drafter", ["serial", "block"])
@@ -686,7 +687,7 @@ def test_a_draft_pass_no_graph_holds_merges_in_two_kernels(drafter, args, env, r
     # merges in each of its 2 layers.
     built, graphs = _dcp_drafted(drafter, *args, env=env), _dcp_drafted(drafter)
     more = _draft_s(built, PROMPT, rows) - _draft_s(graphs, PROMPT, rows)
-    assert more == pytest.approx(2 * _mi355x().value("device.kernel_floor_s"))
+    assert more == pytest.approx(2 * _machine().value("device.kernel_floor_s"))
     if rows > 1:  # on the ladder it replays
         assert _draft_s(built, PROMPT, 2) == _draft_s(graphs, PROMPT, 2)
     if "--enforce-eager" not in args:  # the target replays still
@@ -707,12 +708,21 @@ def test_an_eager_decodes_draft_is_priced_as_a_captured_ones(drafter):
     assert eager == captured
 
 
-@pytest.mark.parametrize("rows", [33, 36])
-def test_a_block_drafts_merge_takes_two_kernels_where_its_padded_batch_does(rows):
-    # The mailbox holds 256 rows, 36 blocks of 7; 33 to 36 requests pad to 48.
+@pytest.mark.parametrize(
+    "card,row,padded",
+    [
+        ("mi355x-node2", PROMPT, {"target_bs": 48}),
+        ("mi455-b0", RequestShape(8, 128, True), {"graph_rows": 48}),
+    ],
+    ids=["prefill", "captured decode"],
+)
+def test_a_block_drafts_merge_takes_two_kernels_where_its_padded_batch_does(
+    card, row, padded
+):
+    # The mailbox holds 256 rows, 36 blocks of 7; 33 requests pad to 48.
     walked = _dcp_drafted("block")
-    more = _draft_s(walked, PROMPT, rows, target_bs=48) - _draft_s(walked, PROMPT, rows)
-    assert more == pytest.approx(2 * _mi355x().value("device.kernel_floor_s"))
+    more = _draft_s(walked, row, 33, card, **padded) - _draft_s(walked, row, 33, card)
+    assert more == pytest.approx(2 * _machine(card).value("device.kernel_floor_s"))
 
 
 def test_a_block_draft_past_the_mailbox_merges_in_two_kernels_on_the_ladder():
