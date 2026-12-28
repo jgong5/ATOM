@@ -129,7 +129,9 @@ def init_device(runner, monkeypatch):
     group starts on."""
     started = []
     logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
-    monkeypatch.setattr(logger, "filters", [])  # the worker adds one; put back after
+    # The worker adds a filter and sets the level; both are put back after.
+    monkeypatch.setattr(logger, "filters", [])
+    level = logger.level
     monkeypatch.setattr(
         runner,
         "init_worker_distributed_environment",
@@ -200,7 +202,8 @@ def init_device(runner, monkeypatch):
         worker.init_device()
         return started
 
-    return init
+    yield init
+    logger.setLevel(level)
 
 
 @pytest.mark.parametrize(
@@ -255,6 +258,8 @@ def test_the_worker_refuses_a_variable_that_switches_kernels(init_device, name, 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+    log = logging.getLogger("vllm.v1.executor.multiproc_executor")
+    assert len(log.filters) == 1  # each error it logs is told to the clock
 
 
 @pytest.mark.parametrize(
