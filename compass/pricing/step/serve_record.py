@@ -229,11 +229,16 @@ def _step(
     step |= {n: engine[n] for n in ("now", "arrived")}
     step |= {n: worker[n] for n in ("kind", "launch_end", "read_s", "elapsed_s")}
     step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
+    if "graph_rows" in engine:
+        step["graph_rows"] = engine["graph_rows"]
+    if worker["kind"] == "idle":
+        return step | {"E": engine["handed"] - engine["now"]}
     # A rank whose kernels waited for its launch kept the others' waiting too.
     exposed = any(rank["exposed"] for rank in ranks)
-    if worker["kind"] == "held" and not (exposed or step["evicted_s"]):
+    timed = worker["kind"] == "held" or engine.get("graph_rows")
+    if timed and not (exposed or step["evicted_s"]):
         step["device_s"] = worker["elapsed_s"]
-    elif worker["kind"] == "free" and engine["now"] >= free_at:
+    if worker["kind"] == "free" and engine["now"] >= free_at:
         launched = worker["launched"]
         step["E"] = launched - engine["now"]
         launch = worker["launch_end"] - launched
@@ -254,7 +259,10 @@ def read(out) -> dict:
     ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped
     a rank's queues for in or near it; a held one has ``device_s``, and a
     free one that did not wait for the launch before it ``E``, ``W_launch`` and
-    ``W_post``, and ``W_loop`` where its engine core timed both its parts."""
+    ``W_post``, and ``W_loop`` where its engine core timed both its parts. An engine
+    that replays graphs gives each step its ``graph_rows``, None where it is eager: a
+    replayed one has ``device_s`` whatever its kind. A pass that launched nothing is of
+    the kind "idle", has no request, and its time is ``E``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
@@ -328,7 +336,7 @@ def serve(args, command: Sequence[str], variable: str) -> None:
     args.out.mkdir(parents=True)
     out = args.out.absolute()
     told = {"out": str(out), "cards": len(cards), "platform": platform}
-    told["image"] = args.image
+    told["image"], told["hold"] = args.image, not getattr(args, "stamps", False)
     env = {
         variable: json.dumps(told),
         "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu),

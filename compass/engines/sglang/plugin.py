@@ -71,6 +71,8 @@ DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 #: What `compass.engines.sglang.measure` tells each rank of the start it makes, as
 #: `compass.cost.measure.run` says.
 MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
+#: What `compass.engines.sglang.record` tells the scheduler of the serve it records.
+RECORD_ENV = "COMPASS_SGLANG_RECORD"
 LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
@@ -96,6 +98,8 @@ def _install() -> None:
     if run is None:
         if MEASURE_ENV in os.environ:
             _measure()
+        if RECORD_ENV in os.environ:
+            _record()
         return
     from sglang.srt.environ import envs
     from sglang.srt.managers import io_struct
@@ -219,6 +223,18 @@ def _measure() -> None:
     target = "sglang.srt.model_executor.model_runner.ModelRunner.alloc_memory_pool"
     HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {target})
     HookRegistry.register(target, record, hook_type=HookType.AROUND)
+
+
+def _record() -> None:
+    """A recorded serve's hooks, around the scheduler's passes and its forward."""
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from compass.engines.sglang.record import Recorder
+
+    around = Recorder().hooks()
+    HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {*around})
+    for target, hook in around.items():
+        HookRegistry.register(target, hook, hook_type=HookType.AROUND)
 
 
 def _apply_hooks(registry, targets: set[str]):
