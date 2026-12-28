@@ -5,23 +5,23 @@
 into a member, the entry a simulated rank takes by its key, and what the
 measuring worker, loaded over stand-ins for vLLM's, refuses."""
 
-import dataclasses
+import contextlib
 import functools
 import importlib.util
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
-from typing import Any
 
-import pydantic
 import pytest
 import torch
-from test_vllm_runner import MACHINE, VLLM, runner  # noqa: F401  (a fixture)
+from test_vllm_runner import MACHINE, VLLM, runner, settings  # noqa: F401  (a fixture)
 from torch import nn
 
+from compass.cost import measure
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.artifacts.keys import machine_platform
 from compass.cost.artifacts.naming import member_name
@@ -53,29 +53,6 @@ class Model(nn.Linear):
 
 MODEL = Model()
 LOADED = 4096 * 4097 * 4 + 1024 * 4 + 2_000_000
-
-
-#: The fields of `config` that vLLM fills in and a start cannot set.
-FILLED = {
-    "resolved_gpu_memory_utilization",
-    "static_forward_context",
-    "word_embeddings_untied_by_checkpoint",
-}
-
-
-def settings(**values):
-    """A config object of the kind vLLM's are, `values` its fields' defaults."""
-    fields = [
-        (
-            name,
-            Any,
-            dataclasses.field(
-                default_factory=lambda value=value: value, init=name not in FILLED
-            ),
-        )
-        for name, value in values.items()
-    ]
-    return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
 
 
 def config(
@@ -112,8 +89,10 @@ def config(
             tensor_parallel_size=tp,
             data_parallel_index=dp_rank,
             decode_context_parallel_size=1,
+            disable_custom_all_reduce=False,
             enable_expert_parallel=False,
             world_size=tp,
+            world_size_across_dp=tp,
         ),
         scheduler_config=settings(max_num_batched_tokens=tokens, max_num_seqs=128),
         compilation_config=settings(
@@ -238,6 +217,17 @@ class Sized:
         return NS(num_kv_blocks=cache.blocks_within(available))
 
 
+@pytest.fixture(autouse=True)
+def compile_factors(monkeypatch):
+    """vLLM's `compile_factors`, of one variable `memory` lists and one it does not."""
+
+    def factors():
+        defaults = {memory.ESTIMATE: "1", "VLLM_BATCH_INVARIANT": "0"}
+        return {n: os.environ.get(n, v) == "1" for n, v in defaults.items()}
+
+    monkeypatch.setitem(sys.modules, "vllm.envs", NS(compile_factors=factors))
+
+
 @pytest.fixture
 def measuring(monkeypatch, tmp_path):
     """The measuring worker over `Sized`, and the directory its ranks write in."""
@@ -270,12 +260,13 @@ def measured(measuring, tmp_path, **kwargs):
         for rank in range(tp):
             vllm_config = config(tmp_path / "model", dp_rank=r, **kwargs)
             worker = measuring.Worker(vllm_config, rank)
+            worker.model_runner.model_memory_usage += r * tp + rank  # no two alike
             worker.determine_available_memory()
             worker.compile_or_warm_up_model()
     log = tmp_path / "server.log"
     log.write_text("a start's log")
     held = {f.name: json.loads(f.read_text()) for f in measuring.out.iterdir()}
-    return measuring.module.entry(held, tp * dp, log)
+    return measure.entry(held, tp * dp, log, measuring.module.check)
 
 
 def taken(entries, vllm_config, *, dp=1, rank=0):
@@ -293,9 +284,10 @@ def test_a_member_sums_to_what_vllm_took_off_its_request(
     worker = measuring.Worker(vllm_config)
     available = worker.determine_available_memory()
     (file,) = measuring.out.iterdir()
-    entry = measuring.module.entry({file.name: json.loads(file.read_text())}, 1, file)
+    held = {file.name: json.loads(file.read_text())}
+    entry = measure.entry(held, 1, file, measuring.module.check)
 
-    held = taken([entry], vllm_config)
+    held, _ = taken([entry], vllm_config)
     model = ModelTerms.from_tree(MODEL, activations=held.activations())
     readings = device_readings(
         SPEC,
@@ -312,18 +304,21 @@ def test_a_member_sums_to_what_vllm_took_off_its_request(
     assert held.values["capacity_bytes"] == CAPACITY
 
 
+@pytest.mark.parametrize("start", [{}, DEFAULT], ids=["eager", "default"])
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
-def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp, dp):
-    entry = measured(measuring, tmp_path, tp=tp, dp=dp)
-    other = measured(measuring, tmp_path, tp=tp, dp=dp, tokens=8192)
+def test_a_rank_takes_its_member_of_the_entry_at_its_key(
+    measuring, tmp_path, tp, dp, start
+):
+    entry = measured(measuring, tmp_path, tp=tp, dp=dp, **start)
+    other = measured(measuring, tmp_path, tp=tp, dp=dp, tokens=8192, **start)
     for r in range(dp):
         for rank in range(tp):
-            vllm_config = config(tmp_path / "model", tp=tp, dp_rank=r)
-            held = taken([other, entry], vllm_config, dp=dp, rank=rank)
+            vllm_config = config(tmp_path / "model", tp=tp, dp_rank=r, **start)
+            held, terms = taken([other, entry], vllm_config, dp=dp, rank=rank)
             coords = memory.rank_coords(vllm_config, dp, rank)
-            assert (
-                held.values == entry["members"][member_name("readings", coords, "json")]
-            )
+            member = dict(entry["members"][member_name("readings", coords, "json")])
+            assert terms == member.pop("after_warmup", None)
+            assert held.values == member
             assert held.values["warmup_tokens"] == 16384
 
 
@@ -333,8 +328,18 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(measuring, tmp_path, tp
         (None, {"layers": 8}, "model"),
         (None, {"tokens": 8192}, "engine_config.max_num_batched_tokens"),
         (None, {"tp": 2}, "tp"),
+        (
+            None,
+            {"env": {"VLLM_BATCH_INVARIANT": "1"}},
+            "engine_config.VLLM_BATCH_INVARIANT",
+        ),
+        (
+            None,
+            {"env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}},
+            "engine_config.PYTORCH_CUDA_ALLOC_CONF",
+        ),
         (GRAPHS, {"sizes": (1, 2, 4)}, "engine_config.cudagraph_sizes"),
-        (GRAPHS, {"estimate": "0"}, "engine_config.cudagraph_estimate"),
+        (GRAPHS, {"env": {memory.ESTIMATE: "0"}}, "engine_config.cudagraph_estimate"),
         (
             GRAPHS,
             {"changed": {"compilation_config.mode": NS(name="NONE")}},
@@ -356,21 +361,52 @@ def test_readings_of_another_start_are_refused_by_field(
     measuring, monkeypatch, tmp_path, mode, start, fields
 ):
     with monkeypatch.context() as env:
-        if "estimate" in start:
-            env.setenv(memory.ESTIMATE, start["estimate"])
-        kwargs = {k: v for k, v in start.items() if k != "estimate"}
+        for name, value in start.get("env", {}).items():
+            env.setenv(name, value)
+        kwargs = {k: v for k, v in start.items() if k != "env"}
         entry = measured(measuring, tmp_path, mode=mode, **kwargs)
     with pytest.raises(ArtifactRefusal, match=rf"differ in {re.escape(fields)}\b(?!,)"):
         taken([entry], config(tmp_path / "model", mode=mode))
 
 
+def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
+    measuring, monkeypatch, tmp_path
+):
+    topology = tmp_path / "topo.xml"
+    topology.write_text("<system/>")
+    (tmp_path / ".rccl.conf").write_bytes(b"# \xff\nNCCL_TOPO_FILE=" + bytes(topology))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    entry, start = measured(measuring, tmp_path, tp=2), config(tmp_path / "model", tp=2)
+    assert taken([entry], start)
+    topology.write_text("<graphs/>")
+    with pytest.raises(ArtifactRefusal, match=r"in engine_config\.NCCL_TOPO_FILE\."):
+        taken([entry], start)
+
+
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
-    entry = measured(measuring, tmp_path)
+    entry = measured(measuring, tmp_path, tp=2)
     engine = json.loads(entry["key"]["engine_config"])
-    stated = {n: v for n, v in engine.items() if n.startswith(("comp", "cudagraph"))}
+    prefixes = ("comp", "cudagraph", "VLLM_")
+    stated = {n: v for n, v in engine.items() if n.startswith(prefixes)}
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
-    assert taken([entry], config(tmp_path / "model")).values
+    monkeypatch.setenv("VLLM_BATCH_INVARIANT", "0")  # its default
+    monkeypatch.setenv("NCCL_BUFFSIZE", "4194304")  # its default
+    monkeypatch.setenv("NCCL_P2P_DISABLE", "")  # RCCL reads it as unset
+    assert taken([entry], config(tmp_path / "model", tp=2))
+
+
+def test_rccls_variables_refuse_readings_where_the_engine_connects_ranks(
+    measuring, monkeypatch, tmp_path
+):
+    one, two = (measured(measuring, tmp_path, tp=tp) for tp in (1, 2))
+    experts = {"parallel_config.world_size_across_dp": 2}  # of data-parallel ranks
+    monkeypatch.setenv("NCCL_P2P_DISABLE", "1")
+    assert taken([one], config(tmp_path / "model"))
+    named = r"in engine_config\.NCCL_P2P_DISABLE\."
+    for entry, start in ((two, {"tp": 2}), (one, {"changed": experts})):
+        with pytest.raises(ArtifactRefusal, match=named):
+            taken([entry], config(tmp_path / "model", **start))
 
 
 def simulated(runner, vllm_config, entry):  # noqa: F811
@@ -466,6 +502,7 @@ def test_an_extensible_start_writes_no_readings_before_its_warmup(measuring, tmp
         ("free_memory", -1),
         ("free_memory", 1.5),
         ("free_memory", None),
+        pytest.param("transient_peak_bytes", 10**400, id="too large for a float"),
     ],
 )
 def test_a_member_without_the_terms_after_warmup_is_refused(
@@ -538,9 +575,21 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "model_config.seed": 3,
         "model_config.enable_cumem_allocator": False,  # as vLLM resolves it
         "parallel_config._numa_bind_auto": True,
+        "compilation_config.custom_ops": ["all"],  # as vLLM resolves it when eager
         "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
-    assert taken([entry], config(tmp_path / "model", changed=changed)).values
+    assert taken([entry], config(tmp_path / "model", changed=changed))
+
+
+@pytest.mark.parametrize("has", [True, False])
+def test_custom_all_reduce_off_is_refused_where_vllm_has_it(monkeypatch, tmp_path, has):
+    platform = NS(use_custom_allreduce=lambda: has)
+    monkeypatch.setitem(sys.modules, "vllm.platforms", NS(current_platform=platform))
+    name = "parallel_config.disable_custom_all_reduce"
+    start = config(tmp_path / "model", changed={name: True})
+    refused = pytest.raises(ValueError, match=f"^{name}: ")
+    with refused if has else contextlib.nullcontext():
+        memory.settings(start)
 
 
 def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(

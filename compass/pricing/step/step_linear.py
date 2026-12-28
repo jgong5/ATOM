@@ -3,11 +3,34 @@
 
 """The step linear law: one rank's step priced by a fitted linear law.
 
-A step is prefill or decode, never both. Prefill has one coefficient vector,
-decode one per capture rung, each over the features `StepStubBackend` reads:
+An ATOM step is prefill or decode, never both. Prefill has one coefficient
+vector, decode one per capture rung, each over the features `StepStubBackend`
+reads:
 
     prefill:        [1, tokens, Sum N_Q^2, Sum N_Q.(N_KV - N_Q)]
     decode, rung r: [1, Sum N_KV, r.max N_KV - Sum N_KV]
+
+An engine that runs every step eagerly and batches prefill and decode rows in
+one, as vLLM does, has a law of the mixed form:
+
+    prefill or mixed:         [1, rows, attention, products]
+    decode, `EAGER`:          [1, rows, Sum N_KV, engine_context, launched_context,
+                               products], up to `SPLIT_ROWS` rows
+    decode, `EAGER_WIDE`:     the same, above `SPLIT_ROWS` rows
+
+The first one's `rows` are every request's tokens; `attention` and `products` are
+the seconds of all layers' attention and matrix products, each timed alone, which
+the law states under `operators` (`Operators`). One vector prices prefill and
+mixed steps, as one attention launch takes the rows of both; a prefill price and
+a decode price added would charge the body's fixed cost twice. A decode vector's
+context columns are what bounds its attention launch: the card's memory reads
+Sum N_KV, its busiest engine `engine_context`, and `launched_context`, rows x max N_KV,
+is what the launch has work groups for, past the end of a shorter row too. Its
+`products` are the seconds of the step's matrix products, launched back to back, from
+the same `operators`. Each vector states
+`long_context`, whether the steps it was fitted on hold a row of more than
+`LONG_CONTEXT` tokens of context, where vLLM runs another attention kernel: a step
+on the other side counts as outside the vector's hulls.
 
 A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
@@ -74,7 +97,14 @@ prices: on #752's cell A v2 (DPA4, MoE over TP) the prefill vector fitted
 without the column on its calibration record and three addenda priced the
 output prefill steps of 2-4 real ranks 3-6% low in-sample (about 8 ms a real
 peer) and on the c=64-512 targets alike, their middle chunks within 2%.
-After `seqs` and `out` it may add `peer_small` and `peer_large` (`peer_share`):
+After `seqs` and `out` it may add `more_rows` and `many_rows` (`FURTHER_ROWS`),
+the step's requests past its first: up to `MORE_ROWS` of them in the one, those
+beyond in the other, whether or not the step produces output. On
+MiniMax-M3.1's calibration records (#6255) a pipeline stage's device runs 2.3
+to 2.6 ms longer for each of the former and 0.6 to 1.3 ms for each of the
+latter, at the same tokens, their squares and their contexts, and a lone
+request that produces output costs nothing more.
+After these it may add `peer_small` and `peer_large` (`peer_share`):
 on a data-parallel rank's own prefill forward, output or middle chunk, whose
 peers run real rows (its group's MoE gather, `BatchView.moe_routed_rows`, carrying
 more rows than its own tokens), 1 in the first where those peer rows are under
@@ -224,14 +254,16 @@ forward, beside a peer holding a request, and a decode while a peer prefills
 Every term is `estimated`, but a vector's stating `declared`, the origin of one
 fitted on another subject: those are `declared`, with that note, never validated.
 Each vector carries the convex hull of the features
-it was fitted on, the `EAGER_DUMMY` indicators left out (`hull_axes`). A step outside it is priced by the same vector, its terms'
+it was fitted on, less those `hull_axes` leaves out. A step outside it is priced by the same vector, its terms'
 source is `EXTRAPOLATED` and their detail names the hull; it is not refused.
 A vector may also carry, under `held_out`, the hull of the steps
 `step_linear_fit` priced with a law fitted on the other records and their
 errors per band: a term is validated iff its step lies inside that hull, so a
 law without one prices every term unvalidated. A step the law has no vector for
 is refused: prefill when the law has no prefill vector, a decode rung with
-none, a step mixing prefill and decode rows, or one with image tokens. `compass
+none, a step mixing prefill and decode rows under a prefill vector without the
+`MIXED` features, one of more rows than its `operators` time, or one with image
+tokens. `compass
 fit steps` leaves no captured rung without one: a rung no record reached gets
 a declared vector filled from the fitted rungs beside it, under a hull holding
 no point (`step_linear_fit.fill_rungs`), named under the law's `filled` and, by
@@ -302,6 +334,8 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
      "platform": {"device": ..., "software_stack": ..., "ptl": ..., "torch": ...},
      "prefill": VECTOR,   # with a padding column, its "buckets"
      "decode": {"eager": VECTOR, "1": VECTOR, "2": VECTOR, ...},
+                          # the mixed form: "eager" and "eager_wide" only
+     "operators": {...},  # the mixed form only (`Operators`)
      "moe_routing": {"experts": E, "top_k": K},   # with a moe_experts column
      "idle_group_s": s,   # optional, seconds > 0: an idle DP group's dummy step
      "draft": {"provenance": ..., "prefill": VECTOR, "decode": {...},
@@ -318,6 +352,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
               "ranks": n,     # a prefill vector with a `GATHER_COLUMNS` column only
               "min_spread": f,  # a prefill vector with `moe_imbalance` or `uneven_rows` only
+              "long_context": false,  # a vector of the mixed form only
               "copy_contention": {"seconds_per_byte": {kind: s}, ...},  # prefill only, optional
               "eager": VECTOR,  # a prefill vector with its "buckets" only, optional
               "declared": "<where it was fitted>",  # optional
@@ -337,8 +372,10 @@ another over the fit to it.
 from __future__ import annotations
 
 import copy
-import math
-from collections.abc import Mapping
+import functools
+import heapq
+import itertools
+from collections.abc import Mapping, Sequence
 
 from compass.cost import features as step_features
 from compass.cost.base import CostBackend, Granularity
@@ -353,6 +390,7 @@ from compass.cost.cost import (
     idle_group_dummy,
 )
 from compass.cost.hull import Hull
+from compass.cost.json_file import finite
 from compass.cost.provenance import Method, Provenance, Refusal
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import (
@@ -381,6 +419,10 @@ KDA = ("kda_seqs", "kda_saves", "kda_forks", "kda_moves", "kda_pad_blocks")
 #: `chunk_kimi_delta_attn` takes at Kimi-K3's K = V = 128 with a safe gate; its
 #: default pipeline runs 64.
 KDA_CHUNK = 32
+#: The features of the mixed form's prefill vector, whose law prices mixed steps.
+#: `GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
+GIVEN = ("attention", "products")
+MIXED = ("step", "rows", *GIVEN)
 #: The prefill vector's optional features, in the order they follow `PREFILL`.
 PREFILL_EXTRA = (
     "history",
@@ -397,6 +439,8 @@ PREFILL_EXTRA = (
     "seqs",
     "seqs_over",
     "out",
+    "more_rows",
+    "many_rows",
     "peer_small",
     "peer_large",
     *KDA,
@@ -431,6 +475,10 @@ GRAPH_COLUMNS = ("graph_tokens", "graph_query_cached")
 #: (`peer_share`): below `PEER_SMALL` of them, and at or above it.
 PEER_SHARE = ("peer_small", "peer_large")
 PEER_SMALL = 0.25
+#: The prefill vector's columns over a step's requests past its first: up to
+#: `MORE_ROWS` of them, and those beyond.
+FURTHER_ROWS = ("more_rows", "many_rows")
+MORE_ROWS = 2
 DECODE = ("step", "context", "graph_padding")
 #: The MoE columns a decode vector may add, over its step's real MoE tokens.
 MOE_COLUMNS = ("moe_tokens", "moe_experts")
@@ -453,6 +501,19 @@ PROPOSE = ("step", "seqs")
 #: summed query x cached history (`sum_query_cached`).
 PROPOSE_EXTRA = ("tokens", "query_cached")
 EAGER = "eager"
+#: The key of the mixed form's decode vector above `SPLIT_ROWS` rows; `EAGER`
+#: is that form's up to it.
+EAGER_WIDE = "eager_wide"
+#: The most rows a ROCm linear layer of vLLM runs on `wvSplitK`; past it the
+#: layer runs a general matrix multiply.
+SPLIT_ROWS = 5
+#: A mixed-form decode vector's features, where a capture rung's are `DECODE`.
+#: `EAGER_GIVEN` are seconds the law's `Operators` give, each at a coefficient of 1.
+EAGER_GIVEN = ("products",)
+EAGER_DECODE = ("step", "rows", "context", "engine_context", "launched_context")
+EAGER_DECODE += EAGER_GIVEN
+#: The longest context, in tokens, vLLM's custom paged attention kernel takes.
+LONG_CONTEXT = 131072
 SOURCE = "step-linear"
 #: The law's key holding the routing plan its records ran under, which keys
 #: its decode vectors by route too (`decode_key`).
@@ -463,18 +524,29 @@ UNIFORM_ROUTING = "uniform routing"
 KEPT = 1024
 
 
-def decode_key(rung: int | None, route: str | None = None) -> str:
+def decode_key(
+    rung: int | None, route: str | None = None, rows: int | None = None
+) -> str:
     """A law's decode vector key: the rung, `EAGER` for an eager step; under a
-    routing plan, then ``/`` and the route (a provider's `routes`)."""
+    routing plan, then ``/`` and the route (a provider's `routes`). `rows`, the
+    step's decode rows, is given under the mixed form alone, whose eager steps
+    of more than `SPLIT_ROWS` are `EAGER_WIDE`'s."""
     key = EAGER if rung is None else str(rung)
+    if rung is None and rows is not None and rows > SPLIT_ROWS:
+        key = EAGER_WIDE
     return key if route is None else f"{key}/{route}"
 
 
+def long_context(view: BatchView) -> bool:
+    """Whether a row of `view` holds more than `LONG_CONTEXT` tokens of context."""
+    return max(r.context_tokens for r in view.requests) > LONG_CONTEXT
+
+
 def key_parts(key: str) -> tuple[int | None, str | None]:
-    """The rung (None: eager) and the route, None without one, `key` names
-    (`decode_key`)."""
+    """The rung (None: eager, `EAGER_WIDE` too) and the route, None without
+    one, `key` names (`decode_key`)."""
     rung, _, route = key.partition("/")
-    return (None if rung == EAGER else int(rung)), route or None
+    return (None if rung in (EAGER, EAGER_WIDE) else int(rung)), route or None
 
 
 def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
@@ -487,6 +559,151 @@ def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
     replay = BatchView((RequestShape(1, 1, True),), graph_rows=rung)
     routed = step_features.provider(ENGINE).routed(plan).route(replay)
     return decode_key(rung, routed[part])
+
+
+#: The query tokens a work group of vLLM's prefill attention kernel computes, and
+#: the cached tokens one turn of its loop over a prompt's cache reads.
+TILE, TURN = 128, 32
+#: The tokens of a row's context a work group of its decode attention kernel reads.
+PARTITION = 256
+
+
+@functools.lru_cache(maxsize=KEPT)
+def attention_s(
+    prompts: tuple[tuple[int, int], ...],
+    heads: int,
+    card: tuple[int, int, int],
+    costs: tuple[float, ...],
+    tiles: int = 0,
+) -> float:
+    """The seconds one launch of vLLM's prefill attention kernel takes over
+    `prompts`, each request's (query tokens, cached tokens) in its launch's order,
+    on a `card` of (dies, engines a die, units an engine), at `costs`,
+    `Operators.COSTS`'.
+
+    The launch has a work group per tile, head and request, the requests varying
+    fastest: the tiles, of `TILE` query tokens, are the longest prompt's, or `tiles`
+    where that is more. The groups go to the dies in turn, and a die's to its engines
+    in turn; a die starts its groups in order, each once a unit of its engine is free,
+    so one that waits holds up those behind it. A group reads its prompt's cache, in
+    turns of `TURN` tokens, and its own tiles up to the group's, none past the
+    prompt's end; one of a request of one token returns."""
+    launch, group, own, cached, past_end, returning = costs
+    dies, engines, units = card
+    work = []
+    for tile in range(max(tiles, -(-max(q for q, _ in prompts) // TILE))):
+        row = []
+        for query, cache in prompts:
+            inside = tile * TILE < query
+            begin, last = (group, own * (tile + 1)) if inside else (past_end, 0)
+            read = cached * (-(-cache // TURN) * TURN / TILE)
+            row.append((begin, read, last) if query > 1 else (returning, 0, 0))
+        work += row * heads
+    end = 0.0
+    for die in range(dies):
+        free, start = [[0.0] * units for _ in range(engines)], 0.0
+        for engine, (begin, read, last) in zip(itertools.cycle(free), work[die::dies]):
+            start = max(start, engine[0])
+            heapq.heapreplace(engine, start + begin + read + last)
+        end = max(end, *map(max, free))
+    return launch + end
+
+
+class Operators:
+    """The seconds a step's attention and matrix products take, from their times
+    alone on one card, as an engine's `operators` command writes them.
+
+    `attention_s` states `COSTS`: a launch's own seconds, a work group's, one's for
+    each of its own tiles and each cached tile it reads, one's past its prompt's end,
+    in place of the group's and its own tiles', and one's that returns at once.
+    `products_s` lists a layer's products' seconds at each row count from 1, and
+    `step_products_s` those of all the products of a step without a prompt, launched
+    back to back. `attention_timed` is `TIMED`: launches timed another way give other
+    costs. `layers`, `heads`, `kv_heads` and the card's `dies`, `engines` and
+    `units` are counts."""
+
+    COUNTS = ("layers", "heads", "kv_heads", "dies", "engines", "units")
+    COSTS = (
+        *("launch", "group", "own_tile", "cached_tile"),
+        *("past_end_group", "returning_group"),
+    )
+    #: How `attention_s`' launches were timed.
+    TIMED = "over a KV cache of more than 2 GiB, each launch behind another kernel"
+
+    def __init__(self, spec: Mapping) -> None:
+        costs, self.products = spec.get("attention_s") or {}, spec.get("products_s")
+        self.step_products = spec.get("step_products_s")
+        for name in self.COUNTS:
+            if type(spec.get(name)) is not int or spec[name] < 1:
+                raise ValueError(f"the operators' {name} is {spec.get(name)!r}")
+        if (timed := spec.get("attention_timed")) != self.TIMED:
+            raise ValueError(
+                f"the operators' attention_timed is {timed!r}, not {self.TIMED!r}: time "
+                "them again with the engine's operators command, and fit the law on them"
+            )
+        if set(costs) != {*self.COSTS} or not (self.products and self.step_products):
+            raise ValueError(
+                "the operators state no products_s or step_products_s, or attention_s "
+                f"{sorted(costs)}, not {sorted(self.COSTS)}: the engine's attention_costs "
+                "fits those again from their file's launches, with no card, or its "
+                "operators command times them again, and the law is then fitted on them"
+            )
+        times = (*costs.values(), *self.products, *self.step_products)
+        if not all(finite(s) and s >= 0 for s in times):
+            raise ValueError("the operators state a time that is no duration")
+        self.layers, self.heads, self.kv_heads, *card = map(spec.get, self.COUNTS)
+        self.card, self.costs = tuple(card), tuple(costs[c] for c in self.COSTS)
+
+    def seconds(self, requests) -> tuple[float, float]:
+        """`GIVEN` of a step of `requests`, in their scheduled order: vLLM launches
+        them by query tokens, those of one count in that order."""
+        rows = sum_tokens(requests)
+        if rows > len(self.products):
+            raise ValueError(
+                f"a step of {rows} rows, and the law's matrix products are timed at "
+                f"up to {len(self.products)}"
+            )
+        prompts = (
+            (r.query_tokens, r.context_tokens - r.query_tokens) for r in requests
+        )
+        launch = tuple(sorted(prompts, key=lambda prompt: prompt[0]))
+        attention = attention_s(launch, self.heads, self.card, self.costs)
+        return self.layers * attention, self.layers * self.products[rows - 1]
+
+    def decode_counts(self, decode) -> tuple[float, ...]:
+        """`EAGER_DECODE` of the rows `decode`, in their scheduled order."""
+        contexts, rows = [r.context_tokens for r in decode], len(decode)
+        if rows > len(self.step_products):
+            raise ValueError(
+                f"a decode step of {rows} rows, and the law's are timed at up to "
+                f"{len(self.step_products)}"
+            )
+        dies, engines, _ = self.card
+        busiest = engine_context(contexts, self.kv_heads, dies * engines)
+        launched = rows * max(contexts)
+        return 1, rows, sum(contexts), busiest, launched, self.step_products[rows - 1]
+
+
+def engine_context(contexts: Sequence[int], kv_heads: int, engines: int) -> float:
+    """The context the busiest of a card's `engines` reads in vLLM's decode attention
+    kernel over rows at `contexts`, in their launch's order, times `engines`, for one
+    KV head: Sum N_KV where the engines share it evenly.
+
+    The launch has a work group per row, `PARTITION` tokens of the longest context and
+    KV head, the rows varying fastest, and the groups go to the engines in turn."""
+    rows, load = len(contexts), [0] * engines
+    for row, context in enumerate(contexts):
+        whole, rest = divmod(context, PARTITION)
+        for part in range(min(whole, engines)):
+            turns = -(-(whole - part) // engines)
+            load[(row + rows * part) % engines] += turns * PARTITION
+        load[(row + rows * whole) % engines] += rest
+    head = rows * -(-max(contexts) // PARTITION)  # the groups of one KV head
+    busiest = max(
+        sum(load[(engine - head * i) % engines] for i in range(kv_heads))
+        for engine in range(engines)
+    )
+    return busiest * engines / kv_heads
 
 
 class _Kept(dict):
@@ -520,7 +737,7 @@ class _Vector:
                 f"and its features are {list(features)}"
             )
         for feature, value in coefficients.items():
-            if not math.isfinite(value) or value < 0.0:
+            if not finite(value) or value < 0.0:
                 raise ValueError(
                     f"the {name} vector's {feature} coefficient is {value}; a term "
                     "is a non-negative duration"
@@ -628,6 +845,15 @@ class _Vector:
                     f"the {name} vector carries {' and '.join(spread)} and states "
                     f"its min_spread as {self.min_spread!r}, not a non-negative share"
                 )
+        self.long_context = None
+        if "rows" in features:
+            self.long_context = spec.get("long_context")
+            if not isinstance(self.long_context, bool):
+                raise ValueError(
+                    f"the {name} vector states its long_context as "
+                    f"{self.long_context!r}, not whether its steps hold a row of "
+                    f"more than {LONG_CONTEXT} tokens of context"
+                )
         self.eager = None
         self.verdicts, self.kept = _Kept(), _Kept()
 
@@ -637,7 +863,8 @@ def _prefill_vector(name: str, spec: Mapping) -> _Vector:
     `EAGER_KEY` as its `eager`. A step is that one's by the vector's `buckets`,
     so a vector that holds one and states none is refused."""
     extra = tuple(f for f in PREFILL_EXTRA if f in spec["coefficients"])
-    vector = _Vector(name, PREFILL + extra, spec)
+    mixed = "long_context" in spec or "attention" in spec["coefficients"]
+    vector = _Vector(name, MIXED if mixed else PREFILL + extra, spec)
     if EAGER_KEY in spec:
         if not vector.buckets:
             raise ValueError(
@@ -901,16 +1128,18 @@ def peer_tokens(view: BatchView) -> int | None:
 def hull_axes(features) -> tuple[int, ...]:
     """The positions in `features` of a vector's hull coordinates: all but the
     intercept, first, the `EAGER_DUMMY` and `PEER_SHARE` indicators, the decode
-    `padded` indicator and the `tail_peers` count of 0 to `ranks` less 1, which
-    a hull in their extra dimensions would only split into its 0 and 1 faces,
-    at a cost qhull's facet count grows by."""
+    `padded` indicator, the `tail_peers` count of 0 to `ranks` less 1 and the
+    `FURTHER_ROWS` counts, which a hull in their extra dimensions would only
+    split into a face for each value, at a cost qhull's facet count grows by,
+    and `products`, a function of `rows`."""
     return tuple(
         i
         for i, f in enumerate(features)
         if i
         and f not in EAGER_DUMMY
         and f not in PEER_SHARE
-        and f not in ("tail_peers", "padded")
+        and f not in FURTHER_ROWS
+        and f not in ("tail_peers", "padded", "products")
     )
 
 
@@ -1033,6 +1262,7 @@ class StepLinearLaw:
             prefill = law["prefill"]
             self.prefill = _prefill_vector("prefill", prefill)
             self.copy_contention = law_entry(prefill.get(CONTENTION_KEY))
+        self.mixed = self.prefill is not None and {*MIXED} <= {*self.prefill.features}
         # A pipelined prefill's later stages, each its own prefill vector fitted on
         # its own record (`compass fit steps --stage-record`); `prefill` is stage 0's.
         self.stage_prefill = {
@@ -1042,6 +1272,17 @@ class StepLinearLaw:
         # Under a routing plan each decode vector is keyed (rung, route), else by rung.
         self.mono = law.get(ROUTING)
         routes = step_features.provider(ENGINE).routes
+        # The mixed form's decode vectors: `EAGER` and `EAGER_WIDE`, over rows.
+        by_rows = {k for k, v in law["decode"].items() if "rows" in v["coefficients"]}
+        self.by_rows = bool(by_rows)
+        if (by_rows or EAGER_WIDE in law["decode"]) and not (
+            by_rows == set(law["decode"]) <= {EAGER, EAGER_WIDE}
+        ):
+            raise ValueError(
+                f"decode vectors {', '.join(law['decode'])}, of which "
+                f"{', '.join(sorted(by_rows)) or 'none'} over rows: a law keeps its "
+                f"decode vectors over rows under {EAGER} and {EAGER_WIDE}, and no other"
+            )
         self.decode = {}
         for key, spec in law["decode"].items():
             rung, route = key_parts(key)
@@ -1054,11 +1295,21 @@ class StepLinearLaw:
                     "one of the routes "
                     f"{', '.join(routes)} exactly where it states a mono plan"
                 )
-            self.decode[rung if route is None else (rung, route)] = _Vector(
-                f"decode rung {key}",
-                DECODE + tuple(f for f in DECODE_EXTRA if f in spec["coefficients"]),
-                spec,
+            extra = tuple(f for f in DECODE_EXTRA if f in spec["coefficients"])
+            features = EAGER_DECODE if by_rows else DECODE + extra
+            at = rung if route is None else (rung, route)
+            self.decode[EAGER_WIDE if key == EAGER_WIDE else at] = _Vector(
+                f"decode rung {key}", features, spec
             )
+        self.operators = None
+        vectors = (self.prefill, *self.stage_prefill.values(), *self.decode.values())
+        if any(v is not None and "products" in v.features for v in vectors):
+            if "operators" not in law:
+                raise ValueError(
+                    "the law states no operators, which time its steps' attention and "
+                    "matrix products alone"
+                )
+            self.operators = Operators(law["operators"])
         routing = law.get("moe_routing")
         self.moe_routing = routing and (int(routing["experts"]), int(routing["top_k"]))
         if not self.moe_routing and any(
@@ -1072,7 +1323,8 @@ class StepLinearLaw:
         if idle is not None and (
             isinstance(idle, bool)
             or not isinstance(idle, (int, float))
-            or not 0.0 < idle < math.inf
+            or not finite(idle)
+            or idle <= 0.0
         ):
             raise ValueError(
                 f"the law's {IDLE_GROUP} is {idle!r}; it is an idle DP group's "
@@ -1135,11 +1387,20 @@ class StepLinearLaw:
 
     def key(self, view: BatchView, route, part: int = 0):
         """The `decode` key of the vector pricing `view`'s decode: its rung,
-        under a routing plan with `route`, the route the step takes, the
-        target's at `part` 0, the draft's at 1; None there without a route."""
+        `EAGER_WIDE` where the mixed form's rows pick it; under a routing plan
+        with `route`, the route the step takes, the target's at `part` 0, the
+        draft's at 1; None there without a route."""
+        if self.by_rows and self._named(view) == EAGER_WIDE:
+            return EAGER_WIDE
         if self.mono is None:
             return view.graph_rows
         return route and (view.graph_rows, route[part])
+
+    def _named(self, view: BatchView) -> str:
+        """The key, less its route, the law's mapping holds `view`'s decode
+        vector under (`decode_key`)."""
+        rows = len(view.decode) if self.by_rows else None
+        return decode_key(view.graph_rows, rows=rows)
 
 
 def _at_stage(self, stage: int) -> "StepLinearLaw":
@@ -1210,7 +1471,11 @@ class StepLinearBackend(CostBackend):
         prefill, decode = batch_view.prefill, batch_view.decode
         if batch_view.image_tokens:
             raise self._refuse(batch_view, IMAGES)
-        if prefill and decode:
+        if (
+            prefill
+            and decode
+            and not all(law.mixed for law in (self.law, self.law.draft) if law)
+        ):
             raise self._refuse(
                 batch_view,
                 "a step mixing prefill and decode rows; "
@@ -1273,7 +1538,7 @@ class StepLinearBackend(CostBackend):
                     output = output and not batch_view.dp_dummy
             counts = (
                 1,
-                sum_tokens(prefill),
+                sum_tokens(batch_view.requests),
                 sum_query_square(prefill),
                 sum_query_cached(prefill),
             )
@@ -1330,6 +1595,12 @@ class StepLinearBackend(CostBackend):
                     f"which its {what}prefill terms depend on",
                 )
             counts += tuple(by_output[f] for f in mine)
+            past = len(prefill) - 1
+            further = {
+                "more_rows": min(past, MORE_ROWS),
+                "many_rows": max(past - MORE_ROWS, 0),
+            }
+            counts += tuple(n for f, n in further.items() if f in vector.features)
             if share := [f for f in PEER_SHARE if f in vector.features]:
                 got = dict(zip(PEER_SHARE, peer_share(batch_view)))
                 counts += tuple(got[f] for f in share)
@@ -1366,8 +1637,14 @@ class StepLinearBackend(CostBackend):
                 counts += tuple(dict(zip(EAGER_DUMMY, got))[f] for f in eager)
             if vector.short is not None:
                 counts += (max(0, vector.short - sum_tokens(prefill)),)
+            if "attention" in vector.features:
+                try:
+                    given = law.operators.seconds(batch_view.requests)
+                except ValueError as error:
+                    raise self._refuse(batch_view, str(error)) from error
+                counts = (1, sum_tokens(batch_view.requests), *given)
         else:
-            rung, kind = batch_view.graph_rows, "decode"
+            kind = "decode"
             key = law.key(batch_view, self.features.route(batch_view), int(bool(what)))
             vector = law.decode.get(key)
             if vector is None:
@@ -1376,10 +1653,14 @@ class StepLinearBackend(CostBackend):
                     on = f" on the {key[1]} route" if key else ", stating no mono route"
                 raise self._refuse(
                     batch_view,
-                    f"no {what}decode vector for rung "
-                    f"{EAGER if rung is None else rung}{on}",
+                    f"no {what}decode vector for rung {law._named(batch_view)}{on}",
                 )
             counts = (1, sum_context(decode), batch_view.graph_padding)
+            if law.by_rows:
+                try:
+                    counts = law.operators.decode_counts(decode)
+                except ValueError as error:
+                    raise self._refuse(batch_view, str(error)) from error
             if "row_padding" in vector.features:
                 counts += (row_padding(decode),)
             if "padded" in vector.features:
@@ -1398,7 +1679,9 @@ class StepLinearBackend(CostBackend):
                 counts += (peers,)
             if vector.rowmod:
                 counts += (rowmod([r.context_tokens for r in decode], vector.rowmod),)
-        terms, kv = self._priced(law, vector, kind, counts, what), []
+        side = vector.long_context
+        across = side is not None and side != long_context(batch_view)
+        terms, kv = self._priced(law, vector, kind, counts, what, across), []
         dummy = batch_view.dp_dummy
         if prefill and law.output_prefill_kv and batch_view.produces_output:
             terms, kv = [], ([] if dummy else terms)
@@ -1431,16 +1714,28 @@ class StepLinearBackend(CostBackend):
             kv = self._priced(law, law.draft_kv, "draft_kv", seqs, what)
         return terms, kv
 
-    def _priced(self, law, vector: _Vector, kind: str, counts: tuple, what: str):
-        """`vector`'s terms for a step of features `counts`. The hulls'
-        verdicts on a point, and a term from its count and those verdicts,
-        are what an earlier step got from the same inputs (`_Vector.kept`)."""
+    def _priced(
+        self,
+        law,
+        vector: _Vector,
+        kind: str,
+        counts: tuple,
+        what: str,
+        across: bool = False,
+    ):
+        """`vector`'s terms for a step of features `counts`, outside its hulls
+        whatever they are when the step is `across` `LONG_CONTEXT` from the
+        steps it was fitted on. The hulls' verdicts on a point, and a term from
+        its count and those verdicts, are what an earlier step got from the
+        same inputs (`_Vector.kept`)."""
         point = tuple(counts[i] for i in vector.axes)
         verdicts = vector.verdicts.get(point)
         if verdicts is None:
             inside = vector.hull.contains(point)
             validated = bool(vector.held_out and vector.held_out.contains(point))
             verdicts = vector.verdicts.keep(point, (inside, validated))
+        if across:
+            verdicts = (False, False)
         terms = []
         for i, count in enumerate(counts):
             # The count's type too: 1 and 1.0 price alike and read apart.

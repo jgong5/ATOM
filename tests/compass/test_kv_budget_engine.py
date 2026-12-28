@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: MIT
 """A block count out of ATOM's own budget arithmetic, with the card unread.
 
-This is the one file in `tests/compass/` that needs a driver, and it needs one
-for a reason that has nothing to do with reading a device: importing
-`atom.model_engine.model_runner` runs aiter's architecture probe, which shells
-out to `rocminfo`. So the gate it runs in is decided by an import, not by the test --
-which is why every device reading is patched to raise for every test here. The
-pool is sized on a machine that has a card, from a spec describing a different
-one, and the card that is present is never asked anything.
+Importing `atom.model_engine.model_runner` runs aiter's architecture probe,
+which needs a driver or a declared arch. The tests here run in one process of
+their own that declares one (`on_arch_apart`), with or without a card.
+Every device reading is patched to raise: the pool is sized from a spec, and a
+card that is present is never asked anything.
 
 The runner is built with `object.__new__` and given the attributes
 `get_num_blocks` reads. Constructing one for real would load a checkpoint,
@@ -35,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from on_arch_apart import handed_on
 from test_memory_readings import (
     CONFIG_JSON,
     DOCUMENT,
@@ -48,13 +47,6 @@ from compass.cost.geometry import KvGeometry, Parallelism
 from compass.cost.memory import Reading, Term
 from compass.cost.provenance import Method
 from compass.cost.spec import MachineSpec
-
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(),
-    reason="importing the engine runs aiter's architecture probe, which needs a "
-    "driver; the sizing itself reads no device and every device read is patched "
-    "to raise",
-)
 
 BLOCK_SIZE = 64
 MAX_NUM_SEQS = 256
@@ -186,6 +178,8 @@ def test_the_pool_is_sized_by_atoms_arithmetic_with_the_card_unread(
     exactly the two it wants -- so a reply that would fail on the first RPC of
     the engine's life fails here instead.
     """
+    if handed_on(__file__, "gfx950"):
+        return
     from atom.model_engine.state_runtime import StateRuntime
 
     runner = _runner(spec, qwen, tp_width)
@@ -237,6 +231,8 @@ def test_the_min_budget_free_clamp_does_not_bind_on_either_side_of_free(
     below `free` at one and above it at the other -- the regime the clamp was
     written for is the second, and it does not bind there either.
     """
+    if handed_on(__file__, "gfx950"):
+        return
     readings = readings_at(spec, qwen, 1)
     budget = int(readings.total.total * utilisation)
     below = budget < readings.free.total
@@ -252,6 +248,8 @@ def test_the_min_budget_free_clamp_does_not_bind_on_either_side_of_free(
 def test_the_probe_sees_the_clamp_when_it_does_bind(spec, qwen):
     """Otherwise a probe that changed nothing would read as an inert clamp for
     any budget at all."""
+    if handed_on(__file__, "gfx950"):
+        return
     real = _runner(spec, qwen, 1).get_num_blocks()
     clamped = _runner(spec, qwen, 1, free=10_000_000_000).get_num_blocks()
     assert clamped["num_kvcache_blocks"] < real["num_kvcache_blocks"]
@@ -263,6 +261,8 @@ def test_the_probe_sees_the_clamp_when_it_does_bind(spec, qwen):
 def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen):
     """The refusal is reachable through the real class and its real MRO, not
     only through the mixin's function."""
+    if handed_on(__file__, "gfx950"):
+        return
     from compass.engines.atom.runner.overrides import RunnerRefusal
 
     runner = _runner(spec, qwen, 1)
@@ -274,6 +274,8 @@ def test_the_composed_class_refuses_the_disagg_decode_process(spec, qwen):
 def test_rapidserve_prefill_holds_back_what_atoms_rapidserve_runner_does(spec, qwen):
     """Prefill's pool is ATOM's RapidServe runner's on the same readings, and
     smaller than a dedicated card's."""
+    if handed_on(__file__, "gfx950"):
+        return
     from atom.model_engine.model_runner import RapidServeModelRunner
     from compass.engines.atom.runner.model_runner import CompassRapidServeModelRunner
 

@@ -248,9 +248,6 @@ tests/models/glm52/test_indexer_cp_switch.py
 # floating point input type`, aiter's fp8 dtype unresolved; pure upstream
 # e893780f4 + f6a0c132 fails it there on `0 active drivers`, 4259f1b93
 tests/models/test_kimi_k3_mono_mla_k2.py
-# test_agentic_dispatch_replay_preserves_profile fails: build_agentic_benchmark_matrix
-# runs `git rev-parse HEAD`, and the gate's git-archive snapshot has no .git; 12849025b
-tests/test_benchmark_catalog.py
 # 11 tests fail: `tracked_files` runs `git ls-files`, and the gate's snapshot has
 # no .git; the gfx950 GPU baseline on pure upstream 798e0a571 fails the same, #4607
 tests/test_ci_gate_suites.py

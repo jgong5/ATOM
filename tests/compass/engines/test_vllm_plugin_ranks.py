@@ -3,21 +3,26 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's adapter at TP and DP width above one, with no vLLM import: the LP an
 engine core process runs, the channels its sockets carry, the coordinator's
-poll, the request counts an engine core sends its coordinator, and a step
-charged once on the engine LP's clock whatever the TP width."""
+poll, the request counts an engine core sends its coordinator, a step charged
+once on the engine LP's clock whatever the TP width, and the reason a run ends on."""
 
+import contextlib
 import math
 import queue
+import sys
 import threading
 from concurrent.futures import Future
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import zmq
 
 import compass.engines
+from compass.core import runfile
 from compass.core import runtime as clock
-from compass.core.clock import LpId
+from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
+from compass.core.clock_transport import connect, serve
 from compass.engines.vllm import plugin
 
 
@@ -181,3 +186,41 @@ def test_an_engine_core_starts_its_run_once_the_server_starts_serving(monkeypatc
     rt.in_run = False  # the run has ended
     core.input_queue.put("shutdown")
     assert core.input_queue.get() == "shutdown" and rt.starts == 1
+
+
+@pytest.mark.parametrize("lp", ["engine-dp1", "coordinator"])
+@pytest.mark.parametrize(
+    "error, reason",
+    [
+        (ValueError("no price"), "ended the run: ValueError: no price"),
+        (SystemExit(), "closed its connection, so the run ends here"),
+    ],
+)
+def test_an_error_out_of_a_loop_ends_the_run_with_its_text(
+    monkeypatch, error, reason, lp
+):
+    """Every other process gets it; vLLM ends a served loop by `SystemExit`."""
+    engine, loop = mock.Mock(), mock.Mock(side_effect=error)
+    core, coordinator = engine.core.EngineCoreProc, engine.coordinator.DPCoordinatorProc
+    core.run_busy_loop = coordinator.run_coordinator = loop
+    monkeypatch.setitem(sys.modules, "vllm.v1.engine", engine)
+    uniproc = mock.Mock(UniProcExecutor=object)
+    monkeypatch.setitem(sys.modules, "vllm.v1.executor.uniproc_executor", uniproc)
+    run = {"engine": "vllm", "data_parallel_size": 2}
+    authority = ClockAuthority(compass.engines.topology(run)[0])
+    with contextlib.closing(serve(authority, "tcp://127.0.0.1:0")) as server:
+        run["clock_endpoint"] = server.endpoint
+        monkeypatch.setattr(runfile, "spec", lambda: run)
+        monkeypatch.setattr(clock, "_installed", None)
+        monkeypatch.setattr(plugin.hooks, "install", mock.Mock())
+        other = connect(LpId("frontend"), server.endpoint)
+        with pytest.raises(type(error)):
+            if lp == "coordinator":
+                plugin._coordinator(front_publish_address="", back_output_address="")
+            else:
+                plugin._engine(run, LpId(lp))
+                core.run_busy_loop(mock.Mock(input_queue=queue.Queue()))
+        clock.installed().conn.close()  # as its process ends
+        other.send((NER, math.inf, [], math.inf))
+        with pytest.raises(ClockAbort, match=f"^{lp} {reason}"):
+            other.recv()

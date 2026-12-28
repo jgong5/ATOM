@@ -19,10 +19,12 @@ import torch
 from torch import nn
 
 import compass.engines
+from compass.cost.deployment import Deployment
+from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
-from compass.cost.shape import BatchView, RequestShape
+from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module
+from compass.cost.work import UNCLASSIFIED, Module, _work
 from compass.engines.vllm import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -83,6 +85,7 @@ def _layer() -> nn.Module:
         head_size=HEAD_DIM,
         kv_cache_torch_dtype=torch.bfloat16,
         sliding_window=None,
+        kv_sharing_target_layer_name=None,
     )
     attn.q_norm = _with(RMSNorm, HEAD_DIM)
     attn.k_norm = _with(RMSNorm, HEAD_DIM)
@@ -122,6 +125,13 @@ def _expected_layer(i: int) -> list[Module]:
             "bf16",
             layer=i,
         ),
+        Module(
+            p + "self_attn.attn.kv_write",
+            "kv_write",
+            (HEADS, KV_HEADS, HEAD_DIM),
+            "bf16",
+            layer=i,
+        ),
         Module(p + "self_attn.q_norm", "norm", (HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.k_norm", "norm", (KV_HEADS * HEAD_DIM,), layer=i),
         Module(p + "mlp.gate_up_proj", "gemm", (2 * INTER, HIDDEN), "bf16", layer=i),
@@ -140,6 +150,105 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
         Module("model.norm", "norm", (HIDDEN,)),
         Module("lm_head", "lm_head", (VOCAB, HIDDEN), "bf16"),
     ]
+
+
+@pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
+def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
+    LongRoPE = _cls(
+        L + "rotary_embedding.phi3_long_rope_scaled_rope"
+        ".Phi3LongRoPEScaledRotaryEmbedding"
+    )
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        rope = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=offsets)
+        layer.self_attn.rotary_emb = rope
+    decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+    before = _terms(StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b())), decode)
+
+    def built(eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    after = built(eager=True)
+    assert built(eager=False) == before
+    floor = 2 * MACHINE.value("device.kernel_floor_s")
+    assert before.pop("roofline.rotary") == pytest.approx(floor)
+    assert after.pop("roofline.rotary") == pytest.approx(kernels * floor)
+    assert after == before
+
+
+@pytest.mark.parametrize("eager, launches", [(False, 2), (True, 7)])
+def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, launches):
+    MiniCPM3Attention = _cls("vllm.model_executor.models.minicpm3.MiniCPM3Attention")
+    tree = _qwen3_8b()
+
+    def terms():
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    before = terms()
+    floor = MACHINE.value("device.kernel_floor_s")
+    assert before["roofline.kv_write"] >= 2 * floor
+    for layer in tree.model.layers:
+        layer.self_attn.__class__ = MiniCPM3Attention
+    after = terms()
+    assert after.pop("roofline.launch") == pytest.approx(2 * launches * floor)
+    assert after == before
+
+
+@pytest.mark.parametrize(
+    "backend, attrs, formats",
+    [
+        ("ROCM_ATTN", {}, ("bf16", "bf16")),
+        ("FLASH_ATTN", {}, ("bf16", "fp8")),
+        ("FLASH_ATTN", {"has_sink": True}, ("bf16", "bf16")),
+        ("FLASH_ATTN", {"head_size": 32}, ("bf16", "bf16")),
+        ("ROCM_AITER_UNIFIED_ATTN", {}, ("fp8", "fp8")),
+        ("TRITON_ATTN", {}, ("fp8", "fp8")),
+    ],
+)
+def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, formats):
+    layer = _layer()
+    attn = layer.self_attn.attn
+    attn.__dict__.update(
+        {"has_sink": False, **attrs},
+        kv_cache_torch_dtype=torch.float8_e4m3fn,
+        get_attn_backend=lambda: NS(get_name=lambda: backend),
+    )
+    [m] = [m for m in walk.walk(layer) if m.kind == "attention"]
+    decode = BatchView((RequestShape(1, 512, decode=True),) * 8)
+    prefill = BatchView((RequestShape(512, 512, False),))
+    ran = [*_work(m, prefill, 0, 0).flops_by_format]
+    ran += _work(m, decode, 0, 0).flops_by_format
+    assert tuple(ran) == formats
+    # A gfx1250's kernels were not read: it keeps the default bf16.
+    [m] = [m for m in walk.walk(layer, gfx1250=True) if m.kind == "attention"]
+    assert m.act == "bf16"
+
+
+@pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
+@pytest.mark.parametrize("eager", [False, True])
+def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eager):
+    def terms(attention, *norms):
+        attn = _with(attention, head_dim=128, num_heads=16, num_kv_heads=4)
+        for name in norms:
+            setattr(attn, name, _with(RMSNorm, 128))
+        d = Deployment(machine=MACHINE, modules=walk.walk(attn), eager=eager)
+        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
+        return _terms(build_backend({"step_roofline": True}, d), decode)
+
+    shared = _cls(f"vllm.model_executor.models.{model}Attention")
+    two = terms(Qwen3Attention, "q_norm", "k_norm")
+    assert terms(shared, "qk_norm") == two
+    assert two["roofline.norm"] >= 2 * MACHINE.value("device.kernel_floor_s")
+
+
+def test_a_layer_that_shares_anothers_cache_writes_none():
+    tree = _qwen3_8b()
+    tree.model.layers[1].self_attn.attn.kv_sharing_target_layer_name = "layers.0"
+    writes = [m.layer for m in walk.walk(tree) if m.kind == "kv_write"]
+    assert writes == [0]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -163,9 +272,13 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
-def _new(req_id, prompt, computed=0):
+def _new(req_id, prompt, computed=0, **asked):
+    params = NS(**{"logprobs": None, "num_logprobs": None} | asked)
     return NS(
-        req_id=req_id, prefill_token_ids=[0] * prompt, num_computed_tokens=computed
+        req_id=req_id,
+        prefill_token_ids=[0] * prompt,
+        num_computed_tokens=computed,
+        sampling_params=params,
     )
 
 
@@ -182,50 +295,84 @@ def _so(new=(), cached=(), finished=(), **scheduled):
 
 def test_projection_keeps_prefill_lengths_across_steps():
     lens = {}
-    # a: a chunked prefill of 10; b: a 3-token prompt with 1 cached.
-    first = _so(new=[_new("a", 10), _new("b", 3, computed=1)], a=6, b=2)
-    assert project.batch_view(first, lens) == BatchView(
-        (RequestShape(6, 6, decode=False), RequestShape(2, 3, decode=False)),
+    # a: a chunked prefill of 10; b: a 3-token prompt with 2 cached,
+    # whose one token costs what a decode's does.
+    first = _so(new=[_new("a", 10), _new("b", 3, computed=2)], a=6, b=1)
+    assert project.batch_view(first, lens, {}) == BatchView(
+        (RequestShape(6, 6, decode=False), RequestShape(1, 3, decode=True)),
         produces_output=True,
     )
-    assert project.scheduled(first) == [("a", 6, 0), ("b", 2, 1)]
+    assert project.scheduled(first) == [("a", 6, 0), ("b", 1, 2)]
     second = _so(cached=[("a", 6), ("b", 3)], a=4, b=1)
-    assert project.batch_view(second, lens).requests == (
+    assert project.batch_view(second, lens, {}).requests == (
         RequestShape(4, 10, decode=False),
         RequestShape(1, 4, decode=True),
     )
     third = _so(cached=[("a", 10)], finished=["b"], a=1)
-    assert project.batch_view(third, lens).requests == (
+    assert project.batch_view(third, lens, {}).requests == (
         RequestShape(1, 11, decode=True),
     )
     assert lens == {"a": 10}
 
 
-def test_a_chunk_short_of_its_prompt_produces_no_output():
-    view = project.batch_view(_so(new=[_new("a", 10)], a=4), {})
-    assert not view.produces_output
+def test_a_step_with_one_asking_request_states_every_rows_logprobs():
+    lens, asks = {}, {}
+
+    def logprobs(*new, cached=(), finished=(), **rows):
+        so = _so(new=new, cached=cached, finished=finished, **rows)
+        return project.batch_view(so, lens, asks).logprobs
+
+    assert logprobs(_new("a", 4), a=4) is None
+    # b asks for its top 5, c for chosen token ids alone.
+    b = _new("b", 4, logprobs=5, num_logprobs=5)
+    asked = logprobs(b, cached=[("a", 4)], a=1, b=4)
+    assert asked == Logprobs(2, project.LOGPROB_PASSES, top=5)
+    c = _new("c", 4, num_logprobs=2)
+    # b is not of this step, though it still runs.
+    asked = logprobs(c, cached=[("a", 5)], a=1, c=4)
+    assert asked == Logprobs(2, project.LOGPROB_PASSES)
+    assert logprobs(cached=[("a", 6)], finished=["b", "c"], a=1) is None
+    assert asks == {}
+    # d asks for the whole vocabulary, more than e's 5.
+    every = _new("d", 4, logprobs=-1, num_logprobs=VOCAB)
+    five = _new("e", 4, logprobs=5, num_logprobs=5)
+    assert logprobs(every, five, d=4, e=4).top == -1
 
 
 def _terms(roofline, view) -> dict[str, float]:
     return {t.name: t.seconds for t in roofline.price(view).terms}
 
 
+def test_a_step_of_middle_chunks_runs_the_lm_head_on_one_row_a_chunk():
+    roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
+
+    def step(prompt, **scheduled):
+        lens = {}
+        so = _so(new=[_new(r, prompt) for r in scheduled], **scheduled)
+        view = project.batch_view(so, lens, {})
+        return _terms(roofline, view), project.sampled(so, lens)
+
+    # The same rows cost the same, whether or not they reach their prompt's end.
+    for rows in ({"a": 512}, {"a": 512, "b": 512}):
+        chunks, sampled = step(1024, **rows)
+        assert chunks == step(512, **rows)[0]
+        assert chunks["roofline.lm_head"] > 0
+        assert not any(sampled)
+
+
 def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b()))
     lens = {}
     prefill = _terms(
-        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens)
+        roofline, project.batch_view(_so(new=[_new("a", 512)], a=512), lens, {})
     )
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
-    assert prefill.keys() == {f"roofline.{k}" for k in kinds}
+    assert prefill.keys() == {f"roofline.{k}" for k in (*kinds, "kv_write")}
     assert all(s > 0 for s in prefill.values())
     # A decode's attention reads the context the projection carried over.
-    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens))
-    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens)
+    near = _terms(roofline, project.batch_view(_so(cached=[("a", 512)], a=1), lens, {}))
+    far = project.batch_view(_so(cached=[("a", 8192)], a=1), lens, {})
     assert near["roofline.attention"] < _terms(roofline, far)["roofline.attention"]
-    # A chunk short of its prompt samples nothing, so runs no LM head.
-    chunk = project.batch_view(_so(new=[_new("b", 1024)], b=512), lens)
-    assert _terms(roofline, chunk).get("roofline.lm_head", 0) == 0
     tree = _qwen3_8b(layers=1)
     tree.model.extra = _cls("vllm.model_executor.layers.mystery.Mystery")()
     with pytest.raises(CostRefused, match="Mystery at model.extra"):
@@ -277,13 +424,13 @@ def _step(rows, new=0, computed=0):
     ],
 )
 def test_a_step_states_the_graph_it_replays(mode, step, graph_rows, graph_tokens):
-    view = project.batch_view(*step, project.graph_sizes(_engine(mode)))
+    view = project.batch_view(*step, {}, project.graph_sizes(_engine(mode)))
     assert (view.graph_rows, view.graph_tokens) == (graph_rows, graph_tokens)
 
 
 def test_the_widest_decode_graph_is_of_max_num_seqs():
     graphs = project.graph_sizes(_engine("FULL_DECODE_ONLY", seqs=6))
-    assert project.batch_view(*_step(5), graphs).graph_rows == 6
+    assert project.batch_view(*_step(5), {}, graphs).graph_rows == 6
 
 
 def test_the_step_roofline_prices_a_step_at_its_graph():
@@ -292,19 +439,23 @@ def test_the_step_roofline_prices_a_step_at_its_graph():
     per_token = ("embedding", "gemm", "norm", "act")
 
     def terms(step, graphs=((), ())):
-        priced = _terms(roofline, project.batch_view(*step, graphs))
+        priced = _terms(roofline, project.batch_view(*step, {}, graphs))
         return [priced[f"roofline.{k}"] for k in per_token], priced
 
     for real, full in [
         (_step(33), _step(64)),
         (_step(0, new=200), _step(0, new=512)),
+        # Every row one token, one of them a prompt's last.
+        (_step(130, new=1, computed=16), _step(512)),
     ]:
         padded, all_padded = terms(real, graphs)
         eager, all_eager = terms(real)
         assert padded == terms(full)[0]
         assert all(p > e for p, e in zip(padded, eager))
-        # Attention runs over the real rows.
-        assert all_padded["roofline.attention"] == all_eager["roofline.attention"]
+        # Attention and the cache write run over the real rows, and vLLM's LM head on
+        # those it samples.
+        for kind in ("roofline.attention", "roofline.kv_write", "roofline.lm_head"):
+            assert all_padded[kind] == all_eager[kind]
 
 
 @pytest.mark.parametrize("mode", project.MODES)
@@ -333,7 +484,7 @@ def test_the_graphs_are_those_vllm_dispatches(mode, monkeypatch):
         for c in (0, 16)
     ]
     for (so, lens), reqs, longest in decodes + mixed:
-        view = project.batch_view(so, lens, graphs)
+        view = project.batch_view(so, lens, {}, graphs)
         tokens = sum(so.num_scheduled_tokens.values())
         # `GPUModelRunner.gather_batch_req_state`: one new token over a context.
         eligible = longest == 1 and all(c for _, _, c in project.scheduled(so))

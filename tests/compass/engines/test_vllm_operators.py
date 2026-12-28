@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""vLLM's prefill attention and matrix products timed alone: the queue that prices
+an attention launch, against what an MI308X's registers and clock showed of it, the
+costs fitted for it, and the launches a stop of the queues drops."""
+
+import math
+import sys
+from types import SimpleNamespace as NS
+
+import pytest
+
+from compass.cost import node
+from compass.cost.shape import RequestShape
+from compass.engines.vllm import operators
+from compass.pricing.step import serve_record
+from compass.pricing.step.step_linear import Operators, attention_s
+
+MI308X = (4, 4, 5)
+#: Near what one MI308X card's launches were fitted with, in `Operators.COSTS` order.
+COSTS = (13.6e-6, 14.8e-6, 13.0e-6, 15.1e-6, 6.1e-6, 0.183e-6)
+
+
+def _among(requests, query=9000):
+    """A launch of one prompt of `query` tokens after rows of one token."""
+    return ((1, 0),) * (requests - 1) + ((query, 0),)
+
+
+@pytest.mark.parametrize("requests", range(1, 17))
+def test_a_requests_groups_run_on_the_engines_the_registers_named(requests):
+    # The prompt's groups take 1 s each and nothing else does: none waits while each
+    # engine that runs them has one of its five units free, and one does past five
+    # for each.
+    engines = 16 // math.gcd(requests, 16)
+    few, many = (_among(requests, n * 128) for n in (4 * engines, 5 * engines + 1))
+    assert attention_s(few, 1, MI308X, (0, 1, 0, 0, 0, 0)) == 1
+    assert attention_s(many, 1, MI308X, (0, 1, 0, 0, 0, 0)) > 1
+
+
+@pytest.mark.parametrize(
+    "requests, slowdown",
+    [
+        *((n, 1.00) for n in (1, 2, 4, 8, 16, 32)),
+        *((n, 1.11) for n in (3, 6, 12, 24, 40)),
+        *((n, 1.17) for n in (5, 7, 9, 11, 13, 15)),
+        *((n, 1.18) for n in (10, 14, 47)),
+    ],
+)
+def test_the_queue_gives_the_kernels_slowdown_at_uneven_request_counts(
+    requests, slowdown
+):
+    even = math.gcd(requests, 32)
+    took, alone = (attention_s(_among(n), 32, MI308X, COSTS) for n in (requests, even))
+    assert took / alone == pytest.approx(slowdown, abs=0.02)
+
+
+@pytest.mark.parametrize("cached, seconds", [(0, 5), (1024, 5 + 8 * 7)])
+def test_a_group_past_its_prompts_end_takes_that_and_its_prompts_cache(cached, seconds):
+    # One engine of one unit runs every group, one at a time: the one-token row's three
+    # return, the long prompt's have one, two and three own tiles, and of the short
+    # one's three, one has its own tile and two are past its end.
+    costs, one = (11, 0, 1, 7, 5, 2), (1, 1, 1)
+    launch = ((1, 0), (128, cached), (384, 0))
+    assert attention_s(launch, 1, one, costs) == 2 * seconds + (
+        cached / 128 * 7 + 11 + 3 * 2 + 1 + 2 + 3 + 1
+    )
+    # A launch asked for a longer grid has the groups the longest prompt has not.
+    assert attention_s(((128, cached),), 1, one, costs, 3) == 2 * seconds + (
+        cached / 128 * 7 + 11 + 1
+    )
+
+
+def test_the_costs_come_back_from_launches_priced_at_them():
+    launches = operators.LAUNCHES
+    took = {(r, n): attention_s(r, 32, MI308X, COSTS, n) for r, n in launches}
+    fitted = operators.attention_costs(took, 32, MI308X)
+    assert list(fitted) == list(Operators.COSTS)
+    assert tuple(fitted.values()) == pytest.approx(COSTS, rel=0.01)
+
+
+def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
+    held = dict(zip(Operators.COUNTS, (36, 32, 8, *MI308X)))
+    held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
+    held["attention_timed"] = Operators.TIMED
+    held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
+    held["step_products_s"] = [1e-2]
+    # (query, context): a cached prompt, a longer one and three rows of one token.
+    rows = [(700, 5000), (1, 9000), (9000, 9000), (1, 30), (1, 1)]
+    launch = ((1, 8999), (1, 29), (1, 0), (700, 4300), (9000, 0))
+    step = [RequestShape(q, context, decode=q == 1) for q, context in rows]
+    assert Operators(held).seconds(step) == (
+        36 * attention_s(launch, 32, MI308X, COSTS),
+        pytest.approx(36 * 9703e-6),
+    )
+    empty = [{"products_s": []}, {"step_products_s": []}]
+    for change in (*empty, {"units": 0}, {"products_s": [-1.0]}):
+        with pytest.raises(ValueError, match="the operators"):
+            Operators(held | change)
+    held["attention_s"]["held_tiles"] = 8  # not one of the six
+    with pytest.raises(ValueError, match="'held_tiles'.* fits those again"):
+        Operators(held)
+    del held["attention_s"]["past_end_group"]
+    with pytest.raises(ValueError, match=r"attention_s \[.*, not \[.*'past_end_group'"):
+        Operators(held)
+
+
+def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_path):
+    stops = tmp_path / "proc/7/stats_1/evicted_ms"
+    stops.parent.mkdir(parents=True)
+    stops.write_text("0\n")
+    monkeypatch.setattr(node, "KFD", tmp_path)
+    monkeypatch.setattr(node, "kfd_pid", lambda: "7")
+    clock, ran = NS(now=0.0), []
+
+    class Event:
+        def __init__(self, enable_timing):
+            pass
+
+        def record(self):
+            self.at = clock.now
+
+        def synchronize(self):
+            pass
+
+        def elapsed_time(self, end):
+            return 1e3 * (end.at - self.at)
+
+    monkeypatch.setattr(serve_record, "torch", NS(cuda=NS(Event=Event)))
+
+    def call(key):
+        ran.append(key)
+        clock.now += key
+        if len(ran) == 6:  # the second pass's last launch, after a warm-up of each
+            stops.write_text("40\n")
+            clock.now += 0.04
+
+    calls = {key: lambda key=key: call(key) for key in (1, 2)}
+    took = serve_record.timed(calls, 3)
+    assert took == {key: [pytest.approx(key)] * 3 for key in (1, 2)}
+    assert ran[5] == ran[6]
+    del ran[5]
+    assert ran[:2] == [1, 2]
+    assert [sorted(ran[i : i + 2]) for i in (2, 4, 6)] == [[1, 2]] * 3
+
+    # So is one the card had started, the kernel ahead of it done, by its last launch.
+    late = [True]
+    Event.query = lambda self: bool(late and late.pop())
+    took = serve_record.timed({1: calls[1]}, 1, lambda: call(9))
+    assert took == {1: [pytest.approx(1)]} and ran[-5:] == [1, 9, 1, 9, 1]
+
+
+def test_a_cards_dies_engines_and_units_are_read_from_kfd(monkeypatch, tmp_path):
+    at = tmp_path / "topology/nodes/3"
+    at.mkdir(parents=True)
+    counts = {"simd_count": 320, "simd_per_cu": 4, "simd_arrays_per_engine": 1}
+    counts |= {"array_count": 16, "num_xcc": 4}
+    (at / "properties").write_text("".join(f"{k} {v}\n" for k, v in counts.items()))
+    monkeypatch.setattr(node, "KFD", tmp_path)
+    monkeypatch.setattr(node, "_nodes", lambda gpus: dict.fromkeys(gpus, 3))
+    assert serve_record.card_counts(0) == {"dies": 4, "engines": 4, "units": 5}
+
+
+@pytest.mark.parametrize("kv, size", [(8, 128), (2, 64)])
+def test_a_launch_reads_a_cache_over_the_size_triton_compiles_by(monkeypatch, kv, size):
+    from torch.overrides import TorchFunctionMode
+
+    class Meta(TorchFunctionMode):
+        """Every tensor made is on the meta device, which allocates nothing."""
+
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            at = {"device": "meta"} if "device" in (kwargs or {}) else {}
+            return func(*args, **(kwargs or {}) | at)
+
+    launched = []
+    kernel = NS(context_attention_fwd=lambda *args, **_: launched.append(args))
+    kernels = "vllm.v1.attention.ops.prefix_prefill"
+    monkeypatch.setitem(sys.modules, kernels, kernel)
+    config = {"num_attention_heads": 32, "num_key_value_heads": kv, "head_dim": size}
+    with Meta():
+        operators.attention(config)((((700, 4096), (1, 0)), 0))()
+    keys, values, table = launched[0][5:8]
+    assert keys.shape[1:] == (kv, size // 8, 16, 8)
+    assert values.shape[1:] == (kv, size, 16)
+    assert table.shape == (2, 300)
+    # Triton compiles its loads by whether the storage is within 2**31 - 1 bytes.
+    assert all(c.untyped_storage().nbytes() > 2**31 - 1 for c in (keys, values))
+
+
+def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
+    monkeypatch, tmp_path
+):
+    import functools
+    import json
+    from collections import defaultdict
+
+    import torch
+    from torch.overrides import TorchFunctionMode
+
+    late, product_s = 0.2e-3, 1e-6
+    card, price = NS(now=0.0, idle=True), functools.cache(attention_s)
+
+    def launch(seconds):
+        """A kernel on the card, which starts `late` where the card is idle."""
+        card.now += seconds + late * card.idle
+        card.idle = False
+
+    def attention(*args, **_):
+        contexts, longest = args[9].tolist(), args[11]
+        queries = args[8].diff().tolist()
+        prompts = tuple((q, c - q) for q, c in zip(queries, contexts))
+        tiles = -(-longest // operators.TILE)
+        launch(price(prompts, 32, MI308X, COSTS, tiles))
+
+    def product(x, weight):
+        launch(product_s * len(x))
+
+    class Event:
+        def __init__(self, enable_timing):
+            pass
+
+        def record(self):
+            self.at = card.now
+
+        def query(self):
+            return False
+
+        def synchronize(self):
+            card.idle = True
+
+        def elapsed_time(self, end):
+            return 1e3 * (end.at - self.at)
+
+    class NoCard(TorchFunctionMode):
+        """Random tensors allocate nothing, and the others are on the host."""
+
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            at = "meta" if func is torch.randn else "cpu"
+            at = {"device": at} if "device" in (kwargs or {}) else {}
+            return func(*args, **(kwargs or {}) | at)
+
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+    monkeypatch.setattr(torch, "mm", lambda *_: launch(1))
+    monkeypatch.setattr(torch.nn.functional, "linear", product)
+    ops, layers = "vllm.v1.attention.ops", "vllm.model_executor.layers"
+    kernels = NS(context_attention_fwd=attention, rocm_unquantized_gemm_impl=product)
+    monkeypatch.setitem(sys.modules, f"{ops}.prefix_prefill", kernels)
+    monkeypatch.setitem(sys.modules, f"{layers}.utils", kernels)
+    monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
+    monkeypatch.setattr(node, "kfd_pid", lambda: "none")
+    monkeypatch.setattr(node, "hip_visible", lambda gpus: "0")
+    monkeypatch.setattr(node, "_device", lambda gpus: [{"bus": "80"}])
+    monkeypatch.setattr("compass.cost.measure._platform", lambda gpus: defaultdict(str))
+    monkeypatch.setattr("compass.cost.measure._quiet", lambda gpus, when: None)
+    units = dict(zip(("dies", "engines", "units"), MI308X))
+    monkeypatch.setattr(serve_record, "card_counts", lambda gpu: units)
+    monkeypatch.setattr(operators, "DECODE_ROWS", 3)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")  # put back after `main` sets it
+
+    config = {"architectures": [operators.MODEL], "num_hidden_layers": 2}
+    config |= {"num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128}
+    config |= {"hidden_size": 64, "intermediate_size": 96, "vocab_size": 100}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    out = tmp_path / "operators.json"
+    flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--rows", "2"]
+    with NoCard():
+        operators.main([*flags, "--model", str(tmp_path), "--out", str(out)])
+
+    law = Operators(json.loads(out.read_text())["operators"])
+    assert (law.layers, law.heads, law.kv_heads, law.card) == (2, 32, 8, MI308X)
+    assert law.costs == pytest.approx(COSTS, rel=0.01)
+    # A layer's four products alone, which start late, and a step's nine, which do not.
+    assert law.products == pytest.approx([4 * product_s * n + late for n in (1, 2)])
+    assert law.step_products == pytest.approx([9 * product_s * n for n in (1, 2, 3)])

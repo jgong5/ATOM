@@ -16,6 +16,7 @@ order (`_masked`), and rocm-smi still lists every GPU of the node.
 """
 
 import argparse
+import ctypes
 import importlib.util
 import itertools
 import json
@@ -27,6 +28,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager, suppress
@@ -56,6 +58,43 @@ _ADDED: dict[int, str] = {}
 
 class GpuRefusal(Refusal):
     """A GPU the run did not have to itself, or a node preflight.sh failed on."""
+
+
+class Blocked:
+    """The tool loaded in this process: calling it reads the calling thread's
+    nanoseconds inside each timed call, in the order of `names`."""
+
+    def __init__(self, lib) -> None:
+        lib.compass_blocked_name.restype = ctypes.c_char_p
+        n = lib.compass_blocked_calls()
+        self.names = tuple(lib.compass_blocked_name(i).decode() for i in range(n))
+        self._sums = (ctypes.c_uint64 * n)()
+        self._read = lib.compass_blocked_read
+
+    def __call__(self) -> tuple[int, ...]:
+        self._read(self._sums)
+        return tuple(self._sums)
+
+    def between(self, before, after) -> dict[str, int]:
+        """The nanoseconds per call from reading `before` to reading `after`,
+        each call that blocked."""
+        return {n: b - a for n, a, b in zip(self.names, before, after) if b != a}
+
+
+def loaded() -> Blocked | None:
+    """The tool, if HIP's initialization loaded it into this process; None
+    without it. Loaded with no dispatch table hooked, it refuses: its sums would
+    read nothing blocked."""
+    try:
+        lib = ctypes.CDLL(LIBRARY, mode=os.RTLD_NOLOAD | os.RTLD_NOW)
+    except OSError:
+        return None
+    if lib.compass_blocked_calls() < 0:
+        raise RuntimeError(
+            f"{LIBRARY} is loaded but HIP handed it no dispatch table to hook; "
+            "it is loaded through ROCP_TOOL_LIBRARIES before HIP initializes"
+        )
+    return Blocked(lib)
 
 
 def add_gpu_flag(parser: argparse.ArgumentParser) -> None:
@@ -501,6 +540,48 @@ def _stop_signals():
             signal.signal(s, handler)
 
 
+#: Its ``raised``, there from a server's start (`launched`) until it is reaped (`Command.end`), holds back
+#: `sigterm_raises`'s raise. Signals are handled in the main thread, so a pool thread's own is never read.
+_HELD = threading.local()
+
+
+def _release() -> None:
+    """Raise what was held, and hold no more."""
+    if raised := vars(_HELD).pop("raised", None):
+        raise raised
+
+
+@contextmanager
+def sigterm_raises(prog: str, stopping=None):
+    """Under it, SIGTERM raises a SystemExit naming `prog` and the signal, so
+    a start waited for (`launched`) is ended, as on Ctrl-C. Either sets the
+    event `stopping`, where given, and says that later ones are ignored."""
+
+    def stop(signum, frame):
+        # GNU timeout signals the command, then its process group: a repeat must
+        # not cut the stop short. Not SIG_IGN, which a process started later inherits.
+        for s in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(s, lambda *_: None)
+        if stopping:
+            stopping.set()
+        with suppress(OSError):  # a stderr whose reader left
+            said = f"stopping, for at most {START_S // 60} minutes a server"
+            os.write(2, f"{prog}: {said}; a second signal is ignored\n".encode())
+        raised = SystemExit(f"{prog}: stopped by signal {signum}")
+        if signum == signal.SIGINT:
+            raised = KeyboardInterrupt()
+        if not hasattr(_HELD, "raised"):
+            raise raised
+        _HELD.raised = raised
+
+    was = {s: signal.signal(s, stop) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for s, handler in was.items():
+            signal.signal(s, handler)
+
+
 def _stop(group: int, kfd=None, written=None) -> None:
     """SIGTERM the process group `group`; SIGKILL what is left after
     `STOP_GRACE_S`. Given `kfd`, the processes KFD listed before the server
@@ -570,12 +651,25 @@ START_S = 3 * 600
 def launched(command: list, env: dict, at: Path, until) -> "Command":
     """`command` under `env`, run into `at` afresh, its output beside it in
     ``<at>.log``, and waited for until it leaves, the ``server.json`` it
-    writes in `at` names its server, or `until()` holds, at most `START_S`."""
+    writes in `at` names its server, or `until()` holds, at most `START_S`. When
+    the wait raises, as on Ctrl-C, which does not reach the command's session,
+    the command is ended first."""
     shutil.rmtree(at, ignore_errors=True)
     at.parent.mkdir(parents=True, exist_ok=True)
-    server = Command(command, env, at.with_name(at.name + ".log"))
     ready = at / READY_FILE
-    server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())
+    server = _HELD.raised = None
+    try:
+        server = Command(command, env, at.with_name(at.name + ".log"))
+        server.wait(
+            int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised
+        )
+    except BaseException:
+        if server:
+            server.end()
+        _release()
+        raise
+    if _HELD.raised:
+        server.end()
     return server
 
 
@@ -616,8 +710,8 @@ class Command:
             time.sleep(POLL_S)
 
     def end(self) -> None:
-        """Stop it with SIGTERM; SIGKILL its group after `START_S`; and reap
-        it."""
+        """Stop it with SIGTERM; SIGKILL its group after `START_S`; reap it;
+        and raise a signal held since its start (`_HELD`)."""
         # Not Popen's own signalling: its poll would reap the process first.
         if not self.left():
             os.kill(self.process.pid, signal.SIGTERM)
@@ -625,6 +719,7 @@ class Command:
         if not self.left():
             os.killpg(self.process.pid, signal.SIGKILL)
             self.wait(None, lambda: False)
+        _release()
 
 
 def _child(fn, *args):

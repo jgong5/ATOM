@@ -8,22 +8,27 @@ the largest binding ratio less 1 among the points meeting the SLO, and the
 worst of each ratio less 1, each with its point, output and concurrency.
 
 A backtest point's throughput per GPU is written into its summary after the
-backtest ran, a stated multiple of the estimate its record holds. Each test
-states its margins.
+backtest ran, a stated multiple of the estimate its record holds, and its
+client is named, `AIPERF`, the budget's stub runs' own. A listed search beside
+the budget search is written by hand from the budget's own rows (`_listed`).
+Each test states its margins.
 """
 
 import json
+import shutil
 
 import pytest
 from test_advice_budget import advise, budgeted  # noqa: F401  (a fixture)
-from test_advice_cell import _margins
+from test_advice_cell import AIPERF, _margins
 from test_advice_check import stubbed  # noqa: F401  (a fixture)
 from test_advice_check_layouts import resolving  # noqa: F401  (a fixture)
 from test_advice_roofline import walked  # noqa: F401  (a fixture)
 from test_advice_size_backtest import _grid, _inputs, _row
 from test_advice_sizing import sizing  # noqa: F401  (a fixture)
 
+from compass.cost.records import EXPORT
 from compass.engines.atom.advice import size_inputs
+from compass.tools.advice import __main__ as advice
 from compass.tools.advice import bounds, margins, results, size
 
 
@@ -91,6 +96,8 @@ def test_each_point_is_held_to_its_estimate_and_its_b1_and_each_margin_names_its
         str(record),
         "--summaries",
         str(summaries),
+        "--client",
+        AIPERF,
     )
 
     said = capsys.readouterr().out.splitlines()
@@ -142,7 +149,7 @@ def test_each_point_is_held_to_its_estimate_and_its_b1_and_each_margin_names_its
     # The stability margin: m_1p_c8, the largest binding ratio meeting the
     # SLO; within it, m_miss_c8 runs the most over its estimate; the budget's
     # 2P1D the most over its B1.
-    at = {"output": str(record), "concurrency": 8}
+    at = {"output": str(record), "concurrency": 8, "client": AIPERF}
     ratio = points["m_1p_c8"]["ratio"]
     assert points["m_miss_c8"]["ratio"] <= ratio
     assert held["margins"]["stability"] == at | {
@@ -158,6 +165,7 @@ def test_each_point_is_held_to_its_estimate_and_its_b1_and_each_margin_names_its
     assert held["margins"]["closed-loop"] == {
         "output": str(out),
         "concurrency": 8,
+        "client": AIPERF,
         "point": "TP1-TP1-2p1d-c8",
         "ratio": top,
         "value": top - 1,
@@ -186,7 +194,11 @@ def test_the_estimate_s_margin_counts_the_points_within_the_larger_stability_mar
         },
     )
 
-    held = _margined(tmp_path, "--backtest", str(record), "--summaries", str(summaries))
+    held = _margined(
+        tmp_path,
+        *("--backtest", str(record), "--summaries", str(summaries)),
+        *("--client", AIPERF),
+    )
 
     points = {p["point"]: p for p in held["points"]}
     near, far = points["m_1p_c8"]["ratio"], points["m_far_c8"]["ratio"]
@@ -208,7 +220,7 @@ def _point(name: str, concurrency: int, ratio: float, over: float) -> dict:
     `over` times both its estimate and its B1."""
     at = {"point": name, "output": "a test", "concurrency": concurrency}
     rated = {"throughput": over, "over_estimate": over, "over_closed_loop": over}
-    return at | rated | {"ratio": ratio, "met": True, "refusal": None}
+    return at | rated | {"ratio": ratio, "met": True, "refusal": None, "client": AIPERF}
 
 
 def test_the_estimate_s_and_the_closed_loop_margins_count_the_points_at_c_64_and_up():
@@ -229,9 +241,93 @@ def test_the_estimate_s_and_the_closed_loop_margins_count_the_points_at_c_64_and
         assert held[name]["point"] == "p_c64"
         assert held[name]["value"] == pytest.approx(0.2)
     said = margins.lines([], held)
-    assert said[1] == (
+    assert said[2] == (
         "the estimate's margin 0.200: the worst simulated over estimated throughput"
         " within 1 + s at c >= 64, s 0.190, 1.200, p_c64 (a test), c64"
     )
-    assert said[2].startswith("the closed-loop margin 0.200: the worst simulated")
-    assert said[2].endswith(" over B1 at c >= 64, 1.200, p_c64 (a test), c64")
+    assert said[3].startswith("the closed-loop margin 0.200: the worst simulated")
+    assert said[3].endswith(" over B1 at c >= 64, 1.200, p_c64 (a test), c64")
+
+
+def test_points_of_two_clients_or_of_one_and_none_stated_are_refused_by_name():
+    one = _point("p_a", 64, 0.8, 1.2)
+    other = _point("p_b", 64, 0.9, 1.1)
+
+    held = margins.margins([one, other], 0.19)
+
+    assert {held[k]["client"] for k in held} == {AIPERF}
+    assert margins.lines([], held)[0] == f"the margins, over points of aiperf {AIPERF}:"
+    for client, named in (("0.12.0", "aiperf 0.12.0"), (None, "no aiperf version")):
+        with pytest.raises(ValueError) as refused:
+            margins.margins([one, other | {"client": client}], 0.19)
+        assert str(refused.value).startswith(
+            f"points of two clients, aiperf {AIPERF} (p_a, a test), {named}"
+        )
+        assert str(refused.value).endswith(" (p_b, a test): a margin is one client's")
+
+
+def _listed(out, at, counts=(2, 1), args=()):
+    """A listed search in `at` of one point, P TP1 + D TP1 at `counts` at c = 8,
+    its candidate the budget search `out`'s pair TP1-TP1 with `args` added to
+    its prefill's, its row `out`'s TP1-TP1-2p1d-c8's renamed."""
+    expansion = json.loads((out / advice.CANDIDATES).read_text())
+    (pair,) = [c for c in expansion["candidates"] if c["name"] == "TP1-TP1"]
+    instances = json.loads(json.dumps(pair["instances"]))
+    instances["prefill"]["args"] += list(args)
+    name = "TP1_TP1_{}p{}d".format(*counts)
+    candidate = {"name": name, "deployment": "{}p{}d".format(*counts)}
+    point = {"name": f"{name}-c8", "candidate": name, "concurrency": 8}
+    point["counts"] = dict(zip(("prefill", "decode"), counts))
+    held = {"candidates": [candidate | {"instances": instances}], "points": [point]}
+    at.mkdir(exist_ok=True)
+    (at / advice.CANDIDATES).write_text(json.dumps(held))
+    rows = json.loads((out / results.RESULTS).read_text())["rows"]
+    (row,) = [r for r in rows if r["point"] == "TP1-TP1-2p1d-c8"]
+    written = {"rows": [row | {"point": point["name"]}]}
+    (at / results.RESULTS).write_text(json.dumps(written))
+    return at
+
+
+def test_a_listed_search_s_points_are_read_as_points_of_its_budget_cell(
+    tmp_path, budgeted, capsys  # noqa: F811
+):
+    advise(tmp_path, slo=2.5)
+    out = (tmp_path / "out").resolve()
+    listed = _listed(out, tmp_path / "listed")
+
+    held = _margined(tmp_path, "--budget", str(out), str(listed))
+
+    # Its pair the budget's whose instances its candidate's are, its counts
+    # its own: it rates as the budget's own 2P1D, by its own row and client.
+    points = {p["point"]: p for p in held["points"]}
+    own, beside = points["TP1-TP1-2p1d-c8"], points["TP1_TP1_2p1d-c8"]
+    assert beside["output"] == str(listed) and own["output"] == str(out)
+    shared = ("deployment", "gpus", "ratio", "over_estimate", "over_closed_loop")
+    assert {k: beside[k] for k in shared} == {k: own[k] for k in shared}
+    assert beside["client"] == AIPERF
+    assert held["margins"]["closed-loop"]["client"] == AIPERF
+    said = capsys.readouterr().out.splitlines()
+    assert any(
+        line.startswith(f"TP1_TP1_2p1d-c8 ({listed}), c8, aiperf {AIPERF}: 2P1D P TP1")
+        for line in said
+    )
+    # A listed point another client ran is refused beside the budget's.
+    row = json.loads((listed / results.RESULTS).read_text())["rows"][0]
+    ran = listed / "runs" / "TP1_TP1_2p1d-c8"
+    shutil.copytree(row["run"], ran)
+    (ran / EXPORT).write_text(json.dumps({"aiperf_version": "0.12.0"}))
+    written = {"rows": [row | {"run": str(ran)}]}
+    (listed / results.RESULTS).write_text(json.dumps(written))
+    with pytest.raises(ValueError, match=r"points of two clients, aiperf 0\.16\.0 "):
+        _margined(tmp_path, "--budget", str(out), str(listed))
+    # A candidate no pair's instances are, and a point no cell places.
+    other = _listed(out, tmp_path / "other", args=["--seed", "1"])
+    with pytest.raises(ValueError, match="TP1_TP1_2p1d's instances are 0 pairs'"):
+        margins.budget(out, [other])
+    wide = _listed(out, tmp_path / "wide", counts=(3, 3))
+    with pytest.raises(ValueError) as refused:
+        margins.budget(out, [wide])
+    assert str(refused.value) == (
+        f"{wide}: point TP1_TP1_3p3d-c8, pair TP1-TP1 at counts (3, 3), is no"
+        " deployment the budget search's cell at c = 8 places"
+    )

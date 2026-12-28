@@ -105,6 +105,11 @@ ALLOW_FILES: dict[str, str] = {
         "a recorded real server's gRPC Session stamps, which a simulated run "
         "never installs"
     ),
+    "compass/engines/atom/run/prewarm.py": (
+        "the wall seconds compass trace prewarm took to trace earlier runs' "
+        "shapes, for its own output; the command runs between simulated runs, "
+        "never inside one, and no simulated time reads them"
+    ),
     "compass/engines/atom/parity/runner.py": (
         "a real runner's step timestamps; a simulated run runs its own runner "
         "and never imports this module"
@@ -170,6 +175,14 @@ ALLOW_FILES: dict[str, str] = {
         "the PP carrier probe's send and receive stamps, on the monotonic clock "
         "both its ranks share; it times two real devices and never runs inside "
         "a simulated run"
+    ),
+    "compass/pricing/step/serve_record.py": (
+        "how long a calibration's launches on a real card took, for its file; a "
+        "simulated run never imports the module"
+    ),
+    "compass/engines/vllm/record.py": (
+        "a recorded real serve's step stamps, on the clock its processes share; "
+        "a simulated run never imports the module"
     ),
     "compass/tools/validate/project.py": (
         "when compass project published its projection, for the entry's "

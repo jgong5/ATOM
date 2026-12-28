@@ -9,9 +9,10 @@ a sweep forward's priced as running no attention (`skips_attention`).
 The run is the PP head of a pipeline of two, its TP rank 0 on a step stub
 pricing half the stack: `CompassModelRunner` over the ATOM `ModelRunner`
 methods it reaches, composed from source as `test_dp_step_max` composes it,
-since importing the engine's runner needs a driver. ATOM's own `Scheduler`
-schedules for it, and ATOM's own `EngineCore._poll_dynamic_chunking_calibration`
-polls it, one batch in flight as the head's loop runs them. No device.
+since importing the engine's runner needs a driver or a declared arch. ATOM's
+own `Scheduler` schedules for it, and ATOM's own
+`EngineCore._poll_dynamic_chunking_calibration` polls it, one batch in flight as
+the head's loop runs them. No device.
 """
 
 import ast

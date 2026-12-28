@@ -92,10 +92,11 @@ def clean(monkeypatch):
     return monkeypatch
 
 
-def law_file(tmp_path, drop=None, **more):
+def law_file(tmp_path, drop=None, put=(), **more):
     law = {f.name: getattr(FLAT, f.name) for f in dataclasses.fields(CallLaw)}
     law |= {f.name: getattr(PS, f.name) for f in dataclasses.fields(PSLaw)}
     law.pop(drop, None)
+    law.update(put)
     p = tmp_path / "law.json"
     p.write_text(json.dumps({"law": law, "provenance": "test", **more}))
     return str(p)
@@ -497,6 +498,11 @@ def test_the_call_gap_and_its_law(clean, tmp_path):
     clean.setenv(transfer.CALL_LAW, law_file(tmp_path, drop="call_c0_s"))
     with pytest.raises(ValueError, match="states no call_c0_s"):
         connector.call_law_check(True, SERVE, True)
+    for cls in (CallLaw, PSLaw):
+        for name in (f.name for f in dataclasses.fields(cls)):
+            with pytest.raises(ValueError, match=f"{name} is an integer too large"):
+                cls.load(law_file(tmp_path, put={name: 10**400}))
+            assert getattr(cls.load(law_file(tmp_path, put={name: math.inf})), name) == math.inf  # as stated
     with pytest.raises(ValueError, match="must not be negative"):
         CallLaw(-0.1, 0.0, 1.0, 0.0, 0.0, 0.1)
     with pytest.raises(ValueError, match="must be positive"):
@@ -818,6 +824,13 @@ def test_the_helper_host_law_and_its_refusals(clean, tmp_path):
         HelperHost(doc(m_bins=[[1, 2], [4, 5]]), BASE)
     with pytest.raises(ValueError, match="must not be negative"):
         HelperHost(doc(b=-0.1), BASE)
+    for over, name in (({"head": 10**400}, "head_excess_s"), ({"g0": 10**400}, "gap_m_g0_s"),
+                       ({"g1": 10**400}, "gap_m_g1_s"),
+                       ({"m_fixed": {"gap": 10**400, "head": 1, "tail": 1}}, "m_fixed")):
+        with pytest.raises(ValueError, match=f"helper_host: {name}"):
+            HelperHost(doc(**over), BASE)
+    with pytest.raises(ValueError, match="helper_host: m_bins must end at a finite m"):
+        HelperHost(doc(m_bins=[*BINS[:-1], [14, math.inf]]), BASE)
     placebo = HelperHost(doc(m_fixed={"gap": 3.75, "head": 5.23, "tail": 3.74}, g1=0.01), BASE)
     assert placebo.gap(1) == placebo.gap(16) == pytest.approx(0.1 + 0.0375)  # every lookup at its fixed m
     st = SimpleNamespace(is_producer=True, _serve=ONE, _pool_cap=16, _serial=SendWorkers(16), _call_law=FLAT,

@@ -54,6 +54,8 @@ import json
 import math
 import os
 
+from compass.cost.json_file import finite
+
 #: The run-file key and the ``host`` entry's term.
 KEY = "ingress"
 #: The variable naming a simulated run's run file (`compass.core.runfile.ENV`).
@@ -121,7 +123,7 @@ def refuse_other_ids(entry: dict, where: str = "the ingress term") -> None:
 
 
 def _number(v) -> bool:
-    return type(v) in (int, float) and math.isfinite(v) and v >= 0
+    return type(v) in (int, float) and finite(v) and v >= 0
 
 
 def stated(run: dict | None) -> dict | None:

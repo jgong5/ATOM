@@ -179,7 +179,7 @@ argument, a module global or a class attribute. ATOM keeps explicit calls where 
 carries more than a clock read, such as the engine's idle point.
 
 The vLLM and SGLang adapters share one model walk. It matches the engine's layer classes
-and no model class, so a dense decoder built from those layers needs no code of its own.
+and a model's attention only where they hide its launches, so a dense decoder of them needs no code.
 A layer it does not know stops the run and is named.
 
 These two adapters are a minimum, written to test the interface. They cover Qwen3-8B,
@@ -299,7 +299,8 @@ it stood in a small file under the later file's name. Every case that stays pass
 exceptions:
 
 - `test_kv_budget_engine.py`, `test_cctraces_sim_smoke.py` and one case of `test_drive_gpu.py`
-  skip where no GPU driver is found, so they did not run.
+  skip where no GPU driver is found, so they did not run. The first now declares an arch and
+  runs without a driver.
 - Two cases of `test_loop_post_order.py` are marked as expected to fail, and they do.
 - `test_pp_launch_send.py`, `test_pp_recv_wake.py`, `test_pp_send_allgather.py`,
   `test_pp_send_parts.py` and `test_pp_stream_holds.py` each leave a stand-in module behind.

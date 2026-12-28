@@ -56,6 +56,7 @@ def plan(point_dir: Path, seed: int, out: Path, tree=None) -> dict:
 
 
 def main() -> None:
+    from compass.cost import node
     from compass.tools.advice import simulate
 
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -66,9 +67,12 @@ def main() -> None:
     seeds = [int(s) for s in args.seeds.split(",")]
     plans = [plan(p, s, args.out) for s in seeds for p in args.points]
     stopping = threading.Event()
-    with concurrent.futures.ThreadPoolExecutor(
-        int(os.environ.get("AT_ONCE", "3"))
-    ) as pool:
+    with (
+        node.sigterm_raises("seed_sims.py", stopping),
+        concurrent.futures.ThreadPoolExecutor(
+            int(os.environ.get("AT_ONCE", "3"))
+        ) as pool,
+    ):
         futures = {
             pool.submit(simulate._simulated, p, stopping, None): p for p in plans
         }

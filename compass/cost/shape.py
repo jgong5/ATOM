@@ -244,6 +244,21 @@ NO_ATTENTION = (
 
 
 @dataclass(frozen=True)
+class Logprobs:
+    """The output logprobs an engine computes on the device in one step.
+
+    `rows` is the rows it computes them for, `passes` each kernel's format and
+    the times it reads and writes a row's vocabulary, and `top` the most likely
+    ids it picks a row, by a top-k over the last pass's format: 0 for no top-k,
+    -1 for the whole vocabulary.
+    """
+
+    rows: int
+    passes: tuple[tuple[str, int, int], ...]
+    top: int = 0
+
+
+@dataclass(frozen=True)
 class BatchView:
     """The projection a cost backend is handed: one row per scheduled request.
 
@@ -282,8 +297,9 @@ class BatchView:
     LM head; else None. `moe_tokens` is the real tokens among
     `moe_routed_rows`: a padded gather fills the rest with pad rows that all carry
     token 0 at position 0. None on one rank. `produces_output` says whether
-    the step samples, which a pure middle prefill chunk does not; None when
-    the caller did not say.
+    the step runs its LM head, not whether a token is kept: on a pure middle
+    prefill chunk False for an engine that skips the head, True for one that
+    runs it and drops the token; None when the caller did not say.
     `micro_batch_tokens` is the two-batch-overlap split the data-parallel group
     agreed, a group of one included: per micro-batch, each rank's token
     count. It is None when the step is not split. `dp_rank` is this rank's
@@ -332,9 +348,14 @@ class BatchView:
     whose attention returns before it starts (a DP dummy keeps `dp_dummy`).
     A backend that reads it counts the attention features zero and notes the
     price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
-    `graph_tokens` is the tokens of the graph a step with prefill rows replays,
+    `graph_tokens` is the tokens of the graph a step holding a prompt replays,
     which it pads its own to; None for a step that replays none, or when the
     caller did not say. The step roofline alone reads it.
+    `lm_head_unpadded` says the LM head of a step that replays a graph runs
+    outside it, on the rows it samples and on no pad row; False where the graph
+    holds the head. The step roofline alone reads it.
+    `logprobs` is the output logprobs the step computes, None where no request
+    asks or the caller did not say. The step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -366,6 +387,8 @@ class BatchView:
     recurrent_state: tuple[int, int, int, int] | None = None
     skips_attention: bool = False
     graph_tokens: int | None = None
+    lm_head_unpadded: bool = False
+    logprobs: Logprobs | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
@@ -405,6 +428,10 @@ class BatchView:
                 f"{sum_tokens(rows)} it replays"
             )
         if self.graph_rows is None:
+            if self.lm_head_unpadded and self.graph_tokens is None:
+                raise ValueError(
+                    "an unpadded LM head on a step with no graph rows or tokens"
+                )
             return
         decode = self.decode
         if not decode:
