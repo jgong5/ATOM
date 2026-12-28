@@ -242,7 +242,9 @@ def test_path_checks_hold_out_an_own_line_read_inside_a_gap_the_fit_declined(
     declined = [["context", [8, 1], 1000, 3000, "context = 2000 reads far off"]]
     family = {"op": OP, "dims": ["T", "B", "context"], "points": line}
     family["declined"] = declined
-    got = ops.path_checks({"families": {FAMILY: family}})["own"][OP]
+    own = ops.path_checks({"families": {FAMILY: family}})["own"]
+    assert OP in own, "no own-line read was held out inside the declined gap"
+    got = own[OP]
     # 2000 alone, off its line less it: 3000 ns against 8000 measured
     assert got["points"] == 1 and got["unread"] == 0
     assert got["mean_error"] == pytest.approx(0.625) and got["answers"] is False
