@@ -11,6 +11,7 @@ import logging
 import re
 import sys
 from concurrent.futures import Future
+from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import MagicMock
 
@@ -182,6 +183,34 @@ def test_a_step_reads_kv_at_its_launch(monkeypatch, ordered, charged):
     first.result()
     second.result()
     assert core.charged[1] == pytest.approx(charged)
+
+
+def test_the_split_reads_a_step_an_arrival_cuts_in_two_as_a_whole_one(
+    monkeypatch, tmp_path
+):
+    scripts = Path(__file__).resolve().parents[3] / "scripts/compass/acceptance"
+    monkeypatch.syspath_prepend(scripts)
+    from vllm_laws import simulated
+
+    (tmp_path / "step_linear.json").write_text(json.dumps(DEVICE))
+    (tmp_path / "host.json").write_text(json.dumps({"laws": SEGMENTS}))
+    batches = ('[["a", 100, 0]]', '[["a", 1, 100]]')
+    log = "".join(f"compass step batch: {batch}\n" for batch in batches)
+    (tmp_path / "server.log").write_text(log)
+    # The request arrives at 1 s. Each step's launch ends, then its device seconds
+    # where they last longer, and its output is handed over.
+    arrives, launch, *rest = (0, 1), (1, 1.65), (1.65, 3.22), (3.22, 3.28), (3.28, 4)
+
+    def read(*launch):
+        rows = [(*move, "TAR") for move in (arrives, *rest, (4, 4.03))]
+        rows[1:1] = launch
+        table = "".join(f"engine {now} {to} {event}\n" for now, to, event in rows)
+        (tmp_path / "step_table.txt").write_text(table)
+        return simulated(tmp_path, tmp_path)
+
+    whole = read((*launch, "TAR"))
+    assert whole == [pytest.approx({(0, 100): 2.0, (100, 1): 0.7})]
+    assert read((1, 1.3, "ARRIVAL"), (1.3, 1.65, "TAR")) == whole
 
 
 def test_a_step_kind_the_host_laws_do_not_price_ends_the_run():
