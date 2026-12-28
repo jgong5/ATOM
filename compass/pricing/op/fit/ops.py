@@ -339,7 +339,23 @@ def fit(points) -> dict:
     family holds the kernel its points launched, which a list without it
     did not; and ``split_rest``, true: the DP group's exchanges on RCCL are
     keyed by their split's rest (`exchange.rest`), which a list without it
-    did not."""
+    did not. A family with a code-cold point keeps its code-cold points alone
+    and states ``code``, the list fit again on the points it keeps until it
+    keeps them all: a point dropped can join two families, one's code-cold
+    points and the other's code-hot ones."""
+    while True:
+        params, named = _fit(points)
+        cold = {named[id(p)] for p in points if p.get("code") == "cold"}
+        kept = [
+            p for p in points if (p.get("code") == "cold") == (named[id(p)] in cold)
+        ]
+        if len(kept) == len(points):
+            return params
+        points = kept
+
+
+def _fit(points) -> tuple[dict, dict]:
+    """`fit`'s params of `points`, and each point's family by its id."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
@@ -353,7 +369,7 @@ def fit(points) -> dict:
 
     dependent = _dependent(points)
     groups: dict[str, list] = {}
-    free_of, families, left_out = {}, {}, []
+    free_of, families, left_out, named = {}, {}, [], {}
     for p in points:
         if "exchange" in p:  # a collective: one family over its message bytes
             fam, nbytes = p["exchange"]
@@ -364,11 +380,13 @@ def fit(points) -> dict:
                 fam = exchange(leaf)[0]
             # MORI's at a G apart, whatever family it stored
             fam, nbytes = exchange_at(leaf, [fam, nbytes], counts.get("G"))
+            named[id(p)] = fam
             f = families.setdefault(
                 fam,
                 {"op": p["op"], "dims": ["bytes"], "points": {}, "row_bytes": set()},
             )
             f["points"].setdefault((nbytes,), []).append((p["cold_ns"], _launched(p)))
+            f |= {"code": "cold"} if p.get("code") == "cold" else {}  # one a family
             gathered = p["op"].startswith(DP_GROUP + (MORI,))
             f["row_bytes"].add(
                 None if gathered else nbytes / counts.get("T", counts["B"])
@@ -424,7 +442,7 @@ def fit(points) -> dict:
             if "R" in shape_counts(p["shape"])
         }
         for p, sig, ns in zip(members, sigs, ran):
-            name = family(p["shape"], p["leaf"], free_of[skel], tokens)
+            name = named[id(p)] = family(p["shape"], p["leaf"], free_of[skel], tokens)
             at_p = ns[0] | {"context": _context(p)}
             if p["shape"].startswith("decode") and "T" in at_p:
                 at_p["B"] = at_p.pop("T")  # a drafter's own rows, padded to B
@@ -469,6 +487,7 @@ def fit(points) -> dict:
             f = families.setdefault(name, {"op": p["op"], "dims": dims, "points": {}})
             got = f["points"].setdefault(tuple(at_p[d] for d in dims), [])
             got.append((p["cold_ns"], _launched(p)))
+            f |= {"code": "cold"} if p.get("code") == "cold" else {}  # one a family
     for name, f in families.items():
         if "mean" in f["dims"]:  # rows measured alike only: read by max alone
             i = f["dims"].index("mean")
@@ -493,7 +512,7 @@ def fit(points) -> dict:
             f["row_bytes"] = one.pop() if len(one) == 1 else None
     for name in [n for n, f in families.items() if not f["points"]]:
         del families[name]  # its leaves are priced as an unmeasured signature's
-    return {
+    params = {
         "free": free_of,
         "tokens": t_at,
         "g_held_only": True,
@@ -502,6 +521,7 @@ def fit(points) -> dict:
         "families": families,
         "left_out": left_out,
     }
+    return params, named
 
 
 def _either(counts) -> str:
