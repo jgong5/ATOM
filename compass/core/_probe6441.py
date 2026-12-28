@@ -191,6 +191,7 @@ class Probe:
         self.run_len = 0
         self.work, self.sched_calls, self.results = {}, 0, []
         self.waits = 0
+        self.quiet = {}  # per state: polls from a dry pass, those its KV models let pass, polls passable
         self.pending = (
             None  # at the end of a wait: (calls, sends, work, cpu, held, why, snap)
         )
@@ -366,8 +367,23 @@ class Probe:
         rt = self.rt
         self._settle()
         self.waits += 1
+        if rt.dry_from == rt.calls and len(rt.quiet) > 1:
+            # Where only the engine held the poll: how far its KV models let it go.
+            why0 = self._why()
+            mq = min(u(rt.now) for u, _ in rt.quiet[1:])
+            key = "parked" if "inflight_full" in why0 else ("held" if why0 else "idle")
+            q = self.quiet.setdefault(key, {"polls": 0, "models_quiet": 0, "passable": 0})
+            q["polls"] += 1
+            if mq > poll:
+                q["models_quiet"] += 1
+                tick, k = poll, 0
+                while tick < mq and k < 100000:
+                    tick += rt.poll_s
+                    k += 1
+                q["passable"] += k
         n = rt.n_released
         G = rt._next_stops(t, t_daemon)
+        rt.dry_from = rt.calls if G == poll and rt.n_released == n else None
         if G < math.inf and G == poll and rt.n_released == n:
             why = self._why()
             held = bool(why)
@@ -414,6 +430,7 @@ class Probe:
                 for k, v in sorted(self.reasons.items(), key=lambda kv: -kv[1])
             },
             "runs": self.runs,
+            "quiet": self.quiet,
             "paths": top,
         }
         logger.warning("probe6441 %s %s", self.rt.me, json.dumps(out, default=str))
