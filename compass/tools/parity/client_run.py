@@ -50,15 +50,13 @@ import argparse
 import json
 from pathlib import Path
 
-from compass.cost.records import NAME, RAW, response_id
+from compass.cost.records import AIPERF, NAME, RAW, response_id
 
 #: The raw records aiperf's record processors write in batches as requests
 #: finish, which aiperf joins into `RAW` once its run ends, and removes.
 PARTS = "raw_records/*.jsonl"
 #: aiperf's metrics of each finished request, flushed apart from its raw records.
 METRICS = "profile_export.jsonl"
-#: aiperf's export, whose `input_config` names the dataset aiperf was given.
-AIPERF = "profile_export_aiperf.json"
 #: aiperf's phases, as a raw record's `benchmark_phase` states them.
 WARMUP, PROFILING = "warmup", "profiling"
 #: Payload fields that are not request parameters.

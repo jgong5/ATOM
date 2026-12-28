@@ -36,6 +36,13 @@ STORE_PAIRED = "store_paired"
 #: The run-file key that has a decode DP group state a send floor at a step
 #: every rank of it idles (`LPRuntime.advance_group`).
 DECODE_IDLE_FLOOR = "decode_idle_floor"
+#: The run-file key of the name the run's servers answer under and its client
+#: sends as each request's model, ATOM's --served-model-name: configuration,
+#: since a request's bytes are priced. A run file without it sends the model's
+#: path, as a real run does.
+SERVED_MODEL_NAME = "served_model_name"
+#: A host entry's field: the model name its recording's client runs sent.
+RECORDED_MODEL_NAME = "recorded_model_name"
 #: The run-file key of the router LP's queue of servers.
 ROUTER_QUEUE = "router_queue"
 #: The fields of that entry that its parameters file gives.

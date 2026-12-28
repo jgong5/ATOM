@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from compass.core.runfile import SERVED_MODEL_NAME
 from compass.engines.atom.mlperf import dataset as ds
 from compass.engines.atom.mlperf import export, synth, upstream
 from compass.engines.atom.mlperf.clock import DAEMON, ESSENTIAL, ClockLoop, timer_kind
@@ -513,6 +514,43 @@ def test_client_sh_refuses_a_site_holding_no_client(tmp_path):
     done = _client(out, "--mlperf-endpoints", data, "--concurrency", "4", env=env)
     assert done.returncode == 1, done.stdout + done.stderr
     assert "no MLPerf Endpoints client in" in done.stderr
+
+
+#: python3 for client.sh whose MLPerf client and its check only write their
+#: arguments to $SEEN, a line each; any other call runs this Python.
+PYTHON3 = f"""#!/bin/sh
+case "$1 $2" in
+"-m compass.engines.atom.mlperf") printf '%s\\n' "$@" > "$SEEN"; exit ;;
+"-m compass.tools.validate.mlperf") exit ;;
+esac
+exec {sys.executable} "$@"
+"""
+
+
+@pytest.mark.parametrize(
+    "run, sent",
+    [({SERVED_MODEL_NAME: "/models/dsv41"}, "/models/dsv41"), ({}, "/m")],
+    ids=["named", "unnamed"],
+)
+def test_client_sh_hands_the_client_the_served_name_and_model_as_its_tokenizer(
+    tmp_path, run, sent
+):
+    """The MLPerf client names the model as aiperf does: the run file's served
+    name where it states one, else MODEL, its tokenizer MODEL's directory."""
+    from test_client_sh import SIM, _client, _setup
+
+    out, env = _setup(tmp_path, SIM, run=run)
+    (tmp_path / "bin/python3").write_text(PYTHON3)
+    (tmp_path / "bin/python3").chmod(0o755)
+    (tmp_path / "site" / upstream.PACKAGE).mkdir(parents=True)
+    data = _write(tmp_path / "d.jsonl", _rows())
+    env = {**env, upstream.SITE_ENV: str(tmp_path / "site")}
+    done = _client(out, "--mlperf-endpoints", data, "--concurrency", "4", env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+    argv = (tmp_path / "seen.json").read_text().splitlines()
+    assert argv[argv.index("--model") + 1] == sent
+    assert argv[argv.index("--tokenizer") + 1] == env["MODEL"] == "/m"
 
 
 # ---- the client's own code, on the clock (in the client's site) ----

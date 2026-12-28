@@ -28,9 +28,12 @@ from test_fit_steps import (  # noqa: F401
 from test_memory_readings import META_8B
 from test_run_step_grid import B37, decode, deployment, publish, run_file
 
-from compass.cost.artifacts import Key, Kind, keyed_platform
+from compass.core.runfile import RECORDED_MODEL_NAME
+from compass.cost.artifacts import ArtifactStore, Key, Kind, keyed_platform
 from compass.cost.artifacts.store import ENTRY_FILE
+from compass.cost.records import AIPERF
 from compass.engines.atom import run as compass_run
+from compass.engines.atom.drive import runfile
 from compass.engines.atom.runner.overrides import OUT_SEGMENT, forward_shape
 from compass.pricing.step.step_labels import digest
 from compass.pricing.step.step_linear_fit import (
@@ -85,6 +88,8 @@ def test_the_host_laws_published_are_fit_hosts_and_a_run_file_carrying_them_runs
         http_intake=f"no record holds steps/{compass_run.INTAKE_RECORD}",
         hops=f"no record holds steps/{compass_run.INTAKE_RECORD}",
     )
+    # Their client runs left no aiperf export to name the model they sent.
+    report["unfitted"][RECORDED_MODEL_NAME] = _unnamed(a)
     assert member(tmp_path / "store", host_laws_key(key, tmp_path), "report") == {
         "provenance": served(key, {a: "trace-a", b: "trace-b"}),
         **report,
@@ -658,13 +663,15 @@ def test_fixed_s_is_the_mean_over_every_burst_of_every_record(tmp_path):
 
 def _unfitted(report) -> dict:
     """The report's unfitted terms but the hops, which these records, with no
-    queue handoffs or client records, cannot give (`test_fit_hops.py`), and the
+    queue handoffs or client records, cannot give (`test_fit_hops.py`), the
     segment term's search rate, which `stamped` records without
-    ``compared_chars`` cannot give."""
+    ``compared_chars`` cannot give, and the model name their client runs sent,
+    which no aiperf export beside them names."""
     return {
         k: v
         for k, v in report["unfitted"].items()
-        if k.split(".")[0] != "hops" and k != "tokenizer.segment.chars_per_s"
+        if k.split(".")[0] != "hops"
+        and k not in ("tokenizer.segment.chars_per_s", RECORDED_MODEL_NAME)
     }
 
 
@@ -859,3 +866,73 @@ def test_a_pipeline_whose_stages_hold_two_host_keys_refuses(tmp_path):
 
     with pytest.raises(SystemExit, match="the pipeline's stages carry the host keys"):
         fit(tmp_path, "fit host", a, *clients(a))
+
+
+def _unnamed(record) -> str:
+    """The report's ``unfitted`` reason of a client run of `record` whose
+    aiperf left no export beside it."""
+    return f"no {AIPERF} beside {record / 'client.json'} names the model it sent"
+
+
+def _sent(record, *names) -> None:
+    """aiperf's export beside `record`'s client run's export, naming the model
+    `names` as its input config does."""
+    models = {"items": [{"name": n} for n in names]}
+    exported = {"input_config": {"models": models}, "benchmark_id": "0" * 12}
+    (record / AIPERF).write_text(json.dumps(exported))
+
+
+def test_the_entry_states_the_model_name_its_client_runs_sent_and_runs_take_it(
+    tmp_path,
+):
+    """Each request's body carries its model's name, which the per-byte terms
+    price: the entry states the one its client runs sent, as aiperf's exports
+    beside theirs name it, and is otherwise the fit of records whose aiperf
+    left none. A run file takes either from the store, as `_check_host` does."""
+    a, b = record(tmp_path / "a", 19), record(tmp_path / "b", 20)
+    fit(tmp_path / "plain", "fit host", a, b, *clients(a, b))
+    _sent(a, "/models/m")
+    _sent(b, "/models/m")
+    fit(tmp_path, "fit host", a, b, *clients(a, b))
+
+    keys = [host_laws_key(HOST, d) for d in (tmp_path, tmp_path / "plain")]
+    named, plain = (
+        member(d / "store", k, "params")
+        for d, k in zip((tmp_path, tmp_path / "plain"), keys)
+    )
+    assert named.pop(RECORDED_MODEL_NAME) == "/models/m"
+    assert named.pop("key") == plain.pop("key") | {"fit_src": keys[0].values["fit_src"]}
+    assert named == plain and keys[0] != keys[1]
+    reports = [
+        member(d / "store", k, "report")
+        for d, k in zip((tmp_path, tmp_path / "plain"), keys)
+    ]
+    assert reports[1]["unfitted"].pop(RECORDED_MODEL_NAME) == _unnamed(a)
+    assert reports[0] == reports[1]
+    for d, k in zip((tmp_path, tmp_path / "plain"), keys):
+        host = runfile._host(ArtifactStore(d / "store"), k.token())
+        compass_run._check_host("run_file", host)
+        assert host.get(RECORDED_MODEL_NAME) == ("/models/m" if d == tmp_path else None)
+
+
+def test_client_runs_that_sent_two_model_names_refuse_naming_both(tmp_path):
+    a, b = record(tmp_path / "a", 19), record(tmp_path / "b", 20)
+    _sent(a, "/models/m")
+    _sent(b, "/models/n")
+
+    named = (
+        f"the client runs sent the model names /models/m ({a / 'client.json'}); "
+        f"/models/n ({b / 'client.json'})"
+    )
+    with pytest.raises(SystemExit, match=re.escape(named)):
+        fit(tmp_path, "fit host", a, b, *clients(a, b))
+    assert not (tmp_path / "store").exists()
+
+
+@pytest.mark.parametrize("name", ["", 3, None, ["/models/m"]])
+def test_a_host_entry_s_recorded_model_name_is_a_non_empty_string(name):
+    host = {"key": {}, "laws": {}}
+    compass_run._check_host("run_file", host | {RECORDED_MODEL_NAME: "/models/m"})
+
+    with pytest.raises(ValueError, match=f"{RECORDED_MODEL_NAME}, the model name"):
+        compass_run._check_host("run_file", host | {RECORDED_MODEL_NAME: name})

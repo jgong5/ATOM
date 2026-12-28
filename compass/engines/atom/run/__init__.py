@@ -441,6 +441,7 @@ from compass.core.runfile import (
     ENV,
     IDS_BY_REF,
     RARE_FULL_GC,
+    RECORDED_MODEL_NAME,
     SELECT_SERVE,
     WORKER_ORDER,
 )
@@ -1195,6 +1196,7 @@ def _check_host(path, host: dict) -> None:
     paths, stalls = host.get(PATHS, {}), host.get(STALLS, {})
     waits = host.get(WAITS, [])
     queued = host.get(DECODE_QUEUED, {})
+    recorded = host.get(RECORDED_MODEL_NAME)
     if (
         set(host)
         - {
@@ -1218,6 +1220,7 @@ def _check_host(path, host: dict) -> None:
             STREAM_TERM,
             IDLE_GROUP_PERIOD,
             DP_WAKE,
+            RECORDED_MODEL_NAME,
         }
         or set(host.get("skip", ())) - set(SEGMENTS)
         or {*laws, *columns, *paths} - set(HOST_LAW_KINDS)
@@ -1246,6 +1249,9 @@ def _check_host(path, host: dict) -> None:
             and v >= 0
             for k, v in queued.items()
         )
+        or (
+            RECORDED_MODEL_NAME in host and not (isinstance(recorded, str) and recorded)
+        )
     ):
         raise ValueError(
             f"{path}: host is {host!r}; it takes skip, a list of {SEGMENTS}, "
@@ -1268,7 +1274,8 @@ def _check_host(path, host: dict) -> None:
             "the encoding ingress in front of the deployment (compass.pricing.step.ingress), "
             f"{IDLE_GROUP_PERIOD} and {DP_WAKE}, "
             f"{LAUNCH_POOL}, the send-pool term COMPASS_HOST_LAUNCH_POOL=1 prices, "
-            f"and {' and '.join(RETIRED_HOST_TERMS)}, which nothing prices"
+            f"{RECORDED_MODEL_NAME}, the model name its recording's client runs "
+            f"sent, and {' and '.join(RETIRED_HOST_TERMS)}, which nothing prices"
         )
     for field, value in host.items():
         if _past_float(value):

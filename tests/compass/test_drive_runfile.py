@@ -17,7 +17,12 @@ from installed_run import _installed, _run_file
 from test_memory_readings import DOCUMENT, META_8B
 
 from compass.core.clock import NER, LpId
-from compass.core.runfile import LOCAL_GRANTS
+from compass.core.runfile import (
+    LOCAL_GRANTS,
+    RECORDED_MODEL_NAME,
+    SERVED_MODEL_NAME,
+    configuration,
+)
 from compass.cost.spec import SpecRefusal
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import runfile
@@ -250,3 +255,53 @@ def test_padding_none_prices_real_rows_under_the_step_roofline(monkeypatch, tmp_
     assert run["padding"] == "none" and "parameter_count" not in run
     assert isinstance(r.compass_backend, StepFallbackBackend)
     assert r.compass_backend.roofline.padded is False
+
+
+@pytest.mark.parametrize(
+    "atom, named",
+    [((), None), (("--served-model-name", "/models/m"), "/models/m")],
+    ids=["none", "named"],
+)
+def test_the_run_file_states_atom_s_served_model_name_only_where_given(
+    tmp_path, atom, named
+):
+    """The name each request carries is priced by its bytes, so the run file
+    states it as configuration; a run giving none is built as before."""
+    run = build(tmp_path, "--step-roofline", atom=atom)
+
+    assert run.get(SERVED_MODEL_NAME) == named
+    assert configuration(run).get(SERVED_MODEL_NAME) == named
+    assert (SERVED_MODEL_NAME in run) is (named is not None)
+
+
+@pytest.mark.parametrize(
+    "atom, sent",
+    [
+        ((), None),
+        (("--served-model-name", "/models/m"), "/models/m"),
+        (("--served-model-name", "/models/other"), "/models/other"),
+    ],
+    ids=["model-path", "recorded", "another"],
+)
+def test_a_host_entry_s_recorded_name_apart_from_the_sent_one_prints_one_notice(
+    tmp_path, capsys, atom, sent
+):
+    """A host entry stating the model name its recording sent, built for a run
+    whose client sends another, its served name or else its model's path,
+    prints one line naming both, and the run file is built as without the
+    field; one sending the recorded name prints none."""
+    sent = sent or str(tmp_path)
+    host = {"key": {}, "laws": {}, "hops": {"ipc_s": 1e-4}}
+    law, bare = tmp_path / "law.json", tmp_path / "bare.json"
+    law.write_text(json.dumps({"host": host | {RECORDED_MODEL_NAME: "/models/m"}}))
+    bare.write_text(json.dumps({"host": host}))
+
+    run = build(tmp_path, "--step-roofline", "--host-laws", str(law), atom=atom)
+    printed = capsys.readouterr().err.splitlines()
+    plain = build(tmp_path, "--step-roofline", "--host-laws", str(bare), atom=atom)
+
+    assert len(printed) == (sent != "/models/m")
+    assert all("/models/m" in line and sent in line for line in printed)
+    assert run.pop("host") == plain.pop("host") | {RECORDED_MODEL_NAME: "/models/m"}
+    assert run == plain
+    assert not capsys.readouterr().err
