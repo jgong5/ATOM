@@ -29,6 +29,7 @@ would.
 
 import asyncio
 import collections
+import contextlib
 import dataclasses
 import functools
 import json
@@ -70,9 +71,10 @@ RENDERER_JOBS = frozenset(
         "vllm.renderers.base.BaseRenderer._decode",
     }
 )
-#: The ``tokenizer`` term's kinds the API server charges: the renderer's jobs'
-#: encodes and decodes, and the output tokens its event loop detokenizes.
-TOKENIZER_KINDS = ("encode", "decode", "decode_stream")
+#: The ``tokenizer`` term's kinds: the API server charges the renderer's jobs'
+#: encodes and decodes and the output tokens its event loop detokenizes, and each
+#: engine core the hash of a prompt's blocks.
+TOKENIZER_KINDS = ("encode", "decode", "decode_stream", "block_hash")
 
 
 def general() -> None:
@@ -400,7 +402,19 @@ def _coordinator(**kwargs) -> None:
     from vllm.v1.engine import coordinator
 
     coordinator.zmq = _CoordinatorZmq(coordinator.zmq, rt)
-    coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+    with _gives_reason(rt):
+        coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
+
+
+@contextlib.contextmanager
+def _gives_reason(rt: clock.LPRuntime):
+    """An error out of a process's loop told to the clock before it leaves: vLLM then
+    stops the server, and with it this process."""
+    try:
+        yield
+    except Exception as error:
+        rt.fail(error)
+        raise
 
 
 class _CoordinatorZmq:
@@ -477,6 +491,9 @@ def _engine(run: dict, lp: LpId) -> None:
     from vllm.v1.engine import core
     from vllm.v1.executor.uniproc_executor import UniProcExecutor
 
+    from compass.core import loop
+
+    price = ((run.get("host") or {}).get("tokenizer") or {}).get("block_hash")
     EngineCoreProc = core.EngineCoreProc
     if kv.side(run):
         core.time = _CoreTime(core.time)
@@ -504,8 +521,11 @@ def _engine(run: dict, lp: LpId) -> None:
         relayed.wait()  # the output thread reads the relay, not the queue it replaced
         return outputs(self, *args)
 
+    @_gives_reason(rt)
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
+        if price and self.request_block_hasher:
+            self.input_queue.hash_s = functools.partial(loop._price, price)
         transfers = None
         if kv.side(run):
             transfers = kv.Transfers(
@@ -539,13 +559,15 @@ class _CoreTime:
 
 
 def _host_seconds(host: dict, so) -> list[float]:
-    """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`."""
+    """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`, then
+    its `laws.LOOP`, 0 s where they do not state it."""
     rows = [n for _, n, _ in project.scheduled(so)]
     kind = laws.step_kind(rows)
     if kind not in host:
         raise ValueError(f"the run file's host laws price no {kind} step")
     x = (1, sum(rows), len(rows))
-    return [sum(c * n for c, n in zip(host[kind][s], x)) for s in laws.SEGMENTS]
+    law = {laws.LOOP: ()} | host[kind]
+    return [sum(c * n for c, n in zip(law[s], x)) for s in (*laws.SEGMENTS, laws.LOOP)]
 
 
 @dataclasses.dataclass(slots=True)
@@ -553,10 +575,9 @@ class _Step:
     """A step dispatched to the device, its output not yet taken."""
 
     now: float  # its dispatch
-    host: list[float]  # its `laws.SEGMENTS`
+    host: list[float]  # its `laws.SEGMENTS`, then its `laws.LOOP`
     start: float | None = None  # its reads' last end, its launch where it has none
     end: float | None = None
-    handed: float | None = None  # when its output is handed over
     output: Future | None = None
 
 
@@ -573,9 +594,10 @@ def _charge(
 
     A step is dispatched with its batch, launched once the host has launched the
     one before (`laws.launch`), and runs after that one on the device; its output
-    is ready when the clock reaches its end, and handed over after `W_post`
-    (`laws.charge`). An `inline` executor, which runs its worker in the engine
-    core, holds the engine core until the step is launched.
+    is ready when the clock reaches its end (`laws.charge`), and handed over
+    `W_post` and `W_loop` after the engine core takes it. An `inline` executor, which
+    runs its worker in the engine core, holds the engine core until the step is
+    launched, so it takes the output of the step before no sooner.
 
     With `transfers`, a prefill-decode run's, a step also starts after the KV
     reads its connector metadata names. They start at its launch, or, where
@@ -593,7 +615,7 @@ def _charge(
 
     def start(step: _Step, reads, after: float) -> None:
         nonlocal launched
-        E, W_launch, _ = step.host
+        E, W_launch, *_ = step.host
         step.start = laws.launch(step.now, E, launched)
         if transfers is not None:
             step.start = transfers.read(reads, max(step.start, after))
@@ -602,10 +624,7 @@ def _charge(
     def settle(step: _Step, seconds: float) -> float:
         nonlocal finish
         if step.end is None:
-            _, W_launch, W_post = step.host
-            _, step.end, step.handed = laws.charge(
-                step.start, W_launch, seconds, W_post, finish
-            )
+            _, step.end = laws.charge(step.start, step.host[1], seconds, finish)
             finish = step.end
         return step.end
 
@@ -622,8 +641,10 @@ def _charge(
                 behind, reads, _ = waiting.popleft()
                 start(behind, reads, rt.now)
             output = kv.reported(output, transfers.sent())
-        if step.handed > rt.now:
-            rt.advance_to(step.handed)
+        # `W_loop` also holds the loop from the hand-over to the next schedule, by which
+        # charging it here hands the output over late.
+        if after := sum(step.host[2:]):
+            rt.advance_to(rt.now + after)
         return output
 
     def whole(out, then):
@@ -633,7 +654,7 @@ def _charge(
         tokens = scheduler_output.total_num_scheduled_tokens
         priced = host is not None and tokens
         step = _Step(
-            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 3
+            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 4
         )
         reads, ordered, after, sent = None, False, -math.inf, []
         if transfers is not None:
@@ -701,13 +722,36 @@ def _start_run(self) -> None:
     self.input_queue.starting = True
 
 
+class _Hashed(tuple):
+    """An added request in the input queue, its prompt's blocks hashed at `at`."""
+
+
 class _IdleQueue(queue.Queue):
     """The engine core's input queue: once the API server has called
     `START_RUN`, its next get starts the engine LP's run, in which a blocking
     get of an empty queue is the engine LP's idle point until a request is in
-    it."""
+    it. The input thread hashes a prompt's blocks, one prompt after another and
+    beside the steps, before it puts the request: the queue is empty until then."""
 
     starting = False
+    hash_s = None  # the seconds to hash a prompt of so many tokens, where charged
+    hashed = -math.inf  # when the input thread has hashed the last prompt
+
+    def put(self, item, block=True, timeout=None):
+        rt = clock.installed()
+        if self.hash_s and rt.in_run and item[0].name == "ADD":
+            tokens = item[1][0].num_prompt_tokens
+            self.hashed = max(self.hashed, rt.now) + self.hash_s(tokens)
+            item = _Hashed(item)
+            item.at = self.hashed
+        super().put(item, block, timeout)
+
+    def _due(self) -> float:
+        now = clock.installed().now
+        return getattr(self.queue[0], "at", now) if self.queue else math.inf
+
+    def empty(self) -> bool:
+        return super().empty() or self._due() > clock.installed().now
 
     def get(self, block=True, timeout=None):
         rt = clock.installed()
@@ -715,7 +759,7 @@ class _IdleQueue(queue.Queue):
             self.starting = False
             rt.start_run()
         # `idle` waits from its second call of a pass that made no clock call.
-        while block and rt.in_run and self.empty() and not clock.idle(lambda: math.inf):
+        while block and rt.in_run and self.empty() and not clock.idle(self._due):
             pass
         return super().get(block, timeout)
 

@@ -363,13 +363,13 @@ def record(out: str, run: int) -> None:
     from compass.pricing.step import serve_record
 
     launch, ahead, passes = prompts(), reader(), []
-    made = [launch(*of, record=True) for of in RECORDED]
+    made = {of: launch(*of, record=True) for of in RECORDED}
     with torch.inference_mode():
         for n in range(RUN_PASSES):
             order = [*made]
             random.Random(RUN_PASSES * run + n).shuffle(order)
-            serve_record.timed({i: call for i, (call, _) in enumerate(order)}, 1, ahead)
-            passes.append([groups(room) for _, room in made])
+            serve_record.timed({of: made[of][0] for of in order}, 1, ahead)
+            passes.append([groups(room) for _, room in made.values()])
     np.savez(out, *map(np.stack, zip(*passes)))
 
 

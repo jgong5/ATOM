@@ -10,18 +10,21 @@ use futures::poll;
 
 use super::*;
 
+/// Longer than any wait of a passing test, even on a loaded node.
+const LIMIT: Duration = Duration::from_secs(60);
+
 fn config() -> PoolConfig {
     PoolConfig {
         workers: 1,
         queue_capacity: 2,
-        queue_timeout: Duration::from_secs(2),
-        prepare_timeout: Duration::from_secs(5),
+        queue_timeout: LIMIT,
+        prepare_timeout: LIMIT * 2,
     }
 }
 
 fn start(settings: PoolConfig) -> PreparePoolRuntime {
     let mut runtime = PreparePoolRuntime::new(settings).unwrap();
-    runtime.shutdown_grace = Duration::from_millis(50);
+    runtime.shutdown_grace = LIMIT;
     runtime
 }
 
@@ -35,7 +38,7 @@ async fn blocked<T: Send + 'static>(
     let ticket = handle
         .submit(deadline, move |_| {
             let _ = started_tx.send(());
-            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
             output
         })
         .await
@@ -44,7 +47,7 @@ async fn blocked<T: Send + 'static>(
 }
 
 async fn eventually(mut condition: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(LIMIT, async {
         while !condition() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -177,12 +180,12 @@ async fn waiting_jobs_are_fifo_and_new_submitters_cannot_bypass_them() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn queue_and_overall_deadlines_free_waiting_slot_and_input_without_running_job() {
-    let mut settings = config();
-    settings.queue_timeout = Duration::from_millis(20);
-    let mut runtime = start(settings);
+    let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
     started.await.unwrap();
+    // A paused clock jumps to the next timer once nothing else can run.
+    tokio::time::pause();
     let input = Arc::new(());
     let job_input = input.clone();
     let result = handle
@@ -196,11 +199,10 @@ async fn queue_and_overall_deadlines_free_waiting_slot_and_input_without_running
     assert_eq!(Arc::strong_count(&input), 1);
     assert_eq!(handle.stats().execution_reserved, 1);
     // An overall deadline earlier than the queue deadline reports Timeout.
-    let result = handle
-        .submit(Instant::now() + Duration::from_millis(5), |_| ())
-        .await;
+    let result = handle.submit(Instant::now() + LIMIT / 2, |_| ()).await;
     assert!(matches!(result, Err(PrepareError::Timeout)));
     assert_eq!(handle.stats().queued_jobs, 0);
+    tokio::time::resume();
     release.send(()).unwrap();
     active.wait().await.unwrap();
     runtime.shutdown().await;
@@ -213,14 +215,16 @@ async fn running_cancellation_and_timeout_hold_execution_and_input_until_return(
     let input = Arc::new(());
     for timeout in [false, true] {
         let deadline = if timeout {
-            Instant::now() + Duration::from_millis(30)
+            Instant::now() + LIMIT / 2
         } else {
             handle.prepare_deadline()
         };
         let (active, started, release) = blocked(&handle, input.clone(), deadline).await;
         started.await.unwrap();
         if timeout {
+            tokio::time::pause();
             assert!(matches!(active.wait().await, Err(PrepareError::Timeout)));
+            tokio::time::resume();
         } else {
             drop(active);
         }
@@ -240,14 +244,15 @@ async fn running_cancellation_and_timeout_hold_execution_and_input_until_return(
 
 #[tokio::test(flavor = "current_thread")]
 async fn queue_timer_cannot_timeout_an_already_running_job() {
-    let mut settings = config();
-    settings.queue_timeout = Duration::from_millis(20);
-    let mut runtime = start(settings);
+    let mut runtime = start(config());
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, 1, handle.prepare_deadline()).await;
     started.await.unwrap();
+    tokio::time::pause();
     let release_later = async move {
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        // Past the queue deadline, before the overall one.
+        tokio::time::sleep(LIMIT * 3 / 2).await;
+        tokio::time::resume();
         release.send(()).unwrap();
     };
     let (result, ()) = tokio::join!(active.wait(), release_later);
@@ -328,7 +333,7 @@ async fn slow_output_cleanup_retains_execution_capacity_and_input() {
     impl Drop for SlowOutput {
         fn drop(&mut self) {
             let _ = self.started.take().unwrap().send(());
-            self.gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            self.gate.recv_timeout(LIMIT).unwrap();
         }
     }
     let mut runtime = start(config());
@@ -346,7 +351,7 @@ async fn slow_output_cleanup_retains_execution_capacity_and_input() {
     let ticket = handle
         .submit(handle.prepare_deadline(), move |_| {
             let _ = work_started_tx.send(());
-            work_gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            work_gate.recv_timeout(LIMIT).unwrap();
             output
         })
         .await
@@ -392,12 +397,13 @@ async fn close_wakes_waiters_and_rejects_new_submissions() {
 #[tokio::test(flavor = "current_thread")]
 async fn shutdown_is_bounded_with_worker_still_blocked_and_wakes_waiters() {
     let mut runtime = start(config());
+    runtime.shutdown_grace = Duration::from_millis(50);
     let handle = runtime.handle();
     let (active, started, release) = blocked(&handle, (), handle.prepare_deadline()).await;
     started.await.unwrap();
     let mut waiting = Box::pin(handle.submit(handle.prepare_deadline(), |_| ()));
     assert!(poll!(&mut waiting).is_pending());
-    let remaining_workers = tokio::time::timeout(Duration::from_secs(1), runtime.shutdown())
+    let remaining_workers = tokio::time::timeout(LIMIT / 2, runtime.shutdown())
         .await
         .unwrap();
     assert_eq!(remaining_workers, 1);
@@ -416,7 +422,7 @@ async fn dropped_runtime_does_not_join_and_weak_handles_do_not_keep_it_open() {
     started.await.unwrap();
     let start = Instant::now();
     drop(runtime);
-    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(start.elapsed() < LIMIT / 2);
     assert!(matches!(
         handle.submit(handle.prepare_deadline(), |_| ()).await,
         Err(PrepareError::Closed)
@@ -440,7 +446,7 @@ async fn unexpected_worker_exit_wakes_pending_waiters_with_worker_failed() {
     let ticket = handle
         .submit(handle.prepare_deadline(), move |_| {
             started_tx.send(()).unwrap();
-            gate.recv_timeout(Duration::from_secs(5)).unwrap();
+            gate.recv_timeout(LIMIT).unwrap();
             PanickingOutput
         })
         .await
@@ -461,6 +467,8 @@ async fn unexpected_worker_exit_wakes_pending_waiters_with_worker_failed() {
         handle.submit(handle.prepare_deadline(), |_| ()).await,
         Err(PrepareError::WorkerFailed)
     ));
+    // The pool fails before its worker exits, and shutdown does not wait for a failed pool's.
+    eventually(|| handle.stats().live_workers == 0).await;
     assert_eq!(runtime.shutdown().await, 0);
 }
 
@@ -471,6 +479,7 @@ fn each_job_outcome_is_counted_once() {
     let _recorder = metrics::set_default_local_recorder(&recorder);
     let tokio = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .start_paused(true)
         .build()
         .unwrap();
     tokio.block_on(async {
@@ -478,7 +487,7 @@ fn each_job_outcome_is_counted_once() {
         let handle = runtime.handle();
         // A ticket timeout, then the worker observing the resulting cancellation.
         let timed_out = handle
-            .submit(Instant::now() + Duration::from_millis(20), |_| ())
+            .submit(Instant::now() + LIMIT / 2, |_| ())
             .await
             .unwrap();
         assert!(matches!(timed_out.wait().await, Err(PrepareError::Timeout)));

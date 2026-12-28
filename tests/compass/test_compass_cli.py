@@ -52,6 +52,15 @@ def test_help_lists_every_verb(capsys):
     assert [v for v in VERBS if re.search(rf"^  {v} ", out, re.MULTILINE)] == VERBS
 
 
+def test_help_names_atom_on_each_command_that_starts_it(capsys):
+    cli.main(["--help"])
+
+    out = capsys.readouterr().out
+    starts = ["record", "trace steps", "measure memory", "run"]
+    named = re.findall(r"^  (\w+(?: \w+)?)  .*\bATOM\b", out, re.MULTILINE)
+    assert named == starts
+
+
 def test_a_command_dispatches_its_arguments_and_its_refusals(monkeypatch):
     got = []
 

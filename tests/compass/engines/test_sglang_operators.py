@@ -300,7 +300,7 @@ def test_a_server_of_other_kernels_than_those_timed_is_refused_by_name(
         (["--rows", "0"], {}, 1, "one row or more"),
         (["--out", "/no/such/file"], {}, 1, "/no/such, which is no directory"),
         ([], {}, None, "--context-length"),
-        ([], {"torch_dtype": "float16"}, 1, "not in plain bfloat16"),
+        ([], {"dtype": "float16"}, 1, "not in plain bfloat16"),
         ([], {"quantization_config": {"bits": 8}}, 1, "not in plain bfloat16"),
     ],
 )

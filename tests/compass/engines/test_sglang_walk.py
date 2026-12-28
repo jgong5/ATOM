@@ -23,7 +23,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.spec.rules import SpecRefusal
-from compass.cost.work import UNCLASSIFIED, Module, _work, price
+from compass.cost.work import UNCLASSIFIED, Module, Work, _work, price
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -119,19 +119,16 @@ def _qwen3_8b(layers: int = 2) -> nn.Module:
 
 def _expected_layer(i: int) -> list[Module]:
     p = f"model.layers.{i}."
+    dims, write = (HEADS, KV_HEADS, HEAD_DIM), (2 * KV_HEADS * HEAD_DIM * 4, 0)
+    attn = Module(p + "self_attn.attn", "attention", dims, "bf16", layer=i, write=write)
     return [
         Module(p + "self_attn.q_norm", "norm", (HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.k_norm", "norm", (KV_HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.qkv_proj", "gemm", (6144, HIDDEN), "bf16", layer=i),
         Module(p + "self_attn.o_proj", "gemm", (HIDDEN, 4096), "bf16", layer=i),
-        Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i),
-        Module(
-            p + "self_attn.attn",
-            "attention",
-            (HEADS, KV_HEADS, HEAD_DIM),
-            "bf16",
-            layer=i,
-        ),
+        Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i, write=write),
+        dataclasses.replace(attn, name=attn.name + ".kv_write", kind="kv_write"),
+        attn,
         Module(p + "mlp.gate_up_proj", "gemm", (2 * INTER, HIDDEN), "bf16", layer=i),
         Module(p + "mlp.down_proj", "gemm", (HIDDEN, INTER), "bf16", layer=i),
         Module(p + "mlp.act_fn", "act", (INTER,), layer=i),
@@ -159,13 +156,39 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
         layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
     plain = walk.walk(_qwen3_8b(), torch.bfloat16)
     eager = walk.walk(tree, torch.bfloat16)
-    decode = project.batch_view(_decode(512))
-    before = _terms(StepRooflineBackend(MACHINE, plain), decode)
-    after = _terms(StepRooflineBackend(MACHINE, eager), decode)
+    # A prefill: a decode's plain rotary embedding runs in the K and V write's kernel.
+    row = project.batch_view(_extend([_req("a")], [511], [1]))
+    before = _terms(StepRooflineBackend(MACHINE, plain), row)
+    after = _terms(StepRooflineBackend(MACHINE, eager), row)
     floor = 2 * MACHINE.value("device.kernel_floor_s")
     assert before.pop("roofline.rotary") == pytest.approx(floor)
     assert after.pop("roofline.rotary") == pytest.approx(22 * floor)
     assert after == before
+
+
+@pytest.mark.parametrize(("cache", "stored"), [("bfloat16", 2), ("float8_e4m3fn", 1)])
+def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored):
+    """A Qwen3 decode's write is in its rotary embedding's kernel, a prefill's and any
+    other model's a launch of its own."""
+    llama = _qwen3_8b()
+    for layer in llama.model.layers:
+        layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
+    decode = project.batch_view(_decode(*[512] * 4))
+    prefill = project.batch_view(_extend([_req("a")], [508], [4]))
+    rope, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
+
+    def kernels(*moved):  # one of each a layer
+        return 2 * sum(price(Work({}, b), MACHINE) for b in moved)
+
+    for tree, view, want in (
+        (_qwen3_8b(), decode, (kernels(rope + write), None)),
+        (_qwen3_8b(), prefill, (kernels(rope), kernels(write))),
+        (llama, decode, (kernels(rope), kernels(write))),
+    ):
+        modules = walk.walk(tree, getattr(torch, cache))
+        terms = _terms(StepRooflineBackend(MACHINE, modules), view)
+        found = (terms["roofline.rotary"], terms.get("roofline.kv_write"))
+        assert found == pytest.approx(want)
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -192,6 +215,54 @@ def test_a_norm_as_wide_as_the_ranks_projection_is_priced_at_its_own_width():
     assert _normed(HEAD_DIM, HEAD_DIM) == per_head
     # OLMo2's: one weight over every head.
     assert _normed(HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM) == per_head
+
+
+@pytest.mark.parametrize(
+    "q, k, heads, kv_heads",
+    [
+        ("query_layernorm", "key_layernorm", "num_heads", "num_kv_heads"),
+        ("q_layernorm", "k_layernorm", "num_local_q_heads", "num_local_kv_heads"),
+        ("q_layernorm", "k_layernorm", "num_local_heads", "num_local_kv_heads"),
+    ],
+)
+def test_a_per_head_norm_under_another_name_spans_the_ranks_projection(
+    q, k, heads, kv_heads
+):
+    # The whole model's counts, unless the rank's go by the same names.
+    counts = {"num_heads": 64, "num_kv_heads": 16, heads: 32, kv_heads: 8}
+    attn = _with(Qwen3Attention, head_dim=128, **counts)
+    # MiniMax-M3's index norm runs over heads of its own.
+    for name in (q, k, "index_q_norm"):
+        setattr(attn, name, _with(RMSNorm, 128))
+    widths = {m.name: m.dims for m in walk.walk(attn)}
+    assert widths == {q: (4096,), k: (1024,), "index_q_norm": (128,)}
+
+
+# An attention's head counts at TP2: `num_heads` and `num_kv_heads` are the rank's own.
+RANK = {"total_num_heads": 64, "num_heads": 32, "num_kv_heads": 8}
+
+
+@pytest.mark.parametrize(
+    "attention, heads, widths",
+    [
+        ("muse_glimmer.MuseGlimmerAttention", RANK, [4096, 1024]),
+        ("llama4.Llama4Attention", RANK, [5120]),  # Q and K joined
+        ("other.OtherAttention", RANK, []),
+        ("muse_glimmer.MuseGlimmerAttention", {}, []),
+        ("muse_glimmer.MuseGlimmerAttention", {"num_kv_heads": 8}, []),
+        ("llama4.Llama4Attention", {"num_heads": 32}, []),
+    ],
+)
+def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(
+    attention, heads, widths
+):
+    attn = _with(_cls("sglang.srt.models." + attention), **heads)
+    attn.qk_norm = _with(RMSNorm, 128)
+    tree = nn.ModuleDict({"layers": nn.ModuleList([attn])})
+    name = "layers.0.qk_norm"
+    refused = [Module(f"RMSNorm at {name}", UNCLASSIFIED)]
+    norms = [Module(name, "norm", (w,), layer=0) for w in widths]
+    assert walk.walk(tree) == (norms or refused)
 
 
 def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
@@ -306,7 +377,7 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
     prefill = _terms(roofline, project.batch_view(_extend([_req("a")], [0], [512])))
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
-    assert prefill.keys() == {f"roofline.{k}" for k in kinds}
+    assert prefill.keys() == {f"roofline.{k}" for k in (*kinds, "kv_write")}
     assert all(s > 0 for s in prefill.values())
     # A decode's attention reads the context its batch states.
     near = _terms(roofline, project.batch_view(_decode(513)))
@@ -325,7 +396,10 @@ def test_sglangs_mla_attention_is_the_latent_kernel_on_prefill_and_decode_rows()
         Attention, head_dim=288, v_head_dim=256, sliding_window_size=-1, **heads
     )
     [m] = walk.walk(attn, torch.bfloat16, mla=True)
-    assert m == Module("", "latent_attention", (40, 1, 256, 32), "bf16")
+    launches = (3, 3, 3)
+    assert m == Module(
+        "", "latent_attention", (40, 1, 256, 32), "bf16", launches=launches
+    )
     steps = {
         # Heads multiplied, causal pairs, query tokens and KV entries read, of each batch.
         (40, 2048 * 6144 + 2048 * 2049 // 2, 2048, 8192): _extend(
@@ -375,10 +449,12 @@ def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
         work = _work(unified, batch, 2048, 0)
         assert work.flops_by_format[fmt] == 80 * 544 * pairs
         assert work.bytes == 2 * 2048 * 40 * (288 + 256) + entry * 8192 * 288
-        # A bf16 cache holds what the model wrote, and a decode batch is as it was.
+        # A bf16 cache holds what the model wrote, and a decode batch differs only in
+        # never running Triton's Lean kernel, whose one launch does two's work.
         assert (work == _work(m, batch, 2048, 0)) == (fmt == "bf16")
         decode = project.batch_view(_decode(*[8192] * 32))
-        assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
+        two = dataclasses.replace(_work(m, decode, 32, 0), launches=1)
+        assert _work(unified, decode, 32, 0) == two
 
 
 @pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
@@ -420,20 +496,41 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
             keys, values = (2 * 128 * width * pairs for width in widths)
             assert work.flops_by_format == {"bf16": keys, "fp32": values}
             work = dataclasses.replace(work, flops_by_format=other.flops_by_format)
-        assert work == other
+        # There a decode's rotary kernel also joins Q and K and writes the cache.
+        assert dataclasses.replace(work, launches=other.launches) == other
+
+
+@pytest.mark.parametrize("backend", ["triton", "unified", "aiter"])
+def test_an_fp8_cache_leaves_a_plain_prefills_new_tokens_alone_in_bf16(backend):
+    backends = backend, "aiter" if backend == "aiter" else "triton"
+    a, b = _req("a"), _req("b")
+    extend = _extend([a, b], [6144, 99], [2048, 1], decoding=[b])
+    pairs, new = 2048 * 6144 + 99, 2048 * 2049 // 2 + 1
+    if backend == "triton":  # it reads the new tokens' K and V as the model wrote them
+        prefill = 2049, 8292 + 2049, {"fp8": pairs, "bf16": new}
+    else:
+        prefill = 2049, 8292, {"fp8": pairs + new}
+    decode = 32, 32 * 8192, {"fp8": 32 * 8192}
+    modules = walk.walk(_qwen3_8b(1), torch.float8_e4m3fn, False, backends)
+    [m] = [m for m in modules if m.kind == "attention"]
+    for batch, (q, kv, flops) in ((_decode(*[8192] * 32), decode), (extend, prefill)):
+        flops = {fmt: 4 * HEADS * HEAD_DIM * n for fmt, n in flops.items()}
+        moved = 2 * HEAD_DIM * (2 * HEADS * q + KV_HEADS * kv)
+        assert _work(m, project.batch_view(batch), q, 0) == Work(flops, moved)
 
 
 @pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
 def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
     triton, unified, aiter = ("triton",) * 2, ("unified", "triton"), ("aiter",) * 2
     gqa, mha, shard, wide = (51, 3, 128), (16, 16, 128), (48, 3, 128), (32, 8, 256)
+    mixed = "aiter", "triton"
     fresh = _extend([_req("a")], [0], [8192])
     cached = _extend([_req("a")] * 64, [4096] * 64, [8] * 64)
     for dims, backends, lean, batch, graphs, kernel in (
         (gqa, triton, True, fresh, (), "standard"),
         (gqa, triton, True, cached, (), "standard"),
-        (gqa, triton, None, _decode(*[16384] * 8), (), "lean"),
-        (gqa, triton, None, _decode(*[16383] * 8), (), "standard"),
+        (gqa, triton, None, _decode(16385, 16383, *[16384] * 6), (), "lean"),
+        (gqa, mixed, None, _decode(16384, 16382, *[16383] * 6), (), "standard"),
         (gqa, triton, None, _decode(*[4096] * 64), (), "lean"),
         (gqa, triton, None, _decode(*[4095] * 64), (), "standard"),
         (gqa, triton, None, _decode(*[99] * 9), (16,), "lean"),
@@ -457,7 +554,7 @@ def test_on_a_gfx1250_a_plain_batch_multiplies_as_a_latent_one_does(cache):
             works.append(_work(dataclasses.replace(m, dims=dims), view, 0, 0))
         other, work = works
         formats = {"standard": ("bf16", "fp32"), "lean": (m.fmt,), "aiter": ("bf16",)}
-        [flops], formats = other.flops_by_format.values(), formats[kernel]
+        flops, formats = sum(other.flops_by_format.values()), formats[kernel]
         flops = dict.fromkeys(formats, flops / len(formats))
         assert work == dataclasses.replace(other, flops_by_format=flops)
 
@@ -607,15 +704,16 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
     if not dense:
         return
     fresh = 2048 * 2049 // 2
-    # Q, K, V and the output; a cached key's rope is read in bf16 once, not once a head.
-    cast = 12 * 4 * (2048 * 192 + 8192 * UP + 1024 * 128) - 2 * 6144 * 11 * 64
-    for cached, fmt, pairs, size in (
-        (6144, "fp8", 2048 * 6144 + fresh, cast),
-        (0, "bf16", fresh, 12 * 4 * 2048 * UP),
+    # Q, K, V and the output; a cached key's rope is read in bf16 once, not once a head,
+    # and with nothing cached a new one's.
+    head, spared = 2048 * 192 + 1024 * 128, 2 * 11 * 64
+    for cached, pairs, size in (
+        (6144, 2048 * 6144 + fresh, 48 * (head + 8192 * UP) - 6144 * spared),
+        (0, fresh, 48 * (head + 2048 * UP) - 2048 * spared),
     ):
         view = project.batch_view(_extend([_req("a")], [cached], [2048]))
         work = _work(kernel, view, 2048, 0)
-        assert work.flops_by_format == {fmt: 2 * 12 * UP * pairs}
+        assert work.flops_by_format == {"fp8": 2 * 12 * UP * pairs}
         assert work.bytes == size
         flops = _work(up, view, 2048, 0).flops_by_format
         assert flops == {"bf16": 2 * (cached + 2048) * 12 * 256 * 512}
@@ -645,26 +743,88 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(triton, view, 10, 0).bytes == size
 
 
-@pytest.mark.parametrize(("weight", "up"), [("bfloat16", 1), ("float8_e4m3fn", 2)])
-def test_a_chunked_triton_prefill_costs_a_launch_floor_for_each_kernel(weight, up):
+@pytest.mark.parametrize(
+    ("weight", "name", "scale", "up", "own"),
+    [
+        ("bfloat16", None, None, 1, 0),
+        ("float8_e4m3fn", "weight_scale", (3072, 1), 2, 1),
+        # The norm's kernel can quantize the new tokens for a scale a block. DeepSeek's
+        # checkpoint has the second name, which SGLang's check misses.
+        ("float8_e4m3fn", "weight_scale", (24, 4), 2, 0),
+        ("float8_e4m3fn", "weight_scale_inv", (24, 4), 2, 0),
+    ],
+)
+def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
+    weight, name, scale, up, own
+):
     layer = _up_projected(12, 128, "fp8_e4m3")
     layer.kv_b_proj.to(getattr(torch, weight))
+    if scale:
+        setattr(layer.kv_b_proj, name, torch.empty(scale))
     floor = MACHINE.value("device.kernel_floor_s")
     # 256 requests take 512 tokens a chunk each, so 131000 cached ones take 256 chunks.
     reqs = [_req(str(n)) for n in range(256)]
     lens = [131000] + [100] * 255, [16] + [1] * 255
     view = project.batch_view(_extend(reqs, *lens, decoding=reqs[1:]))
-    short = project.batch_view(_extend(reqs[:1], [131072], [16]))
-    for backend, chunks in (("triton", 256), ("aiter", 0)):
-        found = walk.walk(layer, torch.float8_e4m3fn, True, (backend,) * 2, True)
-        # Four attention kernels a chunk and `up` of the projection, past the first.
-        past = [4 * chunks, up * chunks]
-        assert [_work(m, view, 271, 0).launches for m in found] == past
-        assert [_work(m, short, 16, 0).launches for m in found] == [0, 0]
-        if chunks:
-            terms = _terms(StepRooflineBackend(MACHINE, found), view)
-            floors = [(1 + n) * floor for n in past]
-            assert list(terms.values()) == pytest.approx(floors)
+    fresh, small, most = (
+        project.batch_view(_extend(reqs[:1], [cached], [128]))
+        for cached in (0, 1024, 131072)
+    )
+    triton, aiter = (
+        walk.walk(layer, torch.float8_e4m3fn, True, (b, b), True)
+        for b in ("triton", "aiter")
+    )
+    # Past the first, the attention launches eight kernels a layer and four a chunk,
+    # or two where one launch attends the prefix and the new tokens; the projection
+    # launches `own` for the new tokens' input and `up` a chunk. aiter's quantizes the
+    # context it reads back whatever the scale.
+    for batch, tokens, past, past_aiter in (
+        (view, 271, [8 + 4 * 256, own + up * 256], [11, up - 1]),
+        (most, 128, [10, own + up], [11, up - 1]),
+        (small, 128, [10, own + up], [11, up - 1]),
+        (fresh, 128, [8, own], [8, own]),
+    ):
+        assert [_work(m, batch, tokens, 0).launches for m in triton] == past
+        assert [_work(m, batch, tokens, 0).launches for m in aiter] == past_aiter
+    roofline = StepRooflineBackend(MACHINE, triton)
+    floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
+    assert list(_terms(roofline, view).values()) == pytest.approx(floors)
+    # The short prefills' floors exceed the time of the bytes their attention moves.
+    for batch, kernels in ((small, 11), (fresh, 9)):
+        attended = next(iter(_terms(roofline, batch).values()))
+        assert attended == pytest.approx(kernels * floor)
+
+
+@pytest.mark.parametrize(
+    ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
+    [
+        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 8, 10), (0, 1)),
+        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 5, 4), (0, 1)),
+        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 3, 3), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4), (1, 1)),
+        (12, "fp8", ("unified", "triton"), "gfx95", False, (5, 5, 4, 4), (1, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 5, 4), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", True, (5, 4, 4, 4), (1, 1)),
+        (12, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 8, 11), (0, 0)),
+        (12, "bf16", ("aiter", "aiter"), "gfx95", False, (1, 1, 6, 7), (0, 0)),
+        (129, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 4, 7), (0, 0)),
+        (12, "fp8", ("aiter", "aiter"), None, False, (5, 5, 4, 7), (0, 0)),
+    ],
+)
+def test_a_latent_attention_launches_the_kernels_of_its_step(
+    heads, cache, backends, device, sarvam, launches, projected
+):
+    layer = _up_projected(heads, 128, cache + "_e4m3" * (cache == "fp8"), sarvam)
+    dtype = torch.float8_e4m3fn if cache == "fp8" else torch.bfloat16
+    flags = {device: True} if device else {}
+    kernel, up = walk.walk(layer, dtype, True, backends, **flags)
+    # A decode of one row, one on Triton's Lean kernel, and a prefill of a prefix or none.
+    steps = _decode(1024), _decode(*[4096] * 8)
+    steps += tuple(_extend([_req("a")], [cached], [128]) for cached in (0, 1024))
+    views = [project.batch_view(s) for s in steps]
+    assert tuple(_work(kernel, v, 0, 0).launches for v in views) == launches
+    # The latent query's product and the output's, of a prefill in latent space too.
+    assert tuple(_work(up, v, 0, 0).launches for v in views) == (1, 1, *projected)
 
 
 @pytest.mark.parametrize("cached", [0, 6144])

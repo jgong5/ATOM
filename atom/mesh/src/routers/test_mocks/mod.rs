@@ -20,4 +20,4 @@ pub(crate) use pipeline::pipeline_with;
 pub(crate) use planner::MockPdPlanner;
 pub(crate) use responses_context::{responses_context, responses_context_with_chat_path};
 pub(crate) use tokenizer::{hf_tokenizer, tokenizer, tokenizer_registry_with};
-pub(crate) use workers::{mock_grpc_worker, mock_http_only_worker};
+pub(crate) use workers::{closed_worker_url, mock_grpc_worker, mock_http_only_worker};
