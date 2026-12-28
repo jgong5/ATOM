@@ -4804,10 +4804,7 @@ mod tests {
     async fn test_a_transport_error_releases_the_session_binding() {
         use crate::policies::{LoadBalancingPolicy, SelectWorkerInfo, SessionAffinityPolicy};
 
-        let closed = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://{}", listener.local_addr().unwrap())
-        };
+        let (closed, _held) = crate::routers::test_mocks::closed_worker_url();
         let router = create_test_pd_router();
         let decode_policy: Arc<dyn LoadBalancingPolicy> =
             Arc::new(SessionAffinityPolicy::dp_sticky());
