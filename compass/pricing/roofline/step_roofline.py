@@ -87,7 +87,8 @@ runs, writing the drafter's KV. On a step that drafts, one that samples or,
 under a data-parallel group, a middle chunk, whose propose runs for the
 group's collectives, its LM head samples a row a request in every pass, and
 each later pass runs a row a request at its context: at `draft_bs` rows, the
-step's `running_bs`, where the view states it, its MoE gathering every
+step's `running_bs`, where the view states it, replayed but after an eager
+decode, while the first pass always runs eagerly, its MoE gathering every
 rank's `draft_bs`, or `draft_rows` where a record states those. A module
 with `head` (V4's head input, its `hc_head` and `norm`) runs on the rows the
 LM head samples alone. Every pass prices among the step's `draft_terms`. Its
@@ -575,7 +576,11 @@ class StepRooflineBackend(CostBackend):
             later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
-            at = BatchView(later, moe_routed_rows=gathered), width
+            # shortcut: a later pass replays its own graph but after an eager decode;
+            # after a prefill, an eager deployment's is counted as replayed too,
+            # until the view says whether the deployment captures.
+            graph = width if view.prefill or view.graph_rows else None
+            at = BatchView(later, graph_rows=graph, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 

@@ -1895,7 +1895,24 @@ def _mla_paths(impl) -> dict:
         "block": config.kv_cache_block_size,
         "zero_rope": impl.rope_is_zero_pad,
         "mailbox": peers * _MAILBOX_MAX_ELEMS // (_dcp(impl) * row),
+        "splits_rows": _splits_rows(impl),
     }
+
+
+def _splits_rows(impl) -> bool:
+    """Whether an MLA impl's "q" sparse prefill splits rows, as
+    `MLAAttention._forward_prefill_mla` runs it: over several KV splits without
+    a work plan, but in the non-persistent fp8 kernel; with one, where neither
+    aiter's native plan nor a bf16 cache keeps its rows whole."""
+    if _dcp(impl) == 1 or not impl.is_sparse_mla or impl.dcp_sparse_prefill_nonps:
+        return False
+    if not impl.dcp_sparse_prefill_persistent:
+        return True
+    from atom.model_ops import attention_mla as mla
+
+    dtype = mla.mla_cache_dtype(impl.kv_cache_dtype)
+    whole = mla.sparse_prefill_rows_whole(dtype, dtype)
+    return not (whole or impl.dcp_sparse_prefill_plan_native)
 
 
 def _qrep_width(impl) -> int:
