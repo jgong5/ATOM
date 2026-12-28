@@ -128,8 +128,15 @@ def walk(
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
-            write = f"{m.name}.kv_write"
-            found.append(dataclasses.replace(m, name=write, kind="kv_write"))
+            write = dataclasses.replace(m, name=f"{m.name}.kv_write", kind="kv_write")
+            if m.fmt == "fp8":
+                # aiter's write casts K and V itself. Triton casts each ahead of it, divides
+                # each by the checkpoint's scale, if any, and on a prefill copies it first.
+                fresh, decode = (2 * (b != "aiter") for b in backends)
+                if getattr(tree.get_submodule(m.name), "k_scale", None) is not None:
+                    fresh, decode = 3 * fresh, 2 * decode
+                write = dataclasses.replace(write, launches=(decode, fresh, fresh))
+            found.append(write)
             m = dataclasses.replace(m, act=m.fmt)
         if m.kind == "latent_attention":
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's

@@ -118,9 +118,9 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     and LM head. ``attention(layer)`` reads an attention layer's head counts
     and head size, its KV cache's torch dtype and, where it is not `attention`,
     its `Module` kind, or None where it runs what no kind prices. A container
-    descends; a leaf of a class it does not match, or a container with a parameter
-    of its own beside a linear, is one ``unclassified`` `Module` a class name, which
-    the runner refuses the run by."""
+    descends; a leaf of a class it does not match, or a container that holds beside a
+    linear a parameter of its own or a list of attentions, is one ``unclassified``
+    `Module` a class name, which the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
 
@@ -221,5 +221,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     # embedding holds can be one no text forward reads.
     linear = any(_is(c, types.linear) for c in module.children())
     if linear and next(module.parameters(recurse=False), None) is not None:
+        return None
+    # An attention for each time a forward runs the layer (HRM's): its linears run as often.
+    lists = ([_is(a, types.attention) for a in c.children()] for c in module.children())
+    if linear and any(sum(attentions) > 1 for attentions in lists):
         return None
     return DESCEND if next(module.children(), None) is not None else None
