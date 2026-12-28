@@ -55,6 +55,7 @@ agent 从本 skill 进入 Compass。它把用户的需求带到一条路线上�
 | 仿真和真跑差多少 | 4. 仿真对实测 | 一次真跑：`scripts/compass/one_real.py` 的 docstring 和 [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md)；两次以上：[README.md 的 `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) 和 [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) 第 6 步 |
 | 用户自己的 ATOM 树，它的 ATOM digest 和 head 的不同 | 5. 自己的树，只用 law | [PD_CONFIG_SEARCH_zh.md 的在自己的 ATOM 版本上仿真](../../../scripts/compass/PD_CONFIG_SEARCH_zh.md#在自己的-atom-版本上仿真) |
 | 改一个或几个设置（ATOM 参数或环境变量、router 阈值、负载，或者 Compass 自己的某个假设）会对部署有什么影响，哪些设置对它重要，或者某个改动在 Compass 里要花什么代价 | 6. what-if | [`compass-whatif`](../compass-whatif/SKILL_zh.md) skill，哪种后端都可以 |
+| 是什么限制了一个 P/D 部署、一个请求的时间花在哪里，或者下一步该试哪个配置 | 7. 找瓶颈 | `python -m compass.tools.report.bottleneck` 的帮助 |
 
 一个需求对上两行时，比如先仿真一个 case、再想寻优，就依次走；问用户先走哪个。
 
@@ -98,6 +99,16 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 `compass-whatif` 给每个改动定档：在基线的 law 上直接可算（free）、不计价（unpriced）、要新读数（readings）、
 要校准（calibration）或被拒绝（refused），并在每一侧用 `compass run --check` 证明。Compass 自己的假设（`--host-skip`、`--host-additive`、
 `--kv-blocks-factor`、`--device-time-factor`）没有档位：它用基线的输入跑成一次 what-if 运行，所有评分器都会拒绝它。比较很多 P/D 配比或布局是路线 2 的寻优。
+
+### 7. 找瓶颈
+
+`python -m compass.tools.report.bottleneck OUT` 读一次已经跑完的 P/D 仿真，不启动任何东西。没有这样的仿真时，先走路线 1。
+问用户要 TTFT 和 interactivity 的限制，用 `--slo` 传入；有同一配置的真跑时，加上 `--against REAL`，它会指出两者在一轮的哪个部分有差别。
+
+- 按打印的报告。限制这次运行的部分如果给出了开关，就用路线 6 验证。如果等 prefill 的主要是要加载已存 KV 的请求，
+  等的可能是加载，而不是卡，这个验证能把两者分开。
+- 没有被排除的相邻配置只是候选，不是推荐：先按路线 2 的
+  [从瓶颈提出候选](../compass-advice/SKILL_zh.md#从瓶颈提出候选)安排仿真，再谈真跑。
 
 ## 不在范围内
 

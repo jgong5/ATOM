@@ -17,7 +17,9 @@ ran it, for [#5469](https://github.com/jgong5/ATOM/issues/5469) under the
 code is cited at `7ffeed6018`, and the prototype they port at `86f23b5aa3`. Revised again
 2026-12-23 for the design issue [#5499](https://github.com/jgong5/ATOM/issues/5499): D180
 names the tree #5503 records on and #5469 simulates on once the head leaves #5333's ATOM
-digest, its code cited at `2e30fdff32`.
+digest, its code cited at `2e30fdff32`. Revised 2026-12-28 for
+[#5768](https://github.com/jgong5/ATOM/issues/5768) and the tasks after it: D184 and D185
+place the bottleneck report, its code cited at `37a826dd93`.
 
 What ATOM's settings do and what each costs in Compass is the
 [`compass-whatif`](../../../.claude/skills/compass-whatif/SKILL.md) skill's,
@@ -839,6 +841,34 @@ once without its variable, as its HTTP router's do.
 
 ---
 
+### D184. One read-only command says what limits a simulated P/D run
+
+`python -m compass.tools.report.bottleneck OUT` reads one finished run and prints a
+session's turn by part, the cards' busy shares, the parts in order of size with the switch
+that tests each, and a bound and a verdict per neighbouring xPyD. It is neither a what-if
+switch, so D163 stands, nor a field or a step of `compass advice`: it changes no run and
+starts none, and the `compass` skill's route 7 and `compass-advice` name it.
+
+- Basis. Phi-C's approval of the task plan, 2026-12-28. code: `request_split.json`, the cost lines and the decode engines' histograms
+  already hold every number it prints. S2 (D172) keeps the operator-level reading, L1's.
+- Rejected: a part of `compass advice`. A run that no search started, a user's own
+  deployment, would then have no reading.
+
+### D185. A bound rules a neighbour out; only a simulation recommends one
+
+A neighbour is `ruled out` where it cannot meet a limit the run misses or, for a run that
+misses none, where the most it could gain is still a loss: a run that misses a limit may need
+cards that lose throughput per GPU. Every other neighbour is `simulate next` or `not decided`:
+one with fewer cards on one side slows what reaches the other, whose waits then shrink by an
+amount one run does not give. No line recommends a deployment, and what follows a candidate is a
+simulation, never a real run.
+
+- Basis. Phi-C's approval of the task plan, 2026-12-28. code: a bound assumes the parts a change
+  acts on fall to 0 and holds the run's prefix hits and lengths fixed, so it is not a
+  prediction; `19` D111 leaves the recommendation to simulated points.
+- Rejected: a predicted gain per neighbour. It would need the neighbour's queueing and
+  prefix hits, which are what a simulation gives.
+
 ## Simpler alternative
 
 The simplest design adds no code: document the switches that exist (`host.skip` through a
@@ -964,3 +994,5 @@ the task that wires it (`Wired by`):
 | D179 | On a gRPC run the router's queue, mode `replace`, prices rendering, encoding and decoding per body byte and event, a `router_queue` term of the prefill entry; P and D charge no tokenizer; amends D168's router row. | 2026-12-23 (#5483) |
 | D180 | `grpc_intake`, `grpc_prep`, `grpc_stream`, `grpc_relay` and fitted hops, from a record's frontend and router stamps; #5469's record on AAC under arm A's `ATOM_GRPC_ROUTER_PREFIX_HASH=1`, which the entry names and a run must match; brecAx2 fits nothing. #5503 records and #5469 simulates at #5333's `atom_digest`, on the newest integration commit at it plus a port of each landed PR the spike consumes, `digest.py` printing it before any lease; a change a spike needs that moves the digest is a re-pin, the owner's. | 2026-12-23 (#5483); revised 2026-12-23 (#5499) |
 | D181 | One bootstrap patch of `start_grpc_server` from `run.frontend`, no call in ATOM's Python, so `atom_digest` holds; atomesh takes the router's calls. | 2026-12-23 (#5483) |
+| D184 | One read-only command, `compass.tools.report.bottleneck`, says what limits a finished simulated P/D run; neither a what-if switch nor part of `compass advice`; the operator-level reading stays S2's. | 2026-12-28 (#5768) |
+| D185 | A bound rules a neighbour out and never recommends one; what follows a candidate is a simulation. | 2026-12-28 (#5768) |

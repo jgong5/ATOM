@@ -1,6 +1,6 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions) and, but for a search, asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测.
+description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions, what limits a P/D deployment) and, but for a search, asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, a bottleneck, what limits a deployment, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测, 瓶颈.
 ---
 
 # compass
@@ -75,6 +75,7 @@ skill.
 | how far a simulation is from a real run | 4. sim vs real | one real run: `scripts/compass/one_real.py`'s docstring and [DSV41_MI355.md](../../../scripts/compass/DSV41_MI355.md); two or more: [README.md, `python -m compass.tools.validate`](../../../scripts/compass/README.md#a-cell-graded-from-every-source--python--m-compasstoolsvalidate) and [QUICKSTART.md](../../../scripts/compass/QUICKSTART.md) step 6 |
 | the user's own ATOM tree, whose ATOM digest is not the head's | 5. own tree, laws only | [PD_CONFIG_SEARCH.md, Simulating your own ATOM tree](../../../scripts/compass/PD_CONFIG_SEARCH.md#simulating-your-own-atom-tree) |
 | what one or a few changed settings would do to a deployment (an ATOM argument or variable, a router threshold, the workload, or one of Compass's own assumptions), which settings matter for it, or what a change costs in Compass | 6. a what-if | the [`compass-whatif`](../compass-whatif/SKILL.md) skill, under any backend |
+| what limits a P/D deployment, where a request's time goes, or which configuration to try next | 7. what limits it | the help of `python -m compass.tools.report.bottleneck` |
 
 An ask that fits two rows, such as one case the user then wants searched, takes them in
 turn; ask which comes first.
@@ -130,6 +131,20 @@ calibration, or refused, proved with `compass run --check` on each side. One of 
 assumptions (`--host-skip`, `--host-additive`, `--kv-blocks-factor`, `--device-time-factor`) has no
 tier: it runs on the baseline's inputs as a what-if run, which every grader refuses. Many P/D
 ratios or layouts are route 2's search.
+
+### 7. What limits a deployment
+
+`python -m compass.tools.report.bottleneck OUT` reads one finished simulated P/D run and starts
+nothing. Without such a run, route 1 comes first. Ask the user for their TTFT and interactivity
+limits and give them as `--slo`; with a real run of the same configuration, add `--against REAL`,
+which shows in which part of a turn the two differ.
+
+- Report its lines as printed. Where the part that limits the run names a switch, route 6 tests it.
+  Where the requests that load stored KV do most of the waiting for the prefill, the wait may be the
+  loads', not the cards': that test tells them apart.
+- A neighbour it does not rule out is a candidate, not a recommendation: simulate it, as route 2's
+  [Candidates from the bottleneck](../compass-advice/SKILL.md#candidates-from-the-bottleneck) says,
+  before any real run.
 
 ## Out of scope
 

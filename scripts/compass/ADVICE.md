@@ -866,6 +866,13 @@ which takes it through these steps in order, and keeps these rules:
    meets the SLO, that line names the lowest TTFT p90, which is no
    recommendation. A step roofline result is an ideal-case reference, never the
    recommendation.
+6. After a budget search, ask what limits its best point
+   (`python -m compass.tools.report.bottleneck OUT/runs/<point>`) and simulate, as
+   listed configurations, the neighbours it does not rule out, a pipeline width the
+   search does not generate among them (the skill's *Candidates from the bottleneck*).
+   One that does better under step linear laws, meeting the SLO with no
+   refusal, is the recommendation instead, named as listed. No real run is part
+   of this.
 
 ## Traps
 
