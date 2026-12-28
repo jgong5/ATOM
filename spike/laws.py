@@ -2,7 +2,8 @@
 
 laws.py decode|prompts|vllm RECORDS   the errors of both laws, by load, graph and column
 laws.py write RECORDS OUT             the generic laws' operators, for the fit commands
-laws.py serves RECORDS OUTS           simulated serves OUTS/{sg,vl}_LAW beside the real ones
+laws.py classes RECORDS LAWS          prompt steps under the fitted laws LAWS/{sg,vl}_LAW, by class
+laws.py serves RECORDS OUTS           simulated serves OUTS/{sg,long}_LAW beside the real ones
 
 RECORDS holds #6143's and the later spikes' records. Runs on a copy of the tree that
 `hook.py` changed.
@@ -153,6 +154,15 @@ def mixed(steps):
     )["coef"]
 
 
+def uneven(ctx):
+    """A decode step's class by its longest context beside the mean one."""
+    if len(ctx) == 1:
+        return "one row"
+    ratio = max(ctx) / np.mean(ctx)
+    past = "past 4 times" if ratio >= 4 else "2 to 4 times"
+    return "longest context " + ("under twice" if ratio < 2 else past) + " the mean"
+
+
 def decode():
     ops = law.Operators(json.load(open(SG_OPS))["operators"])
     generic, present = defaultdict(list), defaultdict(list)
@@ -169,12 +179,18 @@ def decode():
     for n in SIZES:
         fit = pool(generic, SG_FIT, [n])
         ks[n], why = choose(fit, law.DECODE, n) if n > 1 else (None, "one row")
-        print(f"\ngraph {n}, {len(fit)} fitting steps, {why}")
+        # Not a law by the rule, a bound: the k of the least MAD, the other conditions aside.
+        tried = [k for k in (2, 4, 8, 16, 32) if k <= n]
+        least = min(
+            tried, key=lambda k: solve(fit, law.DECODE, k)[1]["mad"], default=None
+        )
+        print(f"\ngraph {n}, {len(fit)} fitting steps, {why}; least MAD k={least}")
         for seed in SG_GRADE:
             for name, k in (
                 ("walk", 0),
                 ("ATOM's columns", None),
                 ("with rowmod", ks[n]),
+                ("least MAD k, not the rule's", least),
             ):
                 if name == "walk":
                     vector, coef, test = (
@@ -190,6 +206,8 @@ def decode():
                     all_errors[name, seed].extend(e)
                     all_errors[name, "all"].extend(e)
                     all_errors[name, f"graph {n}"].extend(e)
+                    for s, one in zip(test, e):
+                        all_errors[name, uneven(s[0][5])].append(one)
     print("\n| | Steps | " + " | ".join(dict.fromkeys(n for n, _ in all_errors)) + " |")
     for where in dict.fromkeys(w for _, w in all_errors):
         got = [e for (_, w), e in all_errors.items() if w == where]
@@ -485,6 +503,53 @@ def write():
             json.dump(told, open(out / f"{name}_{tag}.json", "w"))
 
 
+def classes():
+    """The recorded prompt steps by class, and lone prompts, under each fitted law."""
+    names = ("walk", "generic", "history")
+    asked = {"1,000 new": (1000, 0)}
+    asked |= {f"16,384 on {c:,}": (16384, c) for c in (0, 16384, 32768)}
+    asked |= {"14,601 on 49,136": (14601, 49136), "1,700 on 63,700": (1700, 63700)}
+
+    def pricer(path):
+        told = json.load(open(path / "step_linear.json"))
+        ops, vector = law.Operators(told["operators"]), told["prefill"]
+        if "coefficients" not in vector:
+            (vector,) = vector.values()
+        coef = [*vector["coefficients"].values()]
+        return lambda reqs: np.dot(
+            coef, (1, sum(r.query_tokens for r in reqs), *ops.seconds(reqs))
+        )
+
+    for engine, path, ops in (
+        ("sg", "d6201/rec/short2", SG_OPS),
+        ("vl", VL["5988"], VL_OPS),
+    ):
+        price = {n: pricer(Path(sys.argv[3]) / f"{engine}_{n}") for n in names}
+        form = {"form": "mixed", "operators": json.load(open(ops))["operators"]}
+        got = defaultdict(list)
+        for s in recorded(path, form, engine)[0]:
+            q, c = np.array(shapes(s)).T
+            kind = "rows past 1 token" if q.min() > 1 else "1-token rows"
+            kind += " with longer ones" * int(q.max() > 1 == q.min())
+            kind += ", some cached" if c.max() else ", nothing cached"
+            got[kind].append([s.device_s, *(price[n](s.view.requests) for n in names)])
+        print(
+            f"\n| {engine} prompt steps | Steps | Real s | " + " | ".join(names) + " |"
+        )
+        for kind, v in sorted(got.items()):
+            v = np.array(v)
+            e = [f"{100 * (x / v[:, 0].sum() - 1):+.0f}%" for x in v[:, 1:].sum(0)]
+            print(
+                f"| {kind} | {len(v)} | {v[:, 0].sum():.2f} | " + " | ".join(e) + " |"
+            )
+        for name, (q, c) in asked.items():
+            ms = [
+                f"{1e3 * price[n]([RequestShape(q, q + c, True)]):.0f} ms"
+                for n in names
+            ]
+            print(f"| {name} | | | " + " | ".join(ms) + " |")
+
+
 def client(path, load):
     """TTFT p90, TPOT p90 and output tokens a second of one phase of `client.py`."""
     rows = [r for r in map(json.loads, open(path)) if r["phase"] == load]
@@ -494,10 +559,25 @@ def client(path, load):
     return np.array([*p90, sum(r["out"] for r in rows) / span])
 
 
-def aiperf(path):
-    told = json.load(open(path / "artifacts/profile_export_aiperf.json"))
-    names = ("time_to_first_token", "inter_token_latency", "output_token_throughput")
-    return np.array([told[n]["avg" if "put" in n else "p90"] for n in names])
+def aiperf(path, turns=7):
+    """The same three of a conversation's first `turns` requests, the ones the real serves
+    completed: a slower law sends fewer in the load's window, so a file's own percentiles
+    can be of other requests. None if the serve completed fewer."""
+    rows = [json.loads(line) for line in open(path / "artifacts/profile_export.jsonl")]
+    rows = [r for r in rows if r["metadata"]["benchmark_phase"] == "profiling"]
+    rows = sorted(rows, key=lambda r: r["metadata"]["turn_index"])[:turns]
+    if len(rows) < turns or any(r["metadata"]["was_cancelled"] for r in rows):
+        return None
+    ends = [
+        r["metadata"][k] for r in rows for k in ("request_start_ns", "request_end_ns")
+    ]
+    value = lambda name: [r["metrics"][name]["value"] for r in rows]
+    p90 = [
+        np.percentile(value(n), 90)
+        for n in ("time_to_first_token", "inter_token_latency")
+    ]
+    span = (max(ends) - min(ends)) / 1e9
+    return np.array([*p90, sum(value("output_sequence_length")) / span])
 
 
 def serves():
@@ -517,17 +597,23 @@ def serves():
     real = [aiperf(R / f"d5988b/run/run/{s}/compare/real") for s in ("s1", "s2", "s3")]
     cases["vLLM, conversation"] = (
         real,
-        {d.name[3:]: aiperf(d / "run1") for d in outs.glob("vl_*/")},
+        {d.name[5:]: aiperf(d / "run1") for d in outs.glob("long_*/")},
     )
     print(
         "| Load | Metric | Real | Real serves apart | "
         + " | ".join(sorted(sims))
-        + " |"
+        + " | generic beside walk |"
     )
     for where, (real, sims) in cases.items():
         mean, apart = np.mean(real, 0), 100 * (np.max(real, 0) / np.min(real, 0) - 1)
         for i, metric in enumerate(("TTFT p90 ms", "TPOT p90 ms", "tokens/s")):
-            e = [f"{100 * (sims[s][i] / mean[i] - 1):+.1f}%" for s in sorted(sims)]
+            e = [
+                "fewer requests"
+                if sims[s] is None
+                else f"{100 * (sims[s][i] / mean[i] - 1):+.1f}%"
+                for s in sorted(sims)
+            ]
+            e.append(f"{100 * (sims['generic'][i] / sims['walk'][i] - 1):+.1f}%")
             print(
                 f"| {where} | {metric} | {mean[i]:.2f} | {apart[i]:.1f}% | "
                 + " | ".join(e)
