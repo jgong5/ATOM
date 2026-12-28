@@ -67,28 +67,13 @@ MODEL, BLOCK = "Qwen3ForCausalLM", 16
 Launch = tuple[tuple[tuple[int, int], ...], int]
 
 
-def held_tiles(gpu: int, config: Mapping) -> float:
-    """The cached tiles of a prompt, all its KV heads' keys and values in two bytes
-    each, that the level 2 cache of a die of the rocm-smi GPU `gpu` holds."""
-    at = node.KFD / f"topology/nodes/{node._nodes((gpu,))[gpu]}/caches"
-    read = [p.read_text().splitlines() for p in at.glob("*/properties")]
-    caches = [dict(map(str.split, lines)) for lines in read]
-    size = next(int(c["size"]) << 10 for c in caches if c["level"] == "2")
-    return size / (4 * TILE * config["num_key_value_heads"] * config["head_dim"])
-
-
 def attention_costs(
-    seconds: Mapping[Launch, float],
-    heads: int,
-    card: tuple[int, int, int],
-    share: int,
-    held: float,
+    seconds: Mapping[Launch, float], heads: int, card: tuple[int, int, int]
 ) -> dict[str, float]:
     """`Operators.COSTS` from the `seconds` of launches of prompts and of rows of
     one token. Such rows' groups all return at once, so what the most of them take
-    over one is shared by the card's units; the other costs but the `held` tiles are the
-    least squares of the prompts' launches' relative errors. `share` is `attention_s`'s.
-    """
+    over one is shared by the card's units; the other costs are the least squares of
+    the prompts' launches' relative errors."""
     rows = {len(r): s for (r, _), s in seconds.items() if r[-1][0] == 1}
     most = max(rows)
     returning = (rows[most] - rows[1]) * math.prod(card) / ((most - 1) * heads)
@@ -96,18 +81,16 @@ def attention_costs(
     took = np.array([seconds[launch] for launch in prompts])
 
     def priced(costs):
-        costs = (*costs[:5], returning, *costs[5:], held)
-        at = [attention_s(r, heads, card, costs, tiles, share) for r, tiles in prompts]
+        costs = (*costs, returning)
+        at = [attention_s(r, heads, card, costs, tiles) for r, tiles in prompts]
         return np.array(at) / took
 
-    costs, step = np.array([rows[1], *[1e-5] * 4, 4e-6, 4e-6]), 1e-8
+    costs, step = np.array([rows[1], *[1e-5] * 4]), 1e-8
     for _ in range(6):  # the queue is linear in its costs between changes of order
         at = priced(costs)
-        slope = [(priced(costs + step * unit) - at) / step for unit in np.eye(7)]
+        slope = [(priced(costs + step * unit) - at) / step for unit in np.eye(5)]
         costs += np.linalg.lstsq(np.stack(slope, 1), 1 - at, rcond=None)[0]
-        costs = np.maximum(costs, 0)  # below 0 a group would read faster alone
-    costs = (*costs[:5], returning, *costs[5:], held)
-    return dict(zip(Operators.COSTS, map(float, costs)))
+    return dict(zip(Operators.COSTS, map(float, (*costs, returning))))
 
 
 def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable]:
@@ -161,7 +144,6 @@ def main(argv=None) -> None:
         p.error(f"{args.model} is a {config['architectures']}, not a {MODEL}")
     if len(args.gpu) > 1 or args.out.exists() or args.rows < 1:
         p.error("name one GPU, a new --out and one row or more")
-    (gpu,) = args.gpu
     os.environ["HIP_VISIBLE_DEVICES"] = node.hip_visible(args.gpu)
     import torch
     from vllm.model_executor.layers.utils import rocm_unquantized_gemm_impl
@@ -171,9 +153,7 @@ def main(argv=None) -> None:
     def timed(seconds, units):
         launch, heads = attention(config), config["num_attention_heads"]
         took = seconds({at: launch(at) for at in LAUNCHES})
-        share = heads // config["num_key_value_heads"]
-        held = held_tiles(gpu, config)
-        return took, attention_costs(took, heads, tuple(units.values()), share, held)
+        return took, attention_costs(took, heads, tuple(units.values()))
 
     key = {
         "engine": "vllm",
