@@ -383,10 +383,12 @@ class Module:
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
     not import; `parts` holds the modules one such kernel runs.
     `eager` is one a compiled step fuses into another module's kernel.
-    `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
+    `launches` adds an SGLang latent attention's or `kv_b_proj`'s past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
     decode and, unless `whole`, over a cached prefix.
+    A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
+    the most rows whose input to an fp8 linear another kernel quantizes.
     """
 
     name: str
@@ -426,18 +428,32 @@ class Module:
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
+    captured: int = 0
+    quantized: tuple[float, ...] = ()
     eager: bool = False
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
     `sampled` rows; None if it runs none."""
-    if m.launches:
+    if m.launches or m.quantized:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
-        past = Work(launches=m.launches[1 + cached if view.prefill else 0])
+        step = 1 + cached if view.prefill else 0
+        past = Work(launches=m.launches[step] if m.launches else 0)
         projects = view.prefill and (m.whole or not cached)
         act = m.act if projects else m.latent_act or m.act
-        m = dataclasses.replace(m, launches=(), act=act)
+        if m.captured and view.graph_rows:
+            flops = 2 * tokens * (m.dims[0] - m.captured) * m.dims[1]
+            past += Work({act: -flops, m.fmt: flops})
+        if m.quantized:
+            # A launch of its own reads two bytes a value of its input and writes one.
+            launches = int(tokens > m.quantized[step])
+            rows = launches * tokens
+            if m.whole and view.prefill:
+                launches += _prefix_chunks(view.requests, m.chunk)
+                rows += sum_context(view.requests) - sum_tokens(view.requests)
+            past += Work({}, 3 * rows * m.dims[1], launches=launches)
+        m = dataclasses.replace(m, launches=(), quantized=(), act=act)
         return past + _work(m, view, tokens, sampled)
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
@@ -457,8 +473,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         launches = 0
         if m.whole and view.prefill:
             tokens = sum_context(view.requests)
-            # An fp8 projection launches its input's quantization, then its product.
-            launches = _prefix_chunks(view.requests, m.chunk) * (1 + (m.fmt == "fp8"))
+            launches = _prefix_chunks(view.requests, m.chunk)
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (

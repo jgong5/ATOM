@@ -860,6 +860,15 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
     ):
         assert [_work(m, batch, tokens, 0).launches for m in triton] == past
         assert [_work(m, batch, tokens, 0).launches for m in aiter] == past_aiter
+        # An input quantized apart is read in bf16 and written in fp8.
+        context = sum(r.context_tokens for r in batch.requests)
+        cached = context - tokens
+        for (_, m), rows in (
+            (triton, own * tokens + cached * (up - 1)),
+            (aiter, context * past_aiter[1]),
+        ):
+            bare = _work(dataclasses.replace(m, quantized=()), batch, tokens, 0)
+            assert _work(m, batch, tokens, 0).bytes - bare.bytes == 3 * 512 * rows
     roofline = StepRooflineBackend(MACHINE, triton)
     floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
     assert list(_terms(roofline, view).values()) == pytest.approx(floors)
@@ -878,8 +887,10 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
     )
     block, one = gfx95 and columns > 1, (1, 1, 1)
     fused, decode = ((0, 0, 0), (0, 1, 1)) if block else (one, one)
+    # Triton projects a prefix on a gfx95 in a launch of its own, and quantizes it in one.
+    again = 2 + fused[2] if gfx95 else 1
     for layer, prefill, launches in (
-        (deepseek, "triton", ((1, *fused[1:]), fused, one, one)),
+        (deepseek, "triton", ((1, fused[1], again), fused, one, one)),
         (deepseek, "aiter", ((1, fused[1], 1), fused, one, one)),
         (deepseek, "unified", (one, fused, one, one)),
         (qwen, "triton", (decode, one, decode, decode)),
@@ -887,19 +898,100 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(24, columns)
         found = walk.walk(layer, torch.float8_e4m3fn, True, (prefill, "triton"), gfx95)
+        # The kernels ahead of DeepSeek's layers quantize in a decode SGLang compiles too.
+        assert layer is qwen or walk.compiled(found, 8) == found
         linears = [m for m in found if m.kind == "gemm"]
-        assert tuple(m.launches for m in linears) == launches
-        for m in linears:
+        for m, kernels in zip(linears, launches, strict=True):
             # SGLang multiplies by `kv_b_proj` in latent space in bf16 on an MI308X. Over
             # a prefix only aiter projects through the linear there.
             latent = m.name == "kv_b_proj" and not gfx95
-            for view, bf16 in (
-                (_decode(8192), latent),
+            steps = (
+                (_decode(*[8192] * 8), latent),
                 (_extend([_req("a")], [0], [8]), latent and prefill == "unified"),
                 (_extend([_req("a")], [8], [8]), latent and prefill != "aiter"),
-            ):
-                work = _work(m, project.batch_view(view), 8, 0)
+            )
+            for (step, bf16), launched in zip(steps, kernels, strict=True):
+                view = project.batch_view(step)
+                work = _work(m, view, 8, 0)
                 assert list(work.flops_by_format) == ["bf16" if bf16 else "fp8"]
+                assert work.launches == launched
+                if m.name != "kv_b_proj":
+                    # Its own launch reads the input in bf16 and writes it in fp8.
+                    bare = _work(dataclasses.replace(m, quantized=()), view, 8, 0)
+                    assert work.bytes - bare.bytes == 3 * m.dims[1] * 8 * launched
+
+
+@pytest.mark.parametrize(
+    ("model", "scale", "widths", "ranks", "rows", "launches"),
+    [
+        # `o_proj`, by its output and input, of Qwen3-4B at TP1 and Qwen3-8B at TP2 and TP4.
+        ("qwen3.Qwen3", (20, 32), (2560, 4096), 1, 32, (0, 0, 0, 0)),
+        ("qwen3.Qwen3", (32, 16), (4096, 2048), 2, 32, (0, 0, 0, 0)),
+        ("qwen3.Qwen3", (32, 16), (4096, 2048), 2, 33, (0, 1, 0, 0)),
+        ("qwen3.Qwen3", (32, 8), (4096, 1024), 4, 32, (0, 0, 0, 0)),
+        ("qwen2.Qwen2", (32, 32), (4096, 4096), 1, 8, (1, 1, 1, 0)),
+        ("gemma3_causal.Gemma3", (32, 32), (4096, 4096), 1, 8, (1, 1, 1, 1)),
+        ("qwen3.Qwen3", (1,), (4096, 4096), 1, 128, (1, 1, 1, 0)),
+        ("llama.Llama", (1,), (4096, 4096), 1, 128, (1, 1, 1, 0)),
+        ("llama.Llama", (1,), (4096, 4096), 1, 129, (1, 1, 1, 1)),
+        ("llama.Llama", (1,), (4096, 2048), 2, 128, (1, 1, 1, 1)),
+    ],
+)
+def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
+    model, scale, widths, ranks, rows, launches
+):
+    layer = _layer()
+    layer.__class__ = _cls(f"sglang.srt.models.{model}DecoderLayer")
+    layer.self_attn.o_proj = _with(Row, *widths, reduce_results=True)
+    for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
+        linear.to(torch.float8_e4m3fn).weight_scale = torch.empty(scale)
+        linear.tp_group = _group(ranks)
+    step = project.batch_view(_decode(*[1024] * rows))
+
+    def launched(gfx95, view=step, compiled=False):
+        found = walk.walk(layer, torch.bfloat16, gfx95=gfx95)
+        found = walk.compiled(found, rows) if compiled else found
+        linears = [m for m in found if m.kind == "gemm"]
+        return tuple(_work(m, view, rows, 0).launches for m in linears)
+
+    assert launched(True) == launches
+    # A decode SGLang compiles launches none of the kernels that quantize for a linear.
+    assert launched(True, compiled=True) == (1, 1, 1, 1)
+    # An MI308X's decode, and any prefill, quantizes each input in a launch of its own.
+    prefill = project.batch_view(_extend([_req("a")], [0], [rows]))
+    assert launched(False) == launched(True, prefill) == (1, 1, 1, 1)
+    # Nor does another kernel for a product with a bias, or at a scale of the checkpoint's.
+    layer.self_attn.o_proj.bias = torch.empty(HIDDEN)
+    layer.mlp.down_proj.input_scale = torch.empty(1)
+    assert launched(True)[1::2] == (1, launches[3] if len(scale) > 1 else 1)
+
+
+@pytest.mark.parametrize(
+    ("weight", "device", "sarvam", "fp8"),
+    [
+        ("float8_e4m3fn", None, False, "query"),
+        ("float8_e4m3fn", None, True, ""),
+        ("float8_e4m3fn", "gfx1250", False, ""),
+        ("float8_e4m3fn", "gfx95", False, "both"),
+        ("bfloat16", None, False, ""),
+    ],
+)
+def test_an_mi308xs_captured_decode_multiplies_the_latent_queries_in_fp8(
+    weight, device, sarvam, fp8
+):
+    layer = _up_projected(12, 64, "fp8_e4m3", sarvam).to(getattr(torch, weight))
+    flags = {device: True} if device else {}
+    up = walk.walk(layer, torch.float8_e4m3fn, True, **flags)[-1]
+    query, value = (2 * 4 * 12 * width * 512 for width in (128, 64))
+    # A graph of 4 rows, a batch past the largest graph, and graphs off.
+    for requests, graphs in ((3, [2, 4]), (4, [2]), (4, ())):
+        view = project.batch_view(_decode(*[600] * requests), graphs)
+        work = _work(up, view, 4, 0)
+        want = {"fp8": query + value} if fp8 == "both" else {"bf16": query + value}
+        if fp8 == "query" and view.graph_rows:
+            want = {"fp8": query, "bf16": value}
+        assert work.flops_by_format == want
+        assert work.launches == 1
 
 
 @pytest.mark.parametrize(
