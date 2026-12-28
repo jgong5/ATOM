@@ -24,7 +24,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from test_backend_step_roofline_v4 import _module
+from test_backend_step_roofline_v4 import _module, machine
 from test_run_modules_kimi_k3 import CONFIG
 
 from compass.cost.spec import MachineSpec
@@ -165,6 +165,9 @@ def test_the_k3_mla_draft_at_tp8_classifies_every_module(built):
         ("norm", (512,), "bf16", 1): 2,
         ("rotary", (64,), "bf16", 1): 2,
     }
+    # Whose launch stores the latent, 512 + 64 values a row at fp8.
+    writes = [m.write for m in built if m.kind == "rotary" and m.draft == CONTEXT]
+    assert writes == [(576, 576)] * 2
     # The block of 7: each layer as the target's MLA layer runs, 8 heads a
     # rank padded to the decode kernel's 16, over the fp8 cache; its output
     # and down projections all-reduced over TP8; the final norm; the
@@ -232,6 +235,10 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
         assert _counted(modules, draft)["kv_write", (8, 2, 64), "fp8", 1] == 2
         write = _module(Work({}, rows * 2 * 2 * 64 * 3), spec)
         assert terms[f"{name} roofline.kv_write"] == pytest.approx(2 * write)
+        # K and then V clamped in bf16, a launch each, before the write.
+        assert _counted(modules, draft)["hc_mix", (256, 256), "bf16", 1] == 2
+        clamps = _module(Work({}, rows * 2 * 2 * 64 * 4, launches=1), spec)
+        assert terms[f"{name} roofline.hc_mix"] == pytest.approx(2 * clamps)
     assert not [
         m.name for m in modules if m.kind == "rotary" and m.draft and any(m.write)
     ]
@@ -293,6 +300,21 @@ def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
             assert terms[f"draft_kv roofline.{kind}"] == pytest.approx(seconds)
 
 
+def test_the_k3_mla_draft_unfused_launches_its_latent_write_apart(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("ATOM_DSPARK_FUSED_CTX_KV", "0")
+    context = [m for m in _walked(tmp_path, DRAFT) if m.draft == CONTEXT]
+    spec = machine(1e18)  # bound by bytes
+    verify = BatchView((RequestShape(8, 4096, True),), produces_output=True)
+    terms = StepRooflineBackend(spec, context).price(verify).terms
+
+    # Each layer's 512 + 64 values a row read in bf16 and stored in fp8.
+    [write] = [t.seconds for t in terms if t.name.endswith("kv_write")]
+    assert write == pytest.approx(2 * _module(Work({}, 8 * 576 * 3), spec))
+    assert not any(m.write[0] for m in context)
+
+
 def test_a_k3_verify_step_prices_the_kv_pass_by_hand_and_the_block_apart(built):
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     verify = BatchView((RequestShape(8, 4096, True),), produces_output=True)
@@ -309,7 +331,9 @@ def test_a_k3_verify_step_prices_the_kv_pass_by_hand_and_the_block_apart(built):
                 "draft_kv roofline.gemm": _module(gemm(8, 7168, 14336), spec)
                 + 2 * _module(gemm(8, 2112, 7168), spec),
                 "draft_kv roofline.norm": passes(7168, 512, 512),
-                "draft_kv roofline.rotary": passes(64, 64),
+                # Its latent of 512 + 64, in the rotation's launch, at fp8.
+                "draft_kv roofline.rotary": 2
+                * _module(Work({}, 8 * (64 * 4 + 512 + 64)), spec),
             }
         )
     )

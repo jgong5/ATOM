@@ -299,6 +299,12 @@ def test_a_gqa_draft_multiplies_in_fp8_where_atom_casts_q_to_its_pool(
     assert _built(tmp_path, READS, GQA, gfx) == [act, "bf16"]
 
 
+@pytest.mark.parametrize("gfx", ["gfx950", "gfx942", "gfx1250"])
+def test_the_m3_draft_multiplies_in_fp8_over_an_fp8_cache_on_every_arch(gfx, tmp_path):
+    script = READS.split("from atom.model_ops")[0] + "print(json.dumps(found))"
+    assert _built(tmp_path, script, DRAFT, gfx) == ["fp8", "fp8"]
+
+
 def _counted(modules):
     return collections.Counter(
         (draft, kind, tuple(dims), fmt, ranks)
