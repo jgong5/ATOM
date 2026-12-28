@@ -10,7 +10,8 @@ once memory-bound and once compute-bound. MiniMax-M3's config at TP4 under
 its DSpark draft of 7 builds on the meta device with the draft, every module
 classified; a verify step prices the draft's block apart and its KV pass over
 the target's rows in the target's time; a P/D producer keeps that pass alone,
-and a pipeline stage but the last builds no drafter. A GQA draft's attention
+and a pipeline stage but the last builds no drafter. An MXFP8 draft's KV pass
+is one GEMM and one cache write over its layers. A GQA draft's attention
 multiplies in fp8 where ATOM casts Q to an fp8 pool. The build owns its
 process because the driverless declarations are process-global.
 """
@@ -25,9 +26,10 @@ import sys
 
 import pytest
 from test_backend_step_roofline_v4 import BOUND, _module, view
+from test_run_modules_refused_modes import MXFP8
 
 from compass.cost.spec import MachineSpec
-from compass.cost.work import Work, allgather, gemm
+from compass.cost.work import Work, allgather, elementwise, gemm
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import (
     CONTEXT,
@@ -297,11 +299,42 @@ def test_a_gqa_draft_multiplies_in_fp8_where_atom_casts_q_to_its_pool(
     assert _built(tmp_path, READS, GQA, gfx) == [act, "bf16"]
 
 
+@pytest.mark.parametrize("gfx", ["gfx950", "gfx942", "gfx1250"])
+def test_the_m3_draft_multiplies_in_fp8_over_an_fp8_cache_on_every_arch(gfx, tmp_path):
+    script = READS.split("from atom.model_ops")[0] + "print(json.dumps(found))"
+    assert _built(tmp_path, script, DRAFT, gfx) == ["fp8", "fp8"]
+
+
 def _counted(modules):
     return collections.Counter(
         (draft, kind, tuple(dims), fmt, ranks)
         for _, draft, kind, dims, fmt, ranks in modules
     )
+
+
+def test_an_mxfp8_m31_draft_writes_every_layers_k_and_v_in_one_launch(tmp_path):
+    fp8 = {**DRAFT, "quantization_config": MXFP8}
+    built = _built(tmp_path, BUILD, fp8, str(MI355X))
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    context = {k: n for k, n in _counted(built["modules"]).items() if k[0] == CONTEXT}
+
+    # Past `fc` and its norm, one GEMM over two layers' K and V rows, 256 a
+    # layer, and one launch that norms, rotates and writes them.
+    assert context == {
+        (CONTEXT, "gemm", (1536, 12288), "bf16", 1): 1,
+        (CONTEXT, "norm", (6144,), "bf16", 1): 1,
+        (CONTEXT, "gemm", (512, 6144), "fp8", 1): 1,
+        (CONTEXT, "rotary", (128,), "bf16", 1): 1,
+    }
+    target, _ = built["priced"]["prefill"]
+    kv = gemm(4096, 512, 6144, a="fp8", b="fp8")
+    write = Work({}, elementwise(4096 * 128).bytes + 4096 * 512 * 3)
+    assert target["draft_kv roofline.gemm"] == pytest.approx(
+        _module(gemm(4096, 1536, 12288), spec) + _module(kv, spec)
+    )
+    assert target["draft_kv roofline.rotary"] == pytest.approx(_module(write, spec))
+    # The block still runs each layer's whole projection, in fp8.
+    assert _counted(built["modules"])[7, "gemm", (2304, 6144), "fp8", 1] == 2
 
 
 def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):

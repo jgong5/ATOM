@@ -47,6 +47,7 @@ from sglang.srt.model_executor.model_runner_components.layer_setup import (
     ModelLayerInfo,
 )
 from sglang.srt.model_executor.model_runner_components.load_model_utils import (
+    load_kv_cache_scales,
     reserve_rope_cache_for_long_sequences,
     resolve_sliding_window_size,
 )
@@ -59,6 +60,7 @@ from sglang.srt.runtime_context import (
     attention_backends,
     get_disagg,
     get_exec,
+    get_model,
     get_parallel,
     get_schedule,
 )
@@ -366,6 +368,9 @@ class Runner(model_runner.ModelRunner):
             self.model = _initialize_model(config, LoadConfig(), quant)
             # As SGLang's own load ends: the table grown past the context.
             reserve_rope_cache_for_long_sequences(self.model, config)
+        # `--quantization-param-path`'s, which an fp8 KV write is priced with.
+        kv = get_model().kv_cache_dtype
+        load_kv_cache_scales(model=self.model, kv_cache_dtype=kv, device="meta")
         self.loader = None
         self.sliding_window_size = resolve_sliding_window_size(self.model, config)
         self.dtype = config.dtype

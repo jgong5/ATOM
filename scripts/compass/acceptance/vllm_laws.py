@@ -209,8 +209,13 @@ def simulated(run: Path, laws: Path) -> list[dict]:
     host = json.loads((laws / "host.json").read_text())["laws"]
     price = StepLinearBackend(law).price
     rows = [line.split() for line in (run / "step_table.txt").open()]
-    rows = [r for r in rows if r[0] == "engine" and r[3] == "TAR"]
-    moves = [(float(r[1]), float(r[2])) for r in rows]
+    moves, since = [], None
+    for lp, now, to, event, *_ in rows:
+        if lp == "engine" and event in ("ARRIVAL", "TAR"):
+            since = since or now  # an arrival cuts an advance into two rows
+            if event == "TAR":
+                moves.append((float(since), float(to)))
+                since = None
     logged = re.findall(r"compass step batch: (.*)", (run / "server.log").read_text())
     found, at, post = defaultdict(dict), 0, 0.0
     launched = ended = handed = float("-inf")

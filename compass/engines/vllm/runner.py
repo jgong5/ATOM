@@ -43,6 +43,7 @@ from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
+from compass import engines
 from compass.core import runfile
 from compass.cost.artifacts import Kind, machine_platform
 from compass.cost.deployment import Deployment
@@ -101,12 +102,10 @@ def refuse_unsimulated(vllm_config, run) -> None:
     # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
     # The laws' keys state these variables.
-    if not priced and (switched := memory.environment(memory.STEP_IDLE_ENV)):
-        raise ValueError(
-            f"{', '.join(switched)}: set off vLLM's default, which may change the "
-            "kernels a step runs or its time, and the vLLM worker prices vLLM's "
-            "default alone; start vLLM without it"
-        )
+    if not priced:
+        moved = dict.fromkeys(memory.environment(memory.STEP_IDLE_ENV))
+        moved |= engines.environment(memory.IMAGE_ENV)
+        engines.refuse_environment("vLLM", moved)
 
 
 def refuse_unfitted(run, vllm_config, widths, model) -> None:

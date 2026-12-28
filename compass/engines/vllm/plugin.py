@@ -448,7 +448,10 @@ def tells(worker) -> None:
                 rt.fail(record.exc_info[1])
         return True
 
-    logging.getLogger("vllm.v1.executor.multiproc_executor").addFilter(tell)
+    logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
+    # A filter sees no record its logger's level drops, as VLLM_LOGGING_LEVEL=CRITICAL does.
+    logger.setLevel(min(logger.getEffectiveLevel(), logging.ERROR))
+    logger.addFilter(tell)
 
 
 class _CoordinatorZmq:
@@ -534,17 +537,14 @@ def _engine(run: dict, lp: LpId) -> None:
     relayed = threading.Event()
     inputs = EngineCoreProc.process_input_sockets
     outputs = EngineCoreProc.process_output_sockets
-    handle = EngineCoreProc._handle_client_request
     busy_loop = EngineCoreProc.run_busy_loop
-    # vLLM's loop takes one and does nothing with it.
-    WAKEUP = core.EngineCoreRequestType.WAKEUP
 
     def process_input_sockets(self, input_addresses, *args):
         r = self.engine_index
         clock.name_endpoints(r, input_addresses[0], "", self.addresses.outputs[0])
         relay = clock.relay_queue(self.vllm_config.parallel_config)
         relay.__class__, relay.out = _Relay, relay.wsock.ch
-        relay.to_loop = lambda item: self.input_queue.put((WAKEUP, item))
+        relay.inputs = self.input_queue
         if self.addresses.coordinator_output is not None:
             relay.stats = clock.channel_of(rt, f"stats#dp{r}")
             rt.endpoints[self.addresses.coordinator_output] = f"stats#dp{r}"
@@ -559,16 +559,12 @@ def _engine(run: dict, lp: LpId) -> None:
         relayed.wait()  # the output thread reads the relay, not the queue it replaced
         return outputs(self, *args)
 
-    def _handle_client_request(self, request_type, request):
-        if request_type == WAKEUP and request is not None:
-            return self.output_queue.put(request)
-        return handle(self, request_type, request)
-
     @_gives_reason(rt)
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
         if price and self.request_block_hasher:
             self.input_queue.hash_s = functools.partial(loop._price, price)
+            self.aborts_queue = _AbortsQueue(self.input_queue)
         transfers = None
         if kv.side(run):
             transfers = kv.Transfers(
@@ -581,7 +577,6 @@ def _engine(run: dict, lp: LpId) -> None:
 
     EngineCoreProc.process_input_sockets = process_input_sockets
     EngineCoreProc.process_output_sockets = process_output_sockets
-    EngineCoreProc._handle_client_request = _handle_client_request
     EngineCoreProc.run_busy_loop = run_busy_loop
     setattr(EngineCoreProc, START_RUN, _start_run)
 
@@ -745,16 +740,19 @@ class _Whole(Future):
 
 class _Relay(clock.RelayQueue):
     """An engine core's relay queue. The reply its input thread gives a request
-    it refuses in the run goes `to_loop`, the clock owner's: it leaves as the loop
-    next reads its input queue. Under a DP coordinator its request counts, the items
-    it puts for client -1, go on its ``stats#dp<r>`` channel, through its socket to
-    the coordinator, and all else on its output channel."""
+    it refuses in the run is an `LPRuntime.offer`, and leaves once that thread has
+    hashed the prompts before it in `inputs`. Under a DP coordinator its request
+    counts, the items it puts for client -1, go on its ``stats#dp<r>`` channel,
+    through its socket to the coordinator, and all else on its output channel."""
 
-    def put(self, item) -> None:
-        if self.rt.in_run and threading.current_thread() is not self.rt.owner:
-            return self.to_loop(item)
+    def put(self, item, after: float = -math.inf) -> None:
+        rt = self.rt
+        if rt.in_run and threading.current_thread() is not rt.owner:
+            return rt.offer(functools.partial(self.put, item, self.inputs.hashed))
         ch = self.stats if isinstance(item, tuple) and item[0] == -1 else self.out
-        stamp = self.rt.stamp_send(ch) if self.rt.in_run else (None, None)
+        stamp = (None, None)
+        if rt.in_run:
+            stamp = rt.stamp_send(ch, max(rt.now, after) + rt.table.lookahead(ch))
         self.q.put((ch, stamp, item))
 
     put_nowait = put
@@ -806,6 +804,24 @@ class _IdleQueue(queue.Queue):
         while block and rt.in_run and self.empty() and not clock.idle(self._due):
             pass
         return super().get(block, timeout)
+
+
+class _AbortsQueue(queue.Queue):
+    """The aborts an engine core's running step takes. Its input thread puts one
+    here only once it has hashed the prompts before it in `inputs`; until then it is
+    `held`, apart from the queue, which vLLM's idle loop clears."""
+
+    def __init__(self, inputs: _IdleQueue) -> None:
+        super().__init__()
+        self.inputs, self.held = inputs, collections.deque()
+
+    def put(self, item, block=True, timeout=None):
+        self.held.append((self.inputs.hashed, item))
+
+    def empty(self) -> bool:
+        while self.held and self.held[0][0] <= clock.installed().now:
+            super().put(self.held.popleft()[1])
+        return super().empty()
 
 
 def platform() -> str | None:
