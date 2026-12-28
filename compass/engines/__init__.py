@@ -81,7 +81,7 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
 FAMILIES = "HIP|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
 #: What both engines' own starts set of them.
 HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
-#: Those that move neither, by why; a `*` ends the name of a whole family.
+#: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
 IDLE_ENV = """
     # The chips AITER builds for, and the cards a process takes.
     GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL

@@ -1126,6 +1126,8 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
         "HIP_PATH": "/opt/rocm",
         "HIP_VISIBLE_DEVICES": "0",
         "AMD_LOG_LEVEL": "0",
+        # Of no family: `GPU` ends at its underscore.
+        "GPUS": "0",
     }.items():
         monkeypatch.setenv(*allowed)
     _publish(registered)
