@@ -9,10 +9,10 @@ runtime of the API server (``frontend``), as ``vllm serve`` dispatches, of
 each engine core (``engine``, or ``engine-dp<r>`` per DP rank), as the engine
 core is constructed, and of the DP coordinator (``coordinator``), whose process
 runs `_coordinator`, each before its loop starts, and wires each process's
-sockets to its channels. A TP worker's process holds no runtime: its engine
-core charges the step (`_charge`), and only an error of its own joins it to the
-clock (`tells`). The API server's startup is answered outside the run; as it
-starts serving (`entry.serve_http`), each engine core
+sockets to its channels. A TP worker's process holds no runtime but to tell an
+error of its own (`tells`): its engine core charges the step (`_charge`). The API
+server's startup is answered outside the run; as it starts serving
+(`entry.serve_http`), each engine core
 starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it. On a prefill-decode run each
 server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
@@ -34,6 +34,7 @@ import contextlib
 import dataclasses
 import functools
 import json
+import logging
 import math
 import multiprocessing
 import os
@@ -405,53 +406,51 @@ def _coordinator(**kwargs) -> None:
     from vllm.v1.engine import coordinator
 
     coordinator.zmq = _CoordinatorZmq(coordinator.zmq, rt)
-    with _gives_reason():
+    with _gives_reason(rt):
         coordinator.DPCoordinatorProc.run_coordinator(**kwargs)
 
 
 @contextlib.contextmanager
-def _gives_reason(runtime=clock.installed):
-    """An error out of a process's loop told to the clock, by the runtime `runtime`
-    gives, before it leaves: vLLM then stops the server, and with it this process."""
+def _gives_reason(rt: clock.LPRuntime | None = None):
+    """An error out of a process's loop told to the clock, by `rt` or else the runtime
+    installed, before it leaves: vLLM then stops the server, and with it this process.
+    """
     try:
         yield
     except Exception as error:
-        # The error leaves whether or not the clock is there to take it.
-        with contextlib.suppress(Exception):
-            if rt := runtime():
-                rt.fail(error)
+        if rt := rt or clock.installed():
+            rt.fail(error)
         raise
 
 
-def _failed_start(rt: clock.LPRuntime, record) -> bool:
-    """A log filter that tells the clock an engine core's error before its loop: vLLM
-    builds the engine core in the call that loads this plugin, so nothing wraps that."""
-    if record.msg == "EngineCore failed to start.":
-        rt.fail(record.exc_info[1])
-    return True
+def _tells_logged(module: str, runtime) -> None:
+    """Tell the clock, by the runtime `runtime` gives, the error vLLM's `module` logs of
+    an engine core before its loop, which no hook can wrap, or of a TP rank, which it
+    then drops unless the rank is the output's."""
+
+    def tell(record) -> bool:
+        with contextlib.suppress(Exception):  # vLLM goes on where the clock is gone
+            if record.exc_info and record.msg.startswith(
+                ("EngineCore failed to start", "WorkerProc")
+            ):
+                runtime().fail(record.exc_info[1])
+        return True
+
+    logging.getLogger(module).addFilter(tell)
 
 
-def tells(method):
-    """A worker's `method`, its error told to the clock: vLLM drops a step's error of
-    any TP rank but the output rank's, and the text of any rank's as it starts."""
+def tells(worker) -> None:
+    """Have the error of a TP `worker`'s process, which holds no clock, told by a
+    member of its engine core's LP, named by its TP rank."""
 
-    @functools.wraps(method)
-    def telling(self, *args, **kwargs):
-        with _gives_reason(lambda: clock.installed() or _worker(self)):
-            return method(self, *args, **kwargs)
+    def runtime() -> clock.LPRuntime:
+        run, parallel = runfile.spec(), worker.vllm_config.parallel_config
+        lp = LpId(engines(run, kv.side(run))[parallel.data_parallel_index])
+        # The clock answers a bind: one that hangs must not keep the error from the log.
+        setdefaulttimeout(10)
+        return compass.engines.runtime(lp, run, f"TP rank {worker.rank}")
 
-    return telling
-
-
-def _worker(worker) -> clock.LPRuntime:
-    """The runtime of a TP `worker`'s process, which held no clock, for its error
-    alone: a member of its engine core's LP, named by its TP rank."""
-    run = runfile.spec()
-    dp = worker.vllm_config.parallel_config.data_parallel_index
-    # The clock answers a bind: one that hangs must not keep the error from the log.
-    setdefaulttimeout(10)
-    lp = LpId(engines(run, kv.side(run))[dp])
-    return compass.engines.runtime(lp, run, f"TP rank {worker.rank}")
+    _tells_logged("vllm.v1.executor.multiproc_executor", runtime)
 
 
 class _CoordinatorZmq:
@@ -532,7 +531,7 @@ def _engine(run: dict, lp: LpId) -> None:
 
     price = ((run.get("host") or {}).get("tokenizer") or {}).get("block_hash")
     EngineCoreProc = core.EngineCoreProc
-    core.logger.addFilter(functools.partial(_failed_start, rt))
+    _tells_logged("vllm.v1.engine.core", lambda: rt)
     if kv.side(run):
         core.time = _CoreTime(core.time)
     relayed = threading.Event()
@@ -568,7 +567,7 @@ def _engine(run: dict, lp: LpId) -> None:
             return self.output_queue.put(request)
         return handle(self, request_type, request)
 
-    @_gives_reason()
+    @_gives_reason(rt)
     def run_busy_loop(self):
         self.input_queue.__class__ = _IdleQueue
         if price and self.request_block_hasher:

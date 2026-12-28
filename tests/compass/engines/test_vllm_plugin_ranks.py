@@ -193,8 +193,6 @@ def test_an_engine_core_starts_its_run_once_the_server_starts_serving(monkeypatc
 def joined(monkeypatch):
     """A DP2 run and another process's connection to its clock, with vLLM a stand-in."""
     engine, uniproc = mock.Mock(), mock.Mock(UniProcExecutor=object)
-    engine.core.logger = logging.getLogger("core")
-    monkeypatch.setattr(engine.core.logger, "filters", [])
     monkeypatch.setitem(sys.modules, "vllm.v1.engine", engine)
     monkeypatch.setitem(sys.modules, "vllm.v1.executor.uniproc_executor", uniproc)
     run = {"engine": "vllm", "data_parallel_size": 2}
@@ -240,8 +238,8 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
     joined, monkeypatch, who
 ):
     """A TP worker's, an engine core's as it is built, and the API server's."""
-    engine, run, other = joined
-    fails = mock.Mock(side_effect=ValueError("no price"), __name__="fails")
+    _, run, other = joined
+    fails = mock.Mock(side_effect=ValueError("no price"))
     if who == "frontend":
         cli = mock.Mock()
         cli.serve.ServeSubcommand.cmd = fails
@@ -253,17 +251,20 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
         plugin._serve(run)
         with pytest.raises(ValueError, match="no price"):
             cli.serve.ServeSubcommand.cmd(mock.Mock(disable_log_stats=0, numa_bind=0))
-    elif who == "engine-dp1":
-        plugin._engine(run, LpId(who))
+    else:
+        if who == "engine-dp1":
+            plugin._engine(run, LpId(who))
+            module, record = "engine.core", "EngineCore failed to start."
+        else:
+            parallel = SimpleNamespace(data_parallel_index=1)
+            config = SimpleNamespace(parallel_config=parallel)
+            plugin.tells(SimpleNamespace(rank=1, vllm_config=config))
+            module = "executor.multiproc_executor"
+            record = "WorkerProc hit an exception."
         try:
             fails()
-        except ValueError:  # as vLLM's `run_engine_core` does
-            engine.core.logger.exception("EngineCore failed to start.")
-    else:
-        parallel = SimpleNamespace(data_parallel_index=1)
-        config = SimpleNamespace(parallel_config=parallel)
-        with pytest.raises(ValueError, match="no price"):
-            plugin.tells(fails)(SimpleNamespace(rank=1, vllm_config=config))
+        except ValueError:  # as vLLM's `run_engine_core` and `_execute_worker_rpc` do
+            logging.getLogger(f"vllm.v1.{module}").exception(record)
     clock.installed().conn.close()  # as its process ends
     other.send((NER, math.inf, [], math.inf))
     with pytest.raises(ClockAbort, match=f"^{who} ended the run: ValueError: no price"):

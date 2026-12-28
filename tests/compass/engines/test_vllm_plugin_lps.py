@@ -12,7 +12,6 @@ replaced, by signature.
 """
 
 import importlib.util
-import logging
 import queue
 import sys
 import threading
@@ -73,7 +72,6 @@ def vllm(monkeypatch):
             EngineCoreProc=EngineCoreProc,
             EngineCoreRequestType=NS(WAKEUP="wakeup"),
             EngineZmqAddresses=NS,
-            logger=logging.getLogger("core"),
         )
         stand_ins = {
             "vllm.v1.engine": NS(coordinator=coordinator, core=core),
@@ -87,7 +85,6 @@ def vllm(monkeypatch):
     monkeypatch.setattr(coordinator, "zmq", coordinator.zmq)
     engine_core = type("EngineCoreProc", (core.EngineCoreProc,), {})
     monkeypatch.setattr(core, "EngineCoreProc", engine_core)
-    monkeypatch.setattr(core.logger, "filters", [])
     run = {
         "engine": "vllm",
         "data_parallel_size": 2,
