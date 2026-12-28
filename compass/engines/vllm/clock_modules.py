@@ -128,7 +128,6 @@ CLOCK_MODULES: dict[str, tuple[str, ...]] = {
             "vllm.v1.engine.llm_engine",
             "vllm.v1.executor.abstract",
             "vllm.v1.executor.cuda_checkpoint_executor",
-            "vllm.v1.executor.multiproc_executor",
             "vllm.v1.executor.ray_utils",
             "vllm.v1.fault_tolerance.engine_core_sentinel",
             "vllm.v1.hisparse.runtime",
@@ -208,9 +207,10 @@ _ALIAS = (
     "call, which the scan cannot tell from one taken once"
 )
 _SHUTDOWN = (
-    "the wall-time grace a shutdown gives a child process to exit, which "
-    "comes after the run's +inf grant, where the run's clock times no wait"
+    "the wall-time grace a shutdown gives a child process to exit, which comes before "
+    "the run starts or after its +inf grant, where the run's clock times no wait"
 )
+_RPC = "the wall-time limit on a TP worker's answer, whose process holds no clock"
 _TIERING = (
     "a tiered KV offload's job, which only vLLM's OffloadingConnector makes; a "
     "simulated run refuses it, from --kv-transfer-config or --kv-offloading-size "
@@ -242,6 +242,10 @@ _KEPT_REAL = (
     ("vllm/v1/kv_offload/tiering/base.py", "TransferJob", "time.monotonic", _TIERING, 1),
     ("vllm/v1/kv_offload/tiering/p2p/manager.py", "_UnboundStoreBatch", "time.monotonic",
      _TIERING, 1),
+    ("vllm/v1/executor/multiproc_executor.py", "collective_rpc", "time.monotonic", _RPC, 1),
+    ("vllm/v1/executor/multiproc_executor.py", "get_response", "time.monotonic", _RPC, 1),
+    ("vllm/v1/executor/multiproc_executor.py", "wait_for_termination", "time.time",
+     _SHUTDOWN, 2),
     ("vllm/v1/utils.py", "shutdown", "time.monotonic", _SHUTDOWN, 2),
     ("vllm/v1/utils.py", "_shutdown_subprocesses", "time.monotonic", _SHUTDOWN, 2),
 )

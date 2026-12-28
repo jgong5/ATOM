@@ -14,20 +14,22 @@ import math
 import queue
 import sys
 import threading
+import time
 from concurrent.futures import Future
 from socket import setdefaulttimeout
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 import pytest
 import zmq
 
 import compass.engines
-from compass.core import runfile
+from compass.core import hooks, runfile
 from compass.core import runtime as clock
 from compass.core.clock import NER, ClockAbort, ClockAuthority, LpId
 from compass.core.clock_transport import connect, serve
 from compass.engines.vllm import plugin
+from compass.engines.vllm.clock_modules import CLOCK_MODULES
 
 if importlib.util.find_spec("vllm"):  # before a test's stand-ins
     from vllm.v1.executor.multiproc_executor import WorkerProc
@@ -255,7 +257,8 @@ def test_an_error_out_of_a_loop_ends_the_run_with_its_text(joined, error, reason
 def test_an_error_outside_the_loops_ends_the_run_with_its_text(
     joined, monkeypatch, who
 ):
-    """A TP rank's, whose step's output is another rank's, and the API server's."""
+    """A TP rank's, whose step's output is another rank's, where vLLM logs only
+    CRITICAL records, and the API server's."""
     _, run, other = joined
     fails = mock.Mock(side_effect=ValueError("no price"))
     if who == "frontend":
@@ -272,6 +275,8 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
     else:
         logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
         monkeypatch.setattr(logger, "filters", [])  # put back after
+        level = logger.level
+        logger.setLevel(logging.CRITICAL)  # as VLLM_LOGGING_LEVEL=CRITICAL has it
         config = SimpleNamespace(parallel_config=SimpleNamespace(data_parallel_index=1))
         worker = SimpleNamespace(rank=1, vllm_config=config, execute_model=fails)
         plugin.tells(worker)
@@ -280,8 +285,25 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
             WorkerProc._execute_worker_rpc(rank, ("execute_model", (), {}, 0))
         finally:
             setdefaulttimeout(None)  # `tells` limits the whole process
+            logger.setLevel(level)
         rank.handle_output.assert_not_called()
+        assert clock.installed(), "vLLM logged no error, so none was told to the clock"
     clock.installed().conn.close()  # as its process ends
     other.send((NER, math.inf, [], math.inf))
     with pytest.raises(ClockAbort, match=f"^{who} ended the run: ValueError: no price"):
         other.recv()
+
+
+def test_a_rank_that_does_not_exit_is_given_vllms_grace_in_real_seconds(monkeypatch):
+    """`MultiprocExecutor` terminates its workers `time.time()` seconds after a
+    rank's load error. The run's clock has not started then, and stands still."""
+    name = "vllm.v1.executor.multiproc_executor"
+    monkeypatch.setenv(runfile.ENV, "run.json")
+    held = [f for f in sys.meta_path if not isinstance(f, hooks._PostImport)]
+    monkeypatch.setattr(sys, "meta_path", held)
+    module = ModuleType(name)
+    module.time = time
+    monkeypatch.setitem(sys.modules, name, module)
+    hooks.install({m: names for m, names in CLOCK_MODULES.items() if m == name})
+    monkeypatch.setattr(clock, "_installed", SimpleNamespace(read_clock=lambda: 0.0))
+    assert module.time.time() == pytest.approx(time.time(), abs=60)
