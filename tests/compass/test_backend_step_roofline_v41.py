@@ -495,10 +495,10 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
         "Attention at layers.0.attn",
         "DraftAttention at drafter.mtp.0.attn",
     ]
-    # Two mixes a block: the first decoder layer's and the decoder's on the
-    # window, the last layer's second on its last row.
-    assert counted[0, 0, "mhc", (4, 5120)] == 2 * 20
-    assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19 + 1
+    # Two mixes a block: the first decoder layer's first on every row, the rest of
+    # the decoder's on the window, the last layer's second on its last row.
+    assert counted[0, 0, "mhc", (4, 5120)] == 2 * 20 + 1
+    assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19
     assert counted[0, 1, "mhc", (4, 5120)] == 1
     # The last layer stores the KV of the window: its first mix, its Q and KV
     # projection, norms and rotation run there before it drops to its last row.

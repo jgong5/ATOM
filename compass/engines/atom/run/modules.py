@@ -226,7 +226,7 @@ module's, are left out of this lower bound.
 On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row past what stores that window's KV and its first mix, and the
-first decoder layer on that window but for its compression.
+first decoder layer on that window but for its first mix and its compression.
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -1159,14 +1159,15 @@ def _replay(tree):
 def _replayed(replay, layer: int, m: Module) -> int:
     """`Module.replay` for `m`, a module of `layer`: the decoder's window, the last
     layer's last row past what stores the window's KV (`WHOLE`), and every row
-    before the decoder and for the first decoder layer's compression."""
+    before the decoder and for the first decoder layer's first mix and
+    compression."""
     if replay is None:
         return 0
     start, last, window = replay
     if layer == last and not m.name.endswith(WHOLE):
         return 1
-    compresses = ".compressor" in m.name or m.kind == "index_keys"
-    return window if layer > start or layer == start and not compresses else 0
+    before = ".attn_hc" in m.name or ".compressor" in m.name or m.kind == "index_keys"
+    return window if layer > start or layer == start and not before else 0
 
 
 def _reduced_after(tree) -> dict[int, int]:
