@@ -496,7 +496,7 @@ against the bound, such as `p90 TTFT 7.200 s over 5 s`; a bound whose metric
 has no value is missed, and a point with no metrics has no mark. A coverage
 report keeps its mark beside its refusal. Compass recommends none: choose among
 the rows. The metrics, the mark and the frontier are
-[19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
+[19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
 beside its covered load, and a row on a side pair's laws each side's verdict and

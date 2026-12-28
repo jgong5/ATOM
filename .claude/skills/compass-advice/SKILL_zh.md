@@ -29,7 +29,7 @@
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
 3. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
 4. **按打印的报告**，不加自己的判断：每个点都带上它的 SLO 标记、评分状态和外推 step 占比。场景 1 不挑任何一个，由用户
-   选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
+   选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark)）。
    场景 2 和 3 的推荐就是用 step linear law 搜索时 cell 的最后一行，它写明找到的最佳配置
    （[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)）：给出它，说明其他部署是都被界排除了，
    还是有的仍 open。除了[从瓶颈提出候选](#从瓶颈提出候选)里仿真过的点（要注明来源），不另外加自己的选择。没有仿真点满足
@@ -215,7 +215,7 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
    留出空间。显存占比用 recipe 的值，用户同意才改。
 4. **安排仿真。** 告诉用户打算仿真哪些候选、为什么、每个还缺什么。把它们完整地写进一个单独空间文件的 `dimensions`，用新的
    OUT，其余都和搜索一致。然后按[两种后端](#两种后端)的顺序做。每个 PP 宽度、每种分层都是另一个 key，它的显存读数和校准要用
-   GPU，用户同意后才启动（第 3 步）。
+   GPU，用户同意后才启动（第 3 步）。只改实例数的候选不用，所以先仿真它们。
 5. **对比，再从新的最佳点重复**：看实际用到的每 GPU 吞吐，旁边列出按整机算的吞吐，因为空出一张卡的布局按整机算可能没有提升。
    某个 stage 明显比其他的忙时，用 `VLLM_PP_LAYER_PARTITION` 把层挪走。每个相邻配置都被排除或仿真过后，停止。
    如果这个点不满足 SLO，而且每个相邻配置都被排除，说明只走一步不够：在用卡更多的相邻配置里，先挑 `at best` 仍不满足的

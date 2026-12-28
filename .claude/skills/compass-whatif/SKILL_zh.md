@@ -187,7 +187,7 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 
 | 情况 | 怎么做 |
 |---|---|
-| "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if。P/D 部署已有仿真时，先看是什么限制了它：`python -m compass.tools.report.bottleneck OUT` 会给出每个部分，以及能检验它的开关（有的部分没有开关）。它说"接着仿真"的相邻 xPyD 只是候选：先仿真，再考虑真跑 |
+| "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if。P/D 部署已有仿真时，先看是什么限制了它：`python -m compass.tools.report.bottleneck OUT` 会给出每个部分，以及能检验它的开关（有的部分没有开关）。它没有判为 `ruled out` 的相邻 xPyD 只是候选：先仿真，再考虑真跑 |
 | `--check` 对一个用户没打算改的变量报 `stale (env.X)` | 某个键控变量和 law 的录制值不同，常见的是 `AITER_LOG_LEVEL`。改成录制时的值，否则这个改动就算 calibration |
 | 对 `--cudagraph-mode`（或其他 unpriced 设置）做 what-if，没有变化 | 正常：law 计的是录制时跑的 kernel。不在新值下校准，Compass 给不出答案 |
 | 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。可以提议最接近的、能仿真的设置，并标明它是另一个设置 |
