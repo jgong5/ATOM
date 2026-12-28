@@ -519,6 +519,7 @@ from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.layers.quantization import fp8_utils
 from sglang.srt.server_args import prepare_server_args
 from compass.engines.sglang import runner
 def build(config, load, quant):
@@ -529,15 +530,18 @@ for flags in sys.argv[2:]:
     try:
         args.resolve_once()
         config = ModelConfig.from_server_args(args)
+        gemm = fp8_utils.Fp8GemmRunnerBackend(args.fp8_gemm_runner_backend)
+        fp8_utils.FP8_GEMM_RUNNER_BACKEND = gemm
         runner.Runner.load_model(mock.Mock(model_config=config))
-    except (NotImplementedError, ValueError) as e:
+    except (RuntimeError, ValueError) as e:
         print("start", e)
 """
 ON_ROCM = " quantization is currently not supported in ROCm."
+NO_W8A8 = "Current platform does not support w8a8"
 
 
 @pytest.mark.parametrize(
-    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4", "compressed_mxfp8", "aiter"),
     [
         (
             "mi355x-node1",
@@ -545,17 +549,29 @@ ON_ROCM = " quantization is currently not supported in ROCm."
             "Cannot find the config file for modelopt_fp8",
             "UnquantizedLinearMethod",
             "QuarkLinearMethod",
+            NO_W8A8,
+            "Fp8LinearMethod",
         ),
         (
             "mi308x-node1",
             "modelopt_fp8" + ON_ROCM,
             "Unknown quantization method: mxfp4.",
             "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            NO_W8A8,
+            "Fp8LinearMethod",
+        ),
+        (
+            "mi455-b0",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            "CompressedTensorsLinearMethod",
+            "AITER backend requested via --fp8-gemm-backend=aiter, but AITER is not",
         ),
     ],
 )
 def test_a_quantization_starts_or_is_refused_by_name(
-    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4, compressed_mxfp8, aiter
 ):
     pytest.importorskip("sglang")
     config = json.loads(
@@ -565,6 +581,7 @@ def test_a_quantization_starts_or_is_refused_by_name(
         method: {"quant_method": method, "activation_scheme": "dynamic"}
         for method in ("fp8", "mxfp8")
     }
+    quants["blocks"] = quants["fp8"] | {"weight_block_size": [128, 128]}
     fp8 = {"num_bits": 8, "type": "float", "symmetric": True}
     for scheme, weights, inputs in (
         ("float", {"strategy": "tensor"}, {"strategy": "token"}),
@@ -591,7 +608,8 @@ def test_a_quantization_starts_or_is_refused_by_name(
         f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/compressed_float": "CompressedTensorsLinearMethod",
-        f"--model-path {tmp_path}/compressed_mxfp8": "Current platform does not support w8a8",
+        f"--model-path {tmp_path}/compressed_mxfp8": compressed_mxfp8,
+        f"--model-path {tmp_path}/blocks --fp8-gemm-backend aiter": aiter,
         "--quantization mxfp4": mxfp4,
         "--quantization quark_mxfp4": quark_mxfp4,
     }

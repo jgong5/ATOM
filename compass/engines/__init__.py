@@ -317,9 +317,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             if parent is not None
             else []
         )
-        return (
-            Module(name, "act", (down[0].weight.shape[1],)) if len(down) == 1 else None
-        )
+        # A packed linear holds no `weight`.
+        weight = getattr(down[0], "weight", None) if len(down) == 1 else None
+        return None if weight is None else Module(name, "act", (weight.shape[1],))
     if _is(module, *types.silent):
         return NOTHING
     # A weight beside its own linears is a product no branch reads; one a wrapper or an
