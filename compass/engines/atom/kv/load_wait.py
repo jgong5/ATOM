@@ -29,7 +29,8 @@ decisions, ATOM's own `prestart_tier_loads`, `load_wait_tradeoff` and
   `LoadExecutor` rings at each load job's end; the engine's doorbell sets its
   KV progress event and counts the ring, as the doorbell channel's listener
   does for a worker's ring. No worker rings, so the engine serves no doorbell
-  channel (`progress_doorbell.serve`).
+  channel (`progress_doorbell.serve`). A load that ends during a forward
+  rings when the next step looks, before it reads the doorbell.
 - **The hold** is an idle point of the step loop, `LPRuntime.next_event`, to
   the earliest of its bound, the next load a lane holds
   (`StoreShell.next_load_end`) and an arrival; there the loads due land and
@@ -315,9 +316,12 @@ def _clocked_load_wait():
 
         def _fetch_fresh_answer(self) -> None:
             """ATOM's: an unread doorbell fetches one answer requested after it.
-            The simulated worker answers at once, so the round trip ATOM waits for
-            between two polls takes no time; an aggregation left unanswered
-            leaves the ring for the next step."""
+            The loads due land first: ATOM's worker rings at a load's end, a
+            forward's span included, where the Store, run on the step loop, has
+            not looked yet. The simulated worker answers at once, so the round
+            trip ATOM waits for between two polls takes no time; an aggregation
+            left unanswered leaves the ring for the next step."""
+            self._store.land_due()
             if not self._unread_doorbell() or self.state.tick_s <= 0.0:
                 return
             rung_at = self._take_doorbell()

@@ -434,6 +434,25 @@ def test_hold_off_spends_no_time_and_a_landed_load_is_admitted_by_the_next_step(
     assert (stats.waits, stats.skipped, stats.fresh) == (0, 0, 1)
 
 
+def test_a_load_that_ends_during_a_forward_joins_the_next_step(
+    engine_core, monkeypatch, seq_factory, rt  # noqa: F811
+):
+    """The hold times out at its bound, 0.05, and a DP dummy runs from there
+    to 0.08; the load ends at 0.06, inside it, where nothing looks. ATOM's
+    worker rings at that end, so the next step lands it before it reads the
+    doorbell and prefills it at 0.08."""
+    sched, _, (seq,) = _fire(monkeypatch, seq_factory)
+    engine, sim, hook = _engine(engine_core, sched, rt, tick_s=0.05, delay=0.06)
+
+    _step(engine_core, engine)
+    assert rt.asked == [(0.0, 0.05)] and hook.state.timed_out == 1
+    engine.runner_mgr.call_func("dummy_execution", wait_out=True)
+    assert sim.ends == {seq.id: 0.06}  # due, not landed: no poll since
+    _step(engine_core, engine)
+    assert sim.forwards == [(pytest.approx(0.08), [seq.id])]
+    assert hook.state.fresh == 1
+
+
 def test_without_the_hook_the_ring_does_nothing_and_the_load_prefills_a_step_later(
     engine_core, monkeypatch, seq_factory, rt  # noqa: F811
 ):
