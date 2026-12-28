@@ -16,7 +16,6 @@ absent.
 """
 
 import contextlib
-import copy
 import dataclasses
 import importlib.util
 import json
@@ -39,6 +38,7 @@ from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.core.clock.authority import ClockAbort
 from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec.machine import MachineSpec
@@ -488,26 +488,19 @@ def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
     assert capacity == {"mi455-b0": member["capacity_bytes"]}
 
 
-def test_a_server_on_mi455_b0_serves_a_request_from_its_assumed_readings(tmp_path):
+def test_a_server_on_mi455_b0_starts_from_its_assumed_readings(tmp_path):
     pytest.importorskip("sglang")
     held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
-    machine = copy.deepcopy(MI455)
-    # Triton multiplies in fp32 there, at a rate the machine file does not state.
-    compute = machine["device"]["compute"]
-    compute["fp32_flops"] = compute["bf16_flops"] / 2
-    compute["derate"]["fp32"] = compute["derate"]["bf16"]
-    origins = machine["provenance"]["origins"]
-    for key in ("fp32_flops", "derate.fp32"):
-        origins[f"device.compute.{key}"] = {"origin": "assumed"}
-    stated = {"on_refusal": "abort", "memory_readings": [held], "machine": machine}
+    stated = {"on_refusal": "abort", "memory_readings": [held]}
     _run_file(tmp_path, "mi455-b0", **stated)
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
     flags = ["--attention-backend", "triton"]
-    [(reason, _)] = answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
+    # Triton multiplies in fp32 there, at a rate no machine file can state.
+    with pytest.raises(ClockAbort, match="device.compute.fp32_flops"):
+        answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
     log = (tmp_path / "log").read_text()
-    assert reason == "length"
-    assert "max_total_num_tokens=2400094," in log
+    assert "max_total_num_tokens=2843526," in log
     assert re.search(r"load residue +95\.3 +declared", log)
     note = r"\* load residue: [^*]*; a measuring start of this engine on this platform "
     assert re.search(note + "replaces it", " ".join(log.split()))
