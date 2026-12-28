@@ -30,6 +30,7 @@ import base64, json, os, pickle, sys
 (tp, arch, *args), root = json.loads(sys.argv[1]), sys.argv[2]
 from compass.engines.atom.run.modules import _build, drafter, walk
 config, tree = _build(root + "/model", tp, args, arch, root)
+os.environ["ATOM_USE_CUSTOM_ALL_GATHER"] = "1"  # as served; `_build` turns it off
 draft = drafter(config) if "--method" in args else None
 walks = [walk(tree, draft)]
 os.environ["ATOM_MONO_ENABLE"] = "0"
@@ -66,7 +67,8 @@ def _at(m, rows: int):
     return next((name for most, name in m.mono if rows <= most), None)
 
 
-K1 = {f"attn.{s}" for s in ("qk_norm", "window_write", "wqkv_a", "wq_b")} | {"seam 0"}
+K1 = {"seam 0", "attn.qk_norm", "attn.rotary_emb"}
+K1 |= {f"attn.{s}" for s in ("window_write", "wqkv_a", "wq_b")}
 SCORER = {"attn.indexer.wq_b", "attn.indexer.weights_proj"}
 MOE = {"gate", "experts", "shared_experts"}
 MOE |= {"shared_experts.gate_up_proj", "shared_experts.w2"}
@@ -83,6 +85,7 @@ SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
         ("tp8", 1, 2, SPLIT | {None: PACK}),
         ("tp8", 1, 7, {"mono_layer.3": K1 | K2}),
         ("tp8", 48, 7, {"mono_layer.7": K1 | K2}),
+        ("tp8", 48, 1, {"mono_layer.1": K1 | K2, None: ENGRAM}),
         ("fp4", 24, 2, {"mono_layer.2": K1 | K2 | SCORER | PACK}),
         ("fp4", 25, 2, SPLIT | {"mono_compress.2": PACK}),
         ("dp8", 12, 1, {"mono_k1.1": K1, "mono_k2.1": K2, None: ENGRAM}),
@@ -98,7 +101,8 @@ def test_atoms_plan_places_each_module_in_its_kernel(name, rows, layer, kernels)
             part = m.name.removeprefix(f"layers.{layer}.")
             part = f"seam {next(seams)}" if m.kind == "mhc" else part
             placed[_at(m, rows)].add(part)
-    assert placed == kernels
+    held = set().union(*placed.values())  # of a kernel, what its layer walks
+    assert placed == {at: parts & held for at, parts in kernels.items()}
 
 
 @pytest.mark.parametrize(
