@@ -5300,12 +5300,15 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     in, whose messages wait for a look.
 
     With `head_polls` (the run file's `SKIP_HEAD_POLLS`), a pipeline head
-    whose pipeline is full passes its polls while it holds requests too: such
-    a pass schedules nothing (`PPEngineCoreProc._pp_head_step`) and runs no
-    idle drain, and only a completion, a message, frees a slot. Each pass
-    starts the next KV aggregation at its clock (`call_func_with_aggregation`),
-    which a passed poll keeps; it keeps the drain's next time only where the
-    passes were idle ones."""
+    passes its polls while it holds requests too, where its passes can act on
+    nothing until a message: its pipeline full, so a pass schedules nothing
+    (`PPEngineCoreProc._pp_head_step`, parked); or its batches in flight with
+    nothing waiting and every running request's last token in flight, so
+    `schedule()` builds an empty batch (drained), and with no delayer, delay, early load, rejection or
+    report that a tick acts on. A passed poll keeps what its pass wrote: the
+    KV aggregation it started at its clock (`call_func_with_aggregation`);
+    a drained pass's scheduling tick and early-load tick (with its prune) and
+    its metadata's second look at each KV model; an idle pass's drain time."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -5345,20 +5348,48 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     loading = getattr(scheduler, "_still_loading", lambda seq: False)
     reconciles = head and abandon() > 0
     parks = head_polls and head and getattr(engine_core, "pp_size", 1) > 1
-    mgr, passing = getattr(engine_core, "runner_mgr", None), [False]  # parked passes
+    mgr, passing = getattr(engine_core, "runner_mgr", None), [None]
+    early = getattr(scheduler, "_early_load", None)
+    early_ticks = (  # `Scheduler._early_load_tier_prefixes` ticks it
+        early is not None
+        and getattr(kv, "supports_early_load", False)
+        and bool(
+            getattr(scheduler, "_connector_flag", lambda name: False)("is_offload")
+        )
+    )
 
-    def parked() -> bool:
-        return parks and len(engine_core._in_flight) >= engine_core.pp_max_inflight
+    def drained() -> bool:
+        s = scheduler
+        return (
+            not s.waiting
+            and not s._partial_prefill_count
+            and all(seq.id in s._inflight_token_block for seq in s.running)
+            and not s._rejected
+            and not s._abort_awaits_meta
+            and not s.finished_recving_kv_req_ids
+            and not s.failed_recving_kv_req_ids
+            and s.prefill_delayer is None
+            and s.delay_factor <= 0
+            and not (early is not None and (early.entries or early._tick_pass_ran))
+        )
+
+    def kind() -> str | None:
+        """The head's passes until a message: parked, drained, or neither."""
+        if not parks or not engine_core._in_flight:
+            return None
+        if len(engine_core._in_flight) >= engine_core.pp_max_inflight:
+            return "parked"
+        return "drained" if drained() else None
 
     def until(now: float) -> float:
         if reported:
             reported.clear()
             return now
-        passing[0] = parked()
+        passing[0] = kind()
         if (
             not pushed
             or (
-                not passing[0]
+                passing[0] is None
                 and (
                     scheduler.running
                     or not all(map(loading, scheduler.waiting))
@@ -5384,7 +5415,15 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
             pending = getattr(mgr, "_pending_kv_aggregation", None)
             if pending is not None:
                 pending.started_at = t
-        if not passing[0]:
+        if passing[0] == "drained":  # `Scheduler._schedule` on its empty path
+            scheduler._schedule_tick += 1
+            if early_ticks:
+                early.tick += 1
+                if early.tick % early.PRUNE_TICKS == 0:
+                    early.prune(set())
+            for m in models:  # the empty batch's metadata looks at each model
+                m.skipped(t)
+        elif passing[0] is None:
             engine_core._next_idle_kv_drain = t + step
 
     rt.poll_s = step

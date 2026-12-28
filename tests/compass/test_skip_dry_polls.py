@@ -379,6 +379,7 @@ def _head(rt, max_inflight):
         kv_connector=model,
         waiting=[],
         running=[_sequence([1, 2, 3, 4])],
+        _partial_prefill_count=1,  # its next chunk waits for room: no pass is drained
         engine_stats=SimpleNamespace(
             throughput_enabled=False, throughput_log_interval_steps=0
         ),
