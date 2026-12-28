@@ -294,10 +294,17 @@ def test_an_error_outside_the_loops_ends_the_run_with_its_text(
         other.recv()
 
 
-def test_a_rank_that_does_not_exit_is_given_vllms_grace_in_real_seconds(monkeypatch):
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vllm.v1.executor.multiproc_executor",
+        "vllm.distributed.device_communicators.shm_broadcast",
+    ],
+)
+def test_a_wait_on_a_tp_rank_is_timed_in_real_seconds(monkeypatch, name):
     """`MultiprocExecutor` terminates its workers `time.time()` seconds after a
-    rank's load error. The run's clock has not started then, and stands still."""
-    name = "vllm.v1.executor.multiproc_executor"
+    rank's load error, before the run's clock starts, and `MessageQueue` counts the
+    limit on a rank's answer, for which that clock stands still."""
     monkeypatch.setenv(runfile.ENV, "run.json")
     held = [f for f in sys.meta_path if not isinstance(f, hooks._PostImport)]
     monkeypatch.setattr(sys, "meta_path", held)
