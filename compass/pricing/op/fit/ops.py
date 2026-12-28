@@ -790,6 +790,16 @@ class PriceList(CostSource):
         if rows == ():
             why = "its record states no prefill token-graph bucket, so not the rows "
             return self.refuse(f"{kind}: {why}its ranks sent")
+        if (
+            rows
+            and phase == "prefill"
+            and sum(rank_rows(leaf)) < (bound[3] or len(rows) * bound[1])
+        ):
+            # a pass on fewer rows than the step's MoE gathers, as the decoder
+            # layers a finishing prefill runs on its last window's rows, on its
+            # own rank or beside it on an idle one: every rank sends that pass's
+            # rows, as its leaf holds them, not the step's
+            rows = None
         ex, sig = self._sign(leaf, rows)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)
