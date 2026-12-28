@@ -211,15 +211,14 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             return Module(name, "rotary", (module.rotary_dim,), kernels=kernels(module))
     if _is(module, types.attention):
         dims, dtype, *kind = attention(module) or ((), None)
-        if not (kv := _fmt(dtype)):
-            return None
+        kv = _fmt(dtype)
         found = [Module(name, *kind or ["attention"], dims, kv)]
         gate = next((g for c, g in GATES.items() if _is(parent, c)), "")
-        if getattr(parent, gate, None) is not None:
+        if kv and getattr(parent, gate, None) is not None:
             at, wide = name.rpartition(".")[0], dims[0] * dims[2]
             found.append(Module(f"{at}.sigmoid", "launch", (wide, wide), eager=True))
             found.append(Module(f"{at}.gated", "launch", (2 * wide, wide)))
-        return found
+        return found if kv else None
     if _is(module, *types.acts):
         down = (
             [c for c in parent.children() if _is(c, types.row)]
@@ -234,7 +233,8 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     # A weight beside its own linears is a product no branch reads; one a wrapper or an
     # embedding holds can be one no text forward reads.
     linear = any(_is(c, types.linear) for c in module.children())
-    owns = next(module.parameters(recurse=False), None) is not None
-    if linear and owns or _is(module, *types.refused):
+    if linear and next(module.parameters(recurse=False), None) is not None:
+        return None
+    if _is(module, *types.refused):
         return None
     return DESCEND if next(module.children(), None) is not None else None
