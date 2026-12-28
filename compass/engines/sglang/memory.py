@@ -148,7 +148,7 @@ IDLE_ENV = f"""{engines.IDLE_ENV}
 
 def environment(envs, idle: str = IDLE_ENV) -> dict[str, str | None]:
     """`compass.engines.environment` of SGLang, whose registry is `envs`."""
-    image = dict.fromkeys(IMAGE_ON, "1")
+    image = dict.fromkeys(sorted(IMAGE_ON), "1")
     return engines.environment(image, idle, FAMILIES, vars(type(envs)))
 
 
