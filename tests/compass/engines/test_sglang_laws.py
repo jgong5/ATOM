@@ -296,7 +296,7 @@ def test_a_start_the_laws_are_not_of_is_refused_by_name(
     for name in path:
         held = held[name]
     if last:
-        held[last] = value
+        held[last] = json.loads(json.dumps(value))  # as a run file holds it
     with pytest.raises(ValueError, match=match):
         start(run, server)
 
