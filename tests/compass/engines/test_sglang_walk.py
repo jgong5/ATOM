@@ -119,18 +119,28 @@ def _qwen3_8b(layers: int = 2) -> nn.Module:
 
 def _expected_layer(i: int) -> list[Module]:
     p = f"model.layers.{i}."
+    dims, write = (HEADS, KV_HEADS, HEAD_DIM), (2 * KV_HEADS * HEAD_DIM, 0)
     return [
         Module(p + "self_attn.q_norm", "norm", (HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.k_norm", "norm", (KV_HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.qkv_proj", "gemm", (6144, HIDDEN), "bf16", layer=i),
         Module(p + "self_attn.o_proj", "gemm", (HIDDEN, 4096), "bf16", layer=i),
-        Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i),
         Module(
-            p + "self_attn.attn",
-            "attention",
-            (HEADS, KV_HEADS, HEAD_DIM),
+            p + "self_attn.rotary_emb",
+            "rotary",
+            (HEAD_DIM,),
+            layer=i,
+            kv="bf16",
+            write=write,
+        ),
+        Module(p + "self_attn.attn", "attention", dims, "bf16", layer=i),
+        Module(
+            p + "self_attn.attn.kv_write",
+            "kv_write",
+            dims,
             "bf16",
             layer=i,
+            write=write,
         ),
         Module(p + "mlp.gate_up_proj", "gemm", (2 * INTER, HIDDEN), "bf16", layer=i),
         Module(p + "mlp.down_proj", "gemm", (HIDDEN, INTER), "bf16", layer=i),
@@ -159,13 +169,39 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
         layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
     plain = walk.walk(_qwen3_8b(), torch.bfloat16)
     eager = walk.walk(tree, torch.bfloat16)
-    decode = project.batch_view(_decode(512))
-    before = _terms(StepRooflineBackend(MACHINE, plain), decode)
-    after = _terms(StepRooflineBackend(MACHINE, eager), decode)
+    # A prefill: a decode's plain rotary embedding runs in the K and V write's kernel.
+    row = project.batch_view(_extend([_req("a")], [511], [1]))
+    before = _terms(StepRooflineBackend(MACHINE, plain), row)
+    after = _terms(StepRooflineBackend(MACHINE, eager), row)
     floor = 2 * MACHINE.value("device.kernel_floor_s")
     assert before.pop("roofline.rotary") == pytest.approx(floor)
     assert after.pop("roofline.rotary") == pytest.approx(22 * floor)
     assert after == before
+
+
+@pytest.mark.parametrize(("cache", "stored"), [("bfloat16", 2), ("float8_e4m3fn", 1)])
+def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored):
+    """A Qwen3 decode's write is in its rotary embedding's kernel, a prefill's and any
+    other model's a launch of its own."""
+    llama = _qwen3_8b()
+    for layer in llama.model.layers:
+        layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
+    decode = project.batch_view(_decode(*[512] * 4))
+    prefill = project.batch_view(_extend([_req("a")], [508], [4]))
+    rope, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
+
+    def kernels(*moved):  # one of each a layer
+        return 2 * sum(price(Work({}, b), MACHINE) for b in moved)
+
+    for tree, view, want in (
+        (_qwen3_8b(), decode, (kernels(rope + write), None)),
+        (_qwen3_8b(), prefill, (kernels(rope), kernels(write))),
+        (llama, decode, (kernels(rope), kernels(write))),
+    ):
+        modules = walk.walk(tree, getattr(torch, cache))
+        terms = _terms(StepRooflineBackend(MACHINE, modules), view)
+        found = (terms["roofline.rotary"], terms.get("roofline.kv_write"))
+        assert found == pytest.approx(want)
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -327,7 +363,7 @@ def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():
     roofline = StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b(), torch.bfloat16))
     prefill = _terms(roofline, project.batch_view(_extend([_req("a")], [0], [512])))
     kinds = ("embedding", "gemm", "rotary", "attention", "norm", "act", "lm_head")
-    assert prefill.keys() == {f"roofline.{k}" for k in kinds}
+    assert prefill.keys() == {f"roofline.{k}" for k in (*kinds, "kv_write")}
     assert all(s > 0 for s in prefill.values())
     # A decode's attention reads the context its batch states.
     near = _terms(roofline, project.batch_view(_decode(513)))

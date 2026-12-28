@@ -8,9 +8,11 @@ SGLang's layer types, so it imports no SGLang module."""
 import dataclasses
 
 from compass import engines
-from compass.cost.work import TRITON_PREFIX_TOKENS, Module
+from compass.cost.work import TRITON_PREFIX_TOKENS, Module, join_kv_writes
 
 LAYERS = "sglang.srt.layers."
+ROPE = LAYERS + "rotary_embedding.base.RotaryEmbedding"
+QWEN3 = "sglang.srt.models.qwen3.Qwen3Attention"
 TYPES = engines.LayerTypes(
     embedding=LAYERS + "vocab_parallel_embedding.VocabParallelEmbedding",
     lm_head=LAYERS + "vocab_parallel_embedding.ParallelLMHead",
@@ -22,7 +24,7 @@ TYPES = engines.LayerTypes(
     # Its kernels are gt, any, float, full_like, mul, long and add on the positions,
     # index_select, 2 repeat, and for each of Q and K 2 mul, neg, add and 2 cat.
     rotary={
-        LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
+        ROPE: lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
         ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22,
     },
@@ -55,6 +57,21 @@ def compiled(modules, rows) -> list[Module]:
     it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
     most = 3 if rows > 2 else 2
     return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+
+
+def _kv_write(tree, m: Module) -> Module:
+    """The write of plain attention `m`'s K and V, one kernel at either cache format. A
+    Qwen3 decode runs it with the norms and the rotary embedding of Q and K
+    (`forward_prepare_aiter_fused`), by a flag that is off on a host with no card."""
+    owner, (_, kv_heads, size) = tree.get_submodule(m.name.rpartition(".")[0]), m.dims
+    write = ()
+    if engines._is(owner, QWEN3) and size in (64, 128, 256, 512):
+        rope = type(owner.rotary_emb)
+        plain = f"{rope.__module__}.{rope.__qualname__}" == ROPE
+        if plain and owner.rotary_emb.rotary_dim == size:
+            write = (2 * kv_heads * size, 0)
+    name = f"{m.name}.kv_write"
+    return dataclasses.replace(m, name=name, kind="kv_write", write=write)
 
 
 def walk(
@@ -97,6 +114,7 @@ def walk(
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
+        beside = [_kv_write(tree, m)] if m.kind == "attention" else []
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
@@ -116,5 +134,5 @@ def walk(
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
         if not m.name.endswith("attn_mha"):
-            found.append(m)
-    return found
+            found += [m, *beside]
+    return join_kv_writes(found)

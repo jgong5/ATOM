@@ -371,6 +371,10 @@ class Module:
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
+    `write`, of a `kv_write` and the `rotary` beside it that run in one kernel on a decode
+    and on a prefill of few enough tokens: the K and V elements a token, then the most such
+    tokens. That kernel is the rotary's: there the `kv_write` runs nothing, and the `rotary`
+    moves its bytes too, K and V stored at `kv` (`join_kv_writes`).
     """
 
     name: str
@@ -401,6 +405,20 @@ class Module:
     upcast: bool = False
     lean: bool | None = None
     kernels: int = 1
+    write: tuple[int, ...] = ()
+
+
+def join_kv_writes(modules: Sequence[Module]) -> list[Module]:
+    """`modules`, each `rotary` handed the `write` of the attention beside it; a write with
+    no `rotary` to charge its kernel stays a launch of its own."""
+    ropes = {m.name: i for i, m in enumerate(modules) if m.kind == "rotary"}
+    joined = list(modules)
+    for i, m in enumerate(modules):
+        if m.write:
+            at = ropes.get(m.name.rsplit(".", 2)[0] + ".rotary_emb", i)
+            write = m.write if at != i else ()
+            joined[at] = dataclasses.replace(modules[at], write=write, kv=m.fmt)
+    return joined
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -453,6 +471,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = 2 * tokens * (copies + 1) * width * act
         moved += mix * copies * width * ELEMENT_BYTES["fp32"]
         return Work({ACT: 2 * tokens * mix * copies * width}, moved)
+    joined = m.write and (not view.prefill or tokens <= m.write[1])
+    if m.kind == "kv_write" and joined:
+        return None  # in the rotary embedding's kernel
     if m.kind == "kv_write":
         # K and V read in bf16 and stored at `fmt`; a graph's pad row stores none.
         width = 2 * d[1] * d[2] * sum_tokens(view.requests)
@@ -529,6 +550,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = elementwise(width, fmt=m.fmt).bytes
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
+        if joined:
+            stored = m.write[0] * sum_tokens(view.requests)
+            moved += stored * (act + ELEMENT_BYTES[m.kv])
         return Work({}, moved) + allreduce(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
