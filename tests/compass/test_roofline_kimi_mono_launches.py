@@ -91,7 +91,7 @@ def test_atoms_binders_place_each_module_in_its_kernel(
 ):
     placed = collections.defaultdict(set)
     for m in _walks()[walk]:
-        if m.layer > 0:
+        if m.layer > 0 or m.mono:
             kernel = next((name for most, name in m.mono if rows <= most), None)
             name = m.name.split("layers.")[1]
             placed[kernel].add(re.sub("(moe)\\..*", r"\1", name))
