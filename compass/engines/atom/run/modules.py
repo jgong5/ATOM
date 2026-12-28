@@ -928,7 +928,9 @@ def _draft(module, name, width: int):
             parts = ("fused_qkv_a_proj", "kv_a_layernorm", "rotary_emb")
         elif _is(layer, GQA_DRAFT_LAYER) and kv:
             dims = (attn.num_heads, attn.head_dim, window, attn.num_kv_heads)
-            found.append(Module(where, "block_attention", dims, kv))
+            read = getattr(attn, "block_attn", None)
+            act = "fp8" if getattr(read, "casts_q", False) else ACT
+            found.append(Module(where, "block_attention", dims, kv, act=act))
             parts = ("qkv_proj", "k_norm", "rotary_emb")
         else:
             what = f"{type(attn).__name__} at {where}"
@@ -1718,13 +1720,18 @@ def _fp8_products(impl, name: str) -> dict:
     from atom.config import get_current_atom_config
 
     spec = get_current_atom_config().speculative_config
-    drafts = spec.num_speculative_tokens if spec and "drafter" not in name else 0
-    decode = impl._dispatch_decode(1 + drafts) != impl.paged_attention_unified
+    lengths = [1 + (spec.num_speculative_tokens if spec else 0)]
+    lengths += [1] if "drafter" in name else []
+    unified = impl.paged_attention_unified
+    decodes = [impl._dispatch_decode(n) != unified for n in lengths]
     q = torch.empty(0, impl.head_dim, device="meta")
     step = NS(context=NS(is_prefill=True), attn_metadata=None)
     prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention
     prefill &= impl._can_use_fp8_prefill_attention(q, q, q, step)
-    return {"act": "fp8", "backends": tuple((ACT, "fp8")[f] for f in (prefill, decode))}
+    return {
+        "act": "fp8",
+        "backends": tuple((ACT, "fp8")[f] for f in (prefill, *decodes)),
+    }
 
 
 def _fp8_prefill(impl) -> bool:

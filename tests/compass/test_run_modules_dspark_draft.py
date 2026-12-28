@@ -10,11 +10,13 @@ once memory-bound and once compute-bound. MiniMax-M3's config at TP4 under
 its DSpark draft of 7 builds on the meta device with the draft, every module
 classified; a verify step prices the draft's block apart and its KV pass over
 the target's rows in the target's time; a P/D producer keeps that pass alone,
-and a pipeline stage but the last builds no drafter. The build owns its
+and a pipeline stage but the last builds no drafter. A GQA draft's attention
+multiplies in fp8 where ATOM casts Q to an fp8 pool. The build owns its
 process because the driverless declarations are process-global.
 """
 
 import collections
+import dataclasses
 import json
 import os
 import pathlib
@@ -76,6 +78,8 @@ M3 = {
 #: vocabulary of 32; and its KV pass's projection of the target's rows.
 WHOLE = Module("draft.attn", "block_attention", (4, 8, 0, 2), "fp8", draft=3)
 WINDOW = Module("draft.attn", "block_attention", (4, 8, 5, 2), "fp8", draft=3)
+#: The same read where ATOM casts Q to the pool's fp8.
+CAST = dataclasses.replace(WHOLE, act="fp8")
 DRAFTER = [
     Module("draft.head", "lm_head", (16, 8), ranks=2, draft=3),
     Module("draft.markov", "markov", (32, 4, 3), draft=3),
@@ -92,15 +96,15 @@ def _sides(modules, step, spec):
     ]
 
 
-def _attention(contexts, window):
+def _attention(contexts, window, fmt):
     """The block attention by hand, one block of 3 for each context: 4 heads
-    score each key at 8 and sum values at 8, in bf16 over the fp8 cache; Q
+    score each key at 8 and sum values at 8, in `fmt` over the fp8 cache; Q
     read and O written in bf16, and K and V of each attended key, the block's
     3 and the context's, read once at each of 2 KV heads in fp8."""
     held = [min(c, window) if window else c for c in contexts]
     keys = sum(3 * (h + 3) for h in held)
     q = 3 * len(contexts)
-    return Work({"bf16": 4 * 4 * 8 * keys}, q * 2 * 4 * 8 * 2 + (sum(held) + q) * 32)
+    return Work({fmt: 4 * 4 * 8 * keys}, q * 2 * 4 * 8 * 2 + (sum(held) + q) * 32)
 
 
 @BOUND
@@ -108,7 +112,11 @@ def test_a_decode_drafts_a_block_at_each_kv_head_on_the_targets_head(spec):
     # Two decode rows of 2, at contexts 3 and 9: the target and the KV pass on
     # their 4 tokens, a block of 3 for each row, every row of it sampling.
     step = view((2, 3, True), (2, 9, True))
-    for attention, window in (WHOLE, 0), (WINDOW, 5):
+    for attention, window, fmt in (
+        (WHOLE, 0, "bf16"),
+        (WINDOW, 5, "bf16"),
+        (CAST, 0, "fp8"),
+    ):
         target, draft = _sides([TARGET, attention, *DRAFTER], step, spec)
 
         assert target == pytest.approx(
@@ -124,7 +132,7 @@ def test_a_decode_drafts_a_block_at_each_kv_head_on_the_targets_head(spec):
         assert draft == pytest.approx(
             {
                 "draft roofline.block_attention": _module(
-                    _attention([3, 9], window), spec
+                    _attention([3, 9], window, fmt), spec
                 ),
                 "draft roofline.lm_head": _module(head, spec),
                 "draft roofline.markov": _module(position + position + position, spec),
@@ -220,14 +228,49 @@ print(json.dumps({"kept": kept, "modules": listed(built), "priced": priced,
 """
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    root = tmp_path_factory.mktemp("m31_dspark")
-    for name, config in ("model", M3), ("draft", DRAFT):
+#: The Kimi-K3 GQA DSpark draft RadixArk publishes, cut to one layer.
+GQA = {
+    "architectures": ["DSparkDraftModel"],
+    "model_type": "qwen3",
+    "dflash_config": {"mask_token_id": 163824, "target_layer_ids": [0, 1]},
+    "head_dim": 64,
+    "hidden_size": 7168,
+    "intermediate_size": 14336,
+    "num_attention_heads": 64,
+    "num_hidden_layers": 1,
+    "num_key_value_heads": 16,
+    "markov_rank": 256,
+    "markov_head_type": "vanilla",
+    "vocab_size": 163840,
+    "max_position_embeddings": 1048576,
+    "rms_norm_eps": 1e-5,
+    "torch_dtype": "bfloat16",
+}
+#: Its block attention's products' format, then with the sliding-window read of
+#: Kimi-K3.1's draft in its read's place.
+READS = """
+import json, sys
+root, gfx = sys.argv[1:]
+from compass.engines.atom.run.modules import _build, drafter, walk
+args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
+        root + "/draft", "--num-speculative-tokens", "7"]
+config, tree = _build(root + "/model", 4, args, gfx, root)
+draft = drafter(config)
+def acts():
+    return [m.act for m in walk(tree, draft) if m.kind == "block_attention"]
+found = acts()
+from atom.model_ops.attentions.dspark_block_attn import DSparkGQAWindowBlockAttention
+draft.layers[0].self_attn.block_attn = object.__new__(DSparkGQAWindowBlockAttention)
+print(json.dumps(found + acts()))
+"""
+
+
+def _built(root, build, draft, *argv):
+    for name, config in ("model", M3), ("draft", draft):
         (root / name).mkdir()
         (root / name / "config.json").write_text(json.dumps(config))
     done = subprocess.run(
-        [sys.executable, "-c", BUILD, str(root), str(MI355X)],
+        [sys.executable, "-c", build, str(root), *argv],
         capture_output=True,
         text=True,
         check=False,
@@ -237,6 +280,20 @@ def built(tmp_path_factory):
     )
     assert done.returncode == 0, done.stderr[-4000:]
     return json.loads(done.stdout.splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    root = tmp_path_factory.mktemp("m31_dspark")
+    return _built(root, BUILD, DRAFT, str(MI355X))
+
+
+@pytest.mark.parametrize("gfx, act", [("gfx950", "fp8"), ("gfx942", "bf16")])
+def test_a_gqa_draft_multiplies_in_fp8_where_atom_casts_q_to_its_pool(
+    gfx, act, tmp_path
+):
+    # The sliding-window read never casts Q.
+    assert _built(tmp_path, READS, GQA, gfx) == [act, "bf16"]
 
 
 def _counted(modules):

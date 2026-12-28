@@ -370,7 +370,8 @@ class Module:
     too; `backends` the attention backends SGLang runs an `attention`'s or a
     `latent_attention`'s batches with a prefill, and its others, on: `unified` for
     the Triton kernel of deterministic inference; on ATOM and vLLM those batches'
-    `attention` products' formats over an fp8 cache; `upcast` that they run on a
+    `attention` products' formats over an fp8 cache, then, for a serial drafter, its
+    later passes' (`_attention`); `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
@@ -409,7 +410,7 @@ class Module:
     sparse: tuple[int, ...] = ()
     pcp: int = 1
     merged: bool = False
-    backends: tuple[str, str] = ("triton", "triton")
+    backends: tuple[str, ...] = ("triton", "triton")
     upcast: bool = False
     lean: bool | None = None
     write: tuple[float, float] = (0, 0)
@@ -867,12 +868,15 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
 def _attention(m: Module, view: BatchView) -> Work:
     """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
     not bf16, as over an fp8 cache, its kernels multiply in it, but on a batch whose
-    `backends` is bf16. Triton's for a batch with a prefill reads the new tokens' K
-    and V in bf16, not from the cache, as a latent attention's does. ponytail: aiter's
-    kernels on a gfx1250 were not read, and are counted in bf16."""
+    `backends` is bf16: its last on a decode of one token a request, as a serial
+    drafter's later passes run. Triton's for a batch with a prefill reads the new
+    tokens' K and V in bf16, not from the cache, as a latent attention's does.
+    ponytail: aiter's kernels on a gfx1250 were not read, and are counted in bf16."""
     heads, kv_heads, dim = m.dims[:3]
-    rows, backend = view.requests, m.backends[not view.prefill]
+    rows = view.requests
     q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
+    decode = -1 if all(n == 1 for n in q) else 1
+    backend = m.backends[0 if view.prefill else decode]
     work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
     if len(m.dims) > 3:
         work = _windowed_attention(m, rows)
@@ -1335,7 +1339,7 @@ def _block_attention(m: Module, rows) -> Work:
         moved += (held + q) * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
     else:
         moved = q * (2 * heads + 1) * dim * act + held * dim * ELEMENT_BYTES[m.fmt]
-    return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved)
+    return Work({_wider(m.act, m.fmt): 4 * heads * dim * keys}, moved)
 
 
 def _markov(m: Module, tokens: int) -> Work:
