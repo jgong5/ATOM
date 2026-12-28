@@ -250,12 +250,15 @@ def _fake_clock(answer: bytes):
     listener = socket.create_server(("127.0.0.1", 0))
 
     def once():
-        sock, _ = listener.accept()
+        with listener:
+            sock, _ = listener.accept()
+            # Another process may connect first, and close without a byte.
+            while not (header := sock.recv(4)):
+                sock.close()
+                sock, _ = listener.accept()
         with sock:
-            size = int.from_bytes(sock.recv(4), "big")
-            sock.recv(size)
+            sock.recv(int.from_bytes(header, "big"))
             sock.sendall(answer)
-        listener.close()
 
     threading.Thread(target=once, daemon=True).start()
     return f"tcp://127.0.0.1:{listener.getsockname()[1]}"

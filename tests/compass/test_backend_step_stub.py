@@ -166,7 +166,9 @@ class TestPerRequestSums:
         not of any row; so is `recurrent_state`, a KDA model's state work, which the rows
         do not carry: the rows holding a state, the checkpoints saved, the
         forks and the state moves; and `skips_attention`, a forward that runs
-        no attention.
+        no attention, `graph_tokens`, the tokens of a prefill's graph, and
+        `lm_head_unpadded`, a graph that does not hold the LM head, and
+        `logprobs`, what the sampler computes on every row once one asks.
         """
         assert [f.name for f in fields(BatchView)] == [
             "requests",
@@ -193,6 +195,9 @@ class TestPerRequestSums:
             "prefill_duty",
             "recurrent_state",
             "skips_attention",
+            "graph_tokens",
+            "lm_head_unpadded",
+            "logprobs",
         ]
         assert [f.name for f in fields(RequestShape)] == [
             "query_tokens",
@@ -355,6 +360,15 @@ class TestTheRung:
     def test_a_rung_narrower_than_the_batch_is_refused(self):
         with pytest.raises(ValueError, match="smaller than the 3 decode"):
             BatchView((decode(10), decode(10), decode(10)), graph_rows=2)
+
+    def test_a_token_graph_smaller_than_the_step_is_refused(self):
+        with pytest.raises(ValueError, match="smaller than the 256 it replays"):
+            BatchView((prefill(256),), graph_tokens=128)
+
+    def test_an_unpadded_lm_head_with_no_rung_is_refused(self):
+        with pytest.raises(ValueError, match="no graph rows"):
+            BatchView((decode(10),), lm_head_unpadded=True)
+        BatchView((decode(10),), graph_tokens=8, lm_head_unpadded=True)
 
     def test_without_a_rung_the_padding_term_is_zero_and_still_named(self):
         step = StepStubBackend().price(BatchView((decode(10), decode(10))))

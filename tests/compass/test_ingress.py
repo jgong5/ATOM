@@ -55,6 +55,7 @@ def test_an_ingress_term_states_its_thread_law_threads_router_and_hull(entry):
         {**TERM, "per_byte_s": -1e-9},
         {**TERM, "per_byte2_s": -1e-15},
         {**TERM, "fixed_s": math.inf},
+        {**TERM, "fixed_s": 10**400},
         {**TERM, "router_per_byte_s": "fast"},
         {**TERM, "bytes": [5, 4]},
         {**TERM, "bytes": [5]},
@@ -68,6 +69,7 @@ def test_an_ingress_term_states_its_thread_law_threads_router_and_hull(entry):
         "negative",
         "negative-square",
         "infinite",
+        "past-a-float",
         "no-number",
         "hull-backwards",
         "hull-short",
@@ -78,6 +80,11 @@ def test_an_ingress_term_states_its_thread_law_threads_router_and_hull(entry):
 def test_an_ingress_term_refuses_what_it_does_not_take(entry):
     with pytest.raises(ValueError, match="takes fixed_s and per_byte_s"):
         check(entry, "here")
+
+
+def test_a_step_stub_coefficient_past_a_float_is_refused_by_name():
+    with pytest.raises(ValueError, match="decode_step=10+ is not a usable"):
+        Coefficients(decode_step=10**400)
 
 
 def test_a_lone_request_holds_a_thread_for_its_body_then_the_router_parses_it():

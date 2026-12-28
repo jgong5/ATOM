@@ -54,7 +54,7 @@ from atom.kv_transfer.disaggregation.multi.multi_connector import (
 )
 from compass.engines.atom.kv.connector import SimulatedKVConnectorScheduler
 
-logger = logging.getLogger("atom.compass.kv.lmcache_mp")
+logger = logging.getLogger(__name__)
 
 #: The URL schemes lmcache's request client carries over gRPC.
 GRPC_SCHEMES = ("grpc", "grpc+unix")
@@ -66,7 +66,7 @@ def substitute() -> None:
 
     registry = KVConnectorFactory._registry
     registry["lmcache_mp"] = registry["lmcache_mp"] | {
-        "worker_module": "atom.compass.kv.connector",
+        "worker_module": "compass.engines.atom.kv.connector",
         "worker_class": "SimulatedKVConnector",
         "scheduler_module": __name__,
         "scheduler_class": LMCacheMPShell.__name__,
@@ -133,7 +133,7 @@ class LMCacheMPShell:
     def __init__(self, config) -> None:
         from atom.kv_transfer.offload.mp import connector, deployment
         from atom.kv_transfer.offload.mp.token_shipping import WorkerTokens
-        from atom.utils import clock
+        from compass.core import runtime as clock
 
         url = deployment._server_urls(config)[0]
         if url.partition("://")[0].lower() in GRPC_SCHEMES:
@@ -382,7 +382,7 @@ def clocked_adapter(cls, config, **kwargs):
     import zmq
     from lmcache.v1.multiprocess.futures import MessagingFuture
 
-    from atom.utils import clock
+    from compass.core import runtime as clock
     from compass.engines.atom.kv.lmcache_server import reply_channel
 
     rt = clock.installed()

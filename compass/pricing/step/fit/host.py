@@ -343,7 +343,7 @@ def host_laws(
     streamed = any(streams(d) for d in steps)
     for term, fit in (
         ("tokenizer", lambda: fit_tokenizer(calls, steps, windows)),
-        ("http_intake", lambda: fit_intake(steps, calls, windows, queued)),
+        ("http_intake", lambda: fit_intake(steps, windows, queued)),
         ("hops", lambda: fit_hops(steps, clients)),
         *([("http_stream", lambda: fit_stream(steps))] if streamed else []),
         *(

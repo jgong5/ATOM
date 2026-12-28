@@ -6,20 +6,22 @@
 `StepRooflineBackend` prices a step from `Module`s, plain descriptors of one
 rank's modules that `compass.engines.atom.run.modules.walk` reads off the meta build.
 Each module's work comes from its per-rank shapes and the batch (`work`), and
-the module costs one roofline, `max(t0, F / peak, M / BW(M))`, plus the
+the module costs one roofline, `max(kernels t0, F / peak, M / BW(M))`, plus the
 collective it joins; a module whose collective runs inside its own kernel
 (`fused`) takes the collective inside that max instead. The step is the sum
 over modules, device busy time only: host time is the runner's host
 recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
-pads to, `BatchView.graph_rows` rows of the decode rows' query length, or at the real
-rows when built with `padded=False` (the run file's ``padding: none``).
-Attention and a recurrence run over the real rows, a pad row holding no
+pads to, `BatchView.graph_rows` rows of the decode rows' query length or
+`BatchView.graph_tokens` where the step prefills, or at the real rows when
+built with `padded=False` (the run file's ``padding: none``).
+Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
 them) and on every row of a decode, a graph's pad rows too, which the runner
-hands it (`running_tokens`); on none of a step that produces no output. A
+hands it (`running_tokens`), unless the step runs its head outside the graph
+(`BatchView.lm_head_unpadded`); on none of a step that produces no output. A
 target LM head at TP 1 that its data-parallel group shards (`lm_head`'s group
 width) does so on a decode every rank of the group runs, none prefilling
 (`ParallelLMHead._can_use_dp_sharded_head`): it gathers every rank's rows,
@@ -29,6 +31,10 @@ on a step some rank prefills it runs the whole vocabulary on its own rows. The
 modules the model's `compute_logits` runs before it (`Module.logits`: V4's
 `hc_head`, which reduces the residual copies, and V4's and V4.1's final
 norm) run on every row of a step whose LM head samples, on none of another.
+Output logprobs (`BatchView.logprobs`) follow a target LM head as kernels of
+their own, one a pass over the whole vocabulary of each row they are computed
+for, and one the top-k; the few elements a row a pass gathers or writes beside
+them are left out, a lower bound.
 Routed experts run on the real rows among those the data-parallel group's
 gather carries (`moe_routed_rows`, `moe_tokens`), on one rank on the step's own
 tokens, and under expert parallelism on the busiest rank's expected share of
@@ -161,6 +167,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import (
     IMAGES,
     BatchView,
+    Logprobs,
     RequestShape,
     sum_tokens,
 )
@@ -283,6 +290,16 @@ def _finishing(view: BatchView) -> tuple[RequestShape, ...]:
     return (least,)
 
 
+def _logprobs(head: Module, logprobs: Logprobs) -> list[Module]:
+    """The kernels of `logprobs`, over the whole vocabulary `head` gathers."""
+    vocab = head.dims[0] * head.ranks
+    kernels = [(fmt, (vocab, *moves, 0)) for fmt, *moves in logprobs.passes]
+    if logprobs.top:
+        top = vocab if logprobs.top < 0 else min(logprobs.top, vocab)
+        kernels.append((logprobs.passes[-1][0], (vocab, 1, 0, top)))
+    return [Module("", "logprobs", dims, fmt) for fmt, dims in kernels]
+
+
 class StepRooflineBackend(CostBackend):
     """A step as the sum of one roofline per module.
 
@@ -371,6 +388,7 @@ class StepRooflineBackend(CostBackend):
                 f"scale-up domain of {self.domain} devices"
             )
         p = parts(work, self.machine)
+        p["floor"] *= m.kernels
         kernel = max(KERNEL, key=p.get)
         won = [kernel, "comm"] if p[COMM[0]] + p[COMM[1]] else [kernel]
         notes = [s for w in won for f in reads[w] if (s := self._stated(f))]
@@ -435,18 +453,25 @@ class StepRooflineBackend(CostBackend):
         if self.padded and batch_view.graph_rows:
             pad = batch_view.graph_rows - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
+        if self.padded and batch_view.graph_tokens:
+            tokens = batch_view.graph_tokens
         # The rows the LM head runs on: a prefill's last ones, or a decode's
-        # every row, its graph's pad rows too.
+        # every row, its graph's pad rows too unless the head runs outside it.
         sampled = 0
         if batch_view.produces_output is not False:
             sampled = tokens
-            if batch_view.prefill:
+            if batch_view.prefill or batch_view.lm_head_unpadded:
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
         for m, count in (self.outside if split else self.shapes).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
+        logprobs = batch_view.logprobs
+        head = next((m for m in self.shapes if m.kind == "lm_head"), None)
+        if logprobs and head:
+            for m in _logprobs(head, logprobs):
+                self._add(m, 1, (batch_view, tokens), logprobs.rows, refuse, target)
         if split:
             split = self._overlapped(batch_view, refuse, target[0], target[2])
         drafts: tuple[dict, dict, dict] = ({}, {}, {})
@@ -473,8 +498,11 @@ class StepRooflineBackend(CostBackend):
         if refuse:
             reasons = dict.fromkeys(refuse)
             raise CostRefused(batch_view, [Refusal(SOURCE, r) for r in reasons])
-        tbo = {"tbo": f"the layers' two micro-batches of {split} tokens overlapped"}
-        terms = self._terms(target, "", f"at {tokens} tokens", tbo)
+        details = {
+            "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
+            "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
+        }
+        terms = self._terms(target, "", f"at {tokens} tokens", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)

@@ -2,7 +2,7 @@
 """The ``http_intake`` term's ``fixed_s`` from the API loop's busy periods
 (`step_linear_fit.fit_intake`'s ``busy``, `step_linear_fit._busy`): a chat
 prefill server's burst, its templates rendered and its pool jobs run off the
-loop, after `test_fit_host.stamped`'s eight lone requests. Without ``busy``
+loop, the renders' CPU in a period and the pool jobs' not (#5622), after `test_fit_host.stamped`'s eight lone requests. Without ``busy``
 the term is as it was. A body read at its app call's instant, as a simulated
 frontend stamps it, is that request's (`records.app_call`).
 """
@@ -55,15 +55,14 @@ def stamps(tmp_path):
     stamped(tmp_path)
     intake = tmp_path / "steps" / compass_run.INTAKE_RECORD
     _burst(intake)
-    return intake, intake.with_name(compass_run.TOKENIZER_RECORD)
+    return intake
 
 
-def test_a_busy_period_holds_the_loop_s_cpu_and_the_off_loop_work(stamps):
-    intake, calls = stamps
-    seconds = (LOOP_NS + len(SIZES) * (RENDER_NS + POOL_NS)) * 1e-9
-    assert _busy(intake, calls) == [(4, sum(SIZES), pytest.approx(seconds))]
+def test_a_busy_period_holds_the_loop_s_cpu_and_the_off_loop_renders(stamps):
+    seconds = (LOOP_NS + len(SIZES) * RENDER_NS) * 1e-9
+    assert _busy(stamps) == [(4, sum(SIZES), pytest.approx(seconds))]
     # The period begins at the first app call: a window from after it has none.
-    assert _busy(intake, calls, [(T + 1, T + 10**9)]) == []
+    assert _busy(stamps, [(T + 1, T + 10**9)]) == []
 
 
 def test_a_body_read_at_its_app_call_s_instant_is_that_request_s(tmp_path):
@@ -73,22 +72,20 @@ def test_a_body_read_at_its_app_call_s_instant_is_that_request_s(tmp_path):
     stamped(tmp_path)
     intake = tmp_path / "steps" / compass_run.INTAKE_RECORD
     _burst(intake, lag=0)
-    calls = intake.with_name(compass_run.TOKENIZER_RECORD)
-    seconds = (LOOP_NS + len(SIZES) * (RENDER_NS + POOL_NS)) * 1e-9
-    assert _busy(intake, calls) == [(4, sum(SIZES), pytest.approx(seconds))]
+    seconds = (LOOP_NS + len(SIZES) * RENDER_NS) * 1e-9
+    assert _busy(intake) == [(4, sum(SIZES), pytest.approx(seconds))]
     apps, _ = _requests(_stamps(intake))
     assert apps[-len(SIZES) :] == [T + 1000 * k for k in range(len(SIZES))]
 
 
 def test_busy_fits_fixed_s_on_the_periods_and_leaves_the_rest(stamps):
-    intake, calls = stamps
-    plain = fit_intake([intake], [calls])
-    assert fit_intake([intake], [calls], None, None) == plain
-    term, report = fit_intake([intake], [calls], None, [None])
+    plain = fit_intake([stamps])
+    assert fit_intake([stamps], None, None) == plain
+    term, report = fit_intake([stamps], None, [None])
     assert {k: term[k] for k in ("idle_s", "per_byte_s", "bytes")} == {
         k: plain[0][k] for k in ("idle_s", "per_byte_s", "bytes")
     }
-    seconds = (LOOP_NS + len(SIZES) * (RENDER_NS + POOL_NS)) * 1e-9
+    seconds = (LOOP_NS + len(SIZES) * RENDER_NS) * 1e-9
     rest = seconds - term["idle_s"] - term["per_byte_s"] * sum(SIZES)
     assert term["fixed_s"] == pytest.approx(rest / (len(SIZES) - 1))
     assert report["busy"]["periods"] == 1 and report["busy"]["requests"] == 4
@@ -96,9 +93,8 @@ def test_busy_fits_fixed_s_on_the_periods_and_leaves_the_rest(stamps):
 
 
 def test_with_no_busy_period_in_the_spans_fixed_s_is_idle_s(stamps):
-    intake, calls = stamps
     for spans in ([], [(T + 1, T + 10**9)]):
-        term, report = fit_intake([intake], [calls], None, [spans])
+        term, report = fit_intake([stamps], None, [spans])
         assert term["fixed_s"] == term["idle_s"]
         assert report["fixed_s_is_idle_s"] == "no busy period of two requests or more"
 
@@ -124,6 +120,6 @@ def test_fit_host_fits_fixed_s_on_the_intake_burst_runs_spans(tmp_path):
     assert report["intake_burst_runs"] == [[str(a), str(a / "client.json"), span]]
     assert report["http_intake"]["busy"]["requests"] == 4
     intake = host["http_intake"]
-    seconds = (LOOP_NS + len(SIZES) * (RENDER_NS + POOL_NS)) * 1e-9
+    seconds = (LOOP_NS + len(SIZES) * RENDER_NS) * 1e-9
     rest = seconds - intake["idle_s"] - intake["per_byte_s"] * sum(SIZES)
     assert intake["fixed_s"] == pytest.approx(rest / (len(SIZES) - 1))

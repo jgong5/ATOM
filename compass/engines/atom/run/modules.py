@@ -96,6 +96,8 @@ module's own per-rank parameter shapes and attributes:
   (upstream PR 3637), and those three, still the block's children, are priced
   as before: the same FLOPs and weight bytes, the input read once, not three
   times.
+- Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
+  the model's) own, priced there; they run in it alone.
 - a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
   GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
@@ -375,6 +377,7 @@ split prefill is not priced under: a drafter, two-batch overlap.
 
 import dataclasses
 import tempfile
+from types import SimpleNamespace as NS
 
 import torch
 
@@ -516,6 +519,8 @@ K3_LAYER, K3_MOE = K3 + "model.KimiDecoderLayer", K3 + "model.KimiSparseMoeBlock
 ACTS = (OPS + "activation.SiluAndMul", K3 + "model.SituAndMul")
 #: Kimi-K3's merged MoE front, priced as the linears it merges.
 K3_FRONT = K3 + "model.MergedBF16Linears"
+#: Kimi-K3's attention-residual seam, which runs its holder's norms and score.
+K3_SEAM = OPS + "attention_residual.AttnRes"
 #: What a KDA layer runs inside its own kernels: one causal convolution over
 #: `conv_weight`, the q, k and v kernels concatenated, and the in-projection
 #: its beta and forget-gate tails (and GLM-5.3's output gate) fold into after
@@ -1275,7 +1280,6 @@ def _classify(module, name, parent):
             # V4 quantizes the input to the weight's fp8 for its batched GEMM.
             act = FORMATS.get(parent._wo_a_fp8_dtype)
         if attention := _mla_up_of(module, parent):
-            from atom.config import get_current_atom_config
             from atom.utils import envs
 
             if envs.ATOM_USE_TRITON_MXFP4_BMM:
@@ -1285,7 +1289,6 @@ def _classify(module, name, parent):
             dims += (_in_width(module),)
             if (dcp := _dcp(mla)) > 1:
                 dims += (dcp,)
-            chunk = get_current_atom_config().attn_prefill_chunk_size
             # A sparse form not priced leaves its attention unclassified.
             sparse = _sparse(mla) or ()
             return kv and Module(
@@ -1295,9 +1298,9 @@ def _classify(module, name, parent):
                 fmt,
                 act=act,
                 kv=kv,
-                chunk=chunk,
                 kv_out=_kv_out(mla),
                 sparse=sparse,
+                **_mla_paths(mla),
             )
         dims = (weight.shape[0], _in_width(module))
         if qrep := _qrep_of(module, parent):
@@ -1331,11 +1334,13 @@ def _classify(module, name, parent):
         dims = (parent.num_local_heads * weight.shape[0],)
         return out and Module(name, "gated_norm", dims, out)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
-        return Module(name, "rotary", (module.rotary_dim,))
+        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", None))
+        return Module(name, "rotary", (module.rotary_dim,), write=write)
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
-            return kv and _mla(module.impl, name, kv, _is(parent, *DSA))
+            mla = kv and _mla(module.impl, name, kv, _is(parent, *DSA))
+            return mla and dataclasses.replace(mla, **_mla_paths(module.impl))
         # An impl a model plugs in, even one derived from the dense one (as
         # MiniMax-M3's sparse attention is), runs a kernel of its own.
         impl = type(module.impl)
@@ -1352,7 +1357,10 @@ def _classify(module, name, parent):
             # decode too (`_dispatch_decode`).
             alone = envs.ATOM_USE_UNIFIED_ATTN or module.impl.use_flash_layout
             dims += (window, int(not alone))
-        return kv and Module(name, "attention", dims, kv) or None
+        fp8 = _fp8_products(module.impl, name) if kv == "fp8" else {}
+        write = Module(f"{name}.kv_write", "kv_write", dims[:3], kv)
+        write = dataclasses.replace(write, write=_fused_write(module.impl))
+        return kv and (Module(name, "attention", dims, kv, **fp8), write, NOTHING)
     if _is(module, OPS + "base_attention.LinearAttention"):
         tp, state = module.impl.tp_size, FORMATS.get(module.A_log.dtype)
         dims = (module.num_v_heads // tp, module.num_k_heads // tp)
@@ -1361,13 +1369,26 @@ def _classify(module, name, parent):
     if _is(module, *ACTS):
         down = [c for c in parent.children() if _is(c, ROW)]
         return len(down) == 1 and Module(name, "act", (_in_width(down[0]),)) or None
-    if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT):
+    if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT, K3_SEAM):
         return NOTHING
     if _is(module, GLM_HC, INDEX_CACHE):
         return NOTHING
     if type(module).__module__.startswith(SILENT):
         return NOTHING
     return DESCEND if next(module.children(), None) is not None else None
+
+
+def _fused_write(impl) -> tuple[float, float]:
+    """The `Module.write` of a plain attention's `impl` (`PagedAttentionImpl.rope_cache`)."""
+    plain = any(n.endswith("." + type(impl).__name__) for n in DENSE_MHA)
+    if not plain or impl.rotary_emb is None:
+        return 0, 0
+    # shortcut: a prefill past ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS under Gemma's
+    # norms launches it apart; charge that floor once a price of such a prefill is graded.
+    fused = impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
+    moved = 2 + ELEMENT_BYTES.get(impl.kv_cache_dtype, 0)
+    moved *= 2 * impl.num_kv_heads * impl.head_dim * fused
+    return moved, moved
 
 
 def _eagle3(module, name, parent):
@@ -1668,9 +1689,8 @@ def _mla(impl, name, kv, dsa=False):
     (`dcp_kernel_num_heads`) and, sparse, those a "q" prefill gathers
     (`dcp_sparse_prefill_num_heads`) and the rows past which its merge goes
     head-major (`_head_major_past`). Dense, where it runs its prefill
-    attention in fp8 (`_fp8_prefill`), its `act` is fp8, `chunk` the cached
-    tokens past which a prefill takes the chunked context path, and `kv_out`
-    the format that path's gather writes (`_kv_out`)."""
+    attention in fp8 (`_fp8_prefill`), its `act` is fp8, and `kv_out` the
+    format the chunked context path's gather writes (`_kv_out`)."""
     sparse = _sparse(impl) if dsa or not impl.is_sparse_mla else None
     if sparse is None or (sparse and impl.use_flydsl_fp8_prefill_attn):
         return None
@@ -1687,11 +1707,24 @@ def _mla(impl, name, kv, dsa=False):
             dims += (impl.dcp_sparse_prefill_num_heads, _head_major_past(impl))
     fp8 = {}
     if _fp8_prefill(impl):
-        from atom.config import get_current_atom_config
-
-        chunk = get_current_atom_config().attn_prefill_chunk_size
-        fp8 = {"act": "fp8", "chunk": chunk, "kv_out": _kv_out(impl)}
+        fp8 = {"act": "fp8", "kv_out": _kv_out(impl)}
     return Module(name, "mla_attention", dims, kv, dcp, sparse=sparse, **fp8)
+
+
+def _fp8_products(impl, name: str) -> dict:
+    """The formats a dense impl's prefills and decodes multiply in over an fp8 cache:
+    unified attention casts it to Q's bf16. ponytail: on a gfx1250 FlyDSL's decode,
+    not read there, takes some of its calls; they are counted in bf16."""
+    from atom.config import get_current_atom_config
+
+    spec = get_current_atom_config().speculative_config
+    drafts = spec.num_speculative_tokens if spec and "drafter" not in name else 0
+    decode = impl._dispatch_decode(1 + drafts) != impl.paged_attention_unified
+    q = torch.empty(0, impl.head_dim, device="meta")
+    step = NS(context=NS(is_prefill=True), attn_metadata=None)
+    prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention
+    prefill &= impl._can_use_fp8_prefill_attention(q, q, q, step)
+    return {"act": "fp8", "backends": tuple((ACT, "fp8")[f] for f in (prefill, decode))}
 
 
 def _fp8_prefill(impl) -> bool:
@@ -1851,6 +1884,22 @@ def _dcp(impl) -> int:
     """The decode context-parallel width an attention impl's KV is sharded
     over."""
     return max(getattr(impl, "dcp_world_size", 1), 1)
+
+
+def _mla_paths(impl) -> dict:
+    """The fields an MLA module's launches are counted from; `mailbox` by the
+    config, not the impl: a meta build maps no peer memory."""
+    from atom.config import get_current_atom_config
+    from atom.model_ops.dcp_ops import _MAILBOX_MAX_ELEMS
+
+    config, row = get_current_atom_config(), impl.num_heads * impl.v_head_dim
+    peers = config.dcp_config.comm_backend == "mailbox"
+    return {
+        "chunk": config.attn_prefill_chunk_size,
+        "block": config.kv_cache_block_size,
+        "zero_rope": impl.rope_is_zero_pad,
+        "mailbox": peers * _MAILBOX_MAX_ELEMS // (_dcp(impl) * row),
+    }
 
 
 def _qrep_width(impl) -> int:

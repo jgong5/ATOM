@@ -412,7 +412,7 @@ def spans(records, windows: list, intakes, calls) -> dict:
     tokens, bodies = {}, {}
     for record, w, intake, made in zip(records, windows, intakes, calls):
         found = made if made.is_file() else None
-        lone = [b for b, _ in _intakes(intake, found, w)[0]]
+        lone = [b for b, _ in _intakes(intake, w)[0]]
         bodies[str(record)] = _decades(lone, BODY_DECADES, "requests", "bytes")
         if found is None:
             continue

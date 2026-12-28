@@ -72,8 +72,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from compass.core import switches
+from compass.cost.json_file import finite
 
-logger = logging.getLogger("atom.compass.kv.fabric")
+logger = logging.getLogger(__name__)
 
 #: The run-file key of the entry; `deploy.sh run` writes it when a switch is on.
 ENTRY = "fabric"
@@ -124,11 +125,19 @@ class FabricRefusal(ValueError):
 
 def switch_on(name: str, environ=None) -> bool:
     """Whether the switch `name` is set to 1, read as every compass switch is
-    (`atom.compass.switches`), its refusal a `FabricRefusal`."""
+    (`compass.core.switches`), its refusal a `FabricRefusal`."""
     try:
         return switches.switch_on(name, environ)
     except ValueError as refused:
         raise FabricRefusal(str(refused)) from None
+
+
+def _float(name: str, value) -> float:
+    """`value` as a float, refused by `name` where it is an int too large for one."""
+    try:
+        return float(value)
+    except OverflowError as e:
+        raise FabricRefusal(f"{name} {value!r}: {e}") from None
 
 
 # --------------------------------------------------------------------------
@@ -154,20 +163,22 @@ class Params:
     def from_mapping(cls, doc: dict) -> Params:
         try:
             link, store = doc["link"], doc["store"]
-            ratio = {c: float(link["solo_ratio"][c]) for c in CLASSES}
-            caps = {c: float(link["caps_bytes_per_s"][c]) for c in LINK_CAPS}
+            ratio = {c: _float(c, link["solo_ratio"][c]) for c in CLASSES}
+            caps = {c: _float(c, link["caps_bytes_per_s"][c]) for c in LINK_CAPS}
             pairs = tuple(
                 sorted(
-                    (int(k), float(v))
+                    (int(k), _float("pair_bytes_per_s_by_loaders", v))
                     for k, v in store["pair_bytes_per_s_by_loaders"].items()
                 )
             )
+            for k, _ in pairs:
+                _float("pair_bytes_per_s_by_loaders", k)
             params = cls(
                 solo_ratio=ratio,
                 link_caps=caps,
-                owner_tx=float(store["owner_tx_bytes_per_s"]),
-                mixed_tx=float(store["mixed_tx_bytes_per_s"]),
-                requester_rx=float(store["requester_rx_bytes_per_s"]),
+                owner_tx=_float("owner_tx", store["owner_tx_bytes_per_s"]),
+                mixed_tx=_float("mixed_tx", store["mixed_tx_bytes_per_s"]),
+                requester_rx=_float("requester_rx", store["requester_rx_bytes_per_s"]),
                 pair_by_loaders=pairs,
                 models=dict(store["models"]),
                 name=doc.get("name", ""),
@@ -217,13 +228,15 @@ class Params:
                 f"entry states one a writer rank ({chunk_bytes}), a pipelined "
                 "prefill's, which the Store owner model does not price"
             )
+        if not finite(_float("chunk_bytes", m["chunk_bytes"])):
+            raise FabricRefusal(f"Store model {name!r}: chunk_bytes must be finite")
         if int(m["chunk_bytes"]) != int(chunk_bytes):
             raise FabricRefusal(
                 f"Store model {name!r} was benched at {m['chunk_bytes']} B chunks and "
                 f"the run's Store entry moves {chunk_bytes} B"
             )
-        for k in ("window_fixed_s", "window_per_chunk_s", "cal_scale"):
-            if not float(m[k]) > 0:
+        for k in ("chunk_bytes", "window_fixed_s", "window_per_chunk_s", "cal_scale"):
+            if not _float(k, m[k]) > 0:
                 raise FabricRefusal(f"Store model {name!r}: {k} must be positive")
         return m
 
@@ -1068,11 +1081,11 @@ def check_entry(run: dict) -> Entry | None:
             store_entry=run["mooncake_store"],
             store_model=top.store.get("model"),
         )
-    get_s = float(
+    get_s = (
         entry.get("get_s")
         or run.get("mooncake_store", {}).get("lookup_s", [0.0])[0] / 2
     )
-    return Entry(nic, store, top, params, engaged, why, get_s)
+    return Entry(nic, store, top, params, engaged, why, _float("get_s", get_s))
 
 
 def build_entry(environ=None, run: dict | None = None) -> dict | None:

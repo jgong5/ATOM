@@ -153,10 +153,12 @@ server's tokenizer calls (`fit_tokenizer`), and its ``http_intake`` term on its
 HTTP intake stamps (`fit_intake`): ``per_byte_s`` and ``idle_s`` on the lone
 requests, ``fixed_s`` from the bursts or else ``idle_s``, and ``bytes`` over every
 request's body; given spans to read them in, ``fixed_s`` from the loop's busy
-periods there instead (`_busy`). On a prefill-decode deployment's two sides'
-stamps it fits the prefill host entry's ``relay`` term (`fit_relay`): what
-carrying a prefill's response through the router to decode's app call costs per
-request and per byte. On a streaming server's stamps it fits the ``http_stream`` term
+periods there instead (`_busy`). On a server that streams, none of these
+spans holds an SSE event the loop sent (`_sse`), which ``http_stream`` prices
+apart. On a prefill-decode deployment's two sides' stamps it fits the
+prefill host entry's ``relay`` term (`fit_relay`): what carrying a prefill's
+response through the router to decode's app call costs per request and per
+byte. On a streaming server's stamps it fits the ``http_stream`` term
 (`fit_stream`): its API loop's CPU per SSE event its streamed responses send,
 from the loop thread's CPU clock over windows of the record.
 
@@ -245,6 +247,17 @@ prefill plus `Sum (N_KV - N_Q)`, the KV a short chunk reads on a deep history;
 `shared`, decode with the context and padding slopes shared by every rung and
 an intercept per rung; `cached_seqs`, prefill plus its rows with cached
 context, each a cost whatever its history's length.
+`MIXED_FORM` is a form of its own, `fit`'s and not the command's: `StepLinearLaw`'s
+mixed form, for the steps of an engine that runs eagerly and batches prefill and
+decode rows in one. Its prefill vector is fitted on prefill and mixed steps
+together, its attention and matrix products given by `fit`'s `operators` option
+and the rest by the rows, its decode steps in two vectors by their row count
+(`decode_key`), their matrix products given too, and each vector on steps one side of
+`LONG_CONTEXT`. No step is
+dropped as an outlier, nor so called warm: where nearly every step has one row,
+those of more are the outliers. A decode vector states, under `fit.vif`, the variance
+inflation factor of each column solved for (`_vif`). It takes no other option and no
+drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
@@ -375,15 +388,20 @@ from compass.pricing.step.step_labels import CUTS, HOST_SEGMENTS, host_kind
 from compass.pricing.step.step_linear import (
     DECODE,
     EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
+    EAGER_DECODE,
     EAGER_DUMMY,
+    EAGER_GIVEN,
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
     GATHER_COLUMNS,
+    GIVEN,
     GRAPH_COLUMNS,
     HISTORY,
     KDA,
     KDA_CHUNK,
+    LONG_CONTEXT,
+    MIXED,
     MOE_COLUMNS,
     PEER_SHARE,
     PREFILL,
@@ -391,6 +409,7 @@ from compass.pricing.step.step_linear import (
     PROPOSE_EXTRA,
     ROUTING,
     SPREAD_COLUMNS,
+    Operators,
     cached_seqs,
     cold_peer_rows,
     decode_key,
@@ -401,6 +420,7 @@ from compass.pricing.step.step_linear import (
     hull_axes,
     kda_columns,
     key_parts,
+    long_context,
     moe_column,
     moe_tokens,
     padded,
@@ -415,6 +435,9 @@ from compass.pricing.step.step_linear import (
 )
 
 FORMS = ("base", "history", "shared", "cached_seqs")
+#: The form of an engine whose steps mix prefill and decode rows; not one of
+#: `FORMS`, which the command fits ATOM's records in.
+MIXED_FORM = "mixed"
 #: Scaled MADs past which a step's relative residual drops it (`_solve`).
 #: ``COMPASS_FIT_MAD_K`` sets it, 3.5 by default. Kimi-K3's prefill (12-02):
 #: whole 8192-token chunks dominate a record and fit within a 1.3% MAD, so at
@@ -818,7 +841,8 @@ def _prefill_counts(
     columns, the `GRAPH_COLUMNS` `cols` holds, and its `short` at the token
     count `cols` states (`PREFILL_SHORT_ENV`)."""
     r = view.prefill
-    counts = (1, sum_tokens(r), sum_query_square(r), sum_query_cached(r))
+    tokens = sum_tokens(view.requests)
+    counts = (1, tokens, sum_query_square(r), sum_query_cached(r))
     if form == "history":
         counts += (sum_context(r) - sum_tokens(r),)
     if form == "cached_seqs":
@@ -885,6 +909,10 @@ def _prefill_counts(
         counts += got
     if cols and cols.get("short"):
         counts += (max(0, cols["short"] - sum_tokens(r)),)
+    if form == MIXED_FORM:
+        # A run graded by a law, with no `operators` here, is banded by the rows.
+        given = cols["operators"].seconds(view.requests) if cols else ()
+        counts = (1, tokens, *given)
     return counts
 
 
@@ -1002,6 +1030,9 @@ def _columns(options, draft: bool = False) -> dict:
         **{f: bool(options.get(f)) for f in GRAPH_COLUMNS},
         "short": options.get("prefill_short") or None,
         "short_hinge": options.get("short_hinge"),
+        "operators": (
+            Operators(options["operators"]) if options.get("operators") else None
+        ),
     }
     short = cols["short"]
     if short is not None and (
@@ -1211,8 +1242,8 @@ def _vif(points, features, columns) -> dict:
     """Each of `columns`' variance inflation factor over `points`, the rows a
     vector of `features`, the intercept first, was fitted on: the column's
     variance over its residual's on the other columns and an intercept,
-    `1 / (1 - R^2)`, infinite where they hold it exactly. A column that does
-    not vary has none."""
+    `1 / (1 - R^2)`, 4.5e15 at most, where they hold it exactly: JSON has no
+    infinity. A column that does not vary has none."""
     x = np.asarray(points, dtype=np.float64)[:, 1:]
     out = {}
     for f in columns:
@@ -1222,7 +1253,7 @@ def _vif(points, features, columns) -> dict:
         spread = float(((x[:, j] - x[:, j].mean()) ** 2).sum())
         residual = float(((x[:, j] - fitted) ** 2).sum())
         if spread > 0:
-            out[f] = spread / residual if residual > 0 else math.inf
+            out[f] = spread / max(residual, spread * np.finfo(float).eps)
     return out
 
 
@@ -1280,7 +1311,8 @@ def _features(
     label `seqs` and `out` on prefill, under `share` its `PEER_SHARE`, under `kda` its `KDA` columns, with
     `buckets` its `padding`, and under `eager` its `EAGER_DUMMY`, as `StepLinearBackend` counts them;
     `cols` (`_columns`) adds `row_padding` on decode and `GATHER_COLUMNS` on prefill;
-    `context` is the decode rows' N_KV in scheduled order, empty for prefill;
+    `context` is the decode rows' N_KV in scheduled order, empty for a step of
+    prefill rows alone;
     `tokens` a decode step's real MoE tokens under `routing`, the model's
     (experts, top-k), which its MoE column reads, else None; `dummies` its
     group's dummy forwards (`BatchView.group_dummies`), which the column's
@@ -1308,8 +1340,14 @@ def _features(
             else:
                 route = routed and _route(s)
                 route = route[int(draft)] if route else None
-                key = decode_key(view.graph_rows, route)
+                n = len(view.decode) if form == MIXED_FORM else None
+                key = decode_key(view.graph_rows, route, n)
                 counts = (1, sum_context(view.decode), view.graph_padding)
+                if form == MIXED_FORM:
+                    # Without `operators`, as `_prefill_counts` has it.
+                    counts = (
+                        cols["operators"].decode_counts(view.decode) if cols else (1, n)
+                    )
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
                 if cols and cols.get("padded"):
@@ -1905,6 +1943,21 @@ def _stamps(path) -> list[tuple]:
     )
 
 
+def _sse(ev) -> np.ndarray:
+    """The end ns of each SSE event the loop sent among the stamps `ev`,
+    sorted: on a server that streamed (a ``head`` stamped), each output row
+    its output thread took in (``out``), one event each as `_loop_windows`
+    counts them; none on a server that streamed nothing."""
+    if not any(e[2] == "head" for e in ev):
+        return np.array([], dtype=np.int64)
+    return np.array(sorted(e[1] for e in ev if e[2] == "out"), dtype=np.int64)
+
+
+def _streamed(sse: np.ndarray, start: int, end: int) -> bool:
+    """Whether one of the SSE events `sse` (`_sse`) left from `start` to `end`."""
+    return bool(np.searchsorted(sse, end, "right") > np.searchsorted(sse, start))
+
+
 def _requests(ev) -> tuple[list, np.ndarray]:
     """Each request's app call (`records.app_call`) among the stamps `ev`, in
     order, and every engine send's end, sorted."""
@@ -1956,21 +2009,7 @@ def _own_work(
     ]
 
 
-def _tokenizing(calls) -> dict:
-    """Each thread's tokenizer calls other than a decode, as sorted start and
-    end ns arrays, from the tokenizer record at `calls`; none when it names no
-    file."""
-    if calls is None or not Path(calls).is_file():
-        return {}
-    spans: dict = {}
-    _, *lines = Path(calls).read_text().splitlines()
-    for c in map(json.loads, lines):
-        if c["call"] != "decode":
-            spans.setdefault(c["thread"], []).append((c["t_start_ns"], c["t_end_ns"]))
-    return {t: np.array(sorted(v), dtype=np.int64).T for t, v in spans.items()}
-
-
-def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
+def _intakes(path, windows=None) -> tuple[list, list, list]:
     """The HTTP intake stamps `path` holds as each lone request's ``(body
     bytes, CPU seconds)``, each burst's ``(body bytes, mark ns, mark CPU
     ns)`` per request, and every request's body bytes.
@@ -1984,20 +2023,21 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     submit to its resume (``wait``), the job's and other requests' work; and,
     where its template was rendered on another thread, that render's wall
     time, which the loop awaits and the template job, charging only its encode
-    calls, does not price. The pool job of a request given its token ids,
-    during which its thread made no tokenizer call other than a decode by the
-    tokenizer record at `calls` (none where there is none), is priced by no
-    tokenizer law: its wall time, which the loop awaits, joins the request's
-    seconds. A request's mark is its template's start or, on a server that
-    renders none, its pool job's submit: either follows its body's parse. A
-    burst is a run of requests each of whose app call came before the mark of
-    the one ahead of it, the loop taking them in one after another, its marks
-    on the loop's thread, the only one whose CPU clock their gaps read.
+    calls, does not price. The pool job of a request given its token ids runs
+    on a pool thread while the loop takes other work: its wall time stays out
+    of the request's seconds, which the run charges on the loop. On a server that streams, a request is lone only if the loop sent
+    no SSE event (`_sse`) from its app call to its send's end: the event's
+    work, which ``http_stream`` prices, would join its seconds. A request's
+    mark is its template's start or, on a server that renders none, its pool
+    job's submit: either follows its body's parse. A burst is a run of
+    requests each of whose app call came before the mark of the one ahead of
+    it, the loop taking them in one after another, its marks on the loop's
+    thread, the only one whose CPU clock their gaps read, and no SSE event
+    sent between two of them, which ends the run there.
     With `windows`, host-clock spans (`within`), only the lone requests whose
     app call, the bursts whose first mark and the bodies whose read starts
     within one are given: each is still read among all of the record's stamps."""
     ev = _stamps(path)
-    tokenized = _tokenizing(calls)
     # Arrays, searched once per request: np.searchsorted converts a list on
     # every call, which over a c=128 agentic record's two million stamps (an
     # `out` per streamed row) made this loop O(requests x stamps).
@@ -2009,6 +2049,7 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     # either's body share one in `calls`, so a count of `calls` falls behind
     # the sends for the rest of the record and no later request is lone.
     read = np.array(sorted(e[0] for e in ev if e[2] == "body"), dtype=np.int64)
+    sse = _sse(ev)
     lone = []
     for call, after in zip(calls, calls[1:] + [math.inf]):
         span = ev[np.searchsorted(at, call, "right") : np.searchsorted(at, after)]
@@ -2022,14 +2063,13 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
             ["body", "prep", "send"],
         ):
             continue
-        body, *rendered, prep, send = between
+        body, *rendered, _, send = between
+        if _streamed(sse, call, send[1]):
+            continue
         start, loop = cpu[call]
         seconds = send[5] - start - waits
         for tmpl in rendered:
             seconds += (tmpl[1] - tmpl[0]) * (tmpl[6] != loop)
-        starts = np.asarray(tokenized.get(prep[6], ((), ()))[0])
-        if not rendered and not np.any((prep[0] <= starts) & (starts <= prep[1])):
-            seconds += prep[1] - prep[0]
         if within(call, windows):
             lone.append((body[3], seconds * 1e-9))
     # The loop parses each request's body as soon as it is read, then renders
@@ -2044,6 +2084,10 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     queued = [np.searchsorted(called, m[0]) > k + 1 for k, m in enumerate(marks)]
     bursts, run = [], []
     for k, m in enumerate(marks):
+        if run and _streamed(sse, run[-1][1], m[0]):
+            if len(run) > 1 and within(run[0][1], windows):
+                bursts.append(run)
+            run = []
         run.append((sizes[k], m[0], m[4]))
         if not queued[k]:
             if len(run) > 1 and within(run[0][1], windows):
@@ -2053,10 +2097,9 @@ def _intakes(path, calls=None, windows=None) -> tuple[list, list, list]:
     return lone, bursts, sizes
 
 
-def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
+def fit_intake(paths, windows=None, busy=None) -> tuple[dict, dict]:
     """The ``http_intake`` term over the intake stamps each record in `paths`
-    holds (`_intakes`), each beside the tokenizer record `calls` names in the
-    same order (none where `calls` is None), and its report: ``idle_s`` and ``per_byte_s`` by the
+    holds (`_intakes`), and its report: ``idle_s`` and ``per_byte_s`` by the
     host-law solver on the lone requests' CPU seconds over their body bytes;
     ``bytes`` spans every request's body; ``fixed_s`` the mean, over every
     burst's later requests, of the loop's CPU time from the mark before each
@@ -2081,8 +2124,8 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     ``idle_s``, ``per_byte_s`` and ``bytes`` are as without it."""
     lone, bursts, bodies = [], [], []
     spans = windows or [None] * len(paths)
-    for path, made, span in zip(paths, calls or [None] * len(paths), spans):
-        got = _intakes(path, made, span)
+    for path, span in zip(paths, spans):
+        got = _intakes(path, span)
         lone += got[0]
         bursts += got[1]
         bodies += got[2]
@@ -2091,7 +2134,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     (idle, per_byte), report = _host_law(x, seconds, INTAKE_FEATURES)
     term = {"per_byte_s": per_byte, "idle_s": idle, "bytes": [min(bodies), max(bodies)]}
     if busy is not None:
-        return _busy_fixed(paths, calls, busy, term, report)
+        return _busy_fixed(paths, busy, term, report)
     if not bursts:
         report["fixed_s_is_idle_s"] = f"no burst among {len(lone)} lone requests"
         return {"fixed_s": idle, **term}, report
@@ -2119,7 +2162,7 @@ def fit_intake(paths, calls=None, windows=None, busy=None) -> tuple[dict, dict]:
     return {"fixed_s": fixed, **term}, report
 
 
-def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
+def _busy(path, windows=None) -> list[tuple[int, int, float]]:
     """The loop's busy periods among the HTTP intake stamps `path` holds
     (`records.INTAKE_RECORD`) that took in two requests or more, each
     as ``(requests, body bytes, seconds)``, in order.
@@ -2131,13 +2174,12 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
     call to that send, every request's work on the loop with whatever else
     the loop did meanwhile, plus what a lone request's seconds take in beside
     the loop's (`_intakes`): the CPU of each template render another thread
-    started in the period, and of each pool job started there whose thread
-    made no tokenizer call other than a decode by the tokenizer record at
-    `calls`, which no tokenizer law prices. A period still open at the
-    record's end is not given. With `windows`, host-clock spans (`within`),
-    only the periods whose app call is within one are given."""
+    started in the period. A period still open at the
+    record's end is not given, nor, on a server that streams, one in which
+    the loop sent an SSE event (`_sse`), which ``http_stream`` prices. With
+    `windows`, host-clock spans (`within`), only the periods whose app call
+    is within one are given."""
     ev = _stamps(path)
-    tokenized = _tokenizing(calls)
     loops = {e[6] for e in ev if e[2] == "app"}
     apps = [e[0] for e in ev if e[2] == "app"]
     cpu = {e[0]: e[4] for e in ev if e[2] == "app"}
@@ -2148,21 +2190,12 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
         elif e[2] == "send":
             marks.append((e[1], -1, 0, e[5]))
     # Work another thread does that a lone request's seconds hold (`_intakes`).
-    aside = []
-    for e in ev:
-        if e[6] in loops:
-            continue
-        if e[2] == "prep":
-            starts = np.asarray(tokenized.get(e[6], ((), ()))[0])
-            if np.any((e[0] <= starts) & (starts <= e[1])):
-                continue
-        elif e[2] != "tmpl":
-            continue
-        aside.append((e[0], e[5] - e[4]))
-    aside.sort()
+    aside = sorted(
+        (e[0], e[5] - e[4]) for e in ev if e[2] == "tmpl" and e[6] not in loops
+    )
     at = np.array([a for a, _ in aside], dtype=np.int64)
     spent = np.concatenate([[0], np.cumsum([c for _, c in aside])])
-    out, held, start = [], 0, None
+    out, held, start, sse = [], 0, None, _sse(ev)
     for t, step, size, x in sorted(marks):
         if step > 0:
             if held == 0:
@@ -2170,20 +2203,22 @@ def _busy(path, calls=None, windows=None) -> list[tuple[int, int, float]]:
             held, n, nbytes = held + 1, n + 1, nbytes + size
         elif held > 0:
             held -= 1
-            if held == 0 and n > 1 and within(start, windows):
+            if held or n < 2 or not within(start, windows):
+                continue
+            if not _streamed(sse, start, t):
                 a, b = np.searchsorted(at, start), np.searchsorted(at, t)
                 out.append((n, nbytes, (x - cpu[start] + spent[b] - spent[a]) * 1e-9))
     return out
 
 
-def _busy_fixed(paths, calls, busy, term: dict, report: dict) -> tuple[dict, dict]:
+def _busy_fixed(paths, busy, term: dict, report: dict) -> tuple[dict, dict]:
     """`fit_intake`'s term `term` and report `report`, its ``fixed_s`` fitted on
     the loop's busy periods (`_busy`) of each record in `paths` within its
     spans in `busy` (None: all of it; an empty list: none)."""
     periods = []
-    for path, made, span in zip(paths, calls or [None] * len(paths), busy):
+    for path, span in zip(paths, busy):
         if span is None or span:
-            periods += _busy(path, made, span)
+            periods += _busy(path, span)
     idle, per_byte = term["idle_s"], term["per_byte_s"]
     if not periods:
         report["fixed_s_is_idle_s"] = "no busy period of two requests or more"
@@ -3658,7 +3693,7 @@ def _hull(points: np.ndarray, names: tuple[str, ...], affine: bool = True) -> di
     from scipy.spatial import ConvexHull, QhullError
 
     equal = {
-        names[j]: int(points[0, j])
+        names[j]: float(v) if (v := points[0, j]) % 1 else int(v)
         for j in range(points.shape[1])
         if np.ptp(points[:, j]) == 0
     }
@@ -3825,13 +3860,20 @@ def _phase(blend, names) -> tuple | None:
 
 
 def _fit_steps(
-    steps: list[list[tuple]], names: list[str], design, protect=None, phase=None
+    steps: list[list[tuple]],
+    names: list[str],
+    design,
+    protect=None,
+    phase=None,
+    drops: bool = True,
+    given: int = 0,
 ) -> dict:
     """`_fit_form` of `steps`, each its ranks' `fit` rows, on `design(row)`, the
-    form's features of a row, with `protect`, a step's mark, as `_fit_form`
-    takes it; with `rows`, each step's row at the rank picked.
+    form's features of a row, with `protect`, a step's mark, and `drops` as
+    `_fit_form` takes them; with `rows`, each step's row at the rank picked.
     A rank that ran the step as a dummy forward holds its dummy's row, or none
-    (`_groups`)."""
+    (`_groups`). The last `given` of `names` are seconds, not fitted, each at a
+    coefficient of 1."""
     width = max(map(len, steps))
     x = np.zeros((len(steps), width, len(names)))
     real = np.zeros((len(steps), width), dtype=bool)
@@ -3840,7 +3882,10 @@ def _fit_steps(
             x[i, r], real[i, r] = design(row), True
     marks = None if protect is None else np.array([protect(s) for s in steps])
     y = np.array([s[0][3] for s in steps])
-    solved = _fit_form(x, real, y, names, protect=marks, phase=phase)
+    k, options = len(names) - given, {"protect": marks, "phase": phase}
+    fixed = x[:, 0, k:].sum(axis=1) if given else 0.0  # the mixed form has one rank
+    solved = _fit_form(x[..., :k], real, y, names[:k], fixed, drops=drops, **options)
+    solved["coef"] = np.append(solved["coef"], np.ones(given))
     solved["rows"] = [s[p] for s, p in zip(steps, solved["pick"])]
     return solved
 
@@ -3951,8 +3996,10 @@ def _serial(samples, options) -> bool:
 
 def _options(options) -> tuple[str, int]:
     options = {"form": "base", "dp": 1, **(options or {})}
-    if options["form"] not in FORMS:
-        raise ValueError(f"form {options['form']!r} is not one of {FORMS}")
+    if options["form"] not in (*FORMS, MIXED_FORM):
+        raise ValueError(
+            f"form {options['form']!r} is not one of {(*FORMS, MIXED_FORM)}"
+        )
     return options["form"], options["dp"]
 
 
@@ -3974,6 +4021,37 @@ def _law_routing(law: dict) -> tuple[int, int] | None:
     """`law`'s `moe_routing` as (experts, top-k), or None."""
     routing = law.get("moe_routing")
     return routing and (routing["experts"], routing["top_k"])
+
+
+def _mixed_sides(samples, options, draft: bool) -> dict[str, bool]:
+    """Per vector of the mixed form (`_vector_of`), whether the steps of `samples`
+    it is fitted on hold a row past `LONG_CONTEXT`, which the vector states as
+    its `long_context`; refused where some do and some do not, as they ran two
+    attention kernels, and with an option or a draft the form does not take, or no
+    `operators`."""
+    taken = ("form", "dp", "operators")
+    other = [k for k, v in (options or {}).items() if v and k not in taken]
+    if _options(options)[1] > 1 or draft or any(_drafted(s) for s in samples):
+        other.append("a data-parallel group or a draft")
+    if other:
+        raise ValueError(f"the mixed form does not take {', '.join(other)}")
+    if not options.get("operators"):
+        raise ValueError(
+            "the mixed form prices a step from its attention and matrix products timed "
+            "alone, and no operators are given"
+        )
+    sides = {}
+    for s in samples:
+        if not s.cut:
+            name = _vector_of(s, {"form": MIXED_FORM})
+            side = long_context(s.view)
+            if sides.setdefault(name, side) != side:
+                raise ValueError(
+                    f"the {name} vector's steps lie on both sides of {LONG_CONTEXT} "
+                    "tokens of longest context, past which the engine runs another "
+                    "attention kernel; fit each side's apart"
+                )
+    return sides
 
 
 def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict, dict]:
@@ -4002,11 +4080,13 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose_tokens`, false by default, adds `tokens` to the draft law's
     `propose` vector, at `dp` 1 without a serial drafter (`PROPOSE_TOKENS_ENV`);
     `propose_query_cached`, only with it, `query_cached` after `tokens`
-    (`PROPOSE_QUERY_CACHED_ENV`).
+    (`PROPOSE_QUERY_CACHED_ENV`). `operators`, the mixed form's alone, is what the
+    law states under that name (`step_linear.Operators`).
     """
     from scipy.spatial import QhullError
 
     form, dp = _options(options)
+    sides = _mixed_sides(samples, options, draft) if form == MIXED_FORM else {}
     # the shared decode solve (`DECODE_SHARED_ENV`) has no MoE column, as the
     # shared form's: it reads no routing, and the law states none; at
     # ``moe_tokens`` it carries each rung's, over the records' routing
@@ -4126,6 +4206,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     prefill += [f for f in GRAPH_COLUMNS if cols[f]]
     prefill += list(EAGER_DUMMY) * eager
     prefill += ["short"] * bool(cols["short"])
+    if form == MIXED_FORM:
+        prefill = list(MIXED)
     law = {
         "provenance": f"step_linear_fit {form} on {len(runs) * dp} real records "
         f"({', '.join(runs)})"
@@ -4141,6 +4223,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         "unfitted": {},
         "decode": {},
     }
+    if form == MIXED_FORM:
+        law["operators"] = options["operators"]
     if routing:
         law["moe_routing"] = {"experts": routing[0], "top_k": routing[1]}
     if spread:
@@ -4167,6 +4251,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
         solves.append((None, names + [f"moe_tokens@{k}" for k in wide]))
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"] + pad
+        if form == MIXED_FORM:
+            base = list(EAGER_DECODE)
         solves += [(k, base) for k in rungs]
     for key, names in solves:
         steps = [
@@ -4203,10 +4289,21 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             )
         elif key == "prefill":
             solved = _fit_steps(
-                steps, names, lambda r: r[2], phase=_phase(blend, names)
+                steps,
+                names,
+                lambda r: r[2],
+                phase=_phase(blend, names),
+                drops=form != MIXED_FORM,
+                given=len(GIVEN) if form == MIXED_FORM else 0,
             )
         else:
-            solved = _fit_steps(steps, names, lambda r: r[2])
+            solved = _fit_steps(
+                steps,
+                names,
+                lambda r: r[2],
+                drops=form != MIXED_FORM,
+                given=len(EAGER_GIVEN) if form == MIXED_FORM else 0,
+            )
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
         if key and _key_rung(key) is not None:
@@ -4299,6 +4396,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                     "zero": solved["zero"],
                 },
             }
+            if sides:
+                vector["long_context"] = sides[k if k == "prefill" else f"decode {k}"]
             if max(map(len, steps)) > 1:
                 vector["fit"]["all_rows"] = solved["all_rows"]
                 vector["fit"]["passes"] = solved["passes"]
@@ -4306,6 +4405,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["moe_column"] = figures
             carried = [f for f in OPT_IN if f in features]
             carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
+            carried += EAGER_DECODE[1:5] * (form == MIXED_FORM and k != "prefill")
             if carried:
                 vector["fit"]["vif"] = _vif(points, list(features), carried)
             if rowmod_k:
@@ -4782,7 +4882,10 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
                 price = [float(np.dot(c, _counts(vector, routing, *m))) for m in mine]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
-            yield run, name, _band(key, top[0]), top, error
+            band = _band(key, top[0])
+            if form == MIXED_FORM and key == "prefill" and top[1]:
+                band += ", with decode rows"  # else a mixed step's error hides here
+            yield run, name, band, top, error
 
 
 def _row_rungs(rungs, groups=None) -> list:
@@ -4854,7 +4957,8 @@ def _vector_of(s, law: dict) -> str:
     if s.view.prefill:
         return "prefill"
     route = _route(s) if ROUTING in law else None
-    return f"decode {decode_key(s.view.graph_rows, route and route[0])}"
+    rows = len(s.view.decode) if law.get("form") == MIXED_FORM else None
+    return f"decode {decode_key(s.view.graph_rows, route and route[0], rows)}"
 
 
 def _route(s):

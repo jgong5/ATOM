@@ -19,9 +19,10 @@
 #                      in the GPU container only where COMPASS_GATE_INPUTS is set
 #   the smoke's model  ATOM_COMPASS_CCTRACES_MODEL (GPU)
 #   the harness wheel  COMPASS_AGENTX_HARNESS, as in gate_cpu.sh
-#   the processes      COMPASS_GATE_JOBS, the pytest processes the selection
-#                      runs in, in the CPU container (default as many as
-#                      gate_cpu.sh runs)
+#   the processes      COMPASS_GATE_JOBS, the most pytest processes the
+#                      selection runs in, in the CPU container (default as many
+#                      as gate_cpu.sh runs its suites but tests/compile_only in),
+#                      one per unit of gate_units.py when there are fewer
 #
 # A changed atom/mesh/tests/<name>.rs runs as `cargo test --test <name>`, any
 # other path under atom/mesh as `cargo test --tests`, offline, in either
@@ -62,6 +63,10 @@ set -uo pipefail
 # The verdict line is printed exactly once, on every path, and carries its
 # reason, as gate_cpu.sh's does: it is the only line every pipe keeps.
 finish() {
+    [ -z "$STOP" ] || set -- 143 "stopped by a SIGTERM; tests not yet started did not run"
+    # A process the signal killed leaves its last output line unended.
+    [ -z "$STOP" ] || echo
+    compass_gate_ends
     if [ "$1" -eq 0 ]; then
         printf 'GATE_TARGETED_RC=0 PASSED\n'
     else
@@ -69,6 +74,11 @@ finish() {
     fi
     exit "$1"
 }
+# On a SIGTERM to this shell alone the running tests end and leave their reports.
+# On any SIGTERM no others start (_lib.sh, compass_gate_stops). The trap must not
+# wait: it also runs while this shell reads a pipe, whose writer ends only once it
+# is read.
+compass_gate_stops
 printf 'verdict: the last line of stdout; if this run is piped, $? is the pipe'"'"'s\n'
 
 for arg in "$@"; do
@@ -123,6 +133,7 @@ done < <(sort -u <<<"$CHANGED" | sed -n 's|^atom/mesh/||p')
 if [ "${#MESH_TESTS[@]}" -gt 0 ]; then
     compass_cargo_probe "$MESH" ||
         finish 96 "this change needs atomesh's cargo tests and they cannot run here ($WHY); see scripts/compass/README.md; nothing was run"
+    [ -z "$STOP" ] || finish 143
     printf 'mesh:   cargo test %s\n' "${MESH_TESTS[*]}"
     (cd "$MESH" && cargo test "${MESH_TESTS[@]}" -- "${MESH_SKIP[@]}") 2>&1 ||
         finish $? "cargo test failed in atom/mesh; no test file under tests/ was run"
@@ -217,6 +228,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # run_tests --compile FILE...: one process that collects FILE... alone under
     # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
     run_tests() {
+        [ -z "$STOP" ] || return
         local rc desel xml a own= scope=(tests/ "${IGN[@]}") envs=()
         if [ "$1" = --alone ]; then
             shift
@@ -276,21 +288,22 @@ print(os.path.expanduser(os.path.expandvars(path)))
             MAIN+=("$f")
         fi
     done
-    # The other selected files run as JOBS processes, never more than they are
-    # files, dealt by cpu_gate_durations.txt as gate_cpu.sh deals its own
-    # (_lib.sh, compass_pack). Process 1 prints as it runs, the others' output
-    # follows. A caller's --junitxml or --basetemp path is process 1's; process k
-    # writes <path>.shard<k>, the k-th file run alone, the smoke included,
-    # <path>.alone<k>, and the tests/compile_only process <path>.compile. More
-    # than one of the JOBS processes can run cargo in atom/mesh (_lib.sh,
-    # compass_cargo_serial).
+    # The other selected files run as JOBS processes, never more than the units
+    # gate_units.py prices them as, dealt by cpu_gate_durations.txt as
+    # gate_cpu.sh deals its own (_lib.sh, compass_pack). Process 1 prints as it
+    # runs, the others' output follows. A caller's --junitxml or --basetemp path
+    # is process 1's; process k writes <path>.shard<k>, the k-th file run alone,
+    # the smoke included, <path>.alone<k>, and the tests/compile_only process
+    # <path>.compile. More than one of the JOBS processes can run cargo in
+    # atom/mesh (_lib.sh, compass_cargo_serial).
     if [ "${#MAIN[@]}" -gt 0 ]; then
-        [ "$JOBS" -le "${#MAIN[@]}" ] || JOBS=${#MAIN[@]}
-        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
-            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
             finish 94 "gate_units.py could not price the selected files by cpu_gate_durations.txt; the files outside cpu_gate_alone.txt were not run"
         mapfile -t PACK <<<"$PACKED"
+        # A unit goes to an empty process while there is one, so those used are 0..JOBS-1.
+        JOBS=$(cut -d' ' -f1 <<<"$PACKED" | sort -u | wc -l)
+        [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
+            compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
         PIDS=()
         for ((j = JOBS - 1; j >= 0; j--)); do
             mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
@@ -299,13 +312,16 @@ print(os.path.expanduser(os.path.expandvars(path)))
             if [ "$j" -eq 0 ]; then
                 run_tests "${DEALT[@]}"
             else
-                (LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
+                # Its trap keeps this shell until its pytest has ended.
+                (trap STOP=1 TERM; LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
                 PIDS[j]=$!
             fi
         done
         for ((j = 1; j < JOBS; j++)); do
-            wait "${PIDS[j]}"
+            [ -n "$STOP" ] || wait "${PIDS[j]}"
             c=$?
+            # A signal cuts either wait short, so wait again until none does.
+            [ -z "$STOP" ] || until wait; do :; done
             [ "$RC" -ne 0 ] || RC=$c
             printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
             cat "$LOGS/out$j"

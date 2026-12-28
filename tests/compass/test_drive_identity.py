@@ -260,7 +260,7 @@ def test_a_phase_is_recorded_in_wall_and_monotonic_time_and_ends_when_it_does():
 
 def read_marked(monkeypatch, marker):
     """`identity._ptl` as it is, touching the file `marker` once it has read."""
-    real = node._ptl
+    real = drive._ptl
 
     def ptl(*args):
         try:
@@ -268,7 +268,7 @@ def read_marked(monkeypatch, marker):
         finally:
             Path(marker).touch()
 
-    monkeypatch.setattr(node, "_ptl", ptl)
+    monkeypatch.setattr(drive, "_ptl", ptl)
 
 
 @pytest.mark.parametrize("gpus, to", [((7,), "enabled"), ((6, 7), "mixed")])
@@ -288,6 +288,9 @@ def test_a_ptl_watch_names_each_change_from_when_its_file_exists(
     monkeypatch.setattr(drive, "PTL_POLL_S", 0.01)
     read_marked(monkeypatch, tmp_path / "read")
     ready = tmp_path / "server.json"
+    with drive.ptl_changes(gpus, ready):
+        pass
+    assert not (tmp_path / "read").exists()
     with drive.ptl_changes(gpus, ready) as changes:
         for path in enable:
             path.write_text("disabled\n")

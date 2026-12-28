@@ -223,7 +223,7 @@ async fn run(case: Case, slow: bool) {
         true => (least_load(), None),
         false => (None, least_load()),
     };
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Atom,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
@@ -236,6 +236,7 @@ async fn run(case: Case, slow: bool) {
         atom_pd_concurrent: late_kv,
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();
@@ -370,8 +371,8 @@ fn two_runs(test: &str, case: Case) {
             out.status.success(),
             "the {mode} run failed:\n{stdout}\n{stderr}"
         );
-        let line = stdout.lines().find_map(|l| l.strip_prefix("placed: "));
-        line.expect("the run prints its placements").to_owned()
+        let line = stdout.lines().find_map(|l| l.split_once("placed: "));
+        line.expect("the run prints its placements").1.to_owned()
     };
     let (fast, slow) = (placed("fast"), placed("slow"));
     assert_eq!(

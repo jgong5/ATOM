@@ -140,7 +140,7 @@ async fn a_chunked_request_goes_to_both_its_reply_is_drained_and_a_cancel_follow
     );
     compass_router::start();
 
-    let config = RouterConfig {
+    let mut config = RouterConfig {
         backend: BackendType::Atom,
         mode: RoutingMode::PrefillDecode {
             prefill_urls: vec![],
@@ -151,6 +151,7 @@ async fn a_chunked_request_goes_to_both_its_reply_is_drained_and_a_cancel_follow
         },
         ..Default::default()
     };
+    config.prepare_pool.queue_timeout_ms = config.prepare_pool.prepare_timeout_ms;
     let prepare_runtime =
         mesh::core::prepare_pool::PreparePoolRuntime::new(config.resolved_prepare_pool().unwrap())
             .unwrap();

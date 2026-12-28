@@ -17,8 +17,8 @@ from types import SimpleNamespace
 import pytest
 import zmq
 
-from atom.compass.clock import LpId
-from atom.utils.clock import (
+from compass.core.clock import LpId
+from compass.core.runtime import (
     LPRuntime,
     RelayQueue,
     Straggler,

@@ -118,7 +118,7 @@ def v4_flash(directory: Path) -> str:
         for form, w in CONTEXT_PARALLEL.items()
     ],
 )
-def test_a_context_parallel_engine_meets_the_run_properties_under_the_step_roofline(
+def test_a_context_parallel_engine_under_the_step_roofline_meets_the_run_properties(
     tmp_path, monkeypatch, width
 ):
     """The level-0 case's checks, none of them on step timing. At PCP the

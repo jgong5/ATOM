@@ -475,6 +475,19 @@
    "mechanism_why": "starting a process cannot park; the process is the engine's own, prices nothing and sends nothing"
   },
   {
+   "id": "compass/engines/atom/run/prewarm.py::main::ProcessPoolExecutor( args.jobs, mp_context=spawn, initializer=declare, initargs=(run[\"arch\"],) )::thread_start#0",
+   "file": "compass/engines/atom/run/prewarm.py",
+   "symbol": "main",
+   "call": "ProcessPoolExecutor",
+   "expr": "ProcessPoolExecutor( args.jobs, mp_context=spawn, initializer=declare, initargs=(run[\"arch\"],) )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "compass trace prewarm traces earlier runs' step shapes in --jobs spawned processes, each declaring the runs' device, as a run's lazy trace process does",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; the pre-warm command is no LP: it runs between simulated runs, and its traces publish graphs that a later run's lookup reads"
+  },
+  {
    "id": "compass/engines/atom/run/__init__.py::_op_graphs.lazily::process[0].submit(_trace, root, atom_args, arch, shape, **kwargs)::executor_handoff#0",
    "file": "compass/engines/atom/run/__init__.py",
    "symbol": "_op_graphs.lazily",
@@ -846,6 +859,18 @@
    "why": "every data-parallel rank's worker takes the group's longest seconds of each phase its step waits on (attention over cached history, a finishing prompt's tail), on the group's CPU group, once per simulated step some rank prefills under COMPASS_PREFILL_PHASE_MAX or a step law with an eager prefill vector",
    "mechanism": "K6",
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
+  },
+  {
+   "id": "compass/engines/atom/runner/overrides.py::exchange_wait::torch.distributed.all_gather(got, t, group)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
+   "symbol": "exchange_wait",
+   "call": "torch.distributed.all_gather",
+   "expr": "torch.distributed.all_gather(got, t, group)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker gathers every rank's segments of an op-level step cut at the group's exchanges, on the group's CPU group, once per simulated step some rank prefills, where the group's shared-memory segment does not take the row",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the gathered segments only add to each rank's own step price"
   },
   {
    "id": "compass/engines/atom/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
@@ -5492,6 +5517,165 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real engine start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/cost/measure.py::run::subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )::thread_start#0",
+   "file": "compass/cost/measure.py",
+   "symbol": "run",
+   "call": "subprocess.Popen",
+   "expr": "subprocess.Popen( command(args.serve), stdout=sink, stderr=subprocess.STDOUT, env=environ, start_new_session=True, )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "an engine's measuring command starts the engine's real server in a process of its own session, to read each rank's memory as it starts",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/cost/measure.py::run::server.wait(node.POLL_S)::event_wait#0",
+   "file": "compass/cost/measure.py",
+   "symbol": "run",
+   "call": "server.wait",
+   "expr": "server.wait(node.POLL_S)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "an engine's measuring command waits for the server it started to serve or exit, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, up to a wall bound past which it kills the server's session and refuses",
+   "mechanism": "K9",
+   "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/cost/measure.py::run::server.wait()::event_wait#0",
+   "file": "compass/cost/measure.py",
+   "symbol": "run",
+   "call": "server.wait",
+   "expr": "server.wait()",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "an engine's measuring command reaps the server process once its session is killed",
+   "mechanism": "K9",
+   "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::timed.seconds::start.query()::event_poll#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "timed.seconds",
+   "call": "start.query",
+   "expr": "start.query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the operators' command drops a launch the card had started before its last kernel was launched",
+   "mechanism": "K9",
+   "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::timed.seconds::end.synchronize()::device_sync#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "timed.seconds",
+   "call": "end.synchronize",
+   "expr": "end.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "the operators' command waits for the launch it times",
+   "mechanism": "K9",
+   "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::_size::end.synchronize()::device_sync#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_size",
+   "call": "end.synchronize",
+   "expr": "end.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "the recording worker times the long kernel it holds a step behind, as it sizes it",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::_hold::torch.distributed.all_reduce(one, group=group)::collective#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_hold",
+   "call": "torch.distributed.all_reduce",
+   "expr": "torch.distributed.all_reduce(one, group=group)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "the recording worker's TP ranks leave the long kernel together, so a held step starts on each at once",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/vllm/record.py::Worker.sample_tokens::self.pending[0][2].query()::event_poll#0",
+   "file": "compass/engines/vllm/record.py",
+   "symbol": "Worker.sample_tokens",
+   "call": "self.pending[0][2].query",
+   "expr": "self.pending[0][2].query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the recording worker writes the lines of the steps the device has finished, and leaves the others for a later step",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::_watch::time.sleep(HOST_S)::sleep#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_watch",
+   "call": "time.sleep",
+   "expr": "time.sleep(HOST_S)",
+   "shape": "sleep",
+   "peer": "none",
+   "why": "the host's sampler waits HOST_S between two readings of the CPUs",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording command, which is no LP, and the sampler it starts beside a real serve; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::watch_host::of.Process(target=_watch, args=(file, thread), daemon=True)::thread_start#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "watch_host",
+   "call": "of.Process",
+   "expr": "of.Process(target=_watch, args=(file, thread), daemon=True)",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "the recording command starts the host's sampler in a process of its own, so that it takes no interpreter time from what is recorded",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; in the recording command, which is no LP, and the sampler it starts beside a real serve; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::serve::subprocess.Popen( command, stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "serve",
+   "call": "subprocess.Popen",
+   "expr": "subprocess.Popen( command, stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "the recording command starts a real engine's server in a process of its own session",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; in the recording command, which is no LP, around a real server start it makes; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::serve::server.wait(node.POLL_S)::event_wait#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "serve",
+   "call": "server.wait",
+   "expr": "server.wait(node.POLL_S)",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "the recording command serves until it is stopped, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, and reads the cards' clocks between",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording command, which is no LP, around a real server start it makes; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::serve::server.wait()::event_wait#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "serve",
+   "call": "server.wait",
+   "expr": "server.wait()",
+   "shape": "event_wait",
+   "peer": "process",
+   "why": "the recording command reaps the server process once its session is killed",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording command, which is no LP, around a real server start it makes; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "compass/tools/drive/measure_device.py::_child::subprocess.Popen( argv, env=env, stdout=f, stderr=subprocess.STDOUT, start_new_session=True )::thread_start#0",
    "file": "compass/tools/drive/measure_device.py",
    "symbol": "_child",
@@ -7179,11 +7363,11 @@
    "mechanism_why": "a hand-off onto the executor's queue cannot park; the advice command is no LP: a start serves no request, and `compass run` or `deploy.sh run` starts its LPs from its own run file, so no simulated time passes in the command"
   },
   {
-   "id": "compass/cost/node.py::launched::server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())::event_wait#0",
+   "id": "compass/cost/node.py::launched::server.wait( int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised )::event_wait#0",
    "file": "compass/cost/node.py",
    "symbol": "launched",
    "call": "server.wait",
-   "expr": "server.wait(int(START_S / POLL_S), lambda: ready.is_file() or until())",
+   "expr": "server.wait( int(START_S / POLL_S), lambda: ready.is_file() or until() or _HELD.raised )",
    "shape": "event_wait",
    "peer": "process",
    "why": "compass advice waits for a start with no traffic, or a point's server, to name itself in server.json, up to a wall bound",
@@ -10291,6 +10475,18 @@
    "mechanism_why": "a tensor index, which cannot park; speculative decoding is refused when the simulated runner builds its model, so no drafter exists in a simulated run"
   },
   {
+   "id": "compass/engines/sglang/kv.py::check::getattr(envs, name).get()::queue_get#0",
+   "file": "compass/engines/sglang/kv.py",
+   "symbol": "check",
+   "call": "get",
+   "expr": "getattr(envs, name).get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads whether a prefill server is set to poll while a step runs, from SGLang's environment, as the server starts; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/kv.py::Manager.__init__::envs.SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT.get()::queue_get#0",
    "file": "compass/engines/sglang/kv.py",
    "symbol": "Manager.__init__",
@@ -10375,6 +10571,18 @@
    "mechanism_why": "a read of this process's own status table, which cannot park"
   },
   {
+   "id": "compass/engines/sglang/memory.py::environment::field.get()::queue_get#0",
+   "file": "compass/engines/sglang/memory.py",
+   "symbol": "environment",
+   "call": "field.get",
+   "expr": "field.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads each variable SGLang registers, as the server starts, to refuse one the readings do not cover; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
    "id": "compass/engines/sglang/plugin.py::_controller_loop::self.load_snapshot_reader.poll()::poll#0",
    "file": "compass/engines/sglang/plugin.py",
    "symbol": "_controller_loop",
@@ -10457,6 +10665,30 @@
    "why": "a read of a socket that carries no channel: the scheduler's RPC socket, read without blocking, to which nothing sends under a run",
    "mechanism": "K9",
    "mechanism_why": "a non-blocking read of a socket outside the run's channels raises at once and cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/plugin.py::check_server::envs.SGLANG_RUST_SERVER.get()::queue_get#0",
+   "file": "compass/engines/sglang/plugin.py",
+   "symbol": "check_server",
+   "call": "envs.SGLANG_RUST_SERVER.get",
+   "expr": "envs.SGLANG_RUST_SERVER.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads whether SGLang's Rust server is on, from SGLang's environment, before the server starts its other processes; an environment read, not a queue",
+   "mechanism": "K9",
+   "mechanism_why": "an environment read cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/runner.py::Worker.forward_batch_generation::result.end.synchronize()::device_sync#0",
+   "file": "compass/engines/sglang/runner.py",
+   "symbol": "Worker.forward_batch_generation",
+   "call": "result.end.synchronize",
+   "expr": "result.end.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "without SGLang's overlap schedule, the launch of a step takes the clock to the step's end; no device is waited on",
+   "mechanism": "K1",
+   "mechanism_why": "the clock owner advances the LP's clock to the step's priced end"
   },
   {
    "id": "compass/engines/sglang/runner.py::_least::torch.distributed.all_reduce( free, op=torch.distributed.ReduceOp.MIN, group=cpu_group )::collective#0",

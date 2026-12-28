@@ -51,8 +51,6 @@ from starlette.requests import ClientDisconnect
 from transformers import AutoProcessor, AutoTokenizer
 
 from atom import SamplingParams
-from atom.compass import run as compass_run
-from atom.compass.carriers import tracestate_stamp
 from atom.entrypoints.chat_utils import has_multimodal_content, parse_chat_messages
 from atom.kv_transfer.disaggregation.chunked_prefill import chunked_topology_supported
 from atom.kv_transfer.disaggregation.mooncake.early_answer import (
@@ -90,7 +88,7 @@ from atom.structured_output.validation import (
     validate_responses_output,
     validate_tool_calls,
 )
-from atom.utils import clock, envs
+from atom.utils import envs
 from atom.utils.arg_parser import FlexibleArgumentParser
 from atom.utils.gc_utils import (
     arm_reclaim_watch,
@@ -100,6 +98,9 @@ from atom.utils.gc_utils import (
     reclaim_watch,
     tune_gc,
 )
+from compass.core import runtime as clock
+from compass.core.carriers import tracestate_stamp
+from compass.engines.atom import run as compass_run
 
 from .api_compatibility import api_compatibility_for
 from .chat_encoders import (
@@ -1135,7 +1136,7 @@ def _early_handoff_endpoint() -> dict[str, Any] | None:
     ):
         sub = _early_handoff_connector(cfg, "kv_producer")
         if sub is not None and sub.get("kv_connector") == "compass":
-            # Compass's simulated producer names no host (`atom.compass.kv.handoff`)
+            # Compass's simulated producer names no host (`compass.engines.atom.kv.handoff`)
             # and the deployment decode writes to.
             endpoint = _mooncake_producer_endpoint(
                 cfg, sub, host="compass-simulated.invalid"
@@ -4465,7 +4466,7 @@ def kv_transfer_info_body() -> dict:
         info["chunked_transfer"] = _mooncake_producer_endpoint(cfg, producer)
     elif simulated is not None and simulated.get("enable_chunked_transfer", False):
         # Compass's simulated producer stands in for Mooncake's and names no
-        # host (`atom.compass.kv.handoff`).
+        # host (`compass.engines.atom.kv.handoff`).
         info["chunked_transfer"] = _mooncake_producer_endpoint(
             cfg, simulated, host="compass-simulated.invalid"
         )
@@ -5139,7 +5140,7 @@ def _frontend_worker_main(args, config, info, parent_pid) -> None:
 def _loop_impl() -> str:
     """uvicorn's ``loop``: on a simulated run, the loop that runs on the LP clock."""
     if clock.installed() is not None:
-        return "atom.utils.compass_loop:CompassEventLoop"
+        return "compass.core.loop:CompassEventLoop"
     # uvloop replaces the stdlib asyncio selector loop with a libuv-backed one,
     # which is markedly faster at the SSE socket I/O (sock.send / selector
     # register-unregister) that saturates the event loop under high streaming
@@ -5208,7 +5209,7 @@ def _served_app():
     """The ASGI app ``main`` serves: on a simulated run, behind `HttpChannel`."""
     if clock.installed() is None:
         return app
-    from atom.utils.compass_loop import HttpChannel
+    from compass.core.loop import HttpChannel
 
     return HttpChannel(app, _tracestate_stamp)
 

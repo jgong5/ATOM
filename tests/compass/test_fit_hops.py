@@ -195,17 +195,22 @@ def test_an_instance_of_a_deployment_s_side_fits_no_hop_of_its_client(tmp_path, 
     }
 
 
-def test_rows_taken_in_and_heads_sent_leave_the_intake_fit_as_it_was(tmp_path):
+def test_rows_taken_in_and_heads_sent_between_intakes_leave_the_intake_fit_as_it_was(
+    tmp_path,
+):
     a = record(tmp_path / "a", 19)
     stamped(a, burst=(40_000, 60_000, 50_000, 45_000))
     path = a / "steps" / compass_run.INTAKE_RECORD
     before = fit_intake([path])
     # The output thread takes rows in, and the loop sends other requests'
-    # heads, while each request is taken in.
+    # heads, between the requests' intakes: rows inside one are SSE events
+    # the loop sends, which leave it out (#5622, test_fit_intake_sse.py).
     lines = path.read_text().splitlines()
     apps = [int(x.split()[3]) for x in lines if x.split()[2] == "app"]
     lines += [
-        _stamp(kind, t + 1, t + 2, thread=4) for t in apps for kind in ("out", "head")
+        _stamp(kind, t + 5 * 10**8, t + 5 * 10**8 + 1, thread=4)
+        for t in apps
+        for kind in ("out", "head")
     ]
     path.write_text("\n".join(lines) + "\n")
 

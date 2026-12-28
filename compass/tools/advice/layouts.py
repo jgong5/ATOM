@@ -12,7 +12,8 @@ the recipe's speculative words. TP, PP and PCP each take a width of
 one node and the budget less one, the other side's least, since Compass does
 not simulate an instance across nodes (`ACROSS`), and gives each layout the
 recipe's speculative words where it states some. A prefill layout's Store
-world (`Layout.store_world`) picks its pairs' Mooncake Store entry.
+world (`Layout.store_world`) picks its pairs' Mooncake Store entry where the
+space names none by the layout's name.
 
 A rule of the space's ``layouts`` is a ``when``, naming the side and any of a
 layout's values (`WHEN`), and the ``args`` and ``env`` it sets for each

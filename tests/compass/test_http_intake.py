@@ -405,6 +405,7 @@ def _host(monkeypatch, tmp_path, intake):
         {"fixed_s": 4.3e-3, "idle_s": 1.1e-3},
         {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "derate": 1.0},
         {"fixed_s": -4.3e-3, "per_byte_s": 5.6e-9},
+        {"fixed_s": 10**400, "per_byte_s": 5.6e-9},
         {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "knot_bytes": 2e6},
         {"fixed_s": 4.3e-3, "per_byte_s": 5.6e-9, "per_byte_hi_s": 4e-9},
         {
@@ -413,15 +414,23 @@ def _host(monkeypatch, tmp_path, intake):
             "knot_bytes": -1,
             "per_byte_hi_s": 4e-9,
         },
+        {
+            "fixed_s": 4.3e-3,
+            "per_byte_s": 5.6e-9,
+            "knot_bytes": 10**400,
+            "per_byte_hi_s": 4e-9,
+        },
     ],
     ids=[
         "no-fixed",
         "no-per-byte",
         "unknown-field",
         "negative",
+        "past-a-float",
         "knot-alone",
         "hi-alone",
         "negative-knot",
+        "knot-past-a-float",
     ],
 )
 def test_an_intake_a_charge_would_misread_is_refused(monkeypatch, tmp_path, intake):

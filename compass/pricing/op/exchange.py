@@ -18,6 +18,7 @@ import torch
 from compass.cost.artifacts import Key, Kind
 from compass.cost.work import LAYER
 from compass.pricing.op.capture.peers import COMM_FUSED, MORI
+from compass.pricing.op.op_work import DP_GROUP, GATHERV
 
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
@@ -40,10 +41,8 @@ COLLECTIVES = (
     "_c10d_functional.broadcast.",
     "_c10d_functional.reduce_scatter",
 )
-#: The DP all-gather, whose `x` holds the calling rank's rows (`_own_rows`).
-GATHERV = "atom.model_ops.moe:all_gatherv"
-#: Lifted collectives every ATOM caller passes aiter's DP group.
-DP_GROUP = (GATHERV, "atom.model_ops.moe:reduce_scatterv")
+# `GATHERV`, the DP all-gather, and `DP_GROUP`, the collectives every ATOM
+# caller passes aiter's DP group, are `op_work`'s, which a backend reads.
 
 
 def _ref(value) -> bool:

@@ -9,6 +9,7 @@
       "device.name": {"origin": "assumed"},
       "device.arch": {"origin": "assumed"},
       "device.vendor": {"origin": "datasheet"},
+      "device.product_name": {"origin": "datasheet"},
       "device.count_per_node": {"origin": "datasheet"},
       "device.compute_units": {"origin": "assumed"},
       "device.capability": {"origin": "assumed"},
@@ -27,12 +28,13 @@
       "interconnect.intra_node.domain_devices": {"origin": "datasheet"},
       "interconnect.intra_node.link_bandwidth_bytes_per_s": {"origin": "datasheet"}
     },
-    "notes": "MI455X product page and brochure (07/26), read 2026-10-09: dense matrix-core peaks, HBM4 bandwidth, the four GPUs of a compute tray and the 72 its switched UALoE fabric joins, and one GPU's scale-up rate per direction; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | the fields a capture without a driver declares for the card (product name, compute units, capability, stepping and properties), as its arch table in capture/driverless.py stated them: AMD counts 256 work-group processors; the capability and properties card 0 of the A0 node read on 2026-11-04, wave32 on every stepping; stepping 1, since aiter runs no shipped asm kernel on A0's stepping 0"
+    "notes": "MI455X product page and brochure (07/26), read 2026-10-09: dense matrix-core peaks, HBM4 bandwidth, the four GPUs of a compute tray and the 72 its switched UALoE fabric joins, and one GPU's scale-up rate per direction; its 432 GB of HBM4 as GiB, since MI355X's 288 GB reads 288 GiB less 16 MiB at a real start and MI308X's 192 GB reads 192 GiB less 16 MiB | the B0 performance machines, which no card here reads: MI455X named for their stepping, at the arch the A0 samples read | the fields a capture without a driver declares for the card (compute units, capability, stepping and properties), as its arch table in capture/driverless.py stated them: AMD counts 256 work-group processors; the capability and properties card 0 of the A0 node read on 2026-11-04, wave32 on every stepping; stepping 1, since aiter runs no shipped asm kernel on A0's stepping 0 | product name: AMD's datasheet of 07/26 names it, \"The AMD Instinct MI455X GPU is based on 5th Gen AMD CDNA architecture\", and its product page titles it alike (https://www.amd.com/content/dam/amd/en/documents/products/accelerators/instinct/amd-instinct-mi455x_brochure.pdf, https://www.amd.com/en/products/accelerators/instinct/mi400/mi455x.html, both read 2026-12-28); no B0 driver was read"
   },
   "device": {
     "vendor": "amd",
     "name": "MI455X B0",
     "arch": "gfx1250",
+    "product_name": "AMD Instinct MI455X",
     "count_per_node": 4,
     "compute_units": 256,
     "capability": [12, 5],

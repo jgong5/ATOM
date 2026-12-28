@@ -19,8 +19,9 @@ import torch
 from test_backend_step_linear import IN_HULL, _installed, backend, graphed, law, view
 from test_memory_readings import DOCUMENT
 
+from compass.cost.shape import Logprobs
 from compass.cost.spec import MachineSpec
-from compass.cost.work import attention, bounds, elementwise, gemm
+from compass.cost.work import Work, attention, bounds, elementwise, gemm
 from compass.engines.atom.run.modules import walk
 from compass.pricing import (
     BatchView,
@@ -56,6 +57,14 @@ LAYER = [
 ]
 
 
+def _named(path, **attrs):
+    """A module of the class at `path`, with `attrs`."""
+    where, _, name = path.rpartition(".")
+    module = type(name, (torch.nn.Module,), {"__module__": where})()
+    vars(module).update(attrs)
+    return module
+
+
 def roofline():
     return StepRooflineBackend(MACHINE, STACK)
 
@@ -69,6 +78,37 @@ def _module(work, fused=False):
     b = bounds(work, MACHINE)
     kernel = max(b["floor"], b["compute"], b["memory"])
     return max(kernel, b["comm"]) if fused else kernel + b["comm"]
+
+
+def test_output_logprobs_are_the_samplers_kernels_over_the_whole_vocabulary():
+    head = Module("lm_head", "lm_head", (10**7, 64), ranks=2)
+    priced = StepRooflineBackend(MACHINE, [*STACK, head])
+    vocab = 2 * 10**7
+    rows = (RequestShape(1, 900, True),) * 3
+
+    def step(passes, top=0):
+        asked = Logprobs(3, passes, top)
+        return priced.price(BatchView(rows, logprobs=asked))
+
+    def kernel(moved):
+        return _module(Work({}, 3 * moved))
+
+    none = priced.price(BatchView(rows))
+    assert "roofline.logprobs" not in {t.name for t in none.terms}
+    # `vocab` values a row over both ranks' slices, enough to pass the kernel floor: one
+    # kernel reads them, one reads and writes them.
+    passes = (("bf16", 1, 0), ("fp32", 1, 1))
+    kernels = kernel(vocab * 2) + kernel(2 * vocab * 4)
+    # A top-k reads the last kernel's values, and writes each it takes and its id.
+    for top, taken in ((0, 0), (5, 5), (-1, vocab), (3 * vocab, vocab)):
+        topk = kernel(vocab * 4 + taken * (4 + 8)) if taken else 0.0
+        asked = step(passes, top)
+        [term] = [t for t in asked.terms if t.name == "roofline.logprobs"]
+        assert term.seconds == pytest.approx(kernels + topk)
+        assert asked.seconds == pytest.approx(none.seconds + term.seconds)
+    # A rank with no LM head, such as a pipeline's first, samples nothing.
+    view = BatchView(rows, logprobs=Logprobs(3, passes, 5))
+    assert roofline().price(view) == roofline().price(BatchView(rows))
 
 
 def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
@@ -86,6 +126,35 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
     )
     assert cost.seconds == sum(by_name.values())
     assert roofline().granularity is Granularity.STEP
+
+
+@pytest.mark.parametrize(("cache", "stored"), [("bf16", 2), ("fp8", 1)])
+@pytest.mark.parametrize(
+    ("norm", "triton", "own"), [(None, False, 1), (None, True, 0), ("RMS", False, 0)]
+)
+def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
+    cache, stored, norm, triton, own, monkeypatch
+):
+    config = _named("Config", speculative_config=None)
+    monkeypatch.setattr("atom.config._current_atom_config", config)
+    # What the walk asks of an fp8 cache's impl: which kernels it dispatches.
+    asked = ("_dispatch_decode", "dispatch_backend", "_can_use_fp8_prefill_attention")
+    asked += ("paged_attention_unified", "prefill_attention")
+    n = 2**16  # enough for each write to pass the kernel floor
+    tree, heads = torch.nn.Module(), {"num_kv_heads": 4, "head_dim": 128}
+    heads["kv_cache_dtype"] = cache
+    tree.rotary_emb = _named("aiter.rotary_embedding.RotaryEmbedding", rotary_dim=128)
+    norms = {"q_norm": norm, "k_norm": norm, "rotary_emb": tree.rotary_emb}
+    path = "atom.model_ops.attention_mha.PagedAttentionImpl"
+    norms.update(dict.fromkeys(asked, lambda *_: False), use_triton_attn=triton)
+    impl = _named(path, **norms, **heads)
+    path = "atom.model_ops.paged_attention.Attention"
+    tree.attn = _named(path, num_heads=16, use_mla=False, impl=impl, **heads)
+    cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((n, n, False)))
+    found = [t.seconds for t in cost.terms if t.name != "roofline.attention"]
+    rope, write = n * 128 * 4, n * 2 * 4 * 128 * (2 + stored)
+    kernels = (rope, write) if own else (rope + write,)
+    assert found == [_module(Work({}, moved)) for moved in kernels]
 
 
 def test_modules_of_one_shape_are_counted_once_and_priced_by_their_count():

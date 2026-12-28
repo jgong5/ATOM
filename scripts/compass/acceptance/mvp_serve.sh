@@ -4,21 +4,26 @@
 # Copyright (c) 2026 ATOM Project Contributors
 #
 # The serve and the aiperf load mvp.sh's simulated run and mvp_compare.sh's
-# real one share, and the prefill-decode pair behind atomesh of `mvp.sh pd`.
-# Sourced on the docker host (mvp_width alone) and in the engine's container.
+# real one share, the warm-up of that one and of vllm_laws.sh's recording serve,
+# and the prefill-decode pair behind atomesh of `mvp.sh pd`.
+# Sourced on the docker host (mvp_width, mvp_gpu, mvp_smi, mvp_image) and in the engine's container.
 
 # mvp_width ENGINE CONFIG: sets width, the engine's flags for CONFIG, and dp
-# and tp; exits 2 with the caller's usage for a pair it does not name.
+# and tp; exits 2 with the caller's usage for a pair it does not name. vLLM is
+# eager with its extensible KV cache off, but for its default starts.
 # shellcheck disable=SC2034 # read by the caller
 mvp_width() {
+    local eager=(--enforce-eager --no-enable-extensible-kv-cache)
+    [[ $2 != default* ]] || eager=()
     case $1:$2 in
-    vllm:tp1 | sglang:tp1) width=() dp=1 tp=1 ;;
-    vllm:tp2) width=(--tensor-parallel-size 2) dp=1 tp=2 ;;
-    vllm:dp2) width=(--data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    vllm:tp1 | vllm:default) width=("${eager[@]}") dp=1 tp=1 ;;
+    vllm:tp2 | vllm:default_tp2) width=("${eager[@]}" --tensor-parallel-size 2) dp=1 tp=2 ;;
+    vllm:dp2 | vllm:default_dp2) width=("${eager[@]}" --data-parallel-size 2 --api-server-count 1) dp=2 tp=1 ;;
+    sglang:tp1) width=() dp=1 tp=1 ;;
     sglang:tp2) width=(--tp-size 2) dp=1 tp=2 ;;
     sglang:dp2) width=(--dp-size 2) dp=2 tp=1 ;;
     *)
-        echo "usage: $0 vllm|sglang tp1|tp2|dp2${usage_pd:-}" >&2
+        echo "usage: $0 vllm|sglang tp1|tp2|dp2${usage_pd:-}, or $0 vllm default|default_tp2|default_dp2" >&2
         exit 2
         ;;
     esac
@@ -34,7 +39,7 @@ mvp_server() {
     shift 3
     if [ "$engine" = vllm ]; then
         VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 exec setsid vllm serve "$model" --host 127.0.0.1 --port "$port" \
-            --enforce-eager --max-model-len "$mvp_context" "$@"
+            --max-model-len "$mvp_context" "$@"
     else
         SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 SGLANG_TIMEOUT_KEEP_ALIVE=1000000 exec setsid \
             python3 -m sglang.launch_server --model-path "$model" --host 127.0.0.1 --port "$port" \
@@ -95,7 +100,8 @@ mvp_router() {
 
 # mvp_up WAIT_S READY NAME...: waits until the command READY succeeds. Fails,
 # naming it and its exit code, once a process of NAME... leaves (its pid is
-# pid[NAME], its log NAME.log here), and after WAIT_S seconds.
+# pid[NAME], its log NAME.log here), and after WAIT_S seconds, naming late, the
+# process READY waits for, where it sets that.
 mvp_up() {
     local wait_s=$1 ready=$2 i name gone=
     shift 2
@@ -111,7 +117,7 @@ mvp_up() {
         ! "$ready" || return 0
         sleep 1
     done
-    echo "mvp: not every one of $* in $PWD is up after $i s" >&2
+    echo "mvp: not every one of $* in $PWD is up after $i s${late:+: $late is not}" >&2
     return 1
 }
 
@@ -130,3 +136,90 @@ mvp_left() {
     done
     return $rc
 }
+
+# warm ADDRESS MODEL RANKS SECONDS PASS: sends the server at ADDRESS each prompt once for
+# each of its RANKS DP ranks, which take them in turn. SGLang builds one attention
+# kernel at the first prefill of many tokens and one at the first of a single
+# token, as the repeated prompt leaves. The Triton kernels that copy the indices of
+# a prefill's KV slots build once for slots at an even place in the free list and
+# once at an odd one, where 65 prompt tokens and 9 new ones, the last without a
+# slot, put the second prompt. A prefill server has no new ones, and takes a prompt
+# twice where decode has two ranks, which leaves an even place: "warm" grows by 3
+# tokens a pass, so that a later pass copies new tokens from an odd one. No chat
+# prompt starts with these. A chat request takes top_k and top_p from the model's
+# generation_config.json, and the first to set them loads PyTorch's sort, clamp, min,
+# max, bitwise and scatter kernels: these are the values of Qwen3-8B, the one model
+# served here.
+# SGLang copies a prefill's inputs by another kernel once a chunk passes 8192 tokens.
+# A vLLM pair's attention builds one kernel for prompts of 256 tokens or more, and past 512
+# tokens of context one for each count of segments, 8 to 128, it splits the context
+# into: a decode more the longer its context, here 16, 32, 64 and 128, and a prefill
+# fewer the more tokens its cached prefix leaves, here 5, 10, 20, 40, 80 and 176. A
+# single vLLM server runs another attention, whose one prefill kernel any of these builds.
+warm() {
+    local prompt prompts=("warm $((64 + 3 * $5))" "heat 64" "heat 64")
+    if [ "$engine" = sglang ]; then prompts+=("heat 10200"); else prompts+=("heat "{600,1200,3000,6016,6020,6025,6035,6055,6095,6255}); fi
+    for prompt in "${prompts[@]}"; do
+        curl -sSf --fail-early -m "$4" "http://$1/v1/completions?[1-$3]" -H "Content-Type: application/json" \
+            -d "{\"model\": \"$2\", \"prompt\": \"$(printf "${prompt% *} %.0s" $(seq "${prompt#* }"))\", \"max_tokens\": 9, \"top_k\": 20, \"top_p\": 0.95}" || return
+    done
+}
+# warmed: whether every rank took the prompts of warm: each rank of the one SGLang
+# server or its prefill, by its log, the long one, one again, and new tokens from an
+# even and from an odd place of its free list; and each vLLM server, by its
+# count of prompt tokens, in one pass: warm's come to 47506 at the first and to 3 more
+# at each later one. A sum over passes could hide a prompt a rank never took. An SGLang
+# prefill takes them at random, not in turn: its rank comes from the bootstrap room,
+# which atomesh draws.
+warmed() {
+    local i rc=0
+    if [ "$engine" = sglang ]; then
+        awk -v ranks="${dps[${servers[0]}]}" -v decoded=$(($# == 1 ? 8 : 0)) '/Prefill batch/ {
+            rank = match($0, / DP[0-9]+/) ? substr($0, RSTART, RLENGTH) : ""
+            match($0, /#new-token: [0-9]+/)
+            new = substr($0, RSTART + 12, RLENGTH - 12) + 0
+            if (new > 1 && new <= 8192 && new % 16) at[rank, place[rank] % 2] = 1
+            place[rank] += new + decoded
+            again[rank] += new == 1
+            long[rank] += new > 8192
+        } END { for (rank in place) n += ((rank, 0) in at) && ((rank, 1) in at) && again[rank] && long[rank]; exit n < ranks }' "${servers[0]}.log"
+        return
+    fi
+    for i in "${!servers[@]}"; do
+        # Every server is read after every pass, so that a rank's last two lines are one pass apart.
+        curl -sf -m 10 --retry 5 "http://127.0.0.1:${ports[i]}/metrics" | grep '^vllm:prompt_tokens_total' >>"${servers[i]}.tokens" ||
+            { echo "mvp: ${servers[i]} gave no count of prompt tokens, see its log in $dir" >&2; exit 1; }
+        awk -v ranks="${dps[${servers[i]}]}" '{ gain[$1] = $2 - last[$1]; last[$1] = $2; pass[$1]++ }
+            END { for (rank in gain) n += gain[rank] >= 47503 + 3 * pass[rank]; exit n < ranks }' "${servers[i]}.tokens" || rc=1
+    done
+    return $rc
+}
+waited() { for ((i = 0; i < $2; i++)); do kill -0 "$1" >>kill.log 2>&1 || return 0; sleep 1; done; return 1; }
+
+# mvp_warm CONFIG...: warms the servers of CONFIG... until `warmed`. It, `warm` and
+# `warmed` read the caller's engine, servers, ports, dps, dir, port, model, ranks and wait_s.
+mvp_warm() {
+    local i
+    for ((i = 0; i < 20; i++)); do
+        warm "127.0.0.1:$port" "$model" "$ranks" "$wait_s" "$i" >>warm.log 2>&1 ||
+            { echo "mvp: the warm-up failed, see warm.log and the logs of ${servers[*]} in $dir" >&2; exit 1; }
+        ! warmed "$@" || break
+    done
+    ((i < 20)) || { echo "mvp: the warm-up did not reach every rank, see the logs of ${servers[*]} in $dir" >&2; exit 1; }
+}
+
+# On the docker host, beside mvp_env.sh in here:
+# mvp_gpu ENGINE CONTAINER MODEL ARG...: makes CONTAINER by mvp_env.sh with the GPUs,
+# MODEL, ARG... and MVP_RUN_ARGS, a word list, for `docker run`, when absent.
+mvp_gpu() {
+    [ -z "$(docker ps -aq --filter "name=^$2\$")" ] || return 0
+    MVP_CONTAINER=$2 MVP_RUN_ARGS="--device /dev/kfd --device /dev/dri --group-add video --ulimit core=0 -v $3:$3:ro ${*:4} ${MVP_RUN_ARGS:-}" \
+        "$here/mvp_env.sh" "$1"
+}
+# mvp_smi CONTAINER COMMAND...: runs COMMAND in CONTAINER with this tree's compass and the
+# host's rocm-smi, which the engine's image does not ship: `docker run` mounts its ROCm.
+mvp_smi() {
+    docker exec -i -w / -e PYTHONPATH="$root" "$1" bash -c 'PATH=$PATH:$0/bin exec "$@"' "$(readlink -f /opt/rocm)" "${@:2}"
+}
+# mvp_image CONTAINER: prints the digest of the image CONTAINER runs.
+mvp_image() { docker inspect -f '{{.Config.Image}}' "$1" | grep -o 'sha256:[0-9a-f]*$'; }

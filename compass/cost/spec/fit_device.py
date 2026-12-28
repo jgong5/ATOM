@@ -53,7 +53,7 @@ from compass.cost.artifacts import (
     roots_for,
 )
 from compass.cost.json_file import copy_token
-from compass.cost.spec import MachineSpec
+from compass.cost.spec import MachineSpec, SpecRefusal
 from compass.cost.spec.layers import (
     BANDWIDTH,
     CURVE,
@@ -61,6 +61,7 @@ from compass.cost.spec.layers import (
     RATIO_CURVE,
     READINGS_HEADER,
     ROOT,
+    check_readings,
     composed,
     datasheet,
     network,
@@ -169,7 +170,7 @@ def readings(
     <arch>`, at PTL state `ptl` and, when given, at `stack` (`stack_of`), its
     document and which held it, ``a store`` or ``a committed copy``: with none
     in `store`, the one copy `COPIES` holds at them. None or several refuse,
-    listing each."""
+    listing each, and so does a document `check_readings` refuses."""
     folder = store.root / Kind.PLATFORM_READINGS.value
     keys = [
         Key.of(Kind.PLATFORM_READINGS, **json.loads(p.read_text())["key"])
@@ -193,10 +194,15 @@ def readings(
             f"{store.root} holds {held} platform_readings entries for {device} at "
             f"PTL {ptl}{at}{committed}{listed}; {remedy}"
         )
-    if not held:
-        return found[0], copies[found[0]], "a committed copy"
-    body = store.read(found[0]).read_member("readings", RANK, "json")
-    return found[0], json.loads(body), "a store"
+    key, document, where = found[0], copies.get(found[0]), "a committed copy"
+    if held:
+        body = store.read(key).read_member("readings", RANK, "json")
+        document, where = json.loads(body), "a store"
+    try:
+        check_readings(document)
+    except SpecRefusal as refused:
+        raise ValueError(f"{key} as {key.token()} in {where}: {refused}") from refused
+    return key, document, where
 
 
 def _copies() -> dict:

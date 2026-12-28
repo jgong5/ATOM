@@ -51,8 +51,10 @@ clock read off a listed module into an alias inside a def
 (`self._clock = time.time` in `__init__`), which keeps the real clock when the
 def ran before the run's clock was installed; and the clock bound as a value
 where the installer cannot reach it -- a parameter default
-(`def step(clock=time.monotonic)`), a class attribute and the callable of a
-`functools.partial`.
+(`def step(clock=time.monotonic)`), a class attribute, an argument of any
+call (`map(time.ctime, times)`, a dataclass's `field(default_factory=...)`) and
+a value an `or`, an `and` or a conditional expression may give, wherever it
+stands (`clock or time.monotonic`).
 
 A calendar read counts only where it is given no time, the literal `None`
 included: given one, it converts it and reads no clock. One whose time may be
@@ -85,9 +87,9 @@ because a check whose limits are unstated gets read as a guarantee:
   and not in this one's text;
 * a name bound to the result of a call rather than to a name, since only a
   dotted name on the right of an assignment is followed;
-* a clock handed around as a value other than the three forms above: a walrus,
-  a tuple unpacking, a dict entry read back by subscript, an argument to any
-  other call;
+* a clock handed around as a value other than the forms above: a walrus,
+  a tuple unpacking, a dict entry read back by subscript, an item of a list
+  passed to a call;
 * a def a listed module calls at import, whose reads run before the hook;
 * a CPU clock read off `compass.core.time_shim` imported as a module, which
   resolves to the shim and stays real;
@@ -163,9 +165,10 @@ CLOCK_READS = (
     "datetime.date.today",
 )
 
-#: The calendar reads -> how many arguments come before the time each converts,
-#: and whether that time is a `struct_time`, which None cannot stand for.
-_CALENDAR = {f"time.{name}": form for name, form in time_shim.CALENDAR_READS.items()}
+#: The calendar reads -> how many arguments come before the time each converts.
+_CALENDAR = {
+    f"time.{name}": before for name, (before, _) in time_shim.CALENDAR_READS.items()
+}
 
 #: The reads `compass.core.time_shim` and `compass.core.datetime_shim` take onto
 #: the run's clock.
@@ -176,10 +179,6 @@ HOOKED_READS = (
     "datetime.datetime.utcnow",
     "datetime.datetime.today",
 )
-
-#: The names a call is resolved toward: the clocks, and the callable whose first
-#: argument is a clock kept as a value.
-_WANTED = (*CLOCK_READS, "functools.partial")
 
 
 def _names(path: str, entry: str) -> bool:
@@ -249,7 +248,7 @@ class ClockScan:
         module = names.module.get_id()
         listed = {(module, name) for name in hooked_names}
         spelled = [name for scope, name in origins if scope is None]
-        longest = max(name.count(".") + 1 for name in (*_WANTED, *spelled))
+        longest = max(name.count(".") + 1 for name in (*CLOCK_READS, *spelled))
         cycles = _cycles(origins, names.binding)
 
         def resolve(node):
@@ -259,7 +258,7 @@ class ClockScan:
 
         spans = scopes(tree)
         found = []
-        for node, args in _clock_values(tree, resolve):
+        for node, args in _clock_values(tree):
             called = args is not None
             for call, hooked in resolve(node):
                 if call not in CLOCK_READS or (called and _given_time(call, args)):
@@ -389,17 +388,17 @@ def _deferred(tree) -> set[int]:
     return found
 
 
-def _clock_values(tree, resolve):
+def _clock_values(tree):
     """The expressions that may stand for a clock read: every call's target,
     and the clock bound as a value where it is kept -- a parameter default, a
-    class attribute and the callable of a `functools.partial` -- each beside the
-    arguments it is called with where it stands, None where it is not called."""
+    class attribute, an argument of a call and what an `or`, an `and` or a
+    conditional may give -- each beside the arguments it is called with where
+    it stands, None where it is not called."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             yield node.func, node.args
-            partial = any(call == "functools.partial" for call, _ in resolve(node.func))
-            if node.args and partial:
-                yield node.args[0], None
+            keywords = (keyword.value for keyword in node.keywords)
+            yield from ((value, None) for value in (*node.args, *keywords))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             values = node.args.defaults + node.args.kw_defaults
             yield from ((value, None) for value in values if value is not None)
@@ -410,17 +409,21 @@ def _clock_values(tree, resolve):
                     and statement.value
                 ):
                     yield statement.value, None
+        elif isinstance(node, ast.BoolOp):
+            yield from ((value, None) for value in node.values)
+        elif isinstance(node, ast.IfExp):
+            yield from ((value, None) for value in (node.body, node.orelse))
 
 
 def _given_time(call: str, args) -> bool:
     """Is `call` a calendar read whose arguments hold the time it converts?"""
     if call not in _CALENDAR:
         return False
-    before, takes_tuple = _CALENDAR[call]
+    before = _CALENDAR[call]
     if len(args) <= before or isinstance(args[before], ast.Starred):
         return False
     time = args[before]
-    return takes_tuple or not (isinstance(time, ast.Constant) and time.value is None)
+    return not (isinstance(time, ast.Constant) and time.value is None)
 
 
 def _dotted(node) -> str | None:
@@ -713,7 +716,7 @@ def _cycles(origins: dict, binding) -> dict:
 def _resolve(
     call: str | None, node, origins: dict, binding, longest: int, listed, cycles
 ):
-    """Each name in `_WANTED` a call's head can be rewritten to through the
+    """Each name in `CLOCK_READS` a call's head can be rewritten to through the
     imports and aliases that introduced it, beside whether the installer
     reaches the read, as (if the clock is kept, if it is called): `_hooked`
     over the bindings it was rewritten through, in order. A key bound more
@@ -761,7 +764,7 @@ def _resolve(
         if not rest or key not in origins:
             key = (binding(node, head), head)
         if key not in origins or key in expanded:
-            if (clock or call) in _WANTED:
+            if (clock or call) in CLOCK_READS:
                 yield clock or call, hooked or (False, False)
             continue
         expanded &= cycles[key]
@@ -777,7 +780,7 @@ def _resolve(
             if key[0] is not None and rest:
                 origin = f"{origin}.{rest}"
             if origin == call or imported:
-                if origin in _WANTED:
+                if origin in CLOCK_READS:
                     yield origin, step[0] or (False, False)
             else:
                 paths.append((origin, at, clock, expanded, *step))

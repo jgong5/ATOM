@@ -463,8 +463,8 @@ def test_the_switch_fits_the_paths_and_the_terms_within_the_steady_runs_windows(
     # lone requests, none of the decode run's, nor its burst.
     intake = a / "steps" / compass_run.INTAKE_RECORD
     calls = intake.with_name(compass_run.TOKENIZER_RECORD)
-    term, _ = fit_intake([intake], [calls], [[window]])
-    assert host["http_intake"] == term != fit_intake([intake], [calls])[0]
+    term, _ = fit_intake([intake], [[window]])
+    assert host["http_intake"] == term != fit_intake([intake])[0]
     assert host["tokenizer"] == fit_tokenizer([calls], [intake], [[window]])[0]
     checks = report["kind_blocks"]
     assert checks["path_forwards"] == fitted["kind_blocks"]["path_forwards"]

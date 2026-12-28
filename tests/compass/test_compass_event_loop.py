@@ -19,6 +19,8 @@ import os
 import queue
 import signal
 import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -123,13 +125,15 @@ def _until(cond) -> None:
         time.sleep(0.001)
 
 
-def _traffic(run, stamps: queue.Queue, before_ner, n=1) -> threading.Thread:
-    """The traffic LP: stamps `n` requests at 0, then `before_ner()`, then idles."""
+def _traffic(run, stamps, before_ner, n=1, gap=0.0) -> threading.Thread:
+    """The traffic LP: stamps `n` requests `gap` seconds apart from 0, then
+    `before_ner()`, then idles."""
 
     def body():
         rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
         rt.start_run()
-        for _ in range(n):
+        for i in range(n):
+            rt.advance_to(i * gap)
             stamps.put(rt.stamp_send(HTTP))
         before_ner()
         rt.next_event(INF)
@@ -276,13 +280,50 @@ def test_a_request_released_before_it_is_read_is_handed_over_at_its_arrival(run)
     assert run.conn.grants[-1] == INF
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/completions",
+        "/generate",
+        "/vertex_generate",
+        "/invocations",
+        "/api/chat",
+        "/api/generate",
+        "/v1/chat/completions/batch",
+        "/cohere/v2/chat",
+        "/generative_scoring",
+        "/health_generate",
+        "/v1/score",
+        "/v1/decisions",
+        "/v1/systemone",
+        "/v1/rerank",
+        "/v1/embeddings",
+        "/v1/classify",
+        "/v1/audio/transcriptions",
+        "/inference/v1/generate",
+        "/inference/v1/abort_requests",
+        "/abort_requests",
+        "/abort_request",
+        "/flush_cache",
+        "/freeze_gc",
+        "/open_session",
+        "/get_weights_by_name",
+        "/start_profile",
+        "/update_weights_from_disk",
+        "PUT /hicache/storage-backend",
+        "DELETE /hicache/storage-backend",
+    ],
+)
 def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoint(
-    run,
+    run, path
 ):
     """While a stamped completion is released and unread, an unstamped one and
     an unstamped ``/health`` arrive. The completion is answered 400 by name and
     reaches no app; ``/health`` and the stamped completion are served; the
-    stamped one's 200 is no refusal, so it is not stamped."""
+    stamped one's 200 is no refusal, so it is not stamped. A route refused for one
+    method is served an unstamped GET in ``/health``'s place."""
+    method, _, path = path.rpartition(" ")
+    free, method = path if method else "/health", method or "POST"
     stamps, served, got = queue.Queue(), [], {}
 
     async def app(scope, receive, send):
@@ -321,10 +362,10 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
 
     def client():
         _until(lambda: server.started and released())
-        got["unstamped"] = ask("POST", "/v1/completions", {})
-        got["health"] = ask("GET", "/health", {})
+        got["unstamped"] = ask(method, path, {})
+        got["free"] = ask("GET", free, {})
         stamp = carriers.tracestate_with(None, arrival, seq)
-        got["stamped"] = ask("POST", "/v1/completions", {"tracestate": stamp})
+        got["stamped"] = ask(method, path, {"tracestate": stamp})
 
     thread = threading.Thread(target=client, name="client", daemon=True)
     thread.start()
@@ -333,13 +374,55 @@ def test_an_unstamped_generation_request_in_the_run_is_refused_naming_its_endpoi
     finally:
         thread.join(10)
         traffic.join(10)
-    assert served == ["/health", "/v1/completions"]
-    assert run.rt.refusals == ["http:unstamped POST /v1/completions"]
-    assert got["health"] == got["stamped"] == (200, b"ok")
+    assert served == [free, path]
+    assert run.rt.refusals == [f"http:unstamped {method} {path}"]
+    assert got["free"] == got["stamped"] == (200, b"ok")
     status, body = got["unstamped"]
     message = json.loads(body)["error"]["message"]
-    assert status == 400 and "POST /v1/completions carries no Compass stamp" in message
+    assert status == 400 and f"{method} {path} carries no Compass stamp" in message
     assert "traffic LP" in message
+
+
+def test_sglangs_renamed_vertex_route_is_a_generation_path():
+    code = "from compass.core.loop import GENERATION_PATHS; print(*GENERATION_PATHS)"
+    env = os.environ | {"AIP_PREDICT_ROUTE": "/predict"}
+    paths = subprocess.check_output([sys.executable, "-c", code], env=env, text=True)
+    assert "/predict" in paths.split() and "/vertex_generate" not in paths.split()
+
+
+@pytest.mark.parametrize(
+    "root, path, route",
+    [
+        ("/prefix", "/prefix/v1/completions", "/v1/completions"),
+        ("/prefix", "/v1/completions", "/v1/completions"),
+        ("/v1", "/v1/v1/completions", "/v1/completions"),
+        ("/v1", "/v1/completions", None),  # the router matches /completions
+        ("/v", "/v1/completions", "/v1/completions"),
+        ("/prefix", "/prefix/sub/v1/completions", None),
+    ],
+)
+def test_a_generation_path_is_matched_without_the_server_s_root_path(
+    run, monkeypatch, root, path, route
+):
+    served, generation = [], []
+
+    def stamping(send, rt, per_event, flag):
+        generation.append(flag)
+        return send
+
+    async def app(scope, receive, send):
+        served.append(scope["path"])
+
+    async def send(message):
+        pass
+
+    monkeypatch.setattr("compass.core.loop._stamping_events", stamping)
+    scope = {"type": "http", "method": "POST", "root_path": root, "path": path}
+    scope["headers"] = []
+    asyncio.run(HttpChannel(app, api_server._tracestate_stamp)(scope, _no_body, send))
+    assert served == ([] if route else [path])
+    assert run.rt.refusals == ([f"http:unstamped POST {route}"] if route else [])
+    assert generation == [route is not None]
 
 
 def test_the_finish_shuts_uvicorn_down_with_no_error_and_no_join_warning(
@@ -435,6 +518,41 @@ def test_a_request_read_before_its_release_is_held_until_it(run):
     loop.close()
     assert handled == [arrival]
     assert run.conn.grants == [arrival, INF] and run.conn.unread == []
+
+
+def test_a_stamped_websocket_is_refused_by_name_and_the_run_ends(run, caplog):
+    stamps, wire = queue.Queue(), []
+    traffic = _traffic(run, stamps, before_ner=lambda: None)
+    arrival, seq = stamps.get(timeout=10)
+
+    async def app(scope, receive, send):
+        await send({"type": "websocket.accept"})
+
+    async def connect():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        wire.append(message)
+
+    scope = {
+        "type": "websocket",
+        "path": "/v1/realtime\nFAKE LINE",  # as uvicorn decodes a %0A
+        "headers": [(b"x-test-stamp", f"{arrival!r} {seq}".encode())],
+    }
+    loop = CompassEventLoop()
+    loop.unsettled.add((HTTP, seq))  # as its release does under a send floor
+    try:
+        loop.run_until_complete(HttpChannel(app, _stamp)(scope, connect, send))
+        loop.run_forever()  # ends at the finish: the arrival counts as handled
+    finally:
+        traffic.join(10)
+    loop.close()
+    assert run.conn.grants == [arrival, INF]
+    assert not loop.unsettled
+    why = r"stamped WebSocket '/v1/realtime\nFAKE LINE'"
+    line = f"{run.rt.me}: {why} rejected: its messages have no stamp"
+    assert line in caplog.messages and run.rt.refusals == [f"http:{why}"]
+    assert wire == [{"type": "websocket.close"}]
 
 
 @pytest.mark.parametrize("done", [True, False], ids=["done", "no-done"])
@@ -986,18 +1104,7 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
     reads ``http.disconnect`` at the cancel's arrival, and the cancel reaches
     no app: it is answered 204."""
     stamps = queue.Queue()
-
-    def traffic():
-        rt = LPRuntime(TRAFFIC, TABLE, clock_transport.connect(TRAFFIC, run.endpoint))
-        rt.start_run()
-        stamps.put(rt.stamp_send(HTTP))
-        rt.advance_to(1.0)
-        stamps.put(rt.stamp_send(HTTP))
-        rt.next_event(INF)
-        rt.close()
-
-    thread = threading.Thread(target=traffic, name="traffic", daemon=True)
-    thread.start()
+    traffic = _traffic(run, stamps, before_ner=lambda: None, n=2, gap=1.0)
     arrival, seq = TABLE.lookahead(HTTP), 0
     cancel_at, cancel = 1.0 + arrival, 1
     loop = CompassEventLoop()
@@ -1032,7 +1139,7 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
         loop.run_until_complete(go())
         loop.run_forever()
     finally:
-        thread.join(10)
+        traffic.join(10)
     loop.close()
     assert [stamps.get(timeout=10) for _ in range(2)] == [
         (arrival, seq),
@@ -1043,6 +1150,38 @@ def test_a_stamped_cancel_hangs_its_request_up_at_its_arrival_never_the_socket(r
         {"type": "http.response.start", "status": 204},
         {"type": "http.response.body", "body": b""},
     ]
+
+
+def test_a_stamped_abort_ends_its_running_request_at_the_abort_s_arrival(run):
+    """The abort is on the wire with the request it names, and is stamped a
+    second later. The channel serving that request hands the abort to the app
+    at the abort's arrival, and the request ends then."""
+    traffic = _traffic(run, queue.Queue(), before_ner=lambda: None, n=2, gap=1.0)
+    loop, aborted, ended = CompassEventLoop(), asyncio.Event(), []
+
+    async def app(scope, receive, send):
+        if scope["path"] == "/abort_request":
+            return aborted.set()
+        await aborted.wait()
+        ended.append(loop.time())
+
+    channel = HttpChannel(app, _stamp)
+
+    def ask(seq, path):
+        stamp = b"%r %d" % (seq + TABLE.lookahead(HTTP), seq)
+        scope = {"type": "http", "path": path, "headers": [(b"x-test-stamp", stamp)]}
+        return channel(scope, _no_body, None)
+
+    async def go():
+        await asyncio.gather(ask(0, "/v1/completions"), ask(1, "/abort_request"))
+
+    try:
+        loop.run_until_complete(go())
+        loop.run_forever()
+    finally:
+        traffic.join(10)
+    loop.close()
+    assert ended == [1.0 + TABLE.lookahead(HTTP)]
 
 
 def test_a_cancel_on_the_relay_hangs_its_request_up_at_its_arrival_never_the_socket():
@@ -1814,31 +1953,6 @@ def test_with_no_intake_a_burst_s_tokenizer_jobs_still_run_in_turn_order(
 
     _burst(run, monkeypatch, 3, app)
     assert ran == [0, 1, 2]
-
-
-def test_a_body_outside_the_intake_hull_is_charged_nothing_and_named(
-    run, monkeypatch, tmp_path
-):
-    from compass.engines.atom import run as compass_run
-
-    intake = {"fixed_s": 2e-3, "per_byte_s": 1e-6, "idle_s": 2e-3, "bytes": [500, 2000]}
-    path = tmp_path / "run.json"
-    path.write_text(json.dumps({"bound_s": 600.0, "host": {"http_intake": intake}}))
-    monkeypatch.setenv(compass_run.ENV, str(path))
-    entered, named = [], []
-
-    async def app(scope, receive, send):
-        loop = asyncio.get_running_loop()
-        entered.append(loop.time())
-        named.append(list(loop.rt.refusals))
-
-    arrival = _burst(run, monkeypatch, 2, app, {0: 1000, 1: 3000})
-    first = arrival + 2e-3 + 1000 * 1e-6
-    assert entered == pytest.approx([first, first])
-    assert named[1] == [
-        "http:intake of a 3000-byte body, outside the 500 to 2000 bytes its "
-        + "http_intake was fitted on"
-    ]
 
 
 def test_an_intake_with_a_knot_charges_the_bytes_above_it_at_its_own_rate(

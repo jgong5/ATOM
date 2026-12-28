@@ -5,30 +5,110 @@
 builds, and the TP and DP widths it takes, without vLLM: `runner` is loaded over
 stand-ins for the vLLM modules it imports, as a module no other test sees."""
 
+import dataclasses
 import importlib.util
 import json
+import logging
+import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
+from typing import Any
 from unittest.mock import MagicMock
 
+import pydantic
 import pytest
+from test_vllm_abort import ACCEPTANCE, answers
+from test_vllm_walk import MACHINE as SPEC
+from test_vllm_walk import _engine, _step, _terms
+from torch import nn
 
 from compass.core import runfile
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+from compass.cost.registry import build_backend
+from compass.cost.shape import BatchView, Logprobs, RequestShape
+from compass.cost.spec.machine import MachineSpec
+from compass.cost.work import Module
+from compass.engines.vllm import project
 
-MACHINE = json.loads(
-    (Path(__file__).parents[1] / "machines" / "mi355x-node1.json").read_text()
-)
+MACHINES = Path(__file__).parents[1] / "machines"
+MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
+MI455 = MachineSpec.from_mapping(json.loads((MACHINES / "mi455-b0.json").read_text()))
+
+
+def get_model_loader_cls(load_config):
+    """vLLM's, over some of the formats it has a loader for."""
+    known = ("auto", "dummy", "safetensors", "sharded_state")
+    if (load_format := load_config.load_format) not in known:
+        raise ValueError(f"Load format `{load_format}` is not supported")
+
+
 #: The vLLM modules `runner` imports; a class it derives from is a plain one.
 VLLM = {
+    "vllm.compilation.breakable_cudagraph": MagicMock(),
     "vllm.config": MagicMock(),
+    "vllm.model_executor.model_loader": NS(get_model_loader_cls=get_model_loader_cls),
     "vllm.model_executor.model_loader.utils": MagicMock(),
+    "vllm.tokenizers": NS(cached_tokenizer_from_config=lambda config: None),
     "vllm.utils.torch_utils": MagicMock(),
-    "vllm.v1.outputs": NS(EMPTY_MODEL_RUNNER_OUTPUT=None, ModelRunnerOutput=object),
+    "vllm.v1.attention.backend": MagicMock(),
+    "vllm.v1.outputs": NS(
+        EMPTY_MODEL_RUNNER_OUTPUT=None,
+        LogprobsLists=lambda *arrays: arrays,
+        ModelRunnerOutput=object,
+    ),
+    "vllm.v1.worker": NS(extensible_kv_cache=None, gpu_worker=None),
     "vllm.v1.worker.gpu.attn_utils": MagicMock(),
+    "vllm.v1.worker.gpu.cudagraph_utils": MagicMock(),
     "vllm.v1.worker.gpu_worker": MagicMock(),
     "vllm.v1.worker.worker_base": NS(CompilationTimes=None, WorkerBase=object),
 }
+
+
+#: Variables vLLM's `compile_factors` states, first those that switch kernels.
+SWITCHES = ("VLLM_ROCM_USE_AITER", "VLLM_DISABLED_KERNELS", "VLLM_BATCH_INVARIANT")
+KNOWN = (
+    *SWITCHES,
+    "VLLM_USE_TRITON_AWQ",
+    "VLLM_PLUGINS",
+    "VLLM_ALLOW_LONG_MAX_MODEL_LEN",
+    "VLLM_LOOPBACK_IP",
+)
+#: A value the stand-in's readers cannot parse.
+UNREADABLE = "unparsed"
+
+
+def compile_factors():
+    """vLLM's: it leaves out what it cannot parse, and splits a list at its commas."""
+    read = {n: os.environ.get(n) for n in KNOWN}
+    kernels = read["VLLM_DISABLED_KERNELS"]
+    read["VLLM_DISABLED_KERNELS"] = () if kernels is None else tuple(kernels.split(","))
+    return {n: v for n, v in read.items() if v != UNREADABLE}
+
+
+#: The fields of a config that vLLM fills in and a start cannot set.
+FILLED = {
+    "resolved_gpu_memory_utilization",
+    "static_forward_context",
+    "word_embeddings_untied_by_checkpoint",
+    "world_size_across_dp",
+}
+
+
+def settings(**values):
+    """A config object of the kind vLLM's are, `values` its fields' defaults."""
+    fields = [
+        (
+            name,
+            Any,
+            dataclasses.field(
+                default_factory=lambda value=value: value, init=name not in FILLED
+            ),
+        )
+        for name, value in values.items()
+    ]
+    return pydantic.dataclasses.dataclass(dataclasses.make_dataclass("C", fields))()
 
 
 @pytest.fixture
@@ -45,28 +125,76 @@ def runner(monkeypatch):
 def init_device(runner, monkeypatch):
     """`Worker.init_device` on a run it simulates, with `run`'s keys and the
     engine's settings over it; a key `run` sets to None is left out of the run
-    file. Returns the backend its process group starts on."""
+    file, and the KV cache's bytes are `stated`. Returns the backend its process
+    group starts on."""
     started = []
+    logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
+    monkeypatch.setattr(logger, "filters", [])  # the worker adds one; put back after
     monkeypatch.setattr(
         runner,
         "init_worker_distributed_environment",
         lambda *args, backend: started.append(backend),
     )
 
-    def init(*, run=(), no_run=False, tp=1, dp=1, pp=1, eager=True, drafter=None):
+    def init(
+        *,
+        run=(),
+        no_run=False,
+        tp=1,
+        dp=1,
+        pp=1,
+        pcp=1,
+        dcp=1,
+        mode="NONE",
+        drafter=None,
+        lora=None,
+        ubatch=0,
+        env=(),
+        stated=1 << 30,
+        reasoning=None,
+        load_format="auto",
+        revision=None,
+        overrides=None,
+        quantization=None,
+    ):
         base = {"on_refusal": "abort", "step_roofline": True, "machine": MACHINE}
         spec = {k: v for k, v in (base | dict(run)).items() if v is not None}
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
+        envs = NS(compile_factors=compile_factors)
+        monkeypatch.setitem(sys.modules, "vllm.envs", envs)
+        for name, value in dict(env).items():
+            monkeypatch.setenv(name, value)
         worker = runner.Worker()
-        worker.vllm_config = NS(
-            parallel_config=NS(
+        worker.vllm_config = config = settings(
+            model_config=settings(
+                enforce_eager=mode == "NONE",
+                revision=None,
+                hf_overrides=None,
+                quantization=None,
+            ),
+            cache_config=settings(kv_cache_memory_bytes=None),
+            load_config=settings(load_format="auto"),
+            reasoning_config=None,
+            parallel_config=settings(
                 tensor_parallel_size=tp,
                 data_parallel_size=dp,
                 pipeline_parallel_size=pp,
+                prefill_context_parallel_size=pcp,
+                decode_context_parallel_size=dcp,
+                ubatch_size=0,
             ),
             speculative_config=drafter,
-            model_config=NS(enforce_eager=eager),
+            lora_config=None,
+            compilation_config=settings(cudagraph_mode=NS(name=mode)),
         )
+        config.cache_config.kv_cache_memory_bytes = stated
+        config.parallel_config.ubatch_size = ubatch
+        config.lora_config = lora
+        config.reasoning_config = reasoning
+        config.load_config.load_format = load_format
+        config.model_config.revision = revision
+        config.model_config.hf_overrides = overrides
+        config.model_config.quantization = quantization
         worker.rank = worker.local_rank = 0
         worker.distributed_init_method = "tcp://127.0.0.1:0"
         worker.init_device()
@@ -78,13 +206,38 @@ def init_device(runner, monkeypatch):
 @pytest.mark.parametrize(
     "case, error, match",
     [
-        ({"pp": 2}, ValueError, "PP 2, enforce_eager True, speculative False"),
-        ({"eager": False}, ValueError, "enforce_eager False"),
+        ({"pp": 2}, ValueError, "PP 2, speculative False"),
+        ({"pcp": 2}, ValueError, "PCP 2, DCP 1: "),
+        ({"dcp": 2}, ValueError, "PCP 1, DCP 2: "),
+        ({"mode": "FULL"}, ValueError, "cudagraph_mode FULL: "),
         ({"drafter": NS()}, ValueError, "speculative True"),
         ({"no_run": True}, RuntimeError, "set ATOM_COMPASS_RUN"),
         ({"run": {"on_refusal": "mark"}}, ValueError, "only with on_refusal abort"),
         ({"run": {"on_refusal": None}}, ValueError, "only with on_refusal abort"),
-        ({"run": {"step_linear": {}}}, ValueError, "by the step roofline alone"),
+        (
+            {"run": {"step_grid": {}}},
+            ValueError,
+            "from step_grid; .* roofline, or by step_linear and the host laws",
+        ),
+        ({"lora": NS()}, ValueError, "^lora_config: "),
+        ({"ubatch": 2}, ValueError, r"^parallel_config\.ubatch_size: "),
+        ({"overrides": {"a": 1}}, ValueError, r"^model_config\.hf_overrides: "),
+        ({"revision": NS(initial="b")}, ValueError, r"^model_config\.revision: "),
+        (  # before a variable is
+            {"load_format": "gguf", "env": {"VLLM_ROCM_USE_AITER": "1"}},
+            ValueError,
+            "^Load format `gguf` is not supported$",
+        ),
+        (  # vLLM sets the variable itself for the checkpoint
+            {"quantization": "awq", "env": {"VLLM_USE_TRITON_AWQ": "1"}},
+            ValueError,
+            r"^model_config\.quantization: ",
+        ),
+        (
+            {"env": {"VLLM_USE_TRITON_AWQ": UNREADABLE}},
+            ValueError,
+            "^VLLM_USE_TRITON_AWQ: ",
+        ),
     ],
 )
 def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, match):
@@ -92,9 +245,195 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
         init_device(**case)
 
 
+@pytest.mark.parametrize("stated", [1 << 30, None])
+@pytest.mark.parametrize("name", SWITCHES)
+def test_the_worker_refuses_a_variable_that_switches_kernels(init_device, name, stated):
+    with pytest.raises(ValueError, match=f"^{name}: "):
+        init_device(env={name: "1", "VLLM_PLUGINS": "compass"}, stated=stated)
+
+
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"reasoning": NS()},
+        {"load_format": "dummy"},
+        {"load_format": "safetensors"},
+        {"load_format": "sharded_state"},
+        {"revision": NS(initial=None)},  # a Hub model's, as vLLM resolves it
+        {"env": {"VLLM_PLUGINS": "compass", "VLLM_ALLOW_LONG_MAX_MODEL_LEN": "1"}},
+        {"env": {"VLLM_LOOPBACK_IP": "127.0.0.1"}},
+        {"env": {"VLLM_DISABLED_KERNELS": ""}},
+    ],
+)
+def test_the_worker_starts_with_a_setting_that_changes_no_price(init_device, case):
+    assert init_device(**case) == ["gloo"]
+
+
+@pytest.mark.parametrize("mode", project.MODES)
+def test_the_worker_starts_under_every_graph_mode_it_prices(init_device, mode):
+    assert init_device(mode=mode) == ["gloo"]
+
+
+@pytest.mark.parametrize(
+    "name, tokens, entry",
+    [("mi455-a0", 1_800_128, "tp1"), ("mi455-b0", 2_764_832, "tp1_mi455-b0")],
+)
+def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
+    pytest.importorskip("vllm")
+    machine = json.loads((MACHINES / f"{name}.json").read_text())
+    held = json.loads((ACCEPTANCE / f"mvp_vllm/{entry}.json").read_text())
+    (member,) = held["members"].values()
+    capacity = machine["device"]["memory"]["capacity_bytes"]
+    if entry == "tp1":
+        # MI308X's readings, as if taken there: none are committed for the A0.
+        platform = machine_platform(MachineSpec.from_mapping(machine))
+        held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
+        member["capacity_bytes"] = capacity
+    # The server sizes from the machine's, so a wrong one here would pass unseen.
+    assert member["capacity_bytes"] == capacity
+    run = {"engine": "vllm", "bound_s": 600.0, "step_roofline": True}
+    run |= {"machine": machine, "on_refusal": "abort", "memory_readings": [held]}
+    (tmp_path / "run.json").write_text(json.dumps(run))
+    body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
+    body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
+    flags = ["--worker-cls", "compass.engines.vllm.runner.Worker"]
+    [(reason, _)] = answers("vllm", tmp_path, [(0, "/v1/completions", body)], flags)
+    assert reason == "length"
+    log = (tmp_path / "log").read_text()
+    assert f"GPU KV cache size: {tokens:,} tokens" in log
+    # vLLM's platform is the machine's card, which has no custom all-reduce.
+    assert "disable_custom_all_reduce=True" in log
+    method = "measured" if entry == "tp1" else "declared"
+    assert re.search(rf"activations +1,616\.0 +{method}", log)
+
+
+def _params(**asked):
+    fields = dict.fromkeys(("logprobs", "prompt_logprobs", "prompt_logprob_token_ids"))
+    return NS(num_logprobs=asked.get("logprobs"), **fields | asked)
+
+
+def _decode(ids, skip_special_tokens):
+    return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
+
+
+@pytest.mark.parametrize("machine, gfx1250", [(SPEC, False), (MI455, True)])
+@pytest.mark.parametrize(
+    "submodule, mode, compiler, eager",
+    [
+        (True, 3, "inductor", False),
+        (True, 3, "eager", True),
+        (False, 3, "inductor", True),
+        (False, 1, "inductor", False),
+        (False, 0, "aot_eager", True),
+        (False, 1, "aot_eager", None),  # refused
+        (True, 2, "aot_eager", None),
+    ],
+)
+def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
+    runner, monkeypatch, caplog, submodule, mode, compiler, eager, machine, gfx1250
+):
+    # Held here, so that the worker plants no stand-in past this test.
+    monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
+    monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
+    monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
+    monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
+    longrope = Module("rotary_emb", "rotary", (128,), kernels=15)
+    walk = MagicMock(return_value=[longrope])
+    monkeypatch.setattr(runner.walk, "walk", walk)
+    built, priced = [], []
+    backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5, terms=()))
+    monkeypatch.setattr(
+        runner, "build_backend", lambda run, d: built.append(d) or backend
+    )
+    tokenizer = NS(decode=_decode)
+    monkeypatch.setattr(runner, "cached_tokenizer_from_config", lambda _: tokenizer)
+    # The stand-in of the vLLM output it derives from has no fields.
+    monkeypatch.setattr(runner, "Priced", MagicMock())
+    worker = runner.Worker()
+    worker.run, worker.machine, worker.rank = {}, machine, 0
+    worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
+    config.compilation_config.__dict__.update(mode=mode, backend=compiler)
+    worker.model_config = config.model_config
+    worker.model_config.__dict__.update(
+        dtype=None,
+        hf_text_config=NS(hidden_size=8),
+        get_vocab_size=lambda: 3,
+    )
+
+    def settle(*args, **kwargs):
+        config.compilation_config.cudagraph_mode = NS(name="FULL_DECODE_ONLY")
+
+    config.compilation_config.resolve_cudagraph_mode_and_sizes = settle
+    if eager is None:
+        message = "^--compilation-config backend aot_eager: .* inductor, .*, or eager$"
+        with pytest.raises(ValueError, match=message):
+            worker.load_model()
+        return
+    worker.load_model()
+    walk.assert_called_once_with(worker.model, gfx1250)
+    caplog.set_level("INFO", "compass")
+    for so, lens in (_step(5), _step(1, new=100)):
+        so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
+        for new in so.scheduled_new_reqs:
+            new.sampling_params = _params(logprobs=5)
+        worker.execute_model(so)
+        n = len(so.num_scheduled_tokens)
+        [_, sampled], fields = runner.Priced.call_args
+        assert sampled[0] == [2]  # the first with text
+        logprobs = [a.tolist() for a in fields["logprobs"]]
+        assert logprobs == [[[2]] * n, [[0.0]] * n, [1] * n]
+    assert [d.eager for d in built] == [eager]
+    view = BatchView((RequestShape(1, 512, decode=True),))
+    [rotary] = _terms(build_backend({"step_roofline": True}, *built), view).values()
+    floors = longrope.kernels if eager else 1
+    assert rotary == pytest.approx(floors * machine.value("device.kernel_floor_s"))
+    assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
+    asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
+    assert [v.logprobs for v in priced] == [None, asked]
+    # The batch line's fourth value is of the request that asks alone.
+    assert caplog.messages[-1].endswith(': [["r0", 1, 512], ["p", 100, 0, 5]]')
+
+
+@pytest.mark.parametrize(
+    "name, value", [("prompt_logprobs", 0), ("prompt_logprob_token_ids", [7])]
+)
+def test_the_worker_refuses_a_request_for_prompt_logprobs(runner, name, value):
+    worker = runner.Worker()
+    so, worker.lens = _step(1, new=100)
+    worker.asks = {}
+    so.total_num_scheduled_tokens = 101
+    so.scheduled_new_reqs[0].sampling_params = _params(**{name: value})
+    worker.graphs, worker.backend = (), MagicMock()
+    with pytest.raises(ValueError, match=f"^{name}: request p asks"):
+        worker.execute_model(so)
+    worker.backend.price.assert_not_called()
+
+
+@pytest.mark.parametrize("asked", [0, 1, 5])
+def test_vllm_reads_a_steps_stand_in_logprobs(asked):
+    logprobs = pytest.importorskip("vllm.v1.engine.logprobs")
+    from vllm import SamplingParams
+
+    from compass.engines.vllm import runner
+
+    worker = runner.Worker.__new__(runner.Worker)
+    so, worker.lens = _step(3)
+    worker.asks = {}
+    so.total_num_scheduled_tokens = 3
+    cost = NS(seconds=0.5, terms=())
+    worker.graphs, worker.backend = ((), ()), NS(price=lambda view: cost)
+    worker.rank, worker.vllm_config = 0, NS(parallel_config=NS(tensor_parallel_size=1))
+    worker.execute_model(so)
+    request = NS(sampling_params=SamplingParams(logprobs=asked))
+    processor = logprobs.LogprobsProcessor.from_new_request(None, request)
+    processor._update_sample_logprobs(worker.step.logprobs.slice_request(1, 1))
+    [top] = processor.logprobs
+    assert {t: (p.logprob, p.rank) for t, p in top.items()} == {0: (0.0, 1)}
 
 
 @pytest.mark.parametrize(

@@ -43,10 +43,10 @@ from compass.cost.provenance import Method, combine
 RESERVES = "cudagraph_overhead"
 #: The name it refuses, because this one does not reserve anything.
 PREDICTS = "cudagraph_pool"
-#: The deployment field the eager branch names as the source of its only term.
+#: The argument the eager branch names as the source of its only term.
 #: Read back by whoever installs the reading on a runner, which has its own
 #: copy of that flag and must not be allowed to disagree with it in silence.
-EAGER_SOURCE = "config.enforce_eager"
+EAGER_SOURCE = "reserves(enforce_eager=True)"
 
 #: ATOM's declared live-tensors-per-layer coefficient, in
 #: `ModelRunner._token_graph_bytes_per_token`.
@@ -154,8 +154,6 @@ def reserves(
                     0,
                     Method.ANALYTICAL,
                     EAGER_SOURCE,
-                    "ATOM captures no graph under enforce_eager and reserves "
-                    "nothing for one (ModelRunner._estimate_cudagraph_overhead)",
                 ),
             ),
         )

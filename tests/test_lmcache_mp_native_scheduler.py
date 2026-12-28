@@ -1389,3 +1389,43 @@ def test_the_shell_forwards_a_taken_back_admission_to_the_scheduler(monkeypatch)
     )
     connector.cancel_preadmission("seq")
     assert taken_back == ["seq"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["finished_loading", "failed_loading", "connector_completions", "finished_saving"],
+)
+def test_a_report_ends_its_sessions_in_one_order_whatever_its_sets_order(
+    monkeypatch, field
+):
+    """Each `end_session` makes its request's chunks the server's most recent, so
+    the order they go out in decides which request's chunks are evicted first."""
+    ended = []
+    for step in (1, -1):
+        scheduler, checkpoints, adapter = make_scheduler(monkeypatch)
+        reports = []
+        for i in (1, 2):
+            loads = field.endswith("loading")
+            seq = sequence(i, computed=0 if loads else 16, token_offset=100 * i)
+            if loads:
+                scheduler.get_num_new_matched_tokens(seq)
+            else:
+                checkpoint(scheduler, checkpoints, seq, 16)
+            scheduler.update_state_after_alloc(seq)
+            assert not loads or scheduler.should_park_for_load_after_alloc(seq)
+            [request] = scheduler.build_connector_meta().requests
+            scheduler.cancel_pending_load(seq)
+            scheduler.request_finished(seq)
+            report = request.load_operation if loads else request.save_operation
+            if field == "connector_completions":
+                report = ConnectorCompletion(
+                    NATIVE_STATE_MP_STORE_CHANNEL, report, True
+                )
+            reports.append(report)
+        assert adapter.ended == []
+        # A dict stands in for a set read in this order.
+        output = KVConnectorOutput(**{field: dict.fromkeys(reports[::step])})
+        scheduler.process_completions(output)
+        scheduler.build_connector_meta()  # ends the last one
+        ended.append(adapter.ended)
+    assert ended == [["atom-offload-dp0:1", "atom-offload-dp0:2"]] * 2
