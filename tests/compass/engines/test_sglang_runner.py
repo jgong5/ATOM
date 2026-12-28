@@ -1248,7 +1248,9 @@ def _priced_by_laws(runner, now, overlap, *device_s):
     device's by `device_s`, a step each."""
     worker = runner.Worker(enable_overlap=overlap, tokenizer=None)
     seconds = iter(device_s)
-    backend = NS(price=lambda view: NS(seconds=next(seconds)))
+    told = NS(source="step_linear-extrapolated", extrapolated=True)
+    terms = [NS(provenance=told)]
+    backend = NS(price=lambda view: NS(seconds=next(seconds), terms=terms))
     worker.model_runner = NS(
         rt=_lp(now), backend=backend, graphs=[4], compiled={}, pads=True
     )
@@ -1291,10 +1293,16 @@ def test_the_overlap_schedule_charges_a_pass_up_to_the_read_of_the_step_before(r
     ]
 
 
-def test_the_normal_schedule_charges_a_pass_up_to_the_read_of_its_own_step(runner):
+def test_the_normal_schedule_charges_a_pass_up_to_the_read_of_its_own_step(
+    runner, caplog
+):
+    caplog.set_level("INFO", "compass")
     worker = _priced_by_laws(runner, 0.0, False, 1.0, 0.0625)
     # Launched at 0.25 and at 1.5625, whose 0.0625 on the device its launch outlasts.
     assert _passes(worker, [_decode(2), _decode(2)]) == [1.3125, 1.75]
+    assert (
+        caplog.messages == ["compass step extrapolated: step_linear-extrapolated"] * 2
+    )
 
 
 @pytest.mark.parametrize("overlap", [True, False])

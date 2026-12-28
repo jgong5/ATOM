@@ -12,7 +12,6 @@ import numpy as np
 import pytest
 from test_sglang_memory import SPEC, server_args
 from test_sglang_pd import (  # noqa: F401  # two fixtures among them
-    DP2,
     PD,
     SINGLE,
     _publish,

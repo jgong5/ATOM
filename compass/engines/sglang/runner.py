@@ -193,15 +193,22 @@ class Worker(tp_worker.TpModelWorker):
             view = project.batch_view(batch, runner.graphs, runner.pads)
             # A step of no compiled size is eager.
             backend = runner.compiled.get(view.graph_rows, runner.backend)
-            seconds = backend.price(view).seconds
+            cost = backend.price(view)
             host = dict.fromkeys(serve_laws.SEGMENTS, 0.0)
             if self.host:
                 kind = laws.step_kind(view.requests, view.graph_rows)
                 tokens = sum(r.query_tokens for r in view.requests)
                 host = serve_laws.seconds(self.host, kind, tokens, len(view.requests))
+                told = {
+                    t.provenance.source for t in cost.terms if t.provenance.extrapolated
+                }
+                if told:
+                    logger.info(
+                        "compass step extrapolated: %s", ", ".join(sorted(told))
+                    )
             launched = rt.now + host["E"]
             returned, self.last = serve_laws.charge(
-                launched, host["W_launch"], seconds, self.last
+                launched, host["W_launch"], cost.seconds, self.last
             )
             if returned > rt.now:
                 rt.advance_to(returned)

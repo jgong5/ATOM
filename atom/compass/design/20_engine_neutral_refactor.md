@@ -1252,8 +1252,7 @@ key, so each keeps the step roofline until it has its own serve.
 *Revised (2026-12-27, #6130, [owner's decision](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8107301170)):*
 SGLang gets both laws too, in the form of ATOM's, each departure below naming the SGLang
 behaviour that needs it. What is not said here is as [vLLM's](#vllms-step-law-and-host-law).
-Until they land, SGLang keeps the step roofline and its README's statement of what a run
-leaves out, which S4 rewrites. SGLang's files are v1.0.0's, under `sglang/srt`.
+A run without them keeps the step roofline. SGLang's files are v1.0.0's, under `sglang/srt`.
 
 **What they close.** [#6046](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8098131490)
 at one stream, Qwen3-8B TP1 on one MI308X card. The step law's part runs from the simulated
@@ -1326,8 +1325,8 @@ registry and without a profiler. They write each batch as `project.batch_view` r
   would hold a prompt's launch, which waits there (below). A step that replays a graph is not
   held: it launches in about 1 ms, and a hold moves its reading by at most 0.06.
 - **Host time.** `E` runs from the pass's start, intake included, to the forward's entry;
-  `W_launch` from there to its return, less blocking HIP calls; `W_post` from the result's
-  arrival to the pass's end, at the kind of the step it reads. An idle pass is timed whole.
+  `W_launch` from there to the wait for a result, or the pass's end, less blocking HIP calls; `W_post` from the result's
+  arrival to the pass's end, at the kind of the step it reads. An idle pass is timed to its read, or whole.
   `E` keeps the passes that admit requests, which ATOM's law leaves out: here that work is
   most of an idle server's 2.7 ms.
 
@@ -1377,7 +1376,7 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 |---|---|
 | Mixed batch (`--enable-mixed-chunk`) | One prompt step, whose decode rows are requests of one token, as `ScheduleBatch.mix_with_running` runs them |
 | Decode past the largest graph | By its own rows; a row count with no timed products is refused |
-| Short prompt behind a cached prefix | Its attention over the whole context. Its launch, about 40 ms, is the floor if the step before ends `D` or more before the launch returns. Behind a longer one `D` alone sets the end, too early by the launch's wait below |
+| Short prompt behind a cached prefix | Its attention over the whole context. Its launch, about 40 ms, is the floor if the step before ends `D` or more before the launch returns; behind a longer one `D` alone sets the end. Either way it is too early by the launch's wait below |
 | A pass that holds a prefill (`PrefillDelayer`) | With decodes, an ordinary pass. With nothing to run, one idle pass, 0.17 ms where it is 0 today. The delayer's gather over TP ranks is not priced |
 | `--disable-overlap-schedule` | As above, by a host law of its own serve; refused without one |
 | A pass that reads a result and launches nothing | One idle pass, then the read and its `W_post` as above |
@@ -1391,18 +1390,21 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 | A prompt's launch waits for the step before, in SGLang's `masked_fill_` ([#6144](https://github.com/jgong5/ATOM/issues/6144)): an inefficiency, which Compass does not price | The earlier result is early, by a median of 11 to 12 ms after a decode and 39 to 40 after a prompt step. A prompt step shorter than its launch also ends early, by the difference or by what the step before had left, the smaller: at one token about 29 ms behind a long prompt step and 11 to 12 behind a decode, at 200 none. Each such step adds its own, so over a queue the loss adds up and delays every running decode |
 | Page order ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap once pages scatter: 46 ms of a 10,137-token prompt's 1,276, 4 ms of a decode's 55 with one row of 30,000. How far a long serve scatters them is not read |
 | Short decodes and long launches ([#6275](https://github.com/jgong5/ATOM/issues/6275)) | Steps of 3 or 4 short rows are cheap by up to 3.2%. Launches of over 32,768 tokens are dear by 13 to 48 us at 16 to 40 rows |
-| Some prompt launches ([#6284](https://github.com/jgong5/ATOM/issues/6284)) | 14 to 26% of the attention, which is a small part of the step |
+| Some prompt launches ([#6334](https://github.com/jgong5/ATOM/issues/6334)) | 11 to 28% of the attention, which is a small part of the step. Its cause is open |
+| One pair of speeds for two prompt groups on one unit, read on groups of 128 rows ([Ruling](https://github.com/jgong5/ATOM/pull/6363#issuecomment-8135498660)) | One-row groups read faster, so a batch full of them is dear, by up to 7.15% of a step |
+| A prompt step whose requests all have one new token ([#6364](https://github.com/jgong5/ATOM/issues/6364)) | It runs another kernel, priced by this one's costs: a group of 577 to 581 us is priced 717 |
+| A graph decode that starts on an idle card ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | It ends about 1 ms later than its launch and `D`: some 7% of them under the overlap schedule, all without it |
 | Another card ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone reads 3 to 5% apart between two cards for even rows, so a law may be that far off; served steps agreed |
 | An idle server's prompt step | Cheap by 1.6 to 2.7 ms from 200 tokens: about 1 before the attention metadata ends, the rest not isolated. S5's free steps read it again; no constant is added |
 
 **Shared code.** An engine may not import another (`compass-engines-independent`), so what
-both call moves to `compass/pricing/step`: from vLLM's `laws.py` the kinds and launch rule;
-`fit.py`; the recorder's hold, files, guards and server run; and the timing loop of
+both call moves to `compass/pricing/step`: from vLLM's `laws.py` the kinds, the launch rule,
+`charge` and what a run refuses of the two laws; `fit.py`; the recorder's hold, files, guards and server run; and the timing loop of
 `operators.py`, with #6099's rule that each launch follows another kernel. The KV cache it
 reads is the engine's argument, since only vLLM's kernel needs one over 2 GiB. They stay
-functions, which an engine calls with its key and its kinds. Hooks, key fields, kernel
-launches and vLLM's `charge`, whose read precedes the launch, stay with their engine.
-*Rejected:* a copy in SGLang's adapter, which each later correction would have to reach twice.
+functions, which an engine calls with its key and its kinds. Hooks, key fields and
+kernel launches stay with their engine. SGLang's step reads no KV, so its `charge` starts at
+the launch. *Rejected:* a copy in SGLang's adapter, which each later correction would have to reach twice.
 
 **Code tasks.** Estimated as vLLM's, and past the 700 / 500 lines in three tasks that #6046
 expected, which did not see the kernels' costs and their timing.
@@ -1413,7 +1415,7 @@ expected, which did not see the kernels' costs and their timing.
 | S2 | The walk, each attention kernel's groups and costs, and a decode vector over `MIXED` | `compass/pricing/step/{attention_walk.c,attention_walk.py,step_linear.py,step_linear_fit.py,serve_fit.py}`, both `pyproject.toml`, `tests/compass/test_step_linear_sglang.py` | 510 / 200 | S1 |
 | #6272 | SGLang's kernels and products timed alone, the two speeds with their spread, and the step law's key | `compass/engines/sglang/{operators,laws,memory}.py`, `compass/pricing/step/serve_record.py`, `tests/compass/engines/{test_sglang_laws,test_sglang_operators}.py` | 570 / 145 | S2 |
 | S3 | First the check of a held step on a mixed batch and behind a cached prefix. Then the recorder's hooks and the host law's key | `compass/engines/sglang/{record,laws}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_record.py` | 290 / 150 | #6272 |
-| S4 | The adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 190 / 175 | S2, S3 |
+| S4 | SGLang's fit; the adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{fit,runner,plugin}.py`, `HOOKS.md`, `README.md`, `compass/pricing/step/{serve_fit,serve_laws,step_linear}.py`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 300 / 215 | S2, S3 |
 | S5 | The recording serve, eager decodes included, and a real serve on #6272's card, both laws fitted, the comparison and the gap split again | `scripts/compass/acceptance/{sglang_laws.sh,sglang_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 250 / 0 | S4, #5988 |
 
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust. S5
@@ -1425,7 +1427,7 @@ real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issu
 on `mvp_compare.sh`'s conversation, and on #6046's load at 1, 8 and 32 streams, which fills
 the first table again. No constant is fitted to meet it. On a miss S5 reports the gap by the
 left-out table's causes, late results and lost device time apart. The launch's wait would go
-to the owner, since a rule keeps it unpriced. #6228, #6275 and #6284 are ours to fix
+to the owner, since a rule keeps it unpriced. #6228, #6275 and #6334 are ours to fix
 first.
 
 ## D135. The acceptance scripts
@@ -1941,8 +1943,8 @@ D134, SGLang's laws: two spikes, both closed. #6142 (PR #6149 at
 products, not its attention, hold the time the roofline lacks. #6143 (PR #6164 at
 43809e7fe5e4c53364f371cd7a084c975a4a0397) found the decode attention's queue and one vector
 for the graph sizes. S1 waits on #6099, and on #6190, which may change the code it moves.
-#6144, #6171, #6228, #6275 and #6284 block no task; the section states what each leaves a run
-off by.
+#6144, #6171, #6228, #6275, #6334, #6364 and #6428 block no task; the section states what
+each leaves a run off by.
 
 D182: SGLang's P/D task waits on W37, #5408's Dual half, which the planner files as an
 M4 task under #4814; #5408 stays in the backlog with its push half and #5224. P/D past
