@@ -29,7 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from test_backend_step_roofline_v4 import BOUND, _module, view
+from test_backend_step_roofline_v4 import BOUND, _module, machine, view
 from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, later, serial, verify
 
 from compass.cost.resolver import CostRefused
@@ -277,6 +277,24 @@ def test_a_decode_and_a_prefill_price_qsa_and_the_streams_by_hand(built, step):
     assert terms["roofline.hc_mix"] == pytest.approx(
         _streams_by_hand(tokens, True), rel=1e-12
     )
+
+
+def test_an_image_inside_a_row_is_stored_twice_for_the_fp32_state_pool(built):
+    """An image of three GDN layers: the fp32 state and the bf16 window copied to
+    its slot. Inside a row, the recurrence stores that state once more first."""
+    gdn = [m for m in built["modules"] if m.kind in ("linear_attention", "image_copy")]
+    spec, state = machine(1e18), 48 * 128 * 128 * 4  # bound by bytes
+
+    def priced(*saves):
+        step = BatchView((RequestShape(8192, 8192, False),), checkpoint_offsets=saves)
+        return _cost(gdn, step, spec)
+
+    image = state + 3 * (2 * 16 * 128 + 48 * 128) * 2
+    plain = priced()
+    end = {**plain, "roofline.image_copy": 3 * _module(Work({}, 2 * image), spec)}
+    assert priced((0, 8192)) == pytest.approx(end)
+    end["roofline.linear_attention"] += 3 * _module(Work({}, state), spec)
+    assert priced((0, 4096)) == pytest.approx(end)
 
 
 def test_a_step_that_samples_nothing_runs_no_logits_mix(built):
