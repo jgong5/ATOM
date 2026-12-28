@@ -374,6 +374,7 @@ def _head(rt, max_inflight):
         skipped=lambda t: None,
         has_pending_work=lambda: True,
         is_offload=False,
+        build_connector_meta=lambda: None,
     )
     core.scheduler = SimpleNamespace(
         kv_connector=model,
@@ -403,6 +404,7 @@ def _head(rt, max_inflight):
                     pending.started_at,
                     core._next_idle_kv_drain,
                     len(core._in_flight),
+                    getattr(core.scheduler, "_schedule_tick", None),
                 )
             )
         if not ready:
@@ -431,7 +433,7 @@ def _head(rt, max_inflight):
     return core, log
 
 
-def _head_passes(monkeypatch, max_inflight, skip_head_polls, end=0.05):
+def _head_passes(monkeypatch, max_inflight, skip_head_polls, end=0.05, scheduler=None):
     """A pipeline head's loop (`PPEngineCoreProc._head_busy_loop`): the metrics
     push off the poll grid, the idle point, `_pp_head_step`; #6213's skip
     installed with the key or without it, or not at all (`skip_head_polls`
@@ -443,6 +445,9 @@ def _head_passes(monkeypatch, max_inflight, skip_head_polls, end=0.05):
     monkeypatch.setattr(async_proc, "time", SimpleNamespace(monotonic=lambda: rt.now))
     monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "0.0105")
     core, log = _head(rt, max_inflight)
+    if scheduler is not None:
+        scheduler.kv_connector = core.scheduler.kv_connector
+        core.scheduler = scheduler
     if skip_head_polls is not None:
         compass_run.skip_dry_polls(core, skip_head_polls)
     rt.advance_to(0.0)  # the pass before launched: it made a clock call
@@ -484,6 +489,27 @@ def test_without_the_key_a_parked_head_keeps_every_poll(monkeypatch):
     off = _head_passes(monkeypatch, 2, skip_head_polls=False)
 
     assert off.asked == unskipped.asked and off.found == unskipped.found
+
+
+def _drained():
+    """A real scheduler holding one request, its whole prompt prefilled by a
+    batch whose last token is in flight (`Scheduler.mark_pp_inflight`), nothing
+    waiting: each `schedule()` builds an empty batch."""
+    scheduler = scheduler_with(None)
+    scheduler.add(_sequence(list(range(8))))
+    batch, _ = scheduler.schedule()
+    scheduler.mark_pp_inflight(batch)
+    return scheduler
+
+
+def test_a_drained_head_ticks_its_scheduler_at_every_poll_it_passes(monkeypatch):
+    every = _head_passes(monkeypatch, 3, False, scheduler=_drained())
+    passed = _head_passes(monkeypatch, 3, True, scheduler=_drained())
+
+    assert passed.taken == every.taken == [DONE_AT]
+    assert set(passed.found) <= set(every.found), "a wait found another tick"
+    assert every.found[-1][4] > every.found[0][4] + 30, "a schedule() a pass"
+    assert len(passed.asked) < len(every.asked) / 4
 
 
 def _shell(now):
