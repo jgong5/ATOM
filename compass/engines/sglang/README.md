@@ -148,7 +148,8 @@ vocabulary that has text, as a client takes an empty reply for a failed one: onl
 output's length, which the scheduler and the client set, is simulated.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
 A plain attention's KV write is a launch too, but part of a Qwen3 decode's plain RoPE kernel.
-On Triton an fp8 one costs two more for its casts, and with KV scales four, or six on a prefill.
+On Triton an fp8 one costs two more for its casts, and with KV scales four, or six on a prefill;
+a torch-compiled decode's costs one more either way.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
 on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and

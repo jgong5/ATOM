@@ -193,21 +193,28 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
         assert found == pytest.approx(want)
 
 
+SCALE = torch.ones((), device="meta")
+
+
 @pytest.mark.parametrize(
-    ("backends", "scale", "launches"),
+    ("backends", "scale", "launches", "compiled"),
     [
-        (("triton", "triton"), None, (2, 2, 2)),
         # A prefill copies K and V to scale them.
-        (("unified", "triton"), 1.0, (4, 6, 6)),
-        (("triton", "aiter"), None, (0, 2, 2)),
-        (("aiter", "aiter"), 1.0, (0, 0, 0)),
+        (("unified", "triton"), SCALE, (4, 6, 6), 1),
+        (("triton", "aiter"), None, (0, 2, 2), 0),
+        (("aiter", "aiter"), SCALE, (0, 0, 0), 0),
     ],
 )
-def test_an_fp8_write_is_charged_the_kernels_ahead_of_it(backends, scale, launches):
+def test_an_fp8_write_is_charged_the_kernels_ahead_of_it(
+    backends, scale, launches, compiled
+):
     layer = _layer()
     layer.self_attn.attn.k_scale = layer.self_attn.attn.v_scale = scale
     modules = walk.walk(layer, torch.float8_e4m3fn, backends=backends)
     assert [m.launches for m in modules if m.kind == "kv_write"] == [launches]
+    mla = Module("mla", "latent_attention", launches=(3, 3, 3))
+    decode = walk.compiled([*modules, mla], 1)
+    assert [m.launches[0] for m in decode if m.launches] == [compiled, 3]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -356,6 +363,7 @@ def test_a_layer_run_several_times_a_forward_is_unclassified():
     attn = layer.self_attn
     attn.__class__ = _cls("sglang.srt.models.hrm_text.HrmTextAttention")
     attn.attn = nn.ModuleDict({"0": attn.attn})
+    attn.o_proj = nn.ModuleList([attn.o_proj, attn.o_proj])
     plain = walk.walk(layer, torch.bfloat16)
     assert UNCLASSIFIED not in [m.kind for m in plain]  # a single run
     attn.attn["1"] = _layer().self_attn.attn

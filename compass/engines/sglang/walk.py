@@ -63,9 +63,16 @@ def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
-    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
+    it generates at 1 to 5, 7, 8, 32 and 64 rows). It leaves one kernel ahead of an fp8 KV
+    write: K's cast and scaling go into the rotary embedding's."""
     most = 3 if rows > 2 else 2
-    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+
+    def fused(m):
+        write = m.kind == "kv_write"
+        past = tuple(min(n, 1) for n in m.launches) if write else m.launches
+        return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
+
+    return [fused(m) for m in modules]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
