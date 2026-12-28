@@ -57,6 +57,21 @@ def compiled(modules, rows) -> list[Module]:
     return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
 
 
+def _launches(m, joined) -> tuple[int, int, int]:
+    """`Module.launches` of a latent attention; `joined` where the rotary embedding's
+    kernel also joins Q and K and writes the cache."""
+    fp8, dense = m.fmt == "fp8", m.act == "fp8"
+    # The joins, the write and its cast; the casts of the new latents' parts and the write.
+    latent, write = 3 + fp8, 1 + 2 * fp8
+    decode = (0 if joined else latent) + (m.backends[1] == "aiter")  # its reduction
+    if len(m.dims) == 4 or m.backends[0] == "unified":
+        return decode, latent, latent
+    if m.backends[0] == "aiter":  # K's join, three casts, a reduction, a prefix's fetch
+        return decode, write + 1 + 4 * dense, 2 * write + 1 + 4 * dense
+    fresh = write + 2 + 3 * dense  # K's two parts are copied one by one
+    return decode, fresh, fresh if dense else latent
+
+
 def walk(
     tree,
     kv_dtype=None,
@@ -110,11 +125,21 @@ def walk(
                 m = dataclasses.replace(m, act="fp8")
             elif gfx95 and backends[0] == "aiter" and padded:
                 m = dataclasses.replace(m, act="fp8", dims=(*m.dims, *padded))
+            joined = mha and (gfx1250 or gfx95 and backends[1] == "aiter")
+            m = dataclasses.replace(m, launches=_launches(m, joined))
         elif mha and (dense or backends[0] == "aiter") and m.name.endswith("kv_b_proj"):
             # Either projects the context it reads from the cache. The model's own product
             # over the new tokens, which aiter then drops, is not priced.
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
+        if m.name.endswith("kv_b_proj"):
+            # Two products in latent space. Else an fp8 one quantizes its input first, but
+            # not the new tokens' where the norm's kernel did (`_is_block_scale_fp8`).
+            scale = getattr(tree.get_submodule(m.name), "weight_scale", None)
+            block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
+            own = not mha or backends[0] == "unified" or m.fmt == "fp8" and not block
+            again = not m.whole or m.fmt == "fp8" and not (dense and block)
+            m = dataclasses.replace(m, launches=(1, own, again))
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found
