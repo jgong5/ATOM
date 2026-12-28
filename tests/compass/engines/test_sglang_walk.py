@@ -119,29 +119,16 @@ def _qwen3_8b(layers: int = 2) -> nn.Module:
 
 def _expected_layer(i: int) -> list[Module]:
     p = f"model.layers.{i}."
-    dims, write = (HEADS, KV_HEADS, HEAD_DIM), (2 * KV_HEADS * HEAD_DIM, 0)
+    dims, write = (HEADS, KV_HEADS, HEAD_DIM), (2 * KV_HEADS * HEAD_DIM * 4, 0)
+    attn = Module(p + "self_attn.attn", "attention", dims, "bf16", layer=i, write=write)
     return [
         Module(p + "self_attn.q_norm", "norm", (HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.k_norm", "norm", (KV_HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.qkv_proj", "gemm", (6144, HIDDEN), "bf16", layer=i),
         Module(p + "self_attn.o_proj", "gemm", (HIDDEN, 4096), "bf16", layer=i),
-        Module(
-            p + "self_attn.rotary_emb",
-            "rotary",
-            (HEAD_DIM,),
-            layer=i,
-            kv="bf16",
-            write=write,
-        ),
-        Module(p + "self_attn.attn", "attention", dims, "bf16", layer=i),
-        Module(
-            p + "self_attn.attn.kv_write",
-            "kv_write",
-            dims,
-            "bf16",
-            layer=i,
-            write=write,
-        ),
+        Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i, write=write),
+        dataclasses.replace(attn, name=attn.name + ".kv_write", kind="kv_write"),
+        attn,
         Module(p + "mlp.gate_up_proj", "gemm", (2 * INTER, HIDDEN), "bf16", layer=i),
         Module(p + "mlp.down_proj", "gemm", (HIDDEN, INTER), "bf16", layer=i),
         Module(p + "mlp.act_fn", "act", (INTER,), layer=i),

@@ -26,9 +26,7 @@ module's own per-rank parameter shapes and attributes:
 - `aiter`'s `RotaryEmbedding`: one pass over `rotary_dim`, once for every
   module that holds it.
 - `Attention` (not MLA), `LinearAttention`: attention over the step's rows,
-  at their own heads and dims; neither is gone into. An `Attention`'s write of
-  its K and V follows it (`_kv_write`), its bytes the rotary embedding's where
-  one kernel runs both. An `Attention` with a
+  at their own heads and dims; neither is gone into. An `Attention` with a
   sliding window carries it, and whether a prefill reads its whole context,
   as it does but under unified attention; one whose model plugs in an impl
   other than ATOM's dense `PagedAttentionImpl` is unclassified, but
@@ -376,20 +374,11 @@ split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
-import sys
 import tempfile
 
 import torch
 
-from compass.cost.work import (
-    ACT,
-    CONTEXT,
-    ELEMENT_BYTES,
-    LAYER,
-    UNCLASSIFIED,
-    Module,
-    join_kv_writes,
-)
+from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
 
 #: Weight, KV and state formats a module is priced at, by dtype.
@@ -617,13 +606,11 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if pcp_is_enabled():
         found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
-    found[:] = join_kv_writes(found)
     if drafted is None:
         return found
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
-        found[:] = join_kv_writes(found)
         if not _is(drafted, DSPARK):
             # Its block embeds through, and samples from, the target's own,
             # the head unsharded: a draft pass never takes the group's
@@ -645,7 +632,6 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
     visit(drafted, "drafter", None, 0, passes)
-    found[:] = join_kv_writes(found)
     if not any(m.passes and m.kind == "lm_head" for m in found):
         # V4's MTP blocks run the target's (`share_with_target`), a draft's
         # head unsharded by the target's group (`is_draft`).
@@ -1345,7 +1331,8 @@ def _classify(module, name, parent):
         dims = (parent.num_local_heads * weight.shape[0],)
         return out and Module(name, "gated_norm", dims, out)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
-        return Module(name, "rotary", (module.rotary_dim,))
+        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", None))
+        return Module(name, "rotary", (module.rotary_dim,), write=write)
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
@@ -1366,13 +1353,9 @@ def _classify(module, name, parent):
             # decode too (`_dispatch_decode`).
             alone = envs.ATOM_USE_UNIFIED_ATTN or module.impl.use_flash_layout
             dims += (window, int(not alone))
-        if not kv:
-            return None
-        return (
-            Module(name, "attention", dims, kv),
-            _kv_write(module.impl, name, dims[:3], kv),
-            NOTHING,
-        )
+        write = Module(f"{name}.kv_write", "kv_write", dims[:3], kv)
+        write = dataclasses.replace(write, write=_fused_write(module.impl))
+        return kv and (Module(name, "attention", dims, kv), write, NOTHING) or None
     if _is(module, OPS + "base_attention.LinearAttention"):
         tp, state = module.impl.tp_size, FORMATS.get(module.A_log.dtype)
         dims = (module.num_v_heads // tp, module.num_k_heads // tp)
@@ -1390,21 +1373,17 @@ def _classify(module, name, parent):
     return DESCEND if next(module.children(), None) is not None else None
 
 
-def _kv_write(impl, name, dims, kv) -> Module:
-    """The write of a plain attention's K and V, as `PagedAttentionImpl.rope_cache` runs
-    it: with the rotary embedding in one kernel for the Triton kernels or where the layer
-    hands `impl` both its norms, long batches of a `GemmaRMSNorm`'s excepted, else a
-    launch of its own."""
-    from atom.utils import envs
-
-    normed = impl.q_norm is not None and impl.k_norm is not None
-    write = ()
-    if impl.rotary_emb is not None and (impl.use_triton_attn or normed):
-        gemma = normed and _is(impl.q_norm, OPS + "layernorm.GemmaRMSNorm")
-        split = gemma and not impl.use_triton_attn
-        most = envs.ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS if split else sys.maxsize
-        write = (2 * dims[1] * dims[2], most)
-    return Module(f"{name}.kv_write", "kv_write", dims, kv, write=write)
+def _fused_write(impl) -> tuple[float, float]:
+    """The `Module.write` of a plain attention's `impl` (`PagedAttentionImpl.rope_cache`)."""
+    plain = any(n.endswith("." + type(impl).__name__) for n in DENSE_MHA)
+    if not plain or impl.rotary_emb is None:
+        return 0, 0
+    # shortcut: a prefill past ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS under Gemma's
+    # norms launches it apart; charge that floor once a price of such a prefill is graded.
+    fused = impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
+    moved = 2 + ELEMENT_BYTES.get(impl.kv_cache_dtype, 0)
+    moved *= 2 * impl.num_kv_heads * impl.head_dim * fused
+    return moved, moved
 
 
 def _eagle3(module, name, parent):

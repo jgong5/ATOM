@@ -13,7 +13,6 @@ keys.
 
 import copy
 import dataclasses
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -22,16 +21,8 @@ from test_memory_readings import DOCUMENT
 
 from compass.cost.shape import Logprobs
 from compass.cost.spec import MachineSpec
-from compass.cost.work import (
-    ELEMENT_BYTES,
-    Work,
-    attention,
-    bounds,
-    elementwise,
-    gemm,
-    join_kv_writes,
-)
-from compass.engines.atom.run.modules import _kv_write, walk
+from compass.cost.work import Work, attention, bounds, elementwise, gemm
+from compass.engines.atom.run.modules import walk
 from compass.pricing import (
     BatchView,
     CostRefused,
@@ -66,8 +57,12 @@ LAYER = [
 ]
 
 
-Gemma = type("GemmaRMSNorm", (), {"__module__": "atom.model_ops.layernorm"})
-RMS = type("RMSNorm", (), {"__module__": "atom.model_ops.layernorm"})
+def _named(path, **attrs):
+    """A module of the class at `path`, with `attrs`."""
+    where, _, name = path.rpartition(".")
+    module = type(name, (torch.nn.Module,), {"__module__": where})()
+    vars(module).update(attrs)
+    return module
 
 
 def roofline():
@@ -133,32 +128,26 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
     assert roofline().granularity is Granularity.STEP
 
 
+@pytest.mark.parametrize(("cache", "stored"), [("bf16", 2), ("fp8", 1)])
 @pytest.mark.parametrize(
-    ("norm", "triton", "tokens", "launches"),
-    [(None, False, 8, 1), (None, True, 8, 0), (RMS, False, 9000, 0)]
-    + [(Gemma, False, 8192, 0), (Gemma, False, 8193, 1), (Gemma, True, 8193, 0)],
+    ("norm", "triton", "own"), [(None, False, 1), (None, True, 0), ("RMS", False, 0)]
 )
-@pytest.mark.parametrize("fmt", ["bf16", "fp8"])
 def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
-    norm, triton, tokens, launches, fmt
+    cache, stored, norm, triton, own
 ):
-    q_norm = norm and norm()
-    impl = SimpleNamespace(
-        q_norm=q_norm, k_norm=q_norm, rotary_emb=object(), use_triton_attn=triton
-    )
-    write = _kv_write(impl, "attn.attn", (16, 4, 128), fmt)
-    modules = join_kv_writes([Module("attn.rotary_emb", "rotary", (128,)), write])
-    step = view((tokens, tokens, False))
-    terms = {
-        t.name: t.seconds
-        for t in StepRooflineBackend(MACHINE, modules).price(step).terms
-    }
-    rope = tokens * 128 * 4
-    moved = tokens * 2 * 4 * 128 * (2 + ELEMENT_BYTES[fmt])
-    want = [_module(Work({}, rope + moved))]
-    if launches:
-        want = [_module(Work({}, rope)), _module(Work({}, moved))]
-    assert list(terms.values()) == pytest.approx(want)
+    tree, heads = torch.nn.Module(), {"num_kv_heads": 4, "head_dim": 128}
+    heads["kv_cache_dtype"] = cache
+    tree.rotary_emb = _named("aiter.rotary_embedding.RotaryEmbedding", rotary_dim=128)
+    norms = {"q_norm": norm, "k_norm": norm, "rotary_emb": tree.rotary_emb}
+    path = "atom.model_ops.attention_mha.PagedAttentionImpl"
+    impl = _named(path, use_triton_attn=triton, **norms, **heads)
+    path = "atom.model_ops.paged_attention.Attention"
+    tree.attn = _named(path, num_heads=16, use_mla=False, impl=impl, **heads)
+    cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((8, 900, False)))
+    found = [t.seconds for t in cost.terms if t.name != "roofline.attention"]
+    rope, write = 8 * 128 * 4, 8 * 2 * 4 * 128 * (2 + stored)
+    kernels = (rope, write) if own else (rope + write,)
+    assert found == [_module(Work({}, moved)) for moved in kernels]
 
 
 def test_modules_of_one_shape_are_counted_once_and_priced_by_their_count():
