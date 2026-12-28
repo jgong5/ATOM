@@ -1357,7 +1357,7 @@ def _classify(module, name, parent):
         fp8 = _fp8_products(module.impl, name) if kv == "fp8" else {}
         write = Module(f"{name}.kv_write", "kv_write", dims[:3], kv)
         write = dataclasses.replace(write, write=_fused_write(module.impl))
-        return kv and (Module(name, "attention", dims, kv, **fp8), write, NOTHING) or None
+        return kv and (Module(name, "attention", dims, kv, **fp8), write, NOTHING)
     if _is(module, OPS + "base_attention.LinearAttention"):
         tp, state = module.impl.tp_size, FORMATS.get(module.A_log.dtype)
         dims = (module.num_v_heads // tp, module.num_k_heads // tp)
