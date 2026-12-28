@@ -111,7 +111,8 @@ class _Walk:
         if isinstance(x, (list, tuple)) or type(x).__name__ == "deque":
             if len(x) > BIG and isinstance(x[0], _ATOMS) and isinstance(x[-1], _ATOMS):
                 # head and tail only: a long id list is appended to, not edited
-                return ("#seq", len(x), hash((tuple(x[:8]), tuple(x[-8:]))))
+                xs = x if isinstance(x, (list, tuple)) else list(x)
+                return ("#seq", len(xs), hash((tuple(xs[:8]), tuple(xs[-8:]))))
             return [self(v, depth + 1) for v in x]
         if hasattr(x, "tobytes") and hasattr(x, "shape"):
             try:
