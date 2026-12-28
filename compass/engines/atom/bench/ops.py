@@ -1039,6 +1039,9 @@ SEQUENCE_ROUNDS = 5
 BEFORE, REGION_ROUNDS = 64, 3
 #: SPIKE #5980: rounds of a pass and its one-stream twin, alternated.
 FORK_JOIN_ROUNDS = 6
+#: SPIKE #6487: a unit of the slept pass, a sleep of so many device cycles, and
+#: the cycles that calibrate the sleep's rate.
+SLEEP, SLEEP_CAL = "sleep", 10**6
 #: `--cold-code`: the rounds it times each kind in, the launches of a kind's
 #: leaf it times at most, and the ns alone under which a unit is a view or a
 #: no-op, no kernel of its own.
@@ -2702,9 +2705,13 @@ class Stub:
         each `Par` on two streams, less its one-stream twin, where each `Par`
         is its longer branch's launches by their ns `alone`, over the pass's
         `Par`s, in each of `rounds` rounds, the two alternated; with each
-        region's branches' ns alone."""
+        region's branches' ns alone. SPIKE #6487: also the pass with each
+        region's branches but its longer one a sleep of that branch's ns alone,
+        less the same twin (``slept``); ``COMPASS_FORK_JOIN_ROUNDS`` sets the
+        rounds."""
         from atom.utils import forward_context
 
+        rounds = int(os.environ.get("COMPASS_FORK_JOIN_ROUNDS", rounds))
         if self.streams is None:
             self.streams = torch.cuda.Stream(), torch.cuda.Stream()
         capture, side = self.streams
@@ -2716,6 +2723,8 @@ class Stub:
         def run(unit=None):
             if unit is None:
                 anchor.zero_()
+            elif isinstance(unit, tuple) and unit[0] == SLEEP:
+                torch.cuda._sleep(unit[1])
             elif isinstance(unit, tuple):
                 fn, calls = self.kept[unit[0]]
                 kwargs, forward_context._forward_context = calls[unit[1] % len(calls)]
@@ -2732,9 +2741,7 @@ class Stub:
         snap = next(iter(self.kept.values()))[1][0][1]
         pars = [u for u in timed if not isinstance(u, tuple)]
         twin = [
-            v
-            for u in timed
-            for v in ([u] if isinstance(u, tuple) else max(u, key=ns))
+            v for u in timed for v in ([u] if isinstance(u, tuple) else max(u, key=ns))
         ]
 
         def total(units) -> float:
@@ -2748,12 +2755,26 @@ class Stub:
                 for unit in timed:
                     run(unit)
             torch.cuda.synchronize()
-            forked, single = [], []
+            cal = [({"unit": (SLEEP, SLEEP_CAL)}, snap)]
+            rate = SLEEP_CAL / statistics.median(_replay(run, cal, self.flush, capture))
+
+            def slept(u):  # each branch but the longest, a sleep as long alone
+                longest = max(u, key=ns)
+                return [
+                    b if b is longest else [(SLEEP, round(ns(b) * rate))] for b in u
+                ]
+
+            sleeps = [u if isinstance(u, tuple) else slept(u) for u in timed]
+            forked, single, asleep = [], [], []
+            graphs = [(forked, timed), (single, twin), (asleep, sleeps)]
             for r in range(rounds):
-                for which in ((forked, timed), (single, twin))[:: 1 if r % 2 else -1]:
+                for which in graphs[r % 3 :] + graphs[: r % 3]:
                     which[0].append(total(which[1]))
             n = len(pars)
             return {
+                "cycles_per_ns": rate,
+                "slept_ns": asleep,
+                "slept_per_region_ns": [(s - t) / n for s, t in zip(asleep, single)],
                 "units": len(timed),
                 "twin_units": len(twin),
                 "regions": n,
