@@ -322,7 +322,7 @@ partitions and power cap must stay as they are: `OUT/record/node.json` and `OUT/
 state them for the two serves. `vllm_laws.sh` changes none of them.
 
 Every 50 ms the host's state is read beside the recorded serve, the tokenizer's calls and the real
-serve, at 3% of one CPU: how many CPUs are busy, and the clock and NUMA node of the CPU the engine
+serve, at 3 to 4% of one CPU: how many CPUs are busy, and the clock and NUMA node of the CPU the engine
 core runs on, with its sibling thread's busy time. A reading of more than 30 busy CPUs is a burst.
 The host law leaves out each free step that met one, `record` warns where bursts take over 3% of the
 serve, and `split` prints the real serve's. The laws hold for the state they were recorded in.
