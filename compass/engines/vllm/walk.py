@@ -37,6 +37,8 @@ TYPES = engines.LayerTypes(
         "vllm.model_executor.models.utils.PPMissingLayer",
     ),
     row_ranks=lambda linear: linear.tp_size,
+    # Read off the code Inductor generates for a layer in the v0.35.0 image.
+    fuses=True,
 )
 MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"

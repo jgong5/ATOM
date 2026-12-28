@@ -63,6 +63,11 @@ REGISTERED = [
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
         "around",
     ),
+    (
+        "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
+        + ".CompressedTensorsConfig._check_scheme_supported",
+        "around",
+    ),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
     ("sglang.srt.runtime_context.publish", "around"),
     (M + "prefill_delayer._State.__init__", "around"),
@@ -556,10 +561,25 @@ def test_a_quantization_starts_or_is_refused_by_name(
     config = json.loads(
         Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
     )
-    for method in ("fp8", "mxfp8"):
-        quant = {"quant_method": method, "activation_scheme": "dynamic"}
-        (tmp_path / method).mkdir()
-        (tmp_path / method / "config.json").write_text(
+    quants = {
+        method: {"quant_method": method, "activation_scheme": "dynamic"}
+        for method in ("fp8", "mxfp8")
+    }
+    fp8 = {"num_bits": 8, "type": "float", "symmetric": True}
+    for scheme, weights, inputs in (
+        ("float", {"strategy": "tensor"}, {"strategy": "token"}),
+        ("mxfp8", *({"strategy": "group", "group_size": 32},) * 2),
+    ):
+        group = {"targets": ["Linear"], "weights": fp8 | weights}
+        group["input_activations"] = fp8 | inputs | {"dynamic": True}
+        quants[f"compressed_{scheme}"] = {
+            "quant_method": "compressed-tensors",
+            "format": f"{scheme}-quantized",
+            "config_groups": {"group_0": group},
+        }
+    for name, quant in quants.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config.json").write_text(
             json.dumps(config | {"quantization_config": quant})
         )
     starts = {
@@ -570,6 +590,8 @@ def test_a_quantization_starts_or_is_refused_by_name(
         "--quantization mxfp8": "--quantization mxfp8: SGLang converts the weights to fp8",
         f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
+        f"--model-path {tmp_path}/compressed_float": "CompressedTensorsLinearMethod",
+        f"--model-path {tmp_path}/compressed_mxfp8": "Current platform does not support w8a8",
         "--quantization mxfp4": mxfp4,
         "--quantization quark_mxfp4": quark_mxfp4,
     }
@@ -804,6 +826,7 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     lean=None,
+    gemm="auto",
     machine=MACHINE,
     side="null",
 ):
@@ -812,7 +835,7 @@ def _initialize(
     on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        kernel=NS(enable_lean_attention=lean),
+        kernel=NS(enable_lean_attention=lean, fp8_gemm_runner_backend=gemm),
         graph=NS(
             cuda_graph_config=NS(decode=NS(backend="full")),
             disable_cuda_graph_padding=False,
@@ -877,6 +900,14 @@ def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):
     for lean in (None, True, False):
         _initialize(runner, monkeypatch, layer=MLA, mla=True, lean=lean)
         assert [m.lean for m in built.call_args.args[1].modules] == [lean]
+
+
+def test_the_runner_reads_the_fp8_gemm_backend(runner, monkeypatch):
+    walked = mock.Mock(return_value=[])
+    monkeypatch.setattr(runner.walk, "walk", walked)
+    monkeypatch.setattr(runner, "build_backend", mock.Mock())
+    _initialize(runner, monkeypatch, gemm="triton")
+    assert walked.call_args.args[-1] == "triton"
 
 
 def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(

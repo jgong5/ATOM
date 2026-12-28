@@ -104,8 +104,10 @@ def _launches(m, joined) -> tuple[int, int, int]:
     return decode, fresh, fresh if dense else latent
 
 
-def _quantized(m, tree, backends, gfx95, mha, dense) -> tuple[float, float, float]:
-    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense` as in `walk`."""
+def _quantized(
+    m, tree, backends, gfx95, mha, dense, fp8_gemm
+) -> tuple[float, float, float]:
+    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense`, `fp8_gemm` as in `walk`."""
     up, (path, _, name) = tree.get_submodule(m.name), m.name.rpartition(".")
     scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
     block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
@@ -118,9 +120,11 @@ def _quantized(m, tree, backends, gfx95, mha, dense) -> tuple[float, float, floa
     # Any other's input is quantized by a kernel ahead of it, on a decode, or by its own
     # product up to 32 rows, both only for the weights of SGLang's own fp8 method.
     # `--enable-deterministic-inference`, which alone sets "unified", stops the first.
+    # `--fp8-gemm-backend triton` stops both for weights in blocks, not at one scale.
     method = getattr(up, "quant_method", None)
     blocks = getattr(method, "weight_block_size", None)
-    if not (gfx95 and engines._is(method, FP8) and blocks in (None, [128, 128])):
+    fused = (None,) if fp8_gemm == "triton" else (None, [128, 128])
+    if not (gfx95 and engines._is(method, FP8) and blocks in fused):
         return 0, 0, 0
     names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
     layer = tree.get_submodule(path.rpartition(".")[0])
@@ -142,16 +146,18 @@ def walk(
     gfx95=False,
     gfx1250=False,
     lean=None,
+    fp8_gemm="auto",
 ) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
     keeps on the runner, not the layer (None: the attention is unclassified).
     Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
     `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
-    and `lean` are `Module`'s. A model that builds two attentions a layer runs one of
-    them a step, `attn_mqa` over the latent or `attn_mha` over up-projected keys:
-    they are one module. A layer without `dispatch_attn_forward_method`, which alone
-    picks `attn_mha` on these backends, runs `attn_mqa` every step (Sarvam's)."""
+    and `lean` are `Module`'s, `fp8_gemm` is `--fp8-gemm-backend`. A model that builds
+    two attentions a layer runs one of them a step, `attn_mqa` over the latent or
+    `attn_mha` over up-projected keys: they are one module. A layer without
+    `dispatch_attn_forward_method`, which alone picks `attn_mha` on these backends,
+    runs `attn_mqa` every step (Sarvam's)."""
     two = "attn_mha", "dispatch_attn_forward_method"
     layers = [m for m in tree.modules() if all(hasattr(m, n) for n in two)]
     mha = {m.attn_mqa: m.attn_mha for m in layers}
@@ -220,7 +226,7 @@ def walk(
                 up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
                 m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
         if fp8:
-            quantized = _quantized(m, tree, backends, gfx95, mha, dense)
+            quantized = _quantized(m, tree, backends, gfx95, mha, dense, fp8_gemm)
             m = dataclasses.replace(m, quantized=quantized)
         if not m.name.endswith("attn_mha"):
             found.append(m)

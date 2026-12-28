@@ -250,6 +250,28 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     assert want > len(moved) * MACHINE.value("device.kernel_floor_s")
 
 
+def _scaled_sums(self, h):  # Granite's and MiniCPM's
+    h = h + self.self_attn(self.input_layernorm(h)) * 0.5
+    return h + self.mlp(self.post_attention_layernorm(h)) * 0.5
+
+
+def test_a_layers_own_sums_and_scalings_are_launches_an_eager_serve_alone_makes():
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+
+    def terms(layer, eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
+        return _terms(build_backend({"step_roofline": True}, d), prefill)
+
+    layer = _layer()
+    bare = terms(layer, False)
+    layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in (4, 4, 6, 6)]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms(layer, True)["roofline.launch"] == pytest.approx(want)
+    assert terms(layer, False) == bare
+
+
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
 @pytest.mark.parametrize("eager", [False, True])
 def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eager):

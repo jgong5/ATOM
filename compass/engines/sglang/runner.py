@@ -320,6 +320,7 @@ class Runner(model_runner.ModelRunner):
             (prefill, decode),
             *(a in self.machine.value("device.arch") for a in ("gfx95", "gfx1250")),
             get_exec().kernel.enable_lean_attention,
+            get_exec().kernel.fp8_gemm_runner_backend,
         )
         # A P/D decode server prefills nothing.
         aiter = prefill == "aiter" and get_disagg().disaggregation_mode != "decode"

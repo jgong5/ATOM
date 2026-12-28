@@ -329,7 +329,8 @@ class Module:
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
     token reads, elements a token writes), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pcp_gather` (bytes a row),
+    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pick_rows` (as
+    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -353,7 +354,8 @@ class Module:
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
     `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
-    that it runs on the rows the LM head samples, before it, none where that samples none;
+    that it runs on the rows the LM head samples, before it, none where that samples none,
+    or with `steps` on every row of a pass Mono does not split (`_serial`);
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
     decode context-parallel width a `gemm` (MLA's query projection under
@@ -381,7 +383,8 @@ class Module:
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
-    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs.
+    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
+    `again` the `dims` that kernel runs it at once more, after its own launch, () where not.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -428,6 +431,7 @@ class Module:
     mono: tuple[tuple[int, str], ...] = ()
     steps: tuple[tuple[int, int], ...] = ()
     parts: tuple[Module, ...] = ()
+    again: tuple[int, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
@@ -513,7 +517,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "window_write":
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
-    if m.kind == "launch":
+    if m.kind in ("launch", "pick_rows"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:

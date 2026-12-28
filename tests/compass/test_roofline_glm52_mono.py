@@ -65,23 +65,28 @@ def _glm52(drafts=3) -> list:
 
 
 def launched(modules, step) -> float:
-    """The price of one kernel that runs `modules` on `step`, on their summed work."""
+    """The price of one kernel that runs `modules` on `step`, a `head` one on a row a
+    request, on their summed work."""
     tokens, work = sum_tokens(step.requests), Work()
     for m in modules:
-        moe = m.kind == "moe"
-        alone = sum(_moe(m, step, tokens), Work()) if moe else None
-        work += alone or _work(m, step, tokens, tokens) or Work()
+        rows = len(step.requests) if m.head else tokens
+        alone = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
+        work += alone or _work(m, step, tokens, rows) or Work()
     own = dataclasses.replace(work, launches=0, comm=())
     return max(_module(w, _machine()) for w in (own, Work(comm=work.comm)))
 
 
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
-    modules' summed work, and holds each module once."""
+    modules' summed work, and holds each module once, and those run `again` twice."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
-    layers = collections.defaultdict(list)
+    layers, twice = collections.defaultdict(list), collections.Counter()
+    plain = {"name": "", "layer": -1, "mono": (), "steps": (), "again": ()}
     for m in walked:
         if m.mono and not m.passes:
+            if m.again:
+                m = dataclasses.replace(m, dims=m.again, ranks=1, fused=False)
+                twice[dataclasses.replace(m, **plain)] += 1
             layers[m.layer].append(m)
     terms = {t.name: t.seconds for t in backend.price(step).terms}
     assert len(layers) == kernels
@@ -91,23 +96,32 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     for m, count in backend._kernels(step, tokens)[0].items():
         for part in m.parts or [m]:
             held[part] += count
-    assert held == backend.shapes
+    assert held == backend.shapes + twice
 
 
-INDEXER = {"input_layernorm", "self_attn.fused_qkv_a_proj", "self_attn.q_a_layernorm"}
+#: What feeds the indexer, and its `dims` in the kernel, which pads no product.
+INDEXER = {
+    "input_layernorm": (6144,),
+    "self_attn.fused_qkv_a_proj": (2048 + 512 + 64, 6144),
+    "self_attn.q_a_layernorm": (2048,),
+}
 
 
 def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds_it():
     served, fused, off = _glm52()
 
-    apart = [m for m in served if 3 <= m.layer < 8 and not m.mono]
-    names = {m.name.split("layers.6.")[1] for m in apart}
-    assert {n for n in names if ".indexer" not in n} == INDEXER
-    assert "self_attn.indexer.wq_b" in names
-    assert not [m for m in fused if 3 <= m.layer < 8 and not m.mono]
+    apart = {
+        m.name.split("layers.6.")[1] for m in served if 3 <= m.layer < 8 and not m.mono
+    }
+    assert "self_attn.indexer.wq_b" in apart
+    assert all(name.startswith("self_attn.indexer") for name in apart)
+    again = {m.name.split("layers.6.")[1]: m.again for m in served if m.again}
+    assert again == INDEXER
+    assert not [m for m in fused if 3 <= m.layer < 8 and (m.again or not m.mono)]
     for walked in (served, fused):
         assert not [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
-    assert off == [dataclasses.replace(m, mono=(), steps=()) for m in served]
+    plain = {"mono": (), "steps": (), "again": ()}
+    assert off == [dataclasses.replace(m, **plain) for m in served]
     # A checkpoint whose experts are no MXFP4 the kernels read.
     assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
 
