@@ -16,7 +16,8 @@ file before each task and adds to it after
 ### L1. Idle prefill stages: one stage fewer is the first candidate
 
 - **Routes:** 2, 7
-- **When:** the prefill is a pipeline, and even its busiest stage is idle much of the time.
+- **When:** the prefill is a pipeline, even its busiest stage is idle much of the time, and the
+  bottleneck report does not rule one stage fewer out on a limit of the user's.
 - **Do:** among the [candidates from the bottleneck](../compass-advice/SKILL.md#candidates-from-the-bottleneck),
   take one stage fewer first, also at a width the search does not list, and check that it still holds
   the longest prompt's KV. On MiniMax-M3 a pipeline of 4 sends between stages over HIP IPC and any
@@ -31,11 +32,12 @@ file before each task and adds to it after
 - **Routes:** 2, 6, 7
 - **When:** someone names the limit from a busy share, most often a decode side near 100%.
 - **Do:** simulate the point twice more, with `--device-time-factor prefill=0.8` and with
-  `decode=0.8`. The side whose factor moves throughput is the one worth work. If neither does, look at
-  the counts of instances instead.
+  `decode=0.8`. The side whose factor moves throughput more is the one worth work. Look at the counts
+  of instances as well: they can give more than either.
 - **Why:** seen once, on DeepSeek-V4.1-Flash 2P1D at 512 clients, its decode ranks 99% busy: decode at
   0.8 gave 3.4% more requests a second and prefill at 0.8 gave 0.5%, while one prefill fewer gave
-  14.5% more a GPU. Evidence: [#6501](https://github.com/jgong5/ATOM/issues/6501).
+  14.5% more a GPU. Evidence: [#6501](https://github.com/jgong5/ATOM/issues/6501), and
+  [#6498](https://github.com/jgong5/ATOM/issues/6498) for the busy share.
 
 ### L3. Fewer instances can win per GPU and lose TTFT: report both
 
