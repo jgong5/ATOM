@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
 """Which launch quantizes each fp8 linear's input: its own, or the norm's ahead of
 it, which then writes fp8. ATOM reads its fusion switches at import, so each case
 builds its model on the meta device in a process of its own."""
@@ -8,6 +10,7 @@ import pathlib
 
 import pytest
 import torch
+from test_backend_step_roofline_v41 import CONFIG as V41
 from test_run_modules import _ran
 from test_run_modules_dspark_draft import M3
 from test_run_modules_refused_modes import MXFP8
@@ -16,19 +19,21 @@ from compass.cost.work import Module
 from compass.engines.atom.run.modules import _feed
 
 HERE = pathlib.Path(__file__).parent
-#: What each launch writes in each of two layers: a linear's own by the linear's
-#: name, a norm's by the norm's name and the formats.
+#: What each launch writes in each layer, a drafter's as `d0`: a linear's own by the
+#: linear's name, a norm's by the norm's name and the formats.
 BUILD = """
 import sys
-from compass.engines.atom.run.modules import _build, walk
-args = ["--kv_cache_dtype", "fp8"]
-for m in walk(_build(sys.argv[1] + "/model", 4, args, "gfx950", sys.argv[1])[1]):
-    layer, _, name = m.name.removeprefix("model.layers.").partition(".")
+from compass.engines.atom.run.modules import _build, drafter, walk
+args = ["--kv_cache_dtype", "fp8", *sys.argv[3:]]
+config, model = _build(sys.argv[1] + "/model", int(sys.argv[2]), args, "gfx950", sys.argv[1])
+for m in walk(model, drafter(config)):
+    layer = "d" * m.name.startswith("drafter") + str(m.layer)
+    name = m.name.rpartition(".")[2]
     if m.kind == "gemm" and m.act == "fp8" and m.quantized:
-        print("@", layer, name.rpartition(".")[2])
-    elif m.kind == "norm" and m.dims[1:]:
-        both = {m.dims[0]: ":fp8", -m.dims[0]: ":fp8+bf16"}[m.dims[1]]
-        print("@", layer, name.rpartition(".")[2] + both)
+        print("@", layer, name)
+    elif m.kind == "norm" and [abs(w) for w in m.dims[1:]] == [m.dims[0]]:
+        both = ":fp8+bf16" if m.dims[1] < 0 else ":fp8"
+        print("@", layer, name + both)
 """
 BLOCK = {"quant_method": "fp8", "weight_block_size": [128, 128]}
 CHANNEL = {"dtype": "fp8_e4m3", "qscheme": "per_channel"}
@@ -49,6 +54,17 @@ NORMS = "o_proj down_proj input_layernorm:fp8 post_attention_layernorm:fp8"
 FED = "q_a_layernorm:fp8 o_proj gate_up_proj down_proj"
 
 
+def _launches(held, tmp_path, env, *run):
+    """The launches of each layer of `held`, by layer, at `run`'s TP and arguments."""
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_text(json.dumps(held))
+    found = {}
+    for line in _ran([BUILD, str(tmp_path), *run], env):
+        if line.startswith("@ "):
+            found.setdefault(line.split()[1], []).append(line.split()[2])
+    return {layer: " ".join(names) for layer, names in found.items()}
+
+
 @pytest.mark.parametrize(
     "config, changes, quant, off, layers",
     [
@@ -67,6 +83,14 @@ FED = "q_a_layernorm:fp8 o_proj gate_up_proj down_proj"
             TOKEN,
             QK,
             ["q_b_proj o_proj gate_up_proj down_proj input_layernorm:fp8"] * 2,
+        ),
+        # A bf16 projection has the fused query norm write bf16.
+        (
+            V3,
+            {},
+            {**TOKEN, "exclude": ["*_a_proj*"]},
+            (),
+            ["q_b_proj o_proj gate_up_proj down_proj"] * 2,
         ),
         # `in_proj_ba` stays with the input norm's bf16 output.
         (NEXT, {}, BLOCK, (), ["in_proj_ba norm:fp8 input_layernorm:fp8+bf16"] * 2),
@@ -99,11 +123,32 @@ def test_one_launch_quantizes_each_fp8_linears_input(
         "quantization_config": quant,
         **changes,
     }
-    (tmp_path / "model").mkdir()
-    (tmp_path / "model" / "config.json").write_text(json.dumps(held))
-    lines = _ran([BUILD, str(tmp_path)], {GEMMA: "1", **dict.fromkeys(off, "0")})
-    names = [line.split()[1:] for line in lines if line.startswith("@ ")]
-    assert [" ".join(n for at, n in names if at == i) for i in "01"] == layers
+    env = {GEMMA: "1", **dict.fromkeys(off, "0")}
+    assert _launches(held, tmp_path, env, "4") == dict(zip("01", layers))
+
+
+def test_minimax_m3s_norms_quantize_no_per_token_input_at_tp1(tmp_path):
+    held = {**M3, "num_hidden_layers": 2, "quantization_config": TOKEN}
+    assert _launches(held, tmp_path, {}, "1") == dict.fromkeys("01", FOUR)
+
+
+def test_deepseek_v41s_kernels_quantize_all_but_its_mlps_inputs(tmp_path):
+    found = _launches(json.loads(V41.read_text()), tmp_path, {}, "4")
+    assert found["0"] == "gate_up_proj"
+
+
+def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
+    held = json.loads((HERE / "qwen3_8_flash_next_config.json").read_text())
+    # The hyper-connection quantizes only where the GDN's B and A stay in bf16.
+    bf16 = ["*in_proj_b", "*in_proj_a", "*lm_head"]
+    held["quantization_config"] = {**TOKEN, "exclude": bf16}
+    run = "1", "--method", "mtp", "--num-speculative-tokens", "1"
+    found = _launches(held, tmp_path, {}, *run)
+    assert {at: found[at] for at in ("0", "3", "d0")} == {
+        "0": "norm:fp8",
+        "3": "o_proj index_qk_proj",
+        "d0": "qkv_proj o_proj index_qk_proj gate_up_proj down_proj",
+    }
 
 
 @pytest.mark.parametrize("runs_bf16, quantized", [(False, (0, 0, 0)), (True, ())])
@@ -114,3 +159,15 @@ def test_a_linear_dequantized_at_load_quantizes_no_input(runs_bf16, quantized):
     found = [Module("proj", "gemm", (8, 8), "fp8", act="fp8")]
     _feed(tree, found)
     assert found[0].quantized == quantized
+
+
+def test_a_norm_quantizes_the_merged_gdn_projections_input():
+    tree = torch.nn.Module()
+    tree.at, tree.at.linear_attn = torch.nn.Module(), torch.nn.Module()
+    tree.at.linear_attn.in_proj_qkvzba = torch.nn.Module()
+    tree.at.input_layernorm = torch.nn.Module()
+    tree.at.input_layernorm.use_fused_quant = True
+    linear = Module("at.linear_attn.in_proj_qkvzba", "gemm", (8, 8), "fp8", act="fp8")
+    found = [linear, Module("at.input_layernorm", "norm", (8,), "bf16")]
+    _feed(tree, found)
+    assert (found[0].quantized, found[1].dims) == ((), (8, 8))

@@ -576,14 +576,15 @@ MUSE = "atom.models.muse_spark."
 #: `top_k` copies (`MuseSparkMoE.forward`), and its fp32 router.
 MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 
-#: What may quantize an fp8 linear's input ahead of it, by its name: the norm beside
-#: it or up to two modules above, or "", then switches there of any other kernel.
+#: What may quantize an fp8 linear's input ahead, by its name: the norm beside it or up
+#: to two modules above, or "", then another kernel's switches there, "a b" both on.
 FEEDS = {
     "fused_qkv_a_proj": ("input_layernorm", "fuse_input_norm_quant"),
-    "qkv_proj": ("input_layernorm", "_attn_input_quant_dtype"),
-    "in_proj_qkvz": ("input_layernorm", "_attn_input_quant_dtype"),
+    "qkv_proj": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
+    "in_proj_qkvz": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
+    "in_proj_qkvzba": ("input_layernorm",),
     "gate_up_proj": ("post_attention_layernorm", "hc_ffn_fuse_quant"),
-    "q_b_proj": ("q_a_layernorm", "fuse_qknorm_quant", "fuse_qknorm"),
+    "q_b_proj": ("q_a_layernorm", "fuse_qknorm_quant", "fuse_qknorm quant_dtype"),
     "wq_b": ("q_norm", "qk_norm", "quantized_q"),
     "wqkv_a": ("", "hc_fuse_quant"),
     "wo_a": ("", "wo_a"),  # quantized with its inverse rotation
@@ -703,9 +704,10 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
 
 
 def _on(module, *switches) -> bool:
-    """Whether `module` has each of `switches`, an attribute or a method, on."""
+    """Whether each of `switches` in `module` is on: neither false nor bf16."""
     values = (getattr(module, s, None) for s in switches)
-    return all(v() if inspect.ismethod(v) else v for v in values)
+    values = (v() if inspect.ismethod(v) else v for v in values)
+    return all(v and v is not torch.bfloat16 for v in values)
 
 
 def _feed(tree, found: list[Module], root: str = "") -> None:
@@ -722,7 +724,7 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
         where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
         n, quant = mods.get(where), getattr(linear, "quant_type", None)
         per_token = getattr(quant, "name", None) == "per_Token"
-        fed = any(_on(module, s) for module in above for s in switches)
+        fed = any(_on(module, *s.split()) for module in above for s in switches)
         # A Gemma norm quantizes per token in one launch only with its all-reduce.
         apart = _on(n, "per_token_quant") and not _on(n, "fused_allreduce")
         fed |= _on(n, "use_fused_fp8_quant") or _on(n, "use_fused_quant") and not apart
