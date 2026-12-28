@@ -379,8 +379,10 @@ class Module:
     `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
     not import; `parts` holds the modules one such kernel runs.
-    `launches` adds an SGLang latent attention's or its KV projection's past the first: on
-    a decode, on a prefill with nothing cached and on one of a cached prefix.
+    `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
+    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
+    is the `act` of such a linear's products in latent space, where it is another: on a
+    decode and, unless `whole`, over a cached prefix.
     """
 
     name: str
@@ -418,6 +420,7 @@ class Module:
     mono: tuple[tuple[int, str], ...] = ()
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
+    latent_act: str = ""
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -426,7 +429,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.launches:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
         past = Work(launches=m.launches[1 + cached if view.prefill else 0])
-        return past + _work(dataclasses.replace(m, launches=()), view, tokens, sampled)
+        projects = view.prefill and (m.whole or not cached)
+        act = m.act if projects else m.latent_act or m.act
+        m = dataclasses.replace(m, launches=(), act=act)
+        return past + _work(m, view, tokens, sampled)
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
