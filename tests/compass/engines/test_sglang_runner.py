@@ -499,6 +499,8 @@ def test_a_server_on_mi455_b0_serves_a_request_from_its_assumed_readings(tmp_pat
     assert reason == "length"
     assert "max_total_num_tokens=2400094," in log
     assert re.search(r"load residue +95\.3 +declared", log)
+    note = r"\* load residue: [^*]*; a measuring start of this engine on this platform "
+    assert re.search(note + "replaces it", " ".join(log.split()))
 
 
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
