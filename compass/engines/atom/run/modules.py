@@ -1855,15 +1855,28 @@ def _mla(impl, name, kv, dsa=False):
 
 def _fp8_products(impl, name: str) -> dict:
     """The formats a dense impl's prefills and decodes multiply in over an fp8 cache:
-    unified attention casts it to Q's bf16. ponytail: on a gfx1250 FlyDSL's decode,
-    not read there, takes some of its calls; they are counted in bf16."""
+    unified attention casts it to Q's bf16, but for the calls it hands FlyDSL's decode
+    on a gfx1250 (`_flydsl_takes_decode`), which casts Q to fp8."""
     from atom.config import get_current_atom_config
 
-    spec = get_current_atom_config().speculative_config
+    config = get_current_atom_config()
+
+    def fp8(n):
+        if impl._dispatch_decode(n) != impl.paged_attention_unified:
+            return True
+        kv = (1, impl.num_kv_heads, impl.head_dim // 16, config.kv_cache_block_size, 16)
+        kv = torch.empty(kv, dtype=torch.float8_e4m3fn, device="meta")
+        q = (n, impl.num_heads, impl.head_dim)
+        q = torch.empty(q, dtype=torch.bfloat16, device="meta")
+        # FlyDSL declines a query its block table cannot hold: a block a token is enough.
+        ids = torch.empty(1, n, dtype=torch.int32, device="meta")
+        step = NS(context_lens=ids[0, :1], block_tables=ids, max_seqlen_q=n)
+        return impl._flydsl_takes_decode(q, kv, kv, step)
+
+    spec = config.speculative_config
     lengths = [1 + (spec.num_speculative_tokens if spec else 0)]
     lengths += [1] if "drafter" in name else []
-    unified = impl.paged_attention_unified
-    decodes = [impl._dispatch_decode(n) != unified for n in lengths]
+    decodes = [fp8(n) for n in lengths]
     q = torch.empty(0, impl.head_dim, device="meta")
     step = NS(context=NS(is_prefill=True), attn_metadata=None)
     prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention
