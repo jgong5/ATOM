@@ -281,9 +281,10 @@ def test_an_engine_core_finds_a_request_once_its_prompt_is_hashed(
     for tokens in (200, 100):  # hashed at 3 s, then at 5 s
         waiting.put_nowait((add, (NS(num_prompt_tokens=tokens), 0)))
     waiting.put_nowait(abort)
+    rt.now = 2.0  # a step ends, which the hashes ran beside
     assert waiting.empty() is (priced and caching)
     found = []
     for _ in range(3):
         waiting.get()
         found.append(rt.now)
-    assert found == ([3.0, 5.0, 5.0] if priced and caching else [0.0] * 3)
+    assert found == ([3.0, 5.0, 5.0] if priced and caching else [2.0] * 3)

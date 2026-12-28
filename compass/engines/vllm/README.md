@@ -54,8 +54,9 @@ returns are detokenized on the event loop itself, each charged the term's
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
 after another and beside its steps, and finds a request once that has taken the
 term's `block_hash` price, which holds for the block size of the entry's `key`; the
-hash's wait for the interpreter lock (GIL) the steps hold is not modelled. An empty
-input queue is an engine LP's idle point.
+hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
+of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
+engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -87,6 +88,8 @@ on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`, else one, as read off the code Inductor
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
+Each attention also costs the write of its KV cache. MiniCPM3's costs two launch floors
+more, for its pad of V and its output's cut: 7, with its copies of Q and K, where eager.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a

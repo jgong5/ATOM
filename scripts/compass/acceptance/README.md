@@ -33,6 +33,11 @@ branch (a file that is not Python, outside the package, or deleted) stops the
 script before a container starts, naming the file. Without the branch the
 engine is the image's own.
 
+SGLang's container sets `SGLANG_UNIFIED_RADIX_TREE_CORE_BACKEND=python`, so every
+start in it keeps the prefix cache in Python. SGLang's default is Rust, and in this
+image a start gives that toolchain's download 10 s, then serves from Python. A later
+start that finds it half installed can fail.
+
 A container of that name already present is refused; remove it yourself to
 start again. `MVP_RUN_ARGS`, a word list, is added to its `docker run`
 (`mvp_compare.sh` passes the GPUs there).
@@ -300,12 +305,12 @@ named alone reads the earlier ones' there:
 - `fit` fits both laws into `OUT/laws`, and prints their held-out errors and the check of a
   step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
-  term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode and a
-  hash of a prompt's blocks, of the size the law's key states, by its tokens. Each call is
-  alone, an encode or a whole decode on vLLM's own pool of tokenizer copies, on the text
-  aiperf makes cc-traces' prompts of, for another text's tokens take another time each. It
-  prints the term's error at each length from 500 to 216,000 tokens. Run it again after
-  `fit`, which writes `OUT/laws` anew;
+  term of `OUT/laws/host.json`, which `mvp.sh` carries into the run file: an encode, a whole
+  decode and the hash of a prompt's blocks, of the size the law's key states, by their tokens,
+  and a streamed answer's detokenization per token. Each call is alone, an encode or a whole
+  decode on vLLM's own pool of tokenizer copies, on the text aiperf makes cc-traces' prompts
+  of, for another text's tokens take another time each. It prints the term's error at each
+  length from 500 to 216,000 tokens. Run it again after `fit`, which writes `OUT/laws` anew;
 - `compare` runs `mvp_compare.sh vllm tp1` under them into `OUT/compare`, and samples the
   card beside its real serve into `OUT/card.json`;
 - `split` divides the seconds between the two sides, over the turns both finished, into time
@@ -332,8 +337,8 @@ there, and all nine -0.2% to +0.3% on TTFT p90 and -8.1% to -0.3% on requests/s 
   tokens) are charged, neither fitted to a serve above. The rest of the engine core's loop, about
   0.14 ms a step, is charged as `W_take` and `W_loop` by laws that state them. The laws of these runs
   do not; [#6315](https://github.com/jgong5/ATOM/issues/6315) records them.
-- Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn in three of six of
-  the serves, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
+- Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
+  and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 - The laws hold for the host state they were recorded in. They price a one-request step's launch at
   21.96 ms, where the quietest serve took 18.01 ms a step: that puts TPOT p90 past the bar.
 - No real serve tests the step law's vector for decode steps of 6 and more requests.
