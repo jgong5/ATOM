@@ -123,11 +123,15 @@ or `echo` with `logprobs`, stops the run at its first step, and every other requ
 it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
 refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
 
-An engine core or a DP coordinator that refuses midway tells the clock why before vLLM
-stops the server, and the traffic client ends on `ClockAbort: <LP> ended the run: <error>`,
-such as `engine ended the run: ValueError: prompt_logprobs: ...`. The authority's last error
-holds the same text, and the server's log the traceback. A server that ends without an
-error leaves `<LP> closed its connection`.
+An API server, an engine core or a DP coordinator that refuses midway tells the clock why
+before vLLM stops the server, and the traffic client ends on `ClockAbort: <LP> ended the
+run: <error>`, such as `engine ended the run: ValueError: prompt_logprobs: ...`. A TP
+rank's own error reads `engine member TP rank 1 ended the run: ...`, and the first error
+stands. The authority's last error holds the same text, and the server's log the
+traceback. A server that ends without an error leaves `<LP> closed its connection`.
+
+A request vLLM refuses on an engine core's input thread gets vLLM's error reply, but at the
+end of a running step, where a real engine core sends it at once.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
