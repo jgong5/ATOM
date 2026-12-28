@@ -293,6 +293,19 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
+def test_a_layer_run_several_times_a_forward_is_unclassified():
+    # HRM's, which holds an attention for each run beside the linears all of them share.
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls("vllm.model_executor.models.hrm_text.HrmTextAttention")
+    attn.attn_per_step = nn.ModuleDict({"0": attn.attn})
+    del attn.attn
+    assert UNCLASSIFIED not in [m.kind for m in walk.walk(layer)]  # a single run
+    attn.attn_per_step["1"] = _layer().self_attn.attn
+    odd = [m for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
+    assert odd == [Module("HrmTextAttention at self_attn", UNCLASSIFIED)]
+
+
 def _new(req_id, prompt, computed=0, **asked):
     params = NS(**{"logprobs": None, "num_logprobs": None} | asked)
     return NS(

@@ -166,10 +166,12 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
     assert after == before
 
 
-@pytest.mark.parametrize(("cache", "stored"), [("bfloat16", 2), ("float8_e4m3fn", 1)])
-def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored):
+@pytest.mark.parametrize(
+    ("cache", "stored", "casts"), [("bfloat16", 2, 0), ("float8_e4m3fn", 1, 2)]
+)
+def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
     """A Qwen3 decode's write is in its rotary embedding's kernel, a prefill's and any
-    other model's a launch of its own."""
+    other model's a launch of its own, which Triton casts K and V to fp8 ahead of."""
     llama = _qwen3_8b()
     for layer in llama.model.layers:
         layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
@@ -177,18 +179,42 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored):
     prefill = project.batch_view(_extend([_req("a")], [508], [4]))
     rope, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
 
-    def kernels(*moved):  # one of each a layer
-        return 2 * sum(price(Work({}, b), MACHINE) for b in moved)
+    def kernels(moved, past=0):  # one a layer
+        return 2 * price(Work({}, moved, launches=past), MACHINE)
 
     for tree, view, want in (
         (_qwen3_8b(), decode, (kernels(rope + write), None)),
-        (_qwen3_8b(), prefill, (kernels(rope), kernels(write))),
-        (llama, decode, (kernels(rope), kernels(write))),
+        (_qwen3_8b(), prefill, (kernels(rope), kernels(write, casts))),
+        (llama, decode, (kernels(rope), kernels(write, casts))),
     ):
         modules = walk.walk(tree, getattr(torch, cache))
         terms = _terms(StepRooflineBackend(MACHINE, modules), view)
         found = (terms["roofline.rotary"], terms.get("roofline.kv_write"))
         assert found == pytest.approx(want)
+
+
+SCALE = torch.ones((), device="meta")
+
+
+@pytest.mark.parametrize(
+    ("backends", "scale", "launches", "compiled"),
+    [
+        # A prefill copies K and V to scale them.
+        (("unified", "triton"), SCALE, (4, 6, 6), 1),
+        (("triton", "aiter"), None, (0, 2, 2), 0),
+        (("aiter", "aiter"), SCALE, (0, 0, 0), 0),
+    ],
+)
+def test_an_fp8_write_is_charged_the_kernels_ahead_of_it(
+    backends, scale, launches, compiled
+):
+    layer = _layer()
+    layer.self_attn.attn.k_scale = layer.self_attn.attn.v_scale = scale
+    modules = walk.walk(layer, torch.float8_e4m3fn, backends=backends)
+    assert [m.launches for m in modules if m.kind == "kv_write"] == [launches]
+    mla = Module("mla", "latent_attention", launches=(3, 3, 3))
+    decode = walk.compiled([*modules, mla], 1)
+    assert [m.launches[0] for m in decode if m.launches] == [compiled, 3]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -372,6 +398,20 @@ def test_a_container_with_a_weight_beside_its_linear_is_unclassified():
     top = nn.ModuleDict({"model": nn.ModuleDict({"q": conv.in_proj})})
     top.separator = conv.conv_weight
     assert [m.kind for m in walk.walk(top)] == ["gemm"]
+
+
+def test_a_layer_run_several_times_a_forward_is_unclassified():
+    # HRM's, which holds an attention for each run beside the linears all of them share.
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls("sglang.srt.models.hrm_text.HrmTextAttention")
+    attn.attn = nn.ModuleDict({"0": attn.attn})
+    attn.o_proj = nn.ModuleList([attn.o_proj, _layer().self_attn.o_proj])
+    plain = walk.walk(layer, torch.bfloat16)
+    assert UNCLASSIFIED not in [m.kind for m in plain]  # a single run
+    attn.attn["1"] = _layer().self_attn.attn
+    odd = [m for m in walk.walk(layer, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    assert odd == [Module("HrmTextAttention at self_attn", UNCLASSIFIED)]
 
 
 def test_unmatched_leaves_of_equally_named_classes_are_one_module():

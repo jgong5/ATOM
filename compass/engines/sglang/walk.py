@@ -72,10 +72,15 @@ def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
-    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
+    it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast."""
     most = 3 if rows > 2 else 2
+
+    def fused(m):
+        past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
+        return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
+
     launched = [m for m in modules if not m.eager]
-    found = [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in launched]
+    found = [fused(m) for m in launched]
     # The kernels quantizing on a decode alone step aside: take the prefill's bound.
     late = [m.quantized[0 if m.launches else 1 :][:1] + m.quantized[1:] for m in found]
     return [dataclasses.replace(m, quantized=q) for m, q in zip(found, late)]
@@ -162,8 +167,15 @@ def walk(
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
-            write = f"{m.name}.kv_write"
-            found.append(dataclasses.replace(m, name=write, kind="kv_write"))
+            write = dataclasses.replace(m, name=f"{m.name}.kv_write", kind="kv_write")
+            if m.fmt == "fp8":
+                # aiter's write casts K and V itself. Triton casts each ahead of it, divides
+                # each by the checkpoint's scale, if any, and on a prefill copies it first.
+                fresh, decode = (2 * (b != "aiter") for b in backends)
+                if getattr(tree.get_submodule(m.name), "k_scale", None) is not None:
+                    fresh, decode = 3 * fresh, 2 * decode
+                write = dataclasses.replace(write, launches=(decode, fresh, fresh))
+            found.append(write)
             m = dataclasses.replace(m, act=m.fmt)
         if m.kind == "latent_attention":
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
