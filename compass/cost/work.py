@@ -327,8 +327,9 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `kv_write` (as `attention`), `launch`
-    (none: its floor alone), `pcp_gather` (bytes a row),
+    token reads, elements a token writes), `kv_write` (as `attention`),
+    `window_write` (bytes a row, copied as stored, and the last rows a request
+    writes at most), `launch` (none: its floor alone), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -375,9 +376,12 @@ class Module:
     later passes' (`_attention`); `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
-    `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
-    moves for it on a decode and on a prefill, 0 where that is its own launch.
+    `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
+    `kv_write` too moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
+    `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
+    does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
+    not import; `parts` holds the modules one such kernel runs.
     `launches` adds an SGLang latent attention's or `kv_b_proj`'s past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
@@ -419,6 +423,8 @@ class Module:
     lean: bool | None = None
     write: tuple[float, float] = (0, 0)
     kernels: int = 1
+    mono: tuple[tuple[int, str], ...] = ()
+    parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     captured: int = 0
@@ -498,6 +504,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         # K and V read in bf16 and stored at `fmt`; a graph's pad row stores none.
         width = 2 * d[1] * d[2] * sum_tokens(view.requests)
         return None if fused else Work({}, width * (act + ELEMENT_BYTES[m.fmt]))
+    if m.kind == "window_write":
+        rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
+        return Work({}, 2 * rows * d[0])
     if m.kind == "launch":
         return Work()
     if m.kind == "hc_mix":
@@ -621,7 +630,7 @@ def _kda(m: Module, view: BatchView) -> Work:
 
     Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a decode of at most
     64 rows at TP8 in its own kernels (`atom/models/kimi_k3/mono/`), this
-    recurrence inside K1; the roofline still prices it module by module.
+    recurrence inside K1; the roofline prices each as one kernel (`Module.mono`).
     """
     heads, dim, records = m.dims
     rows, act, fp32 = view.requests, ELEMENT_BYTES[ACT], ELEMENT_BYTES["fp32"]
