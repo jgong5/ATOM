@@ -368,9 +368,7 @@ class Check:
             while tick < until:
                 tick += rt.poll_s
             if tick > poll:
-                kind = (
-                    "parked" if getattr(rt, "check_parked", lambda: False)() else "idle"
-                )
+                kind = getattr(rt, "check_kind", lambda: None)() or "idle"
                 self.win = w = {
                     "tick": tick,
                     "kind": kind,
