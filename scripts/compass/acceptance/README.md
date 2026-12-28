@@ -330,7 +330,8 @@ there, and all nine -0.2% to +0.3% on TTFT p90 and -8.1% to -0.3% on requests/s 
 
 - Outside steps, `W_post` (0.2 ms a step) and the prompt's block hash (12 to 14 ms at 64,000 to 72,000
   tokens) are charged, neither fitted to a serve above. The rest of the engine core's loop, about
-  0.14 ms a step, is not yet ([#6340](https://github.com/jgong5/ATOM/issues/6340)).
+  0.14 ms a step, is charged as `W_take` and `W_loop` by laws that state them. The laws of these runs
+  do not; [#6315](https://github.com/jgong5/ATOM/issues/6315) records them.
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn in three of six of
   the serves, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
 - The laws hold for the host state they were recorded in. They price a one-request step's launch at

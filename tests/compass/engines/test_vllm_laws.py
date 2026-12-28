@@ -84,7 +84,7 @@ class _Core:
     """An engine core whose executor answers each step at its price by `DEVICE`,
     its clock's moves in `moves`, and what `laws.charge` gives each step."""
 
-    def __init__(self, monkeypatch, inline, transfers=None):
+    def __init__(self, monkeypatch, inline, transfers=None, host=SEGMENTS):
         backend, lens, steps = StepLinearBackend(StepLinearLaw(DEVICE)), {}, []
         self.moves, self.charged = [], []
 
@@ -103,7 +103,8 @@ class _Core:
             laws, "charge", lambda *a: self.charged.append(charge(*a)) or charge(*a)
         )
         self.executor = NS(execute_model=execute_model, sample_tokens=sample_tokens)
-        plugin._charge(self.executor, self.rt, transfers, inline, SEGMENTS)
+        looped = plugin._charge(self.executor, self.rt, transfers, inline, host)
+        self.looped = looped
 
     def step(self, so, **reads):
         so = NS(**vars(so), total_num_scheduled_tokens=1, kv_connector_metadata=None)
@@ -133,6 +134,28 @@ def test_a_step_takes_the_device_and_host_seconds_of_its_laws(monkeypatch, inlin
     ]
     held = [0.65, 1.203] if inline else []
     assert core.moves == pytest.approx([*held, 2.22, 2.28, 3.83, 3.90, 4.73, 4.77])
+
+
+LOOP = {"W_take": [0.1, 0.0, 0.05], "W_loop": [0.3, 0.0, 0.0]}
+
+
+def test_the_engine_cores_loop_is_charged_around_each_hand_over(monkeypatch):
+    moves = []
+    for law in (SEGMENTS, {kind: law | LOOP for kind, law in SEGMENTS.items()}):
+        core = _Core(monkeypatch, True, host=law)
+        first = core.step(PREFILL)
+        for so in (_so(cached=[("a", 100)], a=1),) * 2:
+            second = core.step(so)
+            first.result()
+            core.looped()
+            core.looped()  # a pass that hands nothing over
+            first = second
+        moves.append(core.moves)
+    # W_post 0.06 s and 0.03 s, with W_take 0.15 s before each and W_loop 0.3 s behind.
+    assert moves == [
+        pytest.approx([0.65, 1.37, 2.22, 2.28, 3.00, 3.03]),
+        pytest.approx([0.65, 1.37, 2.22, 2.43, 2.73, 3.45, 3.63, 3.93]),
+    ]
 
 
 def test_an_output_waits_for_the_launch_that_holds_the_engine_core(monkeypatch):
@@ -280,6 +303,10 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
 def test_a_host_law_prices_the_kinds_its_engine_names_alone():
     host = {"node": NODE, "laws": {"wide": SEGMENTS["decode"]}}
     serve_laws.refuse_unfitted(NODE, host, ("narrow", "wide"))
+    looped = {"node": NODE, "laws": {"wide": SEGMENTS["decode"] | LOOP}}
+    serve_laws.refuse_unfitted(NODE, looped, ("wide",), laws.LOOP)
+    with pytest.raises(ValueError, match="state wide, each"):
+        serve_laws.refuse_unfitted(NODE, looped, ("wide",))  # an engine without it
     with pytest.raises(ValueError, match="wide is .*: state decode and prefill, each"):
         serve_laws.refuse_unfitted(NODE, host, laws.KINDS)
 
@@ -352,6 +379,17 @@ def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     assert told == NODE | {"numa_bind_auto": True}
     rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
     assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
+
+
+def test_the_worker_names_the_loop_its_laws_do_not_state_once(load, caplog):
+    load(lambda run: [law.update(LOOP) for law in run["host"]["laws"].values()])
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    load(lambda run: run["host"]["laws"]["decode"].update(LOOP))
+    (warned,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    absent = "host.laws.prefill.W_take, host.laws.prefill.W_loop"
+    assert warned.getMessage() == (
+        f"the run file states no {absent}: each is charged 0 s"
+    )
 
 
 def test_the_worker_logs_a_step_outside_its_laws_range_once(load, caplog):

@@ -18,7 +18,8 @@ LAWS is a new directory, given two files, each the run file's entry of its name:
   host.json          `key`, `node` and `laws[kind][segment]`, the coefficients
                      over `HOST_FEATURES` of `E`, `W_launch` and `W_post`, fitted
                      on the free steps; a step with a prefill row is `prefill`,
-                     and a kind lacking a segment is left out
+                     and a kind lacking a segment is left out. `W_take` and
+                     `W_loop` are there where the record holds enough of them
 
 Records under two keys, or of two nodes or cards, are refused. A kind or segment
 with too few steps is named under `unfitted` and gets no price. No step is dropped

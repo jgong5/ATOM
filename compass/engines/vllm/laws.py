@@ -15,6 +15,7 @@ from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
 from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this module's
     KINDS,
+    LOOP,
     SEGMENTS,
     launch,
     step_kind,
@@ -180,7 +181,7 @@ def charge(
     """A step's launch end and its end. Its KV reads end at `read_end`, its launch
     where it reads none; the device runs it for `D` once the step before ended, at
     `end_before`, and it cannot end before its last kernel is launched. Its
-    `W_post` starts when the engine core takes its output, later than its end
-    where the next step's launch holds the engine core."""
+    `W_take`, then its `W_post`, start when the engine core turns to its output, later
+    than its end where the next step's launch holds the engine core."""
     launch_end = read_end + W_launch
     return launch_end, max(max(read_end, end_before) + D, launch_end)

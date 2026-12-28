@@ -198,12 +198,16 @@ has no factor, and is under `equal` in the vector's `hull`.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core
-takes the step's output. A step with a request of more than one token is a `prefill`,
-any other a `decode`. The engine core adds the two up by `laws.launch` and
-`laws.charge`: a step launches once the one before has launched, starts its KV reads
-there, and ends no earlier than its last kernel is launched. A TP1 engine core, which
-runs its worker itself, is held until that launch ends, and takes the output of the
-step before no sooner.
+takes the step's output. Two more hold its loop around `W_post`: `W_take`, from a step's
+end to when its output is taken, and `W_loop`, from its hand-over to the next schedule. A
+law may leave them out, as one fitted from an older record does, or, for `W_take`, from one
+at a TP width over 1: each is then charged 0 s, with one warning in the worker's log.
+
+A step with a request of more than one token is a `prefill`, any other a `decode`. The
+engine core adds the two up by `laws.launch` and `laws.charge`: a step launches once the
+one before has launched, starts its KV reads there, and ends no earlier than its last
+kernel is launched. A TP1 engine core, which runs its worker itself, is held until that
+launch ends, and takes the output of the step before no sooner.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key

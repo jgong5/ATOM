@@ -1188,7 +1188,9 @@ launch_end = read_end + W_launch
 end        = max(max(read_end, end of the step before) + D, launch_end)
 ```
 
-The output is ready at `end`, and `W_post` follows. An executor that runs its worker in the
+The output is ready at `end`, and `W_take`, `W_post` and `W_loop` follow: the engine core's
+loop to the output, the update, and the loop to the next schedule. A law without the first
+or the last gives them 0 s. An executor that runs its worker in the
 engine core holds the engine core until `launch_end`; the others do not. vLLM waits for a
 step's reads inside `execute_model`, before the forward, so a read moves both the launch and
 the device's start. It counts once either way: the step ends at `read_end` plus `W_launch`

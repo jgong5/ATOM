@@ -21,8 +21,11 @@ kernel or KFD stops a rank's queues meanwhile. The step behind it gives none, si
 waits for the kernel too. Nor does the step after: the host launches it straight from
 a wait for the held one that no decode of a plain serve has, and is more often slow
 to. A free step gives the host's: from the start of its schedule to its launch (`E`),
-its launch (`W_launch`), and from its output's arrival to its hand-over (`W_post`). A
-step that waits for KV reads is not held.
+its launch (`W_launch`), and from its output's arrival to its hand-over (`W_post`). It
+also gives the engine core's loop around `W_post`: from its last launch to the arrival
+(`W_take`), where the device needs no wait and the worker is the engine core's own, and
+from the hand-over to the next schedule (`W_loop`), where work is left. The recorder
+writes outside every span. A step that waits for KV reads is not held.
 """
 
 import argparse
@@ -52,6 +55,7 @@ class Worker(gpu_worker.Worker):
     rows = None  # until vLLM's own warmup steps are over
     step = None
     reading = False
+    left = None  # when the last launch gave way, and the first step not yet ended
 
     def init_device(self):
         # vLLM states the DP width to the ranks of an MoE model alone.
@@ -141,13 +145,15 @@ class Worker(gpu_worker.Worker):
             row["elapsed_s"] = start.elapsed_time(end) / 1e3
             row["evicted_s"] += _evicted_s(self.kfd)
             self.sink.write(json.dumps(row) + "\n")
+        ended = self.pending[0][0]["step"] if self.pending else self.rows
+        Worker.left = time.monotonic(), ended
         return output
 
 
 def stamp(core) -> None:
     """Have each engine core of vLLM's module `core` write what it is `_allowed`, then
     a line a step: when its schedule started, its output arrived and was handed over,
-    and its requests."""
+    its requests, and where it has them `W_take` and the `W_loop` of the step before."""
     loop = core.EngineCoreProc.run_busy_loop
 
     def run_busy_loop(self):
@@ -159,10 +165,13 @@ def stamp(core) -> None:
         schedule, post_step = self.scheduler.schedule, self.post_step
         update = self.scheduler.update_from_output
         steps, lens, asks = collections.deque(), {}, {}
-        count, taken = 0, None
+        count, taken, resumed, loop_s = 0, None, None, None
 
         def scheduled(*args, **kwargs):
+            nonlocal resumed, loop_s
             now = time.monotonic()
+            if resumed is not None:
+                resumed, loop_s = None, now - resumed
             so = schedule(*args, **kwargs)
             if so.total_num_scheduled_tokens:
                 steps.append((now, so))
@@ -171,26 +180,35 @@ def stamp(core) -> None:
         def updated(so, *args, **kwargs):
             nonlocal taken
             if so.total_num_scheduled_tokens:
-                taken = (time.monotonic(), *steps.popleft())
-                if taken[2] is not so:
+                taken = (time.monotonic(), Worker.left, *steps.popleft())
+                if taken[3] is not so:
                     raise ValueError("vLLM took a step's output out of order")
             return update(so, *args, **kwargs)
 
-        def posted(*args, **kwargs):
-            nonlocal taken, count
+        def posted(model_executed):
+            nonlocal taken, count, resumed, loop_s
             handed = time.monotonic()
-            post_step(*args, **kwargs)
+            Worker.left = None
             if taken is None:
-                return
-            arrived, now, so = taken
+                return post_step(model_executed)
+            arrived, left, now, so = taken
             view = project.batch_view(so, lens, asks)
             row = {"step": count, "now": now, "arrived": arrived, "handed": handed}
             row["requests"] = [
                 (r.query_tokens, r.context_tokens, r.decode) for r in view.requests
             ]
             row["logprobs"] = view.logprobs is not None
+            if left and left[1] > count:
+                row["W_take"] = arrived - left[0]
+            if loop_s is not None:
+                row["W_loop_before"] = loop_s
             sink.write(json.dumps(row) + "\n")
-            count, taken = count + 1, None
+            count, taken, loop_s = count + 1, None, None
+            # Without work left the loop waits for a request, and without a step run
+            # it may sleep.
+            if model_executed and self.has_work():
+                resumed = time.monotonic()
+            post_step(model_executed)
 
         self.scheduler.schedule = scheduled
         self.scheduler.update_from_output = updated

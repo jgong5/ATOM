@@ -48,11 +48,15 @@ HOST = {
         "E": (3e-3, 2e-5, 0),
         "W_launch": (2e-2, 4e-5, 0),
         "W_post": (1e-3, 0, 0),
+        "W_take": (1e-4, 3e-6, 0),
+        "W_loop": (4e-4, 0, 0),
     },
     "prefill": {
         "E": (4e-3, 1e-7, 3e-5),
         "W_launch": (5e-3, 1e-7, 2e-5),
         "W_post": (1e-3, 0, 0),
+        "W_take": (2e-4, 1e-8, 0),
+        "W_loop": (3e-4, 0, 5e-5),
     },
 }
 LONG = {39, 40, 41}  # steps past the bound of vLLM's paged attention kernel
@@ -96,7 +100,7 @@ def serve(monkeypatch, start, request):  # noqa: F811
 
     monkeypatch.setattr(GpuWorker, "execute_model", execute_model)
 
-    def write(n, lone=False, off=()):
+    def write(n, lone=False, off=(), ahead=0):
         rng, steps = np.random.default_rng(1), Serve()
         steps.device = recorder.device
         for i in range(n):
@@ -117,9 +121,10 @@ def serve(monkeypatch, start, request):  # noqa: F811
             x = (1, sum(q for q, _ in took), len(took))
             so.schedule_s = float(np.dot(host["E"], x))
             so.launch_s = float(np.dot(host["W_launch"], x)) + 0.003  # 3 ms blocked
+            so.take_s, so.loop_s = (float(np.dot(host[k], x)) for k in laws.LOOP)
             so.device_s = slow * _device_s(took)
             steps.append(so)
-        recorded(recorder, config, steps)
+        recorded(recorder, config, steps, ahead)
         return recorder.out
 
     return write
@@ -153,6 +158,12 @@ def _steps(rows, furthest=False):
     return [t for t in told if t[0].startswith("  furthest") == furthest]
 
 
+def _known(fitted, segments):
+    for kind, known in HOST.items():
+        for k in segments:
+            assert fitted[kind][k] == pytest.approx(known[k], rel=1e-5, abs=1e-10)
+
+
 def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys):
     record = serve(324)
     law, host, _, rows = _fit(record, capsys)
@@ -167,10 +178,7 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert all(t.provenance.validated for t in price.terms)
 
     assert set(host) == {"key", "node", "laws"}
-    for kind, segments in HOST.items():
-        assert host["laws"][kind] == {
-            k: pytest.approx(c, rel=1e-5, abs=1e-10) for k, c in segments.items()
-        }
+    _known(host["laws"], laws.SEGMENTS)
     head = json.loads((record / "worker-dp0-0.jsonl").read_text().splitlines()[0])
     assert law["vllm_key"] == head["keys"][Kind.STEP_LINEAR_LAW.value]
     assert host["key"] == head["keys"][Kind.HOST_LAWS.value]
@@ -190,7 +198,7 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     errors = {
         r[0]: r[2:] for r in rows if r[0].startswith(("prefill t", "decode r", "host "))
     }
-    assert {f"host {k} {s}" for k in HOST for s in HOST[k]} < set(errors)
+    assert {f"host {k} {s}" for k in HOST for s in laws.SEGMENTS} < set(errors)
     assert any(b.endswith(", with decode rows") for b in errors)
     assert {abs(float(e.rstrip("%"))) for r in errors.values() for e in r} == {0.0}
     # A decode ends with its launch, whose 3 blocked ms are in no law, or, for a few
@@ -199,6 +207,24 @@ def test_a_record_gives_back_both_laws_with_their_held_out_errors(serve, capsys)
     assert checked["decode"][0] == 0 and checked["decode"][1][1:] == ["+3.00"] * 2
     assert checked["prefill"][0] == 2
     assert {abs(float(ms)) for ms in checked["prefill"][1]} == {0.0}
+
+
+def test_a_fit_gives_back_the_engine_cores_loop_where_the_record_has_it(serve, capsys):
+    # Each output is taken after the launch of the step behind it.
+    record = serve(324, ahead=1)
+    law, host, *_ = _fit(record, capsys)
+    _known(host["laws"], (*laws.SEGMENTS, *laws.LOOP))
+    # As a record from before the recorder timed the loop.
+    file = record / "engine-dp0.jsonl"
+    lines = list(map(json.loads, file.read_text().splitlines()))
+    lines = [{k: v for k, v in line.items() if k[:2] != "W_"} for line in lines]
+    file.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    shutil.rmtree(record / "laws")
+    older, without, *_ = _fit(record, capsys)
+    for fits in (host["laws"], law["host_fit"]):
+        for segments in fits.values():
+            assert all(segments.pop(k) for k in laws.LOOP)
+    assert (without["laws"], older["host_fit"]) == (host["laws"], law["host_fit"])
 
 
 def test_an_engine_names_its_own_kinds_of_step_and_its_keys_field(serve):

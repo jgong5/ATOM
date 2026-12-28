@@ -244,14 +244,16 @@ def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatc
 @pytest.mark.parametrize("fitted", [{}, {"step_linear": {}, "host": {"laws": "its"}}])
 def test_an_engine_core_charges_the_run_files_host_laws(vllm, monkeypatch, fitted):
     cls, charge = vllm.core.EngineCoreProc, mock.create_autospec(plugin._charge)
-    monkeypatch.setattr(cls, "run_busy_loop", lambda self: "ran")
+    monkeypatch.setattr(cls, "run_busy_loop", lambda self: self.post_step(True))
+    monkeypatch.setattr(cls, "post_step", lambda self, ran: "ran", raising=False)
     monkeypatch.setattr(plugin, "_charge", charge)
     runfile.spec().update(fitted)
     _as_engine_core(monkeypatch, 0)
     core = object.__new__(cls)
     core.input_queue, core.model_executor = queue.Queue(), None
-    assert core.run_busy_loop() == "ran"
+    assert core.run_busy_loop() == (None if fitted else "ran")
     assert charge.call_args.args[-1] == ("its" if fitted else None)
+    assert charge.return_value.call_count == bool(fitted)  # as the loop goes on
 
 
 @pytest.mark.parametrize(

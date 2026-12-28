@@ -209,15 +209,15 @@ def simulated(run: Path, laws: Path) -> list[dict]:
     rows = [r for r in rows if r[0] == "engine" and r[3] == "TAR"]
     moves = [(float(r[1]), float(r[2])) for r in rows]
     logged = re.findall(r"compass step batch: (.*)", (run / "server.log").read_text())
-    found, at, post = defaultdict(dict), 0, 0.0
-    launched = ended = handed = float("-inf")
+    found, at, post, loop = defaultdict(dict), 0, 0.0, 0.0
+    launched = ended = freed = float("-inf")
     known = {moves[0][1]}  # the engine core's first request arrives
     for line in logged:
         [(request, tokens, before, *_)] = json.loads(line)
         kind = added.step_kind([tokens])
-        E, W_launch, W_post = (
-            sum(c * n for c, n in zip(host[kind][s], (1, tokens, 1)))
-            for s in added.SEGMENTS
+        E, W_launch, W_post, W_take, W_loop = (
+            sum(c * n for c, n in zip(host[kind].get(s, ()), (1, tokens, 1)))
+            for s in (*added.SEGMENTS, *added.LOOP)
         )
         shape = RequestShape(tokens, before + tokens, decode=tokens == 1)
         device = price(BatchView((shape,), produces_output=True)).seconds
@@ -227,14 +227,16 @@ def simulated(run: Path, laws: Path) -> list[dict]:
             start = added.launch(now, E, launched)
             if abs(start + W_launch - to) < 1e-9:
                 break
-        free, taken = max(start, ended), max(ended, handed)
+        free, taken = max(start, ended), max(ended, freed)
         launched, end = added.charge(start, W_launch, device, ended)
-        if now < taken + post - 1e-9:  # it launches before the last output is taken
+        if now < taken + post + loop - 1e-9:  # before the last output is taken
             taken = max(taken, launched)
-        handed, ended, post = taken + post, end, W_post
+        handed = taken + post
+        freed, ended, post, loop = handed + loop, end, W_take + W_post, W_loop
         found[request][before, tokens] = ended - free
-        known |= {launched, ended, handed}
-    known.add(max(ended, handed) + post)
+        known |= {launched, ended, handed, freed}
+    handed = max(ended, freed) + post
+    known |= {handed, handed + loop}
     known = sorted(known)
     for _, to in moves:
         near = bisect.bisect_left(known, to - 1e-9)
