@@ -39,6 +39,7 @@ TYPES = engines.LayerTypes(
     row_ranks=lambda linear: linear.tp_size,
 )
 MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
+GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
 def walk(tree, gfx1250=False) -> list[Module]:
@@ -74,6 +75,10 @@ def _beside(tree, m):
         # shortcut: a long prompt's bytes cost more; charge them once one is measured.
         yield Module(f"{owner}.pad", "launch", layer=m.layer, kernels=6)
         yield Module(f"{owner}.slice", "launch", layer=m.layer)
+    if engines._is(tree.get_submodule(owner), GLIMMER):
+        # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
+        q = (m.dims[0] * m.dims[2],) * 2
+        yield Module(f"{owner}.scale", "launch", q, layer=m.layer, eager=True)
 
 
 def _attention(layer):
