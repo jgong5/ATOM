@@ -1319,8 +1319,7 @@ def _block_attention(m: Module, rows) -> Work:
     keys are bf16, the context's one entry a token is read once at `fmt`. A standalone
     draft's GQA (`dims` then holds its KV heads): Q read and O written in
     bf16, and K and V of each key it attends, the block's and the context's,
-    read once at each KV head at `fmt`. The products are at the wider of `fmt`
-    and `act`, the format Q is cast to."""
+    read once at each KV head at `fmt`."""
     heads, dim, window = m.dims[:3]
     keys = held = 0
     for r in rows:

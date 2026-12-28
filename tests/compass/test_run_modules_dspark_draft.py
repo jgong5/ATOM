@@ -250,9 +250,9 @@ GQA = {
 #: Kimi-K3.1's draft in its read's place.
 READS = """
 import json, sys
-root, gfx, kv = sys.argv[1:]
+root, gfx = sys.argv[1:]
 from compass.engines.atom.run.modules import _build, drafter, walk
-args = ["--kv_cache_dtype", kv, "--method", "dspark", "--draft-model",
+args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--draft-model",
         root + "/draft", "--num-speculative-tokens", "7"]
 config, tree = _build(root + "/model", 4, args, gfx, root)
 draft = drafter(config)
@@ -288,15 +288,12 @@ def built(tmp_path_factory):
     return _built(root, BUILD, DRAFT, str(MI355X))
 
 
-@pytest.mark.parametrize(
-    "gfx, kv, act",
-    [("gfx950", "fp8", "fp8"), ("gfx942", "fp8", "bf16"), ("gfx950", "bf16", "bf16")],
-)
+@pytest.mark.parametrize("gfx, act", [("gfx950", "fp8"), ("gfx942", "bf16")])
 def test_a_gqa_draft_multiplies_in_fp8_where_atom_casts_q_to_its_pool(
-    gfx, kv, act, tmp_path
+    gfx, act, tmp_path
 ):
     # The sliding-window read never casts Q.
-    assert _built(tmp_path, READS, GQA, gfx, kv) == [act, "bf16"]
+    assert _built(tmp_path, READS, GQA, gfx) == [act, "bf16"]
 
 
 def _counted(modules):

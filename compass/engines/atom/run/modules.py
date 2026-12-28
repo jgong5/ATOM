@@ -1715,10 +1715,8 @@ def _mla(impl, name, kv, dsa=False):
 
 def _fp8_products(impl, name: str) -> dict:
     """The formats a dense impl's prefills and decodes multiply in over an fp8 cache:
-    unified attention casts it to Q's bf16. A serial drafter's first pass decodes the
-    target's rows, and its later ones, stated last, one token a request. ponytail: on a
-    gfx1250 FlyDSL's decode, not read there, takes some of its calls; they are counted
-    in bf16."""
+    unified attention casts it to Q's bf16. ponytail: on a gfx1250 FlyDSL's decode,
+    not read there, takes some of its calls; they are counted in bf16."""
     from atom.config import get_current_atom_config
 
     spec = get_current_atom_config().speculative_config

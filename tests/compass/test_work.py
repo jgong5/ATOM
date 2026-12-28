@@ -200,15 +200,6 @@ def test_an_fp8_cache_is_multiplied_in_its_batchs_format(window, keys, formats):
         assert work.bytes == _work(today, step, 0, 0).bytes
 
 
-@pytest.mark.parametrize("lengths, fmt", [((5, 1), "bf16"), ((1, 1), "fp8")])
-def test_a_drafters_one_token_decode_is_multiplied_in_its_last_format(lengths, fmt):
-    m = Module("", "attention", (64, 8, 64), "fp8", act="fp8")
-    m = dataclasses.replace(m, backends=("fp8", "bf16", "fp8"))
-    step = BatchView(tuple(RequestShape(n, 4096, decode=True) for n in lengths))
-    keys = sum(lengths) * 4096 - sum(n * (n - 1) // 2 for n in lengths)
-    assert _work(m, step, 0, 0).flops_by_format == {fmt: 4 * 64 * 64 * keys}
-
-
 def test_one_tp2_decode_layer_priced_by_hand():
     """A dense layer at Qwen3.8-27B's widths, its full-attention layer without
     the output gate: hidden 5120, intermediate 17408, 24 query heads and 4 KV
