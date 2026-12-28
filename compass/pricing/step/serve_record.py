@@ -41,7 +41,7 @@ BUSY = 50
 PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
 CPUS = Path("/sys/devices/system/cpu")
 #: How often the host's state is read; the busy CPUs over which a reading is a burst;
-#: and the share of the time in bursts past which `serve` names a busy host.
+#: and the share of the time in bursts past which `host_state` names a busy host.
 HOST_S, BURST, BUSY_SHARE = 0.05, 30, 0.03
 #: How often each launch is timed.
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
@@ -179,14 +179,18 @@ def watch_host(file: Path, tid: int | None = None) -> None:
     of.Process(target=_watch, args=(file, thread), daemon=True).start()
 
 
-def host_state(file: Path, began=-math.inf, ends=math.inf, by="at") -> dict:
-    """What the `file` of `watch_host` says from `began` to `ends` on the clock `by`,
-    while its thread ran: the share of the time in bursts, the medians and nodes of the
-    thread's CPU."""
-    rows = [r for r in _lines(file) if "node" in r and began <= r[by] <= ends]
+def host_state(rows: list[dict], began=-math.inf, ends=math.inf, by="at") -> dict:
+    """What the `rows` of `watch_host` say from `began` to `ends` on the clock `by`,
+    while its thread ran: the share of the time in bursts and whether that is a busy
+    host, the medians and nodes of the thread's CPU; or that no row reads that CPU."""
+    rows = [r for r in rows if "node" in r and began <= r[by] <= ends]
+    if not rows:
+        return {"unread": "no reading of the timed thread's CPU"}
     seconds, load = sum(r["s"] for r in rows), [r["load"] for r in rows]
+    share = sum(r["s"] for r in rows if r["busy"] > BURST) / seconds
     return {
-        "burst_share": sum(r["s"] for r in rows if r["busy"] > BURST) / seconds,
+        "busy_host": share > BUSY_SHARE,
+        "burst_share": share,
         "busy_cpus": statistics.median(r["busy"] for r in rows),
         "load": [min(load), max(load)],
         "core_cpu_mhz": statistics.median(r["mhz"] for r in rows),
@@ -237,15 +241,14 @@ def _step(
 def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
-    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``kind``, its
+    what it is `_allowed`, ``processes``), the stated ``settings``, the steps'
+    `host_state`, and the ``steps``, each DP rank's in the order it ran them. Every step has its ``kind``, its
     ``requests``, whether it computed output ``logprobs``, ``now``, ``launch_end``,
     ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
     KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
     free one that did not wait for the launch before it ``E``, ``W_launch`` and
-    ``W_post``, and ``W_loop`` where its engine core timed both its parts. A record with
-    the host's state has the steps' `host_state` in ``node``, and a step's ``burst`` says
-    whether it met one."""
+    ``W_post``, and ``W_loop`` where its engine core timed both its parts. A step's
+    ``burst`` says whether it met one."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
@@ -282,10 +285,10 @@ def read(out) -> dict:
         raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
     settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
     at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
-    if rows:
-        ran = min(s["now"] for s in steps), max(s["arrived"] for s in steps)
-        at["host_state"] = host_state(host, *ran)
-    return {"keys": first["keys"], "node": at, "settings": settings, "steps": steps}
+    ran = [s[t] for s in steps for t in ("now", "arrived")]
+    state = host_state(rows, min(ran, default=0), max(ran, default=0))
+    told = {"keys": first["keys"], "node": at, "settings": settings}
+    return told | {"host_state": state, "steps": steps}
 
 
 def _card(gpu: dict) -> dict:
@@ -357,8 +360,8 @@ def serve(args, command: Sequence[str], variable: str) -> None:
         gpu["core_mhz"] = statistics.median(loaded) if loaded else None
     ended = {"host": args.host, "cards": cards, "serve": args.serve}
     write_whole(out / "node.json", json.dumps(ended, indent=1) + "\n")
-    state = host_state(out / "host.jsonl")
-    busy = "warning: a busy host" if state["burst_share"] > BUSY_SHARE else "the host"
+    state = host_state(_lines(out / "host.jsonl"))
+    busy = "warning: a busy host" if state.get("busy_host") else "the host"
     print(f"{busy}: {json.dumps(state)}")
     print(out)
 

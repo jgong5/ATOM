@@ -41,9 +41,8 @@ HELD_OUT = (
 
 
 def _fixed(node: dict) -> dict:
-    """`node` but for its cards' clocks and the host's state."""
+    """`node` but for its cards' clocks."""
     cards = [{k: v for k, v in c.items() if k != "core_mhz"} for c in node["cards"]]
-    node = {k: v for k, v in node.items() if k != "host_state"}
     return {**node, "cards": cards}
 
 
@@ -68,7 +67,7 @@ def _form(path: Path, records: Mapping[str, dict], form: dict) -> tuple[dict, di
 def _one_node(records: Mapping[str, dict]) -> dict:
     """The node of `records`, refused where a law's key, the host, a card but for
     its clock, or what a process may use differs between two. Of several serves, a
-    card's `core_mhz` and `host_state` list each one's."""
+    card's `core_mhz` lists each one's."""
     (name, first), *others = records.items()
     for other, record in others:
         told = {
@@ -87,8 +86,7 @@ def _one_node(records: Mapping[str, dict]) -> dict:
         *([c.get("core_mhz") for c in r["node"]["cards"]] for r in records.values())
     )
     cards = [c | {"core_mhz": list(m)} for c, m in zip(first["node"]["cards"], clocks)]
-    states = [r["node"].get("host_state") for r in records.values()]
-    return {**first["node"], "cards": cards, "host_state": states}
+    return {**first["node"], "cards": cards}
 
 
 def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
@@ -344,7 +342,8 @@ def main(
     keys = next(iter(records.values()))["keys"]
     law |= {key: keys[Kind.STEP_LINEAR_LAW.value], "node": node}
     law["operators_run"] = timed
-    law["settings"] = {name: r["settings"] for name, r in records.items()}
+    for told in ("settings", "host_state"):
+        law[told] = {name: r[told] for name, r in records.items()}
     whole = {k: c for k, c in host.items() if c.keys() >= set(SEGMENTS)}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
     checked = elapsed(ranks, law, host, sides, form, kind_of, charge)
@@ -354,6 +353,7 @@ def main(
 
     print(f"node: {json.dumps(node)}")
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
+    print(f"host state: {json.dumps(law['host_state'])}")
     print(f"free steps left out: {sum(s.cut == MET for s in samples)} {MET}")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
     print("\n".join(left) if left[1:] else "left out: none")

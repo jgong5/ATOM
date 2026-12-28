@@ -295,8 +295,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
     pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
-    rows = path.parent.with_name("tokenizer_host.jsonl")
-    serve_record.watch_host(rows, pool.submit(get_native_id).result())
+    beside = path.parent.with_name("tokenizer_host.jsonl")
+    serve_record.watch_host(beside, pool.submit(get_native_id).result())
 
     def timed(call, given):
         began = time.perf_counter()
@@ -341,7 +341,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     term["decode_stream"] = {"fixed_s": median(streamed)}
     json_file.write_json(entry | {"tokenizer": term}, path)
     print(json.dumps(term))
-    print(f"the host beside them: {json.dumps(serve_record.host_state(rows))}")
+    state = serve_record.host_state(serve_record._lines(beside))
+    print(f"the host beside them: {json.dumps(state)}")
 
 
 def split(sim: str, serve: str, laws: str, card: str) -> None:
@@ -401,7 +402,7 @@ def split(sim: str, serve: str, laws: str, card: str) -> None:
     ends = max(t["from"] + t["ttft"] + t["decode"] for t in theirs.values())
     stops = [(at, ms) for at, ms in state.pop("stops") if began <= at <= ends + 1]
     print(f"the real serve's card: {json.dumps(state)}")
-    rows = Path(card).with_name("host.jsonl")
+    rows = serve_record._lines(Path(card).with_name("host.jsonl"))
     state = serve_record.host_state(rows, began, ends, "time")
     print(f"the real serve's host: {json.dumps(state)}")
     for at, ms in stops:

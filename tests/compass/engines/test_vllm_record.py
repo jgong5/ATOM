@@ -495,9 +495,17 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
         [child.kill() for child in multiprocessing.active_children()]
     seconds = {k: sum(r.get(k, 0) * r["s"] for r in told) for k in ("busy", "sibling")}
     assert seconds == pytest.approx({"busy": 3.5, "sibling": 2.0})
-    state = serve_record.host_state(file)
+    state = serve_record.host_state(told)
     assert (state["core_cpu_mhz"], state["numa_nodes"]) == (2900.0, ["node1"])
-    assert 0 < state["burst_share"] < 1
+    assert 0 < state["burst_share"] < 1 and state["busy_host"]
+    # A burst in one of `n` readings of a length, the first of them before the core's.
+    row = {"at": 0, "s": 0.05, "busy": 0, "load": 1.0, "mhz": 1.0, "sibling": 0}
+    burst = {**row, "node": "node0", "busy": 31}
+    for n, busy in ((33, True), (34, False)):
+        rows = [row | {"busy": 99}, burst, *[burst | {"busy": 30}] * (n - 1)]
+        state = serve_record.host_state(rows)
+        assert (state["burst_share"], state["busy_host"]) == (1 / n, busy)
+    assert "unread" in serve_record.host_state(rows[:1])
 
 
 V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")

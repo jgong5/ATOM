@@ -307,8 +307,21 @@ def test_a_free_step_that_met_a_burst_is_out_of_the_host_law_alone(serve, capsys
     known = pytest.approx(HOST["prefill"]["W_launch"], rel=1e-5, abs=1e-10)
     assert host["laws"]["prefill"]["W_launch"] == known
     assert law["prefill"]["fit"]["samples"] == 41  # every held one
-    for node in (law["node"], host["node"]):
-        assert node["host_state"]["burst_share"] == pytest.approx(2 / 3)
+    [state] = law["host_state"].values()
+    assert state["burst_share"] == pytest.approx(2 / 3) and state["busy_host"]
+
+    # A second serve, whose engine core's CPU no row reads.
+    other = shutil.copytree(record, record.with_name("other"))
+    rows = [json.loads(row) for row in text.splitlines()]
+    rows = [{k: v for k, v in row.items() if k != "node"} for row in rows]
+    (other / "host.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = other / "both"
+    fit.main([str(record), str(other), "--out", str(out), *_operators(record)])
+    printed = capsys.readouterr().out
+    assert "free steps left out: 2 met a burst" in printed and '"unread"' in printed
+    both = json.loads((out / "step_linear.json").read_text())
+    assert both["host_state"][str(record)] == state
+    assert "unread" in both["host_state"][str(other)]
 
 
 def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):
