@@ -12,7 +12,7 @@
 - 手工 P/D：[PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md)；
 - 搜索：[ADVICE.md](../../../scripts/compass/ADVICE.md) 加 [`compass-advice`](../compass-advice/SKILL.md) skill。
 
-入口 skill [`compass`](../compass/SKILL.md) 负责问用户选哪个后端；用户还没选就先问。本 skill、指南和代码不一致时，以代码为准，并告诉用户。
+what-if 由入口 skill [`compass`](../compass/SKILL_zh.md) 转到这里。不是从它过来的，先加载它：它负责问用户选哪个后端，读以前的任务留下的经验，并记下这次学到的。本 skill、指南和代码不一致时，以代码为准，并告诉用户。
 
 ## what-if 的前提
 

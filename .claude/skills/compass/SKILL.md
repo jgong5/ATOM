@@ -1,13 +1,14 @@
 ---
 name: compass
-description: Entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Takes an agent from the user's ask to its route (one simulated case, a P/D ratio or parallel search, a calibration, a sim-vs-real check, the user's own ATOM tree, a what-if on a few changed settings or on one of Compass's own assumptions, what limits a P/D deployment) and, but for a search, asks which backend prices the steps, step linear laws or the step roofline. Load it first whenever the user asks to simulate with compass, or which parallel layout (TP, DP, EP, DEP) or P/D ratio serves a model better, such as DEP8 or TP8 for a decode side. Use when asked for compass, simulate, simulation, one case, step linear, step-linear, step roofline, step-roofline, roofline, a P/D ratio, a parallel strategy, a calibration, sim vs real, a what-if, a bottleneck, what limits a deployment, or 仿真, 单个 case, 后端, PD 寻优, PD 配比, 并行寻优, 并行策略, 用 DEP8 还是 TP8, 校准, 仿真对实测, 瓶颈.
+description: "The one entry to ATOM Compass on jgong5/ATOM's feature/atomcompass_new, the simulator that replaces ATOM's forward pass. Load it first for every simulation task, also where the user names compass advice, a what-if or a calibration: it reads what past tasks taught, takes the ask to its route (one simulated case, a configuration search, a calibration, sim vs real, the user's own ATOM tree, a what-if, what limits a P/D deployment), asks which backend prices the steps, and keeps what this task taught. Use when asked for compass, simulate, simulation, one case, step linear, step roofline, compass advice, a space file, the best configuration, a GPU budget, xPyD, a P/D ratio, a parallel strategy such as DEP8 or TP8, a calibration, re-key, recalibrate, sim vs real, a what-if, which settings matter, a setting's tier, unpriced, a bottleneck, or 仿真, 单个 case, 后端, 配置寻优, 最佳配置, PD 配比, 并行策略, 并行配置, 校准, 仿真对实测, 改参数会怎样, 哪些参数影响性能, 路由策略对比, 瓶颈, 仿真经验."
 ---
 
 # compass
 
-This skill is where an agent enters Compass. It takes the user's ask to one route, asks
-which backend prices the steps (a search aside), and hands over to the route's guide or
-skill, which owns every command. Where this skill and a guide or the code disagree, the
+This skill is where every simulation task enters Compass, and where it ends. It reads what past
+tasks taught, takes the user's ask to one route, asks which backend prices the steps (a search
+aside), and hands over to the route's guide or skill, which owns every command. When the route is
+done, it writes down what this task taught. Where this skill and a guide or the code disagree, the
 guide and the code win: say so to the user.
 
 ## What Compass is
@@ -62,8 +63,8 @@ that.
 ## Step 0. Read
 
 On the head of `origin/feature/atomcompass_new`, before showing the user anything, read
-whole the documents the route's row names under **Reads first**, then follow its guide or
-skill.
+whole the lessons ([below](#lessons-read-before-the-route-written-after-it)) and the documents the
+route's row names under **Reads first**, then follow its guide or skill.
 
 ## Routes
 
@@ -149,6 +150,28 @@ which shows in which part of a turn the two differ.
   [Candidates from the bottleneck](../compass-advice/SKILL.md#candidates-from-the-bottleneck) says,
   before any real run. Of two candidates, take first the one the run's own calibration serves: one
   instance more or fewer. Another number of stages may need GPUs for its own.
+
+## Lessons: read before the route, written after it
+
+Two files hold what past tasks taught that no guide says. [LESSONS.md](LESSONS.md) is this
+repository's, and public. The **notebook**, `~/.claude/compass/LESSONS.md`, is the user's own on this
+machine: it may hold what a public repository cannot, and it may not exist yet.
+
+1. **Before the route**, read both whole. Tell the user, in a line each, which lessons this ask meets
+   and what each one changes, and keep that list for the report. A lesson changes what you propose; it
+   answers no question of Rule 1 and gives no permission of Rule 2.
+2. **During it**, note each of these when it happens: a run thrown away, and why; a result that you,
+   the user or a reviewer corrected; a configuration better than the search's, and how it was found; a
+   setting or a refusal that no guide explains; a time or a size twice or half what you had told the user.
+3. **Before the final report**, write each one into the notebook, with the four fields of LESSONS.md,
+   its evidence and its date. This needs no question. Where an entry of the notebook already covers
+   it, correct that entry or add the new case to its **Why**; where one of LESSONS.md does, the
+   notebook's entry holds the new case and names that lesson. Then report which lessons the task used
+   and which it added; with none, say none.
+4. **From the notebook to LESSONS.md**: propose an entry when it holds beyond one deployment, its
+   evidence is open to this repository's readers, and it names nothing private. Show the user its
+   text. On their yes it goes in by a PR, never by an edit left in the clone. Where a guide, a skill
+   or a command can state the rule or check it, change that instead.
 
 ## Out of scope
 

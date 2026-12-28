@@ -2,6 +2,9 @@
 
 # compass-advice：用 compass advice 做配置寻优
 
+寻优由入口 skill [`compass`](../compass/SKILL_zh.md) 转到这里。不是从它过来的，先加载它：它会读以前的寻优留下的经验，
+并记下这次学到的。
+
 [`scripts/compass/ADVICE.md`](../../../scripts/compass/ADVICE.md) 是指南：每一步的命令和它的输出。
 本 skill 讲 agent 按什么顺序走指南、问用户什么、报告前检查什么。本 skill 和指南或代码不一致时，以指南和代码为准，
 并告诉用户。
