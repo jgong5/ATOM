@@ -654,10 +654,8 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
     _priced(walked, drafted)
 
 
-@pytest.mark.parametrize("drafter,merges", [("serial", 2), ("block", 2)])
-def test_with_graphs_off_a_drafter_merges_in_two_kernels_after_a_prefill(
-    drafter, merges
-):
+@pytest.mark.parametrize("drafter", ["serial", "block"])
+def test_with_graphs_off_a_drafter_merges_in_two_kernels_after_a_prefill(drafter):
     # A merge replayed from a graph takes one kernel, an eager one two. After a
     # prefill the first of the serial drafter's 3 passes is eager either way,
     # which leaves 2 merges of its one layer; the block drafter's one pass
@@ -676,7 +674,7 @@ def test_with_graphs_off_a_drafter_merges_in_two_kernels_after_a_prefill(
         return sum(t.seconds for t in cost.draft_terms)
 
     more = draft(walked("--enforce-eager")) - draft(walked())
-    assert more == pytest.approx(merges * machine.value("device.kernel_floor_s"))
+    assert more == pytest.approx(2 * machine.value("device.kernel_floor_s"))
 
 
 def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():
