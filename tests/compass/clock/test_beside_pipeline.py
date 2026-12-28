@@ -251,8 +251,12 @@ def test_a_standing_promise_below_its_bound_is_refused_and_one_opened_since_stan
         rt.promise(done, 0.5)
     _release(rt, req, 0, 0.2)
     rt.promise(done, 0.2 + NOTICE)
-    # A notice stamped early leaves at its arrival less the lookahead.
+    # A notice leaves at its arrival less the lookahead, and no sooner than
+    # the promise told, as `ClockAuthority._register` reads it.
     lookahead = table.lookahead(done)
+    with pytest.raises(RuntimeError, match="before its promise 1.0"):
+        rt.stamp_send(done, at=0.2 + NOTICE + lookahead)
+    rt._ca_send(TAR, 0.3, INF)  # tells it
     rt.stamp_send(done, at=0.2 + NOTICE + lookahead)
     with pytest.raises(RuntimeError, match="before its promise"):
         rt.stamp_send(done, at=0.2 + NOTICE / 2 + lookahead)
@@ -312,8 +316,9 @@ def test_floor_groups_frame_and_parse_back(message):
 
 def test_a_standing_promise_leaves_the_tar_target_it_rides_as_asked():
     """A serving stage's standing function, `+inf` with no write open, is
-    promised with each clock call; the TAR it rides keeps its own target
-    (#6216's S+PD gate: the head's forward charge asked TAR(inf))."""
+    promised with each clock call as its clock plus the least notice; the TAR
+    it rides keeps its own target (#6216's S+PD gate: the head's forward
+    charge asked TAR(inf))."""
     table = _k2p(**ALL)
     rt = _runtime(HEAD, table)
     (done,) = _of(table, HEAD, "kv_write_done")
@@ -321,41 +326,166 @@ def test_a_standing_promise_leaves_the_tar_target_it_rides_as_asked():
     rt._ca_send(TAR, 0.25, INF)
     kind, t, _, daemon, *extra = rt.conn.sent[-1]
     assert (kind, t, daemon) == (TAR, 0.25, INF)
-    assert (done, INF) in extra[3]  # the promise rides it
+    assert (done, NOTICE) in extra[3]  # the promise rides it
 
 
-def test_a_standing_promise_falling_within_its_bound_stands_where_terms_rest_on_the_stage():
-    """A serving stage with no write open promises `+inf`; its bound is then its
-    clock plus the least notice. A write request is released to it, and another
-    LP's clock already rests on the stage's terms. The promise over that write,
-    its arrival plus the least notice, lies below `+inf` but not below the
-    bound, which never falls: it stands (#6216's S+PD gate, engine-P-pp3)."""
-    ca = _authority(serve_notice=NOTICE)
-    (done,) = _of(ca._channels, P1, "kv_write_done")
-    (req,) = _of(ca._channels, P1, "kv_write_req", True)
-    _idle(ca, P1, ED)
-    ca.on_request(P1, "PROMISE", 0.0, [], promises=[(done, INF)])  # nothing open
-    ca.on_request(ED, NER, INF, [(req, 0, 0.2)])
-    ca.on_request(P1, TAR, 0.3, [])  # the request is released: open from here
-    assert ca._now[P1] == 0.3 and ca._rsince[done] == pytest.approx(0.2)
-    ca._now[FD] = 1.0  # an LP whose clock passed every term of P1's
-    before = ca._standing_start(P1, done)
-    ca.on_request(P1, "PROMISE", 0.3, [], promises=[(done, 0.2 + NOTICE)])
-    assert ca._promise[done] == pytest.approx(0.2 + NOTICE)
-    assert ca._standing_start(P1, done) >= before  # the bound never falls
+# --- the standing promise never falls (#6216's S+PD gate v3) -------------------
 
 
-def test_a_write_request_sent_ahead_and_not_yet_walked_is_open_in_the_promise():
-    """A grant sends a write request ahead of the stage, which the authority
-    counts as opened at that grant and stops counting at the stage's next
-    promise; the stage has not walked it yet, so that promise covers it at its
-    arrival plus the least notice, and the next one may come down to it."""
+def test_after_a_told_promise_a_write_sent_ahead_lowers_no_promise():
+    """(i) Nothing open, the stage tells its promise; a grant then sends a write
+    request ahead; its next TAR's promise does not fall below the one told."""
     table = _k2p(**ALL)
     rt = _runtime(P1, table)
     (done,) = _of(table, P1, "kv_write_done")
     (req,) = _of(table, P1, "kv_write_req", True)
     rt.standing_fns[done] = lambda: INF  # nothing it has taken is open
+    rt._ca_send(TAR, 0.1, INF)
+    told = rt.promised[done]
     rt.ahead = [(0.2, req, 0)]
     rt._ca_send(TAR, 0.25, INF)
-    *_, promises = rt.conn.sent[-1][:8]
-    assert promises == [(done, pytest.approx(0.2 + NOTICE))]
+    assert told <= rt.promised[done] <= 0.2 + NOTICE
+
+
+def _joined(ca, lp, rt):
+    """Hand `rt`'s last frame to `ca` as its LP's request, and each grant it
+    makes due for `lp` back to `rt`, its releases handled."""
+
+    def deliver(replies):
+        for to, g, released in replies:
+            if to == lp:
+                for ch, msgs in released.items():
+                    rt.handled[ch].update(seq for seq, _ in msgs)
+                rt._grant(g, released)
+
+    def call(kind, t):
+        rt._ca_send(kind, t, INF)
+        k, tt, log, td, *rest = rt.conn.sent[-1]
+        deliver(ca.on_request(lp, k, tt, log, td, None, *rest))
+
+    return call, deliver
+
+
+def test_a_notice_stamped_in_own_steps_registers_past_the_promise_told():
+    """(ii) A write is released and taken; before any clock call the stage
+    stamps its notice; its next call registers it. Every notice lies at or
+    past the promise told, so the authority takes it."""
+    ca = _authority(serve_notice=NOTICE)
+    table = ca._channels
+    rt = LPRuntime(P1, table, FakeConn())
+    rt.start_run()
+    (done,) = _of(table, P1, "kv_write_done")
+    (req,) = _of(table, P1, "kv_write_req", True)
+    _idle(ca, P1, ED)
+    open_ = []
+    rt.standing_fns[done] = lambda: min(open_, default=INF)
+    call, deliver = _joined(ca, P1, rt)
+    call(TAR, 0.1)
+    deliver(ca.on_request(ED, NER, INF, [(req, 0, 0.2)]))
+    call(TAR, 0.3)
+    assert rt.now == 0.3 and 0 in rt.released[req]
+    open_.append(0.2 + NOTICE)  # taken
+    open_.clear()  # decided at once in its own step: the notice leaves now
+    rt.stamp_send(done)
+    call(TAR, 0.4)  # registers it
+    assert ca._next_seq[done] == 1  # registered, then released to decode
+
+
+def test_the_gate_s_sequence_keeps_its_promise_under_the_unchanged_guard():
+    """(iii) The S+PD gate v3's order: the stage promises with nothing open, a
+    write request is released to it, an LP's clock passes the stage's terms,
+    and the stage promises over the write. No promise falls, so D3.7's check
+    on a lowered promise never runs."""
+    ca = _authority(serve_notice=NOTICE)
+    table = ca._channels
+    rt = LPRuntime(P1, table, FakeConn())
+    rt.start_run()
+    (done,) = _of(table, P1, "kv_write_done")
+    (req,) = _of(table, P1, "kv_write_req", True)
+    _idle(ca, P1, ED)
+    open_ = []
+    rt.standing_fns[done] = lambda: min(open_, default=INF)
+    call, deliver = _joined(ca, P1, rt)
+    call(TAR, 0.1)
+    deliver(ca.on_request(ED, NER, INF, [(req, 0, 0.2)]))
+    call(TAR, 0.3)
+    open_.append(0.2 + NOTICE)  # released and not yet taken: open
+    ca._now[FD] = 1.0  # an LP whose clock passed every term of P1's
+    told = ca._promise[done]
+    call(NER, INF)
+    assert ca._promise[done] >= told
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_the_standing_promise_never_falls(seed):
+    """(iv) Releases, requests sent ahead and walked, takes, decisions and
+    notices, at float clocks: each promise the runtime tells is no lower than
+    the one before, and each notice leaves at or past the one told."""
+    import random
+
+    rng = random.Random(seed)
+    table = _k2p(**ALL)
+    rt = _runtime(P1, table)
+    (done,) = _of(table, P1, "kv_write_done")
+    (req,) = _of(table, P1, "kv_write_req", True)
+    lookahead = table.lookahead(done)
+    terms = {}  # each open write: its least notice time, which only rises
+    rt.standing_fns[done] = lambda: min(terms.values(), default=INF)
+    seq, told = 0, -INF
+
+    def walk(to):
+        """The clock moves to `to`, walking what was sent ahead up to it, as
+        `LPRuntime._grant` and `_own_step` do."""
+        while rt.ahead and rt.ahead[0][0] <= to:
+            a, ch, s = rt.ahead.pop(0)
+            rt.handled[ch].add(s)
+            rt._step_through(max(rt.now, a), {ch: [(s, a)]})
+            terms[s] = a + NOTICE
+        rt.now = max(rt.now, to)
+
+    for _ in range(400):
+        step = rng.random()
+        if step < 0.2:  # a write request released at or past the clock
+            a = rt.now + rng.uniform(0.0, 0.01)
+            walk(a)
+            _release(rt, req, seq, a)
+            terms[seq] = a + NOTICE
+            seq += 1
+        elif step < 0.3:  # sent ahead, past the clock
+            rt.ahead.append((rt.now + rng.uniform(1e-6, 0.02), req, seq))
+            rt.ahead.sort()
+            seq += 1
+        elif step < 0.45 and terms:  # a decision pushes a write's least end later
+            k = rng.choice(list(terms))
+            terms[k] += rng.uniform(0.0, 0.005)
+        elif step < 0.6 and terms:  # a notice leaves, at or past its least end
+            k = rng.choice(list(terms))
+            leave = max(rt.now, terms.pop(k))
+            walk(leave)
+            if terms.get(k) is None:
+                rt.stamp_send(done, at=leave + lookahead)
+        elif step < 0.8:  # the clock moves on, walking what was sent ahead
+            walk(rt.now + rng.uniform(0.0, 0.01))
+        else:  # a clock call tells the promise
+            rt._ca_send(TAR, rt.now + rng.uniform(0.0, 0.01), INF)
+            assert rt.promised[done] >= told
+            told = rt.promised[done]
+
+
+def test_serve_lead_refuses_a_prefill_side_with_members():
+    """A DP prefill side's LP has members; its standing bound would floor at
+    the LP's clock, not at a member's that owes rounds."""
+    with pytest.raises(ValueError, match="DP width 2"):
+        prefill_decode_table(
+            admission_s=FLOOR,
+            ipc_s=IPC,
+            stream_s=FLOOR,
+            router_s=ROUTER_S,
+            kv_write_req_s=KV_REQ,
+            decode_ipc=(DECODE_IPC, FLOOR),
+            prefill_pp=1,
+            dp=(2, 1),
+            serve=True,
+            decode_lead=DecodeLead(0.0, INTAKE),
+            serve_notice=NOTICE,
+        )

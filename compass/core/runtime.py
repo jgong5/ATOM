@@ -490,9 +490,9 @@ class LPRuntime:
         promise, a standing bound, a floor group's floor in force, its least
         past the forward that makes it or the input it answers, or
         `answer_floor`'s."""
+        # The promise told, as `ClockAuthority._register` reads it: a standing
+        # channel's notices all lie at or past it (`_ca_send`).
         bound = self.promised.get(ch, -math.inf)
-        if ch in self.opened_since:
-            bound = self._standing_bound(ch)
         if departure < bound:
             self._refuse(
                 f"stamp_send on {ch} at {departure}, before its promise {bound}, "
@@ -949,16 +949,13 @@ class LPRuntime:
         steps, self.steps = self.steps, []
         self.calls += 1
         # Each standing channel's bound, with every clock call (D3.9).
-        # Its own name: `t` is the target this request asks. A message opening
-        # sends on the channel that a grant sent ahead and the owner has not
-        # walked yet is open too: the authority counted it at that grant, and
-        # this promise ends its count (`ClockAuthority._promise_on`).
+        # Its own name: `t` is the target this request asks. The promise is
+        # the least of its open writes' least ends and its clock plus the
+        # least notice, never below its clock (D3.8 decision 2): a write not
+        # open yet arrives at or past the clock, so the promise never falls.
         for ch, fn in self.standing_fns.items():
-            bound = fn()
-            into, least = self.table.opened_by(ch)
-            for a, name, _ in self.ahead if into else ():
-                if name in into and a + least < bound:
-                    bound = a + least
+            least = self.table.opened_by(ch)[1]
+            bound = max(self.now, min(fn(), self.now + least))
             if bound != self.promises.get(ch, self.promised.get(ch)):
                 self.promise(ch, bound)
         # The promises made since bind the sends logged after this request.

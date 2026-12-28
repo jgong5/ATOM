@@ -636,6 +636,12 @@ def prefill_decode_table(
         raise ValueError(
             "a serving stage's standing bound, and no stage serves its writes"
         )
+    if serve_notice is not None and dp_p > 1:
+        raise ValueError(
+            f"a serving stage's standing bound on a prefill side at DP width {dp_p}: "
+            "its LP has members, and the bound floors at the LP's clock, not at a "
+            "member's that owes rounds"
+        )
     if stage_sends is not None and prefill_pp < 2:
         raise ValueError(
             "a pipeline's least sends, and the prefill side runs one stage"

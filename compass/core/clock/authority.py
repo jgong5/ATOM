@@ -1074,15 +1074,6 @@ class ClockAuthority:
                 )
             if name in self._rsince:  # what it opened since is covered now
                 self._rsince[name] = math.inf
-            # Every other LP's term reads its bound (`_standing_start`), not
-            # the promise alone, and the check above keeps the bound from
-            # falling, so no grant or ceiling resting on it is passed. A
-            # promise of `+inf`, no write open, already stood at its clock
-            # plus the least notice; one over a write opened since stands at
-            # that write's arrival plus the least notice or later.
-            self._promise[name] = at
-            self._starts.pop(lp, None)
-            return
         self._promise[name] = at
         self._starts.pop(lp, None)
         if at >= before or before <= self._clock_of(lp, member):
