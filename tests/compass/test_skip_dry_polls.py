@@ -16,7 +16,7 @@ defends, each against every poll run:
 * **What is no poll.** A sleep one interval long is not passed, nor is a poll
   where a KV model cannot say when, nor the first after a pass that took a
   message or reported KV progress, whose idle drain may owe work, nor one
-  whose pass a prefill delayer decides at.
+  whose pass a prefill delayer decides at or the connector looks tiers up.
 """
 
 import itertools
@@ -305,6 +305,30 @@ def test_a_prefill_delayer_decides_at_the_same_passes(monkeypatch):
 
     assert min(every[0]) > 100, "a decision a poll through each load"
     assert passed == every
+
+
+def test_an_engine_whose_connector_looks_tiers_up_polls_while_it_schedules(
+    monkeypatch,
+):
+    """Each schedule() looks the waiting requests up in the connector's tiers
+    (`Scheduler._prefetch_waiting_lookups`), which refreshes the tier's LRU, so
+    while the loop schedules no poll is passed; once the scheduler is finished
+    it schedules nothing."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = _core(rt, [])
+    s = core.scheduler
+    s.waiting, s._still_loading = [object()], lambda seq: True
+    s.is_finished = lambda: not s.waiting
+    s.kv_connector.prefetch_lookups = lambda seqs: None
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+    until, _ = rt.quiet[0]
+
+    assert until(0.0) == 0.0, "a pass that looks the waiting requests up"
+    s.waiting = []
+    assert until(0.0) > 0.0
 
 
 # --- the Store ----------------------------------------------------------------
