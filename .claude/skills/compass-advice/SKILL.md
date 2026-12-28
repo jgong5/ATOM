@@ -46,7 +46,7 @@ disagree, the guide and the code win: say so to the user.
 4. **Report as printed**, with no judgement of your own: every point with its SLO mark, its
    grading state and its extrapolated share of steps. In scenario 1 none is picked: the user
    chooses
-   ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)).
+   ([D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark)).
    In scenarios 2 and 3 the recommendation is the cell's last line under step linear laws, which
    names the best found
    ([A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)): give it, say
@@ -291,7 +291,8 @@ finds to the user, and add none to the list without their yes.
    each still needs. List them whole under `dimensions` in a space of their own, with a new OUT and
    everything else as in the search. Then take [the two backends](#the-two-backends) in order. Each
    PP width, and each layer split, is another key: its memory readings and its calibration take
-   GPUs, so they start only on the user's yes (Step 3).
+   GPUs, so they start only on the user's yes (Step 3). Another number of instances takes none, so
+   simulate those first.
 5. **Compare, and repeat** from the new best: throughput per GPU in use, and per whole node beside
    it, since a layout that leaves a card idle may gain nothing per node. Where one stage is much
    busier than the others, move layers off it with `VLLM_PP_LAYER_PARTITION`. Stop when every

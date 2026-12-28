@@ -180,7 +180,7 @@ wait $DEPLOY; echo "deploy.sh exit $?"
 
 ### 5. 读报告
 
-用浏览器打开 `$OUT/report.html`：运行本身，含每一侧的参数和机器规格；负载；主要指标；可信度；以及每个请求拆成排队、prefill、KV 传输和 decode 的耗时。对只用 roofline、带 Store 的运行，页面上有两行读错了：运行的后端显示为 `no backend stated`，请求拆分里 LMCache 存储的 token 数为负（[#4588](https://github.com/jgong5/ATOM/issues/4588)）。页面上的数字都来自 `$OUT` 里的文件，下面两条命令打印做比较需要的那些。主要指标是 InferenceX 的定义，`compass advice` 也按它们展示（[19_adoption.md，D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）：
+用浏览器打开 `$OUT/report.html`：运行本身，含每一侧的参数和机器规格；负载；主要指标；可信度；以及每个请求拆成排队、prefill、KV 传输和 decode 的耗时。对只用 roofline、带 Store 的运行，页面上有两行读错了：运行的后端显示为 `no backend stated`，请求拆分里 LMCache 存储的 token 数为负（[#4588](https://github.com/jgong5/ATOM/issues/4588)）。页面上的数字都来自 `$OUT` 里的文件，下面两条命令打印做比较需要的那些。主要指标是 InferenceX 的定义，`compass advice` 也按它们展示（[19_adoption.md，D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark)）：
 
 ```bash
 PYTHONPATH=$T python3 -c 'import sys; from compass.tools.report import curves; print(curves.metrics(sys.argv[1], simulated=True))' $OUT

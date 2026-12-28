@@ -662,7 +662,11 @@ def _bound(value: str) -> tuple[str, float]:
 
 
 def main(argv: list[str]) -> None:
-    parser = argparse.ArgumentParser("python -m compass.tools.report.bottleneck")
+    parser = argparse.ArgumentParser(
+        "python -m compass.tools.report.bottleneck",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument("out", metavar="OUT")
     bound = {
         "action": "extend",

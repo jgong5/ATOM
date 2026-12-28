@@ -140,12 +140,16 @@ nothing. Without such a run, route 1 comes first. Ask the user for their TTFT an
 limits and give them as `--slo`; with a real run of the same configuration, add `--against REAL`,
 which shows in which part of a turn the two differ.
 
-- Report its lines as printed. Where the part that limits the run names a switch, route 6 tests it.
-  Where the requests that load stored KV do most of the waiting for the prefill, the wait may be the
-  loads', not the cards': that test tells them apart.
+- Report its lines as printed. Its limits are ordered by the throughput they cost: where the run
+  misses a TTFT limit, lead with the parts before the first token and with the neighbours that could
+  meet it. Where the part that limits the run names a switch, route 6 tests it.
+- Where the requests that load stored KV do most of the waiting for the prefill, the wait may be the
+  loads', not the cards'. `--device-time-factor prefill=0.8` tells them apart: the wait falls clearly
+  where it is for the cards, and hardly where it is for the loads.
 - A neighbour it does not rule out is a candidate, not a recommendation: simulate it, as route 2's
   [Candidates from the bottleneck](../compass-advice/SKILL.md#candidates-from-the-bottleneck) says,
-  before any real run.
+  before any real run. Of two candidates, take first the one the run's own calibration serves: one
+  instance more or fewer. Another number of stages may need GPUs for its own.
 
 ## Lessons: read before the route, written after it
 

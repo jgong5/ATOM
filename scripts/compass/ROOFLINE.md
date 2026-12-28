@@ -270,7 +270,7 @@ queue, prefill, KV transfer and decode. Two of its rows misread a roofline-alone
 a Store: the run's backend reads `no backend stated`, and the split's LMCache tokens
 stored read negative ([#4588](https://github.com/jgong5/ATOM/issues/4588)). Its figures
 come from files in `$OUT`, and two commands print the ones a comparison needs. The headline metrics are InferenceX's, as
-`compass advice` shows them ([19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)):
+`compass advice` shows them ([19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-and-each-points-slo-mark)):
 
 ```bash
 PYTHONPATH=$T python3 -c 'import sys; from compass.tools.report import curves; print(curves.metrics(sys.argv[1], simulated=True))' $OUT
