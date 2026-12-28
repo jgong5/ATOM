@@ -8,7 +8,7 @@ SGLang's layer types, so it imports no SGLang module."""
 import dataclasses
 
 from compass import engines
-from compass.cost.work import TRITON_PREFIX_TOKENS, Module
+from compass.cost.work import ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
 
 LAYERS = "sglang.srt.layers."
 TYPES = engines.LayerTypes(
@@ -46,6 +46,17 @@ REDUCE_HEADS = {
     128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
     512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
 }
+
+
+def _fused_write(layer, kv_dtype) -> tuple[float, float]:
+    """A `layer`'s `Module.write`: a Qwen3 decode's, by its `use_fused_qk_norm_rope`, which
+    is off on a host with no card."""
+    if not engines._is(layer, "sglang.srt.models.qwen3.Qwen3Attention"):
+        return 0, 0
+    rope, size = type(layer.rotary_emb).__name__, layer.attn.head_dim
+    fused = rope == "RotaryEmbedding" and size in (64, 128, 256, 512)
+    moved = 2 + ELEMENT_BYTES.get(engines._fmt(kv_dtype), 0)
+    return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
 
 
 def compiled(modules, rows) -> list[Module]:
@@ -97,9 +108,14 @@ def walk(
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     found = []
     for m in engines.walk(tree, TYPES, attention):
+        if m.kind in ("rotary", "attention"):
+            layer = tree.get_submodule(m.name.rpartition(".")[0])
+            m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
+            write = f"{m.name}.kv_write"
+            found.append(dataclasses.replace(m, name=write, kind="kv_write"))
             m = dataclasses.replace(m, act=m.fmt)
         if m.kind == "latent_attention":
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's

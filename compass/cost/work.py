@@ -370,6 +370,8 @@ class Module:
     the Triton kernel of deterministic inference; `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
+    `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
+    moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     """
 
@@ -400,6 +402,7 @@ class Module:
     backends: tuple[str, str] = ("triton", "triton")
     upcast: bool = False
     lean: bool | None = None
+    write: tuple[float, float] = (0, 0)
     kernels: int = 1
 
 
@@ -453,10 +456,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = 2 * tokens * (copies + 1) * width * act
         moved += mix * copies * width * ELEMENT_BYTES["fp32"]
         return Work({ACT: 2 * tokens * mix * copies * width}, moved)
+    fused = m.write[bool(view.prefill)]
     if m.kind == "kv_write":
         # K and V read in bf16 and stored at `fmt`; a graph's pad row stores none.
         width = 2 * d[1] * d[2] * sum_tokens(view.requests)
-        return Work({}, width * (act + ELEMENT_BYTES[m.fmt]))
+        return None if fused else Work({}, width * (act + ELEMENT_BYTES[m.fmt]))
     if m.kind == "launch":
         return Work()
     if m.kind == "hc_mix":
@@ -529,6 +533,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = elementwise(width, fmt=m.fmt).bytes
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
+        moved += fused * sum_tokens(view.requests)
         return Work({}, moved) + allreduce(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
