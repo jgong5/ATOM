@@ -9,10 +9,10 @@ runtime of the API server (``frontend``), as ``vllm serve`` dispatches, of
 each engine core (``engine``, or ``engine-dp<r>`` per DP rank), as the engine
 core is constructed in the process that runs `_engine_core`, and of the DP
 coordinator (``coordinator``), whose process runs `_coordinator`, each before its
-loop starts, and wires each process's sockets to its channels. A TP worker's process holds no runtime but to tell an
-error of its own (`tells`): its engine core charges the step (`_charge`). The API
-server's startup is answered outside the run; as it starts serving
-(`entry.serve_http`), each engine core
+loop starts, and wires each process's sockets to its channels. A TP worker's
+process holds no runtime but to tell an error of its own (`tells`): its engine core
+charges the step (`_charge`). The API server's startup is answered outside the run;
+as it starts serving (`entry.serve_http`), each engine core
 starts its run (`START_RUN`), then the server. The coordinator's run starts
 once every engine core has subscribed to it. On a prefill-decode run each
 server's LPs are its side's (`compass.engines.vllm.kv.side`), and every process
