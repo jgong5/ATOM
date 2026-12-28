@@ -129,7 +129,9 @@ def init_device(runner, monkeypatch):
     group starts on."""
     started = []
     logger = logging.getLogger("vllm.v1.executor.multiproc_executor")
-    monkeypatch.setattr(logger, "filters", [])  # the worker adds one; put back after
+    # The worker adds a filter and sets the level; both are put back after.
+    monkeypatch.setattr(logger, "filters", [])
+    level = logger.level
     monkeypatch.setattr(
         runner,
         "init_worker_distributed_environment",
@@ -162,7 +164,7 @@ def init_device(runner, monkeypatch):
         monkeypatch.setattr(runfile, "spec", lambda: None if no_run else spec)
         envs = NS(compile_factors=compile_factors)
         monkeypatch.setitem(sys.modules, "vllm.envs", envs)
-        for name, value in dict(env).items():
+        for name, value in (runner.memory.IMAGE_ENV | dict(env)).items():
             monkeypatch.setenv(name, value)
         worker = runner.Worker()
         worker.vllm_config = config = settings(
@@ -200,7 +202,8 @@ def init_device(runner, monkeypatch):
         worker.init_device()
         return started
 
-    return init
+    yield init
+    logger.setLevel(level)
 
 
 @pytest.mark.parametrize(
@@ -248,13 +251,33 @@ def test_the_worker_refuses_what_it_does_not_simulate(init_device, case, error, 
 @pytest.mark.parametrize("stated", [1 << 30, None])
 @pytest.mark.parametrize("name", SWITCHES)
 def test_the_worker_refuses_a_variable_that_switches_kernels(init_device, name, stated):
-    with pytest.raises(ValueError, match=f"^{name}: "):
+    with pytest.raises(ValueError, match=f"^{name}: .* vLLM with {name} unset$"):
         init_device(env={name: "1", "VLLM_PLUGINS": "compass"}, stated=stated)
+
+
+#: Variables HIP and HSA read, each off the image's value, and how to start with it.
+ROCM = {
+    ("HIP_LAUNCH_BLOCKING", "1"): " unset",
+    ("AMD_SERIALIZE_KERNEL", "3"): " unset",
+    ("HSA_ENABLE_SDMA", "0"): " unset",
+    ("DEBUG_CLR_DEVICE_ORDERING_EDGE", "0"): "=2",
+}
+
+
+@pytest.mark.parametrize("name, value", ROCM)
+def test_the_worker_refuses_a_variable_off_the_image_s(init_device, name, value):
+    allowed = {"HIP_PATH": "/rocm", "GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+    assert init_device(env=allowed) == ["gloo"]
+    start = name + ROCM[name, value]
+    with pytest.raises(ValueError, match=f"^{name}: not as .* vLLM with {start}$"):
+        init_device(env={name: value})
 
 
 @pytest.mark.parametrize("tp, dp", [(1, 1), (2, 1), (1, 2)])
 def test_the_worker_starts_at_any_tp_and_dp_width(init_device, tp, dp):
     assert init_device(tp=tp, dp=dp) == ["gloo"]
+    log = logging.getLogger("vllm.v1.executor.multiproc_executor")
+    assert len(log.filters) == 1  # each error it logs is told to the clock
 
 
 @pytest.mark.parametrize(

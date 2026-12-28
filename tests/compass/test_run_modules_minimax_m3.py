@@ -137,6 +137,17 @@ def test_a_reused_selection_scores_nothing_and_an_fp4_index_scores_at_fp8(spec):
         ] == pytest.approx(_module(_attention(rows) + index, spec))
 
 
+@BOUND
+def test_over_an_fp8_cache_a_bf16_q_is_multiplied_in_fp8(spec):
+    attn = Module("attn", "block_sparse_attention", DIMS[:5] + (0, 4), "fp8", act="fp8")
+    for rows in PREFILL, DECODE:
+        bf16 = _attention(rows)
+        fp8 = Work({"fp8": bf16.flops_by_format["bf16"]}, bf16.bytes)
+        assert _price([attn], view(*rows), spec) == pytest.approx(
+            {"roofline.block_sparse_attention": _module(fp8, spec)}
+        )
+
+
 def test_a_sparse_attention_layer_prices_its_indexer_and_selected_blocks(
     monkeypatch,
 ):
@@ -153,8 +164,8 @@ def test_a_sparse_attention_layer_prices_its_indexer_and_selected_blocks(
     # A rank's 16 heads over its one KV head, the top 16 blocks of 128 tokens,
     # its one index head of 128, over the fp8 KV cache.
     sparse = [m for m in walked if m.kind == "block_sparse_attention"]
-    assert [(m.layer, m.dims, m.fmt) for m in sparse] == [
-        (1, (16, 1, 128, 16, 128, 1, 128), "fp8")
+    assert [(m.layer, m.dims, m.fmt, m.act) for m in sparse] == [
+        (1, (16, 1, 128, 16, 128, 1, 128), "fp8", "fp8")
     ]
     for step in view((1, 4096, True)), view((2048, 2048, False)):
         terms = StepRooflineBackend(machine, walked).price(step).terms

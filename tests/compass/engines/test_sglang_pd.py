@@ -1094,10 +1094,20 @@ def test_a_switch_a_run_does_not_simulate_is_refused_by_name(
         ("HSA_NO_SCRATCH_RECLAIM", None),
         ("SGLANG_DISAGGREGATION_QUEUE_SIZE", "1"),
         ("HIP_FORCE_DEV_KERNARG", None),
+        ("HSA_ENABLE_IPC_MODE_LEGACY", "0"),
         # Outside SGLang's registry.
         ("SGLANG_USE_AITER_AR", "false"),
         ("AITER_ENABLE_FMHA_OPUS", "1"),
         ("ROCM_QUICK_REDUCE_DTYPE", "1"),
+        ("QKV_VERSION", "EXPERIMENTAL"),
+        ("HIP_LAUNCH_BLOCKING", "1"),
+        ("AMD_SERIALIZE_KERNEL", "3"),
+        ("HSA_ENABLE_SDMA", "0"),
+        ("GPU_MAX_HW_QUEUES", "1"),
+        ("GPU_PINNED_MIN_XFER_SIZE", "1"),
+        ("ROC_GLOBAL_CU_MASK", "0x1"),
+        ("DEBUG_CLR_MAX_BATCH_SIZE", "1"),
+        ("DEBUG_HIP_GRAPH_BATCH_SIZE", "1"),
     ],
 )
 def test_a_variable_off_the_image_s_is_refused_by_name(
@@ -1110,13 +1120,23 @@ def test_a_variable_off_the_image_s_is_refused_by_name(
         "AITER_GPU_ARCHS": "gfx950",
         "AITER_LOG_LEVEL": "WARNING",
         "SGLANG_DISAGGREGATION_WAITING_TIMEOUT": "60",
+        # The image's, and what SGLang sets as it starts.
+        "GPU_ARCH_LIST": "gfx942",
+        "GPU_PINNED_MIN_XFER_SIZE": "4194304",
+        "HIP_PATH": "/opt/rocm",
+        "HIP_VISIBLE_DEVICES": "0",
+        "AMD_LOG_LEVEL": "0",
+        # Of no family: `GPU` ends at its underscore.
+        "GPUS": "0",
     }.items():
         monkeypatch.setenv(*allowed)
     _publish(registered)
     monkeypatch.delenv(name, raising=False)
     if value is not None:
         monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match=f"^{name}: not as"):
+    start = {"GPU_PINNED_MIN_XFER_SIZE": "=4194304"} | dict.fromkeys(IMAGE_ON, "=1")
+    start = f"start SGLang with {name}{start.get(name, ' unset')}$"
+    with pytest.raises(ValueError, match=f"^{name}: not as .*{start}"):
         _publish(registered)
 
 

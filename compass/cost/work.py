@@ -377,16 +377,19 @@ class Module:
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
-    `kv_write` too moves for it on a decode and on a prefill, 0 where that is its own launch.
+    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
     not import; `parts` holds the modules one such kernel runs.
     `eager` is one a compiled step fuses into another module's kernel.
-    `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
+    `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
-    decode and, unless `whole`, over a cached prefix.
+    decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
+    request it runs on at most, 0 for all.
+    A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
+    the most rows whose input to an fp8 linear another kernel quantizes.
     """
 
     name: str
@@ -426,19 +429,35 @@ class Module:
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
+    most: int = 0
+    captured: int = 0
+    quantized: tuple[float, ...] = ()
     eager: bool = False
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
     `sampled` rows; None if it runs none."""
-    if m.launches:
+    if m.launches or m.quantized:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
-        past = Work(launches=m.launches[1 + cached if view.prefill else 0])
+        step = 1 + cached if view.prefill else 0
+        past = Work(launches=m.launches[step] if m.launches else 0)
         projects = view.prefill and (m.whole or not cached)
         act = m.act if projects else m.latent_act or m.act
-        m = dataclasses.replace(m, launches=(), act=act)
-        return past + _work(m, view, tokens, sampled)
+        if m.captured and view.graph_rows:
+            flops = 2 * tokens * (m.dims[0] - m.captured) * m.dims[1]
+            past += Work({act: -flops, m.fmt: flops})
+        if m.quantized:
+            # A launch of its own reads two bytes a value of its input and writes one.
+            launches = int(tokens > m.quantized[step])
+            rows = launches * tokens
+            if m.whole and view.prefill:
+                launches += _prefix_chunks(view.requests, m.chunk)
+                rows += sum_context(view.requests) - sum_tokens(view.requests)
+            past += Work({}, 3 * rows * m.dims[1], launches=launches)
+        m = dataclasses.replace(m, launches=(), quantized=(), act=act)
+        work = _work(m, view, tokens, sampled)
+        return work and past + work
     d, act = m.dims, ELEMENT_BYTES[ACT]
     if (m.head or m.logits) and not sampled:
         return None
@@ -457,8 +476,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         launches = 0
         if m.whole and view.prefill:
             tokens = sum_context(view.requests)
-            # An fp8 projection launches its input's quantization, then its product.
-            launches = _prefix_chunks(view.requests, m.chunk) * (1 + (m.fmt == "fp8"))
+            launches = _prefix_chunks(view.requests, m.chunk)
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (
@@ -493,7 +511,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return None if fused else Work({}, width * (act + ELEMENT_BYTES[m.fmt]))
     if m.kind == "window_write":
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
-        return Work({}, 2 * rows * d[0])
+        return None if fused else Work({}, 2 * rows * d[0])
     if m.kind == "launch":
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
@@ -1271,7 +1289,7 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     blocks (`_block_keys`), two products of the head dim per head and key at
     the wider of Q's format `act` and the KV's `fmt`. The blocks a request
     reads include those its last query selects, whose K and V are counted
-    once at each KV head; Q is read at `act`, O written in bf16.
+    once at each KV head; Q is read at `act`, over fp8 KV in bf16, O written in bf16.
 
     Under indexer context parallelism over `dims[7]` ranks, a decode row
     (`_cp_index_topk_decode`) scores the group's index heads, every rank's,
@@ -1289,7 +1307,8 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     keys = int((upto - _block_keys(held, top, block)).sum())
     last = int((upto - _block_keys(np.maximum(seen - 1, 0), top, block)).sum())
     tokens = sum_tokens(rows)
-    moved = tokens * heads * dim * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT])
+    q = ACT if m.fmt == "fp8" else m.act
+    moved = tokens * heads * dim * (ELEMENT_BYTES[q] + ELEMENT_BYTES[ACT])
     moved += last * 2 * kv_heads * dim * ELEMENT_BYTES[m.fmt]
     work = Work({_wider(m.act, m.fmt): 4 * heads * dim * keys}, moved)
     if not index_heads:
