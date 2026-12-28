@@ -1310,7 +1310,7 @@ class StoreShell:
         (n_get + 1) + pp n_put))`` (`transfer.GET_NIC`), Rg and C each over the entry's
         Store layout (`transfer.GET_LAYOUT`: 1.0 on the entry the law was fitted with)."""
         from compass.engines.atom.kv import connector
-        from compass.engines.atom.kv.transfer import spans_average
+        from compass.engines.atom.kv.transfer import spans_average_local
 
         law, ps = self._get_nic
         stage = k // self._per_stage
@@ -1325,7 +1325,7 @@ class StoreShell:
             done, live = own if own is not None else (self._pd_done[0], ())
         else:
             done, live = self._pd_done[stage], self._pd_live[stage]
-        n_pd = spans_average(done, live, t - lone, t)
+        n_pd = spans_average_local(done, live, t - lone, t)
         gets, puts = self._win[k]
         w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
         rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
@@ -2060,6 +2060,33 @@ class StoreShell:
             if getattr(self, "_pp_polls", 1) > 1:  # COMPASS_STORE_PP_REPORT_PIPE=1
                 pending = pending or any(a or b for a, b in self._pp_lag0.values())
         return pending or self._inner.has_pending_work()
+
+    def quiet_until(self, now: float) -> float:
+        """When a KV poll may first find anything to do here, were no message to
+        come (`LPRuntime.quiet`): a copy's next step on the stage stream, which a
+        poll decides a note's margin later, so a poll early at most. ``now``
+        while an offer, a report held, lagging or unreplied, or an ended copy
+        waits, and with the stage stream off. It calls nothing of ATOM's."""
+        if self.__dict__.get("_inert"):
+            return math.inf
+        stage, held = self._stage, self._held
+        if (
+            self._offered
+            or (held is not None and not held.is_empty())
+            or self.__dict__.get("_unreplied")
+            or self.__dict__.get("_pp_hold")
+            or any(a or b for a, b in self.__dict__.get("_pp_lag0", {}).values())
+            or stage is None
+            or stage._done
+        ):
+            return now
+        return stage._events[0][0] if stage._events else math.inf
+
+    def skipped(self, t: float) -> None:
+        """A KV poll passed at `t`: where it would have decided steps up to,
+        for a late note's count; it decided none."""
+        if "late_notes" in self.__dict__.get("counts", ()):  # an inert shell has none
+            self._decided = t - stage_stream.NOTE_MARGIN_S
 
     def offload_statistics(self) -> dict:
         """ATOM's counters, rank 0's priced copies, the shell's counts, and
