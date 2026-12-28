@@ -1900,10 +1900,8 @@ def _mla_paths(impl) -> dict:
 
 
 def _splits_rows(impl) -> bool:
-    """Whether an MLA impl's "q" sparse prefill splits rows, as
-    `MLAAttention._forward_prefill_mla` runs it: over several KV splits without
-    a work plan, but in the non-persistent fp8 kernel; with one, where neither
-    aiter's native plan nor a bf16 cache keeps its rows whole."""
+    """Whether an MLA impl's "q" sparse prefill splits rows, which a reduce
+    then joins, as `MLAAttention._forward_prefill_mla` runs it."""
     if _dcp(impl) == 1 or not impl.is_sparse_mla or impl.dcp_sparse_prefill_nonps:
         return False
     if not impl.dcp_sparse_prefill_persistent:

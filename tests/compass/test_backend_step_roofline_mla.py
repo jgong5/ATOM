@@ -399,23 +399,25 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
         assert launched == pytest.approx(count * floor)
 
 
+@pytest.mark.parametrize("drafter,passes", [({"passes": 3}, 2), ({"draft": 4}, 1)])
 @pytest.mark.parametrize(
     "row,graph,replayed",
-    [((1, 64, True), None, 0), ((1, 64, True), 1, 2), ((64, 64, False), None, 2)],
+    [((1, 64, True), None, 0), ((1, 64, True), 1, 1), ((64, 64, False), None, 1)],
 )
-def test_a_serial_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
-    row, graph, replayed
+def test_a_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
+    drafter, passes, row, graph, replayed
 ):
-    # Its first pass is never captured; the two later ones are after a captured decode
-    # or a prefill.
+    # A serial drafter's first pass is never captured; its two later ones, and a
+    # block drafter's one, are after a captured decode or a prefill.
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     step = BatchView((RequestShape(*row),), graph_rows=graph, produces_output=True)
 
     def price(mailbox):
-        m = Module("attn", "mla_attention", fmt="fp8", passes=3, mailbox=mailbox, **DCP)
+        fields = {"fmt": "fp8", "mailbox": mailbox, **DCP, **drafter}
+        m = Module("attn", "mla_attention", **fields)
         return StepRooflineBackend(machine, (m,)).price(step).seconds
 
-    saved = replayed * machine.value("device.kernel_floor_s")
+    saved = replayed * passes * machine.value("device.kernel_floor_s")
     assert price(0) - price(8) == pytest.approx(saved)
 
 
@@ -431,13 +433,14 @@ def test_an_mla_module_states_what_its_launches_are_counted_from(
     monkeypatch.setattr("atom.config.get_current_atom_config", lambda: config)
     # The meta build's own backend: it maps no peer memory, on any card.
     impl = SimpleNamespace(num_heads=16, v_head_dim=128, rope_is_zero_pad=True)
-    impl.dcp_world_size, impl.dcp_comm_backend, impl.is_sparse_mla = 8, "a2a", False
+    impl.dcp_world_size, impl.dcp_comm_backend, impl.is_sparse_mla = 8, "a2a", True
+    impl.dcp_sparse_prefill_nonps = impl.dcp_sparse_prefill_persistent = False
     assert _mla_paths(impl) == {
         "chunk": 16384,
         "block": 64,
         "zero_rope": True,
         "mailbox": rows,
-        "splits_rows": False,
+        "splits_rows": True,
     }
 
 

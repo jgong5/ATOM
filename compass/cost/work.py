@@ -345,8 +345,8 @@ class Module:
     cached tokens past which it gathers only those, 0 for none, as an
     `mla_attention` reads them too; `kv_out` the format that chunked gather
     writes the cached K and V in, for both; `block` the KV cache's block;
-    `zero_rope` that an `mla_attention`'s rope lanes are all zeros, `mailbox`
-    the rows up to which its replayed decode merges in one kernel and
+    `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
+    the rows up to which its replayed decode merges in one kernel;
     `splits_rows` that a reduce joins its "q" prefill's partials; `passes` a
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
@@ -645,9 +645,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     Decode rows run the latent kernel (`_latent`) at the kernel's padded
     heads. Prefill rows run attention at the rank's heads over the
     up-projected keys and values of each request's context: QK at the no-rope
-    and rope widths (the no-rope alone where the rope is a zero pad), PV at the
-    value width, in bf16, or where `act` says so in FlyDSL's fp8 kernel, which
-    quantizes what it reads first (`_fp8_bytes`).
+    and rope widths, PV at the value width, in bf16, or where `act` says so in
+    FlyDSL's fp8 kernel, which quantizes what it reads first (`_fp8_bytes`).
 
     Under decode context parallelism over `ranks` ranks (`dims[6]`, MLA with
     query replication, the projection before the merge and the all-to-all
@@ -717,8 +716,7 @@ def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
     launches = (2 + split * merge if view.decode else 0) - 1  # reduce, DCP merge
     if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
         if split and not _kv_transport(m, rows):
-            # Attention, its split rows' reduce, its empty rows' mask, and the
-            # merge's one or packed two.
+            # Attention, split rows' reduce, empty rows' mask, merge (packed in two).
             packed = not m.dims[8] or sum_tokens(rows) <= m.dims[8]
             return launches + 3 + m.splits_rows + packed
         return launches + 1 + (m.fmt != ACT) + split  # a bf16 row needs no reduce
