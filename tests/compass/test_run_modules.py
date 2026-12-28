@@ -112,6 +112,9 @@ def _walked(tp, tmp_path):
         ("gfx950", "4", {}, ("fp8", "bf16")),
         ("gfx950", "0", {"ATOM_AITER_FP8_PREFILL_ATTN": "0"}, ("bf16", "fp8")),
         ("gfx950", "0", {"ATOM_USE_UNIFIED_ATTN": "1"}, ("bf16", "bf16")),
+        # No gluon decode there: unified attention, or FlyDSL's where asked for.
+        ("gfx1250", "3", {}, ("bf16", "bf16")),
+        ("gfx1250", "3", {"ATOM_PA_FLYDSL": "1"}, ("bf16", "fp8")),
     ],
 )
 def test_an_fp8_cache_is_multiplied_in_the_format_of_the_kernel_dispatched(

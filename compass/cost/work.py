@@ -885,7 +885,8 @@ def _attention(m: Module, view: BatchView) -> Work:
     `backends` is bf16: its last on a decode of one token a request, as a serial
     drafter's later passes run. Triton's for a batch with a prefill reads the new
     tokens' K and V in bf16, not from the cache, as a latent attention's does.
-    ponytail: aiter's kernels on a gfx1250 were not read, and are counted in bf16."""
+    On a gfx1250 SGLang's aiter backend runs unified attention alone, which multiplies
+    in Q's format: bf16 on a prefill, fp8 on a decode."""
     heads, kv_heads, dim = m.dims[:3]
     rows = view.requests
     q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
@@ -894,7 +895,7 @@ def _attention(m: Module, view: BatchView) -> Work:
     work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
     if len(m.dims) > 3:
         work = _windowed_attention(m, rows)
-    if ACT in (m.act, backend) or m.upcast and backend == "aiter":
+    if ACT in (m.act, backend) or m.upcast and backend == "aiter" and view.prefill:
         return work
     [total] = work.flops_by_format.values()
     if backend != "triton" or not view.prefill:
