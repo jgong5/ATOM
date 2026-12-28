@@ -190,7 +190,8 @@ def keyed_entry(config) -> dict | None:
 def k3_kernels(tree, found: list) -> list:
     """`found`, the walk of Kimi-K3's `tree`, with the kernel its mono decode runs
     each module in (`Module.mono`), as ATOM's refusal and binders place them;
-    `found` itself where mono does not serve it.
+    `found` itself where mono does not serve it, and the kernel unnamed where
+    mono's kernels do not import, which the price then states.
 
     A KDA layer runs K1 and K2, a full-attention one K2 alone. Up to the folds'
     widths (`build_plan._fold_fields`) that K2 also runs the layer's V up and gate,
@@ -201,9 +202,8 @@ def k3_kernels(tree, found: list) -> list:
     modules are priced one by one until a decode there is priced by kernel."""
     from atom.config import get_current_atom_config
     from atom.models.kimi_k3.mono import config as mono_config
-    from atom.models.kimi_k3.mono import weights
     from atom.mono.runtime import deployment
-    from atom.utils import envs
+    from atom.mono.runtime.consensus import MonoUnsupported
 
     config = get_current_atom_config()
     if config.decode_context_parallel_size > 1:
@@ -215,43 +215,44 @@ def k3_kernels(tree, found: list) -> list:
     ):
         if mono_config.config_refusal(_Folded(config)) is not None:
             return found
-    inner = getattr(tree, "language_model", tree).model
-    dims, most = mono_config.Dims(config.tensor_parallel_size), mono_config.MAX_ROWS
-    try:  # as ATOM, which runs its own modules where the kernels do not import
-        from atom.models.kimi_k3.mono.kernels.stages import mla_post_plan, mla_prep
-
-        plans = weights.bind_model(inner, dims, 0)
-    except (ImportError, weights.MonoUnsupported):
+    most = mono_config.MAX_ROWS
+    try:
+        from atom.models.kimi_k3.mono import build_plan, weights
+        from atom.models.kimi_k3.mono.folds import MlaFolds
+    except ImportError:
+        return [m if m.layer < 0 else replace(m, mono=((most, ""),)) for m in found]
+    # The runner's own order (`K3MonoDecodeRunner`), its buffers on meta.
+    folds = MlaFolds()
+    folds.inner = getattr(tree, "language_model", tree).model
+    folds.dims = mono_config.Dims(config.tensor_parallel_size)
+    folds.rank, folds.max_rows, folds.device = 0, most, "meta"
+    try:
+        folds.plans = weights.bind_model(folds.inner, folds.dims, 0)
+        folds._bind_mla_post()
+        folds._bind_mla_prep()
+    except MonoUnsupported:  # ATOM runs its own modules
         return found
-
-    def bound(on: bool, bind, n: int):
-        try:
-            return bind(inner.layers[n], n, dims) if on else None
-        except weights.MonoUnsupported:
-            return None
+    post, prep = {}, {}
+    for c in folds._fold_constants(build_plan.k2_constants(folds.plans)):
+        at = [(s, build_plan._fold_fields(c, s)) for s in range(1, most + 1)]
+        post[c.layer_id] = max((s for s, f in at if f["mla_post"]), default=0)
+        prep[c.layer_id + 1] = max((s for s, f in at if "mla_prep" in f), default=0)
 
     kernels = {}
-    for n, plan in enumerate(plans):
-        k2 = f"k2.{n}"
+    for n, plan in ((p.layer_id, p) for p in folds.plans):
+        k2 = f"mono_k2.{n}"
         if plan.mono:
-            kernels[n] = {K3_K2: ((most, k2),), "": ((most, f"k1.{n}"),)}
+            kernels[n] = {K3_K2: ((most, k2),), "": ((most, f"mono_k1.{n}"),)}
         elif plan.ffn_only:
-            post = prep = 0
-            if bound(envs.ATOM_MONO_MLA_POST, weights.bind_mla_post, n):
-                post = mla_post_plan.MAX_ROWS
-            on = envs.ATOM_MONO_MLA_PREP and plans[n - 1].moe is not None
-            if seam := bound(on, weights.bind_mla_prep, n):
-                widths = range(1, mla_prep.MAX_ROWS + 1)
-                fits = (s for s in widths if mla_prep.red_fits(s, seam.blocks + 1))
-                prep = max(fits)
+            up, seam = post[n], prep.get(n, 0)
             kernels[n] = {
                 K3_K2: ((most, k2),),
-                "self_attn.g_proj": ((post, k2),),
-                K3_PREP: ((prep, f"k2.{n - 1}"),),
-                # Past the prep's width alone, K's absorb is its one launch.
+                "self_attn.g_proj": ((up, k2),),
+                K3_PREP: ((seam, f"mono_k2.{n - 1}"),),
+                # Past one fold's width alone, the other's half is one launch.
                 "self_attn.kv_b_proj": (
-                    (min(post, prep), k2),
-                    (max(post, prep), f"up.{n}"),
+                    (min(up, seam), k2),
+                    (max(up, seam), f"mla_up.{n}"),
                 ),
             }
 

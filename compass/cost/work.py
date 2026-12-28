@@ -377,8 +377,8 @@ class Module:
     moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
     `mono` names the kernel Kimi-K3 Mono runs it in, after the most rows of a decode it
-    does so on, the narrowest first (`mono_plan.k3_kernels`); `parts` holds the modules
-    of a `mono`, one such kernel.
+    does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
+    not import; `parts` holds the modules one such kernel runs.
     `launches` adds an SGLang latent attention's or its KV projection's past the first: on
     a decode, on a prefill with nothing cached and on one of a cached prefix.
     """

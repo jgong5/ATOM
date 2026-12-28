@@ -112,7 +112,8 @@ modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
 term. Modules outside the layers run once over the whole step.
 
-Terms. One per module kind, `roofline.<kind>`. A term is `declared`, its
+Terms. One per module kind, `roofline.<kind>`, and on a decode Kimi-K3 Mono serves one
+each for its K1 and K2, `roofline.mono_k1` and `roofline.mono_k2` (`_kernels`). A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -199,6 +200,8 @@ from compass.cost.work import (
 )
 
 SOURCE = "step-roofline"
+#: Stated on a decode Kimi-K3 Mono would serve, priced without its kernels.
+UNREAD = ", module by module: Kimi-K3 Mono's kernels do not import here"
 DRAFT = "draft "
 DRAFT_KV = "draft_kv "
 
@@ -337,7 +340,7 @@ class StepRooflineBackend(CostBackend):
         #: step's tokens the kernels it runs them in (`_kernels`).
         self.mono = [(m.mono, dataclasses.replace(m, **plain)) for m in target]
         self.mono = self.mono if any(m.mono for m in target) else []
-        self.served: dict[int, Counter] = {}
+        self.served: dict[int, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -370,7 +373,7 @@ class StepRooflineBackend(CostBackend):
         a refusal's text, or None if `m` runs nothing on this step."""
         if m.kind == "moe" and m.dims[6] > 1 and view.moe_routed_rows is None:
             return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
-        if m.kind == "mono":
+        if m.parts:
             works = [
                 (
                     sum(_moe(p, view, tokens), Work())
@@ -416,24 +419,27 @@ class StepRooflineBackend(CostBackend):
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
-    def _kernels(self, view: BatchView, tokens: int) -> Counter:
+    def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str]:
         """The target's modules by shape; on a decode Kimi-K3 Mono serves, whose
         requests all run as many tokens, those one of its kernels runs are one
-        `mono` module, priced on their summed work: a bandwidth curve's times
-        hold a launch each, so dropping their floors alone would keep them."""
+        module of its name, priced on their summed work: a bandwidth curve's
+        times hold a launch each, so dropping their floors alone would keep them.
+        And what the price says where Mono's kernels do not import."""
         even = len({r.query_tokens for r in view.requests}) == 1
         if not self.mono or view.prefill or not even:
-            return self.shapes
+            return self.shapes, ""
         if tokens not in self.served:
-            kernels, alone = {}, Counter()
+            kernels, alone, said = {}, Counter(), ""
             for mono, m in self.mono:
                 at = next((name for most, name in mono if tokens <= most), None)
-                if at is None:
+                if not at:
                     alone[m] += 1
+                    said = UNREAD if at == "" else said
                 else:
                     kernels.setdefault(at, []).append(m)
-            alone.update(Module("", "mono", parts=tuple(k)) for k in kernels.values())
-            self.served[tokens] = alone
+            for at, held in kernels.items():
+                alone[Module("", at.split(".")[0], parts=tuple(held))] += 1
+            self.served[tokens] = alone, said
         return self.served[tokens]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
@@ -501,7 +507,7 @@ class StepRooflineBackend(CostBackend):
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        whole = self._kernels(batch_view, tokens)
+        whole, said = self._kernels(batch_view, tokens)
         for m, count in (self.outside if split else whole).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
@@ -540,7 +546,7 @@ class StepRooflineBackend(CostBackend):
             "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
             "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
         }
-        terms = self._terms(target, "", f"at {tokens} tokens", details)
+        terms = self._terms(target, "", f"at {tokens} tokens{said}", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)
