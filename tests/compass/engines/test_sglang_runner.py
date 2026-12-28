@@ -1076,8 +1076,8 @@ def test_the_kv_pool_is_sized_from_the_least_free_memory_after_the_load(
     monkeypatch.setattr(torch.cuda, "synchronize", mock.Mock())
     # As SGLang's paged allocator warms up the GPU on ROCm.
     build = r.kv_cache_configurator._build_token_to_kv_pool_allocator
-    build.side_effect = lambda **_: (
-        torch.cuda.is_available() and torch.cuda.synchronize()
+    build.side_effect = (
+        lambda **_: torch.cuda.is_available() and torch.cuda.synchronize()
     )
     r.alloc_memory_pool()
     torch.cuda.synchronize.assert_not_called()
