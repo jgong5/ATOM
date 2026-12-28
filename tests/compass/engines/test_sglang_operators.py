@@ -6,9 +6,11 @@ what stated costs give, it writes those costs, and every one is behind the kerne
 only reads."""
 
 import json
+import os
 import re
 import sys
 from collections import defaultdict
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import numpy as np
@@ -23,6 +25,26 @@ from compass.pricing.step.attention_walk import Decode, Prompt
 from compass.pricing.step.step_linear import Operators
 
 LAYERS, PRODUCT_S = 2, 1e-6
+#: The key of the first operators file, as SGLang resolved its command's flags.
+KEY = {
+    "attention_backend": "aiter",
+    "context_length": 262144,
+    "decode_attention_backend": None,
+    "decode_graphs": [1, 2, 4, 8, 12, 16],
+    "disable_cuda_graph_padding": False,
+    "disaggregation_mode": "null",
+    "disaggregation_transfer_backend": "mooncake",
+    "dtype": "auto",
+    "engine": "sglang",
+    "environment": {},
+    "image": "sha256:a",
+    "kv_cache_dtype": "auto",
+    "model": "sha256:98b3",
+    "page_size": 1,
+    "prefill_attention_backend": None,
+    "quantization": None,
+    "tp_size": 1,
+}
 TILE = (5e-6, 2.2e-6, 0.08e-6, 9.4e-6, 1.7e-6, 0.6e-6)
 SHORT = (TILE[0], 2.8e-6, 0.054e-6, 8.7e-6, 1.1e-6, TILE[5])
 PROMPT = {
@@ -146,7 +168,13 @@ def command(monkeypatch, tmp_path):
 
     def timed(calls, passes, ahead=None):
         launched.extend((key, ahead) for key in calls)
-        return {key: [_seconds(key)] * passes for key in calls}
+        mid = passes // 2  # no pass takes a launch's seconds but the median one
+        off = [0.01 * (i - mid) * (1 + 2 * (i > mid)) for i in range(passes)]
+        return {key: [_seconds(key) * (1 + x) for x in off] for key in calls}
+
+    def products(config, rows, step=None, layer=None):
+        assert (layer.func, layer.keywords) == (print, {"otype": torch.bfloat16})
+        return lambda n: None
 
     def decodes(now):
         def launch(contexts, count, build="served", own=ENGINES):
@@ -163,11 +191,10 @@ def command(monkeypatch, tmp_path):
     buckets = [(0, most, int(n)) for n, most in DECODE["partitions"].items()]
     backend._build_decode_partition_buckets = lambda self: buckets
     server = NS(resolve_once=lambda: None)
+    key, resolved = {**KEY}, NS(context_length=262144)
     for name, held_by in {
         "aiter.tuned_gemm": NS(tgemm=NS(mm=print)),
-        "sglang.srt.arg_groups.overrides": NS(
-            resolved_view=lambda args: NS(context_length=262144)
-        ),
+        "sglang.srt.arg_groups.overrides": NS(resolved_view=lambda args: resolved),
         "sglang.srt.environ": NS(envs=None),
         "sglang.srt.layers.attention.aiter_backend": NS(AiterAttnBackend=backend),
         "sglang.srt.server_args": NS(prepare_server_args=lambda flags: server),
@@ -182,9 +209,9 @@ def command(monkeypatch, tmp_path):
     monkeypatch.setattr(operators, "reader", lambda times=1: f"{times} GB read")
     monkeypatch.setattr(operators, "recorder", lambda folder: {})
     monkeypatch.setattr(operators, "subprocess", NS(run=run))
-    monkeypatch.setattr(laws, "key", lambda *_: {"engine": "sglang"})
+    monkeypatch.setattr(laws, "key", lambda *_: key)
     monkeypatch.setattr(serve_record, "timed", timed)
-    monkeypatch.setattr(serve_record, "products", lambda *_, **__: lambda n: None)
+    monkeypatch.setattr(serve_record, "products", products)
     monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
     units = {"dies": 4, "engines": 4, "units": 5}
     monkeypatch.setattr(serve_record, "card_counts", lambda gpu: units)
@@ -194,16 +221,18 @@ def command(monkeypatch, tmp_path):
     monkeypatch.setattr("compass.cost.measure._quiet", lambda gpus, when: None)
     config = {"architectures": [operators.MODEL], "num_hidden_layers": LAYERS}
     config |= {"num_attention_heads": 32, "num_key_value_heads": 8, "head_dim": 128}
-    (tmp_path / "config.json").write_text(json.dumps(config))
+    config |= {"torch_dtype": "bfloat16"}
     out = tmp_path / "operators.json"
     flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--rows", "3"]
     flags += ["--model", str(tmp_path), "--out", str(out), "--build", str(tmp_path)]
 
-    def main():
-        operators.main(flags)
+    def main(*more, **other):
+        (tmp_path / "config.json").write_text(json.dumps(config | other))
+        out.unlink(missing_ok=True)
+        operators.main([*flags, *more])
         return json.loads(out.read_text())
 
-    return NS(main=main, launched=launched, held=held)
+    return NS(main=main, launched=launched, held=held, key=key, resolved=resolved)
 
 
 def _flat(told):
@@ -223,6 +252,64 @@ def test_the_command_writes_the_costs_its_launches_take(command):
     assert told["products_s"] == [PRODUCT_S * n for n in (1, 2, 3)]
     # A decode step's products run in the step's own order, and are not timed here.
     assert "step_products_s" not in told and Operators(told).layers == LAYERS
+
+
+def test_kernels_are_kept_apart_by_the_image_that_built_them(command, tmp_path):
+    kept = set()
+    for image in ("sha256:a", "sha256:b"):
+        command.main("--image", image)
+        kept |= {
+            Path(os.environ[x]).parent for x in ("AITER_ROOT_DIR", "AITER_JIT_DIR")
+        }
+    assert kept == {tmp_path / "sha256_a", tmp_path / "sha256_b"}
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("dtype", "float32"),
+        ("kv_cache_dtype", "fp8_e4m3"),
+        ("quantization", "fp8"),
+        ("attention_backend", "triton"),
+        ("prefill_attention_backend", "triton"),
+        ("decode_attention_backend", "triton"),
+        ("page_size", 16),
+        ("tp_size", 2),
+        ("dp_size", 2),
+        ("disaggregation_mode", "prefill"),
+        ("disaggregation_transfer_backend", "nixl"),
+        ("json_model_override_args", '{"num_hidden_layers": 4}'),
+        ("environment", {"SGLANG_USE_AITER": "0"}),
+    ],
+)
+def test_a_server_of_other_kernels_than_those_timed_is_refused_by_name(
+    command, monkeypatch, capsys, name, value
+):
+    monkeypatch.setattr(operators, "reader", lambda *_: pytest.fail("card opened"))
+    command.key[name] = value
+    with pytest.raises(SystemExit):
+        command.main()
+    assert f"not what is timed: {({name: value})}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flags, config, context, told",
+    [
+        (["--rows", "0"], {}, 1, "one row or more"),
+        (["--out", "/no/such/file"], {}, 1, "/no/such, which is no directory"),
+        ([], {}, None, "--context-length"),
+        ([], {"torch_dtype": "float16"}, 1, "not in plain bfloat16"),
+        ([], {"quantization_config": {"bits": 8}}, 1, "not in plain bfloat16"),
+    ],
+)
+def test_a_command_that_cannot_end_is_refused_before_the_card(
+    command, monkeypatch, capsys, flags, config, context, told
+):
+    monkeypatch.setattr(operators, "reader", lambda *_: pytest.fail("card opened"))
+    command.resolved.context_length = context
+    with pytest.raises(SystemExit):
+        command.main(*flags, **config)
+    assert told in capsys.readouterr().err
 
 
 def test_every_launch_is_behind_the_kernel_that_only_reads(command):

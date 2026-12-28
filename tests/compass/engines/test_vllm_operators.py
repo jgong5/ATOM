@@ -142,13 +142,15 @@ def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
         Operators(held)
 
 
-def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_path):
+@pytest.fixture
+def card(monkeypatch, tmp_path):
+    """A card whose events read its `clock`, and the file of its queues' `stops`."""
     stops = tmp_path / "proc/7/stats_1/evicted_ms"
     stops.parent.mkdir(parents=True)
     stops.write_text("0\n")
     monkeypatch.setattr(node, "KFD", tmp_path)
     monkeypatch.setattr(node, "kfd_pid", lambda: "7")
-    clock, ran = NS(now=0.0), []
+    clock = NS(now=0.0)
 
     class Event:
         def __init__(self, enable_timing):
@@ -164,13 +166,18 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
             return 1e3 * (end.at - self.at)
 
     monkeypatch.setattr(serve_record, "torch", NS(cuda=NS(Event=Event)))
+    return NS(clock=clock, stops=stops, Event=Event)
+
+
+def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(card):
+    ran = []
 
     def call(key):
         ran.append(key)
-        clock.now += key
+        card.clock.now += key
         if len(ran) == 6:  # the second pass's last launch, after a warm-up of each
-            stops.write_text("40\n")
-            clock.now += 0.04
+            card.stops.write_text("40\n")
+            card.clock.now += 0.04
 
     calls = {key: lambda key=key: call(key) for key in (1, 2)}
     took = serve_record.timed(calls, 3)
@@ -182,9 +189,31 @@ def test_a_pass_takes_each_launch_once_and_a_stopped_one_again(monkeypatch, tmp_
 
     # So is one the card had started, the kernel ahead of it done, by its last launch.
     late = [True]
-    Event.query = lambda self: bool(late and late.pop())
+    card.Event.query = lambda self: bool(late and late.pop())
     took = serve_record.timed({1: calls[1]}, 1, lambda: call(9))
     assert took == {1: [pytest.approx(1)]} and ran[-5:] == [1, 9, 1, 9, 1]
+
+
+def test_a_launch_no_take_times_is_refused_with_its_key_and_the_cause(card, capsys):
+    def call():
+        card.clock.now += 1
+
+    def stopped():
+        card.stops.write_text(f"{int(card.stops.read_text()) + 1}\n")
+
+    # The most takes in a row a launch of a run that ended was dropped in.
+    late = [True] * 271
+    card.Event.query = lambda self: bool(late and late.pop())
+    assert serve_record.timed({"a": call}, 1, call) == {"a": [pytest.approx(1)]}
+    assert "a launch of a is dropped: it outlasted" in capsys.readouterr().out
+
+    card.Event.query = lambda self: True
+    with pytest.raises(ValueError, match="1000 launches of a in a row.*outlasted the"):
+        serve_record.timed({"a": call}, 1, call)
+    with pytest.raises(
+        ValueError, match="1000 launches of b in a row.*KFD stopped its"
+    ):
+        serve_record.timed({"b": stopped}, 1)
 
 
 def test_a_cards_dies_engines_units_and_cache_are_read_from_kfd(monkeypatch, tmp_path):

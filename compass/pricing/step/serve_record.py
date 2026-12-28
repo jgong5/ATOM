@@ -39,6 +39,9 @@ BUSY = 50
 PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
 #: How often each launch is timed.
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
+#: How often in a row a launch is taken before it is refused. Of the runs that ended,
+#: none took one more than 272 times.
+TAKES = 1000
 
 
 def _event():
@@ -296,30 +299,29 @@ def timed(
     calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
 ) -> dict[object, list[float]]:
     """Each of `calls`' seconds in every pass, by its key; where `ahead` is given, of
-    its kernels back to back, launched while the card still runs `ahead`."""
+    its kernels back to back, launched while the card still runs `ahead`. A launch
+    that `TAKES` takes in a row do not time is refused."""
     stops = node.KFD / "proc" / node.kfd_pid()
 
     def stopped():
         return [int(ms.read_text()) for ms in stops.glob("stats_*/evicted_ms")]
 
-    def seconds(call):
-        while True:
+    def seconds(key):
+        for _ in range(TAKES):
             before = stopped()
             start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
             if ahead:
                 ahead()
             start.record()
-            call()
+            calls[key]()
             end.record()
             late = ahead and start.query()
             end.synchronize()
             if not late and stopped() == before:
                 return start.elapsed_time(end) / 1e3
-            print(
-                "a launch KFD stopped the queues of, or one that outlasted the kernel "
-                "ahead of it, is dropped",
-                flush=True,
-            )
+            why = "it outlasted the kernel ahead" if late else "KFD stopped its queues"
+            print(f"a launch of {key} is dropped: {why}", flush=True)
+        raise ValueError(f"{TAKES} launches of {key} in a row dropped, the last: {why}")
 
     out, order = collections.defaultdict(list), list(calls)
     for key in order[:3]:  # the kernels' first launches, which compile them
@@ -327,7 +329,7 @@ def timed(
     for i in range(passes):
         random.Random(i).shuffle(order)
         for key in order:
-            out[key].append(seconds(calls[key]))
+            out[key].append(seconds(key))
     return out
 
 

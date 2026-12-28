@@ -9,7 +9,8 @@ attention kernels, timed alone on one MI308X card, for the step law's vectors:
 
 It runs in the image the law's serves are recorded in, on the free rocm-smi GPU
 `--gpu`. `H` is the node's name, `DIGEST` the image's, and the flags are the serve's,
-off which `laws.key` makes the ``key``. `WORK` keeps the kernels it compiles.
+off which `laws.key` makes the ``key``; one that states other kernels than those timed
+is refused. `WORK` keeps the kernels it compiles, by image.
 
 Every launch runs behind a kernel that only reads, as one behind much written memory
 takes longer: the prompts `KNOWN`, the decodes of `cases` and `alone`, and the four
@@ -37,6 +38,7 @@ from statistics import median
 import numpy as np
 
 from compass.cost import node
+from compass.cost.artifacts.keys import differ
 from compass.engines.sglang import laws
 from compass.pricing.step import attention_walk
 from compass.pricing.step.attention_walk import ENGINES, PARTITION, Decode, Prompt
@@ -45,6 +47,29 @@ MODEL = "Qwen3ForCausalLM"
 #: The heads, KV heads and head size the launches below are laid out for.
 HEADS, KV_HEADS, SIZE = 32, 8, 128
 PASSES = {"prompts": 15, "decodes": 9}
+#: What of the key the launches below are for: one card, bfloat16 and AITER's kernels.
+TIMED = {
+    "dtype": "auto",
+    "kv_cache_dtype": "auto",
+    "quantization": None,
+    "attention_backend": "aiter",
+    "prefill_attention_backend": None,
+    "decode_attention_backend": None,
+    "page_size": 1,
+    "tp_size": 1,
+    "disaggregation_mode": "null",
+    "disaggregation_transfer_backend": "mooncake",
+    "environment": {},
+}
+#: The rest of the key: the launches follow these, or cost the same under any.
+FREE = {
+    "engine",
+    "image",
+    "model",
+    "context_length",
+    "decode_graphs",
+    "disable_cuda_graph_padding",
+}
 #: The processes that launch the recording build of the prompts, and each one's passes.
 RUNS, RUN_PASSES = 3, 6
 
@@ -628,10 +653,15 @@ def main(argv=None) -> None:
         p.error(
             f"{args.model} is no {MODEL} of {HEADS} heads of {SIZE}, {KV_HEADS} of keys"
         )
-    if len(args.gpu) > 1 or args.out.exists():
-        p.error("name one GPU and a new --out")
+    held = config.get("dtype") or config.get("torch_dtype")
+    if held != "bfloat16" or config.get("quantization_config"):
+        p.error(f"{args.model} is not in plain bfloat16")
+    if len(args.gpu) > 1 or args.out.exists() or args.rows < 1:
+        p.error("name one GPU, a new --out and one row or more")
+    if not args.out.parent.is_dir():
+        p.error(f"--out is in {args.out.parent}, which is no directory")
     os.environ["HIP_VISIBLE_DEVICES"] = node.hip_visible(args.gpu)
-    folder = _keep_in(args.build)
+    folder = _keep_in(Path(args.build, args.image.replace(":", "_")))
     import torch
     from aiter.tuned_gemm import tgemm
     from sglang.srt.arg_groups.overrides import resolved_view
@@ -645,6 +675,10 @@ def main(argv=None) -> None:
     server.resolve_once()
     resolved = resolved_view(server)
     key = laws.key(server, resolved, envs, args.image)
+    if other := differ({n: v for n, v in key.items() if n not in FREE}, TIMED):
+        p.error(f"not what is timed: {({n: key.get(n) for n in other})}")
+    if not resolved.context_length:
+        p.error("name the server's --context-length")
     backend = object.__new__(AiterAttnBackend)  # what its partitions follow
     backend.use_mla = backend.use_triton_unified_attention = False
     backend.kv_cache_is_vectorized_5d = False
