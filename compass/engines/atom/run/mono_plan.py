@@ -17,10 +17,12 @@ of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 (`arch_of`).
 
 `k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline.
+`mono_layers` names those GLM-5.2's and Qwen3.8's runs, one a layer.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 from dataclasses import replace
@@ -204,16 +206,11 @@ def k3_kernels(tree, found: list) -> list:
     refuse both folds, and K1 and K2 run without them."""
     from atom.config import get_current_atom_config
     from atom.models.kimi_k3.mono import config as mono_config
-    from atom.mono.runtime import deployment
     from atom.mono.runtime.consensus import MonoUnsupported
 
     config = get_current_atom_config()
-    arch = arch_of(config)
-    with (
-        patch.object(deployment, "_gfx", lambda: arch),
-        patch.object(deployment, "_takes_weight_updates", lambda c: False),
-    ):
-        if mono_config.config_refusal(_Folded(config)) is not None:
+    with _deployed(config) as folded:
+        if mono_config.config_refusal(folded) is not None:
             return found
     most = mono_config.MAX_ROWS
     try:
@@ -269,6 +266,99 @@ def k3_kernels(tree, found: list) -> list:
         return replace(m, mono=next(at, ()))
 
     return [placed(m) for m in found]
+
+
+def mono_layers(tree, found: list) -> list:
+    """`found`, the walk of `tree` and its drafter, with the kernel each module of
+    a layer mono runs as one runs in, and on which decodes (`MONO_LAYERS`)."""
+    from atom.config import get_current_atom_config
+
+    if (read := MONO_LAYERS.get(type(tree).__name__)) is None:
+        return found
+    with _deployed(get_current_atom_config()) as config:
+        layers = read(tree, config)
+
+    def placed(m):
+        steps, apart = layers.get((m.layer, bool(m.passes)), ((), ()))
+        if not steps or m.name.split(f"layers.{m.layer}.", 1)[1].startswith(apart):
+            return m
+        most = max(requests * query for requests, query in steps)
+        return replace(m, mono=((most, f"mono_layer.{m.layer}"),), steps=steps)
+
+    return [placed(m) for m in found]
+
+
+def _glm52(tree, config) -> dict:
+    """GLM-5.2's MoE layers, none of the drafter's. One that selects its own top k
+    runs its indexer and what feeds it, `GLM52_INDEXER`, before its kernel, or in it."""
+    from atom.models.glm52.mono import config as mono_config
+    from atom.models.glm52.mono import dispatch, runner, weights
+    from atom.mono.runtime.consensus import MonoUnsupported
+
+    if mono_config.config_refusal(config) or dispatch._layout_refusal(tree.model):
+        return {}
+    mono = runner.Glm52MonoRunner(tree, config)
+    layers, tp = mono.layers(), config.tensor_parallel_size
+    selects = [layer for layer in layers if runner._is_full_indexer_layer(layer)]
+
+    def mapped(layers, **indexer):  # as `Glm52MonoRunner._build` maps them
+        try:
+            form = weights.attention_format(layers[0])
+            for layer in layers:
+                weights.layer_weights(layer, 0, tp, attention=form, **indexer)
+        except (MonoUnsupported, ValueError):  # ATOM runs its own modules
+            return None
+        return form
+
+    if (form := mapped(layers)) is None:
+        return {}
+    fused = mono._fused_indexer_on and form is weights.AttentionWeight.FP8_PTPC
+    if fused and mapped(selects, with_indexer=True):
+        selects = []
+    steps = tuple((n, mono._query_length) for n in mono_config.AGENTX_BATCHES)
+    return {
+        (layer.layer_idx, False): (steps, GLM52_INDEXER if layer in selects else ())
+        for layer in layers
+    }
+
+
+def _qwen38(tree, config) -> dict:
+    """Qwen3.8's layers but the PLE block before one, on the steps `verify_step`
+    takes, and its MTP drafter's, on the passes `DraftRunner.serve` takes."""
+    from atom.models.qwen38.mono.config import BATCHES, SPEC, config_refusal
+
+    if config_refusal(config) is not None:
+        return {}
+    verifies = tuple((n, SPEC) for n in BATCHES)
+    layers = range(tree.model.start_layer, tree.model.end_layer)
+    served = {(n, False): (verifies, ("ple.",)) for n in layers}
+    return served | {(0, True): (verifies + tuple((n, 1) for n in BATCHES), ())}
+
+
+GLM52_INDEXER = (
+    "input_layernorm",
+    "self_attn.fused_qkv_a_proj",
+    "self_attn.q_a_layernorm",
+    "self_attn.indexer",
+)
+#: By the model's class, the layers its mono runs as one kernel: by index and
+#: whether the drafter's, `Module.steps` and how a module run apart is named.
+MONO_LAYERS = {
+    "GlmMoeDsaForCausalLM": _glm52,
+    "Qwen4ExpForConditionalGeneration": _qwen38,
+}
+
+
+@contextlib.contextmanager
+def _deployed(config):
+    """`config` as mono's refusals read it on the device it was resolved for."""
+    from atom.mono.runtime import deployment
+
+    with (
+        patch.object(deployment, "_gfx", lambda: arch_of(config)),
+        patch.object(deployment, "_takes_weight_updates", lambda c: False),
+    ):
+        yield _Folded(config)
 
 
 def poll_sleep_units(config) -> int:

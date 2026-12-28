@@ -261,8 +261,8 @@ the hyper-connections, which are priced whole:
 Above TP 1, where ATOM shards a large forward's tokens over the ranks
 (`ATOM_QWEN4_EXP_SP_MIN_TOKENS`), the model and its drafter are unclassified
 (#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
-program a layer (`atom/models/qwen38/mono/`); the roofline still prices them
-module by module.
+program a layer (`atom/models/qwen38/mono/`), the drafter's too, and so the
+roofline prices them (`mono_plan.mono_layers`).
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
@@ -386,7 +386,7 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
-from compass.engines.atom.run.mono_plan import k3_kernels
+from compass.engines.atom.run.mono_plan import k3_kernels, mono_layers
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -626,7 +626,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if any(_is(m, K3_LAYER) for m in tree.modules()):
         found[:] = k3_kernels(tree, found) + _k3_taps(drafted, found)
     if drafted is None:
-        return found
+        return mono_layers(tree, found)
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
@@ -669,7 +669,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         head = m.passes and m.kind == "lm_head" and m.ranks == 1  # at TP 1
         if shards and head and not m.dims[0] % shards[0]:
             found[i] = dataclasses.replace(m, dims=m.dims + shards)
-    return found
+    return mono_layers(tree, found)
 
 
 def _draft_rows(width: int) -> int:

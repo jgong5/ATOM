@@ -112,8 +112,9 @@ modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
 term. Modules outside the layers run once over the whole step.
 
-Terms. One per module kind, `roofline.<kind>`, and on a decode Kimi-K3 Mono serves one
-each for its K1 and K2, `roofline.mono_k1` and `roofline.mono_k2` (`_kernels`). A term is `declared`, its
+Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
+kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
+GLM-5.2's and Qwen3.8's `roofline.mono_layer`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -204,6 +205,27 @@ SOURCE = "step-roofline"
 UNREAD = ", module by module: Kimi-K3 Mono's kernels do not import here"
 DRAFT = "draft "
 DRAFT_KV = "draft_kv "
+
+
+def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
+    """A decode's requests, pad rows too, and the tokens each runs if all alike."""
+    each = {r.query_tokens for r in view.requests}
+    if view.prefill or len(each) != 1:
+        return None
+    return tokens / min(each), min(each)
+
+
+def _kernel(m: Module, step: tuple[float, int] | None) -> str | None:
+    """The kernel Mono runs `m` in on `step`, None where alone, "" if unread."""
+    if step is None or m.steps and step not in m.steps:
+        return None
+    return next((name for most, name in m.mono if step[0] * step[1] <= most), None)
+
+
+def _launch(kernel: str, run) -> Module:
+    """`run`, the modules one `kernel` runs, as one module of its name."""
+    fused = any(m.fused for m in run)  # its collective runs in it, as theirs
+    return Module("", kernel.split(".")[0], parts=tuple(run), fused=fused)
 
 
 def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
@@ -334,13 +356,13 @@ class StepRooflineBackend(CostBackend):
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
-        plain = {"name": "", "layer": -1, "mono": ()}
+        plain = {"name": "", "layer": -1, "mono": (), "steps": ()}
         self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
-        #: Where Kimi-K3 Mono serves a decode, the target's modules, and by a
-        #: step's tokens the kernels it runs them in (`_kernels`).
-        self.mono = [(m.mono, dataclasses.replace(m, **plain)) for m in target]
+        #: Where Mono serves a decode, the target's modules, and by `_step` the
+        #: kernels it runs them in (`_kernels`).
+        self.mono = [(m, dataclasses.replace(m, **plain)) for m in target]
         self.mono = self.mono if any(m.mono for m in target) else []
-        self.served: dict[int, tuple[Counter, str]] = {}
+        self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -420,27 +442,27 @@ class StepRooflineBackend(CostBackend):
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
     def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str]:
-        """The target's modules by shape; on a decode Kimi-K3 Mono serves, whose
+        """The target's modules by shape; on a decode Mono serves, whose
         requests all run as many tokens, those one of its kernels runs are one
         module of its name, priced on their summed work: a bandwidth curve's
         times hold a launch each, so dropping their floors alone would keep them.
         And what the price says where Mono's kernels do not import."""
-        even = len({r.query_tokens for r in view.requests}) == 1
-        if not self.mono or view.prefill or not even:
+        step = _step(view, tokens)
+        if not self.mono or step is None:
             return self.shapes, ""
-        if tokens not in self.served:
+        if step not in self.served:
             kernels, alone, said = {}, Counter(), ""
-            for mono, m in self.mono:
-                at = next((name for most, name in mono if tokens <= most), None)
+            for placed, m in self.mono:
+                at = _kernel(placed, step)
                 if not at:
                     alone[m] += 1
                     said = UNREAD if at == "" else said
                 else:
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
-                alone[Module("", at.split(".")[0], parts=tuple(held))] += 1
-            self.served[tokens] = alone, said
-        return self.served[tokens]
+                alone[_launch(at, held)] += 1
+            self.served[step] = alone, said
+        return self.served[step]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
@@ -523,17 +545,25 @@ class StepRooflineBackend(CostBackend):
         samples = bool(decode or batch_view.produces_output)
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
+        held: dict[int, tuple] = {}  # by pass, what one kernel of a drafter runs
         for m, count in ({} if idle else self.drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
-                for own, at, heads, alike in self._serial(m, batch_view, drafting):
-                    self._add(own, count * alike, at, heads, refuse, sums)
+                runs = self._serial(m, batch_view, drafting)
+                for i, (own, at, heads, alike) in enumerate(runs):
+                    if kernel := _kernel(own, _step(*at)):
+                        one = held.setdefault(i, (kernel, at, heads, alike, []))
+                        one[-1].extend([own] * count)
+                    else:
+                        self._add(own, count * alike, at, heads, refuse, sums)
                 continue
             at = self._at(m, batch_view, tokens)
             # Every row of a block samples: a standalone draft's LM head runs
             # on each.
             block = at[1] if at and m.draft > 0 else 0
             self._add(m, count, at, block, refuse, sums)
+        for kernel, at, heads, alike, run in held.values():
+            self._add(_launch(kernel, run), alike, at, heads, refuse, drafts)
         if self.drafted and not drafts[0] and not idle:
             # A drafter that only writes its KV (a P/D producer's) still states
             # its draft, at 0 s, on a step whose KV pass is the target's.
@@ -686,7 +716,7 @@ class StepRooflineBackend(CostBackend):
         """The price of its smallest batch that produces output: one prefill
         row of one token, a data-parallel MoE's gather carrying it alone; 0 s
         where it refuses that batch. No output batch prices below it, a decode
-        Kimi-K3 Mono serves aside, which no prefill engine runs
+        ATOM's Mono serves aside, which no prefill engine runs
         (`tests/compass/test_decode_lead_backends.py`), though one can price
         below a smaller one where a layer replays its decoder on the least
         finishing row."""
