@@ -156,8 +156,7 @@ def _fmt(dtype) -> str | None:
 
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
-    """`module`'s `Module`, or a list of one a launch, `NOTHING`, `DESCEND`, or
-    None if unclassified."""
+    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified."""
     from compass.cost.work import Module
 
     weight = getattr(module, "weight", None)

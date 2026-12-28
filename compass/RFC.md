@@ -178,9 +178,8 @@ vLLM and SGLang need no source change: every hook goes in through a plugin group
 argument, a module global or a class attribute. ATOM keeps explicit calls where a hook
 carries more than a clock read, such as the engine's idle point.
 
-The vLLM and SGLang adapters share one model walk. It matches the engine's layer classes,
-so a dense decoder built from those layers needs no code of its own; it names a model's
-own attention only where the layers alone do not show what runs.
+The vLLM and SGLang adapters share one model walk. It matches the engine's layer classes
+and four models' attentions, so a dense decoder built from those layers needs no code of its own.
 A layer it does not know stops the run and is named.
 
 These two adapters are a minimum, written to test the interface. They cover Qwen3-8B,
