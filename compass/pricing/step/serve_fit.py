@@ -368,6 +368,10 @@ def main(
     print(f"steps: {len(samples)}, {len(held)} held and {len(free)} free with labels")
     print(f"host state: {json.dumps(law['host_state'])}")
     print(f"free steps left out: {sum(s.cut == MET for s in samples)} {MET}")
+    for name, r in records.items():
+        if any(s["burst"] is None for s in r["steps"]):
+            print(f"{name} states no host state: none of its steps is left out")
+            print("  for a burst, and which of them met one is unknown")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
     print("\n".join(left) if left[1:] else "left out: none")
     for name, vector in fitting._vectors(law):

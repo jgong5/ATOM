@@ -481,9 +481,8 @@ def check_server(run: dict, server_args) -> None:
 
 def _check_laws(run: dict, server_args) -> None:
     """Refuse the run file's step law and host law, if it states either, where they were
-    not fitted on the engine `server_args` describe, on one node, or do not price every
-    kind of pass. The host CPU is the laws' own: they predict the host they timed, from
-    any."""
+    not fitted on the engine `server_args` describe, on one node. The host
+    CPU is the laws' own: they predict the host they timed, from any."""
     from sglang.srt.runtime_context import get_disagg, get_parallel
 
     from compass.cost.artifacts import Kind, keyed_platform, machine_platform
@@ -908,8 +907,7 @@ def _on_idle(orig, self, deadline=None) -> None:
     # The delayer counts the passes it holds a prefill for, so none of them waits.
     delayer = self.prefill_delayer
     if delayer is not None and delayer._curr_state is not None:
-        if deadline is None:  # no laws price a prefill-decode run, which states one
-            self.tp_worker.hold()
+        self.tp_worker.hold()
         return
     # The scheduler's loop never blocks: an idle pass waits on its LP's clock,
     # and after the run it waits for the harness to stop it.

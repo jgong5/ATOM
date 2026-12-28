@@ -25,7 +25,7 @@ from compass.cost.deployment import Deployment
 from compass.cost.registry import build_backend
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.sglang import fit, laws
-from compass.pricing.step import serve_laws
+from compass.pricing.step import serve_laws, serve_record
 from compass.pricing.step.serve_record import KINDS
 from compass.pricing.step.step_linear import Operators
 from tests.compass.test_step_linear_sglang import DECODE, OPERATORS, PREFILL
@@ -232,7 +232,8 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
     fitted, start, capsys
 ):
     run = fitted()
-    assert "unfitted: {}\n" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "unfitted: {}\n" in printed and "states no host state" in printed
     run["host"]["key"]["host_cpu"] = "another"  # the laws predict the host they timed
     start(run, ALONE)
 
@@ -248,6 +249,28 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
         known = {s: np.dot(c, (1, 9, 9)) for s, c in segments.items()}
         given = serve_laws.seconds(run["host"]["laws"], name, 9, 9)
         assert given == pytest.approx(known)
+
+
+def test_a_burst_takes_a_pass_that_launches_nothing_out_of_the_host_law(
+    fitted, tmp_path, capsys
+):
+    fitted()
+    capsys.readouterr()
+    record, out = tmp_path / "record", tmp_path / "again"
+    [idle, *_] = [s for s in serve_record.read(record)["steps"] if s["kind"] == "idle"]
+    row = {"at": idle["now"] + 1e-4, "s": 5e-5, "busy": 31}
+    (record / "host.jsonl").write_text(json.dumps(row) + "\n")
+    operators = str(tmp_path / "operators.json")
+    fit.main([str(record), "--out", str(out), "--operators", operators])
+    printed = capsys.readouterr().out
+    assert "free steps left out: 1 met a burst" in printed
+    assert "states no host state" not in printed
+    law, host = (
+        json.loads((out / f"{name}.json").read_text())
+        for name in ("step_linear", "host")
+    )
+    assert law["host_fit"]["idle"]["E"]["samples"] == 79
+    assert host["laws"].keys() == HOST.keys()
 
 
 def test_operators_timed_on_a_card_of_another_ptl_state_are_refused(fitted):

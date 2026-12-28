@@ -257,6 +257,8 @@ own time is charged. Three commands make them, in the image they are for:
 attention kernels' work groups. `record` serves on the card and times each step on the
 device and the host until it is stopped; the traffic is yours to send. `fit` writes
 `LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
+`record` also reads the host's CPUs, and `fit` leaves a free step that met a burst of them
+out of the host law. It fits every free step of a recording without those readings, and says so.
 
 `step_linear` gives a step's device seconds `D`: its products and attention as `operators`
 states them, and a line in its rows, fitted, for the rest. A decode that replays a graph is

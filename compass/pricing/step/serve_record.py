@@ -43,6 +43,8 @@ CPUS = Path("/sys/devices/system/cpu")
 #: How often the host's state is read; the busy CPUs over which a reading is a burst;
 #: and the share of the time in bursts past which `host_state` names a busy host.
 HOST_S, BURST, BUSY_SHARE = 0.05, 30, 0.03
+#: In Linux's name of the process an engine's scheduler runs in: vLLM's or SGLang's.
+SCHEDULER = "EngineCor|sglang::schedul"
 #: How often each launch is timed.
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
 #: How often in a row a launch is taken before it is refused. Of the runs that ended,
@@ -159,7 +161,7 @@ def _watch(file: Path, thread: Path | None) -> None:
             row |= {"busy": sum(share.values()), "load": os.getloadavg()[0]}
             try:
                 names = PROC.parent.glob("[0-9]*/comm")
-                core = (n.parent for n in names if "EngineCor" in n.read_text())
+                core = (n.parent for n in names if re.search(SCHEDULER, n.read_text()))
                 thread = thread or next(core)
                 stat = (thread / "stat").read_text().rpartition(")")[2].split()
                 cpu = f"cpu{stat[36]}"
@@ -176,8 +178,8 @@ def _watch(file: Path, thread: Path | None) -> None:
 
 def watch_host(file: Path, tid: int | None = None) -> None:
     """Has the host's state written to `file` every `HOST_S` until this process ends,
-    beside the first engine core's thread, or the thread `tid`: by another process, as
-    a thread would take the interpreter from what this one times."""
+    beside the first `SCHEDULER`'s thread, or the thread `tid`: by another process, as a
+    thread would take the interpreter from what this one times."""
     of, thread = multiprocessing.get_context("fork"), tid and PROC.parent / str(tid)
     of.Process(target=_watch, args=(file, thread), daemon=True).start()
 
@@ -255,12 +257,12 @@ def read(out) -> dict:
     what it is `_allowed`, ``processes``), the stated ``settings``, the steps'
     `host_state`, and the ``steps``, each DP rank's in the order it ran them. Every step
     has its ``kind``, its ``requests``, whether it computed output ``logprobs``, whether
-    it met a ``burst`` of the host's CPUs, ``now``, ``launch_end``, ``arrived``,
-    ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped
-    a rank's queues for in or near it; a held one has ``device_s``, and a
-    free one that did not wait for the launch before it ``E``, ``W_launch`` and
-    ``W_post``, and ``W_loop`` where its engine core timed both its parts. An engine
-    that replays graphs gives each step its ``graph_rows``, None where it is eager: a
+    it met a ``burst`` of the host's CPUs, None where nothing read them, ``now``,
+    ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and
+    ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held one
+    has ``device_s``, and a free one that did not wait for the launch before it ``E``,
+    ``W_launch`` and ``W_post``, and ``W_loop`` where its engine core timed both its
+    parts. An engine that replays graphs gives each step its ``graph_rows``, None where it is eager: a
     replayed one has ``device_s`` whatever its kind. A pass that launched nothing is of
     the kind "idle", has no request, and its time is ``E``."""
     out = Path(out)
@@ -288,7 +290,7 @@ def read(out) -> dict:
             steps.append(_step(dp, engine, lines, free_at, after))
             near = bisect.bisect_left(bursts, engine["now"], key=lambda b: b[1])
             met = any(began <= engine["handed"] for began, _ in bursts[near : near + 1])
-            steps[-1]["burst"] = met
+            steps[-1]["burst"] = met if rows else None
             free_at = lines[0]["launch_end"]
     first = heads[0]
     for head in heads:
