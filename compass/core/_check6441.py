@@ -49,6 +49,20 @@ MODEL_SKIP = frozenset(
     ["_rt", "rt", "_socks", "_done_socks", "_lock", "_offer", "config", "_transfer", "_call_law", "_getfab", "_inner", "_perf_last_log", "_decided", "_held", "_timelines", "_pd_done", "_win"]
 )
 INNER_SKIP = frozenset(["_perf_last_log", "config", "_lock"])
+#: Left out of every root: the clock (bookkeeping, and this check), the RPC
+#: transport to the workers (its ring index and reply queues move with each
+#: RPC; each worker answers a poll the same), and each root's own skips.
+ALL_SKIP = (
+    ENGINE_SKIP
+    | SCHED_SKIP
+    | MGR_SKIP
+    | MODEL_SKIP
+    | INNER_SKIP
+    | frozenset(
+        "_rt rt check6441 probe6441 check_parked rpc_broadcast_mq kv_outputs_queues "
+        "outputs_queue _block_table_encoder".split()
+    )
+)
 #: The Store shell's fields its `skipped` writes.
 STORE_FIELDS = ("_decided", "_held", "_timelines", "_pd_done", "_win", "counts")
 _ATOMS = (int, float, str, bytes, bool, type(None), complex)
@@ -211,31 +225,24 @@ class Check:
         return sum(v for k, v in self.work.items() if k not in POLL_CALLS)
 
     def _snap(self):
+        """The head's state as plain values, each object once across the roots
+        (models first, so a back reference into one is a marker), less the
+        clock, the RPC transport to the workers and the replayed fields."""
         e, s = self.engine, self.sched
-        out = {
-            "engine": _Walk(ENGINE_SKIP)(
-                {k: v for k, v in vars(e).items() if k not in ENGINE_SKIP}
-            ),
-            "sched": _Walk(SCHED_SKIP)(
-                {k: v for k, v in vars(s).items() if k not in SCHED_SKIP}
-            ),
-        }
-        bm = getattr(s, "block_manager", None)
-        if bm is not None:
-            out["bm"] = _Walk()(bm)
-        if self.mgr is not None:
-            out["mgr"] = _Walk(MGR_SKIP)(
-                {k: v for k, v in vars(self.mgr).items() if k not in MGR_SKIP}
-            )
+        walk = _Walk(ALL_SKIP)
+        out = {}
         for i, m in enumerate(self.models):
-            out[f"model{i}"] = _Walk(MODEL_SKIP)(
-                {k: v for k, v in vars(m).items() if k not in MODEL_SKIP}
-            )
+            out[f"model{i}"] = walk({k: v for k, v in vars(m).items() if k not in ALL_SKIP})
             inner = vars(m).get("_inner")
             if inner is not None:
-                out[f"inner{i}"] = _Walk(INNER_SKIP)(
-                    {k: v for k, v in vars(inner).items() if k not in INNER_SKIP}
-                )
+                out[f"inner{i}"] = walk({k: v for k, v in vars(inner).items() if k not in ALL_SKIP})
+        bm = getattr(s, "block_manager", None)
+        if bm is not None:
+            out["bm"] = walk(bm)
+        if self.mgr is not None:
+            out["mgr"] = walk({k: v for k, v in vars(self.mgr).items() if k not in ALL_SKIP})
+        out["sched"] = walk({k: v for k, v in vars(s).items() if k not in ALL_SKIP})
+        out["engine"] = walk({k: v for k, v in vars(e).items() if k not in ALL_SKIP})
         return out
 
     def _replayed(self):
