@@ -98,6 +98,11 @@ class _Server:
     def __init__(self, authority, endpoint: str, diag_s: float = DIAG_S) -> None:
         self.endpoint = endpoint
         self._authority = authority
+        # Measurement only, never landed: counters beside the run, off unless
+        # COMPASS_MEAS_DIR is set (`compass.core.meas`).
+        from compass.core import meas
+
+        meas.attach_authority(authority)
         self._diag_s = diag_s
         self._lps = [row.lp for row in authority.lp_table()]
         self._slots = {}
