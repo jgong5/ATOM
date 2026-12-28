@@ -23,7 +23,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.spec.rules import SpecRefusal
-from compass.cost.work import UNCLASSIFIED, Module, Work, _work, price
+from compass.cost.work import UNCLASSIFIED, Collective, Module, Work, _work, price
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -265,8 +265,25 @@ def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(
     assert walk.walk(tree) == (norms or refused)
 
 
-def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
+def test_a_norm_as_wide_as_the_groups_projection_gathers_it_first():
     # OLMo2's at TP2: the rank holds half the heads.
+    layer = _layer()
+    attn, q, k = layer.self_attn, 2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM
+    attn.head_dim, attn.tp_size = HEAD_DIM, 2
+    attn.q_norm, attn.k_norm = _with(RMSNorm, q), _with(RMSNorm, k)
+    view = project.batch_view(_extend([_req("a")], [0], [512]))
+    for m, width in zip(walk.walk(layer, torch.bfloat16)[:2], (q, k), strict=True):
+        assert (m.kind, m.dims, m.ranks) == ("norm", (width,), 2)
+        # bf16 rows read and written; half of them sent.
+        gather = Collective(2, 512 * width * 2 / 2)
+        assert _work(m, view, 512, 0) == Work({}, 512 * width * 4, (gather,))
+    attn.q_norm = _with(RMSNorm, 2 * q)
+    refused = Module("RMSNorm at self_attn.q_norm", UNCLASSIFIED)
+    assert walk.walk(layer, torch.bfloat16)[0] == refused
+
+
+def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
+    # One of an attention that states no TP group.
     walked = _normed(2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM)
     odd = [m for m in walked if m.name.endswith("q_norm") or m.name.endswith("k_norm")]
     assert odd == [Module("RMSNorm at self_attn.q_norm", UNCLASSIFIED)]
@@ -298,6 +315,20 @@ def test_a_per_head_norm_with_no_head_count_is_unclassified(norm, count):
     delattr(layer.self_attn, count)
     odd = [m for m in walk.walk(layer, torch.bfloat16) if m.kind == UNCLASSIFIED]
     assert odd == [Module(f"RMSNorm at self_attn.{norm}", UNCLASSIFIED)]
+
+
+def test_a_container_with_a_weight_beside_its_linear_is_unclassified():
+    # LFM2's convolution, whose weight no child holds.
+    conv = _with(_cls("sglang.srt.models.lfm2.Lfm2ShortConv"))
+    conv.in_proj = _with(Merged, 3 * HIDDEN, HIDDEN, tp_group=None)
+    tree = nn.ModuleDict({"conv": conv})
+    assert [m.kind for m in walk.walk(tree)] == ["gemm"]
+    conv.conv_weight = nn.Parameter(torch.empty(HIDDEN, 3, device="meta"))
+    assert walk.walk(tree) == [Module("Lfm2ShortConv at conv", UNCLASSIFIED)]
+    # A wrapper's own weight can be one no text forward reads.
+    top = nn.ModuleDict({"model": nn.ModuleDict({"q": conv.in_proj})})
+    top.separator = conv.conv_weight
+    assert [m.kind for m in walk.walk(top)] == ["gemm"]
 
 
 def test_unmatched_leaves_of_equally_named_classes_are_one_module():
