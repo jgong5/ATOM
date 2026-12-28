@@ -166,8 +166,8 @@ bf16, fp8 or fp4 is unclassified:
   candidates where an earlier layer chose them; and where it compresses,
   the index keys it writes. Its compressor's norm runs inside the pooling,
   its indexer's key projection and norm in those index keys.
-- the rotary tables, read inside its attention and index kernels, the vision
-  tower and the runtime's compiled stages, which hold the model outside the tree: nothing.
+- the rotary tables, the vision tower and the runtime's compiled stages,
+  which hold the model outside the tree: nothing.
 - the final norm, as V4's: in `compute_logits` alone
   (`DeepseekV41RuntimeModel.compute_logits`), on a step whose LM head samples.
 

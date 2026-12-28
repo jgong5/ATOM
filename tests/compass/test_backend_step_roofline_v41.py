@@ -481,6 +481,8 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     assert counted[0, 0, "mhc", (4, 5120)] == 2 * 20
     assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19
     assert counted[0, 1, "mhc", (4, 5120)] == 2
+    # The KV row rotates on that window in the last layer too, which stores it.
+    assert counted[0, 128, "rotary", (512,)] == counted[0, 0, "rotary", (512,)] == 20
     # Window-only layers 0 and 1; the ratio-2 encoder, layers 2, 8 and 14
     # choosing the top 512 for the rest; layer 20 choosing for the decoder,
     # which chooses again at 24, 28, 32 and 36 among 2048 blocks of 8.
