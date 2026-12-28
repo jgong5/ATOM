@@ -184,6 +184,10 @@ ALLOW_FILES: dict[str, str] = {
         "a recorded real serve's step stamps, on the clock its processes share; "
         "a simulated run never imports the module"
     ),
+    "compass/engines/sglang/record.py": (
+        "a recorded real serve's step stamps, on its scheduler's clock; a simulated "
+        "run never imports the module"
+    ),
     "compass/tools/validate/project.py": (
         "when compass project published its projection, for the entry's "
         "provenance; it prices recorded steps offline and never runs inside a "

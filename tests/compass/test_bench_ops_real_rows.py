@@ -5,6 +5,7 @@ pad row, `--plan` measures each rung's routed leaves at the real rows its
 steps' MoE ran, `fit ops` interpolates along them, and `OpGraphBackend` asks a
 step's own."""
 
+import hashlib
 import json
 import pathlib
 from types import SimpleNamespace
@@ -190,6 +191,67 @@ def test_a_plan_measures_a_rung_s_routed_leaf_at_its_steps_real_rows(
     assert price(real[-1]).seconds == pytest.approx(real[-1] * 1e-6)
     assert price(None).seconds == pytest.approx(4 * dp * 1e-6)  # every row
     assert price().seconds == pytest.approx(4 * dp * 1e-6)
+
+
+def _table_bench(fn, config, todo, llc):
+    """`_routed_bench` under the reach table `ops.REACH` names, as the stub
+    draws there: the MoE leaf of a point drawn at it (`at_reach`) records the
+    table's digest, and refuses where no bin holds its real rows."""
+    reach, got = ops._reach_table(), []
+    [(least, most, _)] = reach.routings[16, 2][0]
+    for shape, context, found in todo:
+        for point in _routed_bench(fn, config, [(shape, context, found)], llc):
+            op = found[point["leaf"]][0]
+            if drawn := ops.at_reach(reach, shape, op):
+                point |= {"reach": drawn}
+                rows = shape.real or op["args"]["topk_ids"]["shape"][0]
+                if not least <= rows <= most:
+                    point.pop("routing")
+                    point["refused"] = f"no bin of the reach table holds {rows} rows"
+            got.append(point)
+    return got
+
+
+def test_a_plan_places_a_rung_s_real_row_points_past_its_every_row_point_refused_at_the_table(
+    bench, tmp_path, monkeypatch  # noqa: F811
+):
+    # DP 4 with expert parallelism off: rung 4's every-row point routes the 16
+    # rows its MoE gathers, past the table's one bin of 1 to 8 rows, and
+    # refuses; the real rows its steps ran, 1, 5 and 8, each draw at the table
+    table = {"model": "sha256:0", "ep": 1, "drafts": 0, "measured": {}}
+    table["routings"] = [
+        {
+            "experts": 16,
+            "top_k": 2,
+            "decode": [{"rows": [1, 8], "live": 1.0, "uniform": 2.0, "steps": 9}],
+        }
+    ]
+    (tmp_path / "reach.json").write_text(text := json.dumps(table))
+    monkeypatch.setenv(ops.REACH, str(tmp_path / "reach.json"))
+    monkeypatch.setattr(ops, "graph", _routed_graph(4))
+    monkeypatch.setattr(ops, "_child", _table_bench)
+    parallel = SimpleNamespace(data_parallel_size=4)
+    config = SimpleNamespace(**vars(CONFIG), parallel_config=parallel)
+    store, root, key, run = bench
+    population = _steps(tmp_path / "plan", 4, ([1000, 3000], 5, 0), ([2000] * 3, 9, 2))
+    args = SimpleNamespace(plan=[population], store=root, llc_mib=256)
+    out = tmp_path / "out"
+    out.mkdir()
+
+    ops.plan(store, key, config, run, args, "compass measure ops --plan", out)
+
+    records = [json.loads(x) for x in (out / "plan.jsonl").read_text().splitlines()]
+    digest = "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    every = [r for r in records if r["op"] == FUSED and r["shape"] == "decode B=4"]
+    assert every and all(
+        "no bin" in r["refused"] and r["reach"] == digest for r in every
+    )
+    stated = {
+        (r["shape"], r["reach"], "token" in r)
+        for r in records
+        if r["op"] == FUSED and " R=" in r["shape"]
+    }
+    assert stated == {(f"decode B=4 R={n}", digest, True) for n in (1, 5, 8)}
 
 
 class _Asked(CostSource):

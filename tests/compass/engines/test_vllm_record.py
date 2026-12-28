@@ -457,7 +457,8 @@ def test_a_pass_that_schedules_nothing_times_no_part_of_the_loop(recording, star
     assert loop == pytest.approx(dict.fromkeys((1, 4, 5, 6), 3e-4))
 
 
-def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
+@pytest.mark.parametrize("comm", ["VLLM::EngineCor", "sglang::schedul"])
+def test_the_hosts_state_is_read_beside_the_scheduler(comm, monkeypatch, tmp_path):
     monkeypatch.setattr(serve_record, "PROC", tmp_path / "proc/self")
     monkeypatch.setattr(serve_record, "CPUS", tmp_path / "cpus")
 
@@ -488,7 +489,7 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
         write({f"{at}/cpufreq/scaling_cur_freq": "2900000\n", f"{at}/node1/x": ""})
         write({f"{at}/topology/thread_siblings_list": "1-2\n"})
         write({"proc/7/stat": f"7 (a) b) S {'0 ' * 35}1 0\n"})
-        write({"proc/7/comm": "VLLM::EngineCor\n"})
+        write({"proc/7/comm": f"{comm}\n"})
         rows(lambda told: "cpu" in told[-1])
         ran(50, 100, 200)
         told = rows(lambda told: told[-1]["busy"] == 0 < max(r["busy"] for r in told))

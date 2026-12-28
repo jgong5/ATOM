@@ -18,6 +18,12 @@ its result is ready when the clock reaches its end; until then the clock is the
 scheduler's. Without that schedule the clock is at the step's end when its
 launch returns.
 
+A run that prices by a fitted step law and host law charges the scheduler's own time
+too: a pass's ``E`` before its launch, the launch's ``W_launch``, and ``W_post`` once
+the step's result is read. A step then ends no earlier than its launch returns. A pass
+that launches nothing takes the ``E`` of an ``idle`` one, but on a server with nothing
+to do, which waits on its clock.
+
 A step's tokens are all one id that has text, each of logprob 0.0: a client takes a
 reply with no text for a failed one. The output SGLang detokenizes is not the
 model's, and only its length, which the scheduler and the client set, is simulated.
@@ -66,8 +72,9 @@ from compass.cost.memory.readings import ModelTerms, device_readings
 from compass.cost.registry import build_backend
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.sglang import project, walk
+from compass.engines.sglang import laws, project, walk
 from compass.engines.sglang.memory import free_bytes, rank_readings
+from compass.pricing.step import serve_laws
 
 logger = logging.getLogger("compass")
 
@@ -89,14 +96,19 @@ def _least(nbytes: int, distributed: bool, cpu_group) -> float:
 @dataclass
 class _End:
     """A step's end at `t` on `rt`, in place of the device event that SGLang waits
-    for before it reads the step's result."""
+    for before it reads the step's result. The first read takes the pass's `idle`
+    seconds before it, where the pass launched nothing, and its `post` after it."""
 
     rt: clock.LPRuntime
     t: float
+    post: float = 0.0
+    idle: float = 0.0
 
     def synchronize(self) -> None:
-        if self.t > self.rt.now:
-            self.rt.advance_to(self.t)
+        end = max(self.rt.now + self.idle, self.t) + self.post
+        self.post = self.idle = 0.0
+        if end > self.rt.now:
+            self.rt.advance_to(end)
 
 
 class Priced(GenerationBatchResult):
@@ -115,7 +127,9 @@ class Priced(GenerationBatchResult):
 class Worker(tp_worker.TpModelWorker):
     """A scheduler's worker, priced and charged on its DP rank's LP clock."""
 
+    host = None  # its runner's
     last = -math.inf  # the end of the last step launched
+    unread = None  # its `_End`
     token = 0  # the id of every sampled token
 
     def __init__(self, *args, **kwargs):
@@ -129,6 +143,17 @@ class Worker(tp_worker.TpModelWorker):
     def _init_model_runner(self):
         with mock.patch.object(model_runner, "ModelRunner", Runner):
             super()._init_model_runner()
+        self.host = self.model_runner.host
+
+    def idle_s(self) -> float:
+        """The host's seconds in a pass that launches nothing."""
+        return serve_laws.seconds(self.host, "idle", 0, 0)["E"] if self.host else 0.0
+
+    def hold(self) -> None:
+        """Charge a pass that neither launches nor reads, for it holds a prefill."""
+        if self.host:
+            rt = self.model_runner.rt
+            rt.advance_to(rt.now + self.idle_s())
 
     def get_pad_input_ids_func(self):
         return None  # no multimodal input is padded: the meta model has no data
@@ -168,11 +193,33 @@ class Worker(tp_worker.TpModelWorker):
             view = project.batch_view(batch, runner.graphs, runner.pads)
             # A step of no compiled size is eager.
             backend = runner.compiled.get(view.graph_rows, runner.backend)
-            seconds = backend.price(view).seconds
-            self.last = max(rt.now, self.last) + seconds
-            result.end = _End(rt, self.last)
+            cost = backend.price(view)
+            host = dict.fromkeys(serve_laws.SEGMENTS, 0.0)
+            if self.host:
+                kind = laws.step_kind(view.requests, view.graph_rows)
+                tokens = sum(r.query_tokens for r in view.requests)
+                host = serve_laws.seconds(self.host, kind, tokens, len(view.requests))
+                told = {
+                    t.provenance.source for t in cost.terms if t.provenance.extrapolated
+                }
+                if told:
+                    logger.info(
+                        "compass step extrapolated: %s", ", ".join(sorted(told))
+                    )
+            launched = rt.now + host["E"]
+            returned, self.last = serve_laws.charge(
+                launched, host["W_launch"], cost.seconds, self.last
+            )
+            if returned > rt.now:
+                rt.advance_to(returned)
+            result.end = _End(rt, self.last, host["W_post"])
             if not self.enable_overlap:
                 result.end.synchronize()
+                return result
+            # The pass that reads the step before launched this one.
+            if self.unread:
+                self.unread.idle = 0.0
+            self.unread, result.end.idle = result.end, self.idle_s()
         return result
 
 
@@ -231,6 +278,7 @@ class _NoKV(KVCache):
 class Runner(model_runner.ModelRunner):
     """SGLang's model runner with the model on the meta device and no pool memory."""
 
+    host = None  # the run file's host laws, where it prices by laws
     canary_manager = None
     prefill_aware_swa = False
 
@@ -247,6 +295,8 @@ class Runner(model_runner.ModelRunner):
                 f"{__name__}.Runner simulates a run: set {runfile.ENV} and start "
                 "the server with compass's general plugin installed"
             )
+        if serve_laws.STEP_LAW in self.run:
+            self.host = self.run["host"]["laws"]
         self.machine = MachineSpec.from_mapping(self.run["machine"])
         self.init_memory_saver_adapter()
         self.sampler = None

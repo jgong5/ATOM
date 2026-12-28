@@ -10,6 +10,7 @@ floor, once memory-bound and once compute-bound. The builds own their
 processes because the driverless declarations are process-global.
 """
 
+import dataclasses
 import functools
 import json
 import os
@@ -23,6 +24,7 @@ import pytest
 import torch
 from test_backend_step_roofline_v4 import BOUND, EP_OFF, LINK, _module, _price, view
 
+from atom.distributed.dcp_utils import mla_cache_dtype
 from compass.cost.spec import MachineSpec
 from compass.cost.work import (
     Work,
@@ -32,7 +34,7 @@ from compass.cost.work import (
     gemm,
     max_rank_load,
 )
-from compass.engines.atom.run.modules import _mla_paths
+from compass.engines.atom.run.modules import _mla_paths, _splits_rows
 from compass.engines.atom.runner.overrides import FactoriesOnMeta
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import Module, StepRooflineBackend
@@ -86,6 +88,10 @@ def test_a_prefill_step_up_projects_each_context_by_hand(spec):
 
     assert pairs == 34
     assert by_name["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
+    # A zero rope pad is sliced off: QK at 6.
+    kernel = Work({"bf16": pairs * 2 * (2 * 6 + 2 * 5)}, (7 + 13) * 2 * (6 + 5) * 2)
+    padded = _price([dataclasses.replace(attn, zero_rope=True)], view(*rows), spec)
+    assert padded["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
     assert by_name["roofline.mla_up"] == pytest.approx(
         _module(gemm(13, 22, 8, "fp8", "fp8"), spec)
     )
@@ -332,7 +338,7 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         ({**DCP, "mailbox": 8}, (1, 64, True), (4, 2)),  # eager: `a2a`
         ({**DCP, "mailbox": 8}, (1, 64, True, 8), (3, 2)),
         ({**DCP, "mailbox": 8}, (1, 64, True, 9), (4, 2)),
-        ({**DCP, "mailbox": 8, "passes": 1}, (1, 64, True), (3, 2)),  # not known
+        ({**DCP, "mailbox": 8, "passes": 1}, (1, 64, True), (4, 2)),
         ({}, (32, 32, False), (3, 1)),
         ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
         ({"act": "fp8"}, (512, 512, False), (4, 1)),
@@ -360,6 +366,12 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         ({**DCP, "sparse": (64, 0, 9, 999)}, (32, 96, False), (3, 2)),  # "kv"
         ({**DCP, "sparse": (64, 0, 0, 0)}, (32, 96, False), (3, 2)),  # "q"
         ({**DCP, "sparse": (64, 0, 0, 0)}, (8, 96, False), (4, 2)),  # packed
+        # Its split rows reduced.
+        (
+            {**DCP, "sparse": (64, 0, 0, 0), "splits_rows": True},
+            (32, 96, False),
+            (4, 2),
+        ),
         (
             {**DCP, "dims": (*MLA, 4, 4, 0), "sparse": (64, 0, 0, 0)},  # always packed
             (32, 96, False),
@@ -387,25 +399,80 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
         assert launched == pytest.approx(count * floor)
 
 
-@pytest.mark.parametrize("backend,rows", [("mailbox", 128), ("a2a", 0)])
+@pytest.mark.parametrize("drafter,passes", [({"passes": 3}, 2), ({"draft": 4}, 1)])
+@pytest.mark.parametrize(
+    "row,graph,replayed",
+    [((1, 64, True), None, 0), ((1, 64, True), 1, 1), ((64, 64, False), None, 1)],
+)
+def test_a_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
+    drafter, passes, row, graph, replayed
+):
+    # A serial drafter's first pass is never captured; its two later ones, and a
+    # block drafter's one, are after a captured decode or a prefill.
+    machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    step = BatchView((RequestShape(*row),), graph_rows=graph, produces_output=True)
+
+    def price(mailbox):
+        fields = {"fmt": "fp8", "mailbox": mailbox, **DCP, **drafter}
+        m = Module("attn", "mla_attention", **fields)
+        return StepRooflineBackend(machine, (m,)).price(step).seconds
+
+    saved = replayed * passes * machine.value("device.kernel_floor_s")
+    assert price(0) - price(8) == pytest.approx(saved)
+
+
+@pytest.mark.parametrize(
+    "backend,eager,rows",
+    [("mailbox", False, 128), ("mailbox", True, 0), ("a2a", False, 0)],
+)
 def test_an_mla_module_states_what_its_launches_are_counted_from(
-    monkeypatch, backend, rows
+    monkeypatch, backend, eager, rows
 ):
     config = SimpleNamespace(
         attn_prefill_chunk_size=16384,
         kv_cache_block_size=64,
         dcp_config=SimpleNamespace(comm_backend=backend),
+        enforce_eager=eager,
     )
     monkeypatch.setattr("atom.config.get_current_atom_config", lambda: config)
     # The meta build's own backend: it maps no peer memory, on any card.
     impl = SimpleNamespace(num_heads=16, v_head_dim=128, rope_is_zero_pad=True)
-    impl.dcp_world_size, impl.dcp_comm_backend = 8, "a2a"
+    impl.dcp_world_size, impl.dcp_comm_backend, impl.is_sparse_mla = 8, "a2a", True
+    impl.dcp_sparse_prefill_nonps = impl.dcp_sparse_prefill_persistent = False
     assert _mla_paths(impl) == {
         "chunk": 16384,
         "block": 64,
         "zero_rope": True,
         "mailbox": rows,
+        "splits_rows": True,
     }
+
+
+@pytest.mark.parametrize(
+    "dcp,cache,settled,splits",
+    [
+        (4, "fp8", "", True),  # no work plan: several KV splits
+        (4, "bf16", "", True),
+        (1, "fp8", "", False),
+        (4, "fp8", "nonps", False),  # the fp8 kernel, at one split
+        (4, "fp8", "persistent", True),
+        (4, "bf16", "persistent", False),
+        (4, "fp8", "persistent plan_native", False),
+    ],
+)
+def test_a_sparse_prefill_splits_rows_where_atom_reduces_them(
+    monkeypatch, dcp, cache, settled, splits
+):
+    # ATOM's module needs aiter, and aiter a driver.
+    mla = SimpleNamespace(
+        mla_cache_dtype=mla_cache_dtype,
+        sparse_prefill_rows_whole=lambda q, kv: q == kv == torch.bfloat16,
+    )
+    monkeypatch.setitem(sys.modules, "atom.model_ops.attention_mla", mla)
+    impl = SimpleNamespace(is_sparse_mla=True, dcp_world_size=dcp, kv_cache_dtype=cache)
+    for name in ("nonps", "persistent", "plan_native"):
+        setattr(impl, f"dcp_sparse_prefill_{name}", name in settled.split())
+    assert _splits_rows(impl) == splits
 
 
 #: A dense model whose second layer attends a sliding window.

@@ -253,7 +253,8 @@ decode rows in one. Its prefill vector is fitted on prefill and mixed steps
 together, its attention and matrix products given by `fit`'s `operators` option
 and the rest by the rows, its decode steps in two vectors by their row count
 (`decode_key`), their matrix products given too, and each vector on steps one side of
-`LONG_CONTEXT`. No step is
+`LONG_CONTEXT`. Under SGLang's `operators` the decode steps have one vector (`mixed_key`),
+its attention given too, on steps of any length. No step is
 dropped as an outlier, nor so called warm: where nearly every step has one row,
 those of more are the outliers. A decode vector states, under `fit.vif`, the variance
 inflation factor of each column solved for (`_vif`). It takes no other option and no
@@ -390,7 +391,6 @@ from compass.pricing.step.step_linear import (
     EAGER,  # noqa: F401  # read as step_linear_fit.EAGER, the eager rung's key
     EAGER_DECODE,
     EAGER_DUMMY,
-    EAGER_GIVEN,
     EAGER_KEY,
     EAGER_KIND,
     EAGER_PHASES,
@@ -421,6 +421,7 @@ from compass.pricing.step.step_linear import (
     kda_columns,
     key_parts,
     long_context,
+    mixed_key,
     moe_column,
     moe_tokens,
     padded,
@@ -1340,14 +1341,15 @@ def _features(
             else:
                 route = routed and _route(s)
                 route = route[int(draft)] if route else None
-                n = len(view.decode) if form == MIXED_FORM else None
-                key = decode_key(view.graph_rows, route, n)
+                key = decode_key(view.graph_rows, route)
                 counts = (1, sum_context(view.decode), view.graph_padding)
                 if form == MIXED_FORM:
                     # Without `operators`, as `_prefill_counts` has it.
-                    counts = (
-                        cols["operators"].decode_counts(view.decode) if cols else (1, n)
-                    )
+                    counts, key = (1, len(view.decode)), mixed_key(view)
+                    if cols:
+                        given = cols["operators"]
+                        counts = given.decode_counts(view.decode, view.graph_rows)
+                        key = mixed_key(view, given.kernels)
                 if cols and cols["row_padding"]:
                     counts += (row_padding(view.decode),)
                 if cols and cols.get("padded"):
@@ -4043,8 +4045,8 @@ def _mixed_sides(samples, options, draft: bool) -> dict[str, bool]:
     sides = {}
     for s in samples:
         if not s.cut:
-            name = _vector_of(s, {"form": MIXED_FORM})
-            side = long_context(s.view)
+            name = _vector_of(s, options)
+            side = long_context(s.view, _kernels(options))
             if sides.setdefault(name, side) != side:
                 raise ValueError(
                     f"the {name} vector's steps lie on both sides of {LONG_CONTEXT} "
@@ -4252,7 +4254,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     else:
         base = list(DECODE) + ["row_padding"] * cols["row_padding"] + pad
         if form == MIXED_FORM:
-            base = list(EAGER_DECODE)
+            base = list(MIXED if cols["operators"].kernels else EAGER_DECODE)
         solves += [(k, base) for k in rungs]
     for key, names in solves:
         steps = [
@@ -4267,6 +4269,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 else f"0 steps for {len(names)} coefficients"
             )
             continue
+        given = sum(f in GIVEN for f in names)
         if key is None:
             n = sum("@" not in c for c in names)
             per_rung = [c.split("@", 1) for c in names[n:]]
@@ -4294,7 +4297,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 lambda r: r[2],
                 phase=_phase(blend, names),
                 drops=form != MIXED_FORM,
-                given=len(GIVEN) if form == MIXED_FORM else 0,
+                given=given,
             )
         else:
             solved = _fit_steps(
@@ -4302,7 +4305,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 names,
                 lambda r: r[2],
                 drops=form != MIXED_FORM,
-                given=len(EAGER_GIVEN) if form == MIXED_FORM else 0,
+                given=given,
             )
         rowmod_k = figures = folds = None
         rowmod_vif = {} if gated else None
@@ -4405,7 +4408,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 vector["fit"]["moe_column"] = figures
             carried = [f for f in OPT_IN if f in features]
             carried += list(MOE_COLUMNS) * set(MOE_COLUMNS).issubset(features)
-            carried += EAGER_DECODE[1:5] * (form == MIXED_FORM and k != "prefill")
+            if form == MIXED_FORM and k != "prefill":
+                carried += names[1:-given]
             if carried:
                 vector["fit"]["vif"] = _vif(points, list(features), carried)
             if rowmod_k:
@@ -4956,9 +4960,15 @@ def _vector_of(s, law: dict) -> str:
     """The name `law`'s `sources` gives the vector that prices sample `s`'s step."""
     if s.view.prefill:
         return "prefill"
+    if law.get("form") == MIXED_FORM:
+        return f"decode {mixed_key(s.view, _kernels(law))}"
     route = _route(s) if ROUTING in law else None
-    rows = len(s.view.decode) if law.get("form") == MIXED_FORM else None
-    return f"decode {decode_key(s.view.graph_rows, route and route[0], rows)}"
+    return f"decode {decode_key(s.view.graph_rows, route and route[0])}"
+
+
+def _kernels(law: Mapping):
+    """The attention kernels the `operators` of a law, or of a fit's options, name."""
+    return (law.get("operators") or {}).get("attention_kernels")
 
 
 def _route(s):
@@ -5150,12 +5160,18 @@ def filled_warning(law: dict) -> str | None:
 
 
 def mark_held_out(
-    law: dict, report: dict, samples, options=None, seed: int = 0, draft=False
+    law: dict,
+    report: dict,
+    samples,
+    options=None,
+    seed: int = 0,
+    draft=False,
+    figures=True,
 ):
     """Write the held-out errors: under each of `law`'s vectors, as `held_out`,
     the hull of the rank rows `_held_out` priced its steps by, their errors per
-    band; under `report`'s `held_out`, each run's errors per band; and, unless
-    `draft`, under both's `figures`, `fold_figures`' on the same folds. A draft
+    band; under `report`'s `held_out`, each run's errors per band; and, with
+    `figures` and no `draft`, under both's `figures`, `fold_figures`' on the same folds. A draft
     law fitted on an EAGLE3 drafter's passes (`_mark_passes`), or above `dp` 1
     (`_mark_dp_passes`), its vectors alike, on the steps each is fitted on,
     their bands named `draft`; `draft` says `law` is a draft law."""
@@ -5167,7 +5183,7 @@ def mark_held_out(
         for r in _held_out(samples, options, seed, law, draft, folds)
         if not math.isnan(r[4])
     ]
-    if not draft:
+    if figures and not draft:
         law["figures"] = report["figures"] = fold_figures(folds)
     for run in dict.fromkeys(r[0] for r in rows):
         report["held_out"][run] = _bands([r for r in rows if r[0] == run])
