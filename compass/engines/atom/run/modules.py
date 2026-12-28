@@ -821,6 +821,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     from atom.utils import resolve_obj_by_qualname
     from compass.engines.atom.capture import driverless
     from compass.engines.atom.capture.forward import _config
+    from compass.engines.atom.drive import runfile
     from compass.engines.atom.run.step_grid import pin_quantization
     from compass.engines.atom.runner.overrides import (
         FactoriesOnMeta,
@@ -857,6 +858,8 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
         tree = model_class(config)
         process_weights_after_loading(tree)
     pin_quantization(config)
+    # `_config` forces it on, for the capture; the walk reads the server's own.
+    config.enforce_eager = runfile._engine_args(atom_args).enforce_eager
     return config, tree
 
 
@@ -1895,18 +1898,33 @@ def _dcp(impl) -> int:
 
 def _mla_paths(impl) -> dict:
     """The fields an MLA module's launches are counted from; `mailbox` by the
-    config, not the impl: a meta build maps no peer memory."""
+    config, not the impl: a meta build maps no peer memory. 0 with graphs off."""
     from atom.config import get_current_atom_config
     from atom.model_ops.dcp_ops import _MAILBOX_MAX_ELEMS
 
     config, row = get_current_atom_config(), impl.num_heads * impl.v_head_dim
-    peers = config.dcp_config.comm_backend == "mailbox"
+    peers = config.dcp_config.comm_backend == "mailbox" and not config.enforce_eager
     return {
         "chunk": config.attn_prefill_chunk_size,
         "block": config.kv_cache_block_size,
         "zero_rope": impl.rope_is_zero_pad,
         "mailbox": peers * _MAILBOX_MAX_ELEMS // (_dcp(impl) * row),
+        "splits_rows": _splits_rows(impl),
     }
+
+
+def _splits_rows(impl) -> bool:
+    """Whether an MLA impl's "q" sparse prefill splits rows, which a reduce
+    then joins, as `MLAAttention._forward_prefill_mla` runs it."""
+    if _dcp(impl) == 1 or not impl.is_sparse_mla or impl.dcp_sparse_prefill_nonps:
+        return False
+    if not impl.dcp_sparse_prefill_persistent:
+        return True
+    from atom.model_ops import attention_mla as mla
+
+    dtype = mla.mla_cache_dtype(impl.kv_cache_dtype)
+    whole = mla.sparse_prefill_rows_whole(dtype, dtype)
+    return not (whole or impl.dcp_sparse_prefill_plan_native)
 
 
 def _qrep_width(impl) -> int:

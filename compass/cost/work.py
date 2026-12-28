@@ -346,7 +346,8 @@ class Module:
     `mla_attention` reads them too; `kv_out` the format that chunked gather
     writes the cached K and V in, for both; `block` the KV cache's block;
     `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
-    the rows up to which its replayed decode merges in one kernel; `passes` a
+    the rows up to which its replayed decode merges in one kernel;
+    `splits_rows` that a reduce joins its "q" prefill's partials; `passes` a
     serial drafter's passes, one a draft token, 1 for one of its modules that
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
@@ -401,6 +402,7 @@ class Module:
     block: int = 1
     zero_rope: bool = False
     mailbox: int = 0
+    splits_rows: bool = False
     passes: int = 0
     gathers: bool = False
     head: bool = False
@@ -700,7 +702,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
         work += _latent(m, rows, m.dims[7], dcp)
         return work + _dcp_merge(q, heads, dcp, v, packed=not past or q <= past)
     if rows:
-        width, new, held = nope + rope + v, sum_tokens(rows), sum_context(rows)
+        width = nope + rope * (not m.zero_rope) + v  # ATOM slices the pad off
+        new, held = sum_tokens(rows), sum_context(rows)
         moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
         if m.act != ACT:
             moved = _fp8_bytes(m, new, held, _chunked(m, rows, dcp))
@@ -716,14 +719,14 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
 def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
     """The fewest kernels ATOM launches a step for MLA's attention, past the first."""
     split, rows = m.ranks > 1, view.prefill
-    # DCP's all-to-all merge takes two; a drafter's view does not say it is eager.
-    eager = view.graph_rows is None and not (m.draft or m.passes)
-    merge = 1 + (eager or tokens - sum_tokens(rows) > m.mailbox)
+    # DCP's all-to-all merge, an eager step's, takes two.
+    merge = 1 + (view.graph_rows is None or tokens - sum_tokens(rows) > m.mailbox)
     launches = (2 + split * merge if view.decode else 0) - 1  # reduce, DCP merge
     if _sparse_prefill(rows, m.sparse[0] if m.sparse else 0):
         if split and not _kv_transport(m, rows):
-            # Attention, its empty rows' mask, and the merge's one or packed two.
-            return launches + 3 + (not m.dims[8] or sum_tokens(rows) <= m.dims[8])
+            # Attention, split rows' reduce, empty rows' mask, merge (packed in two).
+            packed = not m.dims[8] or sum_tokens(rows) <= m.dims[8]
+            return launches + 3 + m.splits_rows + packed
         return launches + 1 + (m.fmt != ACT) + split  # a bf16 row needs no reduce
     if not rows:
         return launches
