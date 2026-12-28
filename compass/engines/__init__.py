@@ -7,10 +7,13 @@ the walk and the check of the environment that vLLM's and SGLang's share."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
+import inspect
 import os
 import re
+import textwrap
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -77,8 +80,12 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     return rt
 
 
-#: What starts the names of the variables HIP and HSA read.
-FAMILIES = "HIP|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+#: What starts the names of the HIP and HSA variables a start is checked for; two are
+#: whole names.
+FAMILIES = (
+    "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+    "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)"
+)
 #: What both engines' own starts set of them.
 HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
 #: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
@@ -148,6 +155,9 @@ GATES = {
     "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
 }
 
+#: The update of an SGLang stage that adds the residual after the norm.
+POST_NORM_ADD = "sglang.srt.layers.layer_boundary.residual.post_norm.PostNormAdd"
+
 
 @dataclass(frozen=True)
 class LayerTypes:
@@ -165,6 +175,7 @@ class LayerTypes:
     silent: tuple[str, ...]
     row_ranks: Callable[[object], int]
     refused: tuple[str, ...] = ()  # containers whose work no kind prices
+    fuses: bool = False  # a compiled step fuses `_arithmetic` into its norms
 
 
 def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
@@ -172,12 +183,12 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     roofline prices, in visiting order.
 
     It matches `types` by the qualified names of the classes and their bases,
-    a model's own only in `QK_NORMS` and `GATES`, importing no engine: a dense decoder's
-    embedding, linears, norms, rotary embedding, attention, gated activation
-    and LM head. ``attention(layer)`` reads an attention layer's head counts
-    and head size, its KV cache's torch dtype and, where it is not `attention`,
-    its `Module` kind, or None where it runs what no kind prices. A container
-    descends; a leaf of a class it does not match, or a container that holds beside a
+    a model's own only in `QK_NORMS`, `GATES` and `POST_NORM_ADD`, importing no engine:
+    a dense decoder's embedding, linears, norms, rotary embedding, attention, gated
+    activation, LM head and its layers' own `_arithmetic`. ``attention(layer)`` reads
+    an attention layer's head counts and head size, its KV cache's torch dtype and,
+    where it is not `attention`, its `Module` kind, or None where it runs what no kind
+    prices. A container descends; a leaf of a class it does not match, or a container that holds beside a
     linear a parameter of its own or a list of attentions, is one ``unclassified``
     `Module` a class name, which the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
@@ -188,14 +199,15 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
 
     def visit(module, name, parent):
         m = _classify(module, name, parent, types, attention)
+        if m is DESCEND:
+            for child, sub in module.named_children():
+                visit(sub, f"{name}.{child}" if name else child, module)
+            m = _arithmetic(module, name, types)
         if isinstance(m, (Module, list)):
             layer = LAYER.search(name)
             layer = int(layer.group(1)) if layer else -1
             launches = m if isinstance(m, list) else [m]
             found.extend(dataclasses.replace(n, layer=layer) for n in launches)
-        elif m is DESCEND:
-            for child, sub in module.named_children():
-                visit(sub, f"{name}.{child}" if name else child, module)
         elif m is not NOTHING and (cls := type(module).__name__) not in seen:
             seen.add(cls)
             why = m or ""
@@ -203,6 +215,32 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
 
     visit(tree, "", None)
     return found
+
+
+def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
+    """The `launch`es of the additions and scalings a decoder layer runs over its hidden
+    states outside its modules: those its own `forward` writes outside an `if`, and SGLang's
+    stages declare. A norm that takes the residual adds it in its own kernel."""
+    from compass.cost.work import Module
+
+    grandchildren = (a for c in layer.children() for a in c.children())
+    if not any(_is(a, types.attention) for a in grandchildren):
+        return []
+    forward = ast.parse(textwrap.dedent(inspect.getsource(type(layer).forward)))
+    always = [s for s in forward.body[0].body if not isinstance(s, ast.If)]
+    ops = [type(getattr(n, "op", None)) for s in always for n in ast.walk(s)]
+    stages = (getattr(s, "declaration", None) for s in vars(layer).values())
+    updates = [_is(getattr(s, "update", None), POST_NORM_ADD) for s in stages]
+    adds, scales = ops.count(ast.Add) + sum(updates), ops.count(ast.Mult)
+    # The whole model's at any TP, as the hidden states are.
+    wide = next(
+        (c.weight.shape[0] for c in layer.children() if _is(c, *types.norms)), 0
+    )
+    add = Module(f"{name}.add", "launch", (2 * wide, wide), eager=types.fuses)
+    # Inductor fuses a scaling into the addition it feeds.
+    fused = types.fuses or adds > 0
+    scale = Module(f"{name}.scale", "launch", (wide, wide), eager=fused)
+    return [scale] * scales + [add] * adds
 
 
 def _is(module, *names: str) -> bool:

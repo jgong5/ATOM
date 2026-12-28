@@ -76,7 +76,8 @@ every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
 KV, and replays as the target's modules do, or on the last `most` rows of each
-request where it has a `most`. On a step that samples, a decode
+request, and of its rows before each checkpoint the forward writes, where it has
+a `most`. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
 
@@ -601,16 +602,16 @@ class StepRooflineBackend(CostBackend):
         """The batch `m` runs on in this step and its tokens, or None if it
         runs on none: a drafter's block, this rank's share of a split
         prefill's tokens, a replayed prefill's finishing rows, or the step's
-        own, each request's cut to `m.most`."""
-        if m.most and any(r.query_tokens > m.most for r in view.requests):
-            # shortcut: a checkpoint image taken inside the forward adds its own
-            # window's rows, left out of this lower bound; count them once a view
-            # says where images are taken.
-            rows = tuple(
-                dataclasses.replace(r, query_tokens=min(r.query_tokens, m.most))
-                for r in view.requests
-            )
-            view, tokens = dataclasses.replace(view, requests=rows), sum_tokens(rows)
+        own, or with an `m.most` the last of each request's and of those before
+        each checkpoint it writes, which `pick_rows` alone skips where that is all."""
+        if m.most:
+            ends = [r.query_tokens for r in view.requests] + [*view.checkpoint_offsets]
+            if len(ends) > len(view.requests) or max(ends) > m.most:
+                kept = [min(n, m.most) for n in ends]
+                rows = tuple(RequestShape(n, n, False) for n in kept)
+                return BatchView(rows), sum(kept)
+            if m.kind == "pick_rows":
+                return None
         if m.pcp > 1 and view.prefill:
             # The step's tokens padded to a multiple of the group, dealt round
             # robin.

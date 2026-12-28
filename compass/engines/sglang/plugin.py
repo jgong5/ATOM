@@ -37,6 +37,7 @@ import os
 import threading
 import traceback
 from socket import setdefaulttimeout
+from unittest import mock
 
 import compass.engines
 from compass.core import hooks, runfile, time_shim
@@ -135,6 +136,11 @@ def _install() -> None:
     around(
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
         _verify_quantization,
+    )
+    around(
+        "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
+        ".CompressedTensorsConfig._check_scheme_supported",
+        _check_scheme,
     )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
@@ -302,6 +308,14 @@ def _verify_quantization(orig, config) -> None:
     if gfx95:
         quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
     orig(config)
+
+
+def _check_scheme(orig, config, *args, **kwargs) -> bool:
+    """SGLang's check of a compressed-tensors scheme, which asks torch itself for the
+    card's capability, answered by the run's machine."""
+    capability = _machine().value("device.capability")
+    with mock.patch("torch.cuda.get_device_capability", lambda: capability):
+        return orig(config, *args, **kwargs)
 
 
 def _publish(run: dict):
