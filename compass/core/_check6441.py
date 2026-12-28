@@ -312,13 +312,13 @@ class Check:
             return
         self.c[kind]["passed"] += len(w["polls"])
         diff = []
+        got, now = w["pre"]
         if w["s0"] is not None:
             self.c[kind]["deep"] = self.c[kind].get("deep", 0) + 1
-            now = self._snap()
             for root in sorted(w["s0"].keys() | now.keys()):
                 if w["s0"].get(root) != now.get(root):
                     _diff(w["s0"].get(root), now.get(root), root, diff)
-        want, got = self._replay(w["shadow"], w["polls"]), self._replayed()
+        want = self._replay(w["shadow"], w["polls"])
         for (o, k), a, b in zip(self._fields(), want, got):
             if a != b:
                 _diff(a, b, f"replayed:{type(o).__name__}.{k}", diff)
@@ -344,6 +344,10 @@ class Check:
                 )
                 self.c[w["kind"]]["broken"] += 1
                 self.win = w = None
+        if w is not None:
+            # The state after the window's passes so far, before this wait:
+            # where the jump's own wait would stand, whatever this one releases.
+            w["pre"] = (self._replayed(), self._snap() if w["s0"] is not None else None)
         if w is None and rt.dry_from == rt.calls:
             c0 = time.thread_time()
             until = min(u(rt.now) for u, _ in rt.quiet)
