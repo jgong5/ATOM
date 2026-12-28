@@ -157,7 +157,7 @@
    "expr": "self._socks[key].send(message, at=a)",
    "shape": "p2p",
    "peer": "deployment",
-   "why": "the decode engine's KV write request to the prefill engine of another deployment, sent on the decode step loop once the forward after the request's blocks were allocated has returned, arriving when that forward's device work is done, or its notice that none will come, sent when the request finishes before one",
+   "why": "the decode engine's KV write request to the prefill engine of another deployment, sent on the decode step loop once the forward after the request's blocks were allocated has returned, arriving when that forward's device work is done, or under COMPASS_KV_WRITE_TASKS once the next one has for the ranks that ask a step late, or its notice that none will come, sent when the request finishes before one",
    "mechanism": "K4",
    "mechanism_why": "the decode end of the kv_write_req channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
   },
@@ -282,14 +282,14 @@
    "mechanism_why": "the engine end of engine->fabric:kv#dpN: the step loop, the clock owner, stamps it as it sends it, at the write's arrival"
   },
   {
-   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._post::self._socks[peer, rank].send(pickle.dumps(said), at=a)::p2p#0",
+   "id": "compass/engines/atom/kv/connector.py::SimulatedKVConnectorScheduler._ask::self._socks[peer, rank].send(pickle.dumps(said), at=a)::p2p#0",
    "file": "compass/engines/atom/kv/connector.py",
-   "symbol": "SimulatedKVConnectorScheduler._post",
+   "symbol": "SimulatedKVConnectorScheduler._ask",
    "call": "self._socks[peer, rank].send",
    "expr": "self._socks[peer, rank].send(pickle.dumps(said), at=a)",
    "shape": "p2p",
    "peer": "deployment",
-   "why": "under kv_serve the decode engine posts the same KV write request to each later stage of the prefill deployment that served the request, as Mooncake's consumer posts it to every stage, on the decode step loop once the forward after the request's blocks were allocated has returned",
+   "why": "under kv_serve the decode engine posts the same KV write request to each later stage of the prefill deployment that served the request, as Mooncake's consumer posts it to every stage, on the decode step loop once the forward after the request's blocks were allocated has returned, or under COMPASS_KV_WRITE_TASKS the next one for the ranks that ask a step late",
    "mechanism": "K4",
    "mechanism_why": "the decode end of a later stage's kv_write_req channel: the wrapped socket stamps the send with the arrival it is given, never before the LP's time plus the lookahead, and the step loop that makes it is the clock owner"
   },
