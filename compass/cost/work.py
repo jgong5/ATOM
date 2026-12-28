@@ -384,7 +384,8 @@ class Module:
     does so on, the narrowest first (`mono_plan.k3_kernels`), "" where Mono's kernels do
     not import; `parts` holds the modules one such kernel runs.
     `eager` is one a compiled step fuses into another module's kernel.
-    `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
+    `launches` adds V4.1's rotation of its replayed last layer's query, and
+    an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each

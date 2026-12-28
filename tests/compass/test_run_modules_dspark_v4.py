@@ -239,6 +239,9 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
 def test_a_bf16_stage_passes_its_kv_through_fp8_once_a_pass(built):
     """`_fake_fp8_e4m3_inplace`, eager: a launch an operator, on the 448 values of a
     KV row that do not rotate, and a scale a block of 64 of them."""
+    # A compiled step runs them eagerly too, none fused into another kernel.
+    faked = [m for m in built["bf16"] if ".fake_fp8." in m.name]
+    assert len(faked) == 2 * 3 * 13 and not any(m.eager for m in faked)
     kv, scale = 448 * 2, 7 * 2  # bytes in bf16; fp8 takes half
     copies = [kv + kv] * 3 + [kv + scale]  # abs, clamp, copy_; amax
     scales = [scale + scale] * 5  # clamp_min, div, log2, ceil, exp2

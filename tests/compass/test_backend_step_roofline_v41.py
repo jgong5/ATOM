@@ -388,6 +388,7 @@ steps = {
     "verify-16": BatchView((verify,) * 16, produces_output=True),
     "prefill": BatchView((RequestShape(4096, 4096, False),), produces_output=True),
     "middle": BatchView((RequestShape(4096, 4096, False),), produces_output=False),
+    "cached": BatchView((RequestShape(4096, 8192, False),), produces_output=True),
 }
 priced = {}
 for name, step in steps.items():
@@ -405,14 +406,20 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
-rotary = {}
-for case, pool, fused in [("bf16", "bf16", 0), ("fp4", "fp4", 0), ("fp8", "fp8", 0),
-                          ("fused", "fp8", 1)]:  # as gfx950 fuses an fp8 pool's
-    config.kv_cache_dtype = pool
+rotary, rotations = {}, {}
+for case, pool, fused, draft_kv in [
+    ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
+    ("fp4", "fp4", 0, "bf16"), ("fp4-fused", "fp4", 1, "bf16"),
+    ("fp8", "fp8", 0, "bf16"), ("fp8-fused", "fp8", 1, "bf16"),
+    ("fp8-draft", "fp8", 0, "fp8")]:  # gfx950 sets `fused_attn` at every pool
+    config.kv_cache_dtype, config.dspark.draft_kv_dtype = pool, draft_kv
     for m in tree.modules():
         if hasattr(m, "fused_attn"):
             m.fused_attn = bool(fused)
-    prices = StepRooflineBackend(spec, walk(tree, draft))
+    mods = walk(tree, draft)
+    prices = StepRooflineBackend(spec, mods)
+    rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
+                       for m in mods if m.kind == "rotary"]
     rotary[case] = {}
     for name, step in steps.items():
         cost = prices.price(step)
@@ -422,7 +429,8 @@ config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits,
-                  "writes": writes, "normed": normed, "rotary": rotary}))
+                  "writes": writes, "normed": normed, "rotary": rotary,
+                  "rotations": rotations}))
 """
 
 
@@ -584,57 +592,62 @@ KV_BF16, KV_FP8 = 512 * 4, 512 * 3
 
 
 @pytest.mark.parametrize(
-    "case, target, block, tail",
+    "case, pool, query, block",
     [
-        ("bf16", Q_BF16 + KV_BF16, Q_BF16 + KV_BF16, 3 * KV_BF16),
-        ("fp4", Q_BF16 + KV_FP8, Q_FP8 + KV_FP8, 3 * KV_FP8),
-        ("fp8", Q_FP8 + KV_FP8, Q_FP8 + KV_FP8, 3 * KV_FP8),
-        ("fused", 0, Q_FP8 + KV_FP8, 3 * KV_FP8),  # in the norms' launch
+        ("bf16", "bf16", Q_BF16, Q_BF16),
+        ("bf16-fused", "bf16", Q_BF16, Q_BF16),
+        ("fp4", "fp4", Q_BF16, Q_BF16),
+        ("fp4-fused", "fp4", Q_BF16, Q_BF16),
+        ("fp8", "fp8", Q_FP8, Q_BF16),
+        ("fp8-fused", "fp8", 0, Q_BF16),  # in the norms' launch
+        ("fp8-draft", "fp8", Q_FP8, Q_FP8),  # `draft_kv_dtype` of fp8
     ],
 )
 def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
-    built, case, target, block, tail
+    built, case, pool, query, block
 ):
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     priced = built[1]["rotary"][case]
+    # The KV row's elements read, then those written in fp8. Beside an fp4 pool a
+    # bf16 Q's prefill attends a bf16 copy of the row its window stores in fp8.
+    row = 1 if pool == "bf16" else 2
+    copy = 512 * 2 if pool == "fp4" else 0
+    writes = [query, query + copy]
+    target = [[0, n, [512] * row, writes, []] for n in [0] * 20 + [128] * 19]
+    last = [0, 128, [512] * row, [query, copy], [0, 1, 1]]
+    drafter = [[5, 0, [512] * (2 if block == Q_FP8 else 1), [block, block], []]] * 3
+    tail = [CONTEXT, 128, [3 * 512] * row, [0, 0], []]
+    found = [*drafter, tail] + [*target, last] * bool(query)
+    assert sorted(built[1]["rotations"][case]) == sorted(found)
 
-    def launch(tokens, row, more=0):
-        return _module(Work({}, tokens * row, launches=more), spec)
+    def launch(tokens, width, more=0):
+        return _module(Work({}, tokens * width, launches=more), spec)
 
-    # A decode, 16 requests of 6 tokens and a block of 5 each: the target's 40
-    # layers, the drafter's pass over their rows, and its three stages. The
-    # target's launch writes its window: none is apart.
-    decode = {
-        "roofline.rotary": target and 40 * launch(16 * 6, target),
-        "draft_kv roofline.rotary": launch(16 * 6, tail),
-        "draft roofline.rotary": 3 * launch(16 * 5, block),
-    }
-    found = {n: s for n, s in priced["verify-16"].items() if n.endswith("rotary")}
-    assert found == pytest.approx({n: s for n, s in decode.items() if s})
+    # A decode of 16 requests of 6 tokens: a launch in each of the target's 40
+    # layers, which writes its window: none is apart.
+    kv = KV_BF16 if pool == "bf16" else KV_FP8
+    decode = query and 40 * launch(16 * 6, query + kv)
+    assert priced["verify-16"].get("roofline.rotary", 0) == pytest.approx(decode)
     assert "roofline.window_write" not in priced["verify-16"]
-    # A prefill of 4096 replays its decoder on 128 rows, where the last layer
-    # rotates its one query apart from the KV rows it stores.
-    kv = KV_BF16 if case == "bf16" else KV_FP8
-    layers = 20 * launch(4096, target) + 19 * launch(128, target) + launch(128, kv, 1)
-    if target:
-        assert priced["prefill"]["roofline.rotary"] == pytest.approx(layers)
-        assert priced["middle"]["roofline.rotary"] == pytest.approx(
-            20 * launch(4096, target)
-        )
-    else:
-        assert "roofline.rotary" not in priced["prefill"]
-    assert priced["prefill"]["draft_kv roofline.rotary"] == pytest.approx(
-        launch(128, tail)
-    )
+    # A prefill of 4096, over a cached prefix or none, replays its decoder on 128
+    # rows, where the last layer rotates its one query apart from the KV it stores.
+    encoder = query and 20 * launch(4096, query + copy + kv)
+    decoder = query and 19 * launch(128, query + copy + kv) + launch(128, copy + kv, 1)
+    for step, seconds in {
+        "prefill": encoder + decoder,
+        "cached": encoder + decoder,
+        "middle": encoder,
+    }.items():
+        assert priced[step].get("roofline.rotary", 0) == pytest.approx(seconds)
 
 
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
 #: V4.1-Flash as its recipe serves it at DP4 on MI355X (`--enable-dp-attention
 #: -tp 4 --enable-expert-parallel`: four ranks, each at TP 1, EP4), built on
 #: gfx950's meta device, its walk's LM heads as JSON, under ATOM's default
-#: `ATOM_DP_LM_HEAD_MODE`.
+#: `ATOM_DP_LM_HEAD_MODE`, and its first layer's attention over an fp4 pool.
 DEP4 = """
-import json, sys
+import json, os, sys
 root = sys.argv[1]
 from compass.engines.atom.run.modules import _build
 args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8",
@@ -642,21 +655,24 @@ args = ["--kv_cache_dtype", "bf16", "--index-cache-dtype", "fp8",
 config, tree = _build(root + "/model", 4, args, "gfx950", root)
 from compass.engines.atom.run.modules import walk
 heads = [[m.name, m.dims, m.fmt, m.ranks] for m in walk(tree) if m.kind == "lm_head"]
-print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads}))
+config.kv_cache_dtype, a8w4 = "fp4", {}
+for mode in "auto", "off":
+    os.environ["ATOM_DSV41_A8W4_ATTN"] = mode
+    a8w4[mode] = [[m.act, m.dims, m.write] for m in walk(tree)
+                  if m.kind in ("rotary", "sparse_attention") and m.layer == 0]
+print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads,
+                  "a8w4": a8w4}))
 """
 
 
-def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(tmp_path):
-    """A named result: V4.1-Flash at DP4 TP1 on MI355X, 64 requests a rank
-    decoding in a rung-64 graph. Before, its LM head was one GEMM of the
-    whole vocabulary on the rank's 64 rows, no collective; ATOM gathers the
-    group's 256 rows, multiplies them by a quarter of the vocabulary and
-    sends each rank the logits of its rows (`_dp_sharded_logits`, all2all)."""
-    (tmp_path / "model").mkdir()
-    (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+@pytest.fixture(scope="module")
+def dep4(tmp_path_factory):
+    root = tmp_path_factory.mktemp("dep4")
+    (root / "model").mkdir()
+    (root / "model" / "config.json").write_bytes(CONFIG.read_bytes())
     env = {k: v for k, v in os.environ.items() if k != "ATOM_DP_LM_HEAD_MODE"}
     done = subprocess.run(
-        [sys.executable, "-c", DEP4, str(tmp_path)],
+        [sys.executable, "-c", DEP4, str(root)],
         capture_output=True,
         text=True,
         check=False,
@@ -665,11 +681,32 @@ def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(tmp_path):
         env={**env, "PYTHONPATH": str(TREE)},
     )
     assert done.returncode == 0, done.stderr[-4000:]
-    built = json.loads(done.stdout.splitlines()[-1])
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_v41_layer_over_an_fp4_pool_takes_atoms_choice_of_q(dep4):
+    # MI355X runs A8W4, an MXFP8 Q, unless it is switched off; then a bf16 Q, whose
+    # prefill attends a bf16 copy of the KV row. At TP 1 a rank holds all 64 heads.
+    attention = [64, 512, 128, 0, 0, 0, 0]
+    for mode, act, write in (
+        ("auto", "fp8", [4 * Q_FP8] * 2),
+        ("off", "bf16", [4 * Q_BF16, 4 * Q_BF16 + 512 * 2]),
+    ):
+        rotation = ["bf16", [512, 512], write]
+        assert dep4["a8w4"][mode] == [rotation, [act, attention, [0, 0]]]
+
+
+def test_a_v41_flash_dep4_decode_shards_its_lm_head_over_the_group(dep4):
+    """A named result: V4.1-Flash at DP4 TP1 on MI355X, 64 requests a rank
+    decoding in a rung-64 graph. Before, its LM head was one GEMM of the
+    whole vocabulary on the rank's 64 rows, no collective; ATOM gathers the
+    group's 256 rows, multiplies them by a quarter of the vocabulary and
+    sends each rank the logits of its rows (`_dp_sharded_logits`, all2all)."""
     text = json.loads(CONFIG.read_text())["text_config"]
     vocab, d = text["vocab_size"], text["hidden_size"]
     shard = vocab // 4
-    assert built == {"dp": 4, "heads": [["head", [vocab, d, 4, shard], "bf16", 1]]}
+    assert dep4["dp"] == 4
+    assert dep4["heads"] == [["head", [vocab, d, 4, shard], "bf16", 1]]
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     head = Module("head", "lm_head", (vocab, d, 4, shard))
     before = Module("head", "lm_head", (vocab, d))

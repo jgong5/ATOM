@@ -396,7 +396,7 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
-from compass.engines.atom.run.mono_plan import k3_kernels
+from compass.engines.atom.run.mono_plan import _draft_kv_fp8, k3_kernels
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -610,7 +610,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
                 rows = replay[2]
             if rows and p.kind == "rotary" and layer == replay[1]:
                 # Its queries, not its KV's rows, rotate in a launch of their own.
-                p = dataclasses.replace(p, write=(p.write[0], 0), launches=(0, 1, 1))
+                write = (p.write[0], p.write[1] - p.write[0])
+                p = dataclasses.replace(p, write=write, launches=(0, 1, 1))
             most = ring if p.draft == CONTEXT else 0
             found.append(dataclasses.replace(p, replay=rows, most=most))
         if then is DESCEND:
@@ -1081,20 +1082,11 @@ def _v4_fake_fp8(attn, name) -> tuple[Module, ...]:
     fp8 and back (`_fake_fp8_e4m3_inplace`), a launch each: a scale a block of 64."""
     kv = attn.head_dim - attn.rope_head_dim
     fp8, scale = kv // 2, kv // 64  # in bf16 elements
-    launches = {
-        "abs": (kv, kv),
-        "amax": (kv, scale),
-        **dict.fromkeys(("clamp_min", "div", "log2", "ceil", "exp2"), (scale, scale)),
-        "scale": (kv + scale, kv),
-        "clamp": (kv, kv),
-        "to_fp8": (kv, fp8),
-        "to_bf16": (fp8, kv),
-        "mul": (kv + scale, kv),
-        "copy": (kv, kv),
-    }
-    return tuple(
-        Module(f"{name}.fake_fp8.{k}", "hc_mix", d) for k, d in launches.items()
-    )
+    row, back = (kv, kv), (kv + scale, kv)
+    # abs, amax, the scale's own five, div, clamp, to fp8, to bf16, mul, copy_.
+    ops = (row, (kv, scale), *[(scale, scale)] * 5, back, row)
+    ops += ((kv, fp8), (fp8, kv), back, row)
+    return tuple(Module(f"{name}.fake_fp8.{i}", "hc_mix", d) for i, d in enumerate(ops))
 
 
 def _v4_stage(attn, name, most: int):
@@ -1762,9 +1754,8 @@ def _v41_write(name, stages: int = 0) -> Module:
     row = hf.head_dim * 2 if bf16 else hf.head_dim + hf.head_dim // 32
     slots = hf.sliding_window + (spec and spec.num_speculative_tokens or 0)
     dims, write = (row * (stages or 1), slots), (0 if stages else row, 0)
-    return Module(
-        f"{name}.window_write", "window_write", dims, write=write, kernels=stages or 1
-    )
+    n = stages or 1
+    return Module(f"{name}.window_write", "window_write", dims, write=write, kernels=n)
 
 
 def _csa2(module, name):
@@ -1777,7 +1768,8 @@ def _csa2(module, name):
     bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
     the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
     out of this lower bound. Over an fp8 pool the attention's Q is MXFP8
-    (`cache.query_fp8`), else bf16. None under a KV cache of another
+    (`cache.query_fp8`), at fp4 too where ATOM runs A8W4, else bf16; a draft's Q
+    and KV are at `draft_kv_dtype`. None under a KV cache of another
     format."""
     from atom.config import get_current_atom_config
 
@@ -1791,13 +1783,19 @@ def _csa2(module, name):
     dims = (module.heads, module.head_dim, hf.sliding_window)
     drafts = _is(module, DRAFT_ATTENTION)
     window = "bf16" if pool == "bf16" else "fp8"
-    act = window if drafts else "fp8" if pool == "fp8" else "bf16"
+    if drafts:
+        act = kept = "fp8" if _draft_kv_fp8(config) else "bf16"
+    else:  # at an fp4 pool ATOM asks its attention's backend, on this card
+        query = NS(device=torch.device("cuda"), shape=torch.Size((1, *dims[:2])))
+        a8w4 = module._use_a8w4_attention(query, NS(packed=pool == "fp4"))
+        act, kept = "fp8" if pool == "fp8" or a8w4 else "bf16", window
     # Q's bytes a token, read and written; the KV row is the pass's elements.
-    wide = 3 * module.head_dim if act == "fp8" else 4 * hf.qk_rope_head_dim
+    wide = module.heads * (3 * dims[1] if act == "fp8" else 4 * hf.qk_rope_head_dim)
     if drafts or pool != "fp8" or not module.fused_attn:
-        row = (module.head_dim,) * (1 if window == "bf16" else 2)
-        write = (module.heads * wide,) * 2
-        found.append(Module(f"{name}.rotary_emb", "rotary", row, write=write))
+        row = (module.head_dim,) * (1 if kept == "bf16" else 2)
+        # A bf16 Q's prefill attends a bf16 KV row beside the fp8 one it stores.
+        both = wide + (2 * dims[1] if act == "bf16" and kept == "fp8" else 0)
+        found.append(Module(f"{name}.rotary_emb", "rotary", row, write=(wide, both)))
     if drafts:
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
