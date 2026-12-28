@@ -378,10 +378,13 @@ class Module:
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
     moves for it on a decode and on a prefill, 0 where that is its own launch.
     `kernels` counts those an eager step launches in turn, each a launch floor.
-    `launches` adds an SGLang latent attention's or fp8 linear's past the first: on a
+    `launches` adds an SGLang latent attention's or `kv_b_proj`'s past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
-    decode and, unless `whole`, over a cached prefix.
+    decode and, unless `whole`, over a cached prefix. `captured` counts those of its
+    outputs a row that a decode in a captured graph multiplies in `fmt`. `quantized` holds
+    the most rows of each of those three steps whose input to an fp8 linear another kernel
+    quantizes, or its product's own; past them a launch of its own does.
     """
 
     name: str
@@ -419,16 +422,37 @@ class Module:
     kernels: int = 1
     launches: tuple[int, ...] = ()
     latent_act: str = ""
+    captured: int = 0
+    quantized: tuple[float, ...] = ()
+
+
+def _step(view: BatchView) -> int:
+    """Which entry of `Module.launches` and `quantized` is the step's."""
+    cached = sum_context(view.requests) > sum_tokens(view.requests)
+    return 1 + cached if view.prefill else 0
+
+
+def _quantization(m: Module, view: BatchView, tokens: int) -> Work:
+    """An fp8 linear's launches to quantize its own input: read in bf16, written in fp8."""
+    launches = int(tokens > m.quantized[_step(view)])
+    rows = launches * tokens
+    if m.whole and view.prefill:  # the prefix in as many launches as its product
+        launches += _prefix_chunks(view.requests, m.chunk)
+        rows += sum_context(view.requests) - sum_tokens(view.requests)
+    moved = rows * m.dims[1] * (ELEMENT_BYTES[ACT] + ELEMENT_BYTES["fp8"])
+    return Work({}, moved, launches=launches)
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     """`m`'s work on a step of `tokens` executed tokens whose LM head runs on
     `sampled` rows; None if it runs none."""
     if m.launches:
-        cached = sum_context(view.requests) > sum_tokens(view.requests)
-        past = Work(launches=m.launches[1 + cached if view.prefill else 0])
-        projects = view.prefill and (m.whole or not cached)
-        act = m.act if projects else m.latent_act or m.act
+        step = _step(view)
+        past = Work(launches=m.launches[step])
+        act = m.act if step == 1 or step and m.whole else m.latent_act or m.act
+        if m.captured and view.graph_rows:
+            flops = 2 * tokens * m.captured * m.dims[1]
+            past += Work({act: -flops, m.fmt: flops})
         m = dataclasses.replace(m, launches=(), act=act)
         return past + _work(m, view, tokens, sampled)
     d, act = m.dims, ELEMENT_BYTES[ACT]
@@ -446,11 +470,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
         return work
     if m.kind == "gemm":
-        launches = 0
+        past = _quantization(m, view, tokens) if m.quantized else Work()
         if m.whole and view.prefill:
             tokens = sum_context(view.requests)
-            # An fp8 projection launches its input's quantization, then its product.
-            launches = _prefix_chunks(view.requests, m.chunk) * (1 + (m.fmt == "fp8"))
+            past += Work(launches=_prefix_chunks(view.requests, m.chunk))
         rows = tokens * (d[2] if len(d) > 2 else 1)
         out = rows * d[0] * act
         comm = (
@@ -462,7 +485,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
             return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + Work(launches=launches)
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + past
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
