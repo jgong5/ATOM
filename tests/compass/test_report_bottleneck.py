@@ -14,7 +14,7 @@ import json
 import shutil
 
 import pytest
-from test_report_split import _deployment, _line, _record
+from test_report_split import _deployment, _export, _line, _record
 
 from compass.cost.records import CLIENT_RUN, EXPORT, TRANSFERS
 from compass.engines.atom.report import split
@@ -394,3 +394,101 @@ def test_a_run_it_cannot_read_is_refused_saying_why(tmp_path, make, why):
         bottleneck.main([str(tmp_path / "run")])
 
     assert "refused: " in str(refused.value) and why in str(refused.value)
+
+
+def _real(run):
+    """`_run`'s real counterpart, whose requests reach their first decode forward
+    0.1 s sooner, and so their client, and whose sessions think as long: a turn of
+    7.9 s."""
+    _deployment(run, "intra_node", d=-0.1)
+    shutil.rmtree(run / "artifacts")
+    _export(run, [("xa", "a", 1.0, 1.54, 1.9), ("xb", "b", 1.1, 1.55, 1.7)])
+    for side, cards in (("prefill", 1), ("decode", 4)):
+        engine = {"tensor_parallel_size": cards, "num_kvcache_blocks": 100}
+        (run / side / "steps" / "dp0.engine.json").write_text(json.dumps(engine))
+    export = {"benchmark_duration": 3.95, "request_count": 2, "request_latency": 1800.0}
+    (run / EXPORT).write_text(json.dumps({k: {"avg": v} for k, v in export.items()}))
+    (run / CLIENT_RUN).write_text(json.dumps({"arguments": {CONCURRENCY: 4}}))
+    split.write(run)
+    return run
+
+
+def test_a_gap_between_a_simulated_turn_and_a_real_one_is_placed_in_its_part(
+    tmp_path,
+):
+    out = bottleneck.against(_run(tmp_path / "run"), _real(tmp_path / "real"))
+
+    assert (out["simulated"]["turn"], out["real"]["turn"]) == pytest.approx((8.0, 7.9))
+    gap = {part: r["difference"] for part, r in out["parts"].items()}
+    assert gap == pytest.approx(
+        {
+            "thinking": 0.0,
+            "prefill queue": 0.0,
+            "prefill": 0.0,
+            "hand-over": 0.1,
+            "first token out": 0.0,
+            "decode": 0.0,
+        }
+    )
+    assert out["largest"] == "hand-over"
+    queued = out["parts"]["prefill queue"]
+    assert queued["real"] == pytest.approx({"mean": 0.5, "p50": 0.5, "p90": 0.74})
+    assert out["settings"] == ["prefill, decode num_kvcache_blocks: None / 100"]
+
+
+def test_the_command_prints_the_two_turns_side_by_side(tmp_path, capsys):
+    run, real = _run(tmp_path / "run"), _real(tmp_path / "real")
+
+    bottleneck.main([str(run), "--against", str(real)])
+
+    out = capsys.readouterr().out
+    assert f"beside {real}: seconds, simulated / real" in out
+    assert "2 of its 2 requests split" in out
+    assert "a turn               8.00 /  7.90       +0.10" in out
+    assert "the largest difference is in: hand-over" in out
+
+
+def _lost(run):
+    _edit(run, lambda a, b: [a])
+
+
+def _given(run, **arguments):
+    given = {"arguments": {CONCURRENCY: 4} | arguments}
+    (run / CLIENT_RUN).write_text(json.dumps(given))
+
+
+def _sent(run):
+    (run / bottleneck.WORKLOAD).write_text(json.dumps({"dataset_sha256": "a"}))
+
+
+def _narrower(run):
+    path = run / "decode" / "steps" / "dp0.engine.json"
+    path.write_text(json.dumps({"tensor_parallel_size": 2}))
+
+
+def _what_if(run):
+    held = {"run_file": {"device_time_factor": {"decode": 0.8}}}
+    (run / "run.json").write_text(json.dumps(held))
+
+
+@pytest.mark.parametrize(
+    "of, change, why",
+    [
+        ("real", lambda r: _given(r, seed=1), "seed is 1 there and None here"),
+        ("real", _sent, "the workload"),
+        ("real", _narrower, "decode is 'tensor_parallel_size 2, dp0' there"),
+        ("real", _what_if, "is a simulated run"),
+        ("real", _lost, "splits 1 of 2 requests"),
+        ("run", _what_if, "it is a what-if run"),
+    ],
+)
+def test_a_pair_of_different_runs_is_refused_naming_what_differs(
+    tmp_path, of, change, why
+):
+    runs = {"run": _run(tmp_path / "run"), "real": _real(tmp_path / "real")}
+    change(runs[of])
+
+    with pytest.raises(ValueError) as refused:
+        bottleneck.against(runs["run"], runs["real"])
+
+    assert why in str(refused.value)

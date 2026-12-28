@@ -3,7 +3,8 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """What limits a simulated prefill-decode run, and what each neighbouring xPyD
 could gain at most, read from that one run:
-`python -m compass.tools.report.bottleneck OUT [--slo KEY=VALUE ...] [--json]`
+`python -m compass.tools.report.bottleneck OUT [--slo KEY=VALUE ...]
+[--against REAL] [--json]`
 
 OUT is a deployment's directory as `deploy.sh` leaves it once its client's
 export and its `request_split.json` (`report.split`) are written. Nothing in it
@@ -48,6 +49,18 @@ none, is compared by throughput per GPU alone.
 Under early handoff a decode side takes a request in while its prefill still
 runs, so its histograms hold more than the hand-over: that is then printed whole.
 
+``--against`` adds ``against``: the turn beside that of REAL, a real run of the
+same deployment and load, each part's mean, median and 90th percentile, so what
+the simulation misses is placed in one part before its cause is looked for. The
+parts are those both runs' splits give (`SHARED`), a hand-over whole, and the
+differences of their means sum to the turns'. The cards' shares are not set side
+by side: a real step record times a forward's device from its launch to its end,
+its idle waits for the host and for other ranks included, and a cost line its
+work alone. Settings the two runs' engine records state apart are listed: any may
+be the cause. A pair is refused, naming what differs, whose client's arguments,
+workload or cards by instance are not the same, and one whose simulated run is a
+what-if.
+
 It is refused, saying why: one server's run, a real run, a run whose client was
 given no concurrency, one whose split is missing or refused, or whose split's
 requests are fewer or last other than the client's export says by more than
@@ -76,8 +89,13 @@ from compass.cost.records import (
     TRANSFERS,
     _side,
 )
-from compass.engines.atom.run import what_if
-from compass.tools.report.curves import CONCURRENCY, gpus, percentile
+from compass.engines.atom.run import what_if, what_if_refusal
+from compass.tools.report.curves import (
+    CONCURRENCY,
+    ENGINE_RECORD,
+    gpus,
+    percentile,
+)
 
 #: A turn's parts: each with what acts on it and the switch that tests it.
 PARTS = {
@@ -96,6 +114,17 @@ PARTS = {
     "first token out": ("the decode side's step", "--device-time-factor decode=F"),
     "decode": ("decode cards", "--device-time-factor decode=F"),
 }
+#: The parts a real run's split gives too, each of one request.
+SHARED = {
+    "prefill queue": lambda r: r["queue_s"],
+    "prefill": lambda r: r["prefill_s"],
+    "hand-over": lambda r: r["kv_transfer_s"],
+    "first token out": lambda r: r["ttft_s"]
+    - (r["queue_s"] + r["prefill_s"] + r["kv_transfer_s"]),
+    "decode": lambda r: r["e2el_s"] - r["ttft_s"],
+}
+#: The workload `client.sh` sent, by its dataset's and its traces' digests.
+WORKLOAD = "artifacts/workload.json"
 #: The space file's SLO bounds, each of the 90th percentile of a request field in
 #: seconds: that field, and what turns the bound into seconds, and seconds into it.
 SLO = {
@@ -115,6 +144,7 @@ CLOSE = 0.8
 _COST = re.compile(
     rb'"t_s": ([-0-9.e]+).*?"device_s": ([-0-9.e]+), "draft_s": ([-0-9.e]+)'
 )
+_RECORD = re.compile(r"((?:pp\d+\.)?dp\d+)\.jsonl")
 _SAMPLE = re.compile(
     r"^atom:(pd_kv_transfer_seconds|request_queue_time_seconds)_(sum|count)"
     r"(?:\{[^}]*\})? (\S+) (\S+)$"
@@ -398,7 +428,7 @@ def read(run, slo: dict | None = None) -> dict:
         raise ValueError("it holds no prefill/ and decode/: this reads a deployment")
     ran = read_json(run / "run.json")
     if "run_file" not in ran:
-        raise ValueError("it is a real run, whose cards this does not read")
+        raise ValueError("it is a real run: give it to --against")
     requests, load = _load(run)
     end = max((int(r["start_ns"]) - EPOCH_NS) * 1e-9 + r["e2el_s"] for r in requests)
     start = end - load["span"]
@@ -435,6 +465,105 @@ def read(run, slo: dict | None = None) -> dict:
         "limits": limits,
         "loading": _loading(requests),
         "neighbours": _neighbours(run, requests, turn, cards, missed, slo),
+    }
+
+
+def _layout(run: Path) -> dict[str, str]:
+    """How each of `run`'s instances is spread over its cards."""
+    out = {}
+    for instance in (i for side in SIDES for i in _side(run, side)):
+        engine = read_json(instance / ENGINE_RECORD)
+        spread = [f"{k} {engine[k]}" for k in sorted(engine) if k.endswith("l_size")]
+        names = (_RECORD.fullmatch(p.name) for p in (instance / STEPS).glob("*.jsonl"))
+        ranks = sorted(name[1] for name in names if name)
+        out[instance.name] = ", ".join([*spread, *ranks])
+    return out
+
+
+def _apart(run: Path, real: Path) -> list[str]:
+    """What the two runs differ in that a comparison needs them to share."""
+    named = []
+    there, here = (
+        read_json(r / CLIENT_RUN)["arguments"] | _layout(r) for r in (real, run)
+    )
+    for k in {**there, **here}:
+        if there.get(k) != here.get(k):
+            named.append(f"{k} is {there.get(k)!r} there and {here.get(k)!r} here")
+    sent = [read_json(p) if (p := r / WORKLOAD).exists() else {} for r in (real, run)]
+    if sent[0] != sent[1]:
+        named.append(f"the workload, by {WORKLOAD}")
+    return named
+
+
+def _parts(run: Path) -> tuple[dict, dict]:
+    """`run`'s turn, its requests split and measured, and its parts: `SHARED`'s
+    means, medians and 90th percentiles, and the mean of what they leave of it."""
+    requests, load = _load(run)
+    parts = {}
+    for part, of in SHARED.items():
+        values = [of(r) for r in requests]
+        parts[part] = {
+            "mean": fmean(values),
+            "p50": percentile(values, 50),
+            "p90": percentile(values, 90),
+        }
+    left = load["turn"] - sum(p["mean"] for p in parts.values())
+    counted = {
+        "turn": load["turn"],
+        "requests": len(requests),
+        "measured_requests": round(load["count"]),
+    }
+    return counted, {"thinking": {"mean": left}} | parts
+
+
+def _settings(run: Path, real: Path) -> list[str]:
+    """The settings the two runs' engine records state apart, by instance."""
+    named = {}
+    for instance in (i for side in SIDES for i in _side(run, side)):
+        there, here = (
+            {
+                f"{k} {s}".rstrip(): v
+                for k, held in read_json(r / instance.name / ENGINE_RECORD).items()
+                for s, v in (held.items() if isinstance(held, dict) else [("", held)])
+            }
+            for r in (real, run)
+        )
+        for k in sorted({**there, **here}):
+            if there.get(k) != here.get(k):
+                values = f"{k}: {here.get(k)} / {there.get(k)}"
+                named.setdefault(values, []).append(instance.name)
+    return [f"{', '.join(names)} {values}" for values, names in named.items()]
+
+
+def against(run, real) -> dict:
+    """`run`'s turn beside that of the real run `real`, as the module says."""
+    run, real = Path(run), Path(real)
+    if why := what_if_refusal(read_json(run / "run.json")):
+        raise ValueError(why)
+    if "run_file" in read_json(real / "run.json"):
+        raise ValueError(f"{real} is a simulated run")
+    if apart := _apart(run, real):
+        raise ValueError(f"{real} is not the same run: {'; '.join(apart)}")
+    simulated, there = _parts(run)
+    try:
+        measured, here = _parts(real)
+    except ValueError as refused:
+        raise ValueError(f"{real}: {refused}") from refused
+    parts = {
+        k: {
+            "simulated": there[k],
+            "real": here[k],
+            "difference": there[k]["mean"] - here[k]["mean"],
+        }
+        for k in there
+    }
+    return {
+        "out": str(real),
+        "simulated": simulated,
+        "real": measured,
+        "parts": parts,
+        "largest": max(parts, key=lambda k: abs(parts[k]["difference"])),
+        "settings": _settings(run, real),
     }
 
 
@@ -492,6 +621,34 @@ def lines(report: dict) -> list[str]:
     return out
 
 
+def beside(pair: dict) -> list[str]:
+    """`against`'s table as the lines `main` prints."""
+    here, there = pair["simulated"], pair["real"]
+    out = [f"\nbeside {pair['out']}: seconds, simulated / real"]
+    out.append(
+        f"  {there['requests']} of its {there['measured_requests']} requests split"
+    )
+    out.append(f"  {'':<18}{'mean':>15}{'difference':>12}{'p50':>17}{'p90':>17}")
+
+    def row(name, a, b, more=""):
+        return f"  {name:<18}{a:>7.2f} /{b:>6.2f}{a - b:>+12.2f}{more}"
+
+    out.append(row("a turn", here["turn"], there["turn"]))
+    for part, r in pair["parts"].items():
+        of = [r["simulated"], r["real"]]
+        more = ""
+        if "p50" in of[0]:
+            more = "".join(
+                f"{of[0][q]:>9.3f} /{of[1][q]:>6.3f}" for q in ("p50", "p90")
+            )
+        out.append(row(part, *(v["mean"] for v in of), more))
+    out.append(f"the largest difference is in: {pair['largest']}")
+    if pair["settings"]:
+        out.append("engine settings that differ, simulated / real")
+        out += [f"  {s}" for s in pair["settings"]]
+    return out
+
+
 def _bound(value: str) -> tuple[str, float]:
     key, _, number = value.partition("=")
     if key not in SLO:
@@ -516,13 +673,20 @@ def main(argv: list[str]) -> None:
         "metavar": "KEY=VALUE",
     }
     parser.add_argument("--slo", **bound)
+    parser.add_argument("--against", metavar="REAL")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
         report = read(args.out, dict(args.slo))
+        if args.against:
+            report["against"] = against(args.out, args.against)
     except (OSError, ValueError) as refused:
         sys.exit(f"bottleneck: {args.out}: refused: {refused}")
-    print(json.dumps(report, indent=1) if args.json else "\n".join(lines(report)))
+    if args.json:
+        print(json.dumps(report, indent=1))
+        return
+    pair = beside(report["against"]) if args.against else []
+    print("\n".join([*lines(report), *pair]))
 
 
 if __name__ == "__main__":
