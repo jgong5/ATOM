@@ -75,7 +75,8 @@ target, it runs once for each request that samples, on that many tokens:
 every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
-KV, and replays as the target's modules do. On a step that samples, a decode
+KV, and replays as the target's modules do, or on the last `most` rows of each
+request where it has a `most`. On a step that samples, a decode
 step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
 
@@ -565,7 +566,16 @@ class StepRooflineBackend(CostBackend):
         """The batch `m` runs on in this step and its tokens, or None if it
         runs on none: a drafter's block, this rank's share of a split
         prefill's tokens, a replayed prefill's finishing rows, or the step's
-        own."""
+        own, each request's cut to `m.most`."""
+        if m.most and any(r.query_tokens > m.most for r in view.requests):
+            # shortcut: a checkpoint image taken inside the forward adds its own
+            # window's rows, left out of this lower bound; count them once a view
+            # says where images are taken.
+            rows = tuple(
+                dataclasses.replace(r, query_tokens=min(r.query_tokens, m.most))
+                for r in view.requests
+            )
+            view, tokens = dataclasses.replace(view, requests=rows), sum_tokens(rows)
         if m.pcp > 1 and view.prefill:
             # The step's tokens padded to a multiple of the group, dealt round
             # robin.

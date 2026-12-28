@@ -332,9 +332,14 @@ A standalone DSpark draft (`--draft-model`, as MiniMax-M3.1 serves one) is
 built as `DSparkProposer` builds it, from the draft's own config at the
 draft's KV format, and laid out as `DSparkDraftModel` runs it. Its pass over
 the target's rows (`write_context_kv`): `fc` and `hidden_norm` over the
-joined taps, then each GQA layer's QKV projection, K norm and rotation, and
-the write of its K and V, which MiniMax-M3's rotation makes and another
-draft's `kv_write`, on its block too. Its block (`block_backbone`, `head_and_sample`):
+joined taps, then each GQA layer's K and V rows of its QKV projection, K norm
+and rotation, and the write of its K and V, a `kv_write` on its block too.
+MiniMax-M3's rotation makes that write, and its projection runs whole, or, where
+ATOM joins its layers' K and V rows (`_context_kv_weight`), once over them all, as
+does the one launch that then norms, rotates and writes them. A draft that keeps
+its window in a ring (`window_ring`, Kimi-K3.1's) runs that pass on the last rows
+of a request the ring holds (`Module.most`).
+Its block (`block_backbone`, `head_and_sample`):
 the block's tokens through the target's embedding, each layer as a decoder
 layer runs it, its attention over the block and the context before it (the
 last `sliding_window` keys, or all of them where it has none) at each KV
@@ -578,6 +583,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     seen: set[type] = set()
     replay = _replay(tree)
     reduced = _reduced_after(tree)
+    ring = getattr(getattr(drafted, "window_ring", None), "ring_tokens", 0)
 
     def visit(module, name, parent, draft, passes=0):
         m = _eagle3(module, name, parent) or _classify(module, name, parent)
@@ -597,7 +603,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
                 rows = replay[2]
-            found.append(dataclasses.replace(p, replay=rows))
+            most = ring if p.draft == CONTEXT else 0
+            found.append(dataclasses.replace(p, replay=rows, most=most))
         if then is DESCEND:
             children = list(module.named_children())
             mtp = getattr(drafted, "model", None)
@@ -825,7 +832,7 @@ def drafter(config):
     own = copy.copy(config)
     own.compilation_config = copy.copy(config.compilation_config)
     own.compilation_config.static_forward_context = {}
-    after = {}
+    current, after = own, {}
     if built == EAGLE3:
         # As `EagleProposer._build_draft_model`: its own config, uncompiled,
         # its KV at the draft's dtype, its layer after the target's.
@@ -835,12 +842,15 @@ def drafter(config):
         after = {"layer_offset": config.hf_config.num_hidden_layers}
     elif standalone:
         # As `DSparkProposer._build_draft_model`: the draft's config at its
-        # KV format, uncompiled, its layers numbered after the target's.
+        # KV format, uncompiled, its layers numbered after the target's, the
+        # engine's config left current: a sliding-window draft sizes its ring by it.
+        current = copy.copy(own)
+        current.compilation_config = copy.copy(own.compilation_config)
         own.hf_config = spec.draft_model_hf_config
         own.kv_cache_dtype = spec.draft_kv_dtype
         own.compilation_config.level = CompilationLevel.NO_COMPILATION
         after = {"layer_offset": config.hf_config.num_hidden_layers}
-    with use_custom_atom_config(own), FactoriesOnMeta(), simulated_arch():
+    with use_custom_atom_config(current), FactoriesOnMeta(), simulated_arch():
         model = resolve_obj_by_qualname(built)(own, **after)
         process_weights_after_loading(model)
     return model if not standalone or _standalone(model) else None
@@ -954,7 +964,9 @@ def _draft(module, name, width: int):
     gathers its logits to, once a position; for each GQA layer its attention
     over the block and the context before it, at the draft's KV format; and
     for each layer the modules that write its KV from the target's rows: a
-    GQA layer's QKV projection, K norm and rotation, an MLA layer's whole A
+    GQA layer's QKV projection, its K and V rows alone but for MiniMax-M3's
+    (`write_context_kv`), K norm and rotation, or MiniMax-M3's one GEMM and one
+    launch over every layer (`_write_context_tail`), an MLA layer's whole A
     projection, latent norm and rotation (`write_context_kv_latent`), whose
     block attends through its MLA `Attention`. A layer of another attention
     is unclassified, by its attention's class."""
@@ -962,7 +974,9 @@ def _draft(module, name, width: int):
 
     markov = (module.vocab_size, module.markov_head.rank, width)
     found = [Module(f"{name}.markov", "markov", markov)]
-    window = int(getattr(module, "sliding_window", 0) or 0)
+    ring = getattr(module, "window_ring", None)
+    window = ring.window if ring else int(getattr(module, "sliding_window", 0) or 0)
+    joined = getattr(module, "_context_kv_weight", lambda: None)()
     drafted = get_current_atom_config().speculative_config.draft_kv_dtype
     for i, layer in enumerate(module.layers):
         attn, where = layer.self_attn, f"{name}.layers.{i}.self_attn"
@@ -983,7 +997,19 @@ def _draft(module, name, width: int):
             what = f"{type(attn).__name__} at {where}"
             found.append(Module(what, UNCLASSIFIED, draft=CONTEXT))
             continue
-        found += _context(attn, where, parts)
+        proj, *rest = _context(attn, where, parts)
+        if joined and i:
+            continue
+        if joined:
+            # The caches are one pool's, so one launch writes every layer's.
+            n, rope = len(module.layers), rest[-1]
+            dims, write = (tuple(n * w for w in t) for t in (rope.dims, rope.write))
+            proj = dataclasses.replace(proj, dims=tuple(joined[0].shape))
+            rest = [dataclasses.replace(rope, dims=dims, write=write)]
+        elif _is(layer, GQA_DRAFT_LAYER) and not _is(attn, M3_DRAFT):
+            dims = (2 * attn.kv_size, *proj.dims[1:])
+            proj = dataclasses.replace(proj, dims=dims)
+        found += [proj, *rest]
     return found
 
 

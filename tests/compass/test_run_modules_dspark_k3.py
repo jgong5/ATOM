@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""Kimi-K3's MLA DSpark draft under the step roofline.
+"""Kimi-K3's DSpark drafts under the step roofline: its MLA one, then its
+GQA ones, whose pass over the target's rows runs their K and V rows alone and,
+where the draft attends a sliding window, the rows its ring keeps.
 
 Kimi-K3, cut to a KDA layer and a full attention one, builds at TP8 on the
 meta device under its published MLA draft, cut to two layers, at a draft of
@@ -219,6 +221,10 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
     terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
 
     assert not [m.name for m in modules if m.kind == "unclassified"]
+    # Each layer's pass over the target's rows multiplies its 256 K and V rows
+    # alone, its block those and 512 of Q.
+    for draft, rows in (CONTEXT, 256), (7, 768):
+        assert _counted(modules, draft)["gemm", (rows, 7168), "bf16", 1] == 2
     # Each layer's K and V of 64 at a rank's 2 KV heads, read in bf16 and
     # stored in fp8, a launch each on the target's 8 rows and the block's 7;
     # its rotation holds none of them.
@@ -258,6 +264,33 @@ def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_p
     # The MLA draft and Kimi-K3.1's (`KimiK3DSparkGQASWA`) read the running prefix.
     assert not [m for m in built if m.name.endswith(", tapped")]
     assert not _k3_taps(SimpleNamespace(target_aux_capture_spec=None), modules)
+
+
+def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
+    window = {"sliding_window": 2048, "use_sliding_window": True}
+    swa = {**GQA, "architectures": ["K3DSparkGQASWAModel"], **window}
+    modules = _walked(tmp_path, swa)
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    roofline = StepRooflineBackend(spec, modules)
+
+    assert not [m.name for m in modules if m.kind == "unclassified"]
+    assert _counted(modules, 7)["block_attention", (8, 64, 2048, 2), "fp8", 1] == 2
+    # The ring: the window of 2048, two drafts of 7 past the anchor and a read
+    # page of 64 in slack, in whole pages, is 34 pages. A request's rows before
+    # its last 2176 are not written.
+    for prefills, rows in ([8192], 2176), ([8192, 100], 2276), ([2176], 2176):
+        chunks = tuple(RequestShape(n, 100_000 + n, False) for n in prefills)
+        cost = roofline.price(BatchView(chunks, produces_output=True))
+        terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+        kv_pass = {
+            "gemm": [gemm(rows, 7168, 14336)] + [gemm(rows, 256, 7168)] * 2,
+            "norm": [Work({}, elementwise(rows * w).bytes) for w in (7168, 64, 64)],
+            "rotary": [Work({}, elementwise(rows * 64).bytes)] * 2,
+            "kv_write": [Work({}, rows * 2 * 2 * 64 * 3)] * 2,
+        }
+        for kind, works in kv_pass.items():
+            seconds = sum(_module(w, spec) for w in works)
+            assert terms[f"draft_kv roofline.{kind}"] == pytest.approx(seconds)
 
 
 def test_a_k3_verify_step_prices_the_kv_pass_by_hand_and_the_block_apart(built):

@@ -386,7 +386,8 @@ class Module:
     `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
-    decode and, unless `whole`, over a cached prefix.
+    decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
+    request it runs on at most, 0 for all.
     A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
     the most rows whose input to an fp8 linear another kernel quantizes.
     """
@@ -428,6 +429,7 @@ class Module:
     parts: tuple[Module, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
+    most: int = 0
     captured: int = 0
     quantized: tuple[float, ...] = ()
     eager: bool = False
