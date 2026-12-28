@@ -48,15 +48,6 @@ REDUCE_HEADS = {
 }
 
 
-def compiled(modules, rows) -> list[Module]:
-    """`modules` as SGLang launches them in a decode it compiled at a graph size of
-    `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
-    two rows, one ahead of them for the test of the positions both read (from the code
-    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
-    most = 3 if rows > 2 else 2
-    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
-
-
 def _fused_write(layer, kv_dtype) -> tuple[float, float]:
     """A `layer`'s `Module.write`: a Qwen3 decode's, by its `use_fused_qk_norm_rope`, which
     is off on a host with no card."""
@@ -66,6 +57,15 @@ def _fused_write(layer, kv_dtype) -> tuple[float, float]:
     fused = rope == "RotaryEmbedding" and size in (64, 128, 256, 512)
     moved = 2 + ELEMENT_BYTES.get(engines._fmt(kv_dtype), 0)
     return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
+
+
+def compiled(modules, rows) -> list[Module]:
+    """`modules` as SGLang launches them in a decode it compiled at a graph size of
+    `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
+    two rows, one ahead of them for the test of the positions both read (from the code
+    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
+    most = 3 if rows > 2 else 2
+    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
 
 
 def walk(

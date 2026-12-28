@@ -370,9 +370,9 @@ class Module:
     the Triton kernel of deterministic inference; `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
-    `kernels` counts those an eager step launches in turn, each a launch floor.
     `write` holds the K and V bytes a token a `rotary` that runs its layer's `kv_write` too
     moves for it on a decode and on a prefill, 0 where that is its own launch.
+    `kernels` counts those an eager step launches in turn, each a launch floor.
     """
 
     name: str
@@ -402,8 +402,8 @@ class Module:
     backends: tuple[str, str] = ("triton", "triton")
     upcast: bool = False
     lean: bool | None = None
-    kernels: int = 1
     write: tuple[float, float] = (0, 0)
+    kernels: int = 1
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
