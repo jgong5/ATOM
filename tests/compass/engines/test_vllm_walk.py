@@ -303,7 +303,8 @@ def test_a_layer_run_several_times_a_forward_is_unclassified():
     assert UNCLASSIFIED not in [m.kind for m in walk.walk(layer)]  # a single run
     attn.attn_per_step["1"] = _layer().self_attn.attn
     odd = [m for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
-    assert odd == [Module("HrmTextAttention at self_attn", UNCLASSIFIED)]
+    why = "HrmTextAttention at self_attn, which a forward runs 2 times"
+    assert odd == [Module(why, UNCLASSIFIED)]
 
 
 def _new(req_id, prompt, computed=0, **asked):
