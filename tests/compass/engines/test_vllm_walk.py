@@ -177,24 +177,35 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     assert after == before
 
 
-@pytest.mark.parametrize("eager, launches", [(False, 2), (True, 7)])
-def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, launches):
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("eager, kernels", [(False, 1), (True, 6)])
+def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(
+    eager, kernels, rows
+):
     MiniCPM3Attention = _cls("vllm.model_executor.models.minicpm3.MiniCPM3Attention")
     tree = _qwen3_8b()
 
     def terms():
         d = Deployment(machine=MACHINE, modules=walk.walk(tree), fuses=not eager)
-        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
-        return _terms(build_backend({"step_roofline": True}, d), decode)
+        return _terms(build_backend({"step_roofline": True}, d), step)
 
+    step = BatchView((RequestShape(rows, 8192, rows == 1),), produces_output=True)
     before = terms()
     floor = MACHINE.value("device.kernel_floor_s")
     assert before["roofline.kv_write"] >= 2 * floor
     for layer in tree.model.layers:
         layer.self_attn.__class__ = MiniCPM3Attention
+        layer.self_attn.v_head_dim = 64
     after = terms()
-    assert after.pop("roofline.launch") == pytest.approx(2 * launches * floor)
+    # The pad reads 64 values of V a head and writes HEAD_DIM, the cut moves 64.
+    each = [
+        Module("x", "hc_mix", (HEADS * (64 + HEAD_DIM), 0), kernels=kernels),
+        Module("x", "hc_mix", (HEADS * (64 + 64), 0)),
+    ]
+    want = 2 * _terms(StepRooflineBackend(MACHINE, each), step)["roofline.hc_mix"]
+    assert after.pop("roofline.launch") == pytest.approx(want)
     assert after == before
+    assert want > 2 * (kernels + 1) * floor
 
 
 @pytest.mark.parametrize(
