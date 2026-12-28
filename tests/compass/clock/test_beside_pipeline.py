@@ -489,3 +489,71 @@ def test_serve_lead_refuses_a_prefill_side_with_members():
             decode_lead=DecodeLead(0.0, INTAKE),
             serve_notice=NOTICE,
         )
+
+
+def test_a_promise_at_the_clock_is_read_as_a_departure_is():
+    """An overdue write at a clock just below a power of two: the promise
+    floors at the clock as a stamp's departure reads it back, the clock plus
+    the lookahead less the lookahead, so the notice decided at that clock
+    leaves at or past it, as `ClockAuthority._register` reads it too."""
+    table = _k2p(**ALL)
+    rt = _runtime(P1, table)
+    (done,) = _of(table, P1, "kv_write_done")
+    lookahead = table.lookahead(done)
+    now = next(
+        x
+        for x in (1.0 - k * 1e-9 for k in range(1, 200000))
+        if (x + lookahead) - lookahead < x
+    )
+    rt.now = now
+    rt.standing_fns[done] = lambda: max(0.5, (rt.now + lookahead) - lookahead)
+    rt._ca_send(TAR, now, INF)
+    at = now + lookahead  # the notice decided now, stamped as `_serve_decide` does
+    assert not at < rt.promised[done] + lookahead  # `_register` takes it
+    rt.stamp_send(done, at=at)
+
+
+def test_an_own_step_reaches_a_write_sent_ahead_and_its_notice_registers():
+    """Under a ceiling, the stage's own step walks a write request a grant
+    sent ahead, the write is decided and its notice stamped before the next
+    clock call, which registers it with the step. A small least notice and
+    slow pipeline links put both inside one grant's ceiling."""
+    least = 2e-5
+    table = prefill_decode_table(
+        admission_s=FLOOR,
+        ipc_s=2e-4,
+        stream_s=FLOOR,
+        router_s=ROUTER_S,
+        kv_write_req_s=KV_REQ,
+        decode_ipc=(DECODE_IPC, FLOOR),
+        prefill_pp=4,
+        pp_links=(2e-4, 2e-4),
+        serve=True,
+        decode_lead=DecodeLead(0.0, INTAKE),
+        serve_notice=least,
+        stage_sends=SENDS,
+        relay_floor=True,
+    )
+    ca = ClockAuthority(table, ceilings=True, wide_ceilings=True)
+    rt = LPRuntime(P1, table, FakeConn())
+    rt.start_run()
+    (done,) = _of(table, P1, "kv_write_done")
+    (req,) = _of(table, P1, "kv_write_req", True)
+    _idle(ca, P1, ED)
+    terms = {}
+    rt.standing_fns[done] = lambda: min(terms.values(), default=INF)
+    call, deliver = _joined(ca, P1, rt)
+    arrival = 1.5e-4
+    deliver(ca.on_request(ED, NER, INF, [(req, 0, arrival)]))
+    call(TAR, 1.1e-4)
+    assert rt.now == 1.1e-4 and rt.ahead == [(arrival, req, 0)]
+    step = arrival + least
+    assert step < rt.ceiling
+    rt.handled[req].add(0)
+    rt._rounds([step])  # its own step, below the ceiling: no clock call
+    assert rt.now == step and 0 in rt.released[req] and len(rt.steps) == 1
+    terms[0] = arrival + least  # open: its least notice is due now
+    rt.stamp_send(done)  # decided in the step, its notice leaves
+    del terms[0]
+    call(TAR, 0.2)  # the step and the notice reach the authority
+    assert ca._next_seq[done] == 1

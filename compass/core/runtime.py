@@ -954,8 +954,10 @@ class LPRuntime:
         # least notice, never below its clock (D3.8 decision 2): a write not
         # open yet arrives at or past the clock, so the promise never falls.
         for ch, fn in self.standing_fns.items():
-            least = self.table.opened_by(ch)[1]
-            bound = max(self.now, min(fn(), self.now + least))
+            least, lookahead = self.table.opened_by(ch)[1], self.table.lookahead(ch)
+            # Its clock as a send's departure reads it back (`stamp_send`).
+            clock = (self.now + lookahead) - lookahead
+            bound = max(clock, min(fn(), self.now + least))
             if bound != self.promises.get(ch, self.promised.get(ch)):
                 self.promise(ch, bound)
         # The promises made since bind the sends logged after this request.
