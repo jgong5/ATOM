@@ -283,18 +283,22 @@ def mono_layers(tree, drafted, found: list) -> list:
             return found
 
     def placed(m):
-        steps, apart = layers.get((m.layer, bool(m.passes)), ((), ()))
-        if not steps or m.name.split(f"layers.{m.layer}.", 1)[1].startswith(apart):
+        steps, apart, marks = layers.get((m.layer, bool(m.passes)), ((), (), {}))
+        name = m.name.split(f"layers.{m.layer}.", 1)[1] if steps else ""
+        if not steps or name.startswith(apart):
             return m
         most = max(requests * query for requests, query in steps)
-        return replace(m, mono=((most, f"mono_layer.{m.layer}"),), steps=steps)
+        mark = next((mark for at, mark in marks.items() if name.startswith(at)), {})
+        mono = ((most, f"mono_layer.{m.layer}"),)
+        return replace(m, mono=mono, steps=steps, **mark)
 
     return [placed(m) for m in found]
 
 
 def _glm52(tree, _, config) -> dict:
     """GLM-5.2's MoE layers, none of the drafter's. One that selects its own top k
-    runs its indexer and what feeds it, `GLM52_INDEXER`, before its kernel, or in it."""
+    runs its indexer in its kernel, or before it (`Glm52MonoRunner._refresh_indexer`),
+    after the modules that feed it, which its kernel then runs again."""
     from atom.models.glm52.mono import config as mono_config
     from atom.models.glm52.mono import dispatch, runner, weights
     from atom.mono.runtime.consensus import MonoUnsupported
@@ -316,15 +320,24 @@ def _glm52(tree, _, config) -> dict:
             mapped(selects, with_indexer=True)
             selects = []
     steps = tuple((n, mono._query_length) for n in mono_config.AGENTX_BATCHES)
+    cfg = weights.glm5_tp_config(tp)
+    # Of the QKV product the kernel reads its own rows, no padding, no indexer's.
+    again = {
+        "input_layernorm": {"again": (cfg.hidden,)},
+        "self_attn.fused_qkv_a_proj": {"again": (cfg.qkv_a_rows, cfg.hidden)},
+        "self_attn.q_a_layernorm": {"again": (cfg.q_lora,)},
+    }
+    plain, selecting = (steps, (), {}), (steps, ("self_attn.indexer",), again)
     return {
-        (layer.layer_idx, False): (steps, GLM52_INDEXER if layer in selects else ())
+        (layer.layer_idx, False): selecting if layer in selects else plain
         for layer in layers
     }
 
 
 def _qwen38(tree, drafted, config) -> dict:
     """Qwen3.8's layers but the PLE block before one, on the steps `verify_step`
-    takes, and its MTP drafter's, on the passes `DraftRunner.serve` takes."""
+    takes, and its MTP drafter's, on the passes `DraftRunner.serve` takes, its MLP
+    half on the row a request that the LM head samples."""
     from atom.models.qwen38.mono.config import BATCHES, SPEC, config_refusal
     from atom.models.qwen38.mono.draft_fallback import validate_layer
 
@@ -332,17 +345,14 @@ def _qwen38(tree, drafted, config) -> dict:
         return {}
     validate_layer(drafted.model.layers[0])  # refused, the target runs native too
     verifies = tuple((n, SPEC) for n in BATCHES)
-    served = {(m.layer_idx, False): (verifies, ("ple.",)) for m in tree.model.layers}
-    return served | {(0, True): (verifies + tuple((n, 1) for n in BATCHES), ())}
+    ple = verifies, ("ple.",), {}
+    passes = verifies + tuple((n, 1) for n in BATCHES)
+    served = {(m.layer_idx, False): ple for m in tree.model.layers}
+    return served | {(0, True): (passes, (), {"mlp": {"head": True}})}
 
 
-GLM52_INDEXER = (
-    "input_layernorm",
-    "self_attn.fused_qkv_a_proj",
-    "self_attn.q_a_layernorm",
-    "self_attn.indexer",
-)
-#: By model class: `Module.steps` and the names run apart, by (layer, the drafter's).
+#: By model class, by (layer, the drafter's): `Module.steps`, the names run apart, and
+#: other fields by the start of a name.
 MONO_LAYERS = {
     "GlmMoeDsaForCausalLM": _glm52,
     "Qwen4ExpForConditionalGeneration": _qwen38,

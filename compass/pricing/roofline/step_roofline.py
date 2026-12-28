@@ -90,7 +90,9 @@ each later pass runs a row a request at its context: at `draft_bs` rows, the
 step's `running_bs`, where the view states it, its MoE gathering every
 rank's `draft_bs`, or `draft_rows` where a record states those. A module
 with `head` (V4's head input, its `hc_head` and `norm`) runs on the rows the
-LM head samples alone. Every pass prices among the step's `draft_terms`. Its
+LM head samples alone, and so does the MLP half of the layer Qwen3.8's Mono
+wraps on a verify's first pass (`MonoDraftModel.forward_with_head`). Every
+pass prices among the step's `draft_terms`. Its
 LM head's TP group gathers each rank's argmax alone, a (value, id) pair a row
 in fp32 (`compute_argmax_token`), not the logits. A head at TP 1 whose
 data-parallel group shards the argmax (`ATOM_DP_DRAFT_ARGMAX`) does so on a
@@ -356,7 +358,7 @@ class StepRooflineBackend(CostBackend):
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
-        plain = {"name": "", "layer": -1, "mono": (), "steps": ()}
+        plain = {"name": "", "layer": -1, "mono": (), "steps": (), "again": ()}
         self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
         #: Where Mono serves a decode, the target's modules, and by `_step` the
         #: kernels it runs them in (`_kernels`).
@@ -398,7 +400,7 @@ class StepRooflineBackend(CostBackend):
         if m.parts:
             works = [
                 (
-                    sum(_moe(p, view, tokens), Work())
+                    sum(_moe(p, view, sampled if p.head else tokens), Work())
                     if p.kind == "moe"
                     else _work(p, view, tokens, sampled) or Work()
                 )
@@ -407,7 +409,7 @@ class StepRooflineBackend(CostBackend):
             one = dataclasses.replace(sum(works, Work()), launches=0)
             pieces = (Work(), one, Work())
         elif m.kind == "moe":
-            pieces = _moe(m, view, tokens)
+            pieces = _moe(m, view, sampled if m.head else tokens)
         else:
             pieces = (Work(), _work(m, view, tokens, sampled), Work())
             if pieces[1] is None:
@@ -454,10 +456,12 @@ class StepRooflineBackend(CostBackend):
             kernels, alone, said = {}, Counter(), ""
             for placed, m in self.mono:
                 at = _kernel(placed, step)
-                if not at:
+                if not at or placed.again:
                     alone[m] += 1
                     said = UNREAD if at == "" else said
-                else:
+                if at and placed.again:  # on the input its own launch reduced
+                    m = dataclasses.replace(m, dims=placed.again, ranks=1, fused=False)
+                if at:
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
                 alone[_launch(at, held)] += 1
@@ -639,11 +643,14 @@ class StepRooflineBackend(CostBackend):
         first = BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows), sum_tokens(
             rows
         )
-        if not drafting:
-            return [(own, first, 0, 1)]
         width = (self.padded and view.draft_bs) or len(rows)
-        # Mono runs no first pass of one row a request.
-        alone = dataclasses.replace(own, mono=()) if first[1] == len(rows) else own
+        # Mono takes a first pass whose rows are its verify's of `width` requests, pads
+        # counted, splitting it at its MLP, and runs the layer on every row of another.
+        alone, split = own, drafting and not view.prefill and first[1] > width
+        if own.steps and not (split and (width, first[1] / width) in own.steps):
+            alone = dataclasses.replace(own, mono=(), head=False)
+        if not drafting:
+            return [(alone, first, 0, 1)]
         runs = [(alone, first, width, 1)]
         if m.passes > 1:
             gathered = view.draft_rows
