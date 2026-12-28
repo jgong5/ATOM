@@ -143,10 +143,46 @@ BOUND = (None, "T", "B", "G", "context")
 ROWS = 8
 #: Where a bound states every rank's rows its DP group's gather sends.
 GROUP = 9
+#: The held-out error a kind's reads on a path past the family's own points
+#: may show, their mean absolute error and their net error, for the list to
+#: answer on that path (`path_checks`, #5641's bar, ruled for #5878).
+PATH_MEAN, PATH_NET = 0.10, 0.05
+#: The fewest held-out reads a kind's verdict on a path stands on: fewer say
+#: nothing of its error, and its queries there refuse as before.
+PATH_READS = 20
+#: How far off the line through its two neighbours, as a factor, a point of a
+#: context line may lie before the lookup across kernels leaves it out.
+OUTLIER = 2.0
+#: The prefill MoE leaf read along its gathered rows (`moe_lines`).
+MOE = "aiter.fused_moe_.default"
+#: DeepSeek-V4.1's FP8 scorers and top-ks (`bench.ops.BANDED`): a prefill one
+#: states its logits plane's width, the longest row's uncached tokens over the
+#: compress ratio rounded up, in the arguments `WIDE_ARGS` and its metadata
+#: strides, which its family masks (`_widthless`), so one family holds every
+#: width over T, B and context.
+WIDE_KINDS = (
+    (
+        "aiter.ops.flydsl.kernels.mqa_logits.fp8_paged_mqa_logits_gfx1250:"
+        "flydsl_fp8_paged_mqa_logits_gfx1250"
+    ),
+    "aiter.ops.triton.attention.pa_mqa_logits:deepgemm_fp8_paged_mqa_logits",
+    "aiter.ops.flydsl.topk.topk_per_row:flydsl_radix_topk_one_block",
+    "aiter.ops.flydsl.topk.topk_per_row:flydsl_top_k_per_row_decode",
+    "aiter._top_k_per_row_decode.default",
+    "aiter_routed.top_k_per_row_decode.default",
+)
+WIDE_ARGS = ("max_model_len", "stride0")
 
 
 class Declined(ValueError):
     """A query the price list does not answer, and why."""
+
+
+class _Read(tuple):
+    """`PriceList._lookup`'s answer past its family's own points: (ns,
+    measured, validated), and how it was read."""
+
+    detail = ""
 
 
 def main(argv: list[str]) -> None:
@@ -160,9 +196,12 @@ def main(argv: list[str]) -> None:
     params = fit(points)
     rows = held_out(params)
     report = {"points": len(points), "families": len(params["families"])}
-    report |= {"by_op": summary(rows), "held_out": rows}
+    report |= {"by_op": summary(rows), "held_out": rows, "paths": params["paths"]}
     for op, line in report["by_op"].items():
         print(f"{op}: {line}")
+    for path, by in params["paths"].items():
+        for op, line in sorted(by.items()):
+            print(f"{path} {op}: {line}")
     key = Key.of(Kind.PRICE_LIST, **keyed)
     command = " ".join([PROG, *argv])
     publish(args, command, key, conditions(config), params, report)
@@ -191,14 +230,17 @@ def _text(x) -> str:
     return json.dumps(x, sort_keys=True, separators=(",", ":"))
 
 
-def prefill_leaf(leaf: dict, tokens: int, at=None) -> tuple[dict, set]:
+def prefill_leaf(leaf: dict, tokens: int, at=None, wide=False) -> tuple[dict, set]:
     """A prefill leaf's signature at `tokens` as `measure ops --plan` and `fit
     ops` key its family, and its marks: each metadata size of a kernel's (not an
     aten operator's) masked, as ATOM's runner sizes it from the batch, its value
     a mark; then each integer equal to `tokens` or one more, or with `at` each at
-    a position it holds (`_tokens_at`), read as `TOKENS` says, marked "T"."""
+    a position it holds (`_tokens_at`), read as `TOKENS` says, marked "T". With
+    `wide`, a banded scorer's or top-k's width is masked too (`_widthless`)."""
     # ponytail: the plan reads every int equal to T or T + 1 so, a stride of 1 at T = 1
     marks, kernel = set(), not leaf.get("op", "").startswith("aten.")
+    if wide and leaf.get("op") in WIDE_KINDS:
+        leaf = _widthless(leaf)
 
     def sized(x, inside=False):
         if isinstance(x, list):
@@ -220,21 +262,34 @@ def prefill_leaf(leaf: dict, tokens: int, at=None) -> tuple[dict, set]:
     return _walk(sized(leaf), read, [0]), marks
 
 
-def _read(shape: str, leaf: str, at=()) -> tuple[dict, set]:
+def _widthless(leaf: dict) -> dict:
+    """A banded scorer's or top-k's `leaf` (`WIDE_KINDS`) less its logits
+    plane's width: its `WIDE_ARGS` and its metadata tensors' strides masked."""
+    args = {}
+    for k, v in leaf["args"].items():
+        if k in WIDE_ARGS and type(v) is int:
+            v = MASK
+        elif isinstance(v, dict) and v.get("role") == "metadata" and "stride" in v:
+            v = v | {"stride": [MASK] * len(v["stride"])}
+        args[k] = v
+    return leaf | {"args": args}
+
+
+def _read(shape: str, leaf: str, at=(), wide=False) -> tuple[dict, set]:
     """`leaf`'s signature at `shape` as its family reads it, and its marks."""
     sig = json.loads(leaf)
     if not shape.startswith("prefill"):
         return sig, set()
-    return prefill_leaf(sig, shape_counts(shape)["T"], at)
+    return prefill_leaf(sig, shape_counts(shape)["T"], at, wide)
 
 
-def _tokens_at(members) -> list[int]:
+def _tokens_at(members, wide=False) -> list[int]:
     """The positions `prefill_leaf` reads as T in a prefill skeleton's points:
     those whose values differ between shapes and are T or one more at a point
     that ran its leaf at one B (`ran_counts`), so not a constant nor a W."""
     each, held = [], {}
     for p in members:
-        v = _ints(_read(p["shape"], p["leaf"])[0])
+        v = _ints(_read(p["shape"], p["leaf"], (), wide)[0])
         one = len(ran_counts(p["shape"], json.loads(p["leaf"]))) == 1
         each.append((v, shape_counts(p["shape"])["T"], one))
         held.setdefault(p["shape"], []).append(v)
@@ -246,16 +301,18 @@ def _tokens_at(members) -> list[int]:
     ]
 
 
-def skeleton(shape: str, leaf: str, at=()) -> str:
+def skeleton(shape: str, leaf: str, at=(), wide=False) -> str:
     """`_head`, and `leaf`'s signature with every integer masked."""
-    sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK, [0])
+    sig = _walk(_read(shape, leaf, at, wide)[0], lambda i, v: MASK, [0])
     return _text([_head(shape, leaf), sig])
 
 
-def family(shape: str, leaf: str, free, at=()) -> str:
+def family(shape: str, leaf: str, free, at=(), wide=False) -> str:
     """`_head`, and `leaf`'s signature with the positions `free` holds
     masked: the integers that follow the shape."""
-    sig = _walk(_read(shape, leaf, at)[0], lambda i, v: MASK if i in free else v, [0])
+    sig = _walk(
+        _read(shape, leaf, at, wide)[0], lambda i, v: MASK if i in free else v, [0]
+    )
     return _text([_head(shape, leaf), sig])
 
 
@@ -332,14 +389,17 @@ def fit(points) -> dict:
     whose leaf may have run at two places in its family (`ran_counts`) or a
     compressor's stating no rows, by its shape, operator and why, and each
     coordinate whose points launched other kernels, by its family, operator,
-    coordinates and why, a family left with no point dropped;
+    coordinates and why, a family left with no point dropped, and each point
+    that reads 0 ns though its leaf dispatched kernels;
     ``tokens`` (`_tokens_at`); ``g_held_only``, true: G keys a family only
     where its leaf holds G (`_head`), which a list without it did for every
     leaf at a shape stating G; ``gatherv_path``, true: an ``all_gatherv``
     family holds the kernel its points launched, which a list without it
-    did not; and ``split_rest``, true: the DP group's exchanges on RCCL are
+    did not; ``split_rest``, true: the DP group's exchanges on RCCL are
     keyed by their split's rest (`exchange.rest`), which a list without it
-    did not."""
+    did not; and ``widthless``, true: a prefill banded scorer's or top-k's
+    family masks its logits plane's width (`_widthless`), which a list
+    without it did not."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
@@ -373,21 +433,24 @@ def fit(points) -> dict:
             f["row_bytes"].add(
                 None if gathered else nbytes / counts.get("T", counts["B"])
             )
+        elif p["cold_ns"] == 0 and p.get("kernels"):
+            why = "it reads 0 ns though its leaf dispatched kernels: no reading"
+            left_out.append({"shape": p["shape"], "op": p["op"], "why": why})
         else:
-            groups.setdefault(skeleton(p["shape"], p["leaf"]), []).append(p)
+            groups.setdefault(skeleton(p["shape"], p["leaf"], wide=True), []).append(p)
     # a prefill skeleton splits by where its positions read as T hold it
     t_at, refined = {}, {}
     for skel, members in groups.items():
         if skel.startswith('["prefill'):
-            t_at[skel] = _tokens_at(members)
+            t_at[skel] = _tokens_at(members, wide=True)
         tokens = t_at.get(skel, ())
         for p in members:
-            key = skeleton(p["shape"], p["leaf"], tokens)
+            key = skeleton(p["shape"], p["leaf"], tokens, wide=True)
             refined.setdefault(key, (tokens, []))[1].append(p)
     for skel, (tokens, members) in refined.items():
         sigs = [json.loads(p["leaf"]) for p in members]
         ran = [ran_counts(p["shape"], sig) for p, sig in zip(members, sigs)]
-        read = [_read(p["shape"], p["leaf"], tokens) for p in members]
+        read = [_read(p["shape"], p["leaf"], tokens, wide=True) for p in members]
         at: dict[str, list] = {}
         for p, (sig, _), counts in zip(members, read, ran):
             at.setdefault(p["shape"], []).append((_ints(sig), counts))
@@ -414,17 +477,17 @@ def fit(points) -> dict:
             sizes.setdefault(ns[0].get("B"), set()).add(frozenset(marks - {"T"}))
         follows |= {"T"} if any(len(s) > 1 for s in sizes.values()) else set()
         ragged = {
-            family(p["shape"], p["leaf"], free_of[skel], tokens)
+            family(p["shape"], p["leaf"], free_of[skel], tokens, wide=True)
             for p in members
             if _split(p["context"])[1]
         }
         padded = {
-            family(p["shape"], p["leaf"], free_of[skel], tokens)
+            family(p["shape"], p["leaf"], free_of[skel], tokens, wide=True)
             for p in members
             if "R" in shape_counts(p["shape"])
         }
         for p, sig, ns in zip(members, sigs, ran):
-            name = family(p["shape"], p["leaf"], free_of[skel], tokens)
+            name = family(p["shape"], p["leaf"], free_of[skel], tokens, wide=True)
             at_p = ns[0] | {"context": _context(p)}
             if p["shape"].startswith("decode") and "T" in at_p:
                 at_p["B"] = at_p.pop("T")  # a drafter's own rows, padded to B
@@ -499,6 +562,7 @@ def fit(points) -> dict:
         "g_held_only": True,
         "gatherv_path": True,
         "split_rest": True,
+        "widthless": True,
         "families": families,
         "left_out": left_out,
     }
@@ -570,7 +634,8 @@ def held_out(params) -> list[dict]:
     neighbours of a hidden band, of a point with an error over `LIMIT`, or of
     a coordinate `fit` left out for its points' kernels; and
     its `brackets`, [dimension, the other coordinates, low, high], the
-    neighbours each other point was priced from."""
+    neighbours each other point was priced from. The params get each path past
+    a family's own points and how each kind reads on it (`path_checks`)."""
     mixed: dict[str, set] = {}
     for gone in params["left_out"]:
         if "family" in gone:  # its points launched other kernels
@@ -621,6 +686,7 @@ def held_out(params) -> list[dict]:
                 else:
                     f["brackets"].append(gap)
                 rows.append(row | {"declines": bool(bad)})
+    params["paths"] = path_checks(params)
     return rows
 
 
@@ -644,6 +710,194 @@ def summary(rows) -> dict:
             out[name] |= {"median_error": statistics.median(kept)}
             out[name] |= {"max_error": max(kept)}
     return out
+
+
+def _on_line(xs: list, ys: list, x) -> float:
+    """The value at `x`, inside `xs`' range, linear between its neighbours."""
+    j = bisect.bisect_left(xs, x)
+    if xs[j] == x:
+        return ys[j]
+    w = (x - xs[j - 1]) / (xs[j] - xs[j - 1])
+    return ys[j - 1] + (ys[j] - ys[j - 1]) * w
+
+
+def _sound(line: dict) -> tuple[list, list, list]:
+    """A line's coordinates in order and their ns, less each point a factor of
+    over `OUTLIER` off the line through its two neighbours, worst first; and
+    the coordinates left out."""
+    xs = sorted(line)
+    ys = [line[x] for x in xs]
+    out = []
+    while len(xs) > 2:
+        off = []
+        for i in range(1, len(xs) - 1):
+            w = (xs[i] - xs[i - 1]) / (xs[i + 1] - xs[i - 1])
+            y = ys[i - 1] + (ys[i + 1] - ys[i - 1]) * w
+            off.append(max(y / ys[i], ys[i] / y) if y > 0 and ys[i] > 0 else 1.0)
+        worst = max(range(len(off)), key=off.__getitem__)
+        if off[worst] <= OUTLIER:
+            break
+        out.append(xs.pop(worst + 1))
+        del ys[worst + 1]
+    return xs, ys, out
+
+
+def _line_dim(dims: list) -> int | None:
+    """The index of the dimension a family's context lines are drawn at: its
+    T, or a decode's mean; None where it has neither."""
+    return next((i for i, d in enumerate(dims) if d in ("T", "mean")), None)
+
+
+def context_lines(f: dict) -> dict[tuple, list]:
+    """A family's lines over context, by its coordinates less its T (its mean)
+    and its context: each (T, contexts, ns, contexts left out), by T
+    (`_sound`); empty where its last dimension is no context."""
+    if f["dims"][-1:] != ["context"]:
+        return {}
+    i, held = _line_dim(f["dims"]), {}
+    for (*rest, x), ns, _ in f["points"]:
+        t = 0 if i is None else rest.pop(i)
+        held.setdefault(tuple(rest), {}).setdefault(t, {})[x] = ns
+    return {
+        rest: [(t, *_sound(by[t])) for t in sorted(by)] for rest, by in held.items()
+    }
+
+
+def across(
+    lines: list, t, x, skip=None, own=True, cross=True
+) -> tuple[float, tuple] | None:
+    """The ns at `t` and context `x` off `lines` (`context_lines`, at one set
+    of other coordinates), kernels not compared: with `own`, `t`'s own line
+    where it holds `x`; else, with `cross`, linear along T between the
+    nearest other line either side that holds it; and the lines read. None
+    where no two lines hold it, or none outside them: the measured range.
+    `skip` leaves a T's line out."""
+    j = bisect.bisect_left(lines, t, key=lambda n: n[0])
+    mine = lines[j] if j < len(lines) and lines[j][0] == t != skip else None
+    if own and mine and mine[1][0] <= x <= mine[1][-1]:
+        return _on_line(mine[1], mine[2], x), (mine,)
+    if not cross:
+        return None
+    holds = lambda n: n[0] not in (skip, t) and n[1][0] <= x <= n[1][-1]
+    above = next((n for n in lines[j:] if holds(n)), None)
+    below = next((n for n in reversed(lines[:j]) if holds(n)), None)
+    if above is None or below is None:
+        return None
+    a, b = _on_line(below[1], below[2], x), _on_line(above[1], above[2], x)
+    return a + (b - a) * (t - below[0]) / (above[0] - below[0]), (below, above)
+
+
+def _moe_rows(leaf) -> int | None:
+    """A fused_moe_ leaf's gathered rows: its hidden states' first dimension."""
+    try:
+        return int(leaf["args"]["hidden_states"]["shape"][0])
+    except (KeyError, TypeError, IndexError, ValueError):
+        return None
+
+
+def _moe_class(head: str, leaf: dict, n: int) -> str:
+    """A prefill fused_moe_ family's class: its phase and signature, every
+    integer equal to its gathered rows `n` masked."""
+    return _text([head, _walk(leaf, lambda i, v: "N" if v == n else v, [0])])
+
+
+def moe_lines(families: dict) -> dict[str, list]:
+    """By class (`_moe_class`), the prefill fused_moe_ families' gathered rows
+    in order, each with its points' mean ns and the kernels its first point
+    launched."""
+    held: dict = {}
+    for name, f in families.items():
+        if f["op"] != MOE or not name.startswith('["prefill') or not f["points"]:
+            continue
+        head, leaf = json.loads(name)[:2]
+        if not (n := _moe_rows(leaf)):
+            continue
+        got = held.setdefault(_moe_class(head, leaf, n), {}).setdefault(n, [])
+        got += [(ns, k) for _, ns, k in f["points"]]
+    return {
+        c: [
+            (n, statistics.mean(ns for ns, _ in by[n]), by[n][0][1]) for n in sorted(by)
+        ]
+        for c, by in held.items()
+    }
+
+
+def along_rows(line: list, n: int, skip=None) -> tuple[float, tuple] | None:
+    """The ns at `n` gathered rows on a class's `line` (`moe_lines`), linear
+    between its nearest rows either side, and those two; None outside its
+    rows. `skip` leaves a row count out."""
+    pts = [p for p in line if p[0] != skip]
+    j = bisect.bisect_left(pts, n, key=lambda p: p[0])
+    if j < len(pts) and pts[j][0] == n:
+        return pts[j][1], (pts[j],)
+    if j == 0 or j == len(pts):
+        return None
+    (a, ya, _), (b, yb, _) = pts[j - 1], pts[j]
+    return ya + (yb - ya) * (n - a) / (b - a), (pts[j - 1], pts[j])
+
+
+def path_checks(params) -> dict:
+    """By path past a family's own points, each kind's reads with its points
+    held out and whether the list answers on that path: ``across``, each line
+    of a T (a decode's mean) held out whole and read off the others
+    (`across`); ``own``, each point between two of its line's that launched
+    other kernels, or inside a gap the fit declined, read off its own line
+    less it; ``rows``, each gathered row count of a prefill fused_moe_
+    class held out and read along the rest (`along_rows`). A kind answers on
+    a path when its reads' mean absolute error is at most `PATH_MEAN` and
+    their net error at most `PATH_NET`; each lists its points read, those no
+    lines held, and both errors."""
+    pairs: dict = {"across": {}, "own": {}, "rows": {}}
+    for f in params["families"].values():
+        lines, i = context_lines(f), _line_dim(f["dims"])
+        raw = {}
+        for (*rest, x), ns, kernels in f["points"] if lines else ():
+            t = 0 if i is None else rest.pop(i)
+            raw.setdefault((tuple(rest), t), {})[x] = ns, kernels
+        gaps = [
+            (tuple(r), lo, hi)
+            for d, r, lo, hi, _ in f.get("declined", ())
+            if d == "context"
+        ]
+        for (rest, t), line in raw.items():
+            for x, (ns, _) in line.items():
+                got = across(lines[rest], t, x, skip=t)
+                pairs["across"].setdefault(f["op"], []).append(got and (got[0], ns))
+            at = (*rest[:i], t, *rest[i:]) if i is not None else rest
+            xs = sorted(line)
+            for lo, x, hi in zip(
+                xs, xs[1:], xs[2:]
+            ):  # where a same-kernel read declines
+                gap = any(r == at and a < x < b for r, a, b in gaps)
+                if line[lo][1] == line[hi][1] and not gap:
+                    continue
+                sx, sy, _ = _sound({y: line[y][0] for y in xs if y != x})
+                got = _on_line(sx, sy, x) if sx[0] < x < sx[-1] else None
+                read = None if got is None else (got, line[x][0])
+                pairs["own"].setdefault(f["op"], []).append(read)
+    for line in moe_lines(params["families"]).values():
+        for n, ns, _ in line:
+            got = along_rows(line, n, skip=n)
+            pairs["rows"].setdefault(MOE, []).append(got and (got[0], ns))
+    return {
+        path: {op: _verdict(read) for op, read in by.items()}
+        for path, by in pairs.items()
+    }
+
+
+def _verdict(read: list) -> dict:
+    """A kind's held-out reads, each (priced, measured) ns or None where no
+    line held it: their count, those unread or reading 0 ns, which no
+    relative error holds, their mean absolute and net errors, and whether
+    they meet the bar on at least `PATH_READS` reads."""
+    got = [r for r in read if r and r[1] > 0]
+    if not got:
+        return {"points": len(read), "unread": len(read), "answers": False}
+    mean = statistics.mean(abs(p / m - 1) for p, m in got)
+    net = sum(p for p, _ in got) / sum(m for _, m in got) - 1
+    ok = len(got) >= PATH_READS and mean <= PATH_MEAN and abs(net) <= PATH_NET
+    out = {"points": len(read), "unread": len(read) - len(got)}
+    return out | {"mean_error": mean, "net_error": net, "answers": ok}
 
 
 class PriceList(CostSource):
@@ -673,7 +927,11 @@ class PriceList(CostSource):
     bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
     all give, and is declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
-    tokens from that mean to their max cross into another kernel. It takes
+    tokens from that mean to their max cross into another kernel, unless the
+    leaf's kind reads past its family's own points (`path_checks`): a prefill
+    `fused_moe_` along its gathered rows, then any kind off its own context
+    line or the lines around it, each where its held-out reads meet the bar.
+    It takes
     each item of a bound only where its answer reads it, so a caller can
     tell which items an answer read (`op_graph._Read`). An answer
     between points is validated when every line it interpolates along holds
@@ -694,6 +952,8 @@ class PriceList(CostSource):
         self._gaps = functools.cache(self._gaps)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
+        self._lines = functools.cache(self._lines)
+        self._moe_lines = functools.cache(self._moe_lines)
         # By leaf object and rows, each entry holding its leaf so its id names it alone
         self._signed: dict[int, tuple] = {}
 
@@ -736,6 +996,7 @@ class PriceList(CostSource):
                 "from others within a row of each other"
             )
             return self.refuse(f"{kind}: {why}")
+        shape = None  # a collective's family is no shape's
         if ex:  # a collective: its family over its message bytes
             name, at = ex[0], {"bytes": ex[1]}
             name = name if name in self.params["families"] else None
@@ -750,6 +1011,8 @@ class PriceList(CostSource):
             shape = f"{phase} T={bound[1]}" if phase == "prefill" else phase
             shape += "" if bound[3] is None else f" G={bound[3]}"
             name, at = self._family(shape, sig), {}
+        if name is None and (got := self._rows(kind, shape, sig)) is not None:
+            return self._term(kind, *got, got.detail)
         if name is None:
             why = "no point of its signature was measured"
             if "rest" in split:
@@ -770,16 +1033,86 @@ class PriceList(CostSource):
         elif dims[-1:] == ["context"] and bound[5] != at["context"]:
             top = bound[5]
         got = self._lookup(name, tuple(at[d] for d in dims), top)
+        if (isinstance(got, str) or getattr(got, "detail", "")) and (
+            rows := self._rows(kind, shape, sig)
+        ):
+            got = rows  # along its gathered rows before across kernels
         if isinstance(got, str):
             return self.refuse(f"{kind}: {got}")
-        return self._term(kind, *got)
+        return self._term(kind, *got, getattr(got, "detail", ""))
 
-    def _term(self, kind: str, ns: float, measured: bool, validated: bool):
+    def _term(self, kind: str, ns: float, measured: bool, validated: bool, detail=""):
         """The term of a leaf of `kind` at `ns`, as `_lookup` read it."""
         method = Method.MEASURED if measured else Method.ESTIMATED
-        return CostTerm(
-            f"op.{kind}", ns * 1e-9, Provenance(method, validated=validated)
+        why = Provenance(method, detail=detail, validated=validated)
+        return CostTerm(f"op.{kind}", ns * 1e-9, why)
+
+    def _answers(self, path: str, kind: str) -> bool:
+        """Whether the list reads `kind` on `path` (`path_checks`): never on
+        a list fitted before the paths."""
+        got = self.params.get("paths", {}).get(path, {}).get(kind)
+        return bool(got and got["answers"])
+
+    def _rows(self, kind: str, shape: str, sig: str) -> _Read | None:
+        """A prefill fused_moe_ at a step stating G that no family of its
+        own keys or brackets, read along its class's gathered rows
+        (`moe_lines`, `along_rows`); None elsewhere, outside the class's rows,
+        or for a list whose fused_moe_ reads on that path miss the bar."""
+        if kind != MOE or " G=" not in (shape or "") or not self._answers("rows", kind):
+            return None
+        name = self._candidate(shape, sig)
+        head, leaf = json.loads(name)[:2] if name else (None, None)
+        n = leaf and _moe_rows(leaf)
+        line = n and self._moe_lines().get(_moe_class(head, leaf, n))
+        got = line and along_rows(line, n)
+        if not got:
+            return None
+        ns, read = got
+        out = _Read((ns, False, False))
+        out.detail = "read along its gathered rows between " + " and ".join(
+            str(r[0]) for r in read
         )
+        if len({tuple(r[2]) for r in read}) > 1:
+            out.detail += ", across kernels"
+        return out
+
+    def _moe_lines(self) -> dict:
+        """The list's `moe_lines`."""
+        return moe_lines(self.params["families"])
+
+    def _across(self, name: str, at: tuple) -> _Read | None:
+        """The ns at `at` where its family declines it, off its measured lines
+        over context at `at`'s other coordinates (`context_lines`, `across`),
+        kernels not compared; None where no two lines hold it, or for a list
+        whose reads of the family's kind on that path miss the bar: its own
+        line's (``own``) and the lines around it (``across``) each."""
+        f = self.params["families"][name]
+        own, cross = (self._answers(p, f.get("op")) for p in ("own", "across"))
+        lines = (own or cross) and self._lines(name)
+        if not lines:
+            return None
+        i = _line_dim(f["dims"])
+        *rest, x = at
+        t = 0 if i is None else rest.pop(i)
+        got = across(lines.get(tuple(rest), []), t, x, own=own, cross=cross)
+        if got is None:
+            return None
+        ns, read = got
+        dim = f["dims"][i] if i is not None else "line"
+        out = _Read((ns, False, False))
+        out.detail = (
+            f"read across kernels off the {dim} "
+            + " and ".join(str(n[0]) for n in read)
+            + f" lines at context {x}"
+        )
+        for n in read:
+            if n[3]:
+                out.detail += f", leaving out {dim} {n[0]}'s context {n[3]}"
+        return out
+
+    def _lines(self, name: str) -> dict:
+        """A family's `context_lines`."""
+        return context_lines(self.params["families"][name])
 
     def _sign(self, leaf: dict, rows=None) -> tuple:
         """`leaf`'s `exchange.exchange`, a DP exchange's where its ranks send
@@ -799,10 +1132,16 @@ class PriceList(CostSource):
 
     def _family(self, shape: str, sig: str) -> str | None:
         """The family of a leaf of signature `sig` at `shape`, or None."""
-        at = self.params.get("tokens", {}).get(skeleton(shape, sig), ())
-        free = self.params["free"].get(skeleton(shape, sig, at))
-        name = None if free is None else family(shape, sig, free, at)
+        name = self._candidate(shape, sig)
         return name if name in self.params["families"] else None
+
+    def _candidate(self, shape: str, sig: str) -> str | None:
+        """The family a leaf of signature `sig` at `shape` reads, whether or
+        not the list holds it; None where no point shares its skeleton."""
+        wide = self.params.get("widthless", False)
+        at = self.params.get("tokens", {}).get(skeleton(shape, sig, wide=wide), ())
+        free = self.params["free"].get(skeleton(shape, sig, at, wide))
+        return None if free is None else family(shape, sig, free, at, wide)
 
     def _lookup(self, name: str, at: tuple, top) -> tuple[float, bool, bool] | str:
         """The ns at `at`, whether it is a measured point and whether it is a
@@ -816,8 +1155,10 @@ class PriceList(CostSource):
         try:
             got = [self._at(name, e) for e in ends]
         except Declined as why:
-            return str(why)
+            return self._across(name, at) or str(why)
         other = next((k for _, k in got if k != got[0][1]), None)
+        if other is not None and (read := self._across(name, at)) is not None:
+            return read
         if other is not None:
             first = next(
                 p for p in itertools.zip_longest(got[0][1], other) if p[0] != p[1]
