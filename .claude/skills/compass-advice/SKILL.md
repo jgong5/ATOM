@@ -1,9 +1,12 @@
 ---
 name: compass-advice
-description: Take a user through a Compass configuration search with `compass advice` on jgong5/ATOM's feature/atomcompass_new, step by step - a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit (the layouts and counts generated). It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case. The `compass` entry skill routes a search here. Use when asked for a configuration search, compass advice, a space file, xPyD, a P/D ratio, a parallel strategy, a GPU budget, the best configuration at a concurrency, or 配置寻优, 最佳配置, PD 配比, 并行策略, 并行配置.
+description: Route 2 of the `compass` skill, a configuration search with `compass advice`: load `compass` first, which sends a search here. Takes a P/D ratio (xPyD shapes), a parallel strategy (each instance's TP, DP and EP), or the best configuration at a concurrency, within a GPU count or with no limit, step by step. It first asks which of three scenarios the user wants: listed configurations, a GPU count, or no limit; then goes from a recipe to a space file, the check, a side pair's calibration by IRSW4 (designed real 1P1D records of the pair, fitted by IRSW4's tools) or memory readings started only on the user's yes, the search and the report. It recommends from step linear results; the step roofline only prunes before them and gives the ideal case.
 ---
 
 # compass-advice
+
+The [`compass`](../compass/SKILL.md) skill sends a search here. If you did not come from it, load it
+first: it reads what past searches taught, and writes down what this one does.
 
 [`scripts/compass/ADVICE.md`](../../../scripts/compass/ADVICE.md) is the guide: each step's
 command and what it prints. This skill is the order an agent takes it in, what it asks the

@@ -1,12 +1,15 @@
 ---
 name: compass-calibration
-description: Design, rehearse, record, check or adjust a Compass step-law calibration (the #739 v1.1 procedure). Use when an agent writes or edits a calibration config, generates its traces, dry-runs it on a law, records it on GPUs, checks a calibration record against its plan, or adapts a calibration to a changed deployment (capture sizes, max-num-seqs, TP/DP/EP, DCP, batched tokens, KV capacity, block size, speculative decoding, MoE routing, a new layer kind).
+description: Route 3 of the `compass` skill, a calibration: load `compass` first, which sends one here. Designs, rehearses, records, checks or adjusts a Compass step-law calibration (the #739 v1.1 procedure): writes or edits a calibration config, generates its traces, dry-runs it on a law, records it on GPUs, checks a calibration record against its plan, or adapts a calibration to a changed deployment (capture sizes, max-num-seqs, TP/DP/EP, DCP, batched tokens, KV capacity, block size, speculative decoding, MoE routing, a new layer kind).
 version: 1.0.0
 scope: jgong5/ATOM, compass/pricing/step/calib/, scripts/compass/calib/, scripts/compass/{gen,plan,check,dry,cal}_v1.*
 last_updated: 2026-11-24
 ---
 
 # compass-calibration
+
+The [`compass`](../compass/SKILL.md) skill sends a calibration here. If you did not come from it, load it
+first: it reads what past calibrations taught, and writes down what this one does.
 
 Read `scripts/compass/calib/README.md` first. It says which deployment variables re-key the
 laws and the memory readings, what each variable moves in a design, the steps with their

@@ -1,6 +1,6 @@
 ---
 name: compass-whatif
-description: Plan, run and read a Compass what-if on jgong5/ATOM's feature/atomcompass_new, "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions: no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch. Use when asked what-if, what if, which settings matter, tier, unpriced, re-key, recalibrate, --host-skip, --host-additive, --kv-blocks-factor, --device-time-factor, 配置 what-if, 改参数会怎样, 哪些参数影响性能, 路由策略对比, prefill 快 20% 会怎样, KV 无限大, or a P/D ratio question on a few named settings.
+description: Route 6 of the `compass` skill, a what-if: load `compass` first, which sends one here. Plans, runs and reads "what if this ATOM deployment changed setting X" - engine scheduling and batching, CUDA graphs, KV cache, speculative decoding, parallel layout, the P/D ratio and KV transfer, the Mooncake Store, the atomesh router, the workload - or one of Compass's own assumptions (--host-skip, --host-additive, --kv-blocks-factor, --device-time-factor): no host time on named segments, host and device time added, a larger or unbounded KV pool, faster or slower prefill or decode. Knows which ATOM parameters move performance, how and in which direction, what each change costs in Compass - free on existing laws, new memory readings, a new calibration, refused, or accepted but not priced - and how to set it or each assumption switch.
 ---
 
 # compass-whatif
@@ -12,8 +12,9 @@ it at all (`reference/coverage.md`), and how to read a what-if delta. Commands s
 [USER_QUICKSTART.md](../../../scripts/compass/USER_QUICKSTART.md) for one server,
 [PD_CONFIG_SEARCH.md](../../../scripts/compass/PD_CONFIG_SEARCH.md) for P/D by hand,
 [ADVICE.md](../../../scripts/compass/ADVICE.md) with the [`compass-advice`](../compass-advice/SKILL.md) skill
-for a search. The entry skill [`compass`](../compass/SKILL.md) asks which backend prices the steps: ask that
-first if the user has not chosen. Where this skill, a guide and the code disagree, the code wins: say so to
+for a search. The entry skill [`compass`](../compass/SKILL.md) sends a what-if here. If you did not come from it,
+load it first: it asks which backend prices the steps, reads what past tasks taught, and writes down what
+this one does. Where this skill, a guide and the code disagree, the code wins: say so to
 the user.
 
 ## What a what-if rests on
