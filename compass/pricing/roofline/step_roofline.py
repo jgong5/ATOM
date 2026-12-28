@@ -578,8 +578,7 @@ class StepRooflineBackend(CostBackend):
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
             # The first pass always runs eagerly; a later one replays its own graph but
-            # after an eager decode. shortcut: after a prefill, an eager deployment's is
-            # counted as replayed too, until the view says whether it captures.
+            # after an eager decode. With graphs off, `m.mailbox` is 0.
             graph = width if view.prefill or view.graph_rows else None
             at = BatchView(later, graph_rows=graph, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))

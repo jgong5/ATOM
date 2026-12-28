@@ -421,14 +421,18 @@ def test_a_drafter_merges_in_one_kernel_on_a_replayed_pass_alone(
     assert price(0) - price(8) == pytest.approx(saved)
 
 
-@pytest.mark.parametrize("backend,rows", [("mailbox", 128), ("a2a", 0)])
+@pytest.mark.parametrize(
+    "backend,eager,rows",
+    [("mailbox", False, 128), ("mailbox", True, 0), ("a2a", False, 0)],
+)
 def test_an_mla_module_states_what_its_launches_are_counted_from(
-    monkeypatch, backend, rows
+    monkeypatch, backend, eager, rows
 ):
     config = SimpleNamespace(
         attn_prefill_chunk_size=16384,
         kv_cache_block_size=64,
         dcp_config=SimpleNamespace(comm_backend=backend),
+        enforce_eager=eager,
     )
     monkeypatch.setattr("atom.config.get_current_atom_config", lambda: config)
     # The meta build's own backend: it maps no peer memory, on any card.

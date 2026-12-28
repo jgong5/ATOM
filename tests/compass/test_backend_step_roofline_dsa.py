@@ -654,6 +654,31 @@ def test_kimi_k3_1_at_tp8_dcp8_prices_its_dsa_layer_over_the_group(drafted):
     _priced(walked, drafted)
 
 
+@pytest.mark.parametrize("drafter,merges", [("serial", 2), ("block", 2)])
+def test_with_graphs_off_a_drafter_merges_in_two_kernels_after_a_prefill(
+    drafter, merges
+):
+    # A merge replayed from a graph takes one kernel, an eager one two. After a
+    # prefill the first of the serial drafter's 3 passes is eager either way,
+    # which leaves 2 merges of its one layer; the block drafter's one pass
+    # merges in each of its 2 layers.
+    def walked(*args):
+        if drafter == "serial":
+            dcp = ("-tp", "4", "--decode-context-parallel-size", "4")
+            return _glm53(*dcp, *MTP3, *args)[0]
+        return _k31(*DCP8, *DSPARK, *args)[0]
+
+    machine = MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
+    step = BatchView((RequestShape(128, 128, False),), produces_output=True)
+
+    def draft(modules):
+        cost = StepRooflineBackend(machine, modules).price(step)
+        return sum(t.seconds for t in cost.draft_terms)
+
+    more = draft(walked("--enforce-eager")) - draft(walked())
+    assert more == pytest.approx(merges * machine.value("device.kernel_floor_s"))
+
+
 def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():
     stages = _k31("-pp", "2", "-tp", "4")
 

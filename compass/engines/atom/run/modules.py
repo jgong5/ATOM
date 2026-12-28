@@ -1884,12 +1884,12 @@ def _dcp(impl) -> int:
 
 def _mla_paths(impl) -> dict:
     """The fields an MLA module's launches are counted from; `mailbox` by the
-    config, not the impl: a meta build maps no peer memory."""
+    config, not the impl: a meta build maps no peer memory. 0 with graphs off."""
     from atom.config import get_current_atom_config
     from atom.model_ops.dcp_ops import _MAILBOX_MAX_ELEMS
 
     config, row = get_current_atom_config(), impl.num_heads * impl.v_head_dim
-    peers = config.dcp_config.comm_backend == "mailbox"
+    peers = config.dcp_config.comm_backend == "mailbox" and not config.enforce_eager
     return {
         "chunk": config.attn_prefill_chunk_size,
         "block": config.kv_cache_block_size,
