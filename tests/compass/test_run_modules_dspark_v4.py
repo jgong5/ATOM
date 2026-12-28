@@ -156,7 +156,6 @@ def test_a_v4_prefill_writes_each_requests_last_rows_to_the_window(built):
         BatchView(rows, produces_output=True)
     )
     [write] = [t.seconds for t in cost.terms if t.name.endswith("window_write")]
-    # Each plane's copy, a launch of its own, reads and writes its row.
     planes = [Work({}, (133 + 100) * 2 * row) for row in (512, 64 * 2)]
     assert write == pytest.approx(3 * sum(_module(w, spec) for w in planes))
 
