@@ -28,7 +28,14 @@ from compass.core.clock.channels import hop as core_hop
 from compass.core.clock.identity import LpId
 from compass.core.clock.pd import DP_WIDTHS, ROUTER_REACTIONS, prefill_decode_rows
 from compass.core.clock.registry import LpRegistry
-from compass.core.runfile import LOCAL_GRANTS, STORE_PAIRED, WIDE_LOCAL_GRANTS
+from compass.core.runfile import (
+    LOCAL_GRANTS,
+    PIPELINE_LEAD,
+    RELAY_FLOOR,
+    SERVE_LEAD,
+    STORE_PAIRED,
+    WIDE_LOCAL_GRANTS,
+)
 
 #: Run-file keys for how many deployments of each prefill-decode side run.
 INSTANCES = {"P": "prefill_instances", "D": "decode_instances"}
@@ -54,6 +61,12 @@ KV_EARLY_HANDOFF = "kv_early_handoff"
 STREAM_BYPASS = "stream_bypass"
 #: The run-file key of the decode lead's declarations and promises.
 DECODE_LEAD = "decode_lead"
+#: Beside a pipelined prefill (D3.9), each flat, per run and off by default
+#: (`compass.core.runfile`): a serving stage's standing bound on its notices
+#: (`SERVE_LEAD`), each pipeline stage's least send and the head's floor on
+#: its finishes (`PIPELINE_LEAD`), and a prefill frontend's floor on its
+#: relays (`RELAY_FLOOR`). Each needs `DECODE_LEAD`.
+D39_KEYS = (SERVE_LEAD, PIPELINE_LEAD, RELAY_FLOOR)
 #: The run-file key that says the deployment runs RapidServe.
 RAPIDSERVE = "rapidserve"
 #: The ``lmcache`` entry's key that ATOM's lookup driver thread runs
@@ -95,19 +108,42 @@ FRONTEND_P_LEAD_REACTIONS = {
 }
 
 
-def mark_decode_lead(table: "ChannelTable", lead: DecodeLead, pipelined: bool) -> None:
+def mark_decode_lead(
+    table: "ChannelTable",
+    lead: DecodeLead,
+    pipelined: bool,
+    serve_notice: float | None = None,
+    stage_sends: tuple[float, ...] | None = None,
+    relay_floor: bool = False,
+) -> None:
     """The declarations of a decode lead on `table`, whose
-    LPs ``traffic``, ``router``, ``frontend-P<k>``, ``frontend-D<k>`` and
-    ``engine-P<k>`` are a prefill-decode run's. Traffic promises its cancels; a
-    prefill engine each of its finishing outputs' channels, unless its side is
-    `pipelined`, whose stages promise nothing and declare no step. A decode
-    frontend takes a relayed request, a cancel included, its least intake
-    before it sends its engine anything; a prefill engine finishes a request
-    no sooner than its least output step after any message, and sends all
-    else at once."""
+    LPs ``traffic``, ``frontend-P<k>``, ``frontend-D<k>`` and ``engine-P<k>``,
+    and ``router`` where it is an LP, are a prefill-decode run's. Traffic
+    promises its cancels where LP router takes them; without it they go to a
+    prefill frontend's own URL on ``http``, which relays none, and traffic
+    promises nothing. A prefill engine promises each of its finishing outputs'
+    channels, unless its side is `pipelined`, whose stages promise nothing
+    and declare no step. A decode frontend takes a relayed request, a cancel
+    included, its least intake before it sends its engine anything; a prefill
+    engine finishes a request no sooner than its least output step after any
+    message, and sends all else at once.
+
+    Beside a pipelined prefill (D3.9): with `serve_notice`, the serving model's
+    least notice (`SERVE_LEAD`), each serving stage's ``kv_write_done``
+    channels stand at its promise, each ``kv_write_req`` into it opening them
+    no sooner than the least notice; with `stage_sends`, each stage's least
+    send (`PIPELINE_LEAD`), each stage's pipeline send comes no sooner than
+    its least after any input and after the head's ``meta#pp<k>`` no sooner
+    than the stages' least sends up to its own with the ``pp_data``
+    lookaheads between, less the meta's lookahead; the head finishes only on
+    a report, under a floor its ``tokens`` voids, and a later stage never
+    (a standing ``+inf``). With `relay_floor` (`RELAY_FLOOR`), each prefill
+    frontend relays only a finish, under a floor its ``finish`` voids."""
     step = 0.0 if pipelined else lead.step_s
     table.decode_lead = True
-    table.mark_reactions(LpId("router"), LEAD_ROUTER_REACTIONS)
+    router = LpId("router") in table.registry.ids()
+    if router:
+        table.mark_reactions(LpId("router"), LEAD_ROUTER_REACTIONS)
     table.mark_reactions(LpId("traffic"), TRAFFIC_LEAD_REACTIONS)
     table.mark_promising(*(c.name for c in _of(table, "traffic", CANCEL)))
     intake = lead.intake_s
@@ -123,6 +159,113 @@ def mark_decode_lead(table: "ChannelTable", lead: DecodeLead, pipelined: bool) -
             table.mark_reactions(lp, {ANY: {ANY: 0.0, FINISH: step}})
             if not pipelined:
                 table.mark_promising(*(c.name for c in _of(table, lp.name, FINISH)))
+    if stage_sends is not None:
+        _mark_pipeline_lead(table, stage_sends)
+    if serve_notice is not None:
+        _mark_serve_lead(table, serve_notice)
+    # Under any of D3.9's keys every declared delay is also checked at its
+    # sender, a decode frontend's least intake among them.
+    table.sender_checked = (
+        serve_notice is not None or stage_sends is not None or relay_floor
+    )
+    if relay_floor:
+        for lp in table.registry.ids():
+            if lp.name.startswith("frontend-P"):
+                relays = [c.name for c in _of(table, lp.name, "relay")]
+                finishes = [
+                    c.name for c in table.channels_into(lp) if kind_of(c.name) == FINISH
+                ]
+                if relays and finishes:
+                    table.mark_floor_group(lp, RELAY_GROUP, relays, finishes)
+
+
+#: The floor groups of D3.9: a prefill frontend's relays, voided by a finish;
+#: a pipeline head's finishes, voided by the last stage's report.
+RELAY_GROUP, FINISH_GROUP = "relay", "finish"
+
+
+def _mark_serve_lead(table: "ChannelTable", notice_s: float) -> None:
+    """Each serving stage's ``kv_write_done`` channels stand at its promise,
+    each ``kv_write_req`` into it opening them no sooner than `notice_s`,
+    the serving model's least notice (`SERVE_LEAD`)."""
+    for lp in table.registry.ids():
+        done = [c.name for c in _of(table, lp.name, "kv_write_done")]
+        if not done or not lp.name.startswith("engine-P"):
+            continue
+        reqs = [
+            c.name for c in table.channels_into(lp) if kind_of(c.name) == "kv_write_req"
+        ]
+        table.mark_standing(*done, opened_by=reqs, least=notice_s)
+        reactions = table.reactions_of(lp) or {ANY: {ANY: 0.0}}
+        reactions["kv_write_req"] = {
+            **reactions.get(ANY, {ANY: 0.0}),
+            "kv_write_done": notice_s,
+        }
+        table.mark_reactions(lp, reactions)
+
+
+def _mark_pipeline_lead(table: "ChannelTable", sends: tuple[float, ...]) -> None:
+    """Each pipeline stage's least send past any input, `sends[k]` for stage
+    ``k``, and past its ``meta#pp<k>``; the head's finish floor group and a
+    later stage's finishes never (`PIPELINE_LEAD`)."""
+    stages = sorted(
+        (
+            lp
+            for lp in table.registry.ids()
+            if re.fullmatch(r"engine-P\d*-pp\d+", lp.name)
+        ),
+        key=lambda lp: (
+            lp.name.rpartition("-pp")[0],
+            int(lp.name.rpartition("-pp")[2]),
+        ),
+    )
+    by_side: dict[str, list] = {}
+    for lp in stages:
+        by_side.setdefault(lp.name.rpartition("-pp")[0], []).append(lp)
+    for side in by_side.values():
+        if len(side) != len(sends):
+            raise ValueError(
+                f"{len(sends)} least sends for a pipeline of {len(side)} stages "
+                f"({', '.join(lp.name for lp in side)})"
+            )
+        head, last = side[0], side[-1]
+        data = [_of(table, lp.name, "pp_data") for lp in side[:-1]]
+        if not all(data):
+            raise ValueError(
+                f"{PIPELINE_LEAD} declares each stage's least send on its "
+                "pp_data, and this pipeline has no such channels (no PP links)"
+            )
+        l_data = [min(c.lookahead_s for c in cs) for cs in data]
+        least_sends, after = {}, {}
+        for k, lp in enumerate(side):
+            pipe = "tokens" if lp is last else "pp_data"
+            pipe_chs = [c.name for c in _of(table, lp.name, pipe)]
+            reactions = {ANY: {ANY: 0.0, FINISH: 0.0, pipe: sends[k]}}
+            if "pp_data" == pipe:  # a freed slot of the ring sends at once
+                reactions["pp_ack"] = {ANY: 0.0, pipe: 0.0}
+            if k:
+                meta = [
+                    c.name for c in table.channels_into(lp) if kind_of(c.name) == "meta"
+                ]
+                l_meta = min(table.lookahead(m) for m in meta)
+                behind = sum(sends[: k + 1]) + sum(l_data[:k]) - l_meta
+                reactions["meta"] = {ANY: 0.0, FINISH: 0.0, pipe: max(behind, 0.0)}
+                for ch in pipe_chs:
+                    after[ch] = {m: max(behind, 0.0) for m in meta}
+            table.mark_reactions(lp, reactions)
+            least_sends.update(dict.fromkeys(pipe_chs, sends[k]))
+            finishes = [c.name for c in _of(table, lp.name, FINISH)]
+            if lp is head:
+                tokens = [
+                    c.name
+                    for c in table.channels_into(lp)
+                    if kind_of(c.name) == "tokens"
+                ]
+                if finishes and tokens:
+                    table.mark_floor_group(lp, FINISH_GROUP, finishes, tokens)
+            elif finishes:
+                table.mark_standing(*finishes, at=float("inf"))
+        table.mark_least_sends(least_sends, after=after)
 
 
 def _of(table: "ChannelTable", lp: str, kind: str) -> list:
@@ -387,6 +530,9 @@ def prefill_decode_table(
     decode_lead: DecodeLead | None = None,
     serve: bool = False,
     early_handoff: bool = False,
+    serve_notice: float | None = None,
+    stage_sends: tuple[float, ...] | None = None,
+    relay_floor: bool = False,
 ) -> ChannelTable:
     """`prefill` prefill and `decode` decode deployments behind the router,
     each with the channels of its data-parallel ranks: `dp` of them on each
@@ -481,10 +627,24 @@ def prefill_decode_table(
             "a stream bypass takes a decode stream past the router LP, and with "
             "no router_in_s there is none: each path is one channel already"
         )
-    if decode_lead is not None and router_in_s is None:
+    if (serve_notice is not None or stage_sends or relay_floor) and decode_lead is None:
         raise ValueError(
-            "a decode lead takes traffic's cancels to the router LP on a channel "
-            "of their own, and with no router_in_s there is none"
+            "a serving stage's standing bound, a pipeline's least sends and a "
+            "relay floor are a decode lead's declarations, and it is off"
+        )
+    if serve_notice is not None and not serve:
+        raise ValueError(
+            "a serving stage's standing bound, and no stage serves its writes"
+        )
+    if serve_notice is not None and dp_p > 1:
+        raise ValueError(
+            f"a serving stage's standing bound on a prefill side at DP width {dp_p}: "
+            "its LP has members, and the bound floors at the LP's clock, not at a "
+            "member's that owes rounds"
+        )
+    if stage_sends is not None and prefill_pp < 2:
+        raise ValueError(
+            "a pipeline's least sends, and the prefill side runs one stage"
         )
     if early_handoff and chunked:
         raise ValueError(
@@ -564,11 +724,18 @@ def prefill_decode_table(
         hops += [(src, dst, "final", *rest) for src, dst, _, *rest in streams]
         total = stream_s + router_s
         hops += [(f"frontend-{d}", "traffic", "stream", total, "inline") for d in ds]
-    if decode_lead is not None:
+    if decode_lead is not None and router_in_s is not None:
         hops.append(("traffic", "router", CANCEL, router_in_s, "thread"))
     table = _table(lps, hops + writes + rows)
     if decode_lead is not None:
-        mark_decode_lead(table, decode_lead, prefill_pp > 1)
+        mark_decode_lead(
+            table,
+            decode_lead,
+            prefill_pp > 1,
+            serve_notice=serve_notice,
+            stage_sends=stage_sends,
+            relay_floor=relay_floor,
+        )
     elif "router" in lps:
         table.mark_reactions(LpId("router"), ROUTER_REACTIONS)
     return table
@@ -723,6 +890,7 @@ def _engines_table(run: dict):
             decode_lead=lead,
             serve=run.get(KV_SERVE, False),
             early_handoff=run.get(KV_EARLY_HANDOFF, False),
+            **_beside_pipeline(run, lead),
         )
     if bypass:
         raise ValueError(
@@ -754,10 +922,54 @@ def _store_paired(run: dict) -> bool:
     return paired
 
 
+def _beside_pipeline(run: dict, lead) -> dict:
+    """`prefill_decode_table`'s D3.9 arguments from the run file's
+    `SERVE_LEAD`, `PIPELINE_LEAD` and `RELAY_FLOOR`, each off unless true and
+    each needing `DECODE_LEAD`; the least notice and least sends computed
+    from the run file alone, alike in every process."""
+    keys = {}
+    for key in (SERVE_LEAD, PIPELINE_LEAD, RELAY_FLOOR):
+        on = run.get(key, False)
+        if not isinstance(on, bool):
+            raise TypeError(f"the run file's {key} is {on!r}; it is true or false")
+        if on and lead is None:
+            raise ValueError(
+                f"the run file's {key} rides its {DECODE_LEAD}, which is off"
+            )
+        keys[key] = on
+    out = {"relay_floor": keys[RELAY_FLOOR]}
+    if keys[SERVE_LEAD]:
+        if not run.get(KV_SERVE, False):
+            raise ValueError(
+                f"the run file's {SERVE_LEAD} bounds a serving stage's notices, and {KV_SERVE} is off"
+            )
+        from compass.engines.atom.kv.transfer import least_notice_s
+
+        out["serve_notice"] = least_notice_s(run)
+        if out["serve_notice"] <= 0.0:
+            raise ValueError(
+                f"the run file's {SERVE_LEAD} declares the least notice its "
+                "serving model states, 0 here: a law mode's least reads the "
+                "call law, which the run file carries as kv_call_law"
+            )
+    if keys[PIPELINE_LEAD]:
+        if _pp(run, "P") < 2:
+            raise ValueError(
+                f"the run file's {PIPELINE_LEAD} declares a pipeline's least sends, and its prefill runs one stage"
+            )
+        from compass.engines.atom.runner.host_recurrence import least_pipeline_sends
+
+        # Only the kinds its host laws price: a refused forward's send that
+        # beats the bound is refused where it is stamped (D3.9 decision 15).
+        out["stage_sends"] = tuple(least_pipeline_sends(run, refused_end=True))
+    return out
+
+
 def _decode_lead(run: dict):
     """The decode lead the run file's `DECODE_LEAD` asks for
-    (`channels.DecodeLead`), or None: it needs wide local grants and LP
-    ``router``."""
+    (`channels.DecodeLead`), or None: it needs wide local grants. Without LP
+    ``router`` traffic's cancels go to a prefill frontend's own URL, which
+    relays none, and traffic promises nothing (D3.9)."""
     lead = run.get(DECODE_LEAD, False)
     if not isinstance(lead, bool):
         raise TypeError(
@@ -765,10 +977,10 @@ def _decode_lead(run: dict):
         )
     if not lead:
         return None
-    if "router_s" not in run or run.get("router_in_s") is None:
+    if "router_s" not in run:
         raise ValueError(
-            f"the run file's {DECODE_LEAD} takes traffic's cancels to LP router, "
-            "and a run with no router_in_s has none"
+            f"the run file's {DECODE_LEAD} declares a prefill-decode run's LPs, "
+            "and this run is of one deployment"
         )
     if not (run.get(LOCAL_GRANTS, True) and run.get(WIDE_LOCAL_GRANTS, False)):
         raise ValueError(

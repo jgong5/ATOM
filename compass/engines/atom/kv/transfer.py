@@ -23,6 +23,12 @@ worker's per-call Python gap, which grows with the stage's write tasks in
 service (`CallLaw.gap`). Its numbers are read from the file
 ``COMPASS_KV_CALL_LAW`` names (#3720).
 
+Under the run-file key ``serve_lead`` (D3.9) a serving stage promises decode
+no write-done before its open transfers' least ends (`StageServe.least_end`,
+`SerialServe.least_end`), each at least its write request's arrival plus the
+serving model's least notice (`serve_least_notice_s`; the least over every mode
+from the run file alone, `least_notice_s`, is what the topology declares).
+
 Nothing in this module imports the engine or a tensor library. Reaching it
 through the package around it is not the same import: `compass.engines.atom.kv` loads
 the connector beside it, and that brings the engine's connector interface, its
@@ -40,6 +46,7 @@ import dataclasses
 import heapq
 import itertools
 import math
+import os
 from dataclasses import dataclass
 
 from compass.core.switches import switch_on
@@ -123,10 +130,51 @@ class StageServe:
             for j in range(serve.writes)
         ]
         self.done: float | None = a if nbytes <= 0 else None
+        # The write request's arrival: `a`, or before it where the send pool
+        # started the transfer later (the connector's ``_pool_start`` sets it).
+        self.arrival = a
 
     def next_ask(self) -> float:
         """The earliest call not yet decided."""
         return min(w[0] for w in self.writes if w[1] > 0)
+
+    def _least_calls(self, start: float, left: float, call: float, rate: float, gap: float) -> float:
+        """The least end of a write's remaining calls from `start`, its next
+        call's earliest start, `left` bytes to move: each call `call` and its
+        bytes at `rate`, `gap` between two. `ServeModel.calls` counts no more
+        calls than chunks of `left` take: a quotient of a whole number of
+        chunks rounds to it, never past."""
+        k = self.serve.calls(left)
+        return start + k * call + left / rate + (k - 1) * gap
+
+    def least_end(self, law: CallLaw | None = None) -> float:
+        """``serve_lead`` (D3.9 decision 2): the least time this transfer's
+        write-done can be due, `advance`'s end, the latest write's. A write
+        decided counts at its end; one not, at its next undecided call's ask
+        plus the least its remaining calls take: every wait 0 (the device's
+        share of its backlog, a worker's queue ahead), a first call's gather
+        (``gather_s + gather_one_s / calls``), each call ``call_s`` and its
+        bytes at ``call_bandwidth_bytes_per_s``, and with `law`
+        (`SerialServe.decide` under `CALL_GAP`) the law's gap at one task
+        between two, the write itself in service at each. The transfer's
+        end once decided.
+
+        No decision lowers it, in exact arithmetic: a call is decided at its
+        ask (or, at a forward's price, before it), its wait at least 0, its
+        gather and price as above, and the next ask follows its end by at
+        least the least gap, the bytes left down by its own. Its float sums
+        may round it an ulp either way, which its user's
+        `NOTICE_SLACK_S` covers."""
+        if self.done is not None:
+            return self.done
+        s = self.serve
+        gap = law.gap(1) if law is not None else 0.0
+        head = s.gather_s + s.gather_one_s / self.n
+        call, rate = s.call_s, s.call_bandwidth_bytes_per_s
+        return max(
+            self._least_calls(w[0] + (head if w[2] else 0.0), w[1], call, rate, gap) if w[1] > 0 else w[0]
+            for w in self.writes
+        )
 
     def advance(self, now: float, queue: DeviceQueue) -> float | None:
         s = self.serve
@@ -272,6 +320,46 @@ class SerialServe(StageServe):
         frees B after its write-done), the latest of them; the transfer's end (`done`) is the latest worker free."""
         return max(w[0] - b for w, b in zip(self.writes, self.hh_b))
 
+    def least_end(self, law: CallLaw | None = None, nic: NicPS | None = None) -> float:
+        """``serve_lead`` (D3.9 decision 2): the least time this transfer's write-done can be due. Without `nic`,
+        `StageServe.least_end`: `advance` and `settle_serial` (`decide`, with the call law's gap: `law`) price the
+        calls alike. With `nic` (`CALL_NIC_PS`), as `settle_ps` prices them: each write not decided from the earliest
+        post its next call can have -- on the wire, its post; asked and not yet posted (``nic.pend``), its ready time
+        or post; else its ask plus, on its first call, the gather and the helper host's least head
+        (`helper_host.HelperHost.least`, which may be negative) -- each remaining call ending no sooner than
+        ``call_ps_c0_s`` and its bytes at the solo rate past its post (a fair share is no faster, and a call learned
+        late joins the fluid with no more moved than that rate gives), the next asked the least gap after (`law`'s at
+        one task, the helper host's at m 1: `settle_ps` reads m at least 1), the write-done the helper host's least A
+        (``tail_a_s``) past the last. A write decided counts at its write-done, its end less its B (`notice_at`).
+
+        No decision lowers it, in exact arithmetic: a ready time is its ask plus a wait of at least 0, the gather and
+        a head of at least the least; a post is no sooner than its ready time; an end no sooner than its post plus
+        the above; a write-done no sooner than its last end plus the least A. The fluid's float sums round an end by
+        far less than its user's `NOTICE_SLACK_S`."""
+        hh = self.hh
+        if nic is None:
+            return super().least_end(law)
+        if self.done is not None:
+            return self.done if hh is None else self.notice_at()
+        s, ps = self.serve, nic.law
+        gap = 0.0 if law is None else (law.gap(1) if hh is None else hh.gap(1))
+        head = s.gather_s + s.gather_one_s / self.n + (0.0 if hh is None else hh.least("head_excess_s", self.n))
+        tail = 0.0 if hh is None else hh.least("tail_a_s", self.n)
+        out = -math.inf
+        for j, w in enumerate(self.writes):
+            if w[1] <= 0:
+                out = max(out, w[0] if hh is None else w[0] - self.hh_b[j])
+                continue
+            seq, pend = nic.where.get((id(self), j)), nic.pend.get((id(self), j))
+            if seq is not None:
+                start = nic.flows[seq][2]
+            elif pend is not None:
+                start = pend[1]
+            else:
+                start = w[0] + (head if w[2] else 0.0)
+            out = max(out, self._least_calls(start, w[1], ps.call_ps_c0_s, ps.call_ps_solo_bytes_per_s, gap) + tail)
+        return out
+
     def advance(self, now: float, queue=None, before: bool = False) -> float | None:
         """Decide every call asked by `now` (before it, with `before`)."""
         s = self.serve
@@ -359,6 +447,11 @@ class SerialServe(StageServe):
 CALL_GAP = "COMPASS_KV_CALL_GAP"
 #: The JSON file the call switches read their law from (`CallLaw.load`).
 CALL_LAW = "COMPASS_KV_CALL_LAW"
+#: ``serve_lead`` (D3.9): the run-file key holding the content of the law file `CALL_LAW` names in the prefill
+#: instances' variables, as the run is built (`compass.engines.atom.drive.runfile.call_law`), from which the
+#: declared least notice reads the law modes' terms (`least_notice_s`); a serving stage reading another refuses
+#: (the connector's ``_standing_setup``).
+CALL_LAW_KEY = "kv_call_law"
 
 
 def call_gap_on() -> bool:
@@ -396,14 +489,19 @@ class CallLaw:
         import json
 
         with open(path) as f:
-            doc = json.load(f)
+            return cls.from_doc(json.load(f), path)
+
+    @classmethod
+    def from_doc(cls, doc, where: str) -> CallLaw:
+        """The law in `doc`, a law file's content (its ``law`` object), as `load` reads it; `where` names it in a
+        refusal (the file, or the run file's `CALL_LAW_KEY`)."""
         law = doc.get("law") if isinstance(doc, dict) else None
         if not isinstance(law, dict):
-            raise ValueError(f"{path} holds no 'law' object")
+            raise ValueError(f"{where} holds no 'law' object")  # noqa: TRY004 - a refusal of a law
         names = [f.name for f in dataclasses.fields(cls)]
         if missing := [n for n in names if not isinstance(law.get(n), (int, float))]:
-            raise ValueError(f"{path}: the call law states no {', '.join(missing)}")
-        return cls(**{n: _number(path, n, law[n]) for n in names})
+            raise ValueError(f"{where}: the call law states no {', '.join(missing)}")
+        return cls(**{n: _number(where, n, law[n]) for n in names})
 
     def gap(self, w: int) -> float:
         """The per-call gap with `w` write tasks in service."""
@@ -557,14 +655,19 @@ class PSLaw:
         import json
 
         with open(path) as f:
-            doc = json.load(f)
+            return cls.from_doc(json.load(f), path)
+
+    @classmethod
+    def from_doc(cls, doc, where: str) -> PSLaw:
+        """The law in `doc`, a law file's content (its ``law`` object), as `load` reads it; `where` names it in a
+        refusal (the file, or the run file's `CALL_LAW_KEY`)."""
         law = doc.get("law") if isinstance(doc, dict) else None
         if not isinstance(law, dict):
-            raise ValueError(f"{path} holds no 'law' object")
+            raise ValueError(f"{where} holds no 'law' object")  # noqa: TRY004 - a refusal of a law
         names = [f.name for f in dataclasses.fields(cls)]
         if missing := [n for n in names if not isinstance(law.get(n), (int, float))]:
-            raise ValueError(f"{path}: the fair-share law states no {', '.join(missing)}")
-        return cls(**{n: _number(path, n, law[n]) for n in names})
+            raise ValueError(f"{where}: the fair-share law states no {', '.join(missing)}")
+        return cls(**{n: _number(where, n, law[n]) for n in names})
 
     def rate(self, calls: int, gets: int = 0, puts: int = 0) -> float:
         """Each call's bytes per second with `calls` calls (itself included) and
@@ -1088,6 +1191,141 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: in
             seen.append(proj)
         return proj.at
     return settle_serial(clones, math.inf, False, law, gap, spans.copy(), cap, first=(after, writes))
+
+
+#: ``serve_lead`` (D3.9): how far below its exact value each least of the serving model is stated where a bound is
+#: compared with the time the pricing computes (`least_notice_s`; `least_end` read by the connector's standing
+#: promise). The two sum the same terms in other orders, and the fluid (`NicPS`) rounds bytes and ends on its own; a
+#: microsecond is some 270 ulps of a simulated time at ``bound_s``'s ceiling (2**24 s, `runfile.spec`) and three
+#: orders below the least notice on any fitted link.
+NOTICE_SLACK_S = 1e-6
+
+
+#: `serve_least_notice_s`: the writes of up to this many calls each searched for the least; any longer one is bounded
+#: below by the least the search reached past them.
+CALLS_SEARCHED = 4096
+
+
+def serve_least_notice_s(
+    serve: ServeModel, ps: PSLaw | None = None, hh=None, law: CallLaw | None = None
+) -> float:
+    """``serve_lead`` (D3.9 decision 3): the least seconds from a write request's arrival to its transfer's write-done
+    on a serving stage, from the serving model's own terms. A transfer starts at its arrival or later (the send
+    pool's start), its first write asked then (``serve_stagger_s`` puts the others later), every write of it in the
+    same `n` calls (``ceil(bytes / serve_chunk_bytes)``), and its write-done follows its writes' last end; so the least
+    is write 0's alone, each wait 0 (the device's backlog, a worker's queue, the issue token), at the `n` that gives
+    the least of:
+
+    - the first call's gather, ``serve_gather_s + serve_gather_one_s / n``, and with `hh`
+      (``COMPASS_KV_HELPER_HOST``) the least head excess its table states at `n`'s size (which may be negative);
+    - each of the `n` calls: ``serve_call_s`` and its bytes at ``serve_call_bandwidth_bytes_per_s``
+      (`StageServe.advance`, `SerialServe.decide`), or with `ps` (`CALL_NIC_PS`) ``call_ps_c0_s`` and its bytes at
+      ``call_ps_solo_bytes_per_s`` past its post, no fair share being faster (`settle_ps`, which reads no
+      ``serve_call_s``); the `n - 1` calls before the last move a whole chunk each, the last at least nothing;
+    - with `law` (`CALL_GAP`, under which `ps` and `hh` run), the `n - 1` gaps, each at least the law's at one task
+      (the helper host's at m 1 with `hh`), the write itself in service at each;
+    - with `hh`, its least A at `n`'s size, the write-done's tail past the last call's end.
+
+    `NOTICE_SLACK_S` below it, and 0 where that is below 0: the notice leaves no sooner than the clock that decides it
+    (`connector`'s ``_serve_decide``), which has taken its request, so is past its arrival. A transfer that moves no
+    byte is done at its start; decode never asks for one (the connector's ``_receive_offset`` keeps fewer cached
+    blocks than the receive's, and a block is at least a byte). ``COMPASS_KV_NOTICE_AT_DONE`` and
+    ``COMPASS_KV_TAKE_ARRIVAL`` move only the moments calls are decided and the order writes start, which lowers
+    none of it. The `n` past which every term but the gather's grows beyond the least found ends the search (at
+    `CALLS_SEARCHED`, the bound past it)."""
+    if ps is None:
+        call, rate = serve.call_s, serve.call_bandwidth_bytes_per_s
+    else:
+        call, rate = ps.call_ps_c0_s, ps.call_ps_solo_bytes_per_s
+    gap = 0.0 if law is None else (law.gap(1) if hh is None else hh.gap(1))
+    more = call + serve.chunk_bytes / rate + gap  # each call past the first: its own, a whole chunk, a gap before it
+
+    def ends(n: int) -> float:  # the gather and the write-done's tail, at n calls
+        if hh is None:
+            return serve.gather_s + serve.gather_one_s / n
+        return serve.gather_s + serve.gather_one_s / n + hh.least("head_excess_s", n) + hh.least("tail_a_s", n)
+
+    floor = serve.gather_s + (0.0 if hh is None else hh.least("head_excess_s") + hh.least("tail_a_s"))  # any n
+    best = math.inf
+    for n in range(1, CALLS_SEARCHED + 1):
+        if floor + call + (n - 1) * more >= best:
+            break  # this n and every longer write take at least that
+        best = min(best, ends(n) + call + (n - 1) * more)
+    else:
+        best = min(best, floor + call + CALLS_SEARCHED * more)  # every write of more calls
+    return max(0.0, best - NOTICE_SLACK_S)
+
+
+def carried_call_law(instances=None) -> dict | None:
+    """`CALL_LAW_KEY`: the content of the law file `CALL_LAW` names in the variables each of the prefill `instances`
+    starts in, each a ``(name, env)``, `env()` giving its variables (`compass.engines.atom.drive.runfile._picked`),
+    by default one in this process's environment; None where none names one. Read as the stages read it (`CallLaw.load`)
+    when the run file is built (`compass.engines.atom.drive.runfile.prefill_decode`). Prefill instances naming laws of
+    different content refuse by name: the run file carries one."""
+    import json
+
+    laws: dict = {}  # each content: (the law, who names it)
+    for name, env in instances or [(None, None)]:
+        if path := (env() if env else os.environ).get(CALL_LAW, ""):
+            with open(path) as f:
+                doc = json.load(f)
+            laws.setdefault(json.dumps(doc, sort_keys=True), (doc, []))[1].append(name or path)
+    if len(laws) > 1:
+        named = "; ".join(", ".join(map(str, who)) for _, who in laws.values())
+        raise ValueError(f"the prefill instances name {CALL_LAW} files of different content ({named}): the run file "
+                         "carries one law")
+    return next(iter(laws.values()))[0] if laws else None
+
+
+def least_notice_s(run: dict) -> float:
+    """``serve_lead`` (D3.9 decision 3): the least seconds from a write request's arrival to its write-done on a
+    serving stage of the run file `run`, what the topology declares ``kv_write_req`` opening ``kv_write_done`` at.
+    A declaration is computed alike in every process from the run file alone, never from the environment, so it
+    holds whichever serving switches are set: the least over every mode the code can run, each mode's least
+    (`serve_least_notice_s`) from the terms the run file states -- its KV link's serving (`ServeModel.from_spec` on
+    its ``machine`` and ``kv_link``, every stage's) and, where it carries one, the call law (`CALL_LAW_KEY`, the
+    content of the file `CALL_LAW` names, which every stage under a law mode reads alike or refuses):
+
+    - the link's own pricing, ``COMPASS_KV_SEND_POOL`` and ``COMPASS_KV_SERIAL_SLOTS``: its gather and calls;
+    - `CALL_GAP`: those and the law's least gap between calls;
+    - `CALL_NIC_PS`: its gather, the law's ``call_ps_c0_s`` and solo rate for each call (`PSLaw`), and the gaps;
+    - ``COMPASS_KV_HELPER_HOST`` (with `CALL_NIC_PS`): that and the helper host's least ``head_excess_s`` (which may
+      be negative), ``tail_a_s`` and gap (`helper_host.HelperHost`).
+
+    A law mode whose law the run file's law cannot build (no fair-share or helper-host terms) cannot run beside it
+    and counts not. Without the key no law mode runs beside ``serve_lead``: a serving stage under one refuses by
+    name (`connector`'s ``_check_call_law``), so only the link's own modes count. Refused where the run states no
+    KV link or its link no serving."""
+    from compass.cost.kv_transfer import Scope
+    from compass.cost.spec import MachineSpec
+    from compass.engines.atom.kv.helper_host import HelperHost
+
+    if "kv_link" not in run or "machine" not in run:
+        raise ValueError("serve_lead reads a stage's serving from the run file's machine and kv_link: it states none")
+    serve = ServeModel.from_spec(MachineSpec.from_mapping(run["machine"]), Scope(run["kv_link"]))
+    if serve is None:
+        raise ValueError("serve_lead bounds a serving stage's notices: the run's KV link states no serve_* field")
+    modes = [serve_least_notice_s(serve)]  # the link's pricing, the send pool, the serial slots
+    doc = run.get(CALL_LAW_KEY)
+    if doc is None:  # no law mode runs: a stage under one refuses without the key (`_check_call_law`)
+        return min(modes)
+    where = f"the run file's {CALL_LAW_KEY}"
+    try:  # every law mode reads the call gap's law first (`connector.call_law_check`)
+        law = CallLaw.from_doc(doc, where)
+    except (ValueError, KeyError):
+        return min(modes)
+    modes.append(serve_least_notice_s(serve, law=law))
+    try:
+        ps = PSLaw.from_doc(doc, where)
+    except (ValueError, KeyError):
+        return min(modes)
+    modes.append(serve_least_notice_s(serve, ps, law=law))
+    try:
+        hh = HelperHost.from_doc(doc, where)
+    except (ValueError, KeyError):
+        return min(modes)
+    modes.append(serve_least_notice_s(serve, ps, hh, law))
+    return min(modes)
 
 
 def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS,

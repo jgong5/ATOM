@@ -26,6 +26,10 @@ A message is a tuple, one of these shapes:
 * ``(kind, t, log, t_daemon, steps, ahead, rounds, promises, floor)`` -- a
   request that also states a send floor (`ClockAuthority.on_request`'s
   `floor`), its `promises` ``[]`` when it promises none;
+* ``(kind, t, log, t_daemon, steps, ahead, rounds, promises, floor, floors)``
+  -- a TAR or NER that also states its floor groups' floors
+  (`ClockAuthority.on_request`'s `floors`, ``[(group, t)]``), its `floor`
+  ``None`` when it states no send floor;
 * ``("FAILED", reason)`` -- a bound LP's process ends on an error, `reason`, and
   the run ends with it; it gets no reply, and is always a binary frame (`pack`);
 * ``("GRANT", G, released)`` -- the reply, `released` being
@@ -170,7 +174,16 @@ def _row_in(fields: list) -> LpRow:
 
 
 def _request_out(
-    kind, t, log, t_daemon, steps=(), ahead=False, rounds=(), promises=(), floor=None
+    kind,
+    t,
+    log,
+    t_daemon,
+    steps=(),
+    ahead=False,
+    rounds=(),
+    promises=(),
+    floor=None,
+    floors=(),
 ) -> dict:
     body = {
         "kind": kind,
@@ -188,6 +201,8 @@ def _request_out(
         body["promises"] = [[_channel(c), _out(p)] for c, p in promises]
     if floor is not None:
         body["floor"] = _out(floor)
+    if floors:
+        body["floors"] = [[_channel(g), _out(f)] for g, f in floors]
     return body
 
 
@@ -198,17 +213,21 @@ def _request_in(body) -> tuple:
         [_entry(*e) for e in body["log"]],
         _in(body["t_daemon"]),
     )
-    if not {"steps", "ahead", "rounds", "promises", "floor"} & body.keys():
+    if not {"steps", "ahead", "rounds", "promises", "floor", "floors"} & body.keys():
         return request
     steps = [_step(*s) for s in body.get("steps", ())]
     request += (steps, body.get("ahead") is True)
-    if not {"rounds", "promises", "floor"} & body.keys():
+    if not {"rounds", "promises", "floor", "floors"} & body.keys():
         return request
     request += ([_in(r) for r in body.get("rounds", ())],)
-    if not {"promises", "floor"} & body.keys():
+    if not {"promises", "floor", "floors"} & body.keys():
         return request
     # A send floor rides after the promises slot, empty when it promises none.
     request += ([(_channel(c), _in(p)) for c, p in body.get("promises", ())],)
+    if "floors" in body:  # after the floor slot, None when it states none
+        floor = _in(body["floor"]) if "floor" in body else None
+        floors = [(_channel(g), _in(f)) for g, f in body["floors"]]
+        return (*request, floor, floors)
     if "floor" not in body:
         return request
     return (*request, _in(body["floor"]))
@@ -390,7 +409,7 @@ def _grant_unpacked(_, g, released, ceiling, *ended) -> tuple:
 def _request_unpacked(kind, t, log, t_daemon, *more) -> tuple:
     """A request as `_request_in` reads one; its steps are the authority's to
     check (`ClockAuthority._catch_up`)."""
-    if type(log) is not list or len(more) not in (0, 2, 3, 4, 5):
+    if type(log) is not list or len(more) not in (0, 2, 3, 4, 5, 6):
         raise TypeError("a request is (kind, t, log, t_daemon[, steps, ahead, ...])")
     for channel, seq, arrival in log:
         if type(channel) is not str or type(seq) is not int:
@@ -401,10 +420,19 @@ def _request_unpacked(kind, t, log, t_daemon, *more) -> tuple:
     if more:
         steps, ahead, *later = more
         later, floor = later[:2], later[2:]  # a send floor rides after promises
-        if type(ahead) is not bool or any(type(x) is not list for x in (steps, *later)):
+        floor, floors = floor[:1], floor[1:]  # and the floor groups' after it
+        if floors and floor[0] is None:
+            floor = []
+        if type(ahead) is not bool or any(
+            type(x) is not list for x in (steps, *later, *floors)
+        ):
             raise TypeError(
-                f"{more!r} is not ([steps], ahead[, [rounds], [promises][, floor]])"
+                f"{more!r} is not ([steps], ahead[, [rounds], [promises][, floor"
+                "[, [floors]]]])"
             )
+        for group, at in floors[0] if floors else ():
+            _channel(group)
+            _number(at)
         for r in later[0] if later else ():
             _number(r)
         for channel, at in later[1] if len(later) > 1 else ():

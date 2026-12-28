@@ -164,12 +164,22 @@ request that arrived inside a forward is taken before any of its writes can
 end (an NER already returns at each release). Its calls are still decided
 once, when asked, by what the stage knows then (`transfer.settle_serial`).
 
+Under the run-file key ``serve_lead`` (D3.9), whose table marks a serving
+stage's ``kv_write_done`` channels standing (`ChannelTable.standing`), the
+stage promises with each clock call no write-done on each before the least
+departure of its open writes to that decode rank (`_standing_at`): a write
+request released and not yet started at its arrival plus the serving model's
+least notice (`transfer.serve_least_notice_s`), a transfer in service at its
+least end (`transfer.StageServe.least_end`, `transfer.SerialServe.least_end`),
+and none before the clock; ``inf`` with none open.
+
 The worker half reports nothing. The engine still builds and polls it.
 """
 
 from __future__ import annotations
 
 import collections
+import functools
 import itertools
 import logging
 import math
@@ -191,8 +201,10 @@ from compass.engines.atom.kv.handoff import transfer_params, whole_number
 from compass.engines.atom.kv.transfer import (
     CALL_GAP,
     CALL_LAW,
+    CALL_LAW_KEY,
     CALL_NIC_PS,
     GET_NIC,
+    NOTICE_SLACK_S,
     CallLaw,
     ChunkedSend,
     DeviceQueue,
@@ -210,6 +222,7 @@ from compass.engines.atom.kv.transfer import (
     get_nic_on,
     pool_starts,
     project_ps,
+    serve_least_notice_s,
     settle_ps,
     settle_serial,
 )
@@ -824,6 +837,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
     _note = None  # COMPASS_STORE_GET_NIC's last projected note (`KeptNote`), kept under NOTICE_AT_DONE
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
+    _least_notice = 0.0  # serve_lead: the serving model's least notice (`_standing_setup`)
     # What `has_pending_work` reads of the serving queues and the write-request
     # sockets, empty on a connector built without `__init__` (main's fabric
     # tests build one so); `__init__` makes each.
@@ -1117,6 +1131,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     self._stop_proj, self._stop_new = None, math.inf
                     _hook_stops(self)
                     logger.info("compass: KV notice at done, stage %d: on", self._stage)
+                self._standing_setup()
         self._fabric_setup()
 
     def _early_sender(self):
@@ -2360,6 +2375,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 job = StageServe(self._serve, t, self._transfer[self._stage].bytes_moved(blocks))
             if serial is not None and getattr(self, "_hh", None) is not None:  # COMPASS_KV_HELPER_HOST: the law, B per write
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
+            job.arrival = a  # serve_lead: its request's, the least notice's start (`_standing_at`)
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
                 _input_seen(self, -math.inf)
@@ -2375,6 +2391,154 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             )
         self._pool_ends = [e for e in self._pool_ends if e[0] > self._pool_floor]
         return bool(starts)
+
+    # -- serve_lead: a serving stage's standing promise on its notices (D3.9) --
+
+    def _standing_setup(self) -> None:
+        """``serve_lead`` (D3.9 decision 2): on each of this serving stage's
+        ``kv_write_done`` channels its table marks standing
+        (`ChannelTable.standing`), the runtime promises with each clock call
+        what `_standing_at` returns for the channel's decode rank
+        (`LPRuntime.standing_fns`). The least notice is the stage's own
+        serving model's, of the mode it runs (`transfer.serve_least_notice_s`;
+        the topology declares the least over every mode from the run file,
+        `transfer.least_notice_s`). Refused where the table opens the channels
+        at more (`ChannelTable.opened_by`), as the runtime would then refuse a
+        notice the model may send, or carries a notice at another lookahead
+        than its stamp's (`_serve_decide` stamps it at the write request's),
+        and under a law mode where the run file's law is not the stage's
+        (`_check_call_law`)."""
+        rt = self._rt
+        table = rt.table
+        standing = getattr(table, "standing", lambda _: False)
+        chs = {pair: sock.ch for pair, sock in self._done_socks.items() if standing(sock.ch)}
+        if not chs:
+            return
+        fns = getattr(rt, "standing_fns", None)
+        if fns is None:
+            raise UnboundSeam(
+                f"{rt.me}'s table stands {sorted(chs.values())} and its runtime takes no standing function"
+            )
+        if getattr(self, "_call_law", None) is not None:  # a law mode: the declaration read the run file's copy
+            SimulatedKVConnectorScheduler._check_call_law(self)
+        nic, law = getattr(self, "_nic", None), getattr(self, "_call_law", None)
+        law = law if getattr(self, "_call_gap", False) else None
+        own = serve_least_notice_s(self._serve, None if nic is None else nic.law, getattr(self, "_hh", None), law)
+        opened = getattr(table, "opened_by", lambda _: ((), 0.0))
+        for ch in chs.values():
+            if opened(ch)[1] > own:
+                raise ValueError(
+                    f"serve_lead: {ch} is opened at a least notice of {opened(ch)[1]!r} s, above the "
+                    f"{own!r} s stage {self._stage}'s serving model gives; the topology declares the least over "
+                    "every mode (transfer.least_notice_s)"
+                )
+            if table.lookahead(ch) != self._latency_s:
+                raise ValueError(
+                    f"serve_lead: {ch} carries a notice at {table.lookahead(ch)!r} s and the stage stamps it "
+                    f"at the write request's {self._latency_s!r} s"
+                )
+        self._least_notice = own
+        for pair, ch in chs.items():
+            fns[ch] = functools.partial(SimulatedKVConnectorScheduler._standing_at, self, pair)
+        logger.info("compass: KV serve lead, stage %d: least notice %r s on %s", self._stage, own, sorted(chs.values()))
+
+    def _check_call_law(self) -> None:
+        """``serve_lead``: a stage under a law mode (`transfer.CALL_GAP`, and
+        `transfer.CALL_NIC_PS` and the helper host, which ride it) prices its
+        calls from the law file `transfer.CALL_LAW` names, and the topology
+        declares the least notice from the run file's copy
+        (`transfer.CALL_LAW_KEY`, `transfer.least_notice_s`): refused by name
+        where the run file carries none or another content, so the
+        declaration and the pricing read one law."""
+        import json
+
+        from compass.core import runfile
+
+        path = os.environ.get(CALL_LAW, "")
+        carried = (runfile.spec() or {}).get(CALL_LAW_KEY)
+        if carried is None:
+            raise ValueError(
+                f"serve_lead: stage {self._stage} prices its calls from the law file {CALL_LAW} names ({path}) and "
+                f"the run file carries no {CALL_LAW_KEY}, from which the least notice is declared: build the run "
+                f"file with {CALL_LAW} set in the prefill instances' variables"
+            )
+        with open(path) as f:
+            mine = json.load(f)
+        if mine != carried:
+            raise ValueError(
+                f"serve_lead: stage {self._stage}'s law file {path} ({CALL_LAW}) is not the run file's "
+                f"{CALL_LAW_KEY}: the declared least notice and the stage's pricing would read two laws"
+            )
+
+    def _standing_at(self, pair) -> float:
+        """``serve_lead`` (D3.9 decision 2): with each clock call, the time
+        before which no write-done to decode rank pair `pair` leaves:
+        ``inf`` with none of the pair's writes open, else the least of their
+        least departures, no sooner than the clock. A write is open from its
+        request's release to this LP until its notice is sent:
+
+        - released and not yet taken (`_released_requests`), or taken and
+          waiting for the send pool: its arrival plus the least notice;
+        - in service: its transfer's least end as `_serve_decide` prices it
+          (`transfer.StageServe.least_end`, `transfer.SerialServe.least_end`)
+          `transfer.NOTICE_SLACK_S` lower, and no lower than the highest it
+          stated before nor its request's arrival plus the least notice.
+
+        Sound: a notice leaves at ``max(c_n, now)`` (`_serve_decide`), `c_n`
+        its transfer's write-done, no earlier than any least end it had, and
+        `now` the clock deciding it, at or past this one; the runtime reads
+        the departure back as the stamp less the lookahead, so the clock
+        enters as the same round trip. A write's least end is held at the
+        highest it gave, each a bound; its request's arrival plus the least
+        notice bounds it too (`transfer.serve_least_notice_s`).
+
+        It falls only where the runtime allows (`LPRuntime.promise`: to the
+        least arrival released since the last promise plus the least
+        notice): no write's term falls -- a decision only pushes a least end
+        later (each `least_end`'s docstring), the floor and the held highest
+        stay, a request taken or started keeps its arrival's term as a floor,
+        and the clock only rises -- and a write leaving the set (its notice
+        sent) only raises the least; so only a request released since enters
+        below, at its arrival plus the least notice, as the runtime adds it."""
+        ln, least = self._least_notice, math.inf
+        sock = self._socks.get(pair)
+        if sock is not None:
+            for a in SimulatedKVConnectorScheduler._released_requests(self, sock):
+                least = min(least, a + ln)
+        for p, _, a, _ in self._pool_waiting:
+            if p == pair:
+                least = min(least, a + ln)
+        serial = getattr(self, "_serial", None) is not None
+        law = self._call_law if getattr(self, "_call_gap", False) else None
+        nic = getattr(self, "_nic", None)
+        for job, p, _, _ in self._jobs:
+            if p == pair:
+                raw = (job.least_end(law, nic) if serial else job.least_end()) - NOTICE_SLACK_S
+                job.least_seen = max(getattr(job, "least_seen", -math.inf), raw, job.arrival + ln)
+                least = min(least, job.least_seen)
+        if least == math.inf:
+            return least
+        return max(least, (self._rt.now + self._latency_s) - self._latency_s)
+
+    def _released_requests(self, sock):
+        """``serve_lead``: the arrival of each write request on `sock`'s
+        channel released to this LP and not yet taken, read from the
+        socket's receive buffer (`WrappedSocket.buf`, each entry's
+        ``(channel, arrival, seq)`` header and `LPRuntime.is_released`) once
+        `WrappedSocket.settle` has read in every one released, as
+        `WrappedSocket.poll` does before a take. A release of the head's
+        blocks or a request with no write (``blocks`` None) sends no notice
+        and is left out. The clock owner calls it at a clock call, outside
+        the runtime's lock (`LPRuntime.standing_fns`); write requests travel
+        inline, so no other thread takes them meanwhile."""
+        sock.settle()
+        rt = self._rt
+        with rt.lock:
+            held = [(a, frames) for ch, a, seq, frames in sock.buf if a is not None and rt.is_released(ch, seq)]
+        for a, frames in held:
+            blocks = pickle.loads(frames[0].bytes)[1]
+            if blocks is not None and blocks != "release":
+                yield a
 
     def _serve_decide(self, now: float, horizon: float | None = None) -> None:
         """Decide this stage's writes up to `now`; each whose last call is

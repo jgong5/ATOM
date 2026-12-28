@@ -94,7 +94,9 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   The server serves client runs until it is stopped.
 
 `prefill_decode` builds the one run file of a prefill and a decode instance,
-and `deployment` that of a `scripts/compass/deploy.sh run` deployment, which
+with the call law its prefill instances name (`kv.transfer.carried_call_law`,
+as `kv.transfer.CALL_LAW_KEY`), and `deployment` that of a
+`scripts/compass/deploy.sh run` deployment, which
 the script hands its clock authority and every instance, its bundle's export
 records and its bundle's check compares (`drive.bundle`).
 """
@@ -111,8 +113,11 @@ from compass.core.runfile import (
     DECODE_IDLE_FLOOR,
     IDS_BY_REF,
     LOCAL_GRANTS,
+    PIPELINE_LEAD,
     RARE_FULL_GC,
+    RELAY_FLOOR,
     SELECT_SERVE,
+    SERVE_LEAD,
     STORE_PAIRED,
     WIDE_LOCAL_GRANTS,
 )
@@ -193,6 +198,9 @@ def add_arguments(parser) -> None:
         parser.add_argument(flag, action=argparse.BooleanOptionalAction)
     parser.add_argument("--stream-bypass", action="store_true")
     parser.add_argument("--decode-lead", action="store_true")
+    # D3.9's keys beside a pipelined prefill, each riding the decode lead.
+    for flag in ("--serve-lead", "--pipeline-lead", "--relay-floor"):
+        parser.add_argument(flag, action="store_true")
     # Unset: on with the decode lead and a Store entry.
     parser.add_argument("--store-paired", action=argparse.BooleanOptionalAction)
     parser.add_argument(
@@ -388,6 +396,9 @@ def _built(
             else args.store_paired
         ),
         DECODE_IDLE_FLOOR: args.decode_idle_floor,
+        SERVE_LEAD: args.serve_lead,
+        PIPELINE_LEAD: args.pipeline_lead,
+        RELAY_FLOOR: args.relay_floor,
         IDS_BY_REF: args.ids_by_ref is True,
         SELECT_SERVE: args.select_serve,
         RARE_FULL_GC: args.rare_full_gc,
@@ -508,8 +519,10 @@ def prefill_decode(
     instance, with its KV role on the simulated connector
     (`drive.run.side_args`), under the variables each of its instances
     starts in: `instances`' ``prefill`` and ``decode``, as `_picked` takes
-    them, each by default one instance in this process's environment.
-    Under ``--op-graph`` it names each side's price list the store holds
+    them, each by default one instance in this process's environment, and
+    the call law the prefill instances name, where they name one, as
+    `kv.transfer.CALL_LAW_KEY` (`kv.transfer.carried_call_law`). Under
+    ``--op-graph`` it names each side's price list the store holds
     (`_price_lists`). Either side's model lacking a shard's header refuses
     (`build`). With ``args.acceptance_record``, a decode record, it names the
     record as ``compass run`` does, refusing what either instance would refuse
@@ -544,6 +557,10 @@ def prefill_decode(
         out[run.ACCEPTANCE_RECORD] = str(Path(record).resolve())
         for side, atom_args in (("D", decode_args), ("P", prefill_args)):
             joined_atom_args(out, atom_args, side)
+    from compass.engines.atom.kv.transfer import CALL_LAW_KEY, carried_call_law
+
+    if (law := carried_call_law(instances.get("prefill"))) is not None:
+        out[CALL_LAW_KEY] = law
     return out | {
         "router_s": picked.get("hops", {}).get("router_s"),
         "kv_link": kv_link,

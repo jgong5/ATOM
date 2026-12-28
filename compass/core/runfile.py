@@ -36,6 +36,14 @@ STORE_PAIRED = "store_paired"
 #: The run-file key that has a decode DP group state a send floor at a step
 #: every rank of it idles (`LPRuntime.advance_group`).
 DECODE_IDLE_FLOOR = "decode_idle_floor"
+#: D3.9's run-file keys beside a pipelined prefill, each riding the decode
+#: lead (`compass.engines.atom.topology.SERVE_LEAD`, `PIPELINE_LEAD`,
+#: `RELAY_FLOOR`): none adds a channel or moves a send.
+SERVE_LEAD, PIPELINE_LEAD, RELAY_FLOOR = "serve_lead", "pipeline_lead", "relay_floor"
+#: The run-file key of the KV call law ``COMPASS_KV_CALL_LAW`` names, copied by
+#: the run command, from which every process reads a serving stage's least
+#: notice alike (D3.9 decision 3); per run, as the variable it copies.
+KV_CALL_LAW = "kv_call_law"
 #: The run-file key of the router LP's queue of servers.
 ROUTER_QUEUE = "router_queue"
 #: The fields of that entry that its parameters file gives.
@@ -61,6 +69,10 @@ PER_RUN = (
     RARE_FULL_GC,
     STORE_PAIRED,
     DECODE_IDLE_FLOOR,
+    SERVE_LEAD,
+    PIPELINE_LEAD,
+    RELAY_FLOOR,
+    KV_CALL_LAW,
 )
 
 

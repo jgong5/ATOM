@@ -138,6 +138,7 @@ class RecordingAuthority(ClockAuthority):
         rounds=(),
         promises=(),
         floor=None,
+        floors=(),
     ) -> list:
         first = lp == TRAFFIC and len(self.starts) == len(self.ends)
         if first and self.final_clocks is None:  # none opens after the finish
@@ -179,6 +180,7 @@ class RecordingAuthority(ClockAuthority):
                 rounds,
                 promises,
                 floor=floor,
+                floors=floors,
             )
         while len(self.ends) < len(self.ended):
             self.ends.append(time.monotonic())
