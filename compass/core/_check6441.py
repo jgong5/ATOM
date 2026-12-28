@@ -159,6 +159,24 @@ def _diff(a, b, path, out):
         out.append((path, a, b))
 
 
+def _copied(x):
+    """A copy deep enough for the replays: each list, tuple and object of lists
+    the Store's fields hold, its lists copied, floats shared."""
+    if isinstance(x, list):
+        return [_copied(v) for v in x] if x and not isinstance(x[0], _ATOMS) else list(x)
+    if isinstance(x, tuple):
+        return tuple(_copied(v) for v in x)
+    if isinstance(x, dict):
+        return dict(x)
+    if hasattr(x, "__dict__") and not isinstance(x, _OPAQUE):
+        y = copy.copy(x)
+        for k, v in vars(y).items():
+            if isinstance(v, (list, dict, set)):
+                setattr(y, k, copy.copy(v))
+        return y
+    return x
+
+
 class Check:
     def __init__(self, rt, engine, models, quiet):
         self.rt, self.engine, self.models, self.quiet = rt, engine, list(models), quiet
@@ -169,6 +187,7 @@ class Check:
             for k in ("parked", "idle")
         }
         self.c["cpu_s"] = 0.0
+        self.t0 = time.thread_time()
         self.why, self.paths = {}, {}
         self.work = {}
         self.win = None
@@ -247,7 +266,7 @@ class Check:
         for m in self.models:
             shadow = object.__new__(type(m))
             shadow.__dict__.update(
-                {k: copy.deepcopy(v) for k, v in vars(m).items() if k in STORE_FIELDS}
+                {k: _copied(v) for k, v in vars(m).items() if k in STORE_FIELDS}
             )
             for k in ("_stage", "_inert", "_get_nic"):
                 if k in vars(m):
@@ -350,7 +369,12 @@ class Check:
                     "kind": kind,
                     "polls": [],
                     # the whole state at one window in DEEP; the replayed fields at every one
-                    "s0": self._snap() if self.c[kind]["windows"] % DEEP == 0 else None,
+                    "s0": (
+                        self._snap()
+                        if self.c[kind]["windows"] % DEEP == 0
+                        and self.c["cpu_s"] < 0.2 * (time.thread_time() - self.t0)
+                        else None
+                    ),
                     "shadow": self._shadow(),
                     "base": None,
                 }
