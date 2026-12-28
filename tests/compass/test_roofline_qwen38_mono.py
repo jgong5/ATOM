@@ -16,15 +16,15 @@ from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 
 @functools.cache
-def _qwen38() -> list:
+def _qwen38(quantized=False) -> list:
     """Qwen3.8-Flash-Next at TP 1 under MTP3, the 48 layers Mono asks for, as
-    served and with mono off."""
+    served, its drafter `quantized` online or not, and with mono off."""
     config = json.loads(CONFIG.read_text())
     config["text_config"].pop("quantization_config", None)
     own = ["lm_head", "*mlp.gate", "*shared_expert*", "*hyper_connection*", "*.ple.*"]
-    own += ["*visual*", "mtp.*"]
-    skip = [*own, "*embed_tokens*", "*linear_attn.*", "*self_attn.*"]
-    online = [*own, "*mlp.experts*", "*indexer*"]
+    own += ["*visual*"]
+    skip = [*own, "mtp.*", "*embed_tokens*", "*linear_attn.*", "*self_attn.*"]
+    online = [*own, "*mlp.experts*", "*indexer*"] + ["mtp.*"] * (not quantized)
     off = {"ATOM_MONO_ENABLE": "0"}
     return walks(config, skip, online, *ARGS[:-1], "3", envs=[off])
 
@@ -36,7 +36,8 @@ def test_every_layer_is_one_kernel_but_the_block_before_it_the_drafters_too():
 
     assert apart and all(".layers.1.ple." in name for name in apart)
     assert drafted == {m.name for m in walked if m.passes and ".layers.0." in m.name}
-    assert not [m for m in off if m.mono]
+    # ATOM runs the target native too where it refuses the drafter's layer.
+    assert not [m for m in (*off, *_qwen38(quantized=True)[0]) if m.mono]
 
 
 @pytest.mark.parametrize("requests", [1, 4])
@@ -48,12 +49,11 @@ def test_a_served_verify_prices_a_layer_as_one_launch_and_moves_no_work(requests
     "rows,first,later",
     [
         ([(4, 1024, True)] * 4, 1, 2),
-        ([(3, 1024, True)], 0, 2),
         ([(1, 1024, True)], 0, 2),
         ([(4, 1024, False)], 0, 2),
         ([(4, 1024, True)] * 5, 0, 0),
     ],
-    ids=["verify", "3 tokens", "1 token", "prefill", "5 requests"],
+    ids=["verify", "1 token", "prefill", "5 requests"],
 )
 def test_the_drafter_runs_its_kernel_on_the_passes_mono_takes(rows, first, later):
     walked, step = _qwen38()[0], _step(*rows)

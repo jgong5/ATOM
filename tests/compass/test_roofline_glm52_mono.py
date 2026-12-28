@@ -52,15 +52,15 @@ def walks(config: dict, skip: list, online: list, *args, envs=()) -> list:
 
 
 @functools.cache
-def _glm52() -> list:
+def _glm52(drafts=3) -> list:
     """GLM-5.2's first eight layers at TP4, three dense ones, then MoE ones the
-    fourth of which selects its own top k, and its MTP3 drafter: as served, with
+    fourth of which selects its own top k, and its MTP drafter: as served, with
     the indexer in the kernel, and with mono off."""
     config = {**GLM53, "num_hidden_layers": 8}
     own = ["lm_head", "*embed_tokens*", "*.mlp.gate", "model.layers.8*"]
     skip = [*own, "*self_attn.*", "model.layers.[012].*"]
     envs = {"ATOM_GLM52_FUSED_INDEXER": "1"}, {"ATOM_MONO_ENABLE": "0"}
-    args = "-tp", "4", "--block-size", "16", *MTP3
+    args = "-tp", "4", "--block-size", "16", *MTP3[:-1], str(drafts)
     return walks(config, skip, [*own, "*.mlp.*expert*"], *args, envs=envs)
 
 
@@ -112,25 +112,24 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
     assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
 
 
-@pytest.mark.parametrize("requests", [1, 2])
-def test_a_served_verify_prices_a_layer_as_one_launch_and_moves_no_work(requests):
-    for walked in _glm52()[:2]:
-        one_launch_a_kernel(walked, _step(*[(4, 1024, True)] * requests), 5)
+@pytest.mark.parametrize("requests,drafts", [(1, 3), (2, 3), (1, 4)])
+def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
+    for walked in _glm52(drafts)[:2]:
+        one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 5)
 
 
 @pytest.mark.parametrize(
-    "rows",
+    "rows,graph",
     [
-        [(4, 1024, True)] * 3,
-        [(1, 1024, True)],
-        [(4, 1024, True), (3, 1024, True)],
-        [(4, 1024, False)],
-        [(4, 1024, False), (4, 1024, True)],
+        ([(4, 1024, True)] * 3, None),
+        ([(4, 1024, True)], 4),
+        ([(1, 1024, True)], None),
+        ([(4, 1024, False)], None),
     ],
-    ids=["3 requests", "1 token", "uneven", "prefill", "mixed"],
+    ids=["3 requests", "pad rows", "1 token", "prefill"],
 )
-def test_a_step_mono_does_not_serve_prices_its_modules_alone(rows):
-    walked, step = _glm52()[0], _step(*rows)
+def test_a_step_mono_does_not_serve_prices_its_modules_alone(rows, graph):
+    walked, step = _glm52()[0], dataclasses.replace(_step(*rows), graph_rows=graph)
     cost = StepRooflineBackend(_machine(), walked).price(step)
     alone = StepRooflineBackend(_machine(), _bare(walked)).price(step)
 

@@ -626,7 +626,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if any(_is(m, K3_LAYER) for m in tree.modules()):
         found[:] = k3_kernels(tree, found) + _k3_taps(drafted, found)
     if drafted is None:
-        return mono_layers(tree, found)
+        return mono_layers(tree, drafted, found)
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
@@ -669,7 +669,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         head = m.passes and m.kind == "lm_head" and m.ranks == 1  # at TP 1
         if shards and head and not m.dims[0] % shards[0]:
             found[i] = dataclasses.replace(m, dims=m.dims + shards)
-    return mono_layers(tree, found)
+    return mono_layers(tree, drafted, found)
 
 
 def _draft_rows(width: int) -> int:
