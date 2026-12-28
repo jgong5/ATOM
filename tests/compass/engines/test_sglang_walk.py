@@ -694,22 +694,23 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
 
 
 @pytest.mark.parametrize(
-    ("weight", "scale", "up", "own"),
+    ("weight", "name", "scale", "up", "own"),
     [
-        ("bfloat16", None, 1, 0),
-        ("float8_e4m3fn", None, 2, 1),
-        ("float8_e4m3fn", (3072, 1), 2, 1),
-        # SGLang's norm quantizes the new tokens for a scale a block.
-        ("float8_e4m3fn", (24, 4), 2, 0),
+        ("bfloat16", None, None, 1, 0),
+        ("float8_e4m3fn", "weight_scale", (3072, 1), 2, 1),
+        # The norm's kernel can quantize the new tokens for a scale a block. DeepSeek's
+        # checkpoint has the second name, which SGLang's check misses.
+        ("float8_e4m3fn", "weight_scale", (24, 4), 2, 0),
+        ("float8_e4m3fn", "weight_scale_inv", (24, 4), 2, 0),
     ],
 )
 def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
-    weight, scale, up, own
+    weight, name, scale, up, own
 ):
     layer = _up_projected(12, 128, "fp8_e4m3")
     layer.kv_b_proj.to(getattr(torch, weight))
     if scale:
-        layer.kv_b_proj.weight_scale = torch.empty(scale)
+        setattr(layer.kv_b_proj, name, torch.empty(scale))
     floor = MACHINE.value("device.kernel_floor_s")
     # 256 requests take 512 tokens a chunk each, so 131000 cached ones take 256 chunks.
     reqs = [_req(str(n)) for n in range(256)]
@@ -745,22 +746,23 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
 
 
 @pytest.mark.parametrize(
-    ("heads", "cache", "backends", "device", "sarvam", "launches"),
+    ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
     [
-        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 8, 10)),
-        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 5, 4)),
-        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 3, 3)),
-        (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4)),
-        (12, "fp8", ("unified", "triton"), "gfx95", False, (5, 5, 4, 4)),
-        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 5, 4)),
-        (12, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 8, 11)),
-        (12, "bf16", ("aiter", "aiter"), "gfx95", False, (1, 1, 6, 7)),
-        (129, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 4, 7)),
-        (12, "fp8", ("aiter", "aiter"), None, False, (5, 5, 4, 7)),
+        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 8, 10), (0, 1)),
+        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 5, 4), (0, 1)),
+        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 3, 3), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4), (1, 1)),
+        (12, "fp8", ("unified", "triton"), "gfx95", False, (5, 5, 4, 4), (1, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 5, 4), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", True, (5, 4, 4, 4), (1, 1)),
+        (12, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 8, 11), (0, 0)),
+        (12, "bf16", ("aiter", "aiter"), "gfx95", False, (1, 1, 6, 7), (0, 0)),
+        (129, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 4, 7), (0, 0)),
+        (12, "fp8", ("aiter", "aiter"), None, False, (5, 5, 4, 7), (0, 0)),
     ],
 )
 def test_a_latent_attention_launches_the_kernels_of_its_step(
-    heads, cache, backends, device, sarvam, launches
+    heads, cache, backends, device, sarvam, launches, projected
 ):
     layer = _up_projected(heads, 128, cache + "_e4m3" * (cache == "fp8"), sarvam)
     dtype = torch.float8_e4m3fn if cache == "fp8" else torch.bfloat16
@@ -771,8 +773,8 @@ def test_a_latent_attention_launches_the_kernels_of_its_step(
     steps += tuple(_extend([_req("a")], [cached], [128]) for cached in (0, 1024))
     views = [project.batch_view(s) for s in steps]
     assert tuple(_work(kernel, v, 0, 0).launches for v in views) == launches
-    # The latent query's product and the output's.
-    assert [_work(up, v, 0, 0).launches for v in views[:2]] == [1, 1]
+    # The latent query's product and the output's, of a prefill in latent space too.
+    assert tuple(_work(up, v, 0, 0).launches for v in views) == (1, 1, *projected)
 
 
 @pytest.mark.parametrize("cached", [0, 6144])

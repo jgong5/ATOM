@@ -58,8 +58,7 @@ def compiled(modules, rows) -> list[Module]:
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
-    """`Module.launches` of a latent attention; `joined` where the rotary embedding's
-    kernel also joins Q and K and writes the cache."""
+    """`Module.launches`; `joined`: the rotary embedding's kernel joins and writes too."""
     fp8, dense = m.fmt == "fp8", m.act == "fp8"
     # The joins, the write and its cast; the casts of the new latents' parts and the write.
     latent, write = 3 + fp8, 1 + 2 * fp8
@@ -133,9 +132,10 @@ def walk(
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
         if m.name.endswith("kv_b_proj"):
-            # Two products in latent space. Else an fp8 one quantizes its input first, but
-            # not the new tokens' where the norm's kernel did (`_is_block_scale_fp8`).
-            scale = getattr(tree.get_submodule(m.name), "weight_scale", None)
+            # Two products in latent space. Else fp8 quantizes its input first, the new
+            # tokens' in their norm at a block scale (SGLang misses `weight_scale_inv`).
+            up = tree.get_submodule(m.name)
+            scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
             block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
             own = not mha or backends[0] == "unified" or m.fmt == "fp8" and not block
             again = not m.whole or m.fmt == "fp8" and not (dense and block)
