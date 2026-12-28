@@ -74,11 +74,9 @@ def compiled(modules, rows) -> list[Module]:
     it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
     most = 3 if rows > 2 else 2
     found = [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
-    # The kernels that quantize a linear's input on a decode alone step aside when compiled.
-    bounds = [
-        m.quantized if m.launches else m.quantized[1:2] + m.quantized[1:] for m in found
-    ]
-    return [dataclasses.replace(m, quantized=q) for m, q in zip(found, bounds)]
+    # The kernels quantizing on a decode alone step aside: take the prefill's bound.
+    late = [m.quantized[0 if m.launches else 1 :][:1] + m.quantized[1:] for m in found]
+    return [dataclasses.replace(m, quantized=q) for m, q in zip(found, late)]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
