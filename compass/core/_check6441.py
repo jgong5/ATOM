@@ -61,7 +61,7 @@ ALL_SKIP = (
     | frozenset(
         "_rt rt check6441 probe6441 check_kind rpc_broadcast_mq kv_outputs_queues "
         "outputs_queue _block_table_encoder _schedule_tick tick settled retry_at "
-        "_counted".split()
+        "_counted _stops _stop_new _stop_at _stop_of _stop_proj".split()
     )
 )
 #: The early load's fields a drained pass's tick writes (its prune's sets).
@@ -255,7 +255,7 @@ class Check:
         drain time, the pending KV aggregation, the scheduler's tick, the early
         load's tick and what its prune keeps, each KV model's Store fields."""
         e, s = self.engine, self.sched
-        out = [(e, "_next_idle_kv_drain"), (self.mgr, "_pending_kv_aggregation"), (s, "_schedule_tick")]
+        out = [(e, "_next_idle_kv_drain"), (s, "_schedule_tick")]
         early = getattr(s, "_early_load", None)
         if early is not None:
             out += [(early, k) for k in EARLY_FIELDS]
@@ -293,7 +293,7 @@ class Check:
         self.c[kind]["nondry"] += 1
         self.why[f"{kind}:{key}"] = self.why.get(f"{kind}:{key}", 0) + 1
         for p in paths:
-            n = p.split(" ")[0]
+            n = f"{kind}:{p.split(' ')[0]}"
             self.paths[n] = self.paths.get(n, 0) + 1
         if sum(self.c[k]["nondry"] for k in ("parked", "drained", "idle")) <= 40:
             logger.warning(
@@ -394,6 +394,6 @@ class Check:
             calls=self.rt.calls,
             now=G,
             why=self.why,
-            paths=dict(sorted(self.paths.items(), key=lambda kv: -kv[1])[:40]),
+            paths=dict(sorted(self.paths.items(), key=lambda kv: -kv[1])[:80]),
         )
         logger.warning("check6441 %s %s", self.rt.me, json.dumps(out, default=str))
