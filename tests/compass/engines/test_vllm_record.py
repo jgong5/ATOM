@@ -5,6 +5,7 @@
 installed; the record two stand-in processes write, on a clock and a device
 stepped by hand; and the recurrence, on steps worked by hand."""
 
+import collections
 import importlib.util
 import json
 import os
@@ -246,6 +247,12 @@ def recording(monkeypatch, tmp_path):
     device = Device(evicted)
     monkeypatch.setattr(serve_record, "torch", device.torch())
     monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
+
+    def dumps(line):  # each line the recorder writes takes it 0.7 ms
+        device.now += 0.0007
+        return json.dumps(line)
+
+    monkeypatch.setattr(record, "json", NS(dumps=dumps, loads=json.loads))
     tool = lambda: (int(device.blocked * 1e9), 0)
     monkeypatch.setattr(node, "loaded", lambda: tool)
     told = {"out": str(tmp_path), "cards": 1, "image": "sha256:a"}
@@ -254,9 +261,11 @@ def recording(monkeypatch, tmp_path):
     return NS(module=record, device=device, out=tmp_path)
 
 
-def recorded(recording, vllm_config, outputs):
-    """The record of a serve of `outputs`, each step ending before the next one is
-    scheduled: a schedule takes 2 ms and a hand-over 1 ms."""
+def recorded(recording, vllm_config, outputs, ahead=0):
+    """The record of a serve of `outputs`, each step launched before the `ahead` ones
+    ahead of it are handed over: a schedule takes 2 ms and a hand-over 1 ms, around which
+    the loop takes the step's `take_s` and `loop_s`, 0.2 ms of that in `post_step`. For a
+    None among them the loop schedules nothing, as vLLM's does once it is paused."""
     device = recording.device
     worker = recording.module.Worker(vllm_config, device)
     worker.init_device()
@@ -268,24 +277,35 @@ def recorded(recording, vllm_config, outputs):
 
     class EngineCoreProc:
         def __init__(self):
-            self.vllm_config, left = vllm_config, iter(outputs)
+            self.vllm_config, left = vllm_config, filter(None, outputs)
             self.scheduler = NS(
                 schedule=lambda: tick(0.002, next(left)),
                 update_from_output=lambda so, output: tick(0.001),
             )
 
         def post_step(self, model_executed):
-            pass
+            tick(0.0002)
+
+        def has_work(self):
+            return self.work
 
         def run_busy_loop(self):
-            for _ in outputs:
-                so = self.scheduler.schedule()
-                worker.execute_model(so)
-                if so.total_num_scheduled_tokens:
-                    assert worker.sample_tokens(None) == "output"
-                device.now = max(device.now, device.free)
-                self.scheduler.update_from_output(so, "output")
-                self.post_step(True)
+            flying = collections.deque()
+            for left in range(len(outputs) - 1, -1 - ahead, -1):
+                so, ran = None, False
+                if left >= 0 and outputs[-1 - left]:
+                    so = self.scheduler.schedule()
+                    worker.execute_model(so)
+                    if ran := so.total_num_scheduled_tokens > 0:
+                        assert worker.sample_tokens(None) == "output"
+                    flying.append((so, device.free))
+                if len(flying) > ahead or so is None:
+                    so, end = flying.popleft()
+                    device.now = max(device.now, end) + so.take_s
+                    self.scheduler.update_from_output(so, "output")
+                    self.work = left > 0 and not so.idle_s
+                self.post_step(ran)
+                tick(so.loop_s - 0.0002 + so.idle_s)
 
     recording.module.stamp(NS(EngineCoreProc=EngineCoreProc))
     EngineCoreProc().run_busy_loop()
@@ -294,11 +314,12 @@ def recorded(recording, vllm_config, outputs):
     return serve_record.read(recording.out)
 
 
-def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
+def step(rows, launch_s=0.020, reads=False, evicted_ms=0, idle_s=0, **kwargs):
     so = _so(**kwargs, **rows)
     so.total_num_scheduled_tokens = sum(rows.values())
     so.launch_s, so.has_sync_kv_loads = launch_s, reads
-    so.evicted_ms = evicted_ms
+    so.evicted_ms, so.idle_s = evicted_ms, idle_s
+    so.take_s, so.loop_s = 0.0004, 0.0003
     return so
 
 
@@ -337,7 +358,7 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
         step({}),  # with nothing to run, which is no step of the record
         step({"b": 1}, cached=[("b", 7)], finished=["a"]),
         step({"b": 1}, cached=[("b", 8)]),
-        step({"b": 1}, cached=[("b", 9)]),
+        step({"b": 1}, cached=[("b", 9)], idle_s=0.05),  # until c arrives
         step({"c": 1}, new=[_new("c", 8, computed=7, num_logprobs=1)], reads=True),
         step({"c": 1}, cached=[("c", 8)]),
         step({"c": 1}, cached=[("c", 9)]),
@@ -367,6 +388,10 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     # Steps 2, 6, 10 and 14 are launched straight from the wait for a held one.
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
     assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (3, 7, 8, 11, 15)}
+    # 0.4 ms to the take and 0.3 ms from the hand-over, neither holding the 0.7 ms of a
+    # line written in it. Behind step 7 the loop waits for c.
+    loop = {s["step"]: s["W_loop"] for s in steps if "W_loop" in s}
+    assert loop == pytest.approx(dict.fromkeys((3, 8, 11, 15), 7e-4))
     # From c's first step on, a request asked for logprobs.
     assert [s["logprobs"] for s in steps] == [False] * 8 + [True] * 10
     assert steps[8]["read_s"] == pytest.approx(0.05)
@@ -403,11 +428,31 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     # An older record's row, which does not say whether a request asked for logprobs.
     file = recording.out / "engine-dp0.jsonl"
     lines = list(map(json.loads, file.read_text().splitlines()))
+    parts = lines[3]["W_take"], lines[4]["W_loop_before"]
+    assert parts == pytest.approx((4e-4, 3e-4))
     del next(line for line in lines if line.get("logprobs"))["logprobs"]
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
     late = serve_record.read(recording.out)["steps"]
     assert "E" not in late[3] and "E" in late[7]
     assert [s["logprobs"] for s in late] == [False] * 9 + [True] * 9
+
+
+def test_a_pass_that_schedules_nothing_times_no_part_of_the_loop(recording, start):
+    rows = [step({"a": 4}, new=[_new("a", 4)])]
+    rows += [step({"a": 1}, cached=[("a", n)]) for n in range(4, 11)]
+    recorded(recording, start(), [*rows[:3], None, *rows[3:]], ahead=1)
+    text = (recording.out / "engine-dp0.jsonl").read_text()
+    lines = list(map(json.loads, text.splitlines()[1:]))
+    take, loop = (
+        {line["step"]: line[part] for line in lines if part in line}
+        for part in ("W_take", "W_loop_before")
+    )
+    # No launch comes before the take of step 2 or of the last. The long kernel of steps
+    # 0 and 4 outlasts the launch before theirs.
+    assert take == pytest.approx(dict.fromkeys((1, 3, 5, 6), 4e-4))
+    # The pass that takes step 2 schedules nothing, so step 2 has no schedule before its
+    # take, and the time from step 1's hand-over over that pass is not step 3's.
+    assert loop == pytest.approx(dict.fromkeys((1, 4, 5, 6), 3e-4))
 
 
 V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")

@@ -84,7 +84,7 @@ class _Core:
     """An engine core whose executor answers each step at its price by `DEVICE`,
     its clock's moves in `moves`, and what `laws.charge` gives each step."""
 
-    def __init__(self, monkeypatch, inline, transfers=None):
+    def __init__(self, monkeypatch, inline, transfers=None, host=SEGMENTS):
         backend, lens, steps = StepLinearBackend(StepLinearLaw(DEVICE)), {}, []
         self.moves, self.charged = [], []
 
@@ -103,7 +103,7 @@ class _Core:
             laws, "charge", lambda *a: self.charged.append(charge(*a)) or charge(*a)
         )
         self.executor = NS(execute_model=execute_model, sample_tokens=sample_tokens)
-        plugin._charge(self.executor, self.rt, transfers, inline, SEGMENTS)
+        plugin._charge(self.executor, self.rt, transfers, inline, host)
 
     def step(self, so, **reads):
         so = NS(**vars(so), total_num_scheduled_tokens=1, kv_connector_metadata=None)
@@ -133,6 +133,23 @@ def test_a_step_takes_the_device_and_host_seconds_of_its_laws(monkeypatch, inlin
     ]
     held = [0.65, 1.203] if inline else []
     assert core.moves == pytest.approx([*held, 2.22, 2.28, 3.83, 3.90, 4.73, 4.77])
+
+
+LOOP = {"W_loop": [0.3, 0.0, 0.05]}
+
+
+def test_the_engine_cores_loop_is_charged_once_a_step(monkeypatch):
+    host = {kind: law | LOOP for kind, law in SEGMENTS.items()}
+    host["prefill"]["W_loop"] = [0.4, 0.0, 0.05]
+    core = _Core(monkeypatch, True, host=host)
+    first = core.step(PREFILL)
+    for _ in range(2):
+        second = core.step(_so(cached=[("a", 100)], a=1))
+        first.result()
+        first = second
+    # W_loop, 0.45 s and 0.35 s, with W_post, 0.06 s and 0.03 s; the launch behind each
+    # takes 0.72 s.
+    assert core.moves == pytest.approx([0.65, 1.37, 2.22, 2.73, 3.45, 3.83])
 
 
 def test_an_output_waits_for_the_launch_that_holds_the_engine_core(monkeypatch):
@@ -262,6 +279,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
         ("host.key.async_scheduling", 7, "host.key is another engine's: async_sch"),
         ("host.node", {"host": "node-b"}, "both laws state the one node"),
         ("host.laws.mixed", SEGMENTS["decode"], "host.laws.mixed is"),
+        ("host.laws.decode", {"E": [1, 0, 0], "W_launch": [1, 0, 0]}, "decode is"),
         ("host.laws.decode.E", [1.0, 2.0], "host.laws.decode is"),
         ("host.laws.decode.E", [1.0, 0.0, -1.0], "host.laws.decode is"),
     ],
@@ -352,6 +370,15 @@ def test_the_worker_logs_the_laws_node_once_and_each_steps_batch(load, caplog):
     assert told == NODE | {"numa_bind_auto": True}
     rows = [json.loads(b.removeprefix("compass step batch: ")) for b in batches]
     assert rows == [[["a", 100, 0]], [["a", 1, 100], ["b", 50, 0]]]
+
+
+def test_the_worker_names_the_loop_its_laws_do_not_state_once(load, caplog):
+    load(lambda run: [law.update(LOOP) for law in run["host"]["laws"].values()])
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    load()  # as laws fitted from an older record
+    (warned,) = [r for r in caplog.records if r.levelno == logging.WARNING]
+    told = "host.laws states no W_loop for prefill, decode: charged 0 s"
+    assert warned.getMessage() == told
 
 
 def test_the_worker_logs_a_step_outside_its_laws_range_once(load, caplog):

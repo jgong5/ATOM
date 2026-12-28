@@ -264,6 +264,12 @@ class Worker(WorkerBase):
                 bound = {"numa_bind_auto": host["key"].get("numa_bind_auto")}
                 node = json.dumps(host["node"] | bound)
                 logger.info("compass laws predict node and cards: %s", node)
+                if short := [k for k, v in host["laws"].items() if laws.LOOP not in v]:
+                    logger.warning(
+                        "host.laws states no %s for %s: charged 0 s",
+                        laws.LOOP,
+                        ", ".join(short),
+                    )
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
         held, self.after_warmup = memory.readings(
