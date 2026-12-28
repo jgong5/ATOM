@@ -5358,6 +5358,10 @@ def skip_dry_polls(engine_core) -> None:
 
     rt.poll_s = step
     rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    if head and getattr(engine_core, "pp_size", 1) > 1:  # jgong5/ATOM#6441 probe
+        from compass.core._probe6441 import Probe
+
+        rt.probe6441 = Probe(rt, engine_core, models)
 
 
 @contextlib.contextmanager

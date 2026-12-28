@@ -691,6 +691,9 @@ class LPRuntime:
         each `skipped` the last poll the wait passed. Only from a pass that
         followed a quiet poll (`dry_from`): one that took a message may leave
         its idle drain work, which the next poll dispatches."""
+        probe = self.__dict__.get("probe6441")  # jgong5/ATOM#6441 probe: every poll runs
+        if probe is not None:
+            return probe.wait(t, t_daemon, poll)
         step, tick, n = self.poll_s, poll, self.n_released
         if self.dry_from == self.calls:
             until = min(u(self.now) for u, _ in self.quiet)
