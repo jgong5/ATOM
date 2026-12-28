@@ -337,6 +337,7 @@ def check_server(run: dict, server_args) -> None:
         attention_backends,
         get_disagg,
         get_exec,
+        get_lora,
         get_memory,
         get_parallel,
         get_schedule,
@@ -420,6 +421,8 @@ def check_server(run: dict, server_args) -> None:
             "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
             "overlapping halves, which the SGLang runner does not price"
         )
+    if get_lora().enable_lora:
+        raise ValueError("--enable-lora: the SGLang runner prices no LoRA adapter")
     memory, disagg = get_memory(), get_disagg()
     backup = disagg.disaggregation_decode_retraction_backup
     offload = disagg.disaggregation_decode_enable_offload_kvcache

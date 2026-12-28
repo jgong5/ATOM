@@ -227,6 +227,27 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     assert m.act == "bf16"
 
 
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("eager, moved", [(False, [6]), (True, [4, 6, 4])])
+def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
+    eager, moved, ranks
+):
+    layer, wide = _layer(), HEADS * HEAD_DIM // ranks
+    attn = layer.self_attn
+    muse = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
+    attn.__class__, attn.scale_query_by = _cls(muse), 2.0
+    attn.attn.num_heads = HEADS // ranks
+    attn.output_gate_proj = _with(QKV, wide, HIDDEN, tp_size=ranks)
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+    d = Deployment(machine=MACHINE, modules=walk.walk(layer), eager=eager)
+    terms = _terms(build_backend({"step_roofline": True}, d), prefill)
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms["roofline.launch"] == pytest.approx(want)
+    assert want > len(moved) * MACHINE.value("device.kernel_floor_s")
+
+
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
 @pytest.mark.parametrize("eager", [False, True])
 def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eager):
@@ -270,6 +291,19 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
         Module("Attention at model.layers.0.self_attn.attn", UNCLASSIFIED),
         Module("Mystery at model.extra", UNCLASSIFIED),
     ]
+
+
+def test_a_layer_run_several_times_a_forward_is_unclassified():
+    # HRM's, which holds an attention for each run beside the linears all of them share.
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls("vllm.model_executor.models.hrm_text.HrmTextAttention")
+    attn.attn_per_step = nn.ModuleDict({"0": attn.attn})
+    del attn.attn
+    assert UNCLASSIFIED not in [m.kind for m in walk.walk(layer)]  # a single run
+    attn.attn_per_step["1"] = _layer().self_attn.attn
+    odd = [m for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
+    assert odd == [Module("HrmTextAttention at self_attn", UNCLASSIFIED)]
 
 
 def _new(req_id, prompt, computed=0, **asked):

@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""Kimi-K3's MLA DSpark draft under the step roofline.
+"""Kimi-K3's DSpark drafts under the step roofline: its MLA one, then its
+GQA ones, whose pass over the target's rows runs their K and V rows alone and,
+where the draft attends a sliding window, the rows its ring keeps.
 
 Kimi-K3, cut to a KDA layer and a full attention one, builds at TP8 on the
 meta device under its published MLA draft, cut to two layers, at a draft of
@@ -19,6 +21,7 @@ import os
 import pathlib
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from test_backend_step_roofline_v4 import _module, machine
@@ -26,6 +29,7 @@ from test_run_modules_kimi_k3 import CONFIG
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, elementwise, gemm
+from compass.engines.atom.run.modules import _k3_taps
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import CONTEXT, Module, StepRooflineBackend
 
@@ -115,11 +119,13 @@ def built(tmp_path_factory):
     return _walked(tmp_path_factory.mktemp("k3_dspark"), DRAFT)
 
 
-def _walked(root, draft):
-    """The walk's modules under `draft`, rebuilt from the build's process."""
-    text = CONFIG["text_config"]
-    kda = {**text["linear_attn_config"], "kda_layers": [1], "full_attn_layers": [2]}
-    text = {**text, "num_hidden_layers": 2, "linear_attn_config": kda}
+def _walked(root, draft, kda=(1,), mono="0"):
+    """The walk's modules under `draft`, rebuilt from the build's process: KDA layers
+    `kda` and a full attention one, Kimi-K3's mono decode on at `mono` "1"."""
+    text, full = CONFIG["text_config"], len(kda) + 1
+    cut = {"kda_layers": list(kda), "full_attn_layers": [full]}
+    cut = {**text["linear_attn_config"], **cut}
+    text = {**text, "num_hidden_layers": full, "linear_attn_config": cut}
     target = {**CONFIG, "text_config": text}
     for name, config in ("model", target), ("draft", draft):
         (root / name).mkdir()
@@ -131,7 +137,7 @@ def _walked(root, draft):
         check=False,
         timeout=900,
         cwd=TREE,
-        env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": "0"},
+        env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": mono},
     )
     assert done.returncode == 0, done.stderr[-4000:]
     rows = json.loads(done.stdout.splitlines()[-1])
@@ -218,6 +224,10 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
     terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
 
     assert not [m.name for m in modules if m.kind == "unclassified"]
+    # Each layer's pass over the target's rows multiplies its 256 K and V rows
+    # alone, its block those and 512 of Q.
+    for draft, rows in (CONTEXT, 256), (7, 768):
+        assert _counted(modules, draft)["gemm", (rows, 7168), "bf16", 1] == 2
     # Each layer's K and V of 64 at a rank's 2 KV heads, read in bf16 and
     # stored in fp8, a launch each on the target's 8 rows and the block's 7;
     # its rotation holds none of them.
@@ -232,6 +242,62 @@ def test_a_k3_gqa_draft_launches_each_k_and_v_write_apart(tmp_path):
     assert not [
         m.name for m in modules if m.kind == "rotary" and m.draft and any(m.write)
     ]
+
+
+def test_the_k3_gqa_draft_runs_each_tapped_layers_mixture_once_more(built, tmp_path):
+    # Its taps: the embedding, which has no mixture, and layer 0, whose mixture is
+    # layer 1's, a KDA one: that seam runs in its K1, the tap in no mono kernel.
+    tapped = {**GQA["dflash_config"], "target_layer_ids": [-1, 0]}
+    modules = _walked(tmp_path, {**GQA, "dflash_config": tapped}, (1, 2), "1")
+    taps = [m for m in modules if m.name.endswith(", tapped")]
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    verify = BatchView((RequestShape(8, 1024, True),), produces_output=True)
+
+    def seconds(walked):
+        return StepRooflineBackend(spec, walked).price(verify).seconds
+
+    seam = [m.mono for m in modules if m.mono and ".1.self_attention_res_" in m.name]
+    assert [mono[0][1] for mono in seam] == ["mono_k1.1"] * 2
+    assert [(m.kind, m.dims, m.layer, m.mono) for m in taps] == [
+        ("norm", (7168,), 0, ()),
+        ("gemm", (1, 7168), 0, ()),
+    ]
+    assert seconds(modules) - seconds([m for m in modules if m not in taps]) == (
+        pytest.approx(
+            _module(Work({}, elementwise(8 * 7168).bytes), spec)
+            + _module(gemm(8, 1, 7168), spec)
+        )
+    )
+    # The MLA draft and Kimi-K3.1's (`KimiK3DSparkGQASWA`) read the running prefix.
+    assert not [m for m in built if m.name.endswith(", tapped")]
+    assert not _k3_taps(SimpleNamespace(target_aux_capture_spec=None), modules)
+
+
+def test_a_k3_sliding_window_draft_writes_the_rows_its_ring_keeps(tmp_path):
+    window = {"sliding_window": 2048, "use_sliding_window": True}
+    swa = {**GQA, "architectures": ["K3DSparkGQASWAModel"], **window}
+    modules = _walked(tmp_path, swa)
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    roofline = StepRooflineBackend(spec, modules)
+
+    assert not [m.name for m in modules if m.kind == "unclassified"]
+    assert _counted(modules, 7)["block_attention", (8, 64, 2048, 2), "fp8", 1] == 2
+    # The ring: the window of 2048, two drafts of 7 past the anchor and a read
+    # page of 64 in slack, in whole pages, is 34 pages. A request's rows before
+    # its last 2176 are not written.
+    for prefills, rows in ([8192], 2176), ([8192, 100], 2276), ([2176], 2176):
+        chunks = tuple(RequestShape(n, 100_000 + n, False) for n in prefills)
+        cost = roofline.price(BatchView(chunks, produces_output=True))
+        terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+        kv_pass = {
+            "gemm": [gemm(rows, 7168, 14336)] + [gemm(rows, 256, 7168)] * 2,
+            "norm": [Work({}, elementwise(rows * w).bytes) for w in (7168, 64, 64)],
+            "rotary": [Work({}, elementwise(rows * 64).bytes)] * 2,
+            "kv_write": [Work({}, rows * 2 * 2 * 64 * 3)] * 2,
+        }
+        for kind, works in kv_pass.items():
+            seconds = sum(_module(w, spec) for w in works)
+            assert terms[f"draft_kv roofline.{kind}"] == pytest.approx(seconds)
 
 
 def test_the_k3_mla_draft_unfused_launches_its_latent_write_apart(
