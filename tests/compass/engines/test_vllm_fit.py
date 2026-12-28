@@ -23,7 +23,7 @@ from compass.cost.artifacts import Kind
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.vllm import fit, laws
 from compass.pricing import StepLinearBackend, StepLinearLaw
-from compass.pricing.step import serve_fit
+from compass.pricing.step import serve_fit, serve_record
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import EAGER_DECODE, Operators
 
@@ -283,6 +283,53 @@ def test_a_step_near_a_queue_stop_is_out_of_the_laws_and_named(serve, capsys):
     assert launch == pytest.approx(price + 1000, abs=0.02)
     assert (stopped, step[0]) == ("queues stopped 500 ms", 112)
     assert law["prefill"]["fit"]["samples"] == 40
+
+
+def test_a_free_step_that_met_a_burst_is_out_of_the_host_law_alone(serve, capsys):
+    record = serve(324)
+    steps = serve_record.read(record)["steps"]
+    file = record / "worker-dp0-0.jsonl"
+    head, *lines = map(json.loads, file.read_text().splitlines())
+    lines[103]["blocked_s"] -= 1  # so its launch is 1 s longer
+    file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
+    told = {"load": 3.0, "mhz": 2900.0, "sibling": 0, "node": "node0"}
+    # By step: the busy CPUs, the row's end after the step's arrival, and its length.
+    rows = [
+        (100, 31, 1.2e-3, 5e-4),  # from after the arrival to past the hand-over
+        (103, 31, 1.4e-3, 1.87e-2),  # over the whole step, and no other
+        (104, 31, -0.1, 1e-3),  # inside it
+        (107, 30, 1e-3, 1.01e-2),  # as many as is no burst
+        (323, 99, 5e-2, 1e-3),  # once the last step is over
+    ]
+    rows = [
+        {"at": steps[i]["arrived"] + end, "s": s, "busy": n} for i, n, end, s in rows
+    ]
+    text = "".join(json.dumps(told | row) + "\n" for row in rows)
+    (record / "host.jsonl").write_text(text)
+    steps = serve_record.read(record)["steps"]
+    assert [s["step"] for s in steps if s["burst"]] == [100, 103, 104]
+    law, host, printed, rows = _fit(record, capsys)
+    assert "free steps left out: 1 met a burst" in printed
+    assert 103 not in {step for _, step, *_ in _steps(rows)}
+    assert law["host_fit"]["prefill"]["W_launch"]["samples"] == 39
+    known = pytest.approx(HOST["prefill"]["W_launch"], rel=1e-5, abs=1e-10)
+    assert host["laws"]["prefill"]["W_launch"] == known
+    assert law["prefill"]["fit"]["samples"] == 41  # every held one
+    [state] = law["host_state"].values()
+    assert state["burst_share"] == pytest.approx(2 / 3) and state["busy_host"]
+
+    # A second serve, whose engine core's CPU no row reads.
+    other = shutil.copytree(record, record.with_name("other"))
+    rows = [json.loads(row) for row in text.splitlines()]
+    rows = [{k: v for k, v in row.items() if k != "node"} for row in rows]
+    (other / "host.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = other / "both"
+    fit.main([str(record), str(other), "--out", str(out), *_operators(record)])
+    printed = capsys.readouterr().out
+    assert "free steps left out: 2 met a burst" in printed and '"unread"' in printed
+    both = json.loads((out / "step_linear.json").read_text())
+    assert both["host_state"][str(record)] == state
+    assert "unread" in both["host_state"][str(other)]
 
 
 def test_a_vector_with_too_few_steps_prints_each_one(serve, capsys):

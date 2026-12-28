@@ -6,9 +6,11 @@ model's kernels alone on one card. An engine's worker and engine core write the 
 `read` joins, `serve` runs its server under them, and `time_operators` writes the
 operators a step law prices from."""
 
+import bisect
 import collections
 import json
 import math
+import multiprocessing
 import os
 import random
 import re
@@ -37,6 +39,10 @@ HOLD_S, HOLD_MOST_S = 0.1, 0.13
 #: The busy percentage a card's core clock is read at.
 BUSY = 50
 PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
+CPUS = Path("/sys/devices/system/cpu")
+#: How often the host's state is read; the busy CPUs over which a reading is a burst;
+#: and the share of the time in bursts past which `host_state` names a busy host.
+HOST_S, BURST, BUSY_SHARE = 0.05, 30, 0.03
 #: How often each launch is timed.
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
 
@@ -132,6 +138,70 @@ def _evicted_s(kfd: Path) -> float:
     return max((int(ms.read_text()) for ms in stops), default=0) / 1e3
 
 
+def _busy_s() -> dict[str, float]:
+    """The seconds each CPU of the host has been busy: all but idle and iowait."""
+    lines = (PROC.parent / "stat").read_text().splitlines()
+    rows, hz = (s.split() for s in lines if s[3:4].isdigit()), os.sysconf("SC_CLK_TCK")
+    return {r[0]: sum(map(int, r[1:4] + r[6:9])) / hz for r in rows}
+
+
+def _watch(file: Path, thread: Path | None) -> None:
+    at, was = time.monotonic(), _busy_s()
+    with file.open("w", buffering=1) as sink:
+        while multiprocessing.parent_process().is_alive():
+            time.sleep(HOST_S)
+            now, busy = time.monotonic(), _busy_s()
+            share = {c: (s - was[c]) / (now - at) for c, s in busy.items()}
+            row = {"at": now, "time": time.time(), "s": now - at}
+            row |= {"busy": sum(share.values()), "load": os.getloadavg()[0]}
+            try:
+                names = PROC.parent.glob("[0-9]*/comm")
+                core = (n.parent for n in names if "EngineCor" in n.read_text())
+                thread = thread or next(core)
+                stat = (thread / "stat").read_text().rpartition(")")[2].split()
+                cpu = f"cpu{stat[36]}"
+                twins = (CPUS / cpu / "topology/thread_siblings_list").read_text()
+                twins = sum(share[f"cpu{c}"] for c in re.findall(r"\d+", twins))
+                mhz = int((CPUS / cpu / "cpufreq/scaling_cur_freq").read_text()) / 1e3
+                row |= {"cpu": cpu, "mhz": mhz, "sibling": twins - share[cpu]}
+                row["node"] = next((CPUS / cpu).glob("node[0-9]*")).name
+            except (OSError, StopIteration):  # it has exited, or has not started
+                thread = None
+            sink.write(json.dumps(row | {"cost_s": time.process_time()}) + "\n")
+            at, was = now, busy
+
+
+def watch_host(file: Path, tid: int | None = None) -> None:
+    """Has the host's state written to `file` every `HOST_S` until this process ends,
+    beside the first engine core's thread, or the thread `tid`: by another process, as
+    a thread would take the interpreter from what this one times."""
+    of, thread = multiprocessing.get_context("fork"), tid and PROC.parent / str(tid)
+    of.Process(target=_watch, args=(file, thread), daemon=True).start()
+
+
+def host_state(rows: list[dict], began=-math.inf, ends=math.inf, by="at") -> dict:
+    """What the `rows` of `watch_host` say from `began` to `ends` on the clock `by`,
+    while its thread ran: the share of the time in bursts and whether that is a busy
+    host, the medians and nodes of the thread's CPU; or why it is `unread`: the rows
+    stop before `ends`, or none reads that CPU."""
+    if rows and rows[-1][by] < ends < math.inf:
+        return {"unread": "the readings stop before the steps do"}
+    rows = [r for r in rows if "node" in r and began <= r[by] <= ends]
+    if not rows:
+        return {"unread": "no reading of the timed thread's CPU"}
+    seconds, load = sum(r["s"] for r in rows), [r["load"] for r in rows]
+    share = sum(r["s"] for r in rows if r["busy"] > BURST) / seconds
+    return {
+        "busy_host": share > BUSY_SHARE,
+        "burst_share": share,
+        "busy_cpus": statistics.median(r["busy"] for r in rows),
+        "load": [min(load), max(load)],
+        "core_cpu_mhz": statistics.median(r["mhz"] for r in rows),
+        "sibling_busy": statistics.fmean(r["sibling"] for r in rows),
+        "numa_nodes": sorted({r["node"] for r in rows}),
+    }
+
+
 def _lines(file: Path) -> list[dict]:
     """The lines of `file` that were written whole."""
     lines = file.read_text().splitlines(keepends=True)
@@ -174,16 +244,20 @@ def _step(
 def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
-    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``kind``, its
-    ``requests``, whether it computed output ``logprobs``, ``now``, ``launch_end``,
-    ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
-    KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
+    what it is `_allowed`, ``processes``), the stated ``settings``, the steps'
+    `host_state`, and the ``steps``, each DP rank's in the order it ran them. Every step
+    has its ``kind``, its ``requests``, whether it computed output ``logprobs``, whether
+    it met a ``burst`` of the host's CPUs, ``now``, ``launch_end``, ``arrived``,
+    ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most KFD stopped
+    a rank's queues for in or near it; a held one has ``device_s``, and a
     free one that did not wait for the launch before it ``E``, ``W_launch`` and
     ``W_post``, and ``W_loop`` where its engine core timed both its parts."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
+    host = out / "host.jsonl"
+    rows = _lines(host) if host.exists() else []
+    bursts = [(r["at"] - r["s"], r["at"]) for r in rows if r["busy"] > BURST]
     for dp in range(len(list(out.glob("worker-dp*-0.jsonl")))):
         files = sorted(out.glob(f"worker-dp{dp}-*.jsonl"))
         (head, *others), *ranks = zip(*map(_lines, files))
@@ -201,6 +275,9 @@ def read(out) -> dict:
         # The last steps' device seconds, or their outputs, may be of no line.
         for engine, lines, after in zip(ran, ranks, [*ran[1:], {}]):
             steps.append(_step(dp, engine, lines, free_at, after))
+            near = bisect.bisect_left(bursts, engine["now"], key=lambda b: b[1])
+            met = any(began <= engine["handed"] for began, _ in bursts[near : near + 1])
+            steps[-1]["burst"] = met
             free_at = lines[0]["launch_end"]
     first = heads[0]
     for head in heads:
@@ -211,7 +288,10 @@ def read(out) -> dict:
         raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
     settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
     at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
-    return {"keys": first["keys"], "node": at, "settings": settings, "steps": steps}
+    ran = [s[t] for s in steps for t in ("now", "arrived")]
+    state = host_state(rows, min(ran, default=0), max(ran, default=0))
+    told = {"keys": first["keys"], "node": at, "settings": settings}
+    return told | {"host_state": state, "steps": steps}
 
 
 def _card(gpu: dict) -> dict:
@@ -253,6 +333,7 @@ def serve(args, command: Sequence[str], variable: str) -> None:
     drop = (runfile.ENV, runfile.CLOCK_ENV)
     env = {k: v for k, v in os.environ.items() if k not in drop} | env
     clocks = [[] for _ in cards]
+    watch_host(out / "host.jsonl")
     with node._stop_signals() as stopped, (out / "server.log").open("w") as sink:
         kfd = node._kfd()
         server = subprocess.Popen(
@@ -282,6 +363,9 @@ def serve(args, command: Sequence[str], variable: str) -> None:
         gpu["core_mhz"] = statistics.median(loaded) if loaded else None
     ended = {"host": args.host, "cards": cards, "serve": args.serve}
     write_whole(out / "node.json", json.dumps(ended, indent=1) + "\n")
+    state = host_state(_lines(out / "host.jsonl"))
+    busy = "warning: a busy host" if state.get("busy_host") else "the host"
+    print(f"{busy}: {json.dumps(state)}")
     print(out)
 
 

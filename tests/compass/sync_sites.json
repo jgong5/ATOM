@@ -5614,6 +5614,31 @@
    "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/pricing/step/serve_record.py::_watch::time.sleep(HOST_S)::sleep#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_watch",
+   "call": "time.sleep",
+   "expr": "time.sleep(HOST_S)",
+   "shape": "sleep",
+   "peer": "none",
+   "why": "the host's sampler waits HOST_S between two readings of the CPUs",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording command, which is no LP, and the sampler it starts beside a real serve; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::watch_host::of.Process(target=_watch, args=(file, thread), daemon=True)::thread_start#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "watch_host",
+   "call": "of.Process",
+   "expr": "of.Process(target=_watch, args=(file, thread), daemon=True)",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "the recording command starts the host's sampler in a process of its own, so that it takes no interpreter time from what is recorded",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; in the recording command, which is no LP, and the sampler it starts beside a real serve; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "compass/pricing/step/serve_record.py::serve::subprocess.Popen( command, stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
    "file": "compass/pricing/step/serve_record.py",
    "symbol": "serve",
