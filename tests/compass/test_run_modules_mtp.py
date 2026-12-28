@@ -188,6 +188,7 @@ def one_pass(rows, heads: int, tokens: int = 0, head: float | None = None) -> fl
         attention(
             [r.query_tokens for r in rows], [r.context_tokens for r in rows], q, d, kv
         ),
+        Work({}, sum_tokens(rows) * 2 * kv * d * 4),  # K and V, written in bf16
         gemm(t, 2 * inter, h),  # gate_up_proj
         gemm(t, h, inter),  # down_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
@@ -252,6 +253,7 @@ def test_qwen3_5_0_8b_drafter_runs_its_mtp_layer_at_the_configs_shapes(built):
         ]
         + [("attention", (8, 2, 256)), ("gemm", (7168, 1024)), ("gemm", (1024, 3584))]
         + [("act", (3584,)), ("lm_head", (248320, 1024))]
+        + [("kv_write", (8, 2, 256))]
         + [("norm", (1024,))] * 5
     )
 

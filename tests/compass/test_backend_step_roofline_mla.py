@@ -182,7 +182,7 @@ if mode.endswith("a2a"):
             m.expert_layout = dataclasses.replace(
                 m.expert_layout, mode=SharedExpertMode.LOCAL_REPLICA
             )
-walked = [[m.name, m.kind, list(m.dims), m.fmt, m.act, m.ranks, m.fused, m.layer]
+walked = [[m.name, m.kind, list(m.dims), m.fmt, m.act, m.ranks, m.fused, m.layer, m.write]
           for m in walk(tree)]
 print(json.dumps(walked))
 """
@@ -207,8 +207,8 @@ def _build(mode: str, config: dict) -> tuple:
         )
     assert done.returncode == 0, done.stderr[-4000:]
     return tuple(
-        Module(n, k, tuple(d), f, r, x, a, layer)
-        for n, k, d, f, a, r, x, layer in json.loads(done.stdout.splitlines()[-1])
+        Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w))
+        for n, k, d, f, a, r, x, layer, w in json.loads(done.stdout.splitlines()[-1])
     )
 
 

@@ -15,6 +15,7 @@ from compass.cost.records import _file_digest
 from compass.engines.vllm import memory
 from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this module's
     KINDS,
+    LOOP,
     SEGMENTS,
     launch,
     step_kind,

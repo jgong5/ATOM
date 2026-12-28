@@ -559,13 +559,15 @@ class _CoreTime:
 
 
 def _host_seconds(host: dict, so) -> list[float]:
-    """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`."""
+    """The `laws.SEGMENTS` of the step `so` schedules, by the host laws `host`, then
+    its `laws.LOOP`, 0 s where they do not state it."""
     rows = [n for _, n, _ in project.scheduled(so)]
     kind = laws.step_kind(rows)
     if kind not in host:
         raise ValueError(f"the run file's host laws price no {kind} step")
     x = (1, sum(rows), len(rows))
-    return [sum(c * n for c, n in zip(host[kind][s], x)) for s in laws.SEGMENTS]
+    law = {laws.LOOP: ()} | host[kind]
+    return [sum(c * n for c, n in zip(law[s], x)) for s in (*laws.SEGMENTS, laws.LOOP)]
 
 
 @dataclasses.dataclass(slots=True)
@@ -573,7 +575,7 @@ class _Step:
     """A step dispatched to the device, its output not yet taken."""
 
     now: float  # its dispatch
-    host: list[float]  # its `laws.SEGMENTS`
+    host: list[float]  # its `laws.SEGMENTS`, then its `laws.LOOP`
     start: float | None = None  # its reads' last end, its launch where it has none
     end: float | None = None
     output: Future | None = None
@@ -593,9 +595,9 @@ def _charge(
     A step is dispatched with its batch, launched once the host has launched the
     one before (`laws.launch`), and runs after that one on the device; its output
     is ready when the clock reaches its end (`laws.charge`), and handed over
-    `W_post` after the engine core takes it. An `inline` executor, which runs its
-    worker in the engine core, holds the engine core until the step is launched, so
-    it takes the output of the step before no sooner.
+    `W_post` and `W_loop` after the engine core takes it. An `inline` executor, which
+    runs its worker in the engine core, holds the engine core until the step is
+    launched, so it takes the output of the step before no sooner.
 
     With `transfers`, a prefill-decode run's, a step also starts after the KV
     reads its connector metadata names. They start at its launch, or, where
@@ -613,7 +615,7 @@ def _charge(
 
     def start(step: _Step, reads, after: float) -> None:
         nonlocal launched
-        E, W_launch, _ = step.host
+        E, W_launch, *_ = step.host
         step.start = laws.launch(step.now, E, launched)
         if transfers is not None:
             step.start = transfers.read(reads, max(step.start, after))
@@ -639,8 +641,10 @@ def _charge(
                 behind, reads, _ = waiting.popleft()
                 start(behind, reads, rt.now)
             output = kv.reported(output, transfers.sent())
-        if step.host[2]:
-            rt.advance_to(rt.now + step.host[2])
+        # `W_loop` also holds the loop from the hand-over to the next schedule, by which
+        # charging it here hands the output over late.
+        if after := sum(step.host[2:]):
+            rt.advance_to(rt.now + after)
         return output
 
     def whole(out, then):
@@ -650,7 +654,7 @@ def _charge(
         tokens = scheduler_output.total_num_scheduled_tokens
         priced = host is not None and tokens
         step = _Step(
-            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 3
+            rt.now, _host_seconds(host, scheduler_output) if priced else [0.0] * 4
         )
         reads, ordered, after, sent = None, False, -math.inf, []
         if transfers is not None:

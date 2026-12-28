@@ -19,7 +19,7 @@ from compass.cost.artifacts.keys import differ
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
 from compass.pricing.step import step_linear_fit as fitting
-from compass.pricing.step.serve_laws import SEGMENTS, launch
+from compass.pricing.step.serve_laws import LOOP, SEGMENTS, launch
 from compass.pricing.step.serve_record import read
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
@@ -96,7 +96,7 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
         for i, step in enumerate(steps):
             span = i * fitting.RUN_BLOCKS // len(steps) + 1
             run = f"{name} DP rank {dp} span {span} of {fitting.RUN_BLOCKS}"
-            host = {k: step[k] for k in SEGMENTS if k in step}
+            host = {k: step[k] for k in (*SEGMENTS, LOOP) if k in step}
             if bad := [k for k, v in host.items() if v <= 0]:
                 raise ValueError(
                     f"{name} DP rank {dp} step {step['step']}: its {', '.join(bad)} is "
@@ -200,11 +200,14 @@ def fit_host(
     view, and segment, each one's report, and its relative errors on each span under
     the law of the others."""
     fitted, report, errors = {k: {} for k in kinds}, {k: {} for k in kinds}, {}
+    timed = [LOOP] if any(LOOP in s.host for s in samples) else []
     for kind in kinds:
         mine = [s for s in samples if kind_of(s.view) == kind]
-        for segment in SEGMENTS:
+        for segment in (*SEGMENTS, *timed):
             rows = [
-                (s.provenance["run"], fitting._host_x(s), s.host[segment]) for s in mine
+                (s.provenance["run"], fitting._host_x(s), s.host[segment])
+                for s in mine
+                if segment in s.host
             ]
             coef, report[kind][segment] = _solved(rows)
             if coef is None:
@@ -236,7 +239,7 @@ def elapsed(
 
     def seconds(s):
         fitted, side = host[kind_of(s.view)], sides.get(fitting._vector_of(s, form))
-        if len(fitted) < len(SEGMENTS) or side != long_context(s.view):
+        if not fitted.keys() >= set(SEGMENTS) or side != long_context(s.view):
             return None
         try:
             device = backend.price(s.view).seconds
@@ -337,7 +340,7 @@ def main(
     law |= {key: keys[Kind.STEP_LINEAR_LAW.value], "node": node}
     law["operators_run"] = timed
     law["settings"] = {name: r["settings"] for name, r in records.items()}
-    whole = {k: c for k, c in host.items() if len(c) == len(SEGMENTS)}
+    whole = {k: c for k, c in host.items() if c.keys() >= set(SEGMENTS)}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
     checked = elapsed(ranks, law, host, sides, form, kind_of, charge)
     args.out.mkdir(parents=True)
