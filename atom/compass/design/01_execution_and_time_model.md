@@ -2768,6 +2768,15 @@ engine-P-pp0, 3 of 4 in flight, a waiting request the KV pool cannot take
 until answers its clock: every poll runs, as under #6213, the memo spent pass by pass
 ```
 
+**An idle head whose scheduler is unfinished.** Nothing in flight, nothing running:
+
+```text
+engine-P-pp0, a finished request's blocks in deferred_free_blocks (or a waiting request loading)
+each pass: _pp_head_step -> schedule() ticks the scheduler and the early load, then the drain
+key off: #6213 passes the polls, keeping the drain's next time
+key on:  until answers its clock (Scheduler.is_finished() false): every poll runs
+```
+
 **The key off.** #6213's skip, unchanged: its `until`, one call of each `skipped` with the
 last poll passed.
 
@@ -2835,12 +2844,17 @@ last poll passed.
    | State loads and stores to publish, scheduled tokens noted, `_abort_awaits_meta`, the pool's flush, the state batch, the throughput window's counts | nothing: none pending, no token scheduled | none |
    | The early load's log pacing and counts (`EarlyLoadState.maybe_log`) | its wall-clock log line | none: no simulation state (`compass/engines/atom/clock_modules.py`, K9) |
 
-   An idle pass the head passes under the key (#6213's, nothing held) runs the idle drain:
-   the replay writes its next time (`_next_idle_kv_drain`, `q` plus a poll) and, where the
-   drain builds metadata (`_dispatch_idle_offload_work`: an offloading or producing
-   connector), the build's count and each model's look, as for a drained pass. Under the key
-   the head passes no idle poll whose pass runs `schedule()` (a request waiting, all loading):
-   its ticks and early loads are the refused passes' below.
+   An idle pass the head passes under the key, nothing in flight and its scheduler finished
+   (`Scheduler.is_finished()`), runs the idle drain (`_head_busy_loop`'s
+   `_advance_idle_kv_transfer`): the replay writes its next time (`_next_idle_kv_drain`, `q`
+   plus a poll) and, where the drain builds metadata (`_dispatch_idle_offload_work`: an
+   offloading or producing connector), the build's count and each model's look, as for a
+   drained pass. While the scheduler is unfinished, the head's loop runs `_pp_head_step` even
+   with nothing in flight, and its `schedule()` ticks the scheduler, the early load and a
+   prefill delayer at each pass: a request waits (all loading, which #6213 passes) or a
+   finished request's blocks wait to be freed (`deferred_free_blocks`), with nothing waiting
+   or running. Under the key the head passes none of those polls; their ticks are the
+   refused passes' below.
 
    What a held pass that is neither writes besides, which decision 1 refuses:
 
@@ -2905,9 +2919,10 @@ last poll passed.
    Store half's microsecond sums); the connector's stop bookkeeping, written in the wait
    itself at the same stops either way; locks, threads, sockets, and torch, ZMQ, queue and
    asyncio objects (devices, events, channels; the engine core's state is plain Python and
-   NumPy, hashed by value). Windows count apart as parked,
-   drained and #6213's idle. K2P c128 and c160 run untimed to the client's end; any count
-   above 0 for a parked or drained window, and the key stays unused. Rejected: sampling
+   NumPy, hashed by value). Windows count apart as parked, drained and idle; under the key a
+   head's idle windows are replayed by the key's code too (decision 2), so all three count.
+   K2P c128 and c160 run untimed to the client's end; any count above 0 for the head's
+   parked, drained or idle windows, and the key stays unused. Rejected: sampling
    windows under a CPU cap, which leaves most jumps unchecked.
 
 #### Simpler alternative
@@ -2943,8 +2958,10 @@ ticks behind.
 
 - **Deliverable:** under `skip_head_polls`, a pipeline head that is parked or drained passes
   its KV polls up to the first instant a pass can act, each passed pass's writes replayed.
-- **Scope:** pipeline heads (`PPEngineCoreProc`, `pp_size > 1`), parked and drained passes.
-- **Non-goals:** a held pass with a waiting request, a partial prefill or per-tick work; DP
+- **Scope:** pipeline heads (`PPEngineCoreProc`, `pp_size > 1`): parked and drained passes,
+  and #6213's idle passes, replayed, while the scheduler is finished.
+- **Non-goals:** a held pass with a waiting request, a partial prefill or per-tick work; an
+  idle pass while the scheduler is unfinished (`deferred_free_blocks`, a request loading); DP
   members and LPs with a quiet channel in, which #6213 already refuses; any change to ATOM.
 - **Change per file:** `compass/engines/atom/run/__init__.py` (`skip_dry_polls`'s parked and
   drained passes and replay, the key's check in `spec`); `compass/core/runtime.py`
@@ -2953,9 +2970,9 @@ ticks behind.
   `_decide_and_forget`); `compass/core/runfile.py` and
   `compass/engines/atom/drive/runfile.py` (the key and its flag); tests in
   `tests/compass/test_skip_dry_polls.py`.
-- **Acceptance:** the extended check reads 0 for parked and drained windows on K2P c128 and
-  c160 to the client's end; key off and on give byte-identical engine step tables and client
-  records on both; K2P c128 with the key off is byte-identical to #6213's head; K2P c128 run
+- **Acceptance:** the extended check reads 0 for the head's parked, drained and idle windows
+  on K2P c128 and c160 to the client's end; key off and on give byte-identical engine step
+  tables and client records on both; K2P c128 with the key off is byte-identical to #6213's head; K2P c128 run
   twice with the key on, one run under other CPU load, byte-identical; causality in every run:
   `ended_by` is `end_workload` with no `ended:` refusal, graded requests above 0, and no
   `Straggler`, `BackdatedEvent` or other `ClockAbort` in any process's log; the control cells
