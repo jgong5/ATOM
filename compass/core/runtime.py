@@ -949,10 +949,11 @@ class LPRuntime:
         steps, self.steps = self.steps, []
         self.calls += 1
         # Each standing channel's bound, with every clock call (D3.9).
+        # Its own name: `t` is the target this request asks.
         for ch, fn in self.standing_fns.items():
-            t = fn()
-            if t != self.promises.get(ch, self.promised.get(ch)):
-                self.promise(ch, t)
+            bound = fn()
+            if bound != self.promises.get(ch, self.promised.get(ch)):
+                self.promise(ch, bound)
         # The promises made since bind the sends logged after this request.
         promises, self.promises = self.promises, {}
         self.promised.update(promises)

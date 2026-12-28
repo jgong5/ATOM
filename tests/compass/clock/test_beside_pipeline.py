@@ -308,3 +308,17 @@ def test_a_pipeline_send_under_its_least_past_its_forward_or_its_meta_is_refused
 )
 def test_floor_groups_frame_and_parse_back(message):
     assert decode(encode(message)) == message
+
+
+def test_a_standing_promise_leaves_the_tar_target_it_rides_as_asked():
+    """A serving stage's standing function, `+inf` with no write open, is
+    promised with each clock call; the TAR it rides keeps its own target
+    (#6216's S+PD gate: the head's forward charge asked TAR(inf))."""
+    table = _k2p(**ALL)
+    rt = _runtime(HEAD, table)
+    (done,) = _of(table, HEAD, "kv_write_done")
+    rt.standing_fns[done] = lambda: INF
+    rt._ca_send(TAR, 0.25, INF)
+    kind, t, _, daemon, *extra = rt.conn.sent[-1]
+    assert (kind, t, daemon) == (TAR, 0.25, INF)
+    assert (done, INF) in extra[3]  # the promise rides it
