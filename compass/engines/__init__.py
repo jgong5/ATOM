@@ -144,9 +144,10 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
         elif m is DESCEND:
             for child, sub in module.named_children():
                 visit(sub, f"{name}.{child}" if name else child, module)
-        elif m is None and (cls := type(module).__name__) not in seen:
+        elif m is not NOTHING and (cls := type(module).__name__) not in seen:
             seen.add(cls)
-            found.append(Module(f"{cls} at {name or 'the root'}", UNCLASSIFIED))
+            why = m or ""
+            found.append(Module(f"{cls} at {name or 'the root'}{why}", UNCLASSIFIED))
 
     visit(tree, "", None)
     return found
@@ -164,7 +165,8 @@ def _fmt(dtype) -> str | None:
 
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
-    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified."""
+    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified,
+    or why it is, as its `Module`'s name ends."""
     from compass.cost.work import Module
 
     weight = getattr(module, "weight", None)
@@ -237,8 +239,8 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         return None
     # An attention for each time a forward runs the layer (HRM's): its linears run as often.
     lists = ([_is(a, types.attention) for a in c.children()] for c in module.children())
-    if linear and any(sum(attentions) > 1 for attentions in lists):
-        return None
+    if linear and (runs := max(map(sum, lists))) > 1:
+        return f", which a forward runs {runs} times"
     if _is(module, *types.refused):
         return None
     return DESCEND if next(module.children(), None) is not None else None
