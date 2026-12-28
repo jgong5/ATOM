@@ -103,8 +103,9 @@ def refuse_unsimulated(vllm_config, run) -> None:
     memory.settings(vllm_config)
     # The laws' keys state these variables.
     if not priced:
-        switched = memory.environment(memory.STEP_IDLE_ENV)
-        engines.refuse_environment("vLLM", switched, memory.IMAGE_ENV)
+        moved = dict.fromkeys(memory.environment(memory.STEP_IDLE_ENV))
+        moved |= engines.environment(memory.IMAGE_ENV)
+        engines.refuse_environment("vLLM", moved)
 
 
 def refuse_unfitted(run, vllm_config, widths, model) -> None:

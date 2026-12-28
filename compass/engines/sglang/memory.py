@@ -111,9 +111,14 @@ IDLE = frozenset(
     for name in names.split()
 )
 #: The variables SGLang's ROCm image sets to 1 that move a kernel or device memory.
-IMAGE_ON = engines.IMAGE_ON | dict.fromkeys(
-    ("SGLANG_MOE_PADDING", "SGLANG_ROCM_FUSED_DECODE_MLA", "SGLANG_USE_AITER"), "1"
-)
+IMAGE_ON = {
+    "HIP_FORCE_DEV_KERNARG",
+    "HSA_ENABLE_IPC_MODE_LEGACY",
+    "HSA_NO_SCRATCH_RECLAIM",
+    "SGLANG_MOE_PADDING",
+    "SGLANG_ROCM_FUSED_DECODE_MLA",
+    "SGLANG_USE_AITER",
+}
 #: What starts the names of the variables SGLang, AITER, HIP and HSA read.
 FAMILIES = f"{engines.FAMILIES}|SGLANG|AITER|ROCM_QUICK_REDUCE|QKV"
 #: The variables that move neither, by why; a `*` ends the name of a whole family.
@@ -141,9 +146,10 @@ IDLE_ENV = f"""{engines.IDLE_ENV}
 """
 
 
-def environment(envs, idle: str = IDLE_ENV) -> list[str]:
-    """`compass.engines.environment` of SGLang, `envs` its registry."""
-    return engines.environment(IMAGE_ON, idle, FAMILIES, envs)
+def environment(envs, idle: str = IDLE_ENV) -> dict[str, str | None]:
+    """`compass.engines.environment` of SGLang, whose registry is `envs`."""
+    image = dict.fromkeys(IMAGE_ON, "1")
+    return engines.environment(image, idle, FAMILIES, vars(type(envs)))
 
 
 def off_default(server_args, idle: Collection[str] = IDLE) -> dict:

@@ -96,7 +96,10 @@ EAGER_IDLE = {
 SDK = "/usr/local/lib/python3.14/dist-packages/_rocm_sdk_"
 #: The variables of HIP and HSA vLLM's ROCm image sets that move a kernel or device
 #: memory, or choose the compiler of one.
-IMAGE_ENV = engines.IMAGE_ON | {
+IMAGE_ENV = {
+    "HIP_FORCE_DEV_KERNARG": "1",
+    "HSA_ENABLE_IPC_MODE_LEGACY": "1",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
     "DEBUG_CLR_DEVICE_ORDERING_EDGE": "2",
     "HIP_CLANG_PATH": f"{SDK}devel/lib/llvm/bin",
     "HIP_DEVICE_LIB_PATH": f"{SDK}core/lib/llvm/amdgcn/bitcode",

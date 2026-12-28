@@ -11,7 +11,7 @@ import dataclasses
 import importlib
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
@@ -79,11 +79,6 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
 
 #: What starts the names of the variables HIP and HSA read.
 FAMILIES = "HIP|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
-#: Those both engines' ROCm images set to 1 that move a kernel or device memory.
-IMAGE_ON = dict.fromkeys(
-    ("HIP_FORCE_DEV_KERNARG", "HSA_ENABLE_IPC_MODE_LEGACY", "HSA_NO_SCRATCH_RECLAIM"),
-    "1",
-)
 #: What both engines' own starts set of them.
 HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
 #: Those that move neither, by why; a `*` ends the name of a whole family.
@@ -100,12 +95,12 @@ IDLE_ENV = """
 
 
 def environment(
-    image: Mapping[str, str], idle=IDLE_ENV, families=FAMILIES, envs=None
-) -> list[str]:
-    """The variables of `families` that may move a step's kernels, or the memory held
-    before the pool is sized, off `image`, what an engine's ROCm image sets of them, by
-    name; `envs` is SGLang's registry, and `idle` lists those that move neither."""
-    registry, moved = vars(type(envs)), []
+    image: Mapping, idle=IDLE_ENV, families=FAMILIES, registry=()
+) -> dict[str, str | None]:
+    """The variables that may move a step's kernels, or the memory held before the
+    pool is sized, off what an engine's ROCm `image` sets -> the value to start with,
+    None for unset; `idle` lists those that move neither, `registry` holds SGLang's."""
+    moved = {}
     idle = re.sub("#.*", "", idle).split()
     for name in sorted(image.keys() | os.environ):
         if name in registry:
@@ -114,19 +109,17 @@ def environment(
         elif name in image:
             off = os.environ.get(name) != image[name]
         else:
-            off = re.match(f"({families})_", name) and (
-                os.environ[name] != HELD.get(name)
-            )
+            family = re.match(f"({families})_", name)
+            off = family and os.environ[name] != HELD.get(name)
         if off and not any(fnmatchcase(name, pattern) for pattern in idle):
-            moved.append(name)
+            moved[name] = (HELD | image).get(name)
     return moved
 
 
-def refuse_environment(engine: str, moved: Iterable[str], image: Mapping) -> None:
-    """Raise if any variable is `moved` off `engine`'s `image`, with what to set each to."""
+def refuse_environment(engine: str, moved: Mapping[str, str | None]) -> None:
+    """Raise if any variable is `moved`, with what to start `engine` with."""
     if moved:
-        held = HELD | image
-        start = (f"{n}={held[n]}" if n in held else f"{n} unset" for n in moved)
+        start = (f"{n} unset" if v is None else f"{n}={v}" for n, v in moved.items())
         raise ValueError(
             f"{', '.join(moved)}: not as {engine}'s ROCm image has it, and a run's "
             f"kernels and memory are the image's: start {engine} with {', '.join(start)}"
