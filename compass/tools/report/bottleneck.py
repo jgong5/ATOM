@@ -31,7 +31,7 @@ changes. Four parts are printed, or, with ``--json``, one document:
 - ``neighbours``: one prefill instance, decode instance or stage of a pipelined
   prefill more or fewer (`_neighbours`), each with the most its throughput per
   GPU could gain, and a verdict: ``ruled out`` where the neighbour at its best
-  still misses a bound of ``--slo`` this run misses, by more than `NEAR`, `at_best`
+  still misses a bound of ``--slo`` this run misses, by over `NEAR_PERCENT`, `at_best`
   then its value, or, for a run that misses none, where even the most is a loss;
   ``simulate next``; or ``not decided``, for a neighbour with fewer cards whose load
   would come close to filling them, or whose other side would have less to do by an
@@ -106,9 +106,9 @@ SLO = {
 WINDOW_S = 10.0
 #: How far the split's requests, by count or mean latency, may be from the export's.
 SUMS = 0.01
-#: How far past a bound of ``--slo`` a neighbour's value at best rules it out: its
-#: own hits and lengths move it a little.
-NEAR = 0.02
+#: How far past a bound of ``--slo``, in percent, a neighbour's value at best rules it
+#: out: its own hits and lengths move it a little.
+NEAR_PERCENT = 2
 #: The busy share, at this run's batches, above which a side that would lose cards is
 #: not decided: fewer cards batch more, so its own share is less.
 CLOSE = 0.8
@@ -276,7 +276,8 @@ def _neighbours(run: Path, requests, turn, cards, missed, slo) -> list[dict]:
         unmet = {
             k: at_best[k]
             for k in missed
-            if least[k] is not None and least[k] > SLO[k][1](slo[k]) * (1 + NEAR)
+            if least[k] is not None
+            and least[k] > SLO[k][1](slo[k]) * (1 + NEAR_PERCENT / 100)
         }
         if unmet:
             named = ", ".join(f"{k}, {v:.3g} at best" for k, v in unmet.items())
