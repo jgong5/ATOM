@@ -367,6 +367,7 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
     layer.self_attn.attn.tp_q_head_num = HEADS // 2  # a rank of two
     bare = walk.walk(tree, torch.bfloat16)
     layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    tree.model.__class__ = layer.__class__  # adds and scales too, but is no layer
     post = _cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
     for i in range(stages):
         setattr(layer, f"stage{i}", NS(declaration=NS(update=post)))
