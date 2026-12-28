@@ -512,6 +512,49 @@ def test_without_the_key_a_parked_head_keeps_every_poll(monkeypatch):
     assert off.asked == unskipped.asked and off.found == unskipped.found
 
 
+def _idle_head_until(scheduler, rt, monkeypatch, skip_head_polls):
+    """`skip_dry_polls`'s instant for a pipeline head over `scheduler`, no
+    batch in flight, after its loop's first metrics push."""
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = SimpleNamespace(
+        scheduler=scheduler,
+        utility_handler=SimpleNamespace(push_metrics=lambda: None),
+        kv_transfer_enabled=True,
+        _is_engine_held=lambda: False,
+        is_head=True,
+        pp_size=4,
+        pp_max_inflight=4,
+        _in_flight=deque(),
+    )
+    compass_run.skip_dry_polls(core, skip_head_polls)
+    core.utility_handler.push_metrics()
+    until, _ = rt.quiet[0]
+    return until
+
+
+@pytest.mark.parametrize("held", ["deferred frees", "a waiting request"])
+def test_an_idle_head_whose_scheduler_is_unfinished_keeps_every_poll_under_the_key(
+    geometry, monkeypatch, held  # noqa: F811  the geometry fixture
+):
+    """While `Scheduler.is_finished()` is false a head's loop runs
+    `_pp_head_step`, whose `schedule()` ticks the scheduler and its early
+    load at each pass: the prefill holding its request's blocks until the
+    decode's write, or the decode whose request waits for that write. With
+    the key off, #6213's skip passes those polls as before."""
+    pd, x, y = _pd(geometry, monkeypatch, _sequence)
+    if held == "deferred frees":
+        scheduler, rt = pd.p, pd.rt_p
+        assert x.id in scheduler.deferred_free_blocks and not scheduler.waiting
+    else:
+        scheduler, rt = pd.d, pd.rt_d
+        assert y.status is SequenceStatus.WAITING_FOR_REMOTE_KVS
+    assert not scheduler.running and not scheduler.is_finished()
+    now = rt.now
+
+    assert _idle_head_until(scheduler, rt, monkeypatch, True)(now) == now
+    assert _idle_head_until(scheduler, rt, monkeypatch, False)(now) > now
+
+
 def _drained():
     """A real scheduler holding one request, its whole prompt prefilled by a
     batch whose last token is in flight (`Scheduler.mark_pp_inflight`), nothing

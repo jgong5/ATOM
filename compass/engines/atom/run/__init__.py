@@ -5306,7 +5306,8 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     nothing waiting and every running request's last token in flight, so
     `schedule()` builds an empty batch (drained), with no delayer, delay,
     early load, rejection or report a tick acts on. It never passes an idle
-    poll whose pass runs `schedule()` (a request waiting, loading), and each
+    poll whose pass runs `schedule()` (its scheduler unfinished: a request
+    waiting, loading, or blocks whose free is deferred), and each
     passed pass's writes are replayed (`LPRuntime.replay_each`): a drained
     pass's scheduling tick and early-load tick (with its prune), an idle
     pass's drain time, the metadata either builds, and each KV model's look.
@@ -5396,7 +5397,10 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
                     scheduler.running
                     or not all(map(loading, scheduler.waiting))
                     or getattr(engine_core, "_in_flight", None)
-                    or (parks and scheduler.waiting)  # its pass runs `schedule()`
+                    # A head's loop runs `_pp_head_step`, so `schedule()`, while
+                    # its scheduler is unfinished: a request waits, or a finished
+                    # one's blocks wait to be freed (`deferred_free_blocks`).
+                    or (parks and not scheduler.is_finished())
                 )
             )
             or engine_core._is_engine_held()
