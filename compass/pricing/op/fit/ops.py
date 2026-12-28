@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """`compass fit ops`: a `price_list` from `measure ops`'s measurements.
 
-    compass fit ops DIR... --store S --out D
+    compass fit ops DIR... --store S --out D [--reach FILE]...
 
 Each DIR is a `measure ops --out` directory; each point its ops.jsonl, or with
 `--plan` each round's and its plan.jsonl, lists as measured is read back from
@@ -12,6 +12,12 @@ when their leaf runs on no process group (`bench.ops.point_key`). Every point mu
 name one model, platform and source root, and every line one parallel layout,
 the layout of the run that listed it: the price list is published at that
 `price_list` key under the readings the points ran under.
+
+A point whose expert ids `measure ops --reach` drew at a reach table holds the
+table's digest (`exchange.table_digest`). Each `--reach FILE` names a table the
+points drew at: the params' ``reach`` states each by its digest, with its text
+and ``measured``, and the fit refuses a point drawn at a table no FILE names,
+and a FILE no point drew at (`reach_tables`).
 
 A leaf's family is its signature with the integers that follow the shape
 masked. Among the points of one phase whose signatures match with every
@@ -154,10 +160,18 @@ def main(argv: list[str]) -> None:
     p.add_argument("dirs", nargs="+", metavar="DIR", help="measure ops --out")
     p.add_argument("--store", required=True, help="the artifact store's root")
     p.add_argument("--out", required=True, help="where the readable copy goes")
+    p.add_argument(
+        "--reach",
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a reach table the points drew expert ids at, once for each",
+    )
     p.set_defaults(ptl=None)  # every point states its PTL state
     args = p.parse_args(argv)
     points, config, keyed = op_points(ArtifactStore(args.store), map(Path, args.dirs))
-    params = fit(points)
+    tables = reach_tables(points, args.reach)
+    params = fit(points) | ({"reach": tables} if tables else {})
     rows = held_out(params)
     report = {"points": len(points), "families": len(params["families"])}
     report |= {"by_op": summary(rows), "held_out": rows}
@@ -166,6 +180,32 @@ def main(argv: list[str]) -> None:
     key = Key.of(Kind.PRICE_LIST, **keyed)
     command = " ".join([PROG, *argv])
     publish(args, command, key, conditions(config), params, report)
+
+
+def reach_tables(points, files) -> dict:
+    """The params' ``reach``: each reach table `files` names, by its digest
+    (`exchange.table_digest`), its text and ``measured``. Refused, naming it,
+    where one of `points` drew its expert ids at a table `files` does not
+    name, or where one of `files` names a table no point drew at."""
+    from compass.pricing.op.exchange import table_digest
+
+    given, tables = {}, {}
+    for name in files:
+        text = Path(name).read_text()
+        given[name] = digest = table_digest(text)
+        tables[digest] = {"text": text, "measured": json.loads(text)["measured"]}
+    drawn = {p["reach"] for p in points if "reach" in p}
+    if unnamed := sorted(drawn - set(tables)):
+        raise ValueError(
+            f"points drew their expert ids at the reach table {', '.join(unnamed)}, "
+            "which no --reach names: pass the table they drew at"
+        )
+    for name, digest in given.items():
+        if digest not in drawn:
+            raise ValueError(
+                f"--reach {name} names the table {digest}, at which no point drew"
+            )
+    return tables
 
 
 def _walk(x, f, n):
@@ -339,7 +379,8 @@ def fit(points) -> dict:
     family holds the kernel its points launched, which a list without it
     did not; and ``split_rest``, true: the DP group's exchanges on RCCL are
     keyed by their split's rest (`exchange.rest`), which a list without it
-    did not."""
+    did not. Refused where a family's points drew their expert ids two ways
+    (`_one_draw`)."""
     from compass.pricing.op.capture.peers import MORI
     from compass.pricing.op.exchange import (
         DP_GROUP,
@@ -353,7 +394,7 @@ def fit(points) -> dict:
 
     dependent = _dependent(points)
     groups: dict[str, list] = {}
-    free_of, families, left_out = {}, {}, []
+    free_of, families, left_out, draws = {}, {}, [], {}
     for p in points:
         if "exchange" in p:  # a collective: one family over its message bytes
             fam, nbytes = p["exchange"]
@@ -469,6 +510,12 @@ def fit(points) -> dict:
             f = families.setdefault(name, {"op": p["op"], "dims": dims, "points": {}})
             got = f["points"].setdefault(tuple(at_p[d] for d in dims), [])
             got.append((p["cold_ns"], _launched(p)))
+            at_rung = draws.setdefault(name, {}).setdefault(
+                shape_counts(p["shape"])["B"], {}
+            )
+            at_rung.setdefault(p.get("reach"), p["shape"])
+    for name, by_rung in draws.items():
+        _one_draw(families[name]["op"], by_rung)
     for name, f in families.items():
         if "mean" in f["dims"]:  # rows measured alike only: read by max alone
             i = f["dims"].index("mean")
@@ -502,6 +549,29 @@ def fit(points) -> dict:
         "families": families,
         "left_out": left_out,
     }
+
+
+def _one_draw(op: str, by_rung: dict) -> None:
+    """Refused, naming both draws, where a family of `op`'s points drew their
+    expert ids at two reach tables, or at one and uniformly at one rung, its
+    shape's B: `by_rung` holds, by rung, a point's shape for each draw, its
+    table's digest or None. A coordinate's points price at their mean, so two
+    draws would average where a step reads its own rung's; its rungs may
+    draw apart, as a routing's ``uniform`` rungs do."""
+    drawn = {d: s for at in by_rung.values() for d, s in at.items() if d}
+    if len(drawn) > 1:
+        (a, at_a), (b, at_b) = sorted(drawn.items())[:2]
+        raise ValueError(
+            f"{op}'s family drew its ids at two reach tables: {a} at {at_a}, "
+            f"{b} at {at_b}"
+        )
+    for at in by_rung.values():
+        if len(at) > 1:
+            (table,) = drawn
+            raise ValueError(
+                f"{op}'s family drew its ids two ways at one rung: at the reach "
+                f"table {table} at {at[table]}, uniformly at {at[None]}"
+            )
 
 
 def _either(counts) -> str:
