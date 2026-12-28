@@ -315,8 +315,8 @@ def test_steps_on_both_sides_of_vllms_context_bound_stay_in_one_vector(law):
     rank = [(step | {"kind": "free", "device_s": 1, "elapsed_s": 1}, samples[1])] * 3
     host = {"decode": dict.fromkeys(serve_fit.SEGMENTS, (0, 0, 0))}
 
-    def charge(start, launch, device, post, end):
-        return start, end + device, end + device
+    def charge(start, launch, device, end):
+        return start, end + device
 
     found = serve_fit.elapsed(
         [rank], made, host, sides, form, lambda view: "decode", charge

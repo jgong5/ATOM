@@ -105,6 +105,7 @@ def test_every_module_is_classified_and_each_muse_class_at_its_kind(layout):
         ("self_attn.gate_proj", "gemm", (q, 8192), *bf16, 1),
         ("self_attn.o_proj", "gemm", (8192, q), *bf16, tp),
         ("self_attn.attn", "attention", (q // 64, kv // 64, 64), *bf16, 1),
+        ("self_attn.attn.kv_write", "kv_write", (q // 64, kv // 64, 64), *bf16, 1),
         ("post_attention_residual_gate", "residual_gate", (8192,), *bf16, 1),
         ("pre_feedforward_layernorm", "norm", (8192,), *bf16, 1),
         ("mlp.gate", "gemm", (256, 8192), "fp32", "fp32", 1),

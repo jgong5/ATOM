@@ -6,7 +6,8 @@ thread that brings it, the requester's own in-process or a socket carrier's
 reader, under one lock, so requests reach `ClockAuthority.on_request` one at a
 time, in the order they take the lock. An address is an LP, or
 ``(lp, member)`` for a member of an LP declared with members; each member binds
-its own connection. Each reply that call returns goes to its address's own
+its own connection. Any other process of an LP may bind as a member of it, only
+to send a `wire.FAILED`. Each reply that call returns goes to its address's own
 reply slot, whether or not it is waiting on it, from the thread that served
 the request: no other thread carries a request in or a reply out. A grant only
 ever goes to an LP waiting in TAR or NER; the finish at the end of a run comes

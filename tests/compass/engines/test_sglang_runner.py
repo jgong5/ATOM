@@ -21,6 +21,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,11 +33,14 @@ from unittest import mock
 import pytest
 import torch
 from test_sglang_memory import _readings, entry, server_args
+from test_vllm_abort import answers
 from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.shape import BatchView, RequestShape
+from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import Module, _work
 from compass.engines.sglang import measure, plugin, project
 from compass.engines.sglang.clock_modules import CLOCK_MODULES
@@ -124,6 +128,7 @@ MACHINE, MI308X = (
 )
 #: The readings `mvp.sh sglang tp1` serves with, of a start with no other flag.
 TP1 = Path(__file__).parents[3] / "scripts/compass/acceptance/mvp_sglang/tp1.json"
+MACHINES = Path(__file__).parents[1] / "machines"
 
 
 class Registry:
@@ -215,19 +220,22 @@ for case in ([qwen], [qwen, "--attention-backend", "triton"], [mla]):
 """
 
 
+def _run_file(tmp_path, machine: str, **stated) -> None:
+    """Writes the file of a run on the committed `machine` that states `stated`."""
+    run = {
+        "engine": "sglang",
+        "bound_s": 600.0,
+        "step_roofline": True,
+        "machine": json.loads((MACHINES / f"{machine}.json").read_text()),
+    }
+    (tmp_path / "run.json").write_text(json.dumps(run | stated))
+
+
 def _under_a_run(tmp_path, script: str, *args, machine="mi355x-node1") -> list[str]:
     """The lines `script`, over SGLang's own modules, prints given Qwen3-8B's
     directory and `args`, in a process under a run on the committed `machine`."""
     pytest.importorskip("sglang")
-    path = Path(__file__).parents[1] / "machines" / f"{machine}.json"
-    run = {
-        "engine": "sglang",
-        "bound_s": 600.0,
-        "machine": json.loads(path.read_text()),
-    }
-    # An MI455X file states no product name, and a start without one is refused.
-    run["machine"]["device"].setdefault("product_name", machine)
-    (tmp_path / "run.json").write_text(json.dumps(run))
+    _run_file(tmp_path, machine)
     out = subprocess.run(
         [sys.executable, "-c", script, os.environ["COMPASS_TEST_QWEN3_8B"], *args],
         env=os.environ | {runfile.ENV: str(tmp_path / "run.json")},
@@ -422,6 +430,77 @@ def test_a_gfx1250_machine_alone_decodes_by_aiters_triton_kernel(
     tmp_path, machine, start
 ):
     assert start in _under_a_run(tmp_path, GFX1250, machine=machine)
+
+
+#: Prints what SGLang's worker, started as a scheduler starts it, prices 32
+#: decodes at 8192 tokens at, then what refuses to size its KV pool.
+STEP = """
+import sys
+from types import SimpleNamespace as NS
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.configs.model_config import ModelConfig
+from sglang.srt.distributed import bootstrap
+from sglang.srt.runtime_context import SpawnRanks, publish
+from sglang.srt.server_args import prepare_server_args
+from compass.core import runtime
+from compass.cost.artifacts import ArtifactRefusal
+from compass.cost.shape import BatchView, RequestShape
+from compass.engines.sglang.runner import Runner
+args = prepare_server_args(["--model-path", sys.argv[2], "--skip-tokenizer-init"])
+publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+runtime.install(NS(now=0.0, read_clock=lambda: 0.0))
+config = ModelConfig.from_server_args(args)
+bootstrap.init_parallel_runtime(server_args=args, device="cpu", dist_port=0)
+bootstrap.init_layer_runtime(model_config=config)
+runner = Runner(config, 0.75, 0, nccl_port=0, server_args=args)
+step = BatchView((RequestShape(1, 8192, True),) * 32)
+print("step", runner.backend.price(step).seconds)
+try:
+    runner.alloc_memory_pool()
+except ArtifactRefusal as e:
+    print("refused", e)
+"""
+
+
+@pytest.mark.parametrize("machine", ["mi455-a0", "mi455-b0"])
+def test_a_server_on_mi455_prices_a_step_and_lacks_memory_readings(tmp_path, machine):
+    v3 = Path(__file__).parents[1] / "deepseek_v3_config.json"
+    # Its dense layers alone: the step roofline prices no MoE layer of SGLang's.
+    dense = json.loads(v3.read_text()) | {"num_hidden_layers": 3}
+    (tmp_path / "config.json").write_text(json.dumps(dense))
+    out = _under_a_run(tmp_path, STEP, tmp_path, machine=machine)
+    step, refused = (x for x in out if x.startswith(("step ", "refused ")))
+    assert float(step.split()[1]) > 0
+    assert "the run file carries no readings" in refused
+
+
+def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
+    held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
+    capacity = {}
+    for path in MACHINES.glob("*.json"):
+        machine = MachineSpec.from_mapping(json.loads(path.read_text()))
+        platform = keyed_platform(Kind.MEMORY_READINGS, machine_platform(machine))
+        if held["key"] == held["key"] | platform:
+            capacity[path.stem] = machine.value("device.memory.capacity_bytes")
+    (member,) = held["members"].values()
+    assert capacity == {"mi455-b0": member["capacity_bytes"]}
+
+
+def test_a_server_on_mi455_b0_serves_a_request_from_its_assumed_readings(tmp_path):
+    pytest.importorskip("sglang")
+    held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
+    stated = {"on_refusal": "abort", "memory_readings": [held]}
+    _run_file(tmp_path, "mi455-b0", **stated)
+    body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
+    body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
+    [(reason, _)] = answers("sglang", tmp_path, [(0, "/v1/completions", body)], [])
+    log = (tmp_path / "log").read_text()
+    assert reason == "length"
+    assert "max_total_num_tokens=2400094," in log
+    assert re.search(r"load residue +95\.3 +declared", log)
+    note = r"\* load residue: [^*]*; a measuring start of this engine on this platform "
+    assert re.search(note + "replaces it", " ".join(log.split()))
 
 
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
@@ -1070,7 +1149,8 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     worker = runner.Worker(
         enable_overlap=False, tokenizer=tokenizer, model_config=config
     )
-    worker.model_runner = NS(rt=rt, backend=backend, graphs=[4], compiled={}, pads=True)
+    model = NS(rt=rt, backend=backend, graphs=[4], compiled={}, pads=False)
+    worker.model_runner = model
     # Output logprobs alone: from the prompt's end, or -1 with chosen token ids.
     batch = NS(
         forward_mode=NS(is_decode=lambda: True),
@@ -1085,7 +1165,7 @@ def test_a_step_charges_its_price_on_its_lp_clock(runner, on_lp):
     # A rank with no clock is past TP rank 0: its rank 0 prices and charges.
     if on_lp:
         assert advanced == [2.25]
-        assert viewed == [project.batch_view(batch, [4])]
+        assert viewed == [project.batch_view(batch, [4], False)]
         assert viewed[0].logprobs.top == 2
     else:
         assert advanced == viewed == []

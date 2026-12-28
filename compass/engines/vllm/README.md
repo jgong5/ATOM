@@ -50,8 +50,13 @@ term's `encode` price over its ids and each decode its `decode` price, after
 the term's backend and `tokenizer.json` fingerprint are checked against the
 renderer's tokenizer as the server starts serving. The tokens an engine core
 returns are detokenized on the event loop itself, each charged the term's
-`decode_stream` ([Output detokenization](#output-detokenization)). An empty
-input queue is an engine LP's idle point.
+`decode_stream` ([Output detokenization](#output-detokenization)). An engine core
+with prefix caching on hashes each prompt's blocks on its input thread, one prompt
+after another and beside its steps, and finds a request once that has taken the
+term's `block_hash` price, which holds for the block size of the entry's `key`; the
+hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
+of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
+engine LP's idle point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -83,6 +88,8 @@ on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`, else one, as read off the code Inductor
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
+Each attention also costs the write of its KV cache. MiniCPM3's costs two launch floors
+more, for its pad of V and its output's cut: 7, with its copies of Q and K, where eager.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
@@ -115,6 +122,12 @@ A request for its prompt's logprobs, by `prompt_logprobs`, `prompt_logprob_token
 or `echo` with `logprobs`, stops the run at its first step, and every other request with
 it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
 refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
+
+An engine core or a DP coordinator that refuses midway tells the clock why before vLLM
+stops the server, and the traffic client ends on `ClockAbort: <LP> ended the run: <error>`,
+such as `engine ended the run: ValueError: prompt_logprobs: ...`. The authority's last error
+holds the same text, and the server's log the traceback. A server that ends without an
+error leaves `<LP> closed its connection`.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
@@ -157,6 +170,13 @@ is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` state
 cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
 have to be timed again.
 
+A cached tile has one cost, whether or not a die's cache holds it. Fitted on one MI308X's
+launches, nine in ten are priced within 4%. Farthest are 16 prompts of 128 tokens with
+1,024 cached each, 5% dear. Requests that share cached blocks were timed in one launch,
+16 prompts of 128 tokens with 1,536 cached each, every fourth reading the same ones: 7%
+dear. One row of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes
+that price: a step without a prompt takes its seconds from the decode vector.
+
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
 step of one row. So a decode step's are timed whole. A step with a prompt has too many row
@@ -187,12 +207,32 @@ on these two, as the products' seconds rise with the requests. A column that nev
 has no factor, and is under `equal` in the vector's `hull`.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
-requests: `E` before the launch, `W_launch` over it, `W_post` after the step's end. A
-step with a request of more than one token is a `prefill`, any other a `decode`. The
-engine core adds the two up by `laws.launch` and `laws.charge`: a step launches once
-the one before has launched, starts its KV reads there, and ends no earlier than its
-last kernel is launched. A TP1 engine core, which runs its worker itself, is held until
-that launch ends.
+requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core
+takes the step's output. A step with a request of more than one token is a `prefill`,
+any other a `decode`. The engine core adds the two up by `laws.launch` and
+`laws.charge`: a step launches once the one before has launched, starts its KV reads
+there, and ends no earlier than its last kernel is launched. A TP1 engine core, which
+runs its worker itself, is held until that launch ends, and takes the output of the
+step before no sooner.
+
+`W_loop` is the rest of the engine core's loop: from a launch's end to the update from the
+output it then takes, and from that output's hand-over to the next schedule. A law may leave
+it out, as one fitted from an older record does, or at a TP width over 1, whose loop
+[#6031](https://github.com/jgong5/ATOM/issues/6031) has to time: the run charges 0 s for it
+and the worker logs one warning. In four real serves of one request at a time, timed without
+the recorder ([#6225](https://github.com/jgong5/ATOM/issues/6225)), the two parts of a decode
+step take 0.05 to 0.06 ms and 0.04 to 0.05 ms, the mean of each serve. Each step pays both at
+once, with `W_post`, which has two limits:
+
+- An output is handed over late by the second part, 0.04 to 0.05 ms, and so is TTFT. The time
+  between decode steps, and so TPOT, holds each part once.
+- A step whose device outlasts the launch behind it pays the first part too, though the
+  engine core spends some of it while the device still runs: up to 0.06 ms too much. The 40
+  such steps of those serves, all prefills, do not show it: from the end of the wait to the
+  update they took 0.05 to 0.14 ms, the mean of each serve, and one of them 0.75 ms.
+
+It does not bring a run within the 10% bar on TPOT p90, which is not met:
+[#6315](https://github.com/jgong5/ATOM/issues/6315) records these spans and owns closing it.
 
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
@@ -238,16 +278,12 @@ decodes. Each of its updates charges the frontend LP's clock `fixed_s` times the
 tokens it decodes. A stop token left out of the text, an update with no token and
 a request with `detokenize=False` charge nothing.
 
-No recorder fits `fixed_s`: time it on the host the entry's `key` names, with the
-model's tokenizer, and state it by hand. Time a loop over the ids of an output that
-calls `update([id], False)` on one detokenizer, and divide by the number of ids.
-`IncrementalDetokenizer.from_new_request(tokenizer, request)` of
-`vllm.v1.engine.detokenizer` makes it, fast or slow by the tokenizer, as in a serve,
-from an `EngineCoreRequest`.
+`vllm_laws.sh tokenizer` times `fixed_s`, with `encode`, `decode` and `block_hash`
+(`scripts/compass/acceptance/README.md`).
 
 The `decode` price is of a whole decode call and never prices an output token. A
-kind a stated `tokenizer` term lacks, of `encode`, `decode` and `decode_stream`, is
-charged 0 s, and one warning before the server starts serving names it as
+kind a stated `tokenizer` term lacks, of `encode`, `decode`, `decode_stream` and
+`block_hash`, is charged 0 s, and one warning before the server starts serving names it as
 `tokenizer.<kind>`.
 
 Not charged: the few tokens of the prompt's end a new request's detokenizer decodes
@@ -274,9 +310,11 @@ The command and the simulated worker, with `--kv-cache-memory-bytes` or without,
 refuse, by name, a start with any vLLM
 setting off its default that the key does not hold and that `READ_OR_IDLE` of
 `memory.py` does not list as leaving the KV cache size alone: `--enable-prompt-embeds`,
-`--enable-lora` or a quantization, for example. A setting a later vLLM adds is refused
-until it is listed. With `--kv-cache-memory-bytes`, `--load-format` and its like pass,
-but for a format vLLM has no loader for, `gguf` for example, refused either way.
+`--enable-lora` or a quantization, for example. `--disable-custom-all-reduce` is refused
+only on a device vLLM has custom all-reduce for; on another, MI455X, vLLM sets it itself.
+A setting a later vLLM adds is refused until it is listed. With
+`--kv-cache-memory-bytes`, `--load-format` and its like pass, but for a format vLLM has no
+loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
 off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
@@ -312,6 +350,9 @@ with no flag but the width's. Their `config.json`, sha256
 through
 
     jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
+
+Its `tp1_mi455-b0.json` is for a run file on the machine of
+`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`.
 
 ## Prefill-decode
 
