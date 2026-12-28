@@ -6,6 +6,7 @@ off SGLang's model built on the meta device by `compass.engines.walk` over
 SGLang's layer types, so it imports no SGLang module."""
 
 import dataclasses
+from math import inf
 
 from compass import engines
 from compass.cost.work import ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
@@ -38,6 +39,7 @@ TYPES = engines.LayerTypes(
     ),
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
+    refused=("sglang.srt.lora.layers.BaseLayerWithLoRA",),
 )
 # The head counts SGLang's aiter backend pads a prefill to at a value width: its own
 # table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
@@ -46,6 +48,13 @@ REDUCE_HEADS = {
     128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
     512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
 }
+# The layers whose SiLU-and-mul, and the first's norms, quantize a linear's input on a decode.
+DECODERS = tuple(
+    f"sglang.srt.models.{n}DecoderLayer"
+    for n in ("qwen3.Qwen3", "qwen2.Qwen2", "llama.Llama")
+)
+# (Output, input) widths of `smallm_fp8_blockscale_gfx950`: it quantizes up to 32 rows.
+SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
 
 
 def _fused_write(layer, kv_dtype) -> tuple[float, float]:
@@ -70,7 +79,11 @@ def compiled(modules, rows) -> list[Module]:
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
         return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 
-    return [fused(m) for m in modules]
+    launched = [m for m in modules if not m.eager]
+    found = [fused(m) for m in launched]
+    # The kernels quantizing on a decode alone step aside: take the prefill's bound.
+    late = [m.quantized[0 if m.launches else 1 :][:1] + m.quantized[1:] for m in found]
+    return [dataclasses.replace(m, quantized=q) for m, q in zip(found, late)]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
@@ -85,6 +98,27 @@ def _launches(m, joined) -> tuple[int, int, int]:
         return decode, write + 1 + 4 * dense, 2 * write + 1 + 4 * dense
     fresh = write + 2 + 3 * dense  # K's two parts are copied one by one
     return decode, fresh, fresh if dense else latent
+
+
+def _quantized(m, tree, gfx95, mha, dense) -> tuple[float, float, float]:
+    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense` as in `walk`."""
+    up, (path, _, name) = tree.get_submodule(m.name), m.name.rpartition(".")
+    scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
+    block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
+    if name == "kv_b_proj":  # its products in latent space quantize theirs
+        fresh = inf if m.launches[1] or block else 0
+        return inf, fresh, inf if m.launches[2] or dense and block else 0
+    # DeepSeek's norms do for its attention but `o_proj` (they miss `weight_scale_inv`).
+    if block and mha and name not in ("o_proj", "gate_up_proj", "down_proj"):
+        return inf, inf, inf
+    names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
+    ahead = gfx95 and engines._is(tree.get_submodule(path.rpartition(".")[0]), *names)
+    bare = getattr(up, "bias" if block else "input_scale", None) is None
+    if block:
+        return inf if ahead else 32 * (bare and m.dims in SMALL_M), 0, 0
+    # SiLU-and-mul also does at one scale a tensor, on one rank.
+    one = bare and scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
+    return 128 * (one and ahead and name == "down_proj"), 0, 0
 
 
 def walk(
@@ -160,28 +194,20 @@ def walk(
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
         fp8 = m.kind == "gemm" and m.fmt == "fp8"
-        if fp8 or m.name.endswith("kv_b_proj"):
-            # An fp8 linear quantizes its input first, unless the kernel ahead does at a
-            # block scale on a gfx95 (DeepSeek's norms miss `weight_scale_inv`).
-            up = tree.get_submodule(m.name)
-            scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
-            block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
-            m = dataclasses.replace(m, act="fp8" if fp8 else m.act)
+        m = dataclasses.replace(m, act="fp8" if fp8 else m.act)
         if m.name.endswith("kv_b_proj"):
             # Two products in latent space, in bf16 but on a gfx95.
             latent = not mha or backends[0] == "unified"
             late = m.act if gfx95 else "bf16"
-            again = not m.whole or fp8 and not (dense and block)
-            launches = 1, latent or fp8 and not block, again
+            launches = 1, latent, not m.whole
             act = late if latent else m.act
             m = dataclasses.replace(m, launches=launches, act=act, latent_act=late)
-        elif fp8:
-            # DeepSeek's norms do for its attention but `o_proj`, and on a decode Qwen3's
-            # norms and SiLU-and-mul for all but `o_proj`.
-            apart = ("o_proj", "gate_up_proj", "down_proj") if mha else "o_proj"
-            late = not block or m.name.endswith(apart)
-            fresh = late or not mha
-            m = dataclasses.replace(m, launches=(late, fresh, fresh))
+            if mha and fp8 and not gfx95 and not gfx1250:
+                # An MI308X's captured decode takes aiter's fp8 kernel for the queries.
+                up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
+                m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
+        if fp8:
+            m = dataclasses.replace(m, quantized=_quantized(m, tree, gfx95, mha, dense))
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found

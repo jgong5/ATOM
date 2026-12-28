@@ -227,6 +227,27 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     assert m.act == "bf16"
 
 
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("eager, moved", [(False, [6]), (True, [4, 6, 4])])
+def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
+    eager, moved, ranks
+):
+    layer, wide = _layer(), HEADS * HEAD_DIM // ranks
+    attn = layer.self_attn
+    muse = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
+    attn.__class__, attn.scale_query_by = _cls(muse), 2.0
+    attn.attn.num_heads = HEADS // ranks
+    attn.output_gate_proj = _with(QKV, wide, HIDDEN, tp_size=ranks)
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+    d = Deployment(machine=MACHINE, modules=walk.walk(layer), eager=eager)
+    terms = _terms(build_backend({"step_roofline": True}, d), prefill)
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms["roofline.launch"] == pytest.approx(want)
+    assert want > len(moved) * MACHINE.value("device.kernel_floor_s")
+
+
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
 @pytest.mark.parametrize("eager", [False, True])
 def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eager):
