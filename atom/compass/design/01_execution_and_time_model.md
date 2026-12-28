@@ -2328,20 +2328,24 @@ c256    2346   1.34  |        3.09    3.77    3.75    |    1.46    2.79    3.81 
 
 Neither c120 point is shown to reach 2: on aiperf 0.12 it is 7 s short at the estimate and
 over it at the bound; on aiperf 0.16 its 2.02 needs a hidden share of at least 0.90, inside
-the estimate's overstatement above. Every other point reaches 2. What is left at c120: c120
+the estimate's overstatement above. Every other point reaches 2 at these columns, which read
+as upper bounds (below); c160 on aiperf 0.12 does only with a hidden share of at least 0.48.
+What is left at c120: c120
 has no trace of its own and takes c128's shares, and the authority, socket and clock seconds
 no drafted fix takes out are 37 s of it (#5855's `spec_rest`). The projection counts none
 of the calls [#5853](https://github.com/jgong5/ATOM/issues/5853)'s probe bounds on K2P
-c256's profiling path, each at most, and provisional (its run's delay was 9.1% of wall):
-GIL-dropping calls 7.6%, 61% of it waiting; the doorbell ring 3.8%; the worker wake the
-owner sees 1.6%. The profile's earlier 28.5%, 11.2% and 11.9% sampled only where the owner
+c256's profiling path, each at most, as
+[the Ruling on #5853](https://github.com/jgong5/ATOM/issues/5853#issuecomment-8142759430)
+lets them stand on a quiet node (each 1.099 times the probe run's): GIL-dropping calls
+8.35%, 61% of them waiting; the doorbell ring 4.15%; the worker wake the owner sees 1.71%.
+The profile's earlier 28.5%, 11.2% and 11.9% sampled only where the owner
 releases the GIL, which these calls do, so it over-weighted them. No column and no point's
 2 rests on any of these shares. The scenario's paths take a least intake of 1.48 ms, 0.05 ms
 over K2P's run file's. The drafted fixes' gains assume the CPU they save becomes wall time
 one for one, which [#6214](https://github.com/jgong5/ATOM/issues/6214)'s first measurement
 did not show: on K2P c128, untimed and to be rechecked, it cut the P head's logging by
 52.8 s while the head's on-path time stayed flat, the freed time reappearing as zmq send
-waits, which #5853's probe puts at no more than 3.0% of c256's path. Read the drafted,
+waits, which #5853's probe puts at no more than 3.3% of c256's path. Read the drafted,
 bound and estimate columns as upper bounds until #6214's recheck.
 
 With no serial fix, the decode side beside the prefill side alone, its seconds taken as
