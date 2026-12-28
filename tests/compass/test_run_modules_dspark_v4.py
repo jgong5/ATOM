@@ -99,13 +99,17 @@ def test_the_v4_pro_dspark_at_tp8_classifies_every_module(built):
     assert not [m.name for m in modules if m.kind == "unclassified"]
     # The pass over the target's rows: the first stage's main_proj over the
     # three joined taps and main_norm, then each stage's whole QKV A
-    # projection, KV norm and rotation of its 64 rope dims.
+    # projection, KV norm and rotation of its 64 rope dims, and the copies to
+    # its window's two planes, 512 fp8 and 64 bf16 elements a row, the last
+    # 128 + 5 rows of a request at most.
     assert _counted(modules, CONTEXT) == {
         ("gemm", (7168, 21504), "fp8", "fp8", 1): 1,
         ("norm", (7168,), "bf16", "bf16", 1): 1,
         ("gemm", (2048, 7168), "fp8", "fp8", 1): 3,
         ("norm", (512,), "bf16", "bf16", 1): 3,
         ("rotary", (64,), "bf16", "bf16", 1): 3,
+        ("window_write", (512, 128 + 5), "bf16", "bf16", 1): 3,
+        ("window_write", (64 * 2, 128 + 5), "bf16", "bf16", 1): 3,
     }
     draft = _counted(modules, 5)
     # The block of 5: each stage's two mixes, its attention over the block
@@ -144,6 +148,18 @@ def test_under_dp_attention_a_stage_attends_at_every_head_on_an_unsharded_head(
     assert draft["embedding", (7168,), "bf16", "bf16", 1] == 1
 
 
+def test_a_v4_prefill_writes_each_requests_last_rows_to_the_window(built):
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    # 4096 rows of one request, of which 133 are kept, and all 100 of another.
+    rows = RequestShape(4096, 4096, False), RequestShape(100, 100, False)
+    cost = StepRooflineBackend(spec, built["tp8"]).price(
+        BatchView(rows, produces_output=True)
+    )
+    [write] = [t.seconds for t in cost.terms if t.name.endswith("window_write")]
+    planes = [Work({}, (133 + 100) * 2 * row) for row in (512, 64 * 2)]
+    assert write == pytest.approx(3 * sum(_module(w, spec) for w in planes))
+
+
 def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
     built,
 ):
@@ -167,6 +183,8 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
                 + 3 * _module(gemm(6, 2048, 7168, "fp8", "fp8"), spec),
                 "draft_kv roofline.norm": passes(7168, 512, 512, 512),
                 "draft_kv roofline.rotary": passes(64, 64, 64),
+                "draft_kv roofline.window_write": 3
+                * sum(_module(Work({}, 6 * 2 * row), spec) for row in (512, 64 * 2)),
             }
         )
     )

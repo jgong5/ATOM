@@ -10,6 +10,7 @@ import json
 import os
 import pwd
 import re
+from collections.abc import Collection
 from fnmatch import fnmatchcase
 
 import msgspec
@@ -24,6 +25,31 @@ from compass.cost.spec.machine import MachineSpec
 
 #: The run file's carried memory readings, as ATOM's run reads them.
 READINGS = "memory_readings"
+#: The arguments of SGLang's scheduler and its prefix cache, then of its graphs.
+SCHEDULER = """
+    chunked_prefill_size max_prefill_tokens prefill_max_requests
+    max_queued_requests schedule_policy schedule_conservativeness
+    shortest_prefill_aging_factor retraction_policy enable_mixed_chunk
+    disable_overlap_schedule scheduler_recv_interval num_continuous_decode_steps
+    prefill_decode_interval prefill_decode_interval_min_bs min_free_slots_delay
+    enable_priority_scheduling disable_priority_preemption
+    default_priority_value abort_on_priority_when_disabled
+    schedule_low_priority_values_first priority_scheduling_preemption_threshold
+    enable_prefill_delayer prefill_delayer_max_delay_passes
+    prefill_delayer_token_usage_low_watermark
+    prefill_delayer_forward_passes_buckets prefill_delayer_wait_seconds_buckets
+    prefill_delayer_queue_min_ratio prefill_delayer_max_delay_ms
+    disable_radix_cache radix_eviction_policy radix_eviction_policy_config
+    _radix_eviction_policy_explicitly_set grammar_backend
+"""
+GRAPHS = """
+    disable_decode_cuda_graph disable_prefill_cuda_graph
+    disable_cuda_graph_padding cuda_graph_backend_decode
+    cuda_graph_backend_prefill cuda_graph_bs_decode cuda_graph_bs_prefill
+    cuda_graph_max_bs_decode cuda_graph_max_bs_prefill
+    cuda_graph_max_seq_len_prefill cuda_graph_prefill_max_context
+    enable_profile_cuda_graph enable_cudagraph_gc
+"""
 #: SGLang's arguments the key leaves out, by why another value reads the same free
 #: memory. Any other argument off its default is in the key, by its name.
 IDLE = frozenset(
@@ -36,27 +62,9 @@ IDLE = frozenset(
         # The rotary table's rows, which the model's own buffers count.
         "context_length",
         # The scheduler and its prefix cache, which start once the pool is sized.
-        """chunked_prefill_size max_prefill_tokens prefill_max_requests
-        max_queued_requests schedule_policy schedule_conservativeness
-        shortest_prefill_aging_factor retraction_policy enable_mixed_chunk
-        disable_overlap_schedule scheduler_recv_interval num_continuous_decode_steps
-        prefill_decode_interval prefill_decode_interval_min_bs min_free_slots_delay
-        enable_priority_scheduling disable_priority_preemption
-        default_priority_value abort_on_priority_when_disabled
-        schedule_low_priority_values_first priority_scheduling_preemption_threshold
-        enable_prefill_delayer prefill_delayer_max_delay_passes
-        prefill_delayer_token_usage_low_watermark
-        prefill_delayer_forward_passes_buckets prefill_delayer_wait_seconds_buckets
-        prefill_delayer_queue_min_ratio prefill_delayer_max_delay_ms
-        disable_radix_cache radix_eviction_policy radix_eviction_policy_config
-        _radix_eviction_policy_explicitly_set grammar_backend""",
+        SCHEDULER,
         # The graphs, which are captured once the pool is sized.
-        """disable_decode_cuda_graph disable_prefill_cuda_graph
-        disable_cuda_graph_padding cuda_graph_backend_decode
-        cuda_graph_backend_prefill cuda_graph_bs_decode cuda_graph_bs_prefill
-        cuda_graph_max_bs_decode cuda_graph_max_bs_prefill
-        cuda_graph_max_seq_len_prefill cuda_graph_prefill_max_context
-        enable_profile_cuda_graph enable_cudagraph_gc""",
+        GRAPHS,
         # The server's text and HTTP side, which holds no device memory.
         """tokenizer_path tokenizer_mode tokenizer_backend skip_tokenizer_init
         enable_tokenizer_batch_encode disable_tokenizer_batch_decode
@@ -136,11 +144,12 @@ IDLE_ENV = """
 """
 
 
-def environment(envs) -> list[str]:
+def environment(envs, idle: str = IDLE_ENV) -> list[str]:
     """The variables that may move a step's kernels, or the memory held before the
-    pool is sized, off the image's, by name; `envs` is SGLang's registry."""
+    pool is sized, off the image's, by name; `envs` is SGLang's registry, and `idle`
+    lists those that move neither."""
     registry, moved = vars(type(envs)), []
-    idle = re.sub("#.*", "", IDLE_ENV).split()
+    idle = re.sub("#.*", "", idle).split()
     for name in sorted(IMAGE_ON.union(os.environ)):
         if name in registry:
             field = registry[name]
@@ -152,6 +161,19 @@ def environment(envs) -> list[str]:
         if off and not any(fnmatchcase(name, pattern) for pattern in idle):
             moved.append(name)
     return moved
+
+
+def off_default(server_args, idle: Collection[str] = IDLE) -> dict:
+    """What the operator gave of `server_args` off SGLang's defaults, by name, but for
+    the arguments `idle`."""
+    given = {}
+    for field in msgspec.structs.fields(type(server_args)):
+        default = field.default
+        if field.default_factory is not msgspec.NODEFAULT:
+            default = field.default_factory()
+        if field.name not in idle and server_args._raw_input[field.name] != default:
+            given[field.name] = server_args._raw_input[field.name]
+    return given
 
 
 def key(server_args, platform: dict) -> Key:
@@ -167,13 +189,7 @@ def key(server_args, platform: dict) -> Key:
     engine = {"engine": "sglang"} | measure.sizing_env(
         server_args.tp_size, home, NCCL_MIN_NCHANNELS="112", NCCL_CUMEM_ENABLE="0"
     )
-    for field in msgspec.structs.fields(type(server_args)):
-        default = field.default
-        if field.default_factory is not msgspec.NODEFAULT:
-            default = field.default_factory()
-        given = server_args._raw_input[field.name]
-        if field.name not in IDLE and given != default:
-            engine[field.name] = given
+    engine |= off_default(server_args)
     return Key.of(
         Kind.MEMORY_READINGS,
         model=_file_digest(server_args.model_path, "config.json"),

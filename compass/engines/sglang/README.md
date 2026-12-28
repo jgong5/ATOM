@@ -23,7 +23,8 @@ Every process of the run, the authority and the SGLang server, reads:
   the server's `--dp-size`; its `load_balance_method` is the server's
   `--load-balance-method` (of a prefill-decode run, the decode server's),
   `round_robin` where absent. A prefill-decode run states more
-  ("A prefill-decode run").
+  ("A prefill-decode run"), and a run priced by two fitted laws `step_linear`, `host`
+  with `laws`, and `sglang_image` ("Step law and host law").
 - `ATOM_COMPASS_CLOCK_ENDPOINT`: the authority's endpoint, `tcp://host:port`.
 
 The authority starts first, over this adapter's topology:
@@ -136,7 +137,8 @@ SGLang resolves the server's arguments as on an AMD GPU: its own ROCm branch
 picks each model's default attention backend, it scales `mem_fraction_static` by
 its own factor for `aiter` where the context is over 8192, and an operator's
 `--attention-backend` decides instead. Each step is priced by the step
-roofline over the walk (`walk.py`) of the rank's model, on its DP rank's LP
+roofline over the walk (`walk.py`) of the rank's model, or by
+[two fitted laws](#step-law-and-host-law), on its DP rank's LP
 clock, from the batch's projection (`project.py`). A decode is priced at the
 size of the CUDA graph it replays, the smallest captured one that holds the
 batch, or at its own size where it replays none. A rank's schedulers past TP
@@ -194,9 +196,10 @@ Under SGLang's default overlap schedule the scheduler launches a step before it
 reads the last one's result. A step starts at the later of its launch and the
 last step's end, and the scheduler reads its result at its own end, so host time
 delays a step only where it outlasts the one before. With
-`--disable-overlap-schedule` each launch returns at its step's end.
+`--disable-overlap-schedule` it reads the step it has just launched, so all of its
+host time falls between steps.
 
-A run leaves out the host time of SGLang's own work beyond the tokenizer's calls: each
+A run without laws leaves out the host time of SGLang's own work beyond the tokenizer's calls: each
 scheduler's intake, scheduling, launch and result processing, its passes that run
 nothing or hold a prefill, and the work of the API server, tokenizer manager and
 detokenizer. [Measured](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8098131490)
@@ -210,19 +213,19 @@ prompts, each a 221 ms prefill:
   charges part of it: the run file's hops and, by the `host` entry's `tokenizer` term,
   the detokenizer's decodes. No encode is in it, since the prompts were token ids.
 
-A shorter prefill may hide less. A held prefill was not measured, nor was
-`--disable-overlap-schedule`, where no step hides the scheduler's time. With
+The laws below price the scheduler's part. Neither prices the other processes'. With
 `--sleep-on-idle` a real idle server also wakes about 15 us later than one that spins, by a
 [ZMQ loopback probe](https://github.com/jgong5/ATOM/pull/6040#issuecomment-8091871559).
 
-A run also leaves out a wait on `aiter` with a model other than an MLA one, an inefficiency of
-SGLang's that Compass does not price: launching a prefill waits for the step before it to end.
+Any run, with laws or without, leaves out a wait on `aiter` with a model other than an MLA one, an
+inefficiency of SGLang's that Compass does not price
+([#6144](https://github.com/jgong5/ATOM/issues/6144)): launching a prefill waits for the step before it to end.
 SGLang pads the KV indices with `masked_fill_`, given the value as a tensor, and PyTorch reads
 that value on the host; in a [control](https://github.com/jgong5/ATOM/pull/6149) a fill that
 reads nothing there does not wait. As read on the serve above, the launch returns about 39 ms
-after that step ends, and only then does the step's result go out. A run charges no launch and
-sends the result as the step ends, so the serve sends it about 39 ms later. The wait's own
-share, against a launch that does not wait, is
+after that step ends, and only then does the step's result go out. A run without laws charges no
+launch and sends the result as the step ends, so the serve sends it about 39 ms later. The host law
+charges the launch and not the wait, whose own share, against a launch that does not wait, is
 [computed](https://github.com/jgong5/ATOM/issues/6144), not read:
 
 - That step's result is late by a median of 11 to 12 ms if it was a decode and 39 to 40 ms if
@@ -234,6 +237,75 @@ share, against a launch that does not wait, is
 The tokenizer manager, the detokenizer, the DP controller and each DP rank's
 scheduler install their LP's runtime as they are constructed; their sockets
 carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
+
+## Step law and host law
+
+    step_linear: {..., sglang_key: {...}, node: {host: ..., cards: [...]}}
+    host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...]},
+           eager_decode: {...}, prefill: {...}, idle: {E: [...]}}}
+    sglang_image: sha256:...
+
+With both laws a run of one server on one card takes no step roofline, and its scheduler's
+own time is charged. Three commands make them, in the image they are for:
+
+    python -m compass.engines.sglang.operators --gpu G --host H --image DIGEST --model MODEL \
+        --build WORK --out FILE
+    python -m compass.engines.sglang.record --gpu G --host H --image DIGEST --out DIR -- SERVER_ARGS
+    python -m compass.engines.sglang.fit DIR ... --operators FILE --out LAWS
+
+`operators` times a layer's matrix products at each row count and the costs of the two
+attention kernels' work groups. `record` serves on the card and times each step on the
+device and the host until it is stopped; the traffic is yours to send. `fit` writes
+`LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
+`record` also reads the host's CPUs, and `fit` leaves a free step that met a burst of them
+out of the host law. It fits every free step of a recording without those readings, and says so.
+
+`step_linear` gives a step's device seconds `D`: its products and attention as `operators`
+states them, and a line in its rows, fitted, for the rest. A decode that replays a graph is
+priced at the graph's rows, a larger one at its own, and the decodes in a prompt's batch as
+requests of one token. A step priced outside the recorded range logs
+`compass step extrapolated:` and the price's source.
+
+`host.laws` gives the scheduler's seconds, each a coefficient on the step, its tokens and
+its requests: `E` of a pass before its launch, intake included, `W_launch` over the launch,
+and `W_post` from a result's arrival. SGLang's own loop runs, so a result is read where the
+schedule puts it: the step before's under the overlap schedule, the step's own without it.
+
+    launch = now + E
+    return = launch + W_launch
+    end    = max(max(launch, end of the step before) + D, return)
+    read   = max(return, end of the step read), then W_post
+
+A pass that launches nothing takes one `E` of `idle`: one that only reads, before the read,
+and one that holds a prefill (`--enable-prefill-delayer`) with nothing else to run. A server
+with nothing to do waits on its clock and is charged nothing.
+
+`sglang_image` is the digest of the image the simulated serve runs in. The server compares
+it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
+refuses the run naming each field that differs. The host law's key states the schedule, so
+each schedule needs its own recording. The host CPU is the host law's own and refuses
+nothing. Refused too: laws at a TP or DP width over 1 or on a server of a prefill-decode
+pair, one law without the other, `step_roofline: true` beside them, laws with no
+`sglang_image`, and laws of two nodes or of none.
+
+By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
+
+| Cause | A run is off by |
+|---|---|
+| A prompt's launch waits for the step before (#6144, above) | The earlier result is early by 11 to 12 ms after a decode and 39 to 40 after a prompt. A short prompt behind a cached prefix ends early too, by the same wait: also where its launch sets its end |
+| A decode graph that starts on an idle card ends later than its launch and `D` ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | About 1 ms early: some 7% of the graph decodes under the overlap schedule, every one without it |
+| An idle server's prompt step | 1.6 to 2.7 ms early |
+| Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
+| Some prompt launches ([#6334](https://github.com/jgong5/ATOM/issues/6334)), cause open | 11 to 28% of their attention, a small part of the step |
+| Two prompt groups on one unit of the card take one pair of speeds, read on groups of 128 rows (#6334) | One-row groups run faster, so a batch full of them is dear, by up to 7.15% of the step |
+| Prompt steps whose requests all have one new token run another kernel ([#6364](https://github.com/jgong5/ATOM/issues/6364)) | Dear: a group of one token behind 8,000 cached takes 577 to 581 us and is priced 717 |
+| Decodes of 3 or 4 short rows ([#6275](https://github.com/jgong5/ATOM/issues/6275)) | Up to 3.2% cheap |
+| Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
+| The recording's own slow launches, over 1.3 times their kind's median | They stay in the fit. In one recording they were 8.1% of the graph decodes, 3.2% of the eager and 4.8% of the prompt steps, against 9.9, 2.7 and 3.3% with no step held |
+| A recording whose prefix tree is deep | `W_post` of a step that ends a request grows with SGLang's prefix tree, [about 0.05 ms a node](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8141210628), so a law fitted on one reads dear on a serve with a shallow tree |
+
+No law prices the tokenizer: state the `tokenizer` term by hand in the `host` entry, beside
+`laws`. A kind it lacks costs 0 s, encodes among them.
 
 ## The tokenizer
 

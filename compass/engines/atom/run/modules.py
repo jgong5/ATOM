@@ -275,7 +275,7 @@ from the target's config, as `DSparkProposer` builds it, and laid out as
 `DeepseekV4DSpark` runs it. Its pass over the target's rows
 (`write_context_kv`): the first stage's `main_proj` and `main_norm` over the
 joined taps, then each stage's whole QKV A projection, KV norm and rotation
-of its rope dims, whose rows it writes to its window. Its block: the
+of its rope dims, and the copy of their last rows to its window. Its block: the
 block's tokens through the target's embedding; each stage, a V4 block, its
 two mixes and its sub-layers as the target's, but its attention over the
 block and the window before it, the window at fp8 beside an fp8 KV cache,
@@ -330,8 +330,9 @@ A standalone DSpark draft (`--draft-model`, as MiniMax-M3.1 serves one) is
 built as `DSparkProposer` builds it, from the draft's own config at the
 draft's KV format, and laid out as `DSparkDraftModel` runs it. Its pass over
 the target's rows (`write_context_kv`): `fc` and `hidden_norm` over the
-joined taps, then each GQA layer's QKV projection, K norm and rotation,
-whose K and V it writes. Its block (`block_backbone`, `head_and_sample`):
+joined taps, then each GQA layer's QKV projection, K norm and rotation, and
+the write of its K and V, which MiniMax-M3's rotation makes and another
+draft's `kv_write`, on its block too. Its block (`block_backbone`, `head_and_sample`):
 the block's tokens through the target's embedding, each layer as a decoder
 layer runs it, its attention over the block and the context before it (the
 last `sliding_window` keys, or all of them where it has none) at each KV
@@ -383,6 +384,7 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
+from compass.engines.atom.run.mono_plan import k3_kernels
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -491,6 +493,7 @@ GATHERED_FC = (
 #: draft pool binds a layer's cache onto, which prices nothing.
 DRAFT_MODEL = "atom.models.dspark_draft.DSparkDraftModel"
 GQA_DRAFT_LAYER = "atom.models.dspark_draft.DSparkGQADecoderLayer"
+M3_DRAFT = "atom.models.minimax_m3.dspark.M3DSparkAttention"
 MLA_DRAFT_LAYER = "atom.models.kimi_k3_dspark.K3DSparkDecoderLayer"
 KV_BINDING = "atom.models.dspark_draft.KVCacheBinding"
 #: MiniMax-M3's dense MLP, whose SwiGLU runs in its forward, not a module.
@@ -611,6 +614,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if pcp_is_enabled():
         found[:] = _pcp(tree, found)
     found[:] = [_dp_head(m) if m.kind == "lm_head" else m for m in found]
+    if any(_is(m, K3_LAYER) for m in tree.modules()):
+        found[:] = k3_kernels(tree, found)
     if drafted is None:
         return found
     if not _is(drafted, *SERIAL, EAGLE3):
@@ -821,6 +826,7 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
     from atom.utils import resolve_obj_by_qualname
     from compass.engines.atom.capture import driverless
     from compass.engines.atom.capture.forward import _config
+    from compass.engines.atom.drive import runfile
     from compass.engines.atom.run.step_grid import pin_quantization
     from compass.engines.atom.runner.overrides import (
         FactoriesOnMeta,
@@ -857,6 +863,8 @@ def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 
         tree = model_class(config)
         process_weights_after_loading(tree)
     pin_quantization(config)
+    # `_config` forces it on, for the capture; the walk reads the server's own.
+    config.enforce_eager = runfile._engine_args(atom_args).enforce_eager
     return config, tree
 
 
@@ -928,7 +936,13 @@ def _draft(module, name, width: int):
             parts = ("fused_qkv_a_proj", "kv_a_layernorm", "rotary_emb")
         elif _is(layer, GQA_DRAFT_LAYER) and kv:
             dims = (attn.num_heads, attn.head_dim, window, attn.num_kv_heads)
-            found.append(Module(where, "block_attention", dims, kv))
+            read = getattr(attn, "block_attn", None)
+            act = "fp8" if getattr(read, "casts_q", False) else ACT
+            found.append(Module(where, "block_attention", dims, kv, act=act))
+            if not any(_fused_write(attn)):
+                dims = (attn.num_heads, attn.num_kv_heads, attn.head_dim)
+                write = Module(f"{where}.kv_write", "kv_write", dims, kv)
+                found += [write, dataclasses.replace(write, draft=CONTEXT)]
             parts = ("qkv_proj", "k_norm", "rotary_emb")
         else:
             what = f"{type(attn).__name__} at {where}"
@@ -965,22 +979,29 @@ def _v4_dspark(module, name, width: int):
     )
 
 
-def _v4_stage(attn, name):
+def _v4_stage(attn, name, most: int):
     """A DeepSeek-V4 DSpark stage's attention: over the block and the window
     before it, the window at fp8 beside an fp8 KV cache, else bf16
     (`DSparkLayer.dspark_fp8_planned`); then the modules that write the
     window's KV from the target's rows (`_compute_main_kv`): the whole QKV A
     projection, the KV norm and the rotation of its rope dims, which V4's
-    rotary tables run inside the kernel that reads them."""
+    rotary tables run inside the kernel that reads them; and the copy of each
+    request's last rows into the window (`write_context_kv_rows`), a launch a
+    plane, of which an fp8 window has two (`swa_write_2buff_prepacked`)."""
     from atom.config import get_current_atom_config
+    from atom.model_ops.v4_kernels.v4_quant import V4_DIM_QK_PACKED, V4_DIM_ROPE
 
     window = "fp8" if get_current_atom_config().kv_cache_dtype == "fp8" else "bf16"
     dims = (attn.n_local_heads, attn.head_dim, attn.window_size)
     rotary = Module(f"{name}.rotary_emb", "rotary", (attn.rope_head_dim,))
+    fp8 = V4_DIM_QK_PACKED, 2 * V4_DIM_ROPE
+    planes = fp8 if window == "fp8" else (2 * attn.head_dim,)
+    writes = [Module(f"{name}.window_write", "window_write", (n, most)) for n in planes]
     return (
         Module(name, "block_attention", dims, window),
         *_context(attn, name, ("wqkv_a", "kv_norm")),
         dataclasses.replace(rotary, draft=CONTEXT),
+        *(dataclasses.replace(write, draft=CONTEXT) for write in writes),
     )
 
 
@@ -1225,7 +1246,7 @@ def _classify(module, name, parent):
     if _is(module, V4_DSPARK):
         return (*_v4_dspark(module, name, _block_width(module)), DESCEND)
     if _is(module, V4 + "DeepseekV4Attention") and _is(parent, V4_DSPARK_LAYER):
-        return (*_v4_stage(module, name), DESCEND)
+        return (*_v4_stage(module, name, parent.write_per_batch), DESCEND)
     if _is(module, M3_MLP):
         return Module(name, "act", (_in_width(module.down_proj),)), DESCEND
     if _is(module, M3 + "MiniMaxM3Model") and (why := _sp_prefill(module)):
@@ -1334,7 +1355,7 @@ def _classify(module, name, parent):
         dims = (parent.num_local_heads * weight.shape[0],)
         return out and Module(name, "gated_norm", dims, out)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
-        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", None))
+        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", parent))
         return Module(name, "rotary", (module.rotary_dim,), write=write)
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
@@ -1379,15 +1400,21 @@ def _classify(module, name, parent):
 
 
 def _fused_write(impl) -> tuple[float, float]:
-    """The `Module.write` of a plain attention's `impl` (`PagedAttentionImpl.rope_cache`)."""
+    """The `Module.write` of an attention's `impl` (`rope_cache`), its index key a token
+    with it, or of a MiniMax-M3 draft's attention (`_norm_rope_write`)."""
     plain = any(n.endswith("." + type(impl).__name__) for n in DENSE_MHA)
-    if not plain or impl.rotary_emb is None:
+    sparse = _is(impl, SPARSE_MHA)
+    whole = sparse or _is(impl, M3_DRAFT)  # one kernel norms, rotates and writes
+    if not (plain or whole) or impl.rotary_emb is None:
         return 0, 0
     # shortcut: a prefill past ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS under Gemma's
     # norms launches it apart; charge that floor once a price of such a prefill is graded.
-    fused = impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
-    moved = 2 + ELEMENT_BYTES.get(impl.kv_cache_dtype, 0)
+    fused = whole or impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
+    moved = 2 + ELEMENT_BYTES.get(SPARSE_CACHES.get(impl.kv_cache_dtype), 0)
     moved *= 2 * impl.num_kv_heads * impl.head_dim * fused
+    if sparse and not impl.skip_index_topk:
+        index = ELEMENT_BYTES.get(SPARSE_CACHES.get(impl.index_cache_dtype), 0)
+        moved += impl.index_head_dim * (2 + index)
     return moved, moved
 
 
@@ -1718,13 +1745,18 @@ def _fp8_products(impl, name: str) -> dict:
     from atom.config import get_current_atom_config
 
     spec = get_current_atom_config().speculative_config
-    drafts = spec.num_speculative_tokens if spec and "drafter" not in name else 0
-    decode = impl._dispatch_decode(1 + drafts) != impl.paged_attention_unified
+    lengths = [1 + (spec.num_speculative_tokens if spec else 0)]
+    lengths += [1] if "drafter" in name else []
+    unified = impl.paged_attention_unified
+    decodes = [impl._dispatch_decode(n) != unified for n in lengths]
     q = torch.empty(0, impl.head_dim, device="meta")
     step = NS(context=NS(is_prefill=True), attn_metadata=None)
     prefill = impl.dispatch_backend(step, q, q, q) == impl.prefill_attention
     prefill &= impl._can_use_fp8_prefill_attention(q, q, q, step)
-    return {"act": "fp8", "backends": tuple((ACT, "fp8")[f] for f in (prefill, decode))}
+    return {
+        "act": "fp8",
+        "backends": tuple((ACT, "fp8")[f] for f in (prefill, *decodes)),
+    }
 
 
 def _fp8_prefill(impl) -> bool:
@@ -1888,18 +1920,33 @@ def _dcp(impl) -> int:
 
 def _mla_paths(impl) -> dict:
     """The fields an MLA module's launches are counted from; `mailbox` by the
-    config, not the impl: a meta build maps no peer memory."""
+    config, not the impl: a meta build maps no peer memory. 0 with graphs off."""
     from atom.config import get_current_atom_config
     from atom.model_ops.dcp_ops import _MAILBOX_MAX_ELEMS
 
     config, row = get_current_atom_config(), impl.num_heads * impl.v_head_dim
-    peers = config.dcp_config.comm_backend == "mailbox"
+    peers = config.dcp_config.comm_backend == "mailbox" and not config.enforce_eager
     return {
         "chunk": config.attn_prefill_chunk_size,
         "block": config.kv_cache_block_size,
         "zero_rope": impl.rope_is_zero_pad,
         "mailbox": peers * _MAILBOX_MAX_ELEMS // (_dcp(impl) * row),
+        "splits_rows": _splits_rows(impl),
     }
+
+
+def _splits_rows(impl) -> bool:
+    """Whether an MLA impl's "q" sparse prefill splits rows, which a reduce
+    then joins, as `MLAAttention._forward_prefill_mla` runs it."""
+    if _dcp(impl) == 1 or not impl.is_sparse_mla or impl.dcp_sparse_prefill_nonps:
+        return False
+    if not impl.dcp_sparse_prefill_persistent:
+        return True
+    from atom.model_ops import attention_mla as mla
+
+    dtype = mla.mla_cache_dtype(impl.kv_cache_dtype)
+    whole = mla.sparse_prefill_rows_whole(dtype, dtype)
+    return not (whole or impl.dcp_sparse_prefill_plan_native)
 
 
 def _qrep_width(impl) -> int:

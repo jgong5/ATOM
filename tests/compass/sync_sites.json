@@ -5602,6 +5602,54 @@
    "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/pricing/step/attention_walk.py::_built::subprocess.run(command, check=True, capture_output=True, text=True)::subprocess_wait#0",
+   "file": "compass/pricing/step/attention_walk.py",
+   "symbol": "_built",
+   "call": "subprocess.run",
+   "expr": "subprocess.run(command, check=True, capture_output=True, text=True)",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "a step law whose operators name SGLang's kernels compiles attention_walk.c with cc as it loads, once a process, with no bound",
+   "mechanism": "K9",
+   "mechanism_why": "a simulated runner loads its law while it is built, before its first forward asks the clock anything, and a fit is a command that is no LP; no simulated time passes in it"
+  },
+  {
+   "id": "compass/engines/sglang/operators.py::read_prompts::subprocess.run([sys.executable, \"-c\", code], env=env, check=True)::subprocess_wait#0",
+   "file": "compass/engines/sglang/operators.py",
+   "symbol": "read_prompts",
+   "call": "subprocess.run",
+   "expr": "subprocess.run([sys.executable, \"-c\", code], env=env, check=True)",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "SGLang's operators command waits for the process that launches the build of the prompt kernel that writes its groups' times, with no bound",
+   "mechanism": "K9",
+   "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/sglang/record.py::Recorder._end::step.end.query()::event_poll#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Recorder._end",
+   "call": "step.end.query",
+   "expr": "step.end.query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the recorder writes the lines of the steps the device has finished, and leaves the others for a later pass",
+   "mechanism": "K9",
+   "mechanism_why": "in the scheduler of a recording serve, which only the recording command starts; it runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/sglang/record.py::Recorder.run_batch.synchronize::done.synchronize()::device_sync#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Recorder.run_batch.synchronize",
+   "call": "done.synchronize",
+   "expr": "done.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "SGLang's own wait for a step's result, which the recorder times",
+   "mechanism": "K9",
+   "mechanism_why": "in the scheduler of a recording serve, which only the recording command starts; it runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
    "id": "compass/engines/vllm/record.py::Worker.sample_tokens::self.pending[0][2].query()::event_poll#0",
    "file": "compass/engines/vllm/record.py",
    "symbol": "Worker.sample_tokens",

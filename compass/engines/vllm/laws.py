@@ -2,8 +2,7 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """vLLM's step law and host law: the key a recorded serve and a run that prices
-by its laws are matched by, and how a step's device and host seconds add up. It
-imports vLLM only through `memory`."""
+by its laws are matched by. It imports vLLM only through `memory`."""
 
 import json
 import os
@@ -17,7 +16,9 @@ from compass.pricing.step.serve_laws import (  # noqa: F401  # read as this modu
     KINDS,
     LOOP,
     SEGMENTS,
+    charge,
     launch,
+    seconds,
     step_kind,
 )
 
@@ -173,15 +174,3 @@ def key(kind: Kind, vllm_config, platform: dict, widths, image: str, model) -> d
             "disable_log_stats": asked()["disable_log_stats"],
         }
     return json.loads(json.dumps(stated, sort_keys=True, default=str))
-
-
-def charge(
-    read_end: float, W_launch: float, D: float, end_before: float
-) -> tuple[float, float]:
-    """A step's launch end and its end. Its KV reads end at `read_end`, its launch
-    where it reads none; the device runs it for `D` once the step before ended, at
-    `end_before`, and it cannot end before its last kernel is launched. Its
-    `W_post` starts when the engine core takes its output, later than its end
-    where the next step's launch holds the engine core."""
-    launch_end = read_end + W_launch
-    return launch_end, max(max(read_end, end_before) + D, launch_end)

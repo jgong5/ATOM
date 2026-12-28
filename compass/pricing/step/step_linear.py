@@ -10,13 +10,14 @@ reads:
     prefill:        [1, tokens, Sum N_Q^2, Sum N_Q.(N_KV - N_Q)]
     decode, rung r: [1, Sum N_KV, r.max N_KV - Sum N_KV]
 
-An engine that runs every step eagerly and batches prefill and decode rows in
-one, as vLLM does, has a law of the mixed form:
+An engine that batches prefill and decode rows in one, as vLLM and SGLang do, has
+a law of the mixed form:
 
     prefill or mixed:         [1, rows, attention, products]
-    decode, `EAGER`:          [1, rows, Sum N_KV, engine_context, launched_context,
+    decode, `EAGER`, vLLM:    [1, rows, Sum N_KV, engine_context, launched_context,
                                products], up to `SPLIT_ROWS` rows
     decode, `EAGER_WIDE`:     the same, above `SPLIT_ROWS` rows
+    decode, `EAGER`, SGLang:  [1, rows, attention, products], its graph's rows
 
 The first one's `rows` are every request's tokens; `attention` and `products` are
 the seconds of all layers' attention and matrix products, each timed alone, which
@@ -30,7 +31,10 @@ is what the launch has work groups for, past the end of a shorter row too. Its
 the same `operators`. Each vector states
 `long_context`, whether the steps it was fitted on hold a row of more than
 `LONG_CONTEXT` tokens of context, where vLLM runs another attention kernel: a step
-on the other side counts as outside the vector's hulls.
+on the other side counts as outside the vector's hulls. SGLang's steps are all on
+the short side: its kernels do not change. The `operators` name its kernels, and
+time a decode launch as they do a prompt's, so one vector prices the graph decodes
+of every size and the eager ones.
 
 A prefill vector may add `history`, Sum (N_KV - N_Q): the KV a chunk reads
 on its cached history, which a short chunk on a deep history pays apart from
@@ -405,6 +409,7 @@ from compass.cost.shape import (
     token_graph_bucket,
 )
 from compass.cost.work import activated_experts
+from compass.pricing.step import attention_walk
 from compass.pricing.step.copy_contention import LAW_KEY as CONTENTION_KEY
 from compass.pricing.step.copy_contention import law_entry
 from compass.pricing.step.launch import ENGINE
@@ -537,9 +542,16 @@ def decode_key(
     return key if route is None else f"{key}/{route}"
 
 
-def long_context(view: BatchView) -> bool:
-    """Whether a row of `view` holds more than `LONG_CONTEXT` tokens of context."""
-    return max(r.context_tokens for r in view.requests) > LONG_CONTEXT
+def mixed_key(view: BatchView, kernels=None) -> str:
+    """The key of the mixed form's vector that prices the decode `view`, `kernels`
+    being its `Operators`': vLLM's by the rows, SGLang's `EAGER` whatever graph it runs."""
+    return EAGER if kernels else decode_key(view.graph_rows, rows=len(view.decode))
+
+
+def long_context(view: BatchView, kernels=None) -> bool:
+    """Whether a row of `view` holds more than `LONG_CONTEXT` tokens of context, where
+    vLLM changes kernel; never with SGLang's `kernels` (`Operators`), which do not."""
+    return not kernels and max(r.context_tokens for r in view.requests) > LONG_CONTEXT
 
 
 def key_parts(key: str) -> tuple[int | None, str | None]:
@@ -620,7 +632,12 @@ class Operators:
     `step_products_s` those of all the products of a step without a prompt, launched
     back to back. `attention_timed` is `TIMED`: launches timed another way give other
     costs. `layers`, `heads`, `kv_heads` and the card's `dies`, `engines` and
-    `units` are counts."""
+    `units` are counts.
+
+    With `kernels`, SGLang's (`attention_walk.KERNELS`), as `attention_kernels` names
+    them, `attention_s` holds the costs of `attention_walk.Attention`, `attention_timed`
+    is that module's, and there is no `step_products_s`: a decode step takes
+    `products_s` at its graph's rows."""
 
     COUNTS = ("layers", "heads", "kv_heads", "dies", "engines", "units")
     COSTS = (
@@ -632,31 +649,44 @@ class Operators:
 
     def __init__(self, spec: Mapping) -> None:
         costs, self.products = spec.get("attention_s") or {}, spec.get("products_s")
+        self.kernels = tuple(spec.get("attention_kernels") or ())
+        if self.kernels not in ((), attention_walk.KERNELS):
+            raise ValueError(f"the operators' attention_kernels are {self.kernels}")
+        words = attention_walk.TIMED if self.kernels else self.TIMED
         self.step_products = spec.get("step_products_s")
         for name in self.COUNTS:
             if type(spec.get(name)) is not int or spec[name] < 1:
                 raise ValueError(f"the operators' {name} is {spec.get(name)!r}")
-        if (timed := spec.get("attention_timed")) != self.TIMED:
+        if (timed := spec.get("attention_timed")) != words:
             raise ValueError(
-                f"the operators' attention_timed is {timed!r}, not {self.TIMED!r}: time "
+                f"the operators' attention_timed is {timed!r}, not {words!r}: time "
                 "them again with the engine's operators command, and fit the law on them"
             )
-        if set(costs) != {*self.COSTS} or not (self.products and self.step_products):
+        self.layers, self.heads, self.kv_heads, *card = map(spec.get, self.COUNTS)
+        self.card, stated = tuple(card), () if self.kernels else self.COSTS
+        if self.kernels:
+            self.attention = attention_walk.Attention(costs, self.card)
+            costs, self.step_products = {}, self.products
+        if set(costs) != {*stated} or not (self.products and self.step_products):
+            if self.kernels:
+                raise ValueError(
+                    "the operators state no products_s: time them again with the "
+                    "engine's operators command, and fit the law on them"
+                )
             raise ValueError(
                 "the operators state no products_s or step_products_s, or attention_s "
-                f"{sorted(costs)}, not {sorted(self.COSTS)}: the engine's attention_costs "
+                f"{sorted(costs)}, not {sorted(stated)}: the engine's attention_costs "
                 "fits those again from their file's launches, with no card, or its "
                 "operators command times them again, and the law is then fitted on them"
             )
         times = (*costs.values(), *self.products, *self.step_products)
         if not all(finite(s) and s >= 0 for s in times):
             raise ValueError("the operators state a time that is no duration")
-        self.layers, self.heads, self.kv_heads, *card = map(spec.get, self.COUNTS)
-        self.card, self.costs = tuple(card), tuple(costs[c] for c in self.COSTS)
+        self.costs = tuple(costs[c] for c in stated)
 
     def seconds(self, requests) -> tuple[float, float]:
         """`GIVEN` of a step of `requests`, in their scheduled order: vLLM launches
-        them by query tokens, those of one count in that order."""
+        them by query tokens, those of one count in that order, and SGLang as they are."""
         rows = sum_tokens(requests)
         if rows > len(self.products):
             raise ValueError(
@@ -666,18 +696,31 @@ class Operators:
         prompts = (
             (r.query_tokens, r.context_tokens - r.query_tokens) for r in requests
         )
-        launch = tuple(sorted(prompts, key=lambda prompt: prompt[0]))
-        attention = attention_s(launch, self.heads, self.card, self.costs)
+        if self.kernels:
+            attention = self.attention.prompt_s(tuple(prompts), self.heads)
+        else:
+            launch = tuple(sorted(prompts, key=lambda prompt: prompt[0]))
+            attention = attention_s(launch, self.heads, self.card, self.costs)
+        return self._given(attention, rows)
+
+    def _given(self, attention: float, rows: int) -> tuple[float, float]:
         return self.layers * attention, self.layers * self.products[rows - 1]
 
-    def decode_counts(self, decode) -> tuple[float, ...]:
-        """`EAGER_DECODE` of the rows `decode`, in their scheduled order."""
+    def decode_counts(self, decode, graph_rows=None) -> tuple[float, ...]:
+        """`EAGER_DECODE` of the rows `decode`, in their scheduled order. SGLang's is
+        `MIXED`, and its graph of `graph_rows` pads them with rows of one token."""
         contexts, rows = [r.context_tokens for r in decode], len(decode)
+        if self.kernels and graph_rows:
+            contexts += [1] * (graph_rows - rows)
+            rows = len(contexts)
         if rows > len(self.step_products):
             raise ValueError(
                 f"a decode step of {rows} rows, and the law's are timed at up to "
                 f"{len(self.step_products)}"
             )
+        if self.kernels:
+            attention = self.attention.decode_s(tuple(contexts), self.kv_heads)
+            return 1, rows, *self._given(attention, rows)
         dies, engines, _ = self.card
         busiest = engine_context(contexts, self.kv_heads, dies * engines)
         launched = rows * max(contexts)
@@ -1272,16 +1315,18 @@ class StepLinearLaw:
         # Under a routing plan each decode vector is keyed (rung, route), else by rung.
         self.mono = law.get(ROUTING)
         routes = step_features.provider(ENGINE).routes
-        # The mixed form's decode vectors: `EAGER` and `EAGER_WIDE`, over rows.
+        # The mixed form's decode vectors, over rows: `EAGER`, and vLLM's `EAGER_WIDE`.
+        self.kernels = (law.get("operators") or {}).get("attention_kernels")
+        named = {EAGER} if self.kernels else {EAGER, EAGER_WIDE}
         by_rows = {k for k, v in law["decode"].items() if "rows" in v["coefficients"]}
         self.by_rows = bool(by_rows)
         if (by_rows or EAGER_WIDE in law["decode"]) and not (
-            by_rows == set(law["decode"]) <= {EAGER, EAGER_WIDE}
+            by_rows == set(law["decode"]) <= named
         ):
             raise ValueError(
                 f"decode vectors {', '.join(law['decode'])}, of which "
                 f"{', '.join(sorted(by_rows)) or 'none'} over rows: a law keeps its "
-                f"decode vectors over rows under {EAGER} and {EAGER_WIDE}, and no other"
+                f"decode vectors over rows under {' and '.join(sorted(named))}, and no other"
             )
         self.decode = {}
         for key, spec in law["decode"].items():
@@ -1296,7 +1341,9 @@ class StepLinearLaw:
                     f"{', '.join(routes)} exactly where it states a mono plan"
                 )
             extra = tuple(f for f in DECODE_EXTRA if f in spec["coefficients"])
-            features = EAGER_DECODE if by_rows else DECODE + extra
+            features = DECODE + extra
+            if by_rows:
+                features = MIXED if self.kernels else EAGER_DECODE
             at = rung if route is None else (rung, route)
             self.decode[EAGER_WIDE if key == EAGER_WIDE else at] = _Vector(
                 f"decode rung {key}", features, spec
@@ -1390,8 +1437,9 @@ class StepLinearLaw:
         `EAGER_WIDE` where the mixed form's rows pick it; under a routing plan
         with `route`, the route the step takes, the target's at `part` 0, the
         draft's at 1; None there without a route."""
-        if self.by_rows and self._named(view) == EAGER_WIDE:
-            return EAGER_WIDE
+        if self.by_rows:
+            named = self._named(view)
+            return named if named == EAGER_WIDE else key_parts(named)[0]
         if self.mono is None:
             return view.graph_rows
         return route and (view.graph_rows, route[part])
@@ -1399,8 +1447,9 @@ class StepLinearLaw:
     def _named(self, view: BatchView) -> str:
         """The key, less its route, the law's mapping holds `view`'s decode
         vector under (`decode_key`)."""
-        rows = len(view.decode) if self.by_rows else None
-        return decode_key(view.graph_rows, rows=rows)
+        if self.by_rows:
+            return mixed_key(view, self.kernels)
+        return decode_key(view.graph_rows)
 
 
 def _at_stage(self, stage: int) -> "StepLinearLaw":
@@ -1658,7 +1707,7 @@ class StepLinearBackend(CostBackend):
             counts = (1, sum_context(decode), batch_view.graph_padding)
             if law.by_rows:
                 try:
-                    counts = law.operators.decode_counts(decode)
+                    counts = law.operators.decode_counts(decode, batch_view.graph_rows)
                 except ValueError as error:
                     raise self._refuse(batch_view, str(error)) from error
             if "row_padding" in vector.features:
@@ -1680,7 +1729,7 @@ class StepLinearBackend(CostBackend):
             if vector.rowmod:
                 counts += (rowmod([r.context_tokens for r in decode], vector.rowmod),)
         side = vector.long_context
-        across = side is not None and side != long_context(batch_view)
+        across = side is not None and side != long_context(batch_view, law.kernels)
         terms, kv = self._priced(law, vector, kind, counts, what, across), []
         dummy = batch_view.dp_dummy
         if prefill and law.output_prefill_kv and batch_view.produces_output:
