@@ -127,12 +127,15 @@ def _one_side(
     """`samples` with those of each vector's smaller side of `LONG_CONTEXT` cut,
     as they ran another attention kernel, and whether the side kept is past it."""
     past: dict[str, list[bool]] = {}
+    kernels = fitting._kernels(form)
     for s in samples:
-        past.setdefault(fitting._vector_of(s, form), []).append(long_context(s.view))
+        past.setdefault(fitting._vector_of(s, form), []).append(
+            long_context(s.view, kernels)
+        )
     sides, out = {v: sum(p) > len(p) / 2 for v, p in past.items()}, []
     for s in samples:
         name = fitting._vector_of(s, form)
-        if long_context(s.view) != sides[name]:
+        if long_context(s.view, kernels) != sides[name]:
             where = "up to" if sides[name] else "past"
             cut = f"{name}, {where} {LONG_CONTEXT} tokens of context"
             s = dataclasses.replace(s, cut=cut)
@@ -242,7 +245,8 @@ def elapsed(
 
     def seconds(s):
         fitted, side = host[kind_of(s.view)], sides.get(fitting._vector_of(s, form))
-        if not fitted.keys() >= set(SEGMENTS) or side != long_context(s.view):
+        past = long_context(s.view, fitting._kernels(form))
+        if not fitted.keys() >= set(SEGMENTS) or side != past:
             return None
         try:
             device = backend.price(s.view).seconds

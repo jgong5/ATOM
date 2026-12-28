@@ -5602,6 +5602,18 @@
    "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/pricing/step/attention_walk.py::_built::subprocess.run(command, check=True, capture_output=True, text=True)::subprocess_wait#0",
+   "file": "compass/pricing/step/attention_walk.py",
+   "symbol": "_built",
+   "call": "subprocess.run",
+   "expr": "subprocess.run(command, check=True, capture_output=True, text=True)",
+   "shape": "subprocess_wait",
+   "peer": "process",
+   "why": "a step law whose operators name SGLang's kernels compiles attention_walk.c with cc as it loads, once a process, with no bound",
+   "mechanism": "K9",
+   "mechanism_why": "a simulated runner loads its law while it is built, before its first forward asks the clock anything, and a fit is a command that is no LP; no simulated time passes in it"
+  },
+  {
    "id": "compass/engines/vllm/record.py::Worker.sample_tokens::self.pending[0][2].query()::event_poll#0",
    "file": "compass/engines/vllm/record.py",
    "symbol": "Worker.sample_tokens",
