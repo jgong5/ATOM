@@ -602,11 +602,12 @@ class StepRooflineBackend(CostBackend):
         own, or with an `m.most` the last of each request's and of those before
         each checkpoint it writes, which `pick_rows` alone skips where that is all."""
         if m.most:
-            ends = [r.query_tokens for r in view.requests] + [*view.checkpoint_offsets]
+            saves = view.checkpoint_offsets
+            ends = [r.query_tokens for r in view.requests] + [n for _, n in saves]
             if len(ends) > len(view.requests) or max(ends) > m.most:
                 kept = [min(n, m.most) for n in ends]
                 rows = tuple(RequestShape(n, n, False) for n in kept)
-                return BatchView(rows), sum(kept)
+                return BatchView(rows, checkpoint_offsets=saves), sum(kept)
             if m.kind == "pick_rows":
                 return None
         if m.pcp > 1 and view.prefill:
