@@ -327,7 +327,8 @@ class Module:
     a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
-    token reads, elements a token writes), `pcp_gather` (bytes a row),
+    token reads, elements a token writes), `kv_write` (as `attention`), `launch`
+    (none: its floor alone), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -364,9 +365,9 @@ class Module:
     `pcp` the width of the prefill context-parallel group over which it runs
     on this rank's share of a split prefill's rows, 1 for one that runs on
     every row; `merged` that a `moe`'s experts are sharded over that group
-    too; `backends` the attention backends SGLang runs a `latent_attention`'s
-    batches with a prefill, and its others, on: `unified` for the Triton kernel of
-    deterministic inference; `upcast` that they, or a plain attention's, run on a
+    too; `backends` the attention backends SGLang runs an `attention`'s or a
+    `latent_attention`'s batches with a prefill, and its others, on: `unified` for
+    the Triton kernel of deterministic inference; `upcast` that they run on a
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `kernels` counts those an eager step launches in turn, each a launch floor.
@@ -452,6 +453,12 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = 2 * tokens * (copies + 1) * width * act
         moved += mix * copies * width * ELEMENT_BYTES["fp32"]
         return Work({ACT: 2 * tokens * mix * copies * width}, moved)
+    if m.kind == "kv_write":
+        # K and V read in bf16 and stored at `fmt`; a graph's pad row stores none.
+        width = 2 * d[1] * d[2] * sum_tokens(view.requests)
+        return Work({}, width * (act + ELEMENT_BYTES[m.fmt]))
+    if m.kind == "launch":
+        return Work()
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
         # `d[0]` elements a token read and `d[1]` written, in bf16.
@@ -537,8 +544,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "attention" and len(d) > 3:
         return _windowed_attention(m, rows)
     if m.kind == "attention":
-        q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
-        return _upcast(m, view, attention(q, kv, d[0], d[2], d[1], kv_fmt=m.fmt))
+        return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
     # the row has history; two matrix-vector products a token and head.
@@ -830,6 +836,26 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         heads = max(16, 1 << (heads - 1).bit_length())
     cached = Work({m.fmt: 2 * heads * (scored * pairs - wide)}, moved)
     return cached + Work({ACT: 2 * heads * wide})
+
+
+def _attention(m: Module, view: BatchView) -> Work:
+    """A plain attention over the step's rows, the KV cache at `fmt`. Where `act` is
+    not bf16, as SGLang's over an fp8 cache, its kernels cast Q and the weights to it
+    for their products. Triton's for a batch with a prefill reads the new tokens' K
+    and V in bf16, not from the cache, as a latent attention's does. ponytail: aiter's
+    kernels on a gfx1250 were not read, and are counted in bf16."""
+    heads, kv_heads, dim = m.dims
+    rows, backend = view.requests, m.backends[not view.prefill]
+    q, kv = [r.query_tokens for r in rows], [r.context_tokens for r in rows]
+    work = attention(q, kv, heads, dim, kv_heads, kv_fmt=m.fmt)
+    if m.act == ACT or m.upcast and backend == "aiter":
+        return work
+    [total] = work.flops_by_format.values()
+    if backend != "triton" or not view.prefill:
+        return dataclasses.replace(work, flops_by_format={m.act: total})
+    [new] = attention(q, q, heads, dim, kv_heads).flops_by_format.values()
+    moved = sum(q) * 2 * kv_heads * dim * (_size(ACT) - _size(m.fmt))
+    return Work({m.act: total - new, ACT: new}, work.bytes + moved)
 
 
 def _lean(m: Module, view: BatchView) -> bool:
