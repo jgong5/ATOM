@@ -354,7 +354,8 @@ class Module:
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
     `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
-    that it runs on the rows the LM head samples, before it, none where that samples none;
+    that it runs on the rows the LM head samples, before it, none where that samples none,
+    or with `steps` on every row of a pass Mono does not split (`_serial`);
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
     decode context-parallel width a `gemm` (MLA's query projection under
@@ -382,7 +383,8 @@ class Module:
     `kernels` counts those an eager step launches in turn, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
-    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs.
+    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
+    `again` the `dims` that kernel runs it at once more, after its own launch, () where not.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -429,6 +431,7 @@ class Module:
     mono: tuple[tuple[int, str], ...] = ()
     steps: tuple[tuple[int, int], ...] = ()
     parts: tuple[Module, ...] = ()
+    again: tuple[int, ...] = ()
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
