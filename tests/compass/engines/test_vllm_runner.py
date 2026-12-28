@@ -32,6 +32,7 @@ from compass.engines.vllm import project
 
 MACHINES = Path(__file__).parents[1] / "machines"
 MACHINE = json.loads((MACHINES / "mi355x-node1.json").read_text())
+MI455 = MachineSpec.from_mapping(json.loads((MACHINES / "mi455-b0.json").read_text()))
 
 
 def get_model_loader_cls(load_config):
@@ -306,6 +307,7 @@ def _decode(ids, skip_special_tokens):
     return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
 
 
+@pytest.mark.parametrize("machine, gfx1250", [(SPEC, False), (MI455, True)])
 @pytest.mark.parametrize(
     "submodule, mode, compiler, eager",
     [
@@ -319,7 +321,7 @@ def _decode(ids, skip_special_tokens):
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, compiler, eager
+    runner, monkeypatch, caplog, submodule, mode, compiler, eager, machine, gfx1250
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -327,7 +329,8 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
     monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
     longrope = Module("rotary_emb", "rotary", (128,), kernels=15)
-    monkeypatch.setattr(runner.walk, "walk", lambda model, gfx1250: [longrope])
+    walk = MagicMock(return_value=[longrope])
+    monkeypatch.setattr(runner.walk, "walk", walk)
     built, priced = [], []
     backend = NS(price=lambda view: priced.append(view) or NS(seconds=0.5, terms=()))
     monkeypatch.setattr(
@@ -338,7 +341,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
     worker = runner.Worker()
-    worker.run, worker.machine, worker.rank = {}, SPEC, 0
+    worker.run, worker.machine, worker.rank = {}, machine, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
     config.compilation_config.__dict__.update(mode=mode, backend=compiler)
     worker.model_config = config.model_config
@@ -358,6 +361,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             worker.load_model()
         return
     worker.load_model()
+    walk.assert_called_once_with(worker.model, gfx1250)
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
@@ -373,7 +377,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     view = BatchView((RequestShape(1, 512, decode=True),))
     [rotary] = _terms(build_backend({"step_roofline": True}, *built), view).values()
     floors = longrope.kernels if eager else 1
-    assert rotary == pytest.approx(floors * SPEC.value("device.kernel_floor_s"))
+    assert rotary == pytest.approx(floors * machine.value("device.kernel_floor_s"))
     assert [(v.graph_rows, v.graph_tokens) for v in priced] == [(8, None), (None, None)]
     asked = Logprobs(2, project.LOGPROB_PASSES, top=5)
     assert [v.logprobs for v in priced] == [None, asked]
