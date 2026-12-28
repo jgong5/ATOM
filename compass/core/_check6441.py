@@ -60,9 +60,12 @@ ALL_SKIP = (
     | INNER_SKIP
     | frozenset(
         "_rt rt check6441 probe6441 check_kind rpc_broadcast_mq kv_outputs_queues "
-        "outputs_queue _block_table_encoder".split()
+        "outputs_queue _block_table_encoder _schedule_tick tick settled retry_at "
+        "_counted".split()
     )
 )
+#: The early load's fields a drained pass's tick writes (its prune's sets).
+EARLY_FIELDS = ("tick", "settled", "retry_at", "_counted")
 #: The Store shell's fields its `skipped` writes.
 STORE_FIELDS = ("_decided", "_held", "_timelines", "_pd_done", "_win", "counts")
 _ATOMS = (int, float, str, bytes, bool, type(None), complex)
@@ -182,6 +185,8 @@ def _copied(x):
         return tuple(_copied(v) for v in x)
     if isinstance(x, dict):
         return dict(x)
+    if isinstance(x, (set, frozenset)):
+        return set(x)
     if hasattr(x, "__dict__") and not isinstance(x, _OPAQUE):
         y = copy.copy(x)
         for k, v in vars(y).items():
@@ -245,66 +250,44 @@ class Check:
         out["engine"] = walk({k: v for k, v in vars(e).items() if k not in ALL_SKIP})
         return out
 
+    def _fields(self):
+        """Each replay-written field, as (object, name) pairs: the engine's
+        drain time, the pending KV aggregation, the scheduler's tick, the early
+        load's tick and what its prune keeps, each KV model's Store fields."""
+        e, s = self.engine, self.sched
+        out = [(e, "_next_idle_kv_drain"), (self.mgr, "_pending_kv_aggregation"), (s, "_schedule_tick")]
+        early = getattr(s, "_early_load", None)
+        if early is not None:
+            out += [(early, k) for k in EARLY_FIELDS]
+        for m in self.models:
+            out += [(m, k) for k in STORE_FIELDS if k in vars(m)]
+        return out
+
     def _replayed(self):
         """What the replays write, live, as plain values."""
-        e = self.engine
-        out = {
-            "drain": e.__dict__.get("_next_idle_kv_drain"),
-            "pending": _Walk()(getattr(self.mgr, "_pending_kv_aggregation", None)),
-        }
-        for i, m in enumerate(self.models):
-            out[f"model{i}"] = _Walk()(
-                {k: v for k, v in vars(m).items() if k in STORE_FIELDS}
-            )
-        return out
+        return [_Walk()(getattr(o, k, None)) for o, k in self._fields()]
 
     def _shadow(self):
-        """The replayed fields, deep-copied: the engine's and each model's."""
-        e = self.engine
-        engine = SimpleNamespace(
-            _next_idle_kv_drain=e.__dict__.get("_next_idle_kv_drain"),
-        )
-        mgr = SimpleNamespace(
-            _pending_kv_aggregation=copy.deepcopy(
-                getattr(self.mgr, "_pending_kv_aggregation", None)
-            )
-        )
-        models = []
-        for m in self.models:
-            shadow = object.__new__(type(m))
-            shadow.__dict__.update(
-                {k: _copied(v) for k, v in vars(m).items() if k in STORE_FIELDS}
-            )
-            for k in ("_stage", "_inert", "_get_nic"):
-                if k in vars(m):
-                    shadow.__dict__[k] = vars(m)[k]  # read by `skipped`, not written
-            models.append(shadow)
-        return engine, mgr, models
+        """The replay-written fields, copied."""
+        return [_copied(getattr(o, k, None)) for o, k in self._fields()]
 
     def _replay(self, shadow, polls):
-        """The skip's `skipped` replays, on the shadow: the engine's own, its
-        fields swapped in for the call and back; each model's on its copy."""
-        engine, mgr, models = shadow
-        e = self.engine
-        real = (e.__dict__.get("_next_idle_kv_drain"), getattr(self.mgr, "_pending_kv_aggregation", None))
-        e._next_idle_kv_drain = engine._next_idle_kv_drain
-        self.mgr._pending_kv_aggregation = mgr._pending_kv_aggregation
+        """The skip's replays as `LPRuntime._past_dry_polls` runs them, each
+        `skipped` for each poll, on the shadow: its fields swapped into the
+        live objects for the calls and back."""
+        fields = self._fields()
+        real = [getattr(o, k, None) for o, k in fields]
+        for (o, k), v in zip(fields, shadow):
+            setattr(o, k, v)
         try:
             for q in polls:
-                self.quiet[0][1](q)
-                for m in models:
-                    m.skipped(q)
-            engine._next_idle_kv_drain = e._next_idle_kv_drain
-            mgr._pending_kv_aggregation = self.mgr._pending_kv_aggregation
+                for _, skipped in self.quiet:
+                    skipped(q)
+            got = [_Walk()(getattr(o, k, None)) for o, k in fields]
         finally:
-            e._next_idle_kv_drain, self.mgr._pending_kv_aggregation = real
-        out = {
-            "drain": engine._next_idle_kv_drain,
-            "pending": _Walk()(mgr._pending_kv_aggregation),
-        }
-        for i, m in enumerate(models):
-            out[f"model{i}"] = _Walk()({k: v for k, v in vars(m).items() if k in STORE_FIELDS})
-        return out
+            for (o, k), v in zip(fields, real):
+                setattr(o, k, v)
+        return got
 
     def _bad(self, kind, key, paths=()):
         self.c[kind]["nondry"] += 1
@@ -336,9 +319,9 @@ class Check:
                 if w["s0"].get(root) != now.get(root):
                     _diff(w["s0"].get(root), now.get(root), root, diff)
         want, got = self._replay(w["shadow"], w["polls"]), self._replayed()
-        for root in sorted(want.keys() | got.keys()):
-            if want.get(root) != got.get(root):
-                _diff(want.get(root), got.get(root), f"replayed:{root}", diff)
+        for (o, k), a, b in zip(self._fields(), want, got):
+            if a != b:
+                _diff(a, b, f"replayed:{type(o).__name__}.{k}", diff)
         if diff:
             self._bad(
                 kind,
