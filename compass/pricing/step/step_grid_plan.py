@@ -69,6 +69,7 @@ import bisect
 import itertools
 from collections import defaultdict
 
+from compass.cost.records import PREFILL_BUCKETS  # also beside `keyed`'s
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
 from compass.pricing.step.step_grid import StepGrid
@@ -81,9 +82,6 @@ BOUNDS = ("max_num_seqs", "max_num_batched_tokens", "max_model_len")
 TARGET = (*BOUNDS, "kv_cache_block_size", "num_kvcache_blocks", "ladder")
 #: The fields an engine file states beside `run.step_grid.keyed`'s.
 UNKEYED = (*BOUNDS, "num_kvcache_blocks", "enable_prefix_caching")
-#: The engine file's prefill token-graph buckets its runner recorded, where it
-#: recorded some, also beside `keyed`'s.
-PREFILL_BUCKETS = "prefill_buckets"
 #: Whether the engine's token processor defers each step's sampled ids a step
 #: (`scheduler.defers_output`), also beside `keyed`'s: `check_run` reads it.
 DEFERS_OUTPUT = "deferred_output"

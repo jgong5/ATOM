@@ -4885,7 +4885,9 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
     `records` prices it at the step, as `compass run --coverage` asks it, a
     drafter's leaf under DP at each batch and G a run asks it at
     (`_drafter_at`), a target's MORI leaf at a step stating G at the most
-    tokens a rank of its group ran (`group_max_tokens`). A
+    tokens a rank of its group ran (`group_max_tokens`), and its DP group's
+    exchanges (`DP_GROUP`) at the rows each rank sent (`group_rows`), in the
+    family of their split (`at_rows`), where its line states them. A
     decode leaf is read at the rows it ran, its shape's T: of a drafter's own
     decode shape past its step's, a leaf its width's graphs hold at that
     width, as `--plan` measures it. A prefill leaf is asked at the B it ran,
@@ -4948,15 +4950,21 @@ def coverage(store, root, config, names, records, arch, atom_args=()) -> dict:
                 # a target at a G: its group's most tokens, after its real rows
                 stated = not part and at.gathered is not None
                 peak = line.get("group_max_tokens") if stated else None
-                tail = () if peak is None else (None, peak)
+                group = None if part else line.get("group_rows")
+                tail = (
+                    () if peak is None and group is None else (None, peak, rows, group)
+                )
                 if peak is not None and name.startswith(MORI):  # at its largest rank
                     sig = signature(op)
                     fam, tokens = _family(at, None, name, sig, dependent, peak)
+                if group and name in DP_GROUP:  # at the rows its ranks sent
+                    sig = signature(at_rows(op, group))
+                    fam, tokens = _family(at, None, name, sig, dependent)
                 bound = (*at[:4], mean, top, *tail)
                 if decoding:  # its max, then its mean over T, as `OpGraphBackend` asks
                     total = sum(r[1] for r in line["rows"])
                     bound = (*at[:2], at.tokens, at.gathered, top, total / at.tokens)
-                    bound += (None if part else _real(line), peak, rows)
+                    bound += (None if part else _real(line), peak, rows, group)
                 elif asked:  # a prefill's drafter's leaf at each bound a run asks
                     each = [(*b, mean, top) for b, _ in asked]
                     bound = each if each[1:] else each[0]
@@ -5241,11 +5249,14 @@ def gatherv_path(op: dict) -> str:
 def exchange(op: dict) -> list | None:
     """A collective leaf's family, decode and prefill alike, and its message
     bytes, the axis it is priced over: the family is its kind, each tensor
-    argument's dtype and row width, its output rows' widths and its arguments
-    neither tensors nor numbers; the bytes the largest of its tensors and its
-    outputs, at its first tensor's dtype, but a MORI combine's its input's,
-    the rows it moves, since it returns MORI's whole buffer, as many rows at
-    every width. None for any other leaf."""
+    argument's dtype and row width, its output rows' widths, its arguments
+    neither tensors nor numbers, for the DP group's `all_gatherv` the kernel
+    it launches (`gatherv_path`), and for one on RCCL and every
+    `reduce_scatterv` the `rest` of its split (`rank_rows`), None where it
+    states none: RCCL's time at one size moves with the split; the bytes the
+    largest of its tensors and its outputs, at its first tensor's dtype, but a
+    MORI combine's its input's, the rows it moves, since it returns MORI's
+    whole buffer, as many rows at every width. None for any other leaf."""
     import math
 
     if not op["op"].startswith(COLLECTIVES):

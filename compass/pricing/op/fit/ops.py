@@ -56,7 +56,12 @@ run past it (`completion`): the entry's attention runs only then, and costs
 more where its rows go on into the next entry, so the cost alternates with
 every row's context against the ratio, and each answer is read from points
 alike. A collective's
-points name their family themselves, `measure ops`'s `exchange`, and its one
+points name their family themselves, `measure ops`'s `exchange`, but the DP
+group's ``all_gatherv``'s and ``reduce_scatterv``'s is read from its leaf,
+whatever family it stored, so an ``all_gatherv``'s points split by the kernel
+each launched (`bench.ops.gatherv_path`), and one on RCCL's and a
+``reduce_scatterv``'s by the rest of the split their leaf states
+(`bench.ops.rest`), each rest a family of its own; its one
 dimension is their message bytes; one apart along it is one row's bytes
 (``row_bytes``, a decode's B or a prefill's T being its rows), when every point
 moves that many bytes per row. Where ranks' row counts can differ (``all_gatherv``,
@@ -119,7 +124,7 @@ LIMIT = 0.05
 #: The leaves a `PriceList` keeps the signatures of; past it, it forgets them.
 SIGNED = 1 << 14
 #: The dimensions a bound states by place, as `op_graph.OpGraphBackend._bound`
-#: lays them out: (phase, T, B, G, context, last, real, largest, rows).
+#: lays them out: (phase, T, B, G, context, last, real, largest, rows, group).
 BOUND = (None, "T", "B", "G", "context")
 #: Where a bound states its rows, `op_graph.counted_rows`.
 ROWS = 8
@@ -342,7 +347,9 @@ def fit(points) -> dict:
     compressor's stating no rows, by its shape, operator and why, and each
     coordinate whose points launched other kernels, by its family, operator
     and why (a family left with no point is dropped, its leaves priced as an
-    unmeasured signature's); and ``tokens`` (`_tokens_at`)."""
+    unmeasured signature's); ``tokens`` (`_tokens_at`); and ``split_rest``,
+    true: the DP group's exchanges on RCCL are keyed by their split's rest
+    (`bench.ops.rest`), which a list without it did not."""
     from compass.engines.atom.bench.ops import (
         DP_GROUP,
         _dependent,
@@ -631,9 +638,15 @@ class PriceList(CostSource):
     (`bench.ops.exchange`) at its message bytes, MORI's at a step stating G
     its family apart, over EP times the rows its largest rank sends: the most
     tokens a rank of its DP group scheduled, where the bound states them after
-    its real rows, else as the capture splits G. A leaf asked at the list of
-    bounds it may have run at (`op_graph._ran_at_each`) takes the answer they
-    all give, and is declined, naming them, where they differ. It also
+    its real rows, else as the capture splits G; the DP group's
+    ``all_gatherv`` and ``reduce_scatterv`` as its ranks send every rank's
+    rows at the step (`bench.ops.at_rows`), where the bound states them
+    (`GROUP`), else as its leaf's `sizes` state them, one on RCCL in the
+    family of their split's rest (`bench.ops.rest`), declined, naming them,
+    where they state none, and where the bound states its rows unknown. A
+    leaf asked at the list of bounds it may have run at
+    (`op_graph._ran_at_each`) takes the answer they all give, and is
+    declined, naming them, where they differ. It also
     declines inside a gap the fit declined, and prefill rows whose cached
     tokens from that mean to their max cross into another kernel. It takes
     each item of a bound only where its answer reads it, so a caller can
@@ -654,7 +667,7 @@ class PriceList(CostSource):
         self._table = functools.cache(self._table)
         self._index = functools.cache(self._index)
         self._brackets = functools.cache(self._brackets)
-        # By leaf object, which each entry holds so its id names it alone
+        # By leaf object and rows, each entry holding its leaf so its id names it alone
         self._signed: dict[int, tuple] = {}
 
     def price(self, request: tuple) -> CostTerm | Refusal:
@@ -677,6 +690,9 @@ class PriceList(CostSource):
         leaf, bound, _ = request  # as `BOUND` lays it out
         kind, phase = leaf["op"], bound[0]
         rows = bound[GROUP] if kind in DP_GROUP and len(bound) > GROUP else None
+        if rows == ():
+            why = "its record states no prefill token-graph bucket, so not the rows "
+            return self.refuse(f"{kind}: {why}its ranks sent")
         ex, sig = self._sign(leaf, rows)
         if ex and kind.startswith(MORI) and bound[3] is not None:
             ex = exchange_at(leaf, ex, bound[3], bound[7] if len(bound) > 7 else None)

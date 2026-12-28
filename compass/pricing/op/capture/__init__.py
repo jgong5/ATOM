@@ -177,7 +177,10 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     (`op_graph.step_shape`), with the rows its DP group's MoE
     gathered (`moe_rows`), and its step-record line, marked with how many of
     its group's ranks ran the step as a dummy forward (`group_dummies`) and,
-    in a DP group, the most tokens a rank of it ran (`group_max_tokens`). A
+    in a DP group, the most tokens a rank of it ran (`group_max_tokens`) and,
+    at a step some rank prefills, the rows each rank sends its MoE gather
+    (`group_rows`), under the buckets its rank 0 states (`stated_buckets`)
+    and `tbo`. A
     decode step verifies
     as many drafts in each row as its shortest row does. Under two-batch
     overlap (`tbo`, ATOM's `enable_tbo`) a step its ranks split, one rank
@@ -186,7 +189,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     (`work.micro_batches`),
     each a prefill at its own tokens and the group's rows of it, marked a
     micro-batch (`forward.Shape`), its line holding its own rows and the
-    most tokens a rank runs of it. With
+    most tokens a rank runs of it and the tokens each runs. With
     `drafters`, a drafter's shape follows it where they differ: a decode's
     at its rows padded to `draft_bs`, else to its rung; a sampling prefill's
     or a DP middle chunk's, where its line states `draft_bs` or the run has a
@@ -204,6 +207,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
     padded width, as the op-level backend prices that rank
     (`step_linear.dummy_view`); any other dummy forward is no step."""
     from compass.cost.features import provider
+    from compass.cost.records import group_rows, stated_buckets
     from compass.cost.shape import BatchView, RequestShape
     from compass.cost.work import micro_batches
     from compass.engines.atom.capture.forward import decode, prefill
@@ -227,6 +231,8 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
         # a line that states no rows, as a bare dummy run's, runs none
         peaks = group_peaks([s for s in lines if "rows" in s] for lines in ranks)
         widths = group_draft_widths(ranks, stated_engine(paths[0])) if dp > 1 else {}
+        buckets = stated_buckets(paths[0], "atom") if dp > 1 else None
+        sent = group_rows(ranks, buckets, tbo) if dp > 1 else {}
         if tbo and ranks:
             at = [{s["step"]: s for s in lines} for lines in ranks]
             for step in set.intersection(*map(set, at)):
@@ -241,6 +247,7 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
             line["group_dummies"] = dummies[line["step"]]
             if dp > 1:
                 line["group_max_tokens"] = peaks[line["step"]]
+                line["group_rows"] = sent.get(line["step"])
             rows = [(row[0], row[2]) for row in line["rows"]]
             split = splits.get(line["step"])
             try:
@@ -280,7 +287,11 @@ def population_steps(names, tbo=False, drafters=False, stage=0, run_drafts=0):
                     rows = [(r.query_tokens, r.decode) for r in half.requests]
                     _, tokens, seqs = step_shape(rows, None)
                     own = {"rows": [dataclasses.astuple(r) for r in half.requests]}
-                    own |= {"group_max_tokens": max(each)} if dp > 1 else {}
+                    if dp > 1:
+                        own |= {
+                            "group_max_tokens": max(each),
+                            "group_rows": tuple(each),
+                        }
                     shape = prefill(tokens, seqs, half.moe_routed_rows).at(dp)
                     yield shape._replace(micro_batch=True), line | own
 
