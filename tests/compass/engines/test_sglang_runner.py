@@ -887,7 +887,7 @@ def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compile
     rope.rotary_dim = 128
 
     def build(run, d):
-        kernels = d.modules[0].kernels if d.eager else 1
+        kernels = 1 if d.fuses else d.modules[0].kernels
         return NS(price=lambda view: NS(seconds=kernels))
 
     monkeypatch.setattr(runner, "build_backend", build)
