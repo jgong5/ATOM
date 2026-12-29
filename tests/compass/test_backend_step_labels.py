@@ -426,6 +426,7 @@ GROUP = [
             moe_routed_rows=8,
             moe_tokens=4,
             group_max_tokens=3,
+            replayssm=(17, 1),
         ),
         _dp_view(
             prefill,
