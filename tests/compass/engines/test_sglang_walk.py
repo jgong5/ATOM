@@ -162,6 +162,20 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
     ]
 
 
+@pytest.mark.parametrize("held", [torch.bfloat16, torch.float32])
+@pytest.mark.parametrize("named, ranks", [(True, 1), (True, 2), (False, 1)])
+def test_a_tied_models_embedding_is_its_head_too(named, ranks, held):
+    # MiniCPM sets no `lm_head`; `--rl-on-policy-target` holds the embedding in fp32.
+    tied, untied = _qwen3_8b(), _qwen3_8b()
+    for tree in tied, untied:
+        tree.model.embed_tokens.tp_size = tree.lm_head.tp_size = ranks
+    tied.model.embed_tokens.to(held)
+    del tied.lm_head
+    if named:
+        tied.lm_head = tied.model.embed_tokens
+    assert walk.walk(tied, torch.bfloat16) == walk.walk(untied, torch.bfloat16)
+
+
 def test_an_eager_longrope_is_priced_a_floor_a_kernel():
     LongRoPE = _cls(
         L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
@@ -402,16 +416,19 @@ def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
 
 @pytest.mark.parametrize("ranks", [1, 2])
 def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
-    layer = _around("olmo2.Olmo2Attention", tp_size=ranks)
-    layer.self_attn.q_norm = _with(RMSNorm, Q)
-    layer.self_attn.k_norm = _with(RMSNorm, K)
+    layer = _around("olmo2.Olmo2Attention", tp_size=ranks, head_dim=HEAD_DIM)
+    layer.self_attn.q_norm = _with(RMSNorm, ranks * Q)
+    layer.self_attn.k_norm = _with(RMSNorm, ranks * K)
     walked = walk.walk(layer, torch.bfloat16)
-    assert _launched(walked, "copy") == [4 * Q, 4 * K]
+    # A copy inside each norm, of no bytes. Past one rank a gather reads another ahead
+    # of it, which Inductor does not fuse.
+    copies = [4 * Q, 4 * K] if ranks > 1 else []
+    assert _launched(walked, "copy") == [0, 0, *copies]
     assert _launched(walked, "copy", rows=1) == []
     compiled = walk.compiled(walked, 8)
-    # Past one rank a gather reads the copies, which Inductor does not fuse.
-    copies = [4 * Q, 4 * K] if ranks > 1 else []
     assert _launched(compiled, "copy", rows=8) == copies
+    for modules in walked, compiled:
+        assert [m.kernels for m in modules if m.kind == "rotary"] == [1]
     # The layer's own two norms stay one kernel each.
     for modules, own in (walked, 8), (compiled, 1):
         kernels = [m.kernels for m in modules if m.kind == "norm"]

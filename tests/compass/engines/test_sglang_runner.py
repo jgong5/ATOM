@@ -453,7 +453,8 @@ from compass.core import runtime
 from compass.cost.artifacts import ArtifactRefusal
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.sglang.runner import Runner
-args = prepare_server_args(["--model-path", sys.argv[2], "--skip-tokenizer-init"])
+args = ["--model-path", sys.argv[2], "--skip-tokenizer-init", *sys.argv[3:]]
+args = prepare_server_args(args)
 publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
 runtime.install(NS(now=0.0, read_clock=lambda: 0.0))
 config = ModelConfig.from_server_args(args)
@@ -479,6 +480,15 @@ def test_a_server_on_mi455_prices_a_step_and_lacks_memory_readings(tmp_path, mac
     step, refused = (x for x in out if x.startswith(("step ", "refused ")))
     assert float(step.split()[1]) > 0
     assert "the run file carries no readings" in refused
+
+
+def test_a_qwen3_under_rl_on_policy_target_prices_a_step_without_a_card(tmp_path):
+    steps, qwen = [], os.environ.get("COMPASS_TEST_QWEN3_8B")
+    for flags in [], ["--rl-on-policy-target", "fsdp"]:
+        out = _under_a_run(tmp_path, STEP, qwen, *flags, machine="mi308x-node1")
+        steps += [float(x.split()[1]) for x in out if x.startswith("step ")]
+    plain, native = steps
+    assert 0 < plain < native  # which runs a kernel an operator
 
 
 def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
