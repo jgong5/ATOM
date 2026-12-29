@@ -48,7 +48,8 @@ step was traced, less FlyDSL's cache, with its own digest (`files_of`). A
 lookup reads a graph while each of its files reads here as it did then
 (`lookup`), so an edit to a file no trace ran, or to other Compass code,
 misses no graph, and a trace whose files read otherwise publishes its graph
-beside the old one.
+beside the old one. The digest holds, and a lookup compares, each property a
+declared device states too (`driverless.properties`); a card's graph states none.
 A prefill shape is published twice, as a middle chunk, which samples nothing,
 and as a final one. ATOM's engine arguments after `--`
 configure the engine as they would a server's; `--arch` names the declared
@@ -91,17 +92,21 @@ ROOTS = {
 }
 #: The kind of the ATOM-source reading of an `op_graph` keyed by its files.
 FILES = "files"
+#: Beside its files, the properties a trace declared in place of a card.
+DEVICE = "device"
 
 
 class Source(NamedTuple):
     """The engine source a process traces and reads `op_graph`s under, which
     its engine's adapter reads: its `reading`, an `op_graph`'s
-    ``source_root`` when it states no files, and `text`, a reader of one of
+    ``source_root`` when it states no files, `text`, a reader of one of
     its files, ``text(path, relative)``, the bytes `file_reading` digests or
-    None for a file the reading leaves out."""
+    None for a file the reading leaves out, and `device`, the properties a
+    capture declares for an arch here."""
 
     reading: object
     text: Callable
+    device: Callable
 
 
 class Shape(NamedTuple):
@@ -424,16 +429,19 @@ def lookup(store, structure: str, shape: str, source: Source):
 def lookup_by_files(store, structure: str, shape: str, source: Source):
     """The key of an `op_graph` `store` holds at `structure` and `shape`,
     traced under this process's torch, whose files each read here as they did
-    then (`changed`); None for none."""
+    then (`changed`); None for none. One that declared its device, the one a run
+    prices, answers before a card's."""
     torch = traced_under(source)["torch"].value
     keyed = _keyed_by_files(store).get((structure, shape, torch), ())
-    return next((key for key in keyed if not changed(store, key, source)), None)
+    found = [key for key in keyed if not changed(store, key, source)]
+    return min(found, key=lambda k: _here(str(store.root), k, source)[2], default=None)
 
 
 def changed(store, key, source: Source) -> tuple[str, ...]:
     """Each file the `op_graph` at `key` in `store` states whose reading here
     (`file_reading`) is not its trace's, as ``<root>/<path>``, and each of
-    `ROOTS` it states no file of."""
+    `ROOTS` it states no file of; and each property it declared that reads
+    otherwise here, as ``device/<name>``."""
     return _here(str(store.root), key, source)[1]
 
 
@@ -449,8 +457,8 @@ def source_of(store, key, source: Source):
 @functools.cache
 def _here(root: str, key, source: Source):
     """The reading of the files the `op_graph` at `key` in the store at `root`
-    states, as they read here (`files_reading`), and each that reads
-    otherwise than in its trace (`changed`); read once a process."""
+    states, as they read here (`files_reading`), each that reads otherwise than
+    in its trace (`changed`), and whether it states no device; read once a process."""
     from compass.cost.artifacts import ArtifactStore, Topology
 
     entry = ArtifactStore(root).read(key)
@@ -460,11 +468,15 @@ def _here(root: str, key, source: Source):
     here = {
         r: {p: file_reading(r, p, source) for p in held} for r, held in files.items()
     }
+    declared = json.loads(entry.read_member("declared", rank, "json"))
+    if stated := declared.get(DEVICE):
+        device = source.device(declared["arch"])
+        files[DEVICE], here[DEVICE] = stated, {p: device.get(p) for p in stated}
     moved = [r for r, held in files.items() if not held]
     moved += [
         f"{r}/{p}" for r, held in files.items() for p in held if here[r][p] != held[p]
     ]
-    return files_reading(here), tuple(moved)
+    return files_reading(here), tuple(moved), DEVICE not in files
 
 
 #: Per `op_graph` folder, its modification time when last listed, the entries
@@ -525,10 +537,11 @@ def publish(store, graph, model, declared, tp, atom_args, command, source: Sourc
 
     applicability = graph.applicability
     files = declared.get("files")
-    key = graph_key(applicability.structure, applicability.shape, source, files)
+    read = files and files | {k: v for k, v in declared.items() if k == DEVICE}
+    key = graph_key(applicability.structure, applicability.shape, source, read)
     under = traced_under(source)
     if files is not None:
-        under = under | {"atom_src": files_reading(files)}
+        under = under | {"atom_src": files_reading(read)}
     roots = a.roots_for({"atom": "atom", "aiter": "aiter"})
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     rank = next(iter(a.Topology().ranks()))
