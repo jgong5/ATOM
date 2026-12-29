@@ -38,6 +38,7 @@ from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.core.clock.authority import ClockAbort
 from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec.machine import MachineSpec
@@ -492,17 +493,19 @@ def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
     assert capacity == {"mi455-b0": member["capacity_bytes"]}
 
 
-def test_a_server_on_mi455_b0_serves_a_request_from_its_assumed_readings(tmp_path):
+def test_a_server_on_mi455_b0_starts_from_its_assumed_readings(tmp_path):
     pytest.importorskip("sglang")
     held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
     stated = {"on_refusal": "abort", "memory_readings": [held]}
     _run_file(tmp_path, "mi455-b0", **stated)
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
-    [(reason, _)] = answers("sglang", tmp_path, [(0, "/v1/completions", body)], [])
+    flags = ["--attention-backend", "triton"]
+    # Triton multiplies in fp32 there, at a rate no machine file can state.
+    with pytest.raises(ClockAbort, match="device.compute.fp32_flops"):
+        answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
     log = (tmp_path / "log").read_text()
-    assert reason == "length"
-    assert "max_total_num_tokens=2400094," in log
+    assert "max_total_num_tokens=2843526," in log
     assert re.search(r"load residue +95\.3 +declared", log)
     note = r"\* load residue: [^*]*; a measuring start of this engine on this platform "
     assert re.search(note + "replaces it", " ".join(log.split()))
@@ -519,6 +522,7 @@ from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.layers.quantization import fp8_utils
 from sglang.srt.server_args import prepare_server_args
 from compass.engines.sglang import runner
 def build(config, load, quant):
@@ -529,15 +533,18 @@ for flags in sys.argv[2:]:
     try:
         args.resolve_once()
         config = ModelConfig.from_server_args(args)
+        gemm = fp8_utils.Fp8GemmRunnerBackend(args.fp8_gemm_runner_backend)
+        fp8_utils.FP8_GEMM_RUNNER_BACKEND = gemm
         runner.Runner.load_model(mock.Mock(model_config=config))
-    except (NotImplementedError, ValueError) as e:
+    except (RuntimeError, ValueError) as e:
         print("start", e)
 """
 ON_ROCM = " quantization is currently not supported in ROCm."
+NO_W8A8 = "Current platform does not support w8a8"
 
 
 @pytest.mark.parametrize(
-    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4", "compressed_mxfp8", "aiter"),
     [
         (
             "mi355x-node1",
@@ -545,17 +552,29 @@ ON_ROCM = " quantization is currently not supported in ROCm."
             "Cannot find the config file for modelopt_fp8",
             "UnquantizedLinearMethod",
             "QuarkLinearMethod",
+            NO_W8A8,
+            "Fp8LinearMethod",
         ),
         (
             "mi308x-node1",
             "modelopt_fp8" + ON_ROCM,
             "Unknown quantization method: mxfp4.",
             "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            NO_W8A8,
+            "Fp8LinearMethod",
+        ),
+        (
+            "mi455-b0",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            "CompressedTensorsLinearMethod",
+            "AITER backend requested via --fp8-gemm-backend=aiter, but AITER is not",
         ),
     ],
 )
 def test_a_quantization_starts_or_is_refused_by_name(
-    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4, compressed_mxfp8, aiter
 ):
     pytest.importorskip("sglang")
     config = json.loads(
@@ -565,6 +584,7 @@ def test_a_quantization_starts_or_is_refused_by_name(
         method: {"quant_method": method, "activation_scheme": "dynamic"}
         for method in ("fp8", "mxfp8")
     }
+    quants["blocks"] = quants["fp8"] | {"weight_block_size": [128, 128]}
     fp8 = {"num_bits": 8, "type": "float", "symmetric": True}
     for scheme, weights, inputs in (
         ("float", {"strategy": "tensor"}, {"strategy": "token"}),
@@ -591,7 +611,8 @@ def test_a_quantization_starts_or_is_refused_by_name(
         f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/compressed_float": "CompressedTensorsLinearMethod",
-        f"--model-path {tmp_path}/compressed_mxfp8": "Current platform does not support w8a8",
+        f"--model-path {tmp_path}/compressed_mxfp8": compressed_mxfp8,
+        f"--model-path {tmp_path}/blocks --fp8-gemm-backend aiter": aiter,
         "--quantization mxfp4": mxfp4,
         "--quantization quark_mxfp4": quark_mxfp4,
     }

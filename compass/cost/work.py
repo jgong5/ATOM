@@ -383,7 +383,8 @@ class Module:
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
-    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
+    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, or a
+    V4.1 one its query, else 0.
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), None where none does, "" where they do
@@ -393,7 +394,8 @@ class Module:
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike.
     `eager` is one a compiled step fuses into another module's kernel.
-    `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
+    `launches` adds V4.1's rotation of its replayed last layer's query, and
+    an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each

@@ -5,7 +5,7 @@
   "dp": 1,
   "enable_dp_attention": false,
   "enable_expert_parallel": false,
-  "engine_config": "{\"engine\": \"sglang\"}",
+  "engine_config": "{\"attention_backend\": \"triton\", \"engine\": \"sglang\"}",
   "model": "sha256:98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803",
   "pcp": 1,
   "pp": 1,
@@ -18,7 +18,7 @@
   "readings.dp0of1.pp0of1.pcp0of1.tp0of1.json": {
    "activation_bytes": 0,
    "allocator_retained_after_load_bytes": 99915776,
-   "assumed": "copied from mvp_sglang/tp1.json, Qwen3-8B at TP1 measured by python -m compass.engines.sglang.measure on one MI308X, but for the capacity, which is the machine file's: no engine has started on MI455X B0",
+   "assumed": "copied from mvp_sglang/tp1.json, Qwen3-8B at TP1 measured by python -m compass.engines.sglang.measure on one MI308X with SGLang's default attention backend, aiter, not the key's, but for the capacity, which is the machine file's: no engine has started on MI455X B0",
    "capacity_bytes": 463856467968,
    "cudagraph_pool_bytes": null,
    "driver_and_collective_reserve_bytes": 614465536,
