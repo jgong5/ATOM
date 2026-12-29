@@ -411,23 +411,32 @@ def _decode(ids, skip_special_tokens):
     return ["" if skip_special_tokens else "<unk>", "\n", "a"][ids[0]]
 
 
+#: Two of the ops vLLM's default mode cuts a graph at.
+READERS = ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"]
+
+
 @pytest.mark.parametrize(
-    "submodule, mode, compiler, eager",
+    "submodule, mode, compiler, eager, cuts, whole",
     [
-        (True, 3, "inductor", False),
-        (True, 3, "eager", True),
-        (False, 3, "inductor", True),
-        (False, 1, "inductor", False),
-        (False, 1, "eager", True),
-        (True, 2, "inductor", False),
-        (False, 0, "aot_eager", True),
-        (False, 0, "inductor", True),
-        (False, 1, "aot_eager", None),  # refused
-        (True, 2, "aot_eager", None),
+        (True, 3, "inductor", False, {}, False),
+        (True, 3, "inductor", False, {"splitting_ops": []}, True),
+        (True, 3, "inductor", False, {"splitting_ops": ["vllm::mamba_mixer2"]}, True),
+        (True, 3, "inductor", False, {"splitting_ops": READERS[:1]}, False),
+        (True, 3, "inductor", False, {"splitting_ops": READERS[1:]}, False),
+        (True, 3, "inductor", False, {"use_inductor_graph_partition": True}, True),
+        (True, 3, "eager", True, {}, False),
+        (False, 3, "inductor", True, {}, False),
+        (False, 1, "inductor", False, {}, True),
+        (False, 1, "eager", True, {}, False),
+        (True, 2, "inductor", False, {}, True),
+        (False, 0, "aot_eager", True, {}, False),
+        (False, 0, "inductor", True, {}, False),
+        (False, 1, "aot_eager", None, {}, None),  # refused
+        (True, 2, "aot_eager", None, {}, None),
     ],
 )
 def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
-    runner, monkeypatch, caplog, submodule, mode, compiler, eager
+    runner, monkeypatch, caplog, submodule, mode, compiler, eager, cuts, whole
 ):
     # Held here, so that the worker plants no stand-in past this test.
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
@@ -450,7 +459,10 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     worker = runner.Worker()
     worker.run, worker.machine, worker.rank = {}, SPEC, 0
     worker.vllm_config = config = _engine("FULL_AND_PIECEWISE")
-    config.compilation_config.__dict__.update(mode=mode, backend=compiler)
+    default = {"splitting_ops": READERS, "use_inductor_graph_partition": False}
+    config.compilation_config.__dict__.update(
+        mode=mode, backend=compiler, **default | cuts
+    )
     worker.model_config = config.model_config
     worker.model_config.__dict__.update(
         dtype=None,
@@ -468,7 +480,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             worker.load_model()
         return
     worker.load_model()
-    walk.assert_called_once_with(worker.model, mode in (1, 2) and not eager)
+    walk.assert_called_once_with(worker.model, whole)
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}

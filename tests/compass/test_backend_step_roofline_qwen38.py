@@ -335,6 +335,29 @@ def test_a_row_moves_its_state_at_its_pool_s_format(built, monkeypatch, dtype, r
         assert found == pytest.approx(_module(Work({}, moved), machine(1e18)))
 
 
+@pytest.mark.parametrize("held, stored", [(8, 0), (12, 1)])
+def test_a_replaying_row_reads_its_records_and_stores_a_filled_buffer(
+    built, held, stored
+):
+    """A verify of three drafts: 36,928 bytes a token, the state read, a record
+    a token written; then the records it holds, and its state once they fill
+    the buffer. A view that states neither keeps its price."""
+    gdn = [m for m in built["modules"] if m.kind == "linear_attention"]
+    spec, state, record = machine(1e18), 48 * 128 * 128 * 4, 48 * 516
+    moved = 4 * (2 * 16 * 128 + 2 * 48 * 128 + 2 * 48) * 2 + state + 4 * record
+
+    def priced(step, **totals):
+        step = dataclasses.replace(step, **totals)
+        return _cost(gdn, step, spec)["roofline.linear_attention"]
+
+    row = view((4, 9000, True))
+    assert priced(row) == pytest.approx(len(gdn) * _module(Work({}, moved), spec))
+    moved += held * record + stored * state
+    assert priced(row, replayssm=(held, stored)) == (
+        pytest.approx(len(gdn) * _module(Work({}, moved), spec))
+    )
+
+
 def test_a_step_that_samples_nothing_runs_no_logits_mix(built):
     chunk = BatchView((RequestShape(512, 512, False),), produces_output=False)
     terms = {t.name: t.seconds for t in built["installed"].price(chunk).terms}

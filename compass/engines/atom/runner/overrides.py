@@ -2281,13 +2281,15 @@ def designed_prices(
     (`replay_ladder`): a decode of b rows at the least ladder size holding b,
     eagerly past the widest, as every step of an eager runner. That dispatch
     and the group's running tokens, which `forward_mode` settles in place,
-    are put back after."""
+    are put back after, and so are the records the runner's requests hold
+    (`projection.replayed`), of which a designed step's hold none."""
     from compass.cost.resolver import CostRefused
     from compass.engines.atom.runner.projection import batch_view, forward_mode
 
     _refuse_other_stage(runner, backend)
     held = runner.running_tokens_per_dp_rank.copy()
     dispatch = runner.capture_sizes_np, runner.tbo_decode_graphs
+    records = vars(runner).get("_replay_records", {})
     if not runner.enforce_eager:
         runner.capture_sizes_np, runner.tbo_decode_graphs = replay_ladder(runner)
     prices = {}
@@ -2300,6 +2302,7 @@ def designed_prices(
                     "query": int(step.num_scheduled_tokens[0]),
                     "context": int(step.context_lens[0]),
                 }
+                vars(runner)["_replay_records"] = {}
                 view = batch_view(step, forward_mode(step, runner), runner)
                 try:
                     cost = _step_cost(runner, backend, step, view)
@@ -2313,6 +2316,7 @@ def designed_prices(
     finally:
         runner.running_tokens_per_dp_rank[:] = held
         runner.capture_sizes_np, runner.tbo_decode_graphs = dispatch
+        vars(runner)["_replay_records"] = records
     return prices
 
 
@@ -3188,13 +3192,6 @@ class NonAllocatingRunner(
         from atom.model_engine.scheduler import ScheduledBatchOutput
         from compass.engines.atom.parity import record_step
 
-        mode, view = record_step(self, batch) or (None, None)
-        record = getattr(self, "_parity_record", None)
-        if record is not None and record.step == 1:
-            # The record was just created, replacing an earlier run's; so is
-            # the cost table, before anything this step does can stop the run.
-            _start_cost_table(self, record)
-
         stream = getattr(self, "_token_stream", None)
         if stream is None:
             # Built on first use rather than in an `__init__`: the base class
@@ -3231,6 +3228,19 @@ class NonAllocatingRunner(
             )
             self._token_stream = stream
         tokens = stream.step(batch)
+        if stream.rates and tokens["is_deferred_out"]:
+            # What the last output step accepted, unknown when the scheduler built
+            # this batch: ATOM's forward writes it here too (`_map_spec_status`).
+            accepted = dict(zip(tokens["req_ids"], tokens["num_bonus"]))
+            for i in range(batch.total_seqs_num_prefill, batch.total_seqs_num):
+                if batch.req_ids[i] in accepted:
+                    batch.num_bonus[i] = accepted[batch.req_ids[i]]
+        mode, view = record_step(self, batch) or (None, None)
+        record = getattr(self, "_parity_record", None)
+        if record is not None and record.step == 1:
+            # The record was just created, replacing an earlier run's; so is
+            # the cost table, before this step's price can stop the run.
+            _start_cost_table(self, record)
         # Opened where ATOM's `run_model` opens it, before the model call.
         chunking = getattr(self, "_dynamic_chunking", None)
         sample = chunking and chunking.start_sample(batch)
