@@ -208,6 +208,8 @@ def test_a_step_samples_where_a_request_has_a_temperature_or_asks_for_logprobs(t
     ):
         batch.temperatures, batch.any_logprobs = temperatures, logprobs
         assert view(batch, runner()).samples is samples
+    del batch.temperatures, batch.any_logprobs  # as `overrides._designed` builds one
+    assert not view(batch, runner()).samples
 
 
 class TestTheAttentionSums:
