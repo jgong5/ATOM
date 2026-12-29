@@ -53,6 +53,7 @@ SCALE_EMBEDDING = (
     "vllm.model_executor.models.granitemoehybrid.GraniteMoeHybridModel",
     "vllm.model_executor.models.hyperclovax.HyperCLOVAXModel",
     "vllm.model_executor.models.minicpm.MiniCPMModel",
+    "vllm.model_executor.models.rnj1.Rnj1Model",
 )
 
 
