@@ -18,8 +18,9 @@ a deployment is stable when no ratio passes 1.
   under a policy that keeps them, or the side's one shared cache): its
   sessions times its mean ISL over its capacity. A cache's capacity is the
   instance's KV, its CPU tier and an even share of the Store, a tier
-  counting only where the working set it serves is at most `TIER_SHARE` of
-  it; a spreading side whose Store counts is one cache.
+  counting only where the working set it serves fits in it: the replay prices
+  what leaves a nearly full one, and an over-full one is left out as a
+  caution; a spreading side whose Store counts is one cache.
 - Decode slots and KV: the requests decoding an instance over its slots, and
   their contexts, the mean ISL plus OSL, over its KV.
 - Decode admission, when the decode side admits by credit: the rate a decode
@@ -96,9 +97,6 @@ BOUNDS = {
     "decode KV": 0.9,
     "decode admission": 0.8,
 }
-#: A CPU tier counts as cache only where the working set it serves is at most
-#: this share of its capacity.
-TIER_SHARE = 0.5
 #: The stable deployments at N* the first round takes, the points a shape
 #: pair and concurrency simulates at most.
 AT_NSTAR = 3
@@ -389,11 +387,10 @@ class Search:
             policy, threshold = i.prefill_policy.value, i.threshold.value
             bare = replay.caches(lanes, [kv] * x, policy, threshold)
             tiers = [
-                tier if c.requests and c.sessions * c.isl <= TIER_SHARE * tier else 0
-                for c in bare
+                tier if c.requests and c.sessions * c.isl <= tier else 0 for c in bare
             ]
-            shares = store and lanes.concurrency * lanes.isl <= TIER_SHARE * store
-            shared = bool(shares) and not replay.keeps(policy, threshold)
+            shares = lanes.concurrency * lanes.isl <= store
+            shared = shares and not replay.keeps(policy, threshold)
             if shared:
                 capacities = [x * kv + sum(tiers) + store]
             else:
