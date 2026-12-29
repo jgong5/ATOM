@@ -276,14 +276,14 @@ With both laws a run of one server on one card takes no step roofline, and its s
 own time is charged. Three commands make them, in the image they are for:
 
     python -m compass.engines.sglang.operators --gpu G --host H --image DIGEST --model MODEL \
-        --build WORK --out FILE
+        --out FILE SERVER_ARGS
     python -m compass.engines.sglang.record --gpu G --host H --image DIGEST --out DIR -- SERVER_ARGS
     python -m compass.engines.sglang.fit DIR ... --operators FILE --out LAWS
 
-`operators` times a layer's matrix products at each row count, which the step law reads, and
-the costs of the two attention kernels' work groups, which no law does. `record` serves on the card and times each step on the
-device and the host until it is stopped; the traffic is yours to send. `fit` writes
-`LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
+`operators` times a layer's matrix products at each row count, which the step law reads. It
+takes the serve's own flags, `--context-length` among them. `record` serves on the card and
+times each step on the device and the host until it is stopped; the traffic is yours to send.
+`fit` writes `LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
 `record` also reads the host's CPUs, and `fit` leaves a free step that met a burst of them
 out of the host law. It fits every free step of a recording without those readings, and says so.
 
