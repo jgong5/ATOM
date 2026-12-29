@@ -353,8 +353,7 @@ class Module:
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
-    every row, and `runs` whether it runs on a request's rows, on the pad rows of a
-    rank without one where a token graph replays them, and on other pad rows;
+    every row, and `runs` whether requests' rows, token-graph pads, other pads run it;
     `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
