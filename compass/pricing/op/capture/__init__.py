@@ -429,10 +429,12 @@ def lookup(store, structure: str, shape: str, source: Source):
 def lookup_by_files(store, structure: str, shape: str, source: Source):
     """The key of an `op_graph` `store` holds at `structure` and `shape`,
     traced under this process's torch, whose files each read here as they did
-    then (`changed`); None for none."""
+    then (`changed`); None for none. One that declared its device, the one a run
+    prices, answers before a card's."""
     torch = traced_under(source)["torch"].value
     keyed = _keyed_by_files(store).get((structure, shape, torch), ())
-    return next((key for key in keyed if not changed(store, key, source)), None)
+    found = [key for key in keyed if not changed(store, key, source)]
+    return min(found, key=lambda k: _here(str(store.root), k, source)[2], default=None)
 
 
 def changed(store, key, source: Source) -> tuple[str, ...]:
@@ -455,8 +457,8 @@ def source_of(store, key, source: Source):
 @functools.cache
 def _here(root: str, key, source: Source):
     """The reading of the files the `op_graph` at `key` in the store at `root`
-    states, as they read here (`files_reading`), and each that reads
-    otherwise than in its trace (`changed`); read once a process."""
+    states, as they read here (`files_reading`), each that reads otherwise than
+    in its trace (`changed`), and whether it states no device; read once a process."""
     from compass.cost.artifacts import ArtifactStore, Topology
 
     entry = ArtifactStore(root).read(key)
@@ -474,7 +476,7 @@ def _here(root: str, key, source: Source):
     moved += [
         f"{r}/{p}" for r, held in files.items() for p in held if here[r][p] != held[p]
     ]
-    return files_reading(here), tuple(moved)
+    return files_reading(here), tuple(moved), DEVICE not in files
 
 
 #: Per `op_graph` folder, its modification time when last listed, the entries
@@ -535,7 +537,7 @@ def publish(store, graph, model, declared, tp, atom_args, command, source: Sourc
 
     applicability = graph.applicability
     files = declared.get("files")
-    read = files and files | {k: declared[k] for k in declared.keys() & {DEVICE}}
+    read = files and files | {k: v for k, v in declared.items() if k == DEVICE}
     key = graph_key(applicability.structure, applicability.shape, source, read)
     under = traced_under(source)
     if files is not None:

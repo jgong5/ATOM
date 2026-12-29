@@ -15,7 +15,8 @@ an edit to one misses, as does a graph that states none.
 
 A graph of a declared device also answers while each property its capture
 declared reads as it did: an edit to the datasheet's compute units misses,
-one to its bandwidth does not, and neither misses a graph traced on a card.
+one to its bandwidth does not, and neither misses a graph traced on a card,
+which answers only where no graph of the declared device does.
 
 No device: but for the real capture and the edits to Compass, the one root is a
 package this test writes, and a run's lazy traces take a stand-in tracer, in a
@@ -110,8 +111,9 @@ def datasheet(tmp_path, monkeypatch, root):
         document = json.loads(sheet.read_text())
         *within, name = path.split(".")
         held = functools.reduce(dict.__getitem__, within, document["device"])
-        assert held[name] != value
+        assert held.get(name) != value
         held[name] = value
+        document["provenance"]["origins"][f"device.{path}"] = {"origin": "assumed"}
         sheet.write_text(json.dumps(document))
         forget()
 
@@ -228,6 +230,7 @@ def test_a_reader_that_traces_nothing_names_each_file_that_reads_otherwise(
     [
         ("compute_units", 40, "multi_processor_count"),
         ("product_name", "AMD Instinct MI300X", "name"),
+        ("revision", 3, "revision"),
         ("memory.bandwidth_bytes_per_s", 1.0e12, None),
     ],
 )
@@ -257,6 +260,22 @@ def test_a_graph_traced_on_a_card_answers_whatever_the_datasheet_states(
     store = ArtifactStore(tmp_path / "store")
     held, _ = published(store, config, root, card=True)
     datasheet("compute_units", 40)
+
+    at = held.values["structure"]
+    assert capture.lookup(store, at, "decode B=2", traced_source()) == held
+
+
+@pytest.mark.parametrize("backwards", [False, True])
+def test_a_graph_of_the_declared_device_answers_before_a_cards(
+    monkeypatch, tmp_path, config, root, backwards  # noqa: F811
+):
+    """Whichever of the two the store lists first."""
+    store = ArtifactStore(tmp_path / "store")
+    published(store, config, root, "aiter.card", card=True)
+    held, _ = published(store, config, root)
+    real = os.listdir
+    listed = functools.partial(sorted, reverse=backwards)
+    monkeypatch.setattr(os, "listdir", lambda at: listed(real(at)))
 
     at = held.values["structure"]
     assert capture.lookup(store, at, "decode B=2", traced_source()) == held

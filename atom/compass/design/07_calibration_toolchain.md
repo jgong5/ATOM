@@ -1467,7 +1467,9 @@ Consequences worth noting:
   among them, which ATOM sizes grids by. A lookup compares each with what a trace would
   declare here, so an edit to one misses the graph, and an edit to a value only pricing
   reads, a bandwidth, does not. A graph traced on a card (`--gpu`) declares none: it states
-  what the card reported, and no edit to a datasheet misses it.
+  what the card reported, and no edit to a datasheet misses it. Where both answer at one
+  shape, the graph that declared its device does, whichever was published first: a run
+  prices the device its datasheet states.
 - ATOM's source invalidates a store entry's readings, which `measure memory` takes again; a
   law file's are re-keyed or taken again as D41's *A law file's readings* says.
 - The region-term artifact's row is retired with its kind, 2026-10-18 on
