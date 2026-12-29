@@ -191,12 +191,13 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
     other model's a launch of its own, which Triton casts K and V to fp8 ahead of. A
     plain rotary embedding's kernel norms Q and K too, but not a prefill's where SGLang
     is told so, or has none so wide: its three launches are priced in one term."""
-    llama, scaled, wide = _qwen3_8b(), _qwen3_8b(), _qwen3_8b()
+    llama, scaled, wide, widest_fused = (_qwen3_8b() for _ in range(4))
     rope = _cls(L + "rotary_embedding.rope_variant.Llama3RotaryEmbedding", Rotary)
     for tree, name, new in (
         (llama, "__class__", _cls("sglang.srt.models.llama.LlamaAttention")),
         (scaled, "rotary_emb", _with(rope, rotary_dim=HEAD_DIM)),
         (wide, "rotary_emb", _with(Rotary, rotary_dim=512)),
+        (widest_fused, "rotary_emb", _with(Rotary, rotary_dim=256)),
     ):
         for layer in tree.model.layers:
             setattr(layer.self_attn, name, new)
@@ -220,6 +221,7 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
         (_qwen3_8b(), off, prefill, (0, kernels(normed, 2), own)),
         (_qwen3_8b(), unified, prefill, (0, kernels(normed, 2), own)),
         (wide, {}, prefill, (0, kernels(normed + 3 * turn, 2), own)),
+        (widest_fused, {}, prefill, (0, kernels(normed + turn), own)),
         (scaled, {}, decode, (norms, kernels(turn), own)),
         (llama, {}, decode, (norms, kernels(turn), own)),
     ):
