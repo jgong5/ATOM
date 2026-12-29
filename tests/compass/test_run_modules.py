@@ -77,6 +77,24 @@ passes = StepRooflineBackend(spec, [own])._serial(own, step, True)
 print(json.dumps([_work(m, *at, n).flops_by_format for m, at, n, _ in passes]))
 """
 
+#: The all-gather switch after a build, inside one that raises, and after it.
+SWITCH = """
+import json, os, sys
+from compass.engines.atom.capture import driverless
+from compass.engines.atom.run.modules import _build
+root, seen = sys.argv[1], []
+def group(*args):
+    seen.append(os.environ["ATOM_USE_CUSTOM_ALL_GATHER"])
+    raise ZeroDivisionError
+for driverless.group in driverless.group, group:
+    try:
+        _build(root + "/model", 1, [], "gfx950", root)
+    except ZeroDivisionError:
+        pass
+    seen.append(os.environ.get("ATOM_USE_CUSTOM_ALL_GATHER"))
+print(json.dumps(seen))
+"""
+
 
 def _printed(tmp_path, *args, **env):
     (tmp_path / "model").mkdir()
@@ -144,6 +162,17 @@ def test_a_serial_drafters_first_pass_decodes_in_the_format_of_the_targets_query
     flops = 2 * 4 * 24 * 256
     keys = q * 4096 - q * (q - 1) // 2
     assert passes == [{first: flops * keys}, {"fp8": flops * 4096}]
+
+
+@pytest.mark.parametrize("own", [None, "0", "1"])
+def test_a_build_leaves_the_all_gather_switch_as_the_process_had_it(
+    own, monkeypatch, tmp_path
+):
+    monkeypatch.delenv("ATOM_USE_CUSTOM_ALL_GATHER", raising=False)
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
+    env = {"ATOM_USE_CUSTOM_ALL_GATHER": own} if own else {}
+    assert json.loads(_ran([SWITCH, str(tmp_path)], env)[-1]) == [own, "0", own]
 
 
 @pytest.mark.parametrize("tp, gemma", [(1, []), (2, []), (2, ["gemma_norm"])])

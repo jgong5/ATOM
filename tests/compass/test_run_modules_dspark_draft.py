@@ -347,19 +347,19 @@ def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):
     assert not [m for m in built["modules"] if m[2] == "unclassified"]
     # The pass over the target's rows: fc over the two joined taps and its
     # norm, then each layer's QKV projection (16 heads and one KV head of 128
-    # a rank), K norm and rotation. fc is column-parallel since upstream PR
+    # a rank), and one launch of its K norm and rotation. fc is column-parallel since upstream PR
     # 4300: a rank computes 6144 / 4 of its output columns, which
     # `context_fc_out` all-gathers outside any module.
     assert context == {
         (CONTEXT, "gemm", (1536, 12288), "bf16", 1): 1,
         (CONTEXT, "norm", (6144,), "bf16", 1): 1,
         (CONTEXT, "gemm", (2304, 6144), "bf16", 1): 2,
-        (CONTEXT, "norm", (128,), "bf16", 1): 2,
-        (CONTEXT, "rotary", (64,), "bf16", 1): 2,
+        (CONTEXT, "rotary", (64 + 128,), "bf16", 1): 2,
     }
     # The block of 7: each layer's attention over the whole context at its
     # one KV head, its QKV, output and MLP linears, the output and down
-    # projections all-reduced over TP4, its norms, rotation and SwiGLU; the
+    # projections all-reduced over TP4, its two input norms, the one launch of
+    # its Q and K norms and rotation, and SwiGLU; the
     # final norm; the target's embedding and LM head, a quarter of the
     # vocabulary a rank; the sampler over all of it; the confidence head.
     assert draft[7, "block_attention", (16, 128, 0, 1), "fp8", 1] == 2
@@ -369,13 +369,12 @@ def test_the_m31_dspark_draft_at_tp4_classifies_every_module(built):
     assert draft[7, "gemm", (6144, 768), "bf16", 4] == 2
     assert draft[7, "act", (768,), "bf16", 1] == 2
     assert draft[7, "norm", (6144,), "bf16", 1] == 5
-    assert draft[7, "norm", (128,), "bf16", 1] == 4
-    assert draft[7, "rotary", (64,), "bf16", 1] == 2
+    assert draft[7, "rotary", (64 + 2 * 128,), "bf16", 1] == 2
     assert draft[7, "embedding", (6144,), "bf16", 4] == 1
     assert draft[7, "lm_head", (50016, 6144), "bf16", 4] == 1
     assert draft[7, "markov", (200064, 256, 7), "bf16", 1] == 1
     assert draft[7, "gemm", (1, 6400), "bf16", 1] == 1
-    assert sum(draft.values()) == 27
+    assert sum(draft.values()) == 23
 
 
 def test_a_verify_step_prices_the_block_apart_and_the_kv_pass_in_the_targets_time(
@@ -412,13 +411,13 @@ def test_a_verify_step_prices_the_block_apart_and_the_kv_pass_in_the_targets_tim
 
 
 def test_the_m3_drafts_rotary_embedding_writes_k_and_v_on_both_passes(built):
-    # Each layer rotates 64 dims and writes K and V of 128 at the rank's one
-    # KV head, read in bf16 and stored in fp8, in one launch: the target's 8
-    # rows, then the block's 7.
+    # Each layer norms, rotates 64 dims and writes K and V of 128 at the rank's
+    # one KV head, read in bf16 and stored in fp8, in one launch: the target's 8
+    # rows, their K normed alone, then the block's 7.
     spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     target, draft = built["priced"]["verify-1"]
-    for terms, name, rows in (target, "draft_kv", 8), (draft, "draft", 7):
-        write = Work({}, rows * (64 * 4 + 2 * 128 * 3))
+    for terms, name, rows, normed in (target, "draft_kv", 8, 1), (draft, "draft", 7, 2):
+        write = Work({}, rows * ((64 + normed * 128) * 4 + 2 * 128 * 3))
         assert terms[f"{name} roofline.rotary"] == pytest.approx(
             2 * _module(write, spec)
         )

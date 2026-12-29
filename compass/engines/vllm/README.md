@@ -260,9 +260,6 @@ once, with `W_post`, which has two limits:
   such steps of those serves, all prefills, do not show it: from the end of the wait to the
   update they took 0.05 to 0.14 ms, the mean of each serve, and one of them 0.75 ms.
 
-It does not bring a run within the 10% bar on TPOT p90, which is not met:
-[#6315](https://github.com/jgong5/ATOM/issues/6315) records these spans and owns closing it.
-
 `vllm_image` is the digest of the image the simulated serve runs in. Once the model is
 built the worker compares it, and the rest of the start, with each law's key
 (`laws.key`), and refuses the run naming each field that differs. The host CPU is the

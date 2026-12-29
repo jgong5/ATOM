@@ -167,7 +167,8 @@ bf16, fp8 or fp4 is unclassified:
   window's write, a decode's in the last of those; sparse attention over the
   window and, where its layer compresses, the top k of the compressed KV, which
   its indexer scores where it has one, at most its candidates where an earlier
-  layer chose them; and where it compresses, the index keys it writes. Its
+  layer chose them; the lists of the entries it reads, built once a group of
+  layers; and where it compresses, the index keys it writes. Its
   compressor's norm runs inside the pooling, its indexer's key projection and norm
   in those index keys.
 - the rotary tables, the vision tower and the runtime's compiled stages,
@@ -230,8 +231,8 @@ On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row past what stores that window's KV and its first mix, and the
 first decoder layer on that window but for its first mix and its compression.
-The launches that gather those rows, and write the output on every row, run on
-such a prefill alone (`_replay_launches`).
+The launches that gather those rows run on such a prefill alone; the one that
+zeroes the output, on every prefill (`_replay_launches`).
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -399,9 +400,11 @@ unclassified module named for it (`PCP`), and V4 one for each setting its
 split prefill is not priced under: a drafter, two-batch overlap.
 """
 
+import contextlib
 import dataclasses
 import functools
 import inspect
+import os
 import tempfile
 from math import inf
 from types import SimpleNamespace as NS
@@ -480,7 +483,9 @@ WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write")
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
-#: The block drafter whose passes the step roofline lays out.
+#: The block drafter whose passes the step roofline lays out. Methods of it, of
+#: V4's DSpark and of a standalone draft, no module's forward, write the KV of
+#: the target's rows and sample.
 DSPARK = V41 + "dspark.DeepseekV41DSpark"
 #: DeepSeek-V4's DSpark, whose stages are V4 blocks, and a stage.
 V4_DSPARK = "atom.models.deepseek_v4_dspark.DeepseekV4DSpark"
@@ -495,7 +500,8 @@ SERIAL = (
     "atom.models.glm5_next_mtp.Glm5NextMTP",
     "atom.models.qwen4_exp_mtp.Qwen4ExpMTP",
 )
-#: The predictor of DeepSeek-V3's and GLM's MTP drafters.
+#: The predictor of DeepSeek-V3's and GLM's MTP drafters, whose two input norms
+#: run in one launch, which may embed and quantize too (`_mtp_prologue`).
 MTP_PREDICTOR = "atom.models.deepseek_mtp.DeepSeekMultiTokenPredictor"
 #: The Eagle3 drafter whose passes it lays out, serially, and its layer.
 EAGLE3 = "atom.models.eagle3_llama.Eagle3LlamaModel"
@@ -567,7 +573,7 @@ KDA_HELD += ("g_a_proj", "g_b_proj")
 GLM = "atom.models.glm5_next."
 #: GLM-5-Next's decoder layer and its hyper-connection, whose mixes fold the
 #: layer's two norms; its MLA attention, the k-pool indexer it drives and the
-#: index cache that indexer writes; its dense FFN.
+#: index cache that indexer writes; its dense FFN, whose SwiGLU is a function.
 GLM_LAYER, GLM_HC = GLM + "Glm5NextDecoderLayer", GLM + "Glm5NextHyperConnection"
 GLM_MLA, GLM_INDEXER = GLM + "Glm5NextMLAAttention", GLM + "Glm5NextIndexer"
 INDEX_CACHE = "atom.models.deepseek_v2.DeepseekV32IndexerCache"
@@ -1034,6 +1040,18 @@ def drafter(config):
     return model if not standalone or _standalone(model) else None
 
 
+@contextlib.contextmanager
+def _own_all_gather():
+    """Put back this process's own `ATOM_USE_CUSTOM_ALL_GATHER`, which
+    `driverless.install` turns off for the build and ATOM's Mono plan reads."""
+    from atom.process_env import scoped_env
+
+    own = os.environ.get("ATOM_USE_CUSTOM_ALL_GATHER")
+    with scoped_env(ATOM_USE_CUSTOM_ALL_GATHER=own):
+        yield
+
+
+@_own_all_gather()
 def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
     """ATOM's config for its arguments, and the model it builds on the meta
     device with no driver, `arch` declared (aiter's MLA planner's arch probe
@@ -1202,10 +1220,13 @@ def _draft(module, name, width: int):
         if joined:
             # The caches are one pool's, so one launch writes every layer's.
             n, rope = len(module.layers), rest[-1]
-            dims, write = (tuple(n * w for w in t) for t in (rope.dims, rope.write))
+            dims, write = (n * attn.rotary_emb.rotary_dim,), (n * rope.write[0],) * 2
             proj = dataclasses.replace(proj, dims=tuple(joined[0].shape))
             rest = [dataclasses.replace(rope, dims=dims, write=write)]
-        elif _is(layer, GQA_DRAFT_LAYER) and not _is(attn, M3_DRAFT):
+        elif _is(attn, M3_DRAFT):  # its rope norms K too, and here has no query
+            dims = (rest[-1].dims[0] - _widths([attn.q_norm]),)
+            rest = [dataclasses.replace(rest[-1], dims=dims)]
+        else:
             dims = (2 * attn.kv_size, *proj.dims[1:])
             proj = dataclasses.replace(proj, dims=dims)
         found += [proj, *rest]
@@ -1335,12 +1356,15 @@ def _replayed(replay, layer: int, m: Module) -> int:
 
 
 def _replay_launches(tree) -> list[Module]:
-    """The launches a V4.1 `tree` that replays its decoder adds to a prefill that
-    finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`): the gather of
-    the window's rows, the normed ones, in fp8 and its scales too where the first
-    mix quantizes them, and the residual copies; at the last row, those of the last layer's Q in
-    fp8 and of its residual, then of its position and its index pointers, a few
-    words each; and the zeroed output on every row, the last row written into it."""
+    """The launches a V4.1 `tree` that replays its decoder adds to a prefill: its
+    output zeroed, on every row; and where it finishes a prompt (`DecoderGraph.run`,
+    `QueryRows`, `_replayed`) the gather of the window's rows, the normed ones, in fp8
+    and its scales too where the first mix quantizes them, and the residual copies; at
+    the last row, those of the last layer's Q in fp8 and of its residual, then of its
+    position and its index pointers, a few words each; the window's and the last
+    row's own index pointers and the latter's lists, a few KiB; and the last row
+    written into the output. A data-parallel dummy beside a rank that finishes one
+    replays a tail of padding, which is left out of this lower bound."""
     config, (start, _, window) = tree.config, _replay(tree)
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
@@ -1350,10 +1374,13 @@ def _replay_launches(tree) -> list[Module]:
         "residual": (copies, 1),
         "positions": (0, 1),
         "pointers": (0, 1),
+        "tail_indptrs": (0, window),
+        "query_indptrs": (0, 1),
+        "query_lists": (0, 1),
         "output": (width, 1),
     }
     kind = "replay_launch"
-    return [Module("replay.zeros", kind, (0, width), logits=True)] + [
+    return [Module("replay.zeros", kind, (0, width))] + [
         Module(f"replay.{name}", kind, (n, n), replay=rows)
         for name, (n, rows) in gathers.items()
     ]
@@ -1436,7 +1463,8 @@ def _inside(module, parent) -> bool:
     layer's convolution or in-projection (`KDA_HELD`); or, Qwen4-Exp's,
     inside its attention's one Q and K norm launch (`qk_norm`); or a DSA
     indexer's key norm and rotary in its fused key write, where
-    `Indexer.forward_impl` calls neither (the rope, NoPE and OPUS writers).
+    `Indexer.forward_impl` calls neither (the rope, NoPE and OPUS writers); or
+    the norms an attention's rotary embedding runs (`_fused_norms`).
     Or not at all: the indexer norms of a MiniMax-M3 sparse layer that reuses
     an earlier layer's selection."""
     held = ()
@@ -1462,7 +1490,8 @@ def _inside(module, parent) -> bool:
         or parent._indexer_opus
     ):
         held = ("k_norm", "rotary_emb")
-    return any(module is getattr(parent, h, None) for h in held)
+    norms = [getattr(parent, h, None) for h in held] + _fused_norms(parent)
+    return any(module is n for n in norms)
 
 
 def _m3_reduces(module, name, parent) -> bool:
@@ -1557,12 +1586,14 @@ def _classify(module, name, parent):
     if (muse := _muse(module, name, parent)) is not None:
         return muse
     if _is(module, V4 + "Block"):
+        # Its two residual mixes hold its norms, and no module is one (V4.1's too).
         mix = Module(name, "mhc", (module.hc_mult, module.attn_norm.weight.shape[0]))
         if not _is(module, V4_MTP_BLOCK):
             return mix, mix, DESCEND
         head = Module(f"{name}.hc_head", "hc_head", mix.dims, head=True)
         return mix, mix, head, DESCEND
     if _is(module, V4 + "DeepseekV4Model"):
+        # `compute_logits` reduces its residual copies, in no module.
         dims = (module.hc_mult, module.norm.weight.shape[0])
         return Module(f"{name}.hc_head", "hc_head", dims, logits=True), DESCEND
     if _is(module, V41_BLOCK):
@@ -1585,6 +1616,7 @@ def _classify(module, name, parent):
     if _is(module, M3 + "MiniMaxM3Model") and (why := _sp_prefill(module)):
         return why
     if _is(module, V4 + "DeepseekV4Attention"):
+        # Its forward calls the attention and its window's writes as functions.
         ix = module.indexer
         dims = (module.n_local_heads, module.head_dim, module.window_size)
         dims += (module.compress_ratio,)
@@ -1597,6 +1629,7 @@ def _classify(module, name, parent):
         writes = _v4_writes(module, name, module.window_size)
         return attn, *writes, _v4_unrotated(module, name), DESCEND
     if _is(module, V4 + "Expert"):
+        # Its activation is a function its forward calls, not a module.
         return Module(name, "act", (_in_width(module.w2),)), DESCEND
     if _is(module, OPS + "moe.FusedMoE"):
         found = _moe(module, name, parent)
@@ -1693,8 +1726,16 @@ def _classify(module, name, parent):
         dims = (parent.num_local_heads * weight.shape[0],)
         return out and Module(name, "gated_norm", dims, out)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
-        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", parent))
-        return Module(name, "rotary", (module.rotary_dim,), write=write)
+        impl = getattr(getattr(parent, "attn", None), "impl", parent)
+        norms, most = _fused_norms(parent), 0
+        dense = any(_exactly(impl, n) for n in DENSE_MHA) and not impl.use_triton_attn
+        if norms and dense and _is(norms[0], OPS + "layernorm.GemmaRMSNorm"):
+            from atom.utils import envs
+
+            # `rope_cache` launches Gemma's norms, the rotation and the write apart past it.
+            most = envs.ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS or -1
+        dims = (module.rotary_dim + _widths(norms),)
+        return Module(name, "rotary", dims, write=_fused_write(impl), chunk=most)
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
@@ -1742,6 +1783,7 @@ def _classify(module, name, parent):
     if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT, K3_SEAM):
         return NOTHING
     if _is(module, GLM_HC, INDEX_CACHE):
+        # Priced in the layer's mixes, and where the indexer writes the cache.
         return NOTHING
     if type(module).__module__.startswith(SILENT):
         return NOTHING
@@ -1756,8 +1798,6 @@ def _fused_write(impl) -> tuple[float, float]:
     whole = sparse or _is(impl, M3_DRAFT)  # one kernel norms, rotates and writes
     if not (plain or whole) or impl.rotary_emb is None:
         return 0, 0
-    # shortcut: a prefill past ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS under Gemma's
-    # norms launches it apart; charge that floor once a price of such a prefill is graded.
     fused = whole or impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
     moved = 2 + ELEMENT_BYTES.get(SPARSE_CACHES.get(impl.kv_cache_dtype), 0)
     moved *= 2 * impl.num_kv_heads * impl.head_dim * fused
@@ -1765,6 +1805,17 @@ def _fused_write(impl) -> tuple[float, float]:
         index = ELEMENT_BYTES.get(SPARSE_CACHES.get(impl.index_cache_dtype), 0)
         moved += impl.index_head_dim * (2 + index)
     return moved, moved
+
+
+def _fused_norms(attn) -> list:
+    """The norms `attn`, a layer's attention, runs in its rotary embedding's launch."""
+    impl = getattr(getattr(attn, "attn", None), "impl", attn)
+    if not any(_fused_write(impl)) or None in (impl.q_norm, impl.k_norm):
+        return []
+    norms = [impl.q_norm, impl.k_norm]
+    if _is(impl, SPARSE_MHA) and not impl.skip_index_topk:
+        norms += [impl.index_q_norm, impl.index_k_norm]
+    return norms
 
 
 def _eagle3(module, name, parent):
@@ -1826,10 +1877,12 @@ def _muse(module, name, parent):
     None for a module of any other model (the module docstring's list): its
     attention, its residual gate and its norms."""
     if _is(module, MUSE + "MuseSparkAttention"):
+        # Its Q and K norms hold no weight, and its sigmoid gate is no module.
         q, kv = module.q_size, module.kv_size
         gate = Module(f"{name}.gate", "act", (q,))
         return Module(f"{name}.qk_norm", "norm", (q + kv,)), gate, DESCEND
     if _is(module, MUSE + "MuseResidualGate"):
+        # Its scaled add is tensor operations in its forward, in no module.
         return Module(name, "residual_gate", (module.gate.shape[0],))
     if not _is(module, MUSE + "MuseRMSNorm"):
         return None
@@ -1896,6 +1949,7 @@ def _qwen(module, name, parent, fmt):
         found.append(Module(f"{name}.images", "image_copy", (image,)))
         return (*found, DESCEND)
     if _is(module, QWEN_MODEL):
+        # Its forward copies the embedding into each stream, in no module.
         if module.sp_start_layer < module.end_layer and (why := _token_shards()):
             return why
         hidden = module.config.hidden_size
@@ -1911,6 +1965,7 @@ def _qwen(module, name, parent, fmt):
         hidden = module.experts.hidden_size
         return Module(f"{name}.shared_gate", "act", (hidden,)), DESCEND
     if _is(module, QWEN_MTP):
+        # Its forward adds the embedding to each stream, in no module.
         if why := _token_shards():
             return why
         wide = module.hc_count * module.hidden_size
@@ -2032,7 +2087,9 @@ def _csa2(module, name):
     ATOM's config states: the KV pool bf16, fp8 or fp4, a draft's window
     bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
     the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
-    out of this lower bound. Over an fp8 pool the attention's Q is MXFP8
+    out of this lower bound. The first layer of an index group builds the group's
+    lists: one a layer in a bf16 pool, one in all beside an fp8 window. Over an fp8
+    pool the attention's Q is MXFP8
     (`cache.query_fp8`), at fp4 too where ATOM runs A8W4, else bf16; a draft's Q
     and KV are at `draft_kv_dtype`. None under a KV cache of another
     format."""
@@ -2067,6 +2124,14 @@ def _csa2(module, name):
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
+    if spec.index_group_size == 1 or spec.layer_id == spec.index_group_start:
+        # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
+        size = 4 * spec.index_group_size if window == "bf16" else 4
+        size *= 1 + (pool == "fp4" and act == "bf16")
+        # The step's pointers are a launch of their own, before the first lists.
+        n = 1 + (spec.layer_id == 0)
+        lists = (*dims[3:], dims[2], size)
+        found.append(Module(f"{name}.index_lists", "launch", lists, kernels=n))
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:
         dims += (ix.topk_blocks * ix.block_size,)

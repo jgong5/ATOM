@@ -83,7 +83,7 @@ NATIVE = {"mono": (), "steps": (), "again": (), "mono_dims": (), "mono_fp8": 0}
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
     modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
-    where it has them, and those run `again` twice."""
+    where it has them and not `quantized`, and those run `again` twice."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
     layers, moved = collections.defaultdict(list), collections.Counter()
     plain = {"name": "", "layer": -1, **NATIVE}
@@ -92,10 +92,11 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
             if m.again:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
                 m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
+                m = dataclasses.replace(m, quantized=())
                 moved[dataclasses.replace(m, **plain)] += 1
-            elif m.mono_dims or m.mono_fp8:
+            elif m.mono_dims or m.mono_fp8 or m.quantized:
                 moved[dataclasses.replace(m, **plain)] -= 1
-                m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
+                m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
                 kept = {**plain, "mono_fp8": m.mono_fp8}
                 moved[dataclasses.replace(m, **kept)] += 1
             layers[m.layer].append(m)

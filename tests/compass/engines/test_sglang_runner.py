@@ -848,6 +848,7 @@ def _initialize(
     deterministic=False,
     lean=None,
     gemm="auto",
+    qk=None,
     machine=MACHINE,
     side="null",
 ):
@@ -856,7 +857,11 @@ def _initialize(
     on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        kernel=NS(enable_lean_attention=lean, fp8_gemm_runner_backend=gemm),
+        kernel=NS(
+            enable_lean_attention=lean,
+            fp8_gemm_runner_backend=gemm,
+            enable_fused_qk_norm_rope=qk,
+        ),
         graph=NS(
             cuda_graph_config=NS(decode=NS(backend="full")),
             disable_cuda_graph_padding=False,
@@ -923,12 +928,14 @@ def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):
         assert [m.lean for m in built.call_args.args[1].modules] == [lean]
 
 
-def test_the_runner_reads_the_fp8_gemm_backend(runner, monkeypatch):
+def test_the_runner_reads_the_fp8_gemm_backend_and_the_fused_norms_option(
+    runner, monkeypatch
+):
     walked = mock.Mock(return_value=[])
     monkeypatch.setattr(runner.walk, "walk", walked)
     monkeypatch.setattr(runner, "build_backend", mock.Mock())
-    _initialize(runner, monkeypatch, gemm="triton")
-    assert walked.call_args.args[-1] == "triton"
+    _initialize(runner, monkeypatch, gemm="triton", qk=False)
+    assert walked.call_args.args[-2:] == ("triton", False)
 
 
 def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(
