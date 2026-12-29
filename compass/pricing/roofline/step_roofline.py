@@ -628,7 +628,10 @@ class StepRooflineBackend(CostBackend):
         runs on none: a drafter's block, this rank's share of a split
         prefill's tokens, a replayed prefill's finishing rows, or the step's
         own, or with an `m.most` the last of each request's and of those before
-        each checkpoint it writes, which `pick_rows` alone skips where that is all."""
+        each checkpoint it writes, which `pick_rows` alone skips where that is all.
+        A `launch` copies nothing on a step of up to `m.mailbox` rows."""
+        if m.kind == "launch" and 0 < tokens <= m.mailbox:
+            return None
         if m.most:
             saves = view.checkpoint_offsets
             ends = [r.query_tokens for r in view.requests] + [n for _, n in saves]

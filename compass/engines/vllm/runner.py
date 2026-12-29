@@ -183,7 +183,9 @@ class Worker(WorkerBase):
             or cc.use_inductor_graph_partition
             or KV_READERS.isdisjoint(cc.splitting_ops)
         )
-        modules = walk.walk(self.model, whole)
+        # And only it lowers vLLM's norm and rotary ops to ones Inductor fuses into.
+        calls = whole and cc.mode != CompilationMode.VLLM_COMPILE
+        modules = walk.walk(self.model, whole, calls)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(

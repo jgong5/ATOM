@@ -480,7 +480,8 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             worker.load_model()
         return
     worker.load_model()
-    walk.assert_called_once_with(worker.model, whole)
+    calls = whole and mode in (1, 2)
+    walk.assert_called_once_with(worker.model, whole, calls)
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
