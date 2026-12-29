@@ -5,8 +5,9 @@ streaming pass over all of them (stdlib only; read-only; no copy; one thread).
   tables  RUNS/TAG/sim/step_table.txt, line 1's law-store path written TREE (/tmp/xingjche_spk/4921/in_<tree>/hppkg/
           law_store: the staged tree's name, never a result), every other byte as it is. Per run: rows and the sha256
           of the normalized file. Per pair: SAME, or the first differing line, both lines, and the sim time each starts
-          with (the line's first decimal number). Run only once every run has ended: the authority writes the table at
-          the run's end.
+          with (the line's first decimal number). Run only once every run has ended: the authority writes the table
+          whole at the run's end, its last row without a newline; that row is compared and counted too, as result.py
+          counts it.
   jsonl   RUNS/TAG/<REL> (default sim/decode/steps/dp0.jsonl, written while the run goes on), ATOM's per-run request,
           early-handoff and transfer ids (chatcmpl-/early-<32 hex>, xfer-<uuid>) renumbered by first use in each file,
           as ident_cmp.py does. Only complete lines count, so a live run's file is read up to its last newline. Per
@@ -34,8 +35,10 @@ def lines(path: Path, mode: str):
     ids: dict = {}
     with open(path, "rb", buffering=1 << 20) as f:
         for n, line in enumerate(f, 1):
-            if not line.endswith(b"\n"):
+            if not line.endswith(b"\n") and mode == "jsonl":
                 return  # a line still being written
+            # tables: the authority writes the table whole at the run's end, "\n".join of its rows, so its last
+            # row has no newline (result.py's row count includes it): every line is compared and hashed
             if mode == "tables" and n == 1:
                 line = LAW_STORE.sub(rb"\1TREE\2", line)
             elif mode == "jsonl":
