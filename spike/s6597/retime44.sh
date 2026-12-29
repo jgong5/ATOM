@@ -112,7 +112,7 @@ cd "$SDIR" || die "scripts missing"
 TIMED_TREE=$TREE TIMED_POINTS=${TIMED_POINTS:-} IMG=localhost/xingjche_6597:aiter_c2f06e016 bash ./watch.sh timed 44 $L $J $VER $BUD > $Q/w6597_retime_$TREE.out 2>&1; rc=$?
 log "timed ended rc=$rc: $(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -E 'driver ended|refused|YIELD|gone' | tail -2 | tr '\n' ' ')"
 if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (an exit before the launch): release once no container is up
-  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'; pgrep -u \$USER -f 'node/drive.sh timed' | sed 's/^/driver pid /'" 2>&1)
+  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'; pgrep -u \$USER -f '[n]ode/drive.sh timed' | sed 's/^/driver pid /'" 2>&1)
   if [ "$(echo "$c" | head -1)" = NODE_OK ] && [ -z "$(echo "$c" | tail -n +2)" ]; then
     log "release $L (watch.sh left it): $($O agp release $L --note "#6597 re-time: watch.sh ended rc $rc before or without releasing; no container" 2>&1 | head -1)"
   else

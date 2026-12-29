@@ -43,7 +43,7 @@ log "job $JOB ends $(date -u -d @$END +%FT%TZ): hard stop $(date -u -d @$HARD +%
 [ $((STOPAT - now)) -ge 900 ] || { log "under 15 min before the job's end allows no run: refused"; exit 2; }
 lease_state() { local m; m=$($O agp mine 2>&1) || { echo unknown; return; }; echo "$m" | grep -qE "^ *$LEASE " && echo here || echo gone; }
 ours() {  # this spike's containers, or PODMAN_ERROR and our lane processes; NODE_UNREACHABLE when the node did not answer
-  local x; x=$(on "echo NODE_OK; if out=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; ps -u \$USER -o pid=,args= | grep -E 'xingjche_6597_|s6597_.*/node/(lane|drive)\.sh' | grep -v grep || true; fi")
+  local x; x=$(on "echo NODE_OK; if out=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; ps -u \$USER -o pid=,args= | grep -E '[x]ingjche_6597_|[s]6597_.*/node/(lane|drive)\.sh' || true; fi")
   if [ "$(echo "$x" | head -1)" = NODE_OK ]; then echo "$x" | tail -n +2; else echo NODE_UNREACHABLE; fi
 }
 finish() {  # NOTE
