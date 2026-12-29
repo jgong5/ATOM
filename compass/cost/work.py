@@ -340,8 +340,8 @@ class Module:
     writes at most), `launch` (as `hc_mix`, or none: its floor alone, or V4.1's
     index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
     decode), `copy` (as `launch`, of a slice of each token's row: one token's is
-    contiguous, a view), `replay_launch` (as `launch`, on an unsplit prefill),
-    `pick_rows` (as `hc_mix`, only
+    contiguous, a view), `replay_launch` (as `launch`, on an unsplit
+    prefill), `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
