@@ -47,6 +47,10 @@ DEPLOYED = {
     "dp8": DP,
     "ep8": (*DP, "--enable-expert-parallel", "--moe-backend=mega"),
 }
+DEPLOYED["dp8 draft"] = (*DP, *DEPLOYED["tp8"][2:])
+DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
+FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
+DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
 
 
 @functools.cache
@@ -113,7 +117,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
     step, walked = _decode(rows, group), _walks(name)[0]
     ran, price = collections.defaultdict(Work), collections.Counter()
     for m in walked:
-        if kernel := _at(m, rows):
+        if not m.draft and (kernel := _at(m, rows)):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             moe = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
             ran[kernel] += moe or _work(m, step, rows, rows) or Work()
@@ -192,3 +196,95 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
     assert _seconds(served, _decode(13, 104)) == _seconds(off, _decode(13, 104))
     with pytest.raises(CostRefused, match="8 data-parallel ranks, and no moe_rows"):
         _seconds(served, _decode(1))
+
+
+HEAD = {"head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
+
+
+def _drafts(name: str) -> list:
+    return [m for m in _walks(name)[0] if m.draft > 0]
+
+
+@pytest.mark.parametrize(
+    "name,requests,k1,k2,head",
+    [
+        ("tp8", 1, "mono_layer", "mono_layer", "mono_head"),
+        ("tp8", 8, "mono_layer", "mono_layer", "mono_head"),
+        ("tp8", 9, None, None, None),
+        ("dp8 draft", 2, "mono_k1", "mono_k2", None),
+        ("dp8 draft", 3, None, None, None),
+        ("fp8 pool", 8, "mono_layer", "mono_layer", "mono_head"),
+        ("fp8 draft", 1, None, None, None),
+    ],
+)
+def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
+    seams, stages = collections.Counter(), collections.defaultdict(set)
+    for m in _drafts(name):
+        part, kernel = m.name.removeprefix("drafter."), head
+        if part not in HEAD:
+            _, stage, part = f"{part}.".split(".", 2)
+            part = f"seam {seams[stage]}" if m.kind == "mhc" else part.rstrip(".")
+            seams[stage] += m.kind == "mhc"
+            kernel = (
+                k1 if part in K1 else k2
+            ) and f"{k1 if part in K1 else k2}.mtp.{stage}"
+            stages[stage].add(part)
+        assert _at(m, requests * m.draft) == kernel, m.name
+    assert len(stages) == 3 and all(p <= K1 | K2 for p in stages.values())
+
+
+@pytest.mark.parametrize("name,requests", [("tp8", 1), ("tp8", 8), ("dp8 draft", 2)])
+def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
+    dp, rows = 8 if name[0] == "d" else 1, requests * 5
+    block = _step(*[(5, 1029, True)] * requests)
+    routed = dict.fromkeys(("moe_routed_rows", "moe_tokens"), dp * rows)
+    block = dataclasses.replace(block, **routed) if dp > 1 else block
+    ran, price = collections.defaultdict(Work), collections.Counter()
+    for m in _drafts(name):
+        if kernel := _at(m, rows):
+            m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
+            moe = sum(_moe(m, block, rows), Work()) if m.kind == "moe" else None
+            ran[kernel] += moe or _work(m, block, rows, rows) or Work()
+    for kernel, work in ran.items():
+        one = dataclasses.replace(work, launches=0)
+        price[f"draft roofline.{kernel.split('.')[0]}"] += _module(one, _machine())
+    step = _decode(requests, dp * requests if dp > 1 else None)
+    step = dataclasses.replace(step, draft_group_bs=requests if dp > 1 else None)
+    own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if "draft r" in k}
+    assert {k: s for k, s in own.items() if ".mono_" in k} == pytest.approx(dict(price))
+    assert dp > 1 or own.keys() == price.keys()  # nothing runs apart
+
+
+def test_a_draft_kernel_reads_what_its_rank_holds():
+    """The experts' and the shared expert's 2304 columns over eight ranks without their
+    pads, the streams' columns, and by the head one table and no logits: each weight
+    once, the hidden rows read and normed, the bias rows, a confidence a row."""
+    own = {m.name.removeprefix("drafter."): m for m in _drafts("tp8")}
+    assert own["mtp.1"].mono_dims == own["mtp.1.attn_hc"].mono_dims == (4, 640)
+    assert own["mtp.1.ffn.experts"].mono_dims[3] == 288
+    assert own["mtp.1.ffn.shared_experts.w2"].mono_dims == (5120, 288, 1)
+    vocab, hidden, rank, block = 129280 // 8, 5120, 256, _step((5, 1029, True))
+    held = [own[n] for n in ("head", "markov")]
+    held = [dataclasses.replace(m, dims=m.mono_dims or m.dims) for m in held]
+    moved = sum(_work(m, block, 5, 5).bytes for m in held)
+    assert moved == 2 * (vocab + 5) * (hidden + rank)
+
+
+def test_only_a_draft_pass_mono_serves_moves():
+    served, off, _ = _walks("tp8")
+    bare = [dataclasses.replace(m, **NATIVE) if m.draft > 0 else m for m in served]
+    prefill = dataclasses.replace(_step((512, 1024, False)), produces_output=True)
+    for step in _decode(1), _step((6, 1024, True)), prefill:
+        now, was = _seconds(served, step), _seconds(bare, step)
+        assert {k: s for k, s in now.items() if "draft r" not in k} == {
+            k: s for k, s in was.items() if "draft r" not in k
+        }
+        assert now["draft roofline.mono_head"] and "draft roofline.moe" not in now
+    unserved = _step(*[(6, 1024, True)] * 9)
+    assert _seconds(served, unserved) == _seconds(off, unserved)
+    served, off, _ = _walks("fp8 draft")
+    of = [
+        {k: s for k, s in _seconds(w, _decode(1)).items() if "draft r" in k}
+        for w in (served, off)
+    ]
+    assert of[0] == of[1]
