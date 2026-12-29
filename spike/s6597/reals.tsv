@@ -1,22 +1,25 @@
-# POINT RECORDING REAL_CLIENT_MIN REAL_WINDOW_S SOURCE: the real runs each graded point of the second landing is graded
-# on, a row a recording (rules.py: a point takes the mean over its rows, each figure from its own recording).
+# POINT RECORDING REAL_CLIENT_MIN REAL_WINDOW_S SOURCE WINDOW_START WINDOW_END AIPERF: the real runs each graded point
+# of the second landing is graded on, a row a recording (rules.py: a point takes the mean over its rows, each figure
+# from its own recording).
 # REAL_CLIENT_MIN: the real client's whole run, warmup in, the deployment's startup out (wuhuikx/LLM-Booster#823's
-# measure), from the package's reals.tsv (Perry, 12-29). REAL_WINDOW_S: the recording's aiperf window, warmup start to
-# profiling complete (#4921's spike/window.py over its aiperf.log), the measure the simulated window is taken by; for
-# K2's recordings from Perry's delivery /share_nfs/xingjche/rl791_in/k2_real_aiperf/; "-" where the recording's aiperf
-# log has not been delivered (the six new recordings): the package's own window_s is the profiling phase alone, another
-# measure. SOURCE: k2-log (window from the delivered log) or new (recorded for #6253).
-c1	cellb2w	17.3	902.9	k2-log
-c16	cellb1	18.62	974.5	k2-log
-c64	cellb_rr2	19.2	1107.3	k2-log
-c120	rec88t_1	18.7	-	new
-c120	rec88t_2	18.63	-	new
-c128	rec88c_1	24.45	-	new
-c140	rec88t_1	25.13	-	new
-c140	rec88t_2	25.45	-	new
-c160	rec88t_1	26.05	-	new
-c160	rec88t_2	26.12	-	new
-c160	rec88x_1	25.88	-	new
-c160	rec88x_2	26.2	-	new
-c160	rec88x_3	25.72	-	new
-c256	cellb2	39.13	2204.0	k2-log
+# measure), from the package's reals.tsv (Perry, 12-29): the aiperf logs do not give it.
+# REAL_WINDOW_S, WINDOW_START, WINDOW_END: the recording's aiperf window, warmup start to profiling complete (#4921's
+# spike/window.py at 2890659183 over its artifacts/logs/aiperf.log), the measure the simulated window is taken by.
+# AIPERF: profile_export_aiperf.json's aiperf_version.
+# SOURCE: k2-log, K2's reals, from Perry's delivery /share_nfs/xingjche/rl791_in/k2_real_aiperf/; delivered log, the
+# six new recordings, cut in place on AAC from ~/agent_team/s6597/incoming/perzhang_m31_hp_1p1d_real_logs/ (manifest
+# sha256 3c974ba7...; the logs stay on AAC).
+c1	cellb2w	17.3	902.9	k2-log	2026-11-26T22:12:03.271Z	2026-11-26T22:27:06.130Z	0.12.0
+c16	cellb1	18.62	974.5	k2-log	2026-11-26T11:22:53.018Z	2026-11-26T11:39:07.516Z	0.12.0
+c64	cellb_rr2	19.2	1107.3	k2-log	2026-11-27T06:26:03.065Z	2026-11-27T06:44:30.387Z	0.12.0
+c120	rec88t_1	18.7	1078.1	delivered log	2026-12-24T13:38:59.659Z	2026-12-24T13:56:57.784Z	0.12.0
+c120	rec88t_2	18.63	1070.4	delivered log	2026-12-24T16:52:24.822Z	2026-12-24T17:10:15.195Z	0.12.0
+c128	rec88c_1	24.45	1327.9	delivered log	2026-12-25T08:19:29.712Z	2026-12-25T08:41:37.619Z	0.12.0
+c140	rec88t_1	25.13	1365.8	delivered log	2026-12-24T13:59:30.686Z	2026-12-24T14:22:16.493Z	0.12.0
+c140	rec88t_2	25.45	1379.9	delivered log	2026-12-24T17:12:54.982Z	2026-12-24T17:35:54.883Z	0.12.0
+c160	rec88t_1	26.05	1417.9	delivered log	2026-12-24T13:14:18.580Z	2026-12-24T13:37:56.449Z	0.12.0
+c160	rec88t_2	26.12	1420.7	delivered log	2026-12-24T16:27:41.790Z	2026-12-24T16:51:22.522Z	0.12.0
+c160	rec88x_1	25.88	1410.8	delivered log	2026-12-25T15:11:54.598Z	2026-12-25T15:35:25.448Z	0.12.0
+c160	rec88x_2	26.2	1426.4	delivered log	2026-12-25T18:19:11.379Z	2026-12-25T18:42:57.806Z	0.12.0
+c160	rec88x_3	25.72	1405.0	delivered log	2026-12-25T19:05:30.401Z	2026-12-25T19:28:55.384Z	0.12.0
+c256	cellb2	39.13	2204.0	k2-log	2026-11-26T13:52:03.971Z	2026-11-26T14:28:47.930Z	0.12.0
