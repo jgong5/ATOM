@@ -308,12 +308,10 @@ def v4_kernels(tree, drafted, found: list) -> list:
     if config.compilation_config.cudagraph_mode.decode_mode().name == "FULL":
         ladder = {n for n in config.capture_sizes if n <= config.max_num_seqs}
         served = profile.capture_request_widths(n for n in widths if n in ladder)
-        graphs, most = sorted(ladder.union(served)), max(served, default=0)
-        graph = {n: next(g for g in graphs if g >= n) for n in range(1, most + 1)}
         # In a wider graph the plain profile launches the step's own rows, and the
         # drafted one refuses the step.
         own = profile is profiles.ORDINARY_PROFILE
-        ran = [n for n, g in graph.items() if g in served and (own or g == n)]
+        ran = range(1, max(served, default=0) + 1) if own else sorted(served)
     steps = tuple((n, query) for n in ran)
     halves = [(n * query, launch_plan(n * query)["launch_shape"] == "two") for n in ran]
     seams = set()  # layers whose first `mhc`, the attention's, is placed
