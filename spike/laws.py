@@ -599,12 +599,13 @@ def serves():
         real,
         {d.name[5:]: aiperf(d / "run1") for d in outs.glob("long_*/")},
     )
-    print(
-        "| Load | Metric | Real | Real serves apart | "
-        + " | ".join(sorted(sims))
-        + " | generic beside walk |"
-    )
     for where, (real, sims) in cases.items():
+        if "1 streams, seed 1" in where or "vLLM" in where:
+            print(
+                "| Load | Metric | Real | Real serves apart | "
+                + " | ".join(sorted(sims))
+                + " | generic beside walk |"
+            )
         mean, apart = np.mean(real, 0), 100 * (np.max(real, 0) / np.min(real, 0) - 1)
         for i, metric in enumerate(("TTFT p90 ms", "TPOT p90 ms", "tokens/s")):
             e = [
