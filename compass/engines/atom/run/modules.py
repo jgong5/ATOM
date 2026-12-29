@@ -235,7 +235,8 @@ decoder layer run on each finishing request's last window of rows, the last
 layer on its last row past what stores that window's KV and its first mix, and the
 first decoder layer on that window but for its first mix and its compression.
 The launches that gather those rows run on such a prefill alone; the one that
-zeroes the output, on every prefill (`_replay_launches`).
+zeroes the output, on every prefill, and a rank with no request zeroes what its
+attentions would write (`_replay_launches`).
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -663,7 +664,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     drafter's at its block width, a serial drafter's at its passes."""
     found: list[Module] = []
     seen: set[type] = set()
-    replay = _replay(tree)
+    replay, v41 = _replay(tree), _is(tree, V41_RUNTIME)
     reduced = _reduced_after(tree)
     ring = getattr(getattr(drafted, "window_ring", None), "ring_tokens", 0)
 
@@ -691,9 +692,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
                 write = (p.write[0], p.write[1] - p.write[0])
                 p = dataclasses.replace(p, write=write, launches=(0, 1, 1))
             most = ring if p.draft == CONTEXT else 0
-            # V4.1 enters no attention on a step of no request (`v41_attention`).
-            skips = bool(rows) and ".attn." in f"{p.name}."
-            p = dataclasses.replace(p, replay=rows, most=most, unpadded=skips)
+            p = dataclasses.replace(p, replay=rows, most=most)
+            if v41 and not (p.draft or passes):
+                p = dataclasses.replace(p, runs=_runs(p.name, module))
             found.append(p)
         if then is DESCEND:
             children = list(module.named_children())
@@ -716,7 +717,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
 
     visit(tree, "", None, 0)
     _feed(tree, found)
-    if replay:
+    if v41:
         found += _replay_launches(tree)
     from atom.distributed.pcp_utils import pcp_is_enabled
 
@@ -1126,7 +1127,9 @@ def walked(atom_args, arch: str, stage: int = 0) -> list:
     arguments `atom_args` build, `arch` declared, and off its block drafter
     (`drafter`), as a simulated run walks them; above one pipeline
     stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
-    a device process-wide, so it runs in a process of its own."""
+    a device process-wide, so it runs in a process of its own. No KV pool is known
+    here, so a kernel ATOM refuses for the pool's size (`mono_plan.under_pool`) stays.
+    """
     from compass.engines.atom.drive import runfile
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)
@@ -1368,18 +1371,57 @@ def _replayed(replay, layer: int, m: Module) -> int:
     return window if layer > start or layer == start and not before else 0
 
 
+def _runs(name: str, module) -> tuple[bool, bool, bool]:
+    """`Module.runs` of the module `name` of a V4.1 target. A rank with no request
+    enters neither its attention nor its Engram (`v41_attention`, `v41_engram`), but
+    where a token graph replays the attention: it holds the launches outside the eager
+    regions, the projections, and the norms and the rotation where they are."""
+    from atom.config import get_current_atom_config
+    from atom.utils import envs
+
+    if ".attn." not in f"{name}." and ".engram." not in f"{name}.":
+        return Module.runs
+    pool = get_current_atom_config().kv_cache_dtype
+    held = ("wqkv_a", "wq_b", "wo_")
+    if not (pool == "fp8" and getattr(module, "fused_attn", False)):
+        held += ("qk_norm",)
+    if pool == "bf16" or pool == "fp4" and envs.ATOM_DSV41_A8W4_ATTN == "off":
+        held += ("rotary_emb",)
+    return True, name.partition(".attn.")[2].startswith(held), False
+
+
 def _replay_launches(tree) -> list[Module]:
-    """The launches a V4.1 `tree` that replays its decoder adds to a prefill: its
-    output zeroed, on every row; and where it finishes a prompt (`DecoderGraph.run`,
-    `QueryRows`, `_replayed`) the gather of the window's rows, the normed ones, in fp8
-    and its scales too where the first mix quantizes them, and the residual copies; at
-    the last row, those of the last layer's Q in fp8 and of its residual, then of its
-    position and its index pointers, a few words each; the window's and the last
-    row's own index pointers and the latter's lists, a few KiB; and the last row
-    written into the output. The tail of padding a data-parallel dummy replays gathers
-    its rows, residual and position, and runs none of the others."""
-    config, (start, _, window) = tree.config, _replay(tree)
+    """The launches of a V4.1 `tree` outside its modules, on a prefill. On a rank with
+    no request: each attention's output zeroed, or where a token graph replays a fused
+    attention its fp8 planes (`_zero_mxfp8`); each Engram's residual copied; and the
+    forward's output zeroed again, its bytes counted once (`v41_end_forward`). Of one
+    that replays its decoder: its output zeroed, on every row; and where it finishes a
+    prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`) the gather of the window's
+    rows, the normed ones, in fp8 and its scales too where the first mix quantizes them,
+    and the residual copies; at the last row, those of the last layer's Q in fp8 and of
+    its residual, then of its position and its index pointers, a few words each; the
+    window's and the last row's own index pointers and the latter's lists, a few KiB;
+    and the last row written into the output. A tail of padding gathers its rows,
+    residual and position, and runs none of the others."""
+    from atom.config import get_current_atom_config
+
+    config, replay, kind = tree.config, _replay(tree), "replay_launch"
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
+    zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
+    found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
+    for n, layer in enumerate(tree.layers):
+        attn, at = layer.attn, f"layers.{n}"
+        own = [Module(f"{at}.attn.zeros", kind, (0, width), runs=zeros)]
+        if attn.fused_attn and get_current_atom_config().kv_cache_dtype == "fp8":
+            # Q's fp8 plane, `q_lora_rank` wide, O's, and the scales, in bf16 elements.
+            planes = (0, (config.q_lora_rank + attn.heads * attn.head_dim) * 33 // 64)
+            own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
+        if layer.engram is not None:
+            own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
+        found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
+    if not replay:
+        return found
+    start, _, window = replay
     fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
     gathers = {
         "tail": (width + fp8 + copies, window),
@@ -1392,14 +1434,15 @@ def _replay_launches(tree) -> list[Module]:
         "query_lists": (0, 1),
         "output": (width, 1),
     }
-    kind = "replay_launch"
-    return [Module("replay.zeros", kind, (0, width))] + [
+    padded = ("tail", "residual", "positions")
+    found.append(Module("replay.zeros", kind, (0, width)))
+    return found + [
         Module(
             f"replay.{name}",
             kind,
             (n, n),
             replay=rows,
-            unpadded=name not in ("tail", "residual", "positions"),
+            runs=(True, name in padded, name in padded),
         )
         for name, (n, rows) in gathers.items()
     ]
@@ -2154,17 +2197,17 @@ def _csa2(module, name):
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
+    # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
+    step = 8 if pool == "fp4" and act == "bf16" else 4
     if spec.layer_id == spec.index_group_start:
-        # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
-        step = 8 if pool == "fp4" and act == "bf16" else 4
         size = step * (spec.index_group_size if window == "bf16" else 1)
         # The step's pointers are a launch of their own, before the first lists.
         n = 1 + (spec.layer_id == 0)
         lists = (*dims[3:], dims[2], size, step)
         found.append(Module(f"{name}.index_lists", "launch", lists, kernels=n))
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
-    if ix and spec.candidate_source is not None:
-        dims += (ix.topk_blocks * ix.block_size,)
+    scored = ix and spec.candidate_source is not None
+    dims += (ix.topk_blocks * ix.block_size if scored else 0, step)
     found.append(Module(name, "sparse_attention", dims, pool, act=act, index=index))
     found.append(_v41_write(name))
     if module.compressor is not None:

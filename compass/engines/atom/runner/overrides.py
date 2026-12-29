@@ -295,6 +295,12 @@ def install_cost_backend(runner: Any, backend: CostBackend) -> None:
     runner.compass_backend = backend
 
 
+def _price_pool(runner: Any, blocks: int) -> None:
+    """Have `runner`'s steps priced as ATOM runs them on a KV pool of `blocks`."""
+    if pooled := getattr(runner, "compass_pooled", None):
+        pooled(blocks)
+
+
 HOST_SEGMENTS = ("E", "W_pre", "W_launch", "W_post")  # in the order the host runs them
 #: The part of prepare after the MTP status wait; an output forward runs it under MTP.
 MTP_SEGMENT = "W_inputs"
@@ -2967,6 +2973,7 @@ class NonAllocatingRunner(
         )
         logger.info("%s", self.kv_pool_sizing.table())
         publish_planned_transfer(self)
+        _price_pool(self, int(reply["num_kvcache_blocks"]))
         write_size_record(self, reply)
         return reply
 
@@ -3012,6 +3019,7 @@ class NonAllocatingRunner(
             simulated[name].substitute()
         set_kv_cache_data({}, self.config, num_blocks=num_kvcache_blocks)
         self.config.num_kvcache_blocks = num_kvcache_blocks
+        _price_pool(self, num_kvcache_blocks)
         logger.info(
             "kv cache: %d blocks accounted, 0 bytes allocated.",
             num_kvcache_blocks,

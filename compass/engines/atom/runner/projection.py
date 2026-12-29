@@ -316,6 +316,12 @@ def batch_view(
             and mode.sync is not None
             and mode.sync.max_final_requests_across_dp > 0
         ),
+        group_decodes=(
+            dp_rank is not None
+            and mode.sync is not None
+            and not mode.running_tokens_are_unified
+            and not all(mode.sync.prefill_across_dp)
+        ),
         recurrent_state=kda_counts(batch, runner),
         checkpoint_offsets=tuple(
             (int(row), int(position) - shapes[row].cached_tokens)

@@ -148,7 +148,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 def test_a_kernel_reads_what_its_rank_holds(name, mhc, ranks, experts, engram):
     """The experts' 2304 columns over eight ranks, without those that pad each share's
     tile; the shared expert's alike, on the rows of every data-parallel rank.
-    No kernel builds an index list."""
+    No kernel builds an index list, or reads one."""
     held = [m for m in _walks(name)[0] if m.layer == 1]
     own = {m.name.removeprefix("layers.1."): m for m in held}
     moe, shared = own["ffn.experts"], "ffn.shared_experts"
@@ -160,6 +160,7 @@ def test_a_kernel_reads_what_its_rank_holds(name, mhc, ranks, experts, engram):
     assert share == (experts and (experts, experts / moe.dims[3]) or ())
     built = [m for m in _walks(name)[0] if m.name.endswith("index_lists")]
     assert {m.mono_dims for m in built} == {(0,)}
+    assert own["attn"].mono_dims == own["attn"].dims[:8]
 
 
 def _seconds(walked, step) -> dict:

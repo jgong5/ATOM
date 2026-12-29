@@ -24,7 +24,7 @@ from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module, _work
+from compass.cost.work import UNCLASSIFIED, Module, _work, allgather
 from compass.engines.vllm import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -271,9 +271,13 @@ def test_no_other_cache_vllm_holds_as_uint8_is_priced(cache):
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
-@pytest.mark.parametrize("eager, moved", [(False, [6]), (True, [4, 6, 4, 4])])
+@pytest.mark.parametrize("rows", [1, 2, 2048])
+@pytest.mark.parametrize(
+    "graph, moved",
+    [("cut", [6]), ("stock", [6, 4]), ("once", [6, 4]), ("eager", [4, 6, 4])],
+)
 def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
-    eager, moved, ranks
+    graph, moved, rows, ranks
 ):
     layer, wide = _layer(), HEADS * HEAD_DIM // ranks
     attn = layer.self_attn
@@ -282,16 +286,34 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     attn.attn.num_heads = HEADS // ranks
     attn.attn.num_kv_heads = KV_HEADS if ranks == 1 else 1
     attn.output_gate_proj = _with(QKV, wide, HIDDEN, tp_size=ranks)
-    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
-    d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
+    prefill = BatchView((RequestShape(rows, 2048, decode=False),), produces_output=True)
+    modules = walk.walk(layer, *GRAPHS[graph])
+    d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
     terms = _terms(build_backend({"step_roofline": True}, d), prefill)
     # Bytes an element, over the machine's own bandwidth for them.
     each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
-    if eager and ranks == 1:  # K's copy, a view of one head at 2 ranks
-        each.append(Module("x", "hc_mix", (2 * KV_HEADS * HEAD_DIM, 0)))
+    # Q's copy and K's, which are views of one row unless a graph of more serves it.
+    if graph == "once" or graph != "cut" and rows > 1:
+        each.append(Module("x", "hc_mix", (2 * wide, 0)))
+        if ranks == 1:  # K's copy, a view of one head at 2 ranks
+            each.append(Module("x", "hc_mix", (2 * KV_HEADS * HEAD_DIM, 0)))
     want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
-    assert terms["roofline.launch"] == pytest.approx(want)
-    assert want > len(each) * MACHINE.value("device.kernel_floor_s")
+    launched = terms["roofline.launch"] + terms.get("roofline.copy", 0)
+    assert launched == pytest.approx(want)
+    assert want >= len(each) * MACHINE.value("device.kernel_floor_s")
+
+
+#: What `walk` is told of a graph: `cut` is the default mode's, `stock` that of mode 1 and
+#: `once` that of mode 2.
+GRAPHS = {
+    "cut": (False, False, False),
+    "whole": (True, False, False),
+    "stock": (True, True, False),
+    "once": (True, True, True),
+    "eager": (False, False, False),
+}
+#: The graphs that call vLLM's norm and rotary ops.
+CALLS = ("stock", "once")
 
 
 def _launched(attention, graph, rows, each, **attrs):
@@ -302,7 +324,7 @@ def _launched(attention, graph, rows, each, **attrs):
     layer = _layer()
 
     def terms():
-        modules = walk.walk(layer, graph == "whole")
+        modules = walk.walk(layer, *GRAPHS[graph])
         d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
         return _terms(build_backend({"step_roofline": True}, d), step)
 
@@ -320,38 +342,61 @@ def _launched(attention, graph, rows, each, **attrs):
 
 
 @pytest.mark.parametrize("rows", [1, 8192])
-@pytest.mark.parametrize("ranks", [1, 2])
-@pytest.mark.parametrize("graph", ["cut", "whole", "eager"])
+@pytest.mark.parametrize("ranks, kv_heads", [(1, KV_HEADS), (2, 2 * KV_HEADS), (1, 1)])
+@pytest.mark.parametrize("graph", GRAPHS)
 def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
-    graph, ranks, rows
+    graph, ranks, kv_heads, rows
 ):
-    q, k = HEADS * HEAD_DIM * ranks, KV_HEADS * HEAD_DIM * ranks
+    q, k = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
     each = {
-        "cut": [2 * k],
+        "cut": [2 * k * ranks],
         # One graph writes this rank's V twice.
-        "whole": [3 * KV_HEADS * HEAD_DIM],
-        "eager": [2 * q, 2 * k, 2 * k],
+        "whole": [3 * k],
+        "stock": [3 * k, 2 * q, 2 * k],
+        "once": [3 * k, 2 * q, 2 * k],
+        "eager": [2 * q * ranks, 2 * k * ranks, 2 * k * ranks],
     }[graph]
+    if ranks > 1:  # every rank's Q, K and V joined
+        each = [*each, 2 * (q + 2 * k) * ranks]
+    if kv_heads == 1:  # all views
+        each = []
     launched, want = _launched(
         "internlm2.InternLM2Attention",
         graph,
         rows,
         [(n, 1) for n in each],
         tp_size=ranks,
+        total_num_kv_heads=kv_heads,
     )
     assert launched == want
 
 
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+@pytest.mark.parametrize("model", ["internlm2.InternLM2", "qwen3.Qwen3"])
+def test_internlm2_alone_gathers_every_ranks_qkv(model, ranks):
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls(f"vllm.model_executor.models.{model}Attention")
+    attn.__dict__.update(tp_size=ranks, total_num_kv_heads=KV_HEADS * ranks)
+    attn.wqkv = _with(QKV, 6144, HIDDEN, tp_size=ranks)
+    [m] = [m for m in walk.walk(layer) if m.name == "self_attn.wqkv"]
+    decode = BatchView((RequestShape(1, 512, decode=True),) * 8)
+    gathers = model == "internlm2.InternLM2" and ranks > 1
+    want = allgather(ranks, 8 * ranks * 6144 * 2).comm if gathers else ()
+    assert _work(m, decode, 8, 8).comm == want
+
+
 @pytest.mark.parametrize("rows", [1, 8192])
-@pytest.mark.parametrize("graph", ["cut", "whole", "eager"])
+@pytest.mark.parametrize("graph", GRAPHS)
 @pytest.mark.parametrize(
     "scaling", [{}, {"llama_4_scaling_beta": 0.0}, {"llama_4_scaling_beta": 0.1}]
 )
-def test_mistrals_scaling_of_q_is_eight_launches_an_eager_serve_alone_makes(
+def test_mistrals_scaling_of_q_is_eight_launches_eagerly_and_one_before_a_called_rope(
     scaling, graph, rows
 ):
-    scales = graph == "eager" and any(scaling.values())
-    each = [(2 * HEADS * HEAD_DIM, 8)] * scales
+    scales = graph in ("eager", *CALLS) and any(scaling.values())
+    # Inductor fuses the eight into one.
+    each = [(2 * HEADS * HEAD_DIM, 1 if graph in CALLS else 8)] * scales
     launched, want = _launched("mistral.MistralAttention", graph, rows, each, **scaling)
     assert launched == want
 
@@ -361,21 +406,51 @@ def _scaled_sums(self, h):  # Granite's and MiniCPM's
     return h + self.mlp(self.post_attention_layernorm(h)) * 0.5
 
 
-def test_a_layers_own_sums_and_scalings_are_launches_an_eager_serve_alone_makes():
+def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
     prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
 
-    def terms(layer, eager):
-        d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
+    def terms(layer, graph):
+        modules = walk.walk(layer, *GRAPHS[graph])
+        d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
         return _terms(build_backend({"step_roofline": True}, d), prefill)
 
     layer = _layer()
-    bare = terms(layer, False)
+    bare = terms(layer, "cut")
     layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
-    # Bytes an element, over the machine's own bandwidth for them.
-    each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in (4, 4, 6, 6)]
-    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
-    assert terms(layer, True)["roofline.launch"] == pytest.approx(want)
-    assert terms(layer, False) == bare
+    # Bytes an element, over the machine's own bandwidth for them. Inductor fuses the
+    # scalings into the sums.
+    for graph, moved in (("eager", (4, 4, 6, 6)), ("once", (6, 6))):
+        each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in moved]
+        want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+        assert terms(layer, graph)["roofline.launch"] == pytest.approx(want)
+    assert terms(layer, "cut") == terms(layer, "whole") == bare
+
+
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("groups, more", [(1, 0), (4, 14)])
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_k2_horizons_grouped_norm_costs_three_launch_floors_more(
+    graph, groups, more, rows
+):
+    tree, step = _qwen3_8b(), BatchView((RequestShape(rows, 8192, rows == 1),))
+
+    def terms():
+        modules = walk.walk(tree, *GRAPHS[graph])
+        d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
+        return _terms(build_backend({"step_roofline": True}, d), step)
+
+    before = terms()
+    grouped = _cls("vllm.model_executor.models.k2_horizon.K2HorizonRMSNorm", RMSNorm)
+    norms = [tree.model.norm]
+    for layer in tree.model.layers:
+        norms += [layer.input_layernorm, layer.post_attention_layernorm]
+    for norm in norms:
+        norm.__class__, norm.n_groups = grouped, groups
+    after = terms()
+    floors = after.pop("roofline.launch", 0)
+    assert after == before
+    # Of the 5 norms the first takes no residual to add.
+    assert floors == pytest.approx(more * MACHINE.value("device.kernel_floor_s"))
 
 
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])

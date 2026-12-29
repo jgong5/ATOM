@@ -388,6 +388,7 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
     sync = SimpleNamespace(
         scheduled_tokens_per_dp_rank=torch.tensor([7, 7]),
         ub_tokens_across_dp=((4, 3), (3, 4)),
+        prefill_across_dp=(True, True),
         any_rank_needs_eager=False,
         max_final_requests_across_dp=0,
     )

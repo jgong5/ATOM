@@ -116,6 +116,7 @@ def view(batch, counts, split=None, unified=False, rung=None):
     sync = SimpleNamespace(
         scheduled_tokens_per_dp_rank=torch.tensor(counts),
         ub_tokens_across_dp=split,
+        prefill_across_dp=(batch.has_prefill, *[True] * (len(counts) - 1)),
         any_rank_needs_eager=False,
         max_final_requests_across_dp=0,
     )
@@ -129,6 +130,14 @@ def view(batch, counts, split=None, unified=False, rung=None):
         use_cudagraph=rung is not None,
     )
     return projection.batch_view(batch, mode, r)
+
+
+def test_a_prefill_beside_a_decoding_rank_states_that_it_does():
+    # Rank 0's peers all prefill: it alone decodes, or none does. A group whose
+    # ranks all decode runs one rung.
+    assert view(decode(3), COUNTS).group_decodes
+    assert not view(prefill(7), COUNTS).group_decodes
+    assert not view(decode(3), [3] * DP, unified=True, rung=4).group_decodes
 
 
 def gemms(*rows):

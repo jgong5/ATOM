@@ -8,16 +8,22 @@ declarations being process-global."""
 import collections
 import dataclasses
 import functools
+import json
 import os
 from unittest.mock import patch
 
 import pytest
 import test_roofline_glm52_mono as glm52
+import test_runner_size_record as size
+from installed_run import _installed
+from test_backend_step_roofline_mla import MI355X
 from test_backend_step_roofline_v4 import view
 from test_roofline_kimi_mono_launches import _machine, _step
 from test_run_modules_minimax_m3 import M3, VISION
 
 from compass.cost.work import Work, _work, all_to_all
+from compass.engines.atom.run import KV_BLOCKS_FACTOR, modules
+from compass.engines.atom.runner import overrides
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The published stack cut to its three dense layers and two sparse ones, and
@@ -107,6 +113,8 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, context):
         if kernel:
             held = [dataclasses.replace(m, dims=m.mono_dims or m.dims) for m in held]
             held = [dataclasses.replace(m, quantized=()) for m in held]
+            alone = {"ranks": 1, "fused": False}  # on rows summed before it
+            held = [dataclasses.replace(m, **alone) if m.again else m for m in held]
             term = f"roofline.{kernel.split('.')[0]}"
             price[term] += glm52.launched(held, step)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if ".mono_" in k}
@@ -175,3 +183,67 @@ def test_a_step_or_a_deployment_mono_does_not_serve_prices_its_modules_alone():
             [decode, (2, 1024, True)],
         ):
             assert _seconds(served, _step(*rows)) == _seconds(off, _step(*rows))
+
+
+@pytest.mark.parametrize("name", ["m31", "m31 nvfp4"])
+@pytest.mark.parametrize("rows", [1, 12])
+def test_m31s_last_dense_output_is_summed_and_copied_by_launches_of_their_own(
+    name, rows
+):
+    walked, step = _walks(name)[0], _step(*[(1, 1024, True)] * rows)
+    assert not [m for m in _walks("m3")[0] if m.again or m.apart]
+    (norm,) = [m for m in walked if m.again]
+    assert norm.name.endswith("layers.3.input_layernorm")
+    summed, copied = norm.apart
+    # One pass each over the bf16 rows, the sum over the four ranks.
+    assert [_work(m, step, rows, rows).bytes for m in norm.apart] == [
+        2 * 2 * 6144 * rows
+    ] * 2
+    assert (summed.ranks, copied.ranks) == (4, 1)
+    lone = [m for m in walked if m.kind == "norm" and not m.mono]
+    alone = [*lone, *(m for m in walked if m.name.endswith("model.norm"))]
+    launches = [_seconds([m], step)["roofline.norm"] for m in (*alone, summed, copied)]
+    assert _seconds(walked, step)["roofline.norm"] == pytest.approx(sum(launches))
+
+
+@pytest.mark.parametrize("name, most", [("m3", 262144), ("m31 nvfp4", 233016)])
+def test_a_pool_mono_refuses_prices_atoms_own_modules(
+    monkeypatch, tmp_path, name, most
+):
+    """Through the runner: a pool sized by the run's factor, then the one the engine
+    allocates, `most` the blocks at which a layer's K, or its page of K and V, fills
+    4 GiB."""
+    (served, off), step, seen = _walks(name), _step((1, 1024, True)), []
+
+    def priced(runner):
+        cost = runner.compass_backend.price(step)
+        by = {t.name: t.seconds for t in cost.terms}
+        machine = runner.compass_backend.machine
+        for walked in served, off:
+            terms = StepRooflineBackend(machine, walked).price(step).terms
+            if by == {t.name: t.seconds for t in terms}:
+                return walked is served
+
+    monkeypatch.setattr(modules, "walk", lambda tree, drafted: served)
+    monkeypatch.setattr(
+        overrides,
+        "write_size_record",
+        lambda runner, reply: seen.append(priced(runner)),
+    )
+    for blocks in most, most + 1:
+        factor = blocks / size.REPLY["num_kvcache_blocks"]
+        run = {"step_stub": None, "step_roofline": True, KV_BLOCKS_FACTOR: factor}
+        run["machine"] = json.loads(MI355X.read_text())
+        made = _installed(monkeypatch, tmp_path, eager=True, **run)
+        made.config.kv_cache_dtype = DEPLOYED[name][2]
+        made.config.disagg_is_decode = False
+        made.config.hf_config.architectures = DEPLOYED[name][0]["architectures"]
+        runner = object.__new__(size.Sized)
+        runner.__dict__ = vars(made)
+        assert priced(runner)  # no pool yet
+        assert runner.get_num_blocks()["num_kvcache_blocks"] == blocks
+        runner.allocate_kv_cache(blocks)
+        assert priced(runner) == (blocks == most)
+        runner.allocate_kv_cache(most)
+        assert priced(runner)
+    assert seen == [True, False]
