@@ -479,7 +479,8 @@ WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write")
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
-#: The block drafter whose passes the step roofline lays out.
+#: The block drafter whose passes the step roofline lays out. Methods of it, of
+#: V4's DSpark and of a standalone draft write the KV and sample: no module does.
 DSPARK = V41 + "dspark.DeepseekV41DSpark"
 #: DeepSeek-V4's DSpark, whose stages are V4 blocks, and a stage.
 V4_DSPARK = "atom.models.deepseek_v4_dspark.DeepseekV4DSpark"
@@ -494,7 +495,8 @@ SERIAL = (
     "atom.models.glm5_next_mtp.Glm5NextMTP",
     "atom.models.qwen4_exp_mtp.Qwen4ExpMTP",
 )
-#: The predictor of DeepSeek-V3's and GLM's MTP drafters.
+#: The predictor of DeepSeek-V3's and GLM's MTP drafters, whose two input norms
+#: run in one launch, which may embed and quantize too (`_mtp_prologue`).
 MTP_PREDICTOR = "atom.models.deepseek_mtp.DeepSeekMultiTokenPredictor"
 #: The Eagle3 drafter whose passes it lays out, serially, and its layer.
 EAGLE3 = "atom.models.eagle3_llama.Eagle3LlamaModel"
@@ -566,7 +568,7 @@ KDA_HELD += ("g_a_proj", "g_b_proj")
 GLM = "atom.models.glm5_next."
 #: GLM-5-Next's decoder layer and its hyper-connection, whose mixes fold the
 #: layer's two norms; its MLA attention, the k-pool indexer it drives and the
-#: index cache that indexer writes; its dense FFN.
+#: index cache that indexer writes; its dense FFN, whose SwiGLU is a function.
 GLM_LAYER, GLM_HC = GLM + "Glm5NextDecoderLayer", GLM + "Glm5NextHyperConnection"
 GLM_MLA, GLM_INDEXER = GLM + "Glm5NextMLAAttention", GLM + "Glm5NextIndexer"
 INDEX_CACHE = "atom.models.deepseek_v2.DeepseekV32IndexerCache"
@@ -1528,6 +1530,7 @@ def _classify(module, name, parent):
         head = Module(f"{name}.hc_head", "hc_head", mix.dims, head=True)
         return mix, mix, head, DESCEND
     if _is(module, V4 + "DeepseekV4Model"):
+        # `compute_logits` reduces its residual copies, in no module.
         dims = (module.hc_mult, module.norm.weight.shape[0])
         return Module(f"{name}.hc_head", "hc_head", dims, logits=True), DESCEND
     if _is(module, V41_BLOCK):
@@ -1562,6 +1565,7 @@ def _classify(module, name, parent):
         writes = _v4_writes(module, name, module.window_size)
         return attn, *writes, _v4_unrotated(module, name), DESCEND
     if _is(module, V4 + "Expert"):
+        # Its activation is a function its forward calls, not a module.
         return Module(name, "act", (_in_width(module.w2),)), DESCEND
     if _is(module, OPS + "moe.FusedMoE"):
         found = _moe(module, name, parent)
@@ -1707,6 +1711,7 @@ def _classify(module, name, parent):
     if _is(module, *VISION, NOPE, V4_ROPE, PP_MISSING, *V41_SILENT, K3_FRONT, K3_SEAM):
         return NOTHING
     if _is(module, GLM_HC, INDEX_CACHE):
+        # Priced in the layer's mixes, and where the indexer writes the cache.
         return NOTHING
     if type(module).__module__.startswith(SILENT):
         return NOTHING
@@ -1795,6 +1800,7 @@ def _muse(module, name, parent):
         gate = Module(f"{name}.gate", "act", (q,))
         return Module(f"{name}.qk_norm", "norm", (q + kv,)), gate, DESCEND
     if _is(module, MUSE + "MuseResidualGate"):
+        # Its scaled add is tensor operations in its forward, in no module.
         return Module(name, "residual_gate", (module.gate.shape[0],))
     if not _is(module, MUSE + "MuseRMSNorm"):
         return None
@@ -1861,6 +1867,7 @@ def _qwen(module, name, parent, fmt):
         found.append(Module(f"{name}.images", "image_copy", (image,)))
         return (*found, DESCEND)
     if _is(module, QWEN_MODEL):
+        # Its forward copies the embedding into each stream, in no module.
         if module.sp_start_layer < module.end_layer and (why := _token_shards()):
             return why
         hidden = module.config.hidden_size
@@ -1876,6 +1883,7 @@ def _qwen(module, name, parent, fmt):
         hidden = module.experts.hidden_size
         return Module(f"{name}.shared_gate", "act", (hidden,)), DESCEND
     if _is(module, QWEN_MTP):
+        # Its forward adds the embedding to each stream, in no module.
         if why := _token_shards():
             return why
         wide = module.hc_count * module.hidden_size
