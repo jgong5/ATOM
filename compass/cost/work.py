@@ -473,7 +473,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             flops = 2 * tokens * (m.dims[0] - m.captured) * m.dims[1]
             past += Work({act: -flops, m.fmt: flops})
         if m.quantized:
-            # A launch of its own reads its input in bf16 and writes it at `act`.
+            # A launch of its own hands the product, inside this module, what it writes at
+            # `act`: the module reads its input once, in bf16, not at `act` as below.
             most, least, *_ = (*m.quantized, 0, 0, 0)[step::3]
             own = tokens > most or tokens < least
             own |= view.graph_rows is not None and tokens <= m.mailbox
@@ -490,7 +491,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
                 real = sum_tokens(view.requests) if "attention" in m.kind else tokens
                 launches, moved = 0, (own - 1) * real * m.saves
             else:
-                moved = rows * m.dims[1] * (ELEMENT_BYTES[ACT] + ELEMENT_BYTES[m.act])
+                moved = rows * m.dims[1] * (ELEMENT_BYTES[ACT] - ELEMENT_BYTES[act])
             past += Work({}, moved, launches=launches)
         m = dataclasses.replace(m, launches=(), quantized=(), act=act)
         work = _work(m, view, tokens, sampled)
@@ -661,6 +662,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     # the row has history; two matrix-vector products a token and head. A
     # ReplaySSM decode writes each token's (k, u, g) record, reads back those it
     # holds, and writes a state only where a row's buffer fills (`_kda`).
+    # The state a GDN prefill's chunks hand on, one a chunk, is left out: it stays
+    # inside this module.
     vh, kh, dk, dv, *records = d
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
@@ -762,7 +765,10 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     heads. Prefill rows run attention at the rank's heads over the
     up-projected keys and values of each request's context: QK at the no-rope
     and rope widths, PV at the value width, in bf16, or where `act` says so in
-    FlyDSL's fp8 kernel, which quantizes what it reads first (`_fp8_bytes`).
+    FlyDSL's fp8 kernel. What that reads is quantized inside this module
+    (`MLAAttention._flash_attn_prefill`), so Q, K and V are read once, as they
+    reach it: in bf16, but the cached K and V as the chunked path's gather
+    writes them (`kv_out`).
 
     Under decode context parallelism over `ranks` ranks (`dims[6]`, MLA with
     query replication, the projection before the merge and the all-to-all
@@ -814,7 +820,12 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
         new, held = sum_tokens(rows), sum_context(rows)
         moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
         if m.act != ACT:
-            moved = _fp8_bytes(m, new, held, _chunked(m, rows, dcp))
+            chunked = _chunked(m, rows, dcp)
+            if chunked or held == new:  # the quantizer reads a new key's rope once
+                moved -= new * (heads - 1) * rope * ELEMENT_BYTES[ACT]
+            if chunked:
+                saved = ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.kv_out]
+                moved -= (held - new) * heads * width * saved
         work += Work({m.act: 2 * heads * width * _pairs(rows)}, moved)
         if dcp > 1 and (cached := held - new):
             # This rank's share of the cached entries read and copied out
@@ -848,29 +859,6 @@ def _mla_launches(m: Module, view: BatchView, tokens: int) -> int:
     launches += 2 + (1 + (values > 8192) if fp8 else joined)
     # A chunk's attention and merge, its quantization, its read of the cache.
     return launches + chunks * (2 + 2 * (fp8 and m.kv_out == ACT) + split)
-
-
-def _fp8_bytes(m: Module, new: int, held: int, chunks: int) -> float:
-    """The bytes an `mla_attention`'s fp8 prefill moves for `new` new tokens
-    over `held` context tokens, the new among them, as
-    `MLAAttention._flash_attn_prefill` runs FlyDSL's kernel: Q, K and V read
-    at `act`'s byte, O written in bf16. Each is quantized first, read in bf16
-    and written at a byte (`fused_qkv_per_tensor_quant`): Q; on the one-pass
-    path the K and V gathered of the whole context; else the new tokens' K
-    and V, K's rope read once a token (`k_rope`), and the cached tokens'
-    where the chunked path's gather writes them in bf16 (`kv_out`).
-    ponytail: a large tensor's quantization reads it once more for its amax
-    first; that read is left out of this lower bound."""
-    heads, _, _, rope, nope, v = m.dims[:6]
-    qk, cached = nope + rope, held - new
-    low, bf16 = ELEMENT_BYTES[m.act], ELEMENT_BYTES[ACT]
-    moved = new * heads * (qk * low + v * bf16) + held * heads * (qk + v) * low
-    if cached and not chunks:
-        kv = read = held * heads * (qk + v)
-    else:
-        kv = (new + (cached if m.kv_out == ACT else 0)) * heads * (qk + v)
-        read = kv - new * (heads - 1) * rope
-    return moved + (new * heads * qk + read) * bf16 + (new * heads * qk + kv) * low
 
 
 def _chunked(m: Module, rows, dcp: int) -> int:
@@ -945,14 +933,6 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
         moved = -spared * _size(ACT)
         chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
         launches = chunks * (4 if chunks > 1 else 2)  # fetch and cast, attend and merge
-        if chunks > 1:
-            # Each chunk's launch reads Q again and writes a state, its output and the
-            # log-sum; `merge_state` reads two states and writes one. The new tokens'
-            # own launch writes its log-sum too. A chunk's fetch from the cache and its
-            # cast are launches as well, an empty row's among them.
-            state = up[1] * _size(ACT) + _size("fp32")
-            each = (up[0] + rope) * _size(m.act) + 4 * state
-            moved += q * heads * (chunks * each + _size("fp32"))
         return _mla_attention(m, BatchView(rows)) + Work({}, moved, launches=launches)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     tiled = backend == "aiter" and m.upcast and not view.prefill

@@ -129,13 +129,17 @@ def test_a_step_is_one_roofline_per_module_summed_with_its_collective():
 
 
 @pytest.mark.parametrize("n", [8, 8192], ids=["launch-bound", "memory-bound"])
-def test_a_gemm_quantizing_its_input_adds_a_launch_and_three_bytes_a_value(n):
+def test_a_gemm_quantizing_its_input_adds_a_launch_and_reads_it_once_in_bf16(n):
     proj = Module("proj", "gemm", (512, 1024, 4), "fp8", act="fp8", quantized=(0, 0, 0))
     (term,) = StepRooflineBackend(MACHINE, [proj]).price(view((n, n, False))).terms
-    own = Work({}, 3 * n * 4 * 1024, launches=1)
 
-    kernel = gemm(n * 4, 512, 1024, "fp8", "fp8")
-    assert term.seconds == pytest.approx(_module(kernel + own))
+    # The weights at a byte, and the input and the output at two each: two bytes a value
+    # of the input less than its fp8 copy written and read back too.
+    moved = 512 * 1024 + n * 4 * (1024 + 512) * 2
+    kernel = Work({"fp8": 2 * n * 4 * 512 * 1024}, moved)
+    copied = gemm(n * 4, 512, 1024, "fp8", "fp8").bytes + 3 * n * 4 * 1024
+    assert copied - kernel.bytes == 2 * n * 4 * 1024
+    assert term.seconds == pytest.approx(_module(kernel + Work({}, 0, launches=1)))
 
 
 RMS, GEMMA = "RMSNorm", "GemmaRMSNorm"
