@@ -46,7 +46,9 @@ FUSED = "ATOM_LLAMA_ENABLE_AITER_TRITON_FUSED_RMSNORM_QUANT"
 INPUT = "ATOM_ENABLE_DS_INPUT_RMSNORM_QUANT_FUSION"
 QK = "ATOM_ENABLE_DS_QKNORM_QUANT_FUSION", "ATOM_ENABLE_DS_QKNORM_FUSION"
 REDUCED = "ATOM_ENABLE_ALLREDUCE_RMSNORM_FUSION"
-GEMMA = "ATOM_FUSED_NORM_PER_TOKEN_QUANT"  # off by default
+# Both off by default.
+GEMMA = "ATOM_FUSED_NORM_PER_TOKEN_QUANT"
+GATED = "ATOM_ENABLE_QK_NORM_ROPE_CACHE_QUANT_FUSION"
 FULL = {"layer_types": ["full_attention"] * 2}
 
 FOUR = "qkv_proj o_proj gate_up_proj down_proj"
@@ -106,6 +108,8 @@ def _launches(held, tmp_path, env, *run, arch="gfx950"):
         ),
         # A Gemma norm without one leaves the quantizing to a launch of its own.
         (NEXT, FULL, TOKEN, (), ["qkv_proj o_proj"] * 2),
+        # The gate's product quantizes the output projection's input in groups.
+        (NEXT, FULL, BLOCK, (), ["input_layernorm:fp8"] * 2),
         # The indexer reads the input norm's bf16 output as well.
         (V32, {}, TOKEN, (), [f"{FED} input_layernorm:fp8+bf16"] * 2),
     ],
@@ -123,13 +127,22 @@ def test_one_launch_quantizes_each_fp8_linears_input(
         "quantization_config": quant,
         **changes,
     }
-    env = {GEMMA: "1", **dict.fromkeys(off, "0")}
+    env = {GEMMA: "1", GATED: "1", **dict.fromkeys(off, "0")}
     assert _launches(held, tmp_path, env, "4") == dict(zip("01", layers))
 
 
 def test_minimax_m3s_norms_quantize_no_per_token_input_at_tp1(tmp_path):
     held = {**M3, "num_hidden_layers": 2, "quantization_config": TOKEN}
     assert _launches(held, tmp_path, {}, "1") == dict.fromkeys("01", FOUR)
+
+
+def test_minimax_m3s_sparse_attention_quantizes_its_output_over_an_fp4_cache(tmp_path):
+    sparse = {"use_sparse_attention": True, "sparse_attention_freq": [1, 1]}
+    sparse = {**M3["sparse_attention_config"], **sparse}
+    held = {**M3, "sparse_attention_config": sparse, "quantization_config": MXFP8}
+    run = "4", "--kv_cache_dtype", "nvfp4", "--block-size", "128"
+    found = _launches(held, tmp_path, {}, *run)
+    assert found == dict.fromkeys("01", "qkv_proj gate_up_proj")
 
 
 def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
