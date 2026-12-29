@@ -127,7 +127,7 @@ def test_a_prefills_token_graph_projects_its_pads_and_gathers_none(spec):
     assert _price([q], graph, spec)["roofline.gemm"] == pytest.approx(
         _module(gemm(8, 8, 4, "fp8", "fp8"), spec)
     )
-    linear = gemm(8, 22, 8, "fp8", "fp8")
+    linear = gemm(8, 22, 8, "fp8", "fp8") + Work({}, 8 * 8)
     for dims, gathered in (UP, 6), (UP[:4], 10):
         up = Module("up", "mla_up", dims, "fp8", act="fp8")
         moved = gemm(gathered, 22, 8, "fp8", "fp8").bytes
