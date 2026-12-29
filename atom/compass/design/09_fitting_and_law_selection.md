@@ -1215,12 +1215,12 @@ construction.
 *Revised (2026-12-29, #6482):* the feature is `slot(k)`, for ATOM, SGLang and vLLM alike. For
 the graph's rows, padding last at a context of 1, and `g = gcd(rows, k)`, it is `g` times the
 largest summed context over the rows `i ≡ r (mod g)` of a batch in scheduled order; `k = 1`
-is `Σ ctx`. It names no kernel, split rule, head count or CU count. It replaces `rowmod(k)`,
-that largest sum over `i ≡ r (mod k)` with no factor, which the code holds until `20`'s task
-K1. Where `k` divides the rung, one is `k` times the other within 0.007%, so a refit gives a
-coefficient `k` times smaller and the same price. No law under `scripts/compass/laws/` holds
-the column, so none moves and none is fitted again. A law file that names `rowmod` is refused
-as an unknown column, and is fitted again.
+is `Σ ctx`. It names no kernel, split rule, head count or CU count. It replaced `rowmod(k)`,
+that largest sum over `i ≡ r (mod k)` of the real rows alone, with no factor. Where `k`
+divides the rung, one is `k` times the other within 0.007%, so a refit gives a coefficient `k`
+times smaller and the same price. No law under `scripts/compass/laws/` holds the column, so
+none moves and none is fitted again. A law file that names `rowmod` is refused as an unknown
+column, and is fitted again.
 
 ATOM keeps the rule below for `k`. The other engines take theirs by held-out p90 (`20`),
 since one vector serves all their row counts and this rule picks none there. A rung adopts one

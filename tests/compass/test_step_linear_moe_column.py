@@ -367,7 +367,7 @@ def test_the_fallback_rule_picks_in_sample_only_where_no_record_is_held_out(cell
 
 
 def test_a_routed_rung_fits_each_fold_of_the_form_it_adopts_once(cells, monkeypatch):
-    """Both records hold enough steps at the rung for `rowmod` to hold each
+    """Both records hold enough steps at the rung for `slot` to hold each
     out without its column: it takes the experts column's folds the column
     was chosen on, and the law is the one it writes fitting them again."""
     from compass.pricing.step import step_linear_fit
@@ -383,9 +383,9 @@ def test_a_routed_rung_fits_each_fold_of_the_form_it_adopts_once(cells, monkeypa
     law = _routed(full + sparse)[0]
     assert law["decode"][str(RUNG)]["fit"]["moe_column"]["adopted"] == "moe_experts"
     assert fitted.count(tuple(EXPERTS)) == 1
-    rowmod, fitted[:] = step_linear_fit._rowmod, []
+    slot, fitted[:] = step_linear_fit._slot, []
     monkeypatch.setattr(
-        step_linear_fit, "_rowmod", lambda *a, **k: rowmod(*a[:-1], None, **k)
+        step_linear_fit, "_slot", lambda *a, **k: slot(*a[:-1], None, **k)
     )
     assert json.dumps(_routed(full + sparse)[0]) == json.dumps(law)
     assert fitted.count(tuple(EXPERTS)) == 2

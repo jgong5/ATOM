@@ -130,19 +130,18 @@ def test_atoms_binders_place_each_module_in_its_kernel(
 
 
 @pytest.mark.parametrize(
-    "walk, down, norm, every",
+    "walk, norm, every",
     [
-        ({}, set(), set(), set()),
-        ({"fused": False}, set(), set(), {"o_proj", "down_proj"}),
+        ({}, set(), set()),
+        ({"fused": False}, set(), {"o_proj", "down_proj"}),
         (
             {"skip": SKIP.replace("*routed_expert_*", "")},
-            {"routed_expert_down_proj"},
             {"routed_expert_norm"},
             set(),
         ),
     ],
 )
-def test_a_kernel_ahead_quantizes_every_input_but_these(walk, down, norm, every):
+def test_a_kernel_ahead_quantizes_every_input_but_these(walk, norm, every):
     own, wrote = collections.defaultdict(set), collections.defaultdict(set)
     for m in _walks(**walk)["folded"]:
         name = m.name.rpartition(".")[2]
@@ -150,8 +149,9 @@ def test_a_kernel_ahead_quantizes_every_input_but_these(walk, down, norm, every)
             own[m.layer].add(name)
         elif m.kind == "norm" and m.dims[1:] == m.dims[:1]:
             wrote[m.layer].add(name)
-    # The shared experts and the routed ones read the MoE layers' bf16 rows.
-    moe, kda = {"gate_up_proj"} | down | every, {"f_b_proj"} | every
+    # The shared experts and the routed ones, fp4 or fp8, read the MoE layers' bf16 rows.
+    moe = {"gate_up_proj", "routed_expert_down_proj"} | every
+    kda = {"f_b_proj"} | every
     norms = {"input_layernorm"} | norm
     # The MLA gate, unlike the KDA norm, quantizes per block for its `o_proj`.
     mla = moe - {"o_proj"}

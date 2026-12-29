@@ -31,7 +31,7 @@ decode or host label, so its record fits only prefill.
 provenance's `run`, and each returns its laws and a report. `fit`'s report
 holds the runs it was fitted on, each vector's fit figures and hull, and, once
 `mark_held_out` has run, the held-out errors per run; its `seed` fixes the
-`rowmod` shuffles, so the same samples and arguments give the same bytes.
+`slot` shuffles, so the same samples and arguments give the same bytes.
 
 The law states the records' `engine_config`, read from the `.engine.json`
 beside each (`engine_config`) or from `--engine FILE` in their place, a record's
@@ -69,7 +69,7 @@ each step's price picks, a step line-searched until it lowers the squared
 relative error, until no step changes rank, the step's ranks tie or the passes
 reach `FIT_PASSES`, reweighted until no price moves; MAD drops rerun it, short of that limit. The vector's solve, warm steps and hull read each step's row at the
 rank it prices the step as (`priced_rank`); so does each form a decode rung
-chooses among, MoE column and `rowmod` (below), and each held-out fold
+chooses among, MoE column and `slot` (below), and each held-out fold
 that chooses, which prices a step as the max over its ranks. Each
 vector reports, under `fit.all_rows`, the centre and scaled MAD of the fit on
 every rank's row, each step priced as its max over ranks, and under
@@ -322,13 +322,13 @@ the base columns over rungs, refuses `row_padding` and `peer_tokens`. A vector c
 under `fit.vif`, each one's variance inflation factor over the rows it was
 fitted on (`_vif`), how far the other columns already hold it.
 
-Outside `shared`, a decode rung may adopt a `rowmod(k)` column (`StepLinearLaw`),
-read from its rows in scheduled order, by the rule `_rowmod` states; the
-vector then names `k` and records, under `fit.rowmod`, the MAD without the
+Outside `shared`, a decode rung may adopt a `slot(k)` column (`StepLinearLaw`),
+read from its rows in scheduled order, by the rule `_slot` states; the
+vector then names `k` and records, under `fit.slot`, the MAD without the
 column, the mean MAD with each step's rows shuffled, and per held-out record
-the p50 error without and with it. `rowmod_vif` (`ROWMOD_VIF_ENV`) also gates
+the p50 error without and with it. `slot_vif` (`SLOT_VIF_ENV`) also gates
 each `k` on the column's variance inflation factor over the steps its fit
-keeps, at most `ROWMOD_VIF`; the vector then states under `fit.rowmod_vif`
+keeps, at most `SLOT_VIF`; the vector then states under `fit.slot_vif`
 the factor at each `k` read, adopted or not.
 
 With two or more runs it also prints, per form, the error on each run of a
@@ -417,6 +417,7 @@ from compass.pricing.step.step_linear import (
     eager_dummy,
     gather_column,
     graph_columns,
+    graph_contexts,
     hull_axes,
     kda_columns,
     key_parts,
@@ -428,9 +429,9 @@ from compass.pricing.step.step_linear import (
     peer_share,
     peer_tokens,
     row_padding,
-    rowmod,
     rung_key,
     serial_passes,
+    slot,
     token_bucket,
     token_padding,
 )
@@ -468,13 +469,13 @@ WARM_FACTOR = 5.0
 #: whose pause is less than `WARM_FACTOR` times its price.
 PAUSE_S = 3.0
 TOKEN_BANDS = (512, 2048, 8192)
-#: Steps at its rung a record needs before a `rowmod` choice holds it out.
-ROWMOD_CELL_STEPS = 100
-#: The fraction of a rung's scaled MAD a `rowmod` column must cut: a smaller cut is
+#: Steps at its rung a record needs before a `slot` choice holds it out.
+SLOT_CELL_STEPS = 100
+#: The fraction of a rung's scaled MAD a `slot` column must cut: a smaller cut is
 #: within the sampling error of a MAD over a few hundred steps.
-ROWMOD_GAIN = 0.1
-#: Seeded shuffles of each step's rows whose mean MAD the `rowmod` column must not beat.
-ROWMOD_SHUFFLES = 8
+SLOT_GAIN = 0.1
+#: Seeded shuffles of each step's rows whose mean MAD the `slot` column must not beat.
+SLOT_SHUFFLES = 8
 #: The MoE-token bands, quantiles of a decode rung's real MoE tokens, a record
 #: held out of the rung is graded on, a p50 each, when the rung picks its MoE
 #: column (`_moe_column`).
@@ -690,16 +691,16 @@ MOE_BOTH = "moe_tokens+moe_experts"
 #: acceptance bound (`calib.deploy`'s default). Past it, at a rung whose steps
 #: all reach nearly every expert, `moe_experts` is the intercept again.
 MOE_BOTH_VIF = 10.0
-#: Whether a decode rung's `rowmod` choice (`_rowmod`) is also gated on the
-#: column's variance inflation factor, `ROWMOD_VIF`: ``1`` on.
-ROWMOD_VIF_ENV = "COMPASS_FIT_ROWMOD_VIF"
-#: The largest variance inflation factor `rowmod` may take over the steps its
-#: fit keeps for a rung to adopt it under `ROWMOD_VIF_ENV`, `MOE_BOTH`'s bound.
+#: Whether a decode rung's `slot` choice (`_slot`) is also gated on the
+#: column's variance inflation factor, `SLOT_VIF`: ``1`` on.
+SLOT_VIF_ENV = "COMPASS_FIT_SLOT_VIF"
+#: The largest variance inflation factor `slot` may take over the steps its
+#: fit keeps for a rung to adopt it under `SLOT_VIF_ENV`, `MOE_BOTH`'s bound.
 #: Past it the other columns already hold the column, and the MAD it cuts is
 #: theirs to cut (#752 cell A v2, its calibration record and addendum fitted
-#: together: rung 32 adopted `rowmod(16)` at VIF 57, `graph_padding` then 49,
+#: together: rung 32 adopted `slot(16)` at VIF 57, `graph_padding` then 49,
 #: for a 24% MAD cut that moved neither record's held-out p50 by 0.05 points).
-ROWMOD_VIF = MOE_BOTH_VIF
+SLOT_VIF = MOE_BOTH_VIF
 #: How a decode rung of several records holds them out to pick its MoE column
 #: (`_moe_column`), one of `MOE_FOLDS`, the first when unset: each record
 #: whole, or each record's group compositions, graded only on the steps the
@@ -1107,7 +1108,7 @@ def env_options(environ=None) -> dict:
     ``pad``), `MOE_IMBALANCE_ENV` and `UNEVEN_ROWS_ENV` at ``1`` (the last two
     with `MOE_MIN_SPREAD_ENV`'s share), `GRAPH_TOKENS_ENV` and
     `GRAPH_QUERY_CACHED_ENV` at ``1``, `PREFILL_EAGER_ENV` at ``1``, the
-    `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `ROWMOD_VIF_ENV` at ``1``, the
+    `MOE_SELECT_ENV` rule, `MOE_BOTH_ENV` and `SLOT_VIF_ENV` at ``1``, the
     `MOE_FOLDS_ENV` cells, the `PEER_TOKENS_ENV` and
     `DRAFT_PEER_TOKENS_ENV` rungs, the `SHORT_PROPOSE_ENV` token count,
     `DECODE_SHARED_CONTEXT_ENV`, `DECODE_ROWS_ENV`, `PROPOSE_TOKENS_ENV` and
@@ -1179,8 +1180,10 @@ def env_options(environ=None) -> dict:
         out["moe_select"] = select
     if _switch(env, MOE_BOTH_ENV):
         out["moe_both"] = True
-    if _switch(env, ROWMOD_VIF_ENV):
-        out["rowmod_vif"] = True
+    if env.get("COMPASS_FIT_ROWMOD_VIF"):
+        raise ValueError(f"COMPASS_FIT_ROWMOD_VIF is not read; set {SLOT_VIF_ENV}")
+    if _switch(env, SLOT_VIF_ENV):
+        out["slot_vif"] = True
     if folds := env.get(MOE_FOLDS_ENV):
         if folds not in MOE_FOLDS:
             raise ValueError(f"{MOE_FOLDS_ENV}={folds} is not one of {MOE_FOLDS}")
@@ -1262,7 +1265,7 @@ def _kept_vif(solved, vector: dict, routing, columns) -> dict:
     """`_vif` of `columns` over the steps `solved`, `vector`'s `_fit_vector`,
     keeps, each its rows as `_counts` counts them."""
     points = [
-        _counts(vector, routing, r[2], *r[5:])
+        _counts(vector, routing, *r[1:3], *r[5:])
         for r, keep in zip(solved["rows"], solved["keep"])
         if keep
     ]
@@ -3277,7 +3280,7 @@ def _fit_vector(steps, vector: dict, routing) -> dict:
     return _fit_steps(
         steps,
         list(vector["coefficients"]),
-        lambda r: _counts(vector, routing, r[2], *r[5:]),
+        lambda r: _counts(vector, routing, *r[1:3], *r[5:]),
     )
 
 
@@ -3319,7 +3322,7 @@ def _max_affine_errors(steps, vector: dict, routing, cell=None) -> dict:
             error = np.array(
                 [
                     max(
-                        np.dot(coef, _counts(vector, routing, r[2], *r[5:]))
+                        np.dot(coef, _counts(vector, routing, *r[1:3], *r[5:]))
                         for r in steps[i]
                     )
                     / steps[i][0][3]
@@ -3486,7 +3489,7 @@ def _moe_column(
     of the calibration record's 475 steps inside the addendum's box, 53 inside
     its hull; graded on the 299, the addendum's fit with `moe_tokens` priced
     them 73% high). Its folds are no record's, and none is returned for
-    `_rowmod`. A rung of one record is held out by composition, uncovered
+    `_slot`. A rung of one record is held out by composition, uncovered
     steps graded too, either way: how a column carries a step across
     compositions is what that hold-out tests.
 
@@ -3609,40 +3612,40 @@ def _moe_column(
     return vector, figures, held[adopted or "none"] if by == "record" else None
 
 
-def _rowmod(
+def _slot(
     steps, rung: int, vector: dict, base: dict, seed: int, routing, folds, vifs=None
 ):
-    """The `rowmod(k)` column decode rung `rung` adopts, or None.
+    """The `slot(k)` column decode rung `rung` adopts, or None.
 
     `steps` are the rung's steps, each its ranks' `fit` rows, `vector` the
     rung's form without the column, `base` its `_fit_vector` and `folds` its
     `_max_affine_folds`, fitted here when None.
     `k` runs over the powers of two up to the rung. A `k` qualifies when its
-    fit cuts `base`'s scaled MAD by `ROWMOD_GAIN`, the mean MAD of the same
-    fit over `ROWMOD_SHUFFLES` shuffles of each rank's rows, by `seed`, does
+    fit cuts `base`'s scaled MAD by `SLOT_GAIN`, the mean MAD of the same
+    fit over `SLOT_SHUFFLES` shuffles of each rank's rows, by `seed`, does
     not, and no record (a cell) priced by a fit on the others
     (`_max_affine_folds`) has a p50 error further from zero than without the
     column. Every cell
-    needs `ROWMOD_CELL_STEPS` steps at the rung, and a rung needs two cells.
+    needs `SLOT_CELL_STEPS` steps at the rung, and a rung needs two cells.
     The qualifying `k` of smallest MAD is adopted: returned with its fit and
-    the evidence the law records. Given `vifs`, a dict (`ROWMOD_VIF_ENV`), a
+    the evidence the law records. Given `vifs`, a dict (`SLOT_VIF_ENV`), a
     `k` whose fit cuts the MAD qualifies only where the column's variance
     inflation factor over the steps that fit keeps (`_kept_vif`) is
-    `ROWMOD_VIF` or less, a column the other columns hold being no evidence
+    `SLOT_VIF` or less, a column the other columns hold being no evidence
     of order; the factor is stated in `vifs` under `k`, adopted or not.
     """
     cell = np.array([s[0][0] for s in steps])
     cells = sorted(set(cell.tolist()))
-    if len(cells) < 2 or min((cell == c).sum() for c in cells) < ROWMOD_CELL_STEPS:
+    if len(cells) < 2 or min((cell == c).sum() for c in cells) < SLOT_CELL_STEPS:
         return None
 
     def wide(k):
-        return {"coefficients": [*vector["coefficients"], "rowmod"], "rowmod": k}
+        return {"coefficients": [*vector["coefficients"], "slot"], "slot": k}
 
     def shuffled_mad(k):
         # The same shuffles at every `k`.
         rng, mads = np.random.default_rng(seed), []
-        for _ in range(ROWMOD_SHUFFLES):
+        for _ in range(SLOT_SHUFFLES):
             moved = [
                 [(*r[:5], rng.permutation(r[5]), *r[6:]) for r in s] for s in steps
             ]
@@ -3655,14 +3658,14 @@ def _rowmod(
     if folds is None:
         folds = _max_affine_folds(steps, vector, routing)
     without, best, k = p50(folds), None, 2
-    target = (1.0 - ROWMOD_GAIN) * base["mad"]
+    target = (1.0 - SLOT_GAIN) * base["mad"]
     while k <= rung:
         solved = _fit_vector(steps, wide(k), routing)
         cuts = solved["mad"] < min(target, best[1]["mad"] if best else target)
         if cuts and vifs is not None:
-            vif = _kept_vif(solved, wide(k), routing, ["rowmod"])
-            vifs[str(k)] = vif.get("rowmod", math.inf)
-            cuts = vifs[str(k)] <= ROWMOD_VIF
+            vif = _kept_vif(solved, wide(k), routing, ["slot"])
+            vifs[str(k)] = vif.get("slot", math.inf)
+            cuts = vifs[str(k)] <= SLOT_VIF
         if cuts:
             shuffled = shuffled_mad(k)
             held = p50(_max_affine_folds(steps, wide(k), routing))
@@ -4067,8 +4070,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     buckets, under which the prefill vector adds `padding`, `cold`, under
     which above `dp` 1 it adds `cold_peer_rows` (`_cold`), and `kda`, under
     which it adds `KDA`'s columns and states `kda_chunk` (`_kda`); `seed` fixes the
-    `rowmod` shuffles, and `rowmod_vif` gates each `rowmod` choice on the
-    column's variance inflation factor (`_rowmod`), and `moe_folds`, one of
+    `slot` shuffles, and `slot_vif` gates each `slot` choice on the
+    column's variance inflation factor (`_slot`), and `moe_folds`, one of
     `MOE_FOLDS`, sets how each decode rung of several records, the draft
     law's too, holds them out to pick its MoE column (`_moe_column`); `draft`, or a sample with
     a draft label, adds `seqs` and `out` to the prefill vector. `peer_share`,
@@ -4112,7 +4115,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     cols = _columns(options, draft)
     select = (not draft and (options or {}).get("moe_select")) or MOE_SELECTS[0]
     both = not draft and bool((options or {}).get("moe_both"))
-    gated = bool((options or {}).get("rowmod_vif"))
+    gated = bool((options or {}).get("slot_vif"))
     shared_context = not draft and bool((options or {}).get("decode_shared_context"))
     if shared_context and (form == "shared" or decode_shared):
         raise ValueError("the shared form already shares the decode context slope")
@@ -4307,8 +4310,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 drops=form != MIXED_FORM,
                 given=given,
             )
-        rowmod_k = figures = folds = None
-        rowmod_vif = {} if gated else None
+        slot_k = figures = folds = None
+        slot_vif = {} if gated else None
         if key and _key_rung(key) is not None:
             vector = {"coefficients": names}
             if routing:
@@ -4320,7 +4323,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             if _peer_rung(steps, _key_rung(key), vector, routing, peers):
                 vector = {"coefficients": [*vector["coefficients"], "peer_tokens"]}
                 solved, folds = _fit_vector(steps, vector, routing), None
-            chosen = _rowmod(
+            chosen = _slot(
                 steps,
                 _key_rung(key),
                 vector,
@@ -4328,11 +4331,11 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 seed,
                 routing,
                 folds,
-                vifs=rowmod_vif,
+                vifs=slot_vif,
             )
             if chosen:
-                rowmod_k, solved, evidence = chosen
-            names = [*vector["coefficients"], *["rowmod"] * bool(rowmod_k)]
+                slot_k, solved, evidence = chosen
+            names = [*vector["coefficients"], *["slot"] * bool(slot_k)]
         members = solved["rows"]
         slow = ~solved["keep"] & (solved["residual"] < 0)
         # A residual r = (price - label) / price, so price = label / (1 - r).
@@ -4365,8 +4368,8 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
             features = names if key else (*DECODE, *own)
             coefficients = dict(zip(features, map(float, coef)))
             priced = {"coefficients": coefficients}
-            if rowmod_k:
-                priced["rowmod"] = rowmod_k
+            if slot_k:
+                priced["slot"] = slot_k
             kept = mine & solved["keep"]
             try:
                 if kept.sum() <= len(features):
@@ -4374,7 +4377,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                         f"{int(kept.sum())} steps for {len(features)} coefficients"
                     )
                 points = [
-                    _counts(priced, routing, r[2], *r[5:])
+                    _counts(priced, routing, *r[1:3], *r[5:])
                     for r, keep in zip(members, kept)
                     if keep
                 ]
@@ -4412,11 +4415,11 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
                 carried += names[1:-given]
             if carried:
                 vector["fit"]["vif"] = _vif(points, list(features), carried)
-            if rowmod_k:
-                vector["rowmod"] = rowmod_k
-                vector["fit"]["rowmod"] = evidence
-            if rowmod_vif:
-                vector["fit"]["rowmod_vif"] = rowmod_vif
+            if slot_k:
+                vector["slot"] = slot_k
+                vector["fit"]["slot"] = evidence
+            if slot_vif:
+                vector["fit"]["slot_vif"] = slot_vif
             if k == "prefill":
                 if blend is not None:
                     vector["fit"]["phase_max"] = blend
@@ -4883,7 +4886,9 @@ def _held_out(samples, options, seed, whole=None, draft: bool = False, folds=Non
                     error = max(price) / seconds - 1.0
             elif vector is not None:
                 c = list(vector["coefficients"].values())
-                price = [float(np.dot(c, _counts(vector, routing, *m))) for m in mine]
+                price = [
+                    float(np.dot(c, _counts(vector, routing, key, *m))) for m in mine
+                ]
                 error = max(price) / seconds - 1.0
             top = mine[priced_rank({j: (p, mine[j][0]) for j, p in enumerate(price)})]
             band = _band(key, top[0])
@@ -4923,9 +4928,11 @@ def _rung_column(feature: str, row, routing) -> float:
     return moe_column(feature, row[6], routing, row[7])
 
 
-def _counts(vector: dict, routing, counts, context, tokens, dummies, peers=0) -> tuple:
-    """A step's `counts` with the MoE column, `peer_tokens` and `rowmod`
-    count `vector` adds, over its rows' `context`, its real MoE `tokens`,
+def _counts(
+    vector: dict, routing, key, counts, context, tokens, dummies, peers=0
+) -> tuple:
+    """A step's `counts` with the MoE column, `peer_tokens` and `slot`
+    count `vector`, at `key`, adds, over its rows' `context`, its real MoE `tokens`,
     `dummies` of them its group's dummy forwards', under `routing`, and its
     `peers`, its `peer_tokens`."""
     moe = [f for f in MOE_COLUMNS if f in vector["coefficients"]]
@@ -4934,7 +4941,9 @@ def _counts(vector: dict, routing, counts, context, tokens, dummies, peers=0) ->
         if peers is None:
             raise ValueError("a step stating no group tokens has no peer_tokens")
         counts += (peers,)
-    return counts + ((rowmod(context, vector["rowmod"]),) if "rowmod" in vector else ())
+    if "slot" not in vector:
+        return counts
+    return (*counts, slot(graph_contexts(context, _key_rung(key)), vector["slot"]))
 
 
 def held_out(samples, options=None, seed: int = 0) -> dict:
@@ -5030,7 +5039,7 @@ def fill_rungs(law: dict, ladder) -> dict:
     A line through the two nearest rungs on one side multiplies their
     slopes' noise by the distance (#3796: rung 64 from rungs 24 and 32 priced
     the steps it filled +56%), and a copy is off by the rungs' own spread only.
-    Two vectors under different `rowmod` moduli combine to no vector: the
+    Two vectors under different `slot` moduli combine to no vector: the
     nearer one's is taken, ties to the wider. The law names the rungs filled
     under `filled`, each to its rule, and under `FILLED_RUNGS` by law
     (`filled_rungs`).
@@ -5070,7 +5079,7 @@ def fill_rungs(law: dict, ladder) -> dict:
                 pair = ((below[-1:] or above[:1])[0],) * 2
             a, b = (decode[pool[r]] for r in pair)
             w = 0.0 if pair[0] == pair[1] else (rung - pair[0]) / (pair[1] - pair[0])
-            if a.get("rowmod") != b.get("rowmod"):
+            if a.get("slot") != b.get("slot"):
                 near = min(pair, key=lambda r: (abs(r - rung), -r))
                 a = b = decode[pool[near]]
                 pair, w = (near, near), 0.0
@@ -5102,8 +5111,8 @@ def fill_rungs(law: dict, ladder) -> dict:
                 "declared": rule,
                 "filled": {"from": list(pair), "weight": w},
             }
-            if a.get("rowmod"):
-                vector["rowmod"] = a["rowmod"]
+            if a.get("slot"):
+                vector["slot"] = a["slot"]
             decode[key] = vector
             filled[("draft " if part else "") + key] = rule
     if filled:
@@ -5192,7 +5201,7 @@ def mark_held_out(
         mine = [r for r in rows if r[1] == key]
         if not mine:
             continue
-        points = [_counts(vector, routing, *r[3]) for r in mine]
+        points = [_counts(vector, routing, key, *r[3]) for r in mine]
         names = tuple(vector["coefficients"])
         axes = list(hull_axes(names))
         try:

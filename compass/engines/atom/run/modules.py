@@ -157,7 +157,8 @@ the formats ATOM's config states; its attention under a KV cache other than
 bf16, fp8 or fp4 is unclassified:
 
 - a linear with native group-32 weights (`native_a8_group_rows`): its
-  product quantizes its input to fp8, so it reads fp8 activations.
+  product quantizes its input to fp8, so it reads fp8 activations, or bf16
+  ones where ATOM dequantizes its weight at load (`runs_bf16`).
 - `Block`: two hyper-connection mixes, as V4's; its two norms run inside
   them.
 - `Attention`: its Q and KV norms in one launch, Q in fp8; the rotation of both,
@@ -602,8 +603,9 @@ MUSE = "atom.models.muse_spark."
 #: `top_k` copies (`MuseSparkMoE.forward`), and its fp32 router.
 MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 
-#: What may quantize an fp8 linear's input ahead, by name: a norm beside it or up to two
-#: modules above, or "", then other switches there, a child's dotted, "a b" both on.
+#: What may quantize an fp8 or fp4 linear's input ahead, by name, the format first where
+#: another differs: a norm beside it or up to two modules above, or "", then other
+#: switches there, a child's dotted, "a b" both on.
 FEEDS = {
     "fused_qkv_a_proj": ("input_layernorm", "fuse_input_norm_quant"),
     "qkv_proj": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
@@ -620,6 +622,7 @@ FEEDS = {
     "wo_b": ("", "_fuse_woa_quant"),
     "w2": ("", "use_fused_clamp_act_mul", "w2_takes_silu_and_mul_mxfp8"),
     "down_proj": ("", "fuse_swiglu_mxfp8", "_fuse_act_quant act_fn.fused_quant"),
+    "fp4 down_proj": ("", "fused_act_quant"),
     "o_proj": (
         "",
         "use_fused_sigmoid_mul_quant",
@@ -629,6 +632,19 @@ FEEDS = {
         "mla_attn.impl._dcp_fused_quant_dtype",
     ),
     "out_proj": ("norm",),
+}
+
+#: The kernel, no norm's, that quantizes for such a linear: its kind, and what its name
+#: adds to that of a module above the linear.
+KERNELS = {
+    "qkv_proj": (("hc_mix", ".attn_hyper_connection.mix"),),
+    "in_proj_qkvz": (("hc_mix", ".attn_hyper_connection.mix"),),
+    "wqkv_a": (("mhc", "_hc"),),
+    "wo_b": (("gemm", ".wo_a"),),
+    "gate_up_proj": (("mhc", ""),),
+    "w2": (("act", ""),),
+    "down_proj": (("act", ".act_fn"), ("act", "")),
+    "o_proj": (("mla_attention", ".mla_attn"), ("block_sparse_attention", ".attn")),
 }
 
 
@@ -762,17 +778,20 @@ def _on(module, *switches) -> bool:
 
 
 def _feed(tree, found: list[Module], root: str = "") -> None:
-    """Settles which launch quantizes each fp8 linear's input, and a norm's fp8 output."""
+    """Settles which launch quantizes each fp8 or fp4 linear's input, and what the kernel
+    that does it ahead saves by writing that format."""
     mods = dict(tree.named_modules(prefix=root, remove_duplicate=False))
     norms = {m.name: i for i, m in enumerate(found) if m.kind == "norm"}
+    kernels = {(m.kind, m.name): i for i, m in enumerate(found)}
     for i, m in enumerate(found):
-        if m.kind != "gemm" or m.act != "fp8" or not m.name.startswith(root):
+        low = m.kind == "gemm" and m.act in ("fp8", "fp4")
+        if not low or not m.name.startswith(root):
             continue
         linear, leaf = mods.get(m.name), m.name.rpartition(".")[2]
         paths = [m.name.rsplit(".", n)[0] for n in (1, 2, 3)]
         holds, layer, _ = above = [mods.get(path) for path in paths]
         tp1 = next((a for a in above if getattr(a, "tp1", False)), None)
-        norm, *switches = FEEDS.get(leaf, ("",))
+        norm, *switches = FEEDS.get(f"{m.act} {leaf}") or FEEDS.get(leaf, ("",))
         where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
         n, quant = mods.get(where), getattr(linear, "quant_type", None)
         per_token = getattr(quant, "name", None) == "per_Token"
@@ -793,18 +812,32 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             mxfp8 = layer.input_ar_mxfp8 if first else layer.post_attention_ar_mxfp8
             apart = per_token and (_tp_width() == 1 or first and layer.input_reduced)
             fed = (per_token or mxfp8) and not apart and _m3_reduces(n, where, layer)
-        if not fed and not _on(linear, "runs_bf16"):
+        if not fed:
             found[i] = dataclasses.replace(m, quantized=(0, 0, 0))
-        elif fed and (some := _fed_on(holds, layer, m.name, found)):
-            found[i] = dataclasses.replace(m, **some)
-        elif fed and where in norms:
+            continue
+        size, some = ELEMENT_BYTES[m.act], _fed_on(holds, layer, m.name, found)
+        found[i] = dataclasses.replace(m, **some)
+        named = KERNELS.get(leaf, ())
+        names = ((kind, path + name) for path in paths for kind, name in named)
+        if not some and where in norms:
             at, holder = norms[where], mods[where.rpartition(".")[0]]
             both = _on(holder, "fuse_input_norm_quant", "emit_bf16_for_indexer")
             both |= found[at].fused and _on(mods[where], "fused_quant_emit_bf16")
             both |= _on(mods[where], "write_bf16")
             both |= leaf == "gate_up_proj" and _on(tp1, "is_moe_layer")
             w = found[at].dims[0]
-            found[at] = dataclasses.replace(found[at], dims=(w, -w if both else w))
+            if m.act == "fp8":
+                found[at] = dataclasses.replace(found[at], dims=(w, -w if both else w))
+                continue
+        elif ahead := next((n for n in names if n in kernels), None):
+            at, w = kernels[ahead], m.dims[1]
+            # A hyper-connection writes its bf16 output as well.
+            both = found[at].kind in ("mhc", "hc_mix")
+        else:
+            continue
+        some = {"quantized": (inf,) * 3, **some}
+        some["saves"] = w * (0 if both else 2) - w * size
+        found[at] = dataclasses.replace(found[at], **some)
 
 
 def _fed_on(holds, layer, name: str, found: list[Module]) -> dict:
@@ -823,8 +856,10 @@ def _fed_on(holds, layer, name: str, found: list[Module]) -> dict:
     if leaf == "o_proj" and _on(holds, "mla_attn.impl._dcp_fused_quant_dtype"):
         # The merge of the partials, which a dense and a "kv" prefill run none of.
         mla = next((m for m in found if m.name == f"{path}.mla_attn"), Module("", ""))
-        sparse = mla.sparse if holds.mla_attn.impl.dcp_prefill_merge_bf16_ok else ()
-        return {"quantized": (inf, 0, 0), "mailbox": mla.mailbox, "sparse": sparse}
+        # An fp32 merge of a prefill's quantizes none.
+        least = 0 if holds.mla_attn.impl.dcp_prefill_merge_bf16_ok else inf
+        some = {"mailbox": mla.mailbox, "sparse": mla.sparse}
+        return {"quantized": (inf, 0, 0, 0, least, least), **some}
     return {}
 
 
@@ -1628,7 +1663,7 @@ def _classify(module, name, parent):
         # A quantized linear quantizes its input to its weight's format.
         act = "bf16" if quant == "No" else fmt
         if getattr(module, "native_a8_group_rows", None) is not None:
-            act = "fp8"
+            act = "bf16" if module.runs_bf16 else "fp8"  # its weight dequantized
         if getattr(parent, "_wo_a_mxscale", False) and module is parent.wo_a:
             # V4 quantizes the input to the weight's fp8 for its batched GEMM.
             act = FORMATS.get(parent._wo_a_fp8_dtype)

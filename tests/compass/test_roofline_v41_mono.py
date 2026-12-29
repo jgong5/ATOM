@@ -154,7 +154,7 @@ def _seconds(walked, step) -> dict:
 
 def test_only_a_launch_of_its_own_quantizes_a_modules_input():
     walked, step = _walks("tp8")[0], _decode(48)
-    inside = [m for m in walked if m.quantized and _at(m, 48)]
+    inside = [m for m in walked if m.quantized and not m.saves and _at(m, 48)]
     alone = [m for m in walked if m.quantized and not (_at(m, 48) or m.draft)]
     assert {m.name.rpartition(".")[2] for m in inside} == {"gate_up_proj"}
     assert {m.name for m in alone} == {f"layers.{n}.engram.wkv" for n in (1, 14)}
