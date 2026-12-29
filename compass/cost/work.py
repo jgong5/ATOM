@@ -1125,7 +1125,8 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     A decode step absorbs it into two fp8 batched GEMMs, one weight a head:
     each query's no-rope part into the latent width, and the attention's
     latent output out to the value width. A prefill step with no cached
-    tokens runs the linear, at its formats, over its rows. One with cached
+    tokens runs the linear, at its formats, over its rows, which come in bf16
+    from the KV norm: a quantized linear casts them itself. One with cached
     tokens gathers rows out of the cache into one product, the latent read
     at the cache's format `kv`, the product at the wider of that and the
     weight's, bf16 for an fp4 weight: every request's whole context, or past
@@ -1160,6 +1161,8 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     linear = new if not cached or chunked else 0
     if linear:
         work += gemm(linear, width, latent, m.act, m.fmt)
+        unread = linear * latent * (ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.act])
+        work += Work({}, unread, launches=int(m.act != ACT))
     if gathered := cached + new - linear:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
         out = m.kv_out if chunked else ACT

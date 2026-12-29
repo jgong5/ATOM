@@ -145,10 +145,10 @@ def test_an_fp4_up_projection_gathers_at_the_cache_and_chunk_atom_states(tmp_pat
 
 #: 16 heads at TP8, no-rope and value widths of 128, from the 512 latent: an
 #: fp4 weight of 4096 by 512 at half a byte, over an fp8 cache. Each row it
-#: gathers reads its latent at a byte, each the linear runs on at half one,
-#: and each writes 4096 bf16 outputs.
+#: gathers reads its latent at a byte, each the linear runs on in bf16, and
+#: each writes 4096 bf16 outputs.
 UP = Module("up", "mla_up", (16, 128, 128, 512), "fp4", act="fp4", kv="fp8")
-WEIGHT, GATHERED, LINEAR = 4096 * 512 // 2, 512 + 4096 * 2, 512 // 2 + 4096 * 2
+WEIGHT, GATHERED, LINEAR = 4096 * 512 // 2, 512 + 4096 * 2, 512 * 2 + 4096 * 2
 
 
 @BOUND

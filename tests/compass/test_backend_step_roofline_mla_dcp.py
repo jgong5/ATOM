@@ -90,8 +90,9 @@ def test_a_dcp_prefill_gathers_the_cached_entries_over_the_group_by_hand(spec):
     # the group, an entry 12 bytes.
     gather = Work({}, 3 * 12) + allgather(2, 6 * 12)
     # Under DCP the chunked path even below the chunk: the 4 new rows run the
-    # linear, the 6 cached ones the gathered product.
-    linear = gemm(4, 22, 8, "fp8", "fp8")
+    # linear, their latent of 8 read in bf16, the 6 cached ones the gathered
+    # product.
+    linear = gemm(4, 22, 8, "fp8", "fp8") + Work({}, 4 * 8)
     gathered = Work({"fp8": 2 * 6 * 22 * 8}, gemm(6, 22, 8, "fp8", "fp8").bytes)
     by_name = _price([attn, up], view(*PREFILL), spec)
 
@@ -284,7 +285,7 @@ def test_an_fp8_prefill_reads_what_reaches_its_module_once_by_hand(spec, path):
     moved = gemm(gathered, 22, 8, "fp8", "fp8", wrote).bytes
     product = Work({"fp8": 2 * gathered * 22 * 8}, moved)
     if linear:
-        product += gemm(linear, 22, 8, "fp8", "fp8")
+        product += gemm(linear, 22, 8, "fp8", "fp8") + Work({}, linear * 8)
     by_name = _price([attn, up], view(*PREFILL), spec)
 
     assert by_name["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))

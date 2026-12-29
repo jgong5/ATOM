@@ -367,27 +367,29 @@ def test_the_v3_tp8_decode_step_at_batch_64_and_context_4096_by_hand():
         ({**DCP, "mailbox": 8}, (1, 64, True, 8), (3, 2)),
         ({**DCP, "mailbox": 8}, (1, 64, True, 9), (4, 2)),
         ({**DCP, "mailbox": 8, "passes": 1}, (1, 64, True), (4, 2)),
-        ({}, (32, 32, False), (3, 1)),
-        ({"act": "fp8"}, (32, 32, False), (3, 1)),  # 640 elements quantized
-        ({"act": "fp8"}, (512, 512, False), (4, 1)),
+        # The linear quantizes its own input, but at a bf16 weight.
+        ({}, (32, 32, False), (3, 2)),
+        ({"weight": "bf16"}, (32, 32, False), (3, 1)),
+        ({"act": "fp8"}, (32, 32, False), (3, 2)),  # 640 elements quantized
+        ({"act": "fp8"}, (512, 512, False), (4, 2)),
         ({}, (32, 96, False), (2, 1)),
         ({"act": "fp8"}, (32, 1032, False), (4, 1)),
-        ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 4)),
-        ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 4)),
-        (DCP, (32, 32, False), (3, 1)),
-        ({"chunk": 40}, (32, 132, False), (9, 4)),
-        ({"zero_rope": True}, (32, 32, False), (2, 1)),
-        ({"zero_rope": True, "chunk": 40}, (32, 132, False), (8, 4)),
-        ({**DCP, "chunk": 64}, (32, 96, False), (6, 2)),
+        ({"act": "fp8", "chunk": 160, "kv_out": "fp8"}, (32, 432, False), (9, 5)),
+        ({"act": "fp8", "chunk": 40, "kv_out": "bf16"}, (32, 132, False), (15, 5)),
+        (DCP, (32, 32, False), (3, 2)),
+        ({"chunk": 40}, (32, 132, False), (9, 5)),
+        ({"zero_rope": True}, (32, 32, False), (2, 2)),
+        ({"zero_rope": True, "chunk": 40}, (32, 132, False), (8, 5)),
+        ({**DCP, "chunk": 64}, (32, 96, False), (6, 3)),
         # Runs of 32 // 8 * 8 = 32 and 8 cached tokens on each of the two ranks.
-        ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 5)),
-        ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 5)),
+        ({**DCP, "chunk": 64, "block": 8}, (32, 232, False), (15, 6)),
+        ({**DCP, "chunk": 8, "block": 8}, (32, 96, False), (15, 6)),
         # Over 32, 32, 32, 200 and 0 cached, a chunk is 128 // (4 * 2) = 16 a rank of
         # each request, and the longest holds 13 blocks of 8 a rank: 7 chunks.
         (
             {**DCP, "chunk": 128, "block": 8},
             (32, (64, 64, 64, 232, 32), False),
-            (24, 8),
+            (24, 9),
         ),
         ({"sparse": (64,)}, (32, 96, False), (2, 2)),
         ({"sparse": (64,), "fmt": "bf16"}, (32, 96, False), (1, 2)),
@@ -411,9 +413,10 @@ def test_each_kernel_atom_launches_is_charged_one_floor(fields, row, kernels):
     machine = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
     floor, dcp = machine.value("device.kernel_floor_s"), fields.get("ranks", 1)
     fields = {"fmt": "fp8", "dims": MLA, **fields}
+    weight = fields.pop("weight", "fp8")
     shared = ("chunk", "block", "kv_out", "sparse")
     shared = {k: fields[k] for k in shared if k in fields}
-    up = Module("up", "mla_up", (2, 6, 5, 8, dcp), "fp8", act="fp8", **shared)
+    up = Module("up", "mla_up", (2, 6, 5, 8, dcp), weight, act=weight, **shared)
     (new, held, decode), (graph_rows, *_) = row[:3], (*row[3:], None)
     held = held if isinstance(held, tuple) else (held,)
     step = BatchView(
