@@ -283,7 +283,7 @@ compass_list_paths() {
 # test expects its stand-ins. tests/compile_only needs the GPU stack and no
 # visible GPU, with the arch and CU count
 # .github/scripts/run_compile_only_unit_tests.sh sets (COMPASS_COMPILE_ENV):
-# the CPU gates run it in a process of its own under that environment, and
+# the CPU gates run it in processes of its own under that environment, and
 # gate_gpu.sh, with a GPU visible, leaves it out. The rest of tests/ is the
 # CPU suite.
 COMPASS_GPU_SUITE=tests/gpu
@@ -636,7 +636,8 @@ compass_cargo_probe() {
 # The CPU gates' default pytest process counts: gate_cpu.sh runs tests/compass
 # as DEFAULT_SHARDS processes, the rest of tests/ as DEFAULT_REST_SHARDS more
 # and tests/compile_only as DEFAULT_COMPILE_SHARDS more; gate_targeted.sh runs
-# its selection in as many as the first two.
+# its selection in as many as the first two, and then the tests/compile_only
+# files of it in 8 at most.
 DEFAULT_SHARDS=32
 DEFAULT_REST_SHARDS=4
 DEFAULT_COMPILE_SHARDS=3
