@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))  # rules.py, imported below: python3 -I leaves this directory off sys.path
 SNAP = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
 ok, n = 0, 0
 
@@ -368,7 +369,6 @@ with tempfile.TemporaryDirectory() as t:
     check(p2["set_outside_cores"] == 3.0 and p2["verdict"]["void"], "the c160 segment's own set, 3 busy cores outside over its window: void")
     r9, _ = run(Path(t) / "x9", "q", "c128", 1200.0, 1100.0)
     r9["image_id"] = "a7e30cd6b000"
-    sys.path.insert(0, str(HERE))
     import rules
 
     check(not rules.verdict(r9)["counted"], "a run in another image is not counted")
@@ -381,5 +381,49 @@ with tempfile.TemporaryDirectory() as t:
     tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(rj)], capture_output=True, text=True, check=True).stdout
     row = next(ln for ln in tb.splitlines() if ln.startswith("| c128 "))
     check("| 1.22 |" in row, "the table reads the re-judged post.v8.json in place of post.json")
+    # node/retime_cmp.py on gpu-44: --rows refuses beside #6596's round driver (its gap between runs too), --own reads
+    # beside it, only the new step table, and settles a table that differs in line 1's law-store tree name alone
+    import hashlib
+
+    fb, rr, ru = Path(t) / "fakebin", Path(t) / "rc_res", Path(t) / "rc_runs"
+    fb.mkdir()
+    (fb / "podman").write_text('#!/bin/sh\n[ -n "$FAKE_PODMAN" ] && printf "%s\\n" "$FAKE_PODMAN"\nexit 0\n')
+    (fb / "pgrep").write_text('#!/bin/sh\nfor a; do p=$a; done\nprintf "%s\\n" "$FAKE_PS" | grep -E -- "$p"\n')  # the real pattern, ERE
+    for f in fb.iterdir():
+        f.chmod(0o755)
+    ls = "/tmp/xingjche_spk/4921/in_{}/hppkg/law_store"
+    tables = {"HP_c001_time": "hpsnp0", "HP_c001_spd1": "hpsnp1", "HP_c016_time": "hpsnp0", "HP_c016_spd1": "hpsnp1"}
+    for tag, tree in tables.items():
+        body = b'configuration {"store": "' + ls.format(tree).encode() + b'"}\n' + b"row 1\nrow 2\n"
+        if tag == "HP_c016_spd1":
+            body = body.replace(b"row 2", b"row 3")
+        (ru / tag / "sim").mkdir(parents=True)
+        (ru / tag / "sim" / "step_table.txt").write_bytes(body)
+    for tag in ("HP_c001_time", "HP_c001_spd1", "HP_c016_time", "HP_c016_spd1", "HP_c064_time", "HP_c064_spd1"):
+        f = ru / tag / "sim" / "step_table.txt"
+        st = [hashlib.sha256(f.read_bytes()).hexdigest() if f.exists() else "e" * 64, 3]
+        (rr / tag).mkdir(parents=True)
+        (rr / tag / "post.json").write_text(json.dumps({
+            "tag": tag, "sha": SNAP if tag.endswith("_time") else SPD, "rc": [0, 0], "hp_manifest_sha256": "m",
+            "verdict": {"counted": True, "void": False},
+            "hashes": {"step_table": st, "steps": "s", "summary": "u", "records": "r"}}))
+    n6596 = "111 bash /media/NVME/var/tmp/xingjche_qle/spk/4922/x6596/bin/9077c3f2ca/node.sh round /x/plan_r1.txt 64-79"
+    d6597 = "222 bash /shared/amdgpu/home/xingjche_qle/agent_team/s6597/v9t/node/drive.sh timed v9t 1 2"
+
+    def rcmp(mode, ps, ctrs=""):
+        env = {**os.environ, "PATH": f"{fb}:{os.environ['PATH']}", "FAKE_PS": ps, "FAKE_PODMAN": ctrs}
+        return subprocess.run([sys.executable, "-I", str(HERE / "node" / "retime_cmp.py"), str(rr), "spd1", mode, str(ru)],
+                              capture_output=True, text=True, check=False, env=env)
+
+    x = rcmp("--rows", n6596)
+    check(x.returncode != 0 and "REFUSED" in x.stderr and "node.sh" in x.stderr and not (rr / "retime_cmp_spd1.json").exists(),
+          "--rows: #6596's node.sh alive with no container up (between its runs): refused, nothing written")
+    x = rcmp("--own", d6597)
+    check(x.returncode != 0 and "drive.sh" in x.stderr, "--own: a #6597 driver still up: refused")
+    x = rcmp("--own", n6596, "xingjche_6596_run")
+    js = json.loads((rr / "retime_cmp_spd1.json").read_text()) if (rr / "retime_cmp_spd1.json").exists() else {}
+    check(x.returncode == 0 and js.get("points", {}).get("c1") == "SAME" and js["points"].get("c16") == "VOID"
+          and js["points"].get("c64") == "SAME" and js["points"].get("c120") == "PENDING" and "SETTLED 2/8" in x.stdout,
+          "--own beside #6596: c1 SAME (law-store name alone), c16 VOID, c64 SAME unread (no table there), the rest PENDING")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

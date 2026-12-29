@@ -10,7 +10,9 @@ table.py --shares RES...             per point below 1, its traced run's (kind t
                                      the rules.TOP_SHARES largest with the task each maps to.
 table.py --trace-plan TREE RES...    a plan line (lane.sh) for one traced run of each point below 1, on TREE.
 Reals from reals.tsv and K2's figures from k2.tsv, beside this script (REALS, K2 override them). Every row names the
-tree its run measured: a snapshot run's figures say "snapshot".
+tree its run measured: a snapshot run's figures say "snapshot". Once results/timed also holds the re-time's runs
+(HP_cNNN_spd1 ...), a table without --sha refuses ("runs of 2 trees"), never picks one silently: the old snapshot's
+table is --sha 5d22db8ea6bd082330631cc6f122c836e87e31f2, the speed-up head's --sha 7ac2c640b236bd03a0ce310c59c61f51f4c5c674.
 """
 
 import json

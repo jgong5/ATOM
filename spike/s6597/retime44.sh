@@ -19,8 +19,11 @@
 # (lane A c120's server, c140, c16; lane B c1 first, c64, c128, c256 last), the old snapshot's lanes, quiet line, void
 # and provisional rules (rules.py); watch.sh releases the lease by id at its end, YIELD stops the lanes at their
 # run's end; a lease watch.sh left (an exit before the launch) is released here once gpu-44 shows no xingjche_6597_*
-# container and no live timed driver (node/drive.sh). At the end: node/retime_cmp.py on AAC, each point against the old snapshot's by sha (SAME / DIFF: VOID /
-# PENDING). Logs "r:" lines to /var/tmp/xingjche_queue/t6597.log.
+# container and no live timed driver (node/drive.sh). Before its release watch.sh settles the points on the lease
+# (SETTLE=SUFFIX: node/retime_cmp.py --own on the lanes' CPUs, beside #6596 as the posts were; ctrix, 12-30 01:16). At the
+# end: node/retime_cmp.py on AAC by the posts' hashes alone, each point against the old snapshot's by sha (SAME / DIFF:
+# VOID / UNSETTLED / PENDING), then the settle's SETTLED line; settle44.sh is named only when that left a point
+# UNSETTLED or did not run. Logs "r:" lines to /var/tmp/xingjche_queue/t6597.log.
 {
 set -u
 GO=${1:?go or plan} TREE=${2:?TREE} NB=$(date -u -d "${3:?NOT_BEFORE (UTC)}" +%s) SB=$(date -u -d "${4:?STOP_BY (UTC)}" +%s)
@@ -112,7 +115,7 @@ unset OTHER_CTR OTHER_STATE SKIP_SETUP
 n0=$(wc -l < $TL 2> /dev/null || echo 0)
 log "timed starts on $TREE, budget $BUD min"
 cd "$SDIR" || die "scripts missing"
-TIMED_TREE=$TREE TIMED_POINTS=${TIMED_POINTS:-} IMG=localhost/xingjche_6597:aiter_c2f06e016 bash ./watch.sh timed 44 $L $J $VER $BUD > $Q/w6597_retime_$TREE.out 2>&1; rc=$?
+TIMED_TREE=$TREE TIMED_POINTS=${TIMED_POINTS:-} SETTLE=$SFX IMG=localhost/xingjche_6597:aiter_c2f06e016 bash ./watch.sh timed 44 $L $J $VER $BUD > $Q/w6597_retime_$TREE.out 2>&1; rc=$?
 log "timed ended rc=$rc: $(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -E 'driver ended|refused|YIELD|gone' | tail -2 | tr '\n' ' ')"
 if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (an exit before the launch): release once no container is up
   c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'; pgrep -u \$USER -f '[n]ode/drive.sh timed' | sed 's/^/driver pid /'" 2>&1)
@@ -122,11 +125,13 @@ if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (a
     log "lease $L still held and gpu-44 shows: $(echo "$c" | tr '\n' ' '): NOT released, by hand"
   fi
 fi
-log "per point against the old snapshot:"
+log "per point against the old snapshot, by the posts' hashes alone (no run file read):"
 timeout 300 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX 2>&1 | while read -r l; do log "$l"; done
-# an UNSETTLED point (the step tables' hashes differ, the rest equal) is settled from gpu-44's run files once its
-# timing has ended, #6596's too, by settle44.sh (a lease of its own; retime_cmp refuses while either times)
-log "UNSETTLED points: once gpu-44's timing is over (#6596's too), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX"
+s=$(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -oE 'settle: SETTLED .*' | tail -1)
+log "settled before the release (retime_cmp --own, the run files; RES/retime_cmp_$SFX.json): $([ -n "$s" ] && echo "${s#settle: }" || echo "none: see $TL")"
+# a point left UNSETTLED (a step table not readable there), or no settle, is settled from gpu-44's run files once its
+# timing has ended, #6596's too, by settle44.sh (a lease of its own; retime_cmp --rows refuses while either times)
+case $s in *"UNSETTLED 0,"*) ;; *) log "UNSETTLED points: once gpu-44's timing is over (#6596's too), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX" ;; esac
 [ $rc != 9 ] || die "containers or lease $L left behind, see timed.log: by hand"
 exit 0
 }

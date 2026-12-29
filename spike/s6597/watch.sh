@@ -17,6 +17,12 @@
 # OTHER_CTR / OTHER_STATE name the other socket's task's run state (node/other.sh): while it has a run up, this step
 # compiles, smoke-runs and copies nothing (ctrix, 12-29); our own state is xingjche_6597_A/B running and L/cur_<LANE>.
 # Lines that need a person go to the owner inbox. Every remote command carries its own timeout. Node 43 is refused.
+# SETTLE (retime44.sh: the re-time's suffix; ctrix, 12-30 01:16): once the driver has ended "done", before finish()
+# fetches the results and releases the lease, node/retime_cmp.py RES SETTLE --own on the lanes' primaries (A_CPUS and
+# B_CPUS, idle by then; siblings left idle), ionice idle class, nice 10: beside the other socket's timing as the lanes'
+# posts were, reading at most each re-timed run's step table once, one file at a time (retime_cmp.py). It writes
+# RES/retime_cmp_SETTLE.json and its SETTLED line ("settle:" lines here). At most 30 min, and 5 min before the job's
+# end; a retime_cmp --own left after it is stopped; it never holds back the release.
 set -u
 STEP=${1:?step} NODE=${2:?node} LEASE=${3:?lease} JOB=${4:?job} VER=${5:?version} BUDGET=${6:?budget minutes} SOCK=${7:-}
 O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team/s6597 H=$(cd "$(dirname "$0")" && pwd)
@@ -72,6 +78,16 @@ finish() {  # NOTE
   fi
   log "released $LEASE: $1"
 }
+settle() {
+  local t
+  t=$((END - $(date +%s) - 300)); [ $t -le 1800 ] || t=1800
+  [ $t -ge 120 ] || { log "settle: under 2 min before the job's end: not run (settle44.sh is the fallback)"; return; }
+  log "settle: retime_cmp.py $SETTLE --own on CPUs $A_CPUS${B_CPUS:+,$B_CPUS}, at most $t s"
+  on "cd /tmp && taskset -c $A_CPUS${B_CPUS:+,$B_CPUS} ionice -c3 nice -n 10 env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/$VER/node/retime_cmp.py $R/results/$STEP $SETTLE --own /media/NVME/var/tmp/\$USER/spk/4921/runs_6597 2>&1" $t |
+    grep -v '^FIELDS' | while read -r l; do log "settle: $l"; done
+  on "p=\$(pgrep -u \$(id -u) -f '[r]etime_cmp\.py .* --own '); [ -z \"\$p\" ] || { kill \$p; echo \"stopped \$p\"; }" 60 |
+    while read -r l; do log "settle: left over, $l"; done
+}
 pins=$(on "python3 -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS'")
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || { finish "#6597 $STEP: other users' processes pinned into our CPUs; not run"; exit 3; }
@@ -100,7 +116,9 @@ while :; do
     fi
   fi
   if echo "$st" | grep -q '^END '; then
-    r=$(echo "$st" | grep -m1 '^END ' | cut -c5-); log "driver ended: $r"; finish "#6597 $STEP: $(echo "$r" | cut -c1-150)"; break
+    r=$(echo "$st" | grep -m1 '^END ' | cut -c5-); log "driver ended: $r"
+    [ -z "${SETTLE:-}" ] || [ "${r%% *}" != done ] || settle
+    finish "#6597 $STEP: $(echo "$r" | cut -c1-150)"; break
   fi
   if ! echo "$st" | grep -q '^ALIVE$'; then log "driver $pid gone without an end file: $(echo "$st" | tail -1)"; finish "#6597 $STEP: driver ended without a result"; break; fi
   if [ -z "$yielded" ] && $O agp mine 2> /dev/null | grep -E "^ *$LEASE " | grep -q YIELD; then

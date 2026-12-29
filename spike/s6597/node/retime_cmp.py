@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""retime_cmp.py RES SUFFIX [--rows RUNS]: jgong5/ATOM#6597's per-point check after the re-time (ctrix, 12-30 00:12):
+"""retime_cmp.py RES SUFFIX [--rows RUNS | --own RUNS]: jgong5/ATOM#6597's per-point check after the re-time (ctrix, 12-30 00:12):
 each of the eight points' timed run on the speed-up tree (tag HP_cNNN_<SUFFIX>: spd1 the head, spdw without #5841,
 spdx without #5357, spdy without both) against the old snapshot's (its counted run of sha 5d22db8ea6, found by sha: HP_cNNN_time or a set-aside
 HP_cNNN_time.old<stamp>), bit for bit, by the four hashes
@@ -11,9 +11,19 @@ that differs only in its first line's law-store tree name (/tmp/xingjche_spk/492
 staged tree's name, not a result) counts as the same; without it such a point is UNSETTLED. Stdlib only;
 reads RES/<tag>/post.v8.json before post.json (rejudge.sh's). Prints one line a point, then a summary line, then
 "SETTLED n/8, UNSETTLED m, VOID k, PENDING p"; with --rows it writes the eight points' states (and each judged run's
-step-table hash) to RES/retime_cmp_<SUFFIX>.json, which table.py reads: a speed-up run not SAME there is flagged. --rows refuses while a #6597 lane or driver, or any
-xingjche_6596_* container, is on the node, or podman does not answer (settle44.sh runs it after the timing)."""
+step-table hash) to RES/retime_cmp_<SUFFIX>.json, which table.py reads: a speed-up run not SAME there is flagged. --rows refuses
+(nothing written) while gpu-44 times, at its start and again before each point's rows are read: a #6597 lane or driver,
+#6596's round driver (node.sh, alive between its runs while its container xingjche_6596_run is gone), any
+xingjche_6596_* container, or podman or pgrep not answering (settle44.sh runs it after the timing).
+--own RUNS: the same states, file and SETTLED line from the re-time's own lease before its release (watch.sh SETTLE,
+ctrix 12-30 01:16), beside #6596's timing as the lanes' posts were: it refuses only while a #6597 lane, driver or lane
+container is up, or podman or pgrep does not answer, and reads no more than those posts did: no file where the four
+hashes agree; where the step table alone differs (one HP manifest, one row count), the new run's step_table.txt once,
+whole, its line 1's law-store tree name written as the old run's (read from the old table's first line alone), SAME
+when that hashes to the old post's step-table sha256 (equal bytes but that name); nothing else is read, so another
+difference is VOID with no row named (--rows names it), and a table not readable leaves the point UNSETTLED."""
 
+import hashlib
 import json
 import os
 import re
@@ -22,7 +32,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ident_cmp import FIELDS, KINDS, NOTES, OLD_SHA, compare, old_timed  # noqa: E402  (the step-table normalization)
+from ident_cmp import FIELDS, KINDS, LAW_STORE, NOTES, OLD_SHA, compare, old_timed  # noqa: E402  (the step-table normalization)
 
 POINTS = ("c1", "c16", "c64", "c120", "c128", "c140", "c256")
 SHAS = {
@@ -31,6 +41,70 @@ SHAS = {
     "spdw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
     "spdy": "510eaf44f1539323acee7af82317cbdaef1d40b9",
 }
+# this uid's timing drivers on gpu-44: #6597's node/drive.sh and node/lane.sh, and #6596's node.sh as launch.sh starts it
+# (bash /media/NVME/var/tmp/<user>/spk/4922/x6596/bin/<spike head>/node.sh round ...); the brackets keep pgrep off a
+# shell line that carries this pattern
+DRIVERS = r"[n]ode/(drive|lane)\.sh|[x]6596/bin/.*/node\.sh"
+
+
+def timing(other=True):
+    """What of #6597's timing (and with other, #6596's) is up on this node; exits REFUSED when podman or pgrep does not
+    answer."""
+    busy, drivers, ctrs = [], DRIVERS, r"xingjche_6597_[AB]$|xingjche_6596_"
+    if not other:
+        drivers, ctrs = DRIVERS.split("|[x]6596")[0], r"xingjche_6597_[AB]$"
+    for cmd in (["podman", "ps", "-a", "--format", "{{.Names}}"], ["pgrep", "-u", str(os.getuid()), "-af", drivers]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            sys.exit(f"REFUSED: {cmd[0]} did not answer ({e.__class__.__name__}): is timing running?")
+        if r.returncode > (1 if cmd[0] == "pgrep" else 0):  # pgrep: 1 is "none"
+            sys.exit(f"REFUSED: {cmd[0]} failed (rc {r.returncode}: {r.stderr.strip()[:200]}): is timing running?")
+        if cmd[0] == "pgrep":  # "PID ARGS": the pid and the driver script
+            busy += [f"{x.split()[0]} {next((w for w in x.split() if w.endswith('.sh')), '?')}" for x in r.stdout.splitlines()]
+        else:
+            busy += [x for x in r.stdout.split() if re.match(ctrs, x)]
+    return busy
+
+
+def as_old(old, new):
+    """sha256 of the step table `new`, read once in 16 MiB blocks, with its line 1's law-store path written as the one
+    line 1 of `old` names (only that line of `old` is read); None when either is unreadable or names none."""
+    try:
+        with open(old, "rb") as f:
+            m = LAW_STORE.search(f.readline())
+        if not m:
+            return None
+        h = hashlib.sha256()
+        with open(new, "rb") as f:
+            first = f.readline()
+            if not first.startswith(b"configuration "):
+                return None
+            h.update(LAW_STORE.sub(lambda _: m.group(0), first))
+            for b in iter(lambda: f.read(1 << 24), b""):
+                h.update(b)
+        return h.hexdigest()
+    except OSError:
+        return None
+
+
+def own_cmp(runs, o, n, nt):
+    """--own: (state, why), state SAME, VOID or UNSETTLED; reads only what the module docstring says."""
+    ho, hn = o.get("hashes") or {}, n.get("hashes") or {}
+    if not ho or not hn:
+        return "VOID", "no hashes in a post"
+    kinds = [k for k in KINDS if ho.get(k) != hn.get(k)]
+    if not kinds:
+        return "SAME", ""
+    if (kinds != ["step_table"] or not o.get("hp_manifest_sha256") or o.get("hp_manifest_sha256") != n.get("hp_manifest_sha256")
+            or (ho["step_table"] or [None, None])[1] != (hn["step_table"] or [None, None])[1]):
+        return "VOID", f"{' and '.join(kinds)} differ (HP manifest or rows apart where the step table alone does; no row read)"
+    x = as_old(Path(runs) / o["tag"] / "sim" / "step_table.txt", Path(runs) / nt / "sim" / "step_table.txt")
+    if x is None:
+        return "UNSETTLED", "a step table not readable here"
+    if x != ho["step_table"][0]:
+        return "VOID", f"the step table differs beyond line 1's law-store tree name (sha256 {x[:12]} written as the old run's, not {ho['step_table'][0][:12]}; no row read)"
+    return "SAME", f"the step tables differ in line 1's law-store tree name alone: the new one, written as the old run's, has its sha256 {x}"
 
 
 def post(res, tag):
@@ -45,24 +119,17 @@ def post(res, tag):
 
 def main():
     a = sys.argv[1:]
-    runs = None
-    if "--rows" in a:
-        i = a.index("--rows")
-        runs = a[i + 1]
-        del a[i : i + 2]
+    runs = own = None
+    for opt in ("--rows", "--own"):
+        if opt in a:
+            i = a.index(opt)
+            runs, own = a[i + 1], opt == "--own"
+            del a[i : i + 2]
     res, sfx = a[0], a[1]
-    if runs:  # reading the runs' step tables on gpu-44 waits for its timing to end, #6597's and #6596's (ctrix, 12-30)
-        busy = []
-        for cmd in (["podman", "ps", "-a", "--format", "{{.Names}}"], ["pgrep", "-u", str(os.getuid()), "-f", "[n]ode/(drive|lane).sh"]):
-            try:
-                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-            except (OSError, subprocess.TimeoutExpired) as e:
-                sys.exit(f"REFUSED: {cmd[0]} did not answer ({e.__class__.__name__}): is timing running?")
-            if cmd[0] == "podman" and r.returncode != 0:
-                sys.exit(f"REFUSED: podman ps failed (rc {r.returncode}: {r.stderr.strip()[:200]}): is timing running?")
-            busy += [x for x in r.stdout.split() if cmd[0] == "pgrep" or re.match(r"xingjche_6597_[AB]$|xingjche_6596_", x)]
+    if runs:  # reading the runs' step tables on gpu-44 waits for its timing to end, #6597's and (--rows) #6596's (ctrix, 12-30)
+        busy = timing(other=not own)
         if busy:
-            sys.exit(f"REFUSED: --rows reads the runs' files, and this node is timing ({' '.join(busy)}): run it after the timing ends")
+            sys.exit(f"REFUSED: {'--own' if own else '--rows'} reads the runs' files, and this node is timing ({', '.join(busy)}): run it after the timing ends")
     print(f"FIELDS {FIELDS}")
     same, void, pending, unsettled = [], [], [], []
     seen = {}  # point: the new run's raw step-table sha256, so table.py can tell a later rerun from the run judged
@@ -90,11 +157,22 @@ def main():
         ho, hn = o.get("hashes") or {}, n.get("hashes") or {}
         seen[p] = (hn.get("step_table") or [None])[0]
         state = "counted" if n["verdict"]["counted"] else ("void" if n["verdict"]["void"] else "not counted")
+        if own:
+            k, why = own_cmp(runs, o, n, nt)
+            print(f"POINT {names} " + {"SAME": f"SAME as {ot} (the new run {state}){f' ({why})' if why else ''}",
+                                       "VOID": f"DIFF {why}: VOID for the table, rerun on another tree",
+                                       "UNSETTLED": f"UNSETTLED: {why}; settle44.sh reads it with --rows"}[k])
+            {"SAME": same, "VOID": void, "UNSETTLED": unsettled}[k].append(p)
+            continue
         if [k for k in KINDS if ho.get(k) != hn.get(k)] == ["step_table"] and not runs:
             # the step table's first line names the tree's law store (ident_cmp.LAW_STORE): only the run files tell
             print(f"POINT {names} UNSETTLED: the step tables' hashes differ, the rest equal; run on gpu-44 with --rows")
             unsettled.append(p)
             continue
+        busy = timing() if runs else []  # a #6596 round started since: stop before this point's rows are read
+        if busy:
+            sys.exit(f"REFUSED: gpu-44 started timing ({', '.join(busy)}) before {p}'s rows were read: nothing written, "
+                     "run it again after the timing ends")
         n0 = len(NOTES)
         d = compare(runs, {**o, "tag": o["tag"]}, {**n, "tag": nt})
         if d:
@@ -111,7 +189,7 @@ def main():
     state["c160"] = state.get("c120", "PENDING")
     n8 = {k: sum(v == k for v in state.values()) for k in ("SAME", "VOID", "UNSETTLED", "PENDING")}
     out = Path(res) / f"retime_cmp_{sfx}.json"
-    if runs:  # only a --rows pass settles: the login node's leaves the file as it was
+    if runs:  # only a --rows or --own pass settles: the login node's leaves the file as it was
         tmp = out.with_suffix(".json.part")
         tmp.write_text(json.dumps({"sfx": sfx, "sha": SHAS.get(sfx), "points": state, "step_tables": seen}, sort_keys=True) + "\n")
         os.replace(tmp, out)
