@@ -51,6 +51,8 @@ class Source:
             return found
         here = name if package else name.rpartition(".")[0]
         for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Import):
+                imports |= {a.asname: a.name for a in node.names if a.asname}
             if isinstance(node, ast.ImportFrom):
                 up = here.split(".")[: len(here.split(".")) - node.level + 1]
                 origin = ".".join([*up, node.module or ""]).strip(".") if node.level else node.module

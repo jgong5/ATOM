@@ -1,0 +1,117 @@
+{
+  "_": "Read by hand from the two engines' source before the reader existed. A launch is [file:line, op, how many, when, compiled]. when: always, or what the model's config or the serve must say. compiled: fuses or stays, by rule.md. Under `walk` a listed class says which of them today's walk makes. `instead`: kernels that run in place of matched modules, whose work the walk prices, so they are not counted.",
+  "listed": {
+    "vllm.model_executor.models.llama4.Llama4Attention": {
+      "launches": [
+        ["llama4.py:287", "copy", 2, "use_qk_norm, on a layer with a rope", "fuses"],
+        ["llama4.py:289", "copy", 2, "use_qk_norm, on a layer with a rope", "fuses"],
+        ["llama4.py:266", "elementwise", 3, "attn_temperature_tuning, on a layer with no rope; one element a token", "fuses"],
+        ["llama4.py:267", "elementwise", 4, "attn_temperature_tuning, on a layer with no rope; one element a token", "fuses"],
+        ["llama4.py:301", "elementwise", 1, "attn_temperature_tuning, on a layer with no rope", "stays"],
+        ["llama4.py:301", "copy", 1, "attn_temperature_tuning, on a layer with no rope", "fuses"]
+      ],
+      "walk": "none of these; its two qk_norm passes are modules"
+    },
+    "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": {
+      "launches": [
+        ["muse_glimmer.py:977", "copy", 1, "always", "fuses"],
+        ["muse_glimmer.py:978", "elementwise", 1, "always", "fuses"],
+        ["muse_glimmer.py:979", "copy", 1, "always", "fuses"],
+        ["muse_glimmer.py:991", "elementwise", 2, "always", "stays"]
+      ],
+      "walk": "978 and both of 991; not the copies at 977 and 979"
+    },
+    "vllm.model_executor.models.minicpm3.MiniCPM3Attention": {
+      "launches": [
+        ["minicpm3.py:158", "copy", 1, "always", "fuses"],
+        ["minicpm3.py:164", "copy", 1, "always", "fuses"],
+        ["minicpm3.py:168", "copy", 1, "always", "fuses"],
+        ["minicpm3.py:169", "copy", 1, "always", "fuses"],
+        ["minicpm3.py:173", "pad", 2, "always", "stays"],
+        ["minicpm3.py:180", "copy", 1, "always", "stays"]
+      ],
+      "walk": "all"
+    },
+    "sglang.srt.models.llama4.Llama4Attention": {
+      "launches": [
+        ["llama4.py:349", "copy", 1, "use_qk_norm, on a layer with a rope", "fuses"],
+        ["llama4.py:313", "elementwise", 1, "attn_temperature_tuning, on a layer with no rope; its own torch.compile makes it one kernel", "stays"]
+      ],
+      "walk": "none of these; its joined qk_norm pass is a module"
+    },
+    "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": {
+      "launches": [
+        ["utils.py:595", "copy", 2, "use_qk_norm, unquantized", "fuses"],
+        ["muse_glimmer.py:320", "elementwise", 2, "use_attn_output_gate", "stays"]
+      ],
+      "walk": "both of 320; not the copies"
+    },
+    "sglang.srt.models.minicpm.MiniCPMAttention": {
+      "launches": [
+        ["minicpm.py:186", "copy", 2, "attn_use_rope", "fuses"],
+        ["minicpm.py:188", "copy", 2, "attn_use_rope", "fuses"],
+        ["minicpm.py:194", "elementwise", 2, "use_output_gate", "stays"]
+      ],
+      "walk": "both of 194; not the casts"
+    },
+    "sglang.srt.models.minicpm.MiniCPMLightningMixer": {
+      "launches": [
+        ["minicpm.py:329", "copy", 1, "qk_norm", "fuses"],
+        ["minicpm.py:330", "copy", 1, "qk_norm", "fuses"],
+        ["minicpm.py:336", "copy", 2, "use_rope", "fuses"],
+        ["minicpm.py:338", "copy", 2, "use_rope", "fuses"],
+        ["minicpm.py:351", "elementwise", 2, "use_output_gate", "stays"]
+      ],
+      "walk": "none: the class is refused"
+    },
+    "sglang.srt.models.qwen3.Qwen3Attention": {
+      "launches": [
+        ["utils.py:595", "copy", 2, "a prefill with a scaled rope or --no-enable-fused-qk-norm-rope", "fuses"]
+      ],
+      "instead": ["qwen3.py:465, a decode", "utils.py:778, a prefill with a plain rope"],
+      "walk": "the decode's fused kernel, as the modules' `write`; not the copies"
+    },
+    "sglang.srt.models.qwen3.Qwen3DecoderLayer": {"launches": [], "walk": "all"},
+    "sglang.srt.models.qwen2.Qwen2DecoderLayer": {"launches": [], "walk": "all"},
+    "sglang.srt.models.llama.LlamaDecoderLayer": {"launches": [], "walk": "all"}
+  },
+  "ten": {
+    "vllm.model_executor.models.rnj1.Rnj1Attention": {"launches": []},
+    "vllm.model_executor.models.hrm_text.HrmTextAttention": {
+      "launches": [["hrm_text.py:240", "elementwise", 2, "always", "stays"]]
+    },
+    "vllm.model_executor.models.k2_horizon.K2HorizonAttention": {
+      "launches": [
+        ["k2_horizon.py:114", "copy", 4, "a quantized q/k projection and rope_head_dim < head_dim", "fuses"],
+        ["k2_horizon.py:120", "copy", 4, "a quantized q/k projection and rope_head_dim < head_dim", "fuses"],
+        ["k2_horizon.py:171", "copy", 1, "a quantized q/k projection and rope_head_dim < head_dim", "fuses"],
+        ["k2_horizon.py:174", "copy", 1, "a quantized q/k projection and rope_head_dim < head_dim", "fuses"],
+        ["k2_horizon.py:695", "elementwise", 1, "gate_func", "fuses"],
+        ["k2_horizon.py:700", "elementwise", 1, "gate_func", "stays"]
+      ]
+    },
+    "vllm.model_executor.models.minicpm.MiniCPMDecoderLayer": {"launches": [], "arithmetic": "2 additions and 2 scalings"},
+    "vllm.model_executor.models.qwen3_eagle3.Qwen3Eagle3DecoderLayer": {
+      "launches": [["qwen3_eagle3.py:115", "copy", 1, "the first layer", "fuses"]]
+    },
+    "sglang.srt.models.phi3_small.Phi3SmallSelfAttention": {
+      "launches": [
+        ["phi3_small.py:223", "copy", 1, "always", "fuses"],
+        ["phi3_small.py:224", "copy", 1, "always", "fuses"],
+        ["phi3_small.py:225", "copy", 1, "always", "stays"]
+      ]
+    },
+    "sglang.srt.models.gemma4_causal.Gemma4Attention": {
+      "launches": [["gemma4_causal.py:566", "fill", 1, "num_kv_shared_layers, on those layers", "fuses"]],
+      "instead": ["gemma4_causal.py:502 or 516"]
+    },
+    "sglang.srt.models.unlimited_ocr_v2.UnlimitedOCRV2Attention": {
+      "launches": [
+        ["unlimited_ocr_v2.py:165", "kernel", 1, "always", "stays"],
+        ["unlimited_ocr_v2.py:167", "kernel", 1, "always", "stays"]
+      ]
+    },
+    "sglang.srt.models.granite.GraniteDecoderLayer": {"launches": [], "arithmetic": "2 scalings"},
+    "sglang.srt.models.gigachat35.GigaChat35DecoderLayer": {"launches": []}
+  }
+}
