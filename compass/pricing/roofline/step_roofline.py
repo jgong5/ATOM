@@ -118,6 +118,7 @@ term. Modules outside the layers run once over the whole step.
 
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
 kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
+DeepSeek-V4's those or `roofline.mono_layer`,
 GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
 `roofline.mono_compress` and `roofline.mono_engram`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
