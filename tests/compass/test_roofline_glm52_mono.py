@@ -89,10 +89,6 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     plain = {"name": "", "layer": -1, **NATIVE}
     for m in walked:
         if m.mono and not m.passes:
-            if m.saves:  # the kernel hands its output over
-                moved[dataclasses.replace(m, **plain)] -= 1
-                m = dataclasses.replace(m, quantized=())
-                moved[dataclasses.replace(m, **plain)] += 1
             if m.again:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
                 m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)

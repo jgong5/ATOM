@@ -219,14 +219,19 @@ def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
     assert found == {"d-1": "qkv_proj qkv_proj", "d0": FOUR, "d1": FOUR}
 
 
-def test_deepseek_v41s_kernels_quantize_all_but_its_mlps_inputs(tmp_path):
+# MI455X's shared expert writes no fp8 with its activation, so its `w2` quantizes.
+@pytest.mark.parametrize(
+    "arch, mlp", [("gfx950", "shared_experts=576"), ("gfx1250", "w2")]
+)
+def test_deepseek_v41s_kernels_quantize_all_but_its_mlps_inputs(arch, mlp, tmp_path):
     run = "4", "--method", "dspark", "--num-speculative-tokens", "5"
-    found = _launches(json.loads(V41.read_text()), tmp_path, {}, *run)
+    found = _launches(json.loads(V41.read_text()), tmp_path, {}, *run, arch=arch)
     # The hyper-connection writes fp8 beside its bf16 output.
-    kernels = "attn_hc=-5120 wo_a=2048 shared_experts=576"
-    assert found["0"] == kernels + " gate_up_proj"
-    # The draft, of layers unnumbered here, quantizes ahead of its MLPs.
-    assert found["d-1"] == f"context_kv {kernels} main_proj {kernels} {kernels}"
+    mixed = "attn_hc=-5120 wo_a=2048"
+    assert sorted(found["0"].split()) == sorted(f"{mixed} {mlp} gate_up_proj".split())
+    # The draft's, unlike the target's, quantizes ahead of its MLPs too.
+    first, *rest = (f"attn_hc=-5120 {i}=-5120 wo_a=2048 {mlp}" for i in range(3))
+    assert found["d-1"] == " ".join(["context_kv", first, "main_proj", *rest])
 
 
 def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):

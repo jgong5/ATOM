@@ -628,17 +628,17 @@ FEEDS = {
     "out_proj": ("norm",),
 }
 
-#: The kernel, no norm's, that quantizes for such a linear, by what its name adds to that
-#: of a module above the linear.
+#: The kernel, no norm's, that quantizes for such a linear: its kind, and what its name
+#: adds to that of a module above the linear.
 KERNELS = {
-    "qkv_proj": (".attn_hyper_connection.mix",),
-    "in_proj_qkvz": (".attn_hyper_connection.mix",),
-    "wqkv_a": ("_hc",),
-    "wo_b": (".wo_a",),
-    "gate_up_proj": ("",),
-    "w2": ("",),
-    "down_proj": (".act_fn", ""),
-    "o_proj": (".gate", ".mla_attn", ".attn"),
+    "qkv_proj": (("hc_mix", ".attn_hyper_connection.mix"),),
+    "in_proj_qkvz": (("hc_mix", ".attn_hyper_connection.mix"),),
+    "wqkv_a": (("mhc", "_hc"),),
+    "wo_b": (("gemm", ".wo_a"),),
+    "gate_up_proj": (("mhc", ""),),
+    "w2": (("act", ""),),
+    "down_proj": (("act", ".act_fn"), ("act", "")),
+    "o_proj": (("mla_attention", ".mla_attn"), ("block_sparse_attention", ".attn")),
 }
 
 
@@ -776,12 +776,7 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
     that does it ahead saves by writing that format."""
     mods = dict(tree.named_modules(prefix=root, remove_duplicate=False))
     norms = {m.name: i for i, m in enumerate(found) if m.kind == "norm"}
-    kinds = ("act", "mhc", "hc_mix", "block_sparse_attention")
-    kernels = {
-        m.name: i
-        for i, m in enumerate(found)
-        if m.kind in kinds or m.name.endswith((".mla_attn", ".wo_a"))
-    }
+    kernels = {(m.kind, m.name): i for i, m in enumerate(found)}
     for i, m in enumerate(found):
         low = m.kind == "gemm" and m.act in ("fp8", "fp4")
         if not low or not m.name.startswith(root):
@@ -816,7 +811,8 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             continue
         size, some = ELEMENT_BYTES[m.act], _fed_on(holds, layer, m.name, found)
         found[i] = dataclasses.replace(m, **some)
-        names = (f"{path}{name}" for path in paths for name in KERNELS.get(leaf, ()))
+        named = KERNELS.get(leaf, ())
+        names = ((kind, path + name) for path in paths for kind, name in named)
         if not some and where in norms:
             at, holder = norms[where], mods[where.rpartition(".")[0]]
             both = _on(holder, "fuse_input_norm_quant", "emit_bf16_for_indexer")
