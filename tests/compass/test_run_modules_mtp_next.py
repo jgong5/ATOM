@@ -15,6 +15,9 @@ Qwen3-Next-80B-A3B's config is its Hugging Face checkpoint's
 attention and a dense MLP, which the roofline prices. Each is
 built at TP 4 on `tests/compass/machines/mi355x-node1.json`, in a process of
 its own, as `test_run_modules_mtp` builds its models.
+
+DeepSeek-V3's and GLM-5.2's MTP layer norms its two inputs in one launch, which
+embeds the token and quantizes for `eh_proj` too where ATOM's `forward` says.
 """
 
 import concurrent.futures
@@ -25,6 +28,8 @@ import subprocess
 import sys
 
 import pytest
+from test_backend_step_roofline_dsa import BUILD as WALK
+from test_backend_step_roofline_dsa import GLM53, MTP3, _stages
 from test_dp_step_max import prefill
 from test_run_modules_mtp import (
     BUILD,
@@ -55,6 +60,8 @@ from compass.pricing.roofline.step_roofline import UNCLASSIFIED, StepRooflineBac
 
 QWEN3_NEXT = HERE / "qwen3_next_80b_a3b_config.json"
 MIMO = HERE / "mimo_v2_flash_config.json"
+V3 = json.loads((HERE / "deepseek_v3_config.json").read_text())
+V3 = {k: v for k, v in V3.items() if k not in ("auto_map", "quantization_config")}
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
 TP = 4
 #: Each build: its config, its edits, its drafts and its drafter's class.
@@ -317,4 +324,39 @@ def test_mimo_v2_s_windowed_mtp_block_is_priced_over_its_window(built):
         + ", ".join(f"{n} {s * 1e6:.2f} us" for n, s in sorted(terms.items()))
     )
     assert terms["draft roofline.attention"] == pytest.approx(window_s, rel=1e-12)
+    assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "config, quant, ranks, launches",
+    [
+        (GLM53, "ptpc_fp8", 1, ["prologue", "eh_proj"]),
+        (GLM53, "per_block_fp8", 1, ["prologue", "eh_proj", "embed_tokens"]),
+        # A sharded embedding is all-reduced before the norms read it.
+        (V3, "ptpc_fp8", TP, ["prologue", "eh_proj", "embed_tokens"]),
+    ],
+    ids=["glm52-token", "glm52-block", "v3-token"],
+)
+def test_a_deepseek_mtp_pass_embeds_norms_and_quantizes_as_its_forward_does(
+    config, quant, ranks, launches
+):
+    """GLM-5.2 and DeepSeek-V3 cut to 8 target layers, fp8 online, MTP 3 at TP 4:
+    each pass through `eh_proj` by hand, on a decode of 1 at 1024 tokens."""
+    config = config | {"num_hidden_layers": 8}
+    online = {"global_quant_config": quant, "exclude_layer": ["lm_head", "*.mlp.gate"]}
+    args = [*MTP3, "-tp", str(TP), "--online_quant_config", json.dumps(online)]
+    (walked,) = _stages(WALK, {"model": config}, args)
+    names = "embed_tokens", "enorm", "hnorm", "prologue", "eh_proj"
+    held = [m for m in walked if m.passes and m.name.split(".")[-1] in names]
+    assert [m.name.split(".")[-1] for m in held] == launches
+
+    h = config["hidden_size"]
+    project = gemm(1, h, 2 * h, "fp8", "fp8")
+    works = [Work({}, 2 * h * 3), project]  # read in bf16 and written in fp8
+    if "embed_tokens" in launches:
+        project += Work({}, 2 * h * 3, launches=1)
+        works = [elementwise(h) + allreduce(ranks, h * 2), elementwise(2 * h), project]
+    step = BatchView((RequestShape(1, 1024, True),), produces_output=True)
+    cost = StepRooflineBackend(MACHINE, held).price(step)
+    hand = 3 * sum(serial(w, MACHINE) for w in works)
     assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)
