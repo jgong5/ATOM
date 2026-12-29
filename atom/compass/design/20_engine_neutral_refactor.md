@@ -452,19 +452,20 @@ because it dispatches every command. `artifacts/` sits in L1, not L4 as #4810's 
 it: a run reads the store from L2 and L3, and imports only go down
 ([Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180), Q2).
 
-`scripts/compass/move_compass.py` derives the table from these rules and the tree,
-performs the move with `git mv`, and rewrites:
+The move's script, `scripts/compass/move_compass.py`, derived the table from these rules
+and the tree, performed the move with `git mv`, and was deleted with the alias (#5219). It
+rewrote:
 
 - every import of a moved module inside the moved package to its new name, the only
-  import rewrite #4810's second Ruling allows;
+  import rewrite #4810's second Ruling allowed;
 - every repository path naming a moved file in a file outside `atom/compass/` (scanners,
   gate selection, gate trigger lists, tests reading data files, scripts and skills), by
-  the same table. No alias serves a path, and without this the gate goes red at the move.
+  the same table. No alias served a path, so without this the gate would have failed.
   The [Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180)
-  (Q1) settles it: these rewrites are script-generated like the import rewrites, so they
-  count no code line, and the reviewer reruns the script for them too.
+  (Q1) settled it: these rewrites were script-generated like the import rewrites, so they
+  counted no code line, and the reviewer reran the script for them too.
 
-The reviewer reruns the script on the PR's base and compares the result with the PR byte
+The reviewer reran the script on the PR's base and compared the result with the PR byte
 for byte.
 
 **The alias served the migration and is gone.** From the move until every caller used a
@@ -911,8 +912,13 @@ The contract each part keeps, so an adapter is held to it rather than to ATOM's 
 - **project** reads the integers off the engine's scheduled batch into a `BatchView`
   (D131), one row a request.
 - **walk** matches the engine's layer types (linear, fused MoE, attention, embedding,
-  norm), never its model classes, to L1 `Module`s; a layer with parameters it does not
-  match refuses the run by its class name.
+  norm) to L1 `Module`s; a layer with parameters it does not match refuses the run by its
+  class name. *Revised (2026-12-29, #6382,
+  [Ruling](https://github.com/jgong5/ATOM/issues/6382#issuecomment-8173240800)):* a model's own
+  attention or decoder layer may be a layer type of the walk too. It is listed by its full
+  class name where its `forward` changes what its layers launch and the layers do not show
+  it, with a comment that says what. No other model class is matched. Finding the ones not
+  listed is a spike, #6617.
 - **topology** declares the engine's processes as LPs over L0's constructs; DP2 needing
   an L0 change means the seam is wrong, and is escalated (#4810). *Revised (2026-12-21, #5220,
   [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)):* a socket several of those LPs share, a ROUTER, a PULL
@@ -2048,7 +2054,7 @@ take an MI308X node.
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
-| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) |
+| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. Revised: the walk may list a model's own attention or decoder layer, by its full class name, where its `forward` changes what its layers launch and the layers do not show it, and matches no other model class. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) and 2026-12-29 ([#6382](https://github.com/jgong5/ATOM/issues/6382), [Ruling](https://github.com/jgong5/ATOM/issues/6382#issuecomment-8173240800)) |
 | D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. Revised: vLLM's steps are priced by a step law and a host law measured on one serve of vLLM, a mixed step by one vector, and by the step roofline until they land. Revised: SGLang's steps are priced by two laws of the same form, measured on one serve of SGLang and on its attention kernels timed alone, and by the step roofline until they land. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling); revised 2026-12-25 ([#5465](https://github.com/jgong5/ATOM/issues/5465), [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)); revised 2026-12-27 ([#6130](https://github.com/jgong5/ATOM/issues/6130), [Ruling](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8107301170)) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |

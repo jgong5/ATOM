@@ -64,8 +64,8 @@ SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
 
 
 def _fused_write(layer, kv_dtype) -> tuple[float, float]:
-    """A `layer`'s `Module.write`: a Qwen3 decode's, by its `use_fused_qk_norm_rope`, which
-    is off on a host with no card."""
+    """A `layer`'s `Module.write`: a Qwen3 decode's, whose attention norms, rotates and
+    writes K and V in one kernel by its `use_fused_qk_norm_rope`, off on a host with no card."""
     if not engines._is(layer, "sglang.srt.models.qwen3.Qwen3Attention"):
         return 0, 0
     rope, size = type(layer.rotary_emb).__name__, layer.attn.head_dim

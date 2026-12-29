@@ -179,7 +179,8 @@ argument, a module global or a class attribute. ATOM keeps explicit calls where 
 carries more than a clock read, such as the engine's idle point.
 
 The vLLM and SGLang adapters share one model walk. It matches the engine's layer classes
-and a model's attention only where they hide its launches, so a dense decoder of them needs no code.
+and a model's attention or decoder layer only where they hide its launches, so a dense
+decoder of them needs no code.
 A layer it does not know stops the run and is named.
 
 These two adapters are a minimum, written to test the interface. They cover Qwen3-8B,
