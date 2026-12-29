@@ -185,6 +185,41 @@ MODELS = {
         "tie_word_embeddings": True,
         "vocab_size": 100352,
     },
+    # SGLang's own attention over latents, with every copy its `forward` makes.
+    "openbmb/MiniCPM3-4B": {
+        "architectures": ["MiniCPM3ForCausalLM"],
+        "model_type": "minicpm3",
+        "auto_map": {"AutoConfig": "configuration_minicpm.MiniCPM3Config"},
+        "dtype": "bfloat16",
+        "head_dim": 96,
+        "hidden_size": 2560,
+        "intermediate_size": 6400,
+        "kv_lora_rank": 256,
+        "max_position_embeddings": 32768,
+        "num_attention_heads": 40,
+        "num_hidden_layers": 62,
+        "num_key_value_heads": 40,
+        "q_lora_rank": 768,
+        "qk_nope_head_dim": 64,
+        "qk_rope_head_dim": 32,
+        "rms_norm_eps": 1e-05,
+        "rope_scaling": {
+            "rope_type": "longrope",
+            "long_factor": LONGROPE[:16],
+            "short_factor": LONGROPE[:16],
+            "original_max_position_embeddings": 32768,
+        },
+        "scale_emb": 12,
+        "scale_depth": 1.4,
+        "dim_model_base": 256,
+        "hidden_act": "silu",
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "pad_token_id": None,
+        "tie_word_embeddings": False,
+        "v_head_dim": 64,
+        "vocab_size": 73448,
+    },
 }
 
 DEVSTRAL, _, MINISTRAL, *_ = MODELS.values()
@@ -195,6 +230,9 @@ MINICPM = """from transformers import PreTrainedConfig
 
 class MiniCPMConfig(PreTrainedConfig):
     model_type = "minicpm"
+
+class MiniCPM3Config(PreTrainedConfig):
+    model_type = "minicpm3"
 """
 
 
@@ -203,6 +241,9 @@ def missed(name, q, k) -> list[tuple[int, ...]]:
     reads and writes, `q` and `k` wide; () for a launch over one value a token."""
     if "stral" in name:  # div, floor, 1 +, log, beta *, 1 +, to; then q * scale
         return [()] * 7 + [(q, q)]
+    if "MiniCPM3" in name:  # past the two joins the walk charges a floor each: Q's rope
+        # part copied out and back, V's latent, K's rope part back, and the output's heads
+        return [(1280, 1280)] * 2 + [(256, 256), (32, 32), (2560, 2560)]
     if "granite" in name:  # each half's output scaled, then added to the residual
         return [(q, q), (2 * q, q)] * 2  # its heads are as wide as the hidden state
     if "EXAONE" in name or "Qwen3" in name:  # `_reshape_for_qk_norm` of each
@@ -262,7 +303,7 @@ if __name__ == "__main__":
     run = {"engine": "sglang", "bound_s": 600.0, "step_roofline": True}
     for name, config in MODELS.items():
         with tempfile.TemporaryDirectory() as d:
-            # Transformers has no `minicpm`; the checkpoint brings the class of its config.
+            # Transformers has no class for these two configs; the checkpoints bring theirs.
             Path(d, "configuration_minicpm.py").write_text(MINICPM)
             Path(d, "config.json").write_text(json.dumps(config))
             Path(d, "run.json").write_text(json.dumps(run | {"machine": machine}))
