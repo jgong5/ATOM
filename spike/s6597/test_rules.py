@@ -426,5 +426,10 @@ with tempfile.TemporaryDirectory() as t:
     check(x.returncode == 0 and js.get("points", {}).get("c1") == "SAME" and js["points"].get("c16") == "VOID"
           and js["points"].get("c64") == "SAME" and js["points"].get("c120") == "PENDING" and "SETTLED 2/8" in x.stdout,
           "--own beside #6596: c1 SAME (law-store name alone; the old run's file gone), c16 VOID, c64 SAME unread (no table there), the rest PENDING")
+    (ru / "HP_c001_spd1" / "sim" / "step_table.txt").unlink()  # a later turn: c1's table, settled SAME before, is not read
+    x = rcmp("--own", "")
+    js = json.loads((rr / "retime_cmp_spd1.json").read_text())
+    check(x.returncode == 0 and js["points"]["c1"] == "SAME" and "not read again" in x.stdout and js["points"]["c16"] == "VOID",
+          "--own again: c1's step table, SAME before for the same raw sha256, not read again; c16 read again (VOID)")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

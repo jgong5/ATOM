@@ -22,7 +22,9 @@ hashes agree; where the step table alone differs (one HP manifest, one row count
 whole, its line 1's law-store tree name written as the old run's (its sha's TREE_SHAS name, hpsnp0: no old file is
 read, so lane.sh's removal of a run's directory before a rerun does not matter), SAME when that hashes to the old post's
 step-table sha256 (equal bytes but that name); nothing else is read, so another difference is VOID with no row named
-(--rows names it), and a table not readable leaves the point UNSETTLED."""
+(--rows names it), and a table not readable leaves the point UNSETTLED. A step table RES/retime_cmp_<SUFFIX>.json already
+holds SAME for, against the same old step table (both raw sha256s; a later turn's rerun of another point), is not read
+again. The file also records each point's old step-table sha256 (old_step_tables) for that."""
 
 import hashlib
 import json
@@ -85,8 +87,9 @@ def as_old(new, tree):
         return None
 
 
-def own_cmp(runs, o, n, nt):
-    """--own: (state, why), state SAME, VOID or UNSETTLED; reads only what the module docstring says."""
+def own_cmp(runs, o, n, nt, known=False):
+    """--own: (state, why), state SAME, VOID or UNSETTLED; reads only what the module docstring says. known: this very
+    step table (its raw sha256) was SAME before, so it is not read again."""
     ho, hn = o.get("hashes") or {}, n.get("hashes") or {}
     if not ho or not hn:
         return "VOID", "no hashes in a post"
@@ -96,6 +99,8 @@ def own_cmp(runs, o, n, nt):
     if (kinds != ["step_table"] or not o.get("hp_manifest_sha256") or o.get("hp_manifest_sha256") != n.get("hp_manifest_sha256")
             or (ho["step_table"] or [None, None])[1] != (hn["step_table"] or [None, None])[1]):
         return "VOID", f"{' and '.join(kinds)} differ (HP manifest or rows apart where the step table alone does; no row read)"
+    if known:
+        return "SAME", "this step table (raw sha256) settled SAME before: not read again"
     tree = next((k for k, v in TREE_SHAS.items() if v == o.get("sha")), None)
     x = as_old(Path(runs) / nt / "sim" / "step_table.txt", tree) if tree else None
     if x is None:
@@ -129,8 +134,18 @@ def main():
         if busy:
             sys.exit(f"REFUSED: {'--own' if own else '--rows'} reads the runs' files, and this node is timing ({', '.join(busy)}): run it after the timing ends")
     print(f"FIELDS {FIELDS}")
+    out = Path(res) / f"retime_cmp_{sfx}.json"
+    prev = {}  # --own: an earlier pass's verdicts, reused for a step table it held SAME
+    if own:
+        try:
+            prev = json.loads(out.read_text())
+        except (OSError, ValueError):
+            pass
+        if prev.get("sha") != SHAS.get(sfx):
+            prev = {}
     same, void, pending, unsettled = [], [], [], []
     seen = {}  # point: the new run's raw step-table sha256, so table.py can tell a later rerun from the run judged
+    olds = {}  # point: the old run's, so --own reuses a SAME only against the same old table
     for p in POINTS:
         nt = f"HP_c{int(p[1:]):03d}_{sfx}"
         o, n = old_timed(res, p), post(res, nt)  # the old snapshot's counted run, found by its sha, not its tag
@@ -153,10 +168,12 @@ def main():
             void.append(p)
             continue
         ho, hn = o.get("hashes") or {}, n.get("hashes") or {}
-        seen[p] = (hn.get("step_table") or [None])[0]
+        seen[p], olds[p] = (hn.get("step_table") or [None])[0], (ho.get("step_table") or [None])[0]
         state = "counted" if n["verdict"]["counted"] else ("void" if n["verdict"]["void"] else "not counted")
         if own:
-            k, why = own_cmp(runs, o, n, nt)
+            known = (seen[p] is not None and (prev.get("points") or {}).get(p) == "SAME" and (prev.get("step_tables") or {}).get(p) == seen[p]
+                     and (prev.get("old_step_tables") or {}).get(p) == olds[p])
+            k, why = own_cmp(runs, o, n, nt, known)
             print(f"POINT {names} " + {"SAME": f"SAME as {ot} (the new run {state}){f' ({why})' if why else ''}",
                                        "VOID": f"DIFF {why}: VOID for the table, rerun on another tree",
                                        "UNSETTLED": f"UNSETTLED: {why}; settle44.sh reads it with --rows"}[k])
@@ -186,10 +203,9 @@ def main():
     state = {p: k for k, ps in (("SAME", same), ("VOID", void), ("UNSETTLED", unsettled), ("PENDING", pending)) for p in ps}
     state["c160"] = state.get("c120", "PENDING")
     n8 = {k: sum(v == k for v in state.values()) for k in ("SAME", "VOID", "UNSETTLED", "PENDING")}
-    out = Path(res) / f"retime_cmp_{sfx}.json"
     if runs:  # only a --rows or --own pass settles: the login node's leaves the file as it was
         tmp = out.with_suffix(".json.part")
-        tmp.write_text(json.dumps({"sfx": sfx, "sha": SHAS.get(sfx), "points": state, "step_tables": seen}, sort_keys=True) + "\n")
+        tmp.write_text(json.dumps({"sfx": sfx, "sha": SHAS.get(sfx), "points": state, "step_tables": seen, "old_step_tables": olds}, sort_keys=True) + "\n")
         os.replace(tmp, out)
     print(f"SETTLED {n8['SAME']}/8 (identical to the old snapshot), UNSETTLED {n8['UNSETTLED']}, VOID {n8['VOID']}, "
           f"PENDING {n8['PENDING']}{'' if n8['SAME'] == 8 else ': not to be published until SETTLED 8/8'}"
