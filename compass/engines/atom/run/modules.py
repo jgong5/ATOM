@@ -1524,6 +1524,7 @@ def _classify(module, name, parent):
     if (muse := _muse(module, name, parent)) is not None:
         return muse
     if _is(module, V4 + "Block"):
+        # Its two residual mixes hold its norms, and no module is one (V4.1's too).
         mix = Module(name, "mhc", (module.hc_mult, module.attn_norm.weight.shape[0]))
         if not _is(module, V4_MTP_BLOCK):
             return mix, mix, DESCEND
@@ -1553,6 +1554,7 @@ def _classify(module, name, parent):
     if _is(module, M3 + "MiniMaxM3Model") and (why := _sp_prefill(module)):
         return why
     if _is(module, V4 + "DeepseekV4Attention"):
+        # Its forward calls the attention and its window's writes as functions.
         ix = module.indexer
         dims = (module.n_local_heads, module.head_dim, module.window_size)
         dims += (module.compress_ratio,)
@@ -1796,6 +1798,7 @@ def _muse(module, name, parent):
     None for a module of any other model (the module docstring's list): its
     attention, its residual gate and its norms."""
     if _is(module, MUSE + "MuseSparkAttention"):
+        # Its Q and K norms hold no weight, and its sigmoid gate is no module.
         q, kv = module.q_size, module.kv_size
         gate = Module(f"{name}.gate", "act", (q,))
         return Module(f"{name}.qk_norm", "norm", (q + kv,)), gate, DESCEND
