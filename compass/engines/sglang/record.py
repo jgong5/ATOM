@@ -240,13 +240,17 @@ class Intake:
     """The API server's work on each chat and completion request, stamped as
     `step_linear_fit.fit_intake` reads it, but for the ``wait`` of a burst's marks: this
     server's loop calls the app for a request only once it has submitted the pool job of
-    the one before, so `fit` takes bursts as the loop's busy periods. Other routes make
-    no pool job, and are not stamped."""
+    the one before, so `fit` takes bursts as the loop's busy periods.
+
+    `fit_intake` pairs each ``body`` with one ``send``. A request that sends nothing, as
+    `/tokenize`'s or one refused, is closed by a ``send`` as it ends, and a request's
+    sends after its first are the loop's `other` work. `/generate` does not go through
+    `handle`, and is not stamped."""
 
     file = None  # until its first request
 
     def __init__(self):
-        self.taken = contextvars.ContextVar("compass_taken", default=False)
+        self.taken = contextvars.ContextVar("compass_taken", default=None)
 
     def hooks(self) -> dict:
         """What wraps each function of the API server's, by its path."""
@@ -285,8 +289,14 @@ class Intake:
             self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
         self._stamp("app", called, called)
         self._stamp("body", read[0], now, len(await raw_request.body()))
-        self.taken.set(True)
-        return await orig(serving, request, raw_request)
+        self.taken.set(taken := SimpleNamespace(sent=False))
+        try:
+            return await orig(serving, request, raw_request)
+        finally:
+            if not taken.sent:
+                ended = _clocks()
+                self._aside(now, ended)
+                self._stamp("send", ended, ended)
 
     def job(self, orig, *args, **kwargs):
         since = _clocks()
@@ -298,19 +308,28 @@ class Intake:
     async def send(self, orig, *args, **kwargs):
         since = _clocks()
         await orig(*args, **kwargs)
-        if self.taken.get():
+        if (taken := self.taken.get()) is None:
+            return
+        if taken.sent:
+            self._aside(since, _clocks())
+        else:
             self._stamp("send", since, _clocks())
+        taken.sent = True
 
     async def other(self, orig, *args, **kwargs):
         """The loop's work on an output, or on a prompt's encode, which the
-        ``tokenizer`` term prices: stamped as a streamed event, which `fit_intake`
-        keeps out of the requests' seconds."""
+        ``tokenizer`` term prices."""
         since = _clocks()
         out = await orig(*args, **kwargs)
         if self.file is not None:
-            for kind in "head", "out":
-                self._stamp(kind, since, _clocks())
+            self._aside(since, _clocks())
         return out
+
+    def _aside(self, since: tuple, until: tuple) -> None:
+        """Stamp work as a streamed event: `fit_intake` leaves out the lone request, or
+        the burst, that it falls in."""
+        for kind in "head", "out":
+            self._stamp(kind, since, until)
 
 
 def report(steps: list[dict]) -> list[str]:

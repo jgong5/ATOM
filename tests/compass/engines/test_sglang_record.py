@@ -23,7 +23,7 @@ from compass.cost import node
 from compass.cost.artifacts.keys import differ, machine_platform
 from compass.cost.records import INTAKE_RECORD
 from compass.engines.sglang import laws, plugin, record
-from compass.pricing.step import serve_record, step_linear_fit
+from compass.pricing.step import serve_fit, serve_record, step_linear_fit
 
 
 def resolved(decode="full", prefill="disabled", bs=(1, 2, 4), overlap=True, **moved):
@@ -255,8 +255,8 @@ def test_a_recording_start_hooks_the_loop_and_refuses_a_hook_dropped(monkeypatch
 def api_server(monkeypatch, tmp_path):
     """An API server under the recorder's hooks: a request takes its loop 100 us of CPU
     before its app call, 300 to its body, 1 a byte to parse and 400 to send, and a text
-    prompt 5000 to encode. A pool job takes 50 of its own thread's, and the loop gets to
-    the next request while it runs."""
+    prompt 5000 to encode. It sends once, unless told otherwise. A pool job takes 50 of
+    its own thread's, and the loop gets to the next request while it runs."""
     now = {"loop": 0, "pool": 0, "host": 10**9}
     on = ["loop"]
     clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
@@ -284,7 +284,7 @@ def api_server(monkeypatch, tmp_path):
     async def work(us):
         tick(us)
 
-    async def serve(size, text=False, route="/v1/completions", behind=False):
+    async def serve(size, text=False, route="/v1/completions", behind=False, sends=1):
         async def handler(serving, request, raw):
             on[0] = "pool"
             chat(lambda: tick(50))
@@ -294,7 +294,8 @@ def api_server(monkeypatch, tmp_path):
                 await output(work, 70)
             if text:
                 await encode(work, 5000)
-            await send(work, 400)
+            for _ in range(sends):
+                await send(work, 400)
 
         async def body():
             return b"x" * size
@@ -338,3 +339,23 @@ def test_the_api_servers_stamps_give_the_seconds_of_each_requests_intake(api_ser
     assert {k: term[k] for k in want} == pytest.approx(want)
     assert term["bytes"] == [100, 800] and report["samples"] == 40
     assert (report["busy"]["periods"], report["busy"]["requests"]) == (2, 40)
+
+
+SILENT, THRICE = [(300, False, "/v1/completions", False, sends) for sends in (0, 3)]
+
+
+@pytest.mark.parametrize("request_", [(300,), SILENT, THRICE])
+def test_a_requests_body_is_stamped_with_one_send(api_server, request_):
+    kinds = [line.split()[2] for line in api_server([request_]).open()]
+    assert [kinds.count(kind) for kind in ("app", "body", "send")] == [1, 1, 1]
+
+
+def test_requests_that_send_nothing_or_often_hide_no_later_one_from_the_fit(api_server):
+    # A lone request or a burst that such a request ran beside is left out.
+    mixed = [[SILENT], [THRICE], [(300,), SILENT]]
+    mixed += [[odd] + [(300,)] * 4 for odd in (SILENT, THRICE)]
+    stamps = api_server(*mixed, *LONE, [(300,)] * 8, [(300,)] * 32)
+    term, told = serve_fit.fit_intake([stamps.parent])
+    want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
+    assert term == pytest.approx(want | {"bytes": [100, 800]}), told
+    assert '"samples": 21' in told and '"periods": 2, "requests": 40' in told

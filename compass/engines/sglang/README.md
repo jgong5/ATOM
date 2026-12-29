@@ -305,8 +305,9 @@ term where `DIR` holds enough of two kinds, else prints why not:
 
 The term is the CPU time of the server's event loop. It leaves out a chat template's render, which
 SGLang runs in a pool job, the wait for that job, and every encode, which `tokenizer` prices. A
-request whose text prompt the loop encodes is not fitted on. A body outside `bytes` is charged by the
-same line, with a warning. `/generate` requests are not stamped, and are charged as the others.
+request whose text prompt the loop encodes, that sends nothing (`/tokenize`'s, or one refused) or
+sends more than once is not fitted on, nor is a request or burst it ran beside. A body outside `bytes`
+is charged by the same line, with a warning. `/generate` requests are not stamped, and are charged as the others.
 
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
