@@ -3900,7 +3900,8 @@ def _op_graphs(root: str, config, arch: str, atom_args=None, lazy=None, env=None
     A graph is looked up under the torch this process traces under, one whose
     files each read here as they did in its trace (`capture.lookup`), so one
     traced under another torch, or that ran a file since edited, is a miss
-    like any other. One the store holds, at a shape or holding G, is
+    like any other; graphs of two cards that differ refuse. One the store
+    holds, at a shape or holding G, is
     loaded under this process's `graph_readings` (`load_graph`)."""
     from atom.utils import envs
     from compass.cost.artifacts import ArtifactStore, Topology
