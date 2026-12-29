@@ -9,12 +9,13 @@
 #     STORE_TAR into its own dir (never over tok5758 or tok55), checked by STORE_N files and STORE_DIGEST (the sha256
 #     of the sorted "<path>\t<size>\n" lines, as the batch S vs T0 checks tok55);
 #   - the image IMG (default the 12-20 nightly, #5824's and the batch's);
-#   - B/tree/N from ~/agent_team/s6597/stage/st_N (tree.tar, tree.env, commit, spike_head); a tree of another commit
-#     or spike head is set aside;
+#   - B/tree/N from ~/agent_team/s6597/stage/st_N (tree.tar, tree.env, commit, spike_head); a tree of another commit,
+#     or whose in-container files differ from these scripts' (node/treekey.sh), is set aside; one staged at another
+#     spike head with the same in-container files is kept;
 #   - B/in_N: links to B/in's entries but laws/ and the K2 package, and the second landing's package
 #     ~/agent_team/s6597/hppkg copied as hppkg (checked by its MANIFEST.sha256 when it has one);
 #   - the laws: laws.sh in an untimed container xingjche_6597_setup_N a tree, or ~/agent_team/s6597/prep/N.tgz when it
-#     names the same commit, spike head and package (hppkg.env's HP_MANIFEST_SHA256); an in_N holding another
+#     names the same commit and package (hppkg.env's HP_MANIFEST_SHA256); an in_N holding another
 #     package's copy and laws has them set aside first;
 #   - the router: one a mesh (tree.env MESH), from ~/agent_team/s6597/prep or ~/agent_team/bst/prep, else built
 #     (cargo, offline first) and saved to ~/agent_team/s6597/prep; copied to every tree with that mesh.
@@ -26,6 +27,7 @@ U=/media/NVME/var/tmp/$USER/spk B=/media/NVME/var/tmp/$USER/spk/4921 S=/tmp/xing
 H=$HOME/agent_team/s6597 ST=$HOME/agent_team/s6597/stage PREP=$HOME/agent_team/s6597/prep
 V=$(cd "$(dirname "$0")" && pwd)
 case $V in "$B"/*) VC=$S/4921/${V#"$B"/} ;; *) echo "setup.sh runs from a copy under $B"; exit 1 ;; esac
+. "$V/treekey.sh"
 IMG=${IMG:-docker.io/rocm/atom-dev:nightly_202612201550} AIPERF=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.AIPERF)' "$V/..")
 log() { echo "$(date -u +%FT%TZ) setup: $*"; }
 pin() { taskset -c "$CPUS" "$@"; }
@@ -79,7 +81,7 @@ if [ $HPPKG = 1 ] && [ -s "$H/hppkg/MANIFEST.sha256" ]; then
   (cd "$H/hppkg" && pin sha256sum --quiet -c MANIFEST.sha256) || { log "$H/hppkg fails its MANIFEST.sha256"; exit 1; }
 fi
 for N in $TREES; do
-  if [ -d $B/tree/$N ] && ! { cmp -s $B/tree/$N/spike_head "$ST/st_$N/spike_head" && cmp -s $B/tree/$N/commit "$ST/st_$N/commit"; }; then
+  if [ -d $B/tree/$N ] && ! { cmp -s $B/tree/$N/commit "$ST/st_$N/commit" && [ -z "$(tree_diff $B/tree/$N "$V/..")" ]; }; then
     x=$(date -u +%Y%m%dT%H%M%S); mv $B/tree/$N $B/tree/$N.old$x; [ -e $B/in_$N ] && mv $B/in_$N $B/in_$N.old$x
     log "tree $N was of another commit or spike head: set aside as $N.old$x"
   fi
@@ -106,7 +108,7 @@ for N in $TREES; do
       { log "in_$N/hppkg fails its manifest"; exit 1; }
   fi
   p=$PREP/$N.tgz
-  if [ ! -e $B/in_$N/laws/HP.done ] && [ -s "$p" ] && [ "$(tar -xOzf "$p" ./prep.txt 2> /dev/null)" = "$(cat "$ST/st_$N/commit" "$ST/st_$N/spike_head"; echo "$HM")" ]; then
+  if [ ! -e $B/in_$N/laws/HP.done ] && [ -s "$p" ] && [ "$(tar -xOzf "$p" ./prep.txt 2> /dev/null)" = "$(cat "$ST/st_$N/commit"; echo "$HM")" ]; then
     tar -C $B/in_$N -xzf "$p" && log "laws of $N from $p"
   fi
 done
@@ -153,7 +155,7 @@ for N in $TREES; do
   [ $ok = 1 ] || fail=1
   log "tree $N: $(git -C $B/tree/$N/ATOM rev-parse --short=10 HEAD), digest $(cut -c1-12 $B/in_$N/atom_digest.txt 2> /dev/null), HP tokens $(cat $B/in_$N/laws/HP.tokens 2> /dev/null), ok=$ok"
   if [ $ok = 1 ] && [ $B/in_$N/laws.out -nt "$PREP/$N.tgz" ]; then
-    { cat "$ST/st_$N/commit" "$ST/st_$N/spike_head"; echo "$HM"; } > $B/in_$N/prep.txt
+    { cat "$ST/st_$N/commit"; echo "$HM"; } > $B/in_$N/prep.txt
     tar -C $B/in_$N -czf "$PREP/$N.tgz.tmp" ./prep.txt ./laws ./atom_digest.txt && mv "$PREP/$N.tgz.tmp" "$PREP/$N.tgz" && log "laws of $N saved as $PREP/$N.tgz"
   fi
 done

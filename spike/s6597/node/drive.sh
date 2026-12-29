@@ -77,9 +77,12 @@ if [ -z "${SKIP_SETUP:-}" ]; then
   taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 || finish 20 "setup failed (drive.log)"
 fi
 [ "$STEP" != setup ] || finish 0 "step setup: trees $TREES laid out, routers built$([ -d "$H/hppkg" ] && echo ", laws keyed" || echo "; laws wait for the package")"
-for t in $TREES; do  # a node tree staged at another spike head than these scripts' refuses
-  [ ! -s "$B/tree/$t/tree.env" ] || cmp -s "$B/tree/$t/spike_head" "$V/spike_head" ||
-    finish 15 "tree $t was staged at spike head $(cat "$B/tree/$t/spike_head"), the scripts are $(cat "$V/spike_head")"
+. "$V/node/treekey.sh"
+for t in $TREES; do  # a node tree whose in-container files differ from these scripts' refuses, each difference listed
+  [ ! -s "$B/tree/$t/tree.env" ] && continue
+  dd=$(tree_diff "$B/tree/$t" "$V")
+  [ -z "$dd" ] || finish 15 "tree $t (staged at spike head $(cat "$B/tree/$t/spike_head")) differs from the scripts ($(cat "$V/spike_head")) inside the container: $(echo "$dd" | tr '\n' ';')"
+  log "tree $t: staged at spike head $(cat "$B/tree/$t/spike_head"), its in-container files are the scripts' ($(cat "$V/spike_head"))"
 done
 MINE=$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS
 pins=$(python3 -I "$V/node/pins.py" "$MINE")
