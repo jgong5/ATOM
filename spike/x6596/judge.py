@@ -215,13 +215,12 @@ def table(runs):
         print(
             f"default, mean of both rounds: real / simulated {REAL_S / m:.3f} ({REAL_S} / {m:.1f} s)"
         )
-        same = all(
-            identical(d2, d1, w) == "yes"
+        each = {
+            w: identical(d2, d1, w)
             for w in ("step_table", "steps", "summary", "records")
-        )
-        print(
-            f"default r2 against r1: {'identical' if same else 'FINDING: not identical'}"
-        )
+        }
+        flag = ", FINDING" if "no" in each.values() else ""
+        print(f"default r2 against r1 (? not checked): {json.dumps(each)}{flag}")
     print(
         f"#5153 (fX_c1228_1): real / simulated {REF5153[0] / REF5153[1]:.3f} ({REF5153[0]} / {REF5153[1]} s)"
     )
