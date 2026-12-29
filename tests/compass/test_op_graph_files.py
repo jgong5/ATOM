@@ -316,7 +316,9 @@ def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_the_two(
         return ops.graph(store, config, decode(2))["region"]["op"]
 
     assert [bench(units) for units in keys] == ["aiter.cu80", "aiter.cu304"]
-    with pytest.raises(ArtifactRefusal, match="card/multi_processor_count") as other:
+    with pytest.raises(
+        ArtifactRefusal, match="device/card/multi_processor_count"
+    ) as other:
         bench(64)
     assert other.value.rule is Rule.RESOLUTION  # which `--plan` traces past
 
