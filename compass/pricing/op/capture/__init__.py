@@ -44,11 +44,12 @@ names the rows a DP group's MoE gathers only off its default, every rank at
 this one's tokens (`Shape`), and by the torch it was traced under and
 the digest of its files (`graph_key`): each file under ATOM's and aiter's roots
 and Compass's capture packages (`ROOTS`) its process had run or read when its
-step was traced, less FlyDSL's cache, with its own digest (`files_of`). A
-lookup reads a graph while each of its files reads here as it did then
-(`lookup`), so an edit to a file no trace ran, or to other Compass code,
-misses no graph, and a trace whose files read otherwise publishes its graph
-beside the old one.
+step was traced, less FlyDSL's cache, with its own digest (`files_of`), and
+each property of a declared device (`driverless.properties`). A lookup reads a
+graph while each of its files and properties reads here as it did then
+(`lookup`), so an edit to a file no trace ran, to other Compass code, or to a
+datasheet value no trace declares, a bandwidth, misses no graph, and a trace
+that reads one otherwise publishes its graph beside the old one.
 A prefill shape is published twice, as a middle chunk, which samples nothing,
 and as a final one. ATOM's engine arguments after `--`
 configure the engine as they would a server's; `--arch` names the declared
@@ -57,15 +58,16 @@ graph per arch of one structure and shape. `--gpu` declares card I of this host
 in its place, each property and the stepping as the card reports them
 (`driverless.card`), its arch that card's, which an `--arch` beside it must
 name: the step still runs no kernel, but picks the kernels it would on that
-card. Its members are
+card. Its graph states no declared property, so no edit to a datasheet misses
+it. Its members are
 ``graph`` (`graph.to_json`), ``declared``, what the capture stated in place
 of a device and the operators it left out of the graph, each with why, and
 ``files``. A TP
 group's ranks run one graph, so rank 0's is the entry's. The declarations are
 process-global, so a process runs one capture, of every shape it was given.
 Trace in the environment and torch of the run or bench that reads the graphs:
-a reader under another, or one that reads a graph's file otherwise, misses
-it, and its refusal names each field and file that differs.
+a reader under another, or one that reads a graph's file or device property
+otherwise, misses it, and its refusal names each that differs.
 """
 
 import dataclasses
@@ -91,17 +93,22 @@ ROOTS = {
 }
 #: The kind of the ATOM-source reading of an `op_graph` keyed by its files.
 FILES = "files"
+#: The member of a trace's `declared` that holds the properties it declared in
+#: place of a device, keyed beside its files under the same name.
+DEVICE = "device"
 
 
 class Source(NamedTuple):
     """The engine source a process traces and reads `op_graph`s under, which
     its engine's adapter reads: its `reading`, an `op_graph`'s
-    ``source_root`` when it states no files, and `text`, a reader of one of
+    ``source_root`` when it states no files, `text`, a reader of one of
     its files, ``text(path, relative)``, the bytes `file_reading` digests or
-    None for a file the reading leaves out."""
+    None for a file the reading leaves out, and `device`, the properties a
+    capture declares here for an arch, by name."""
 
     reading: object
     text: Callable
+    device: Callable
 
 
 class Shape(NamedTuple):
@@ -325,10 +332,11 @@ def traced_under(source: Source) -> dict:
 
 def graph_key(structure: str, shape: str, source: Source, files: dict | None = None):
     """The key of the `op_graph` at `structure` and `shape` traced under this
-    process's torch and, with the `files` its trace ran and read (`files_of`),
-    their digest (`files_reading`), else the engine `source`'s reading
-    (`traced_under`): a graph traced under another torch or source, or whose
-    files read otherwise, is another entry."""
+    process's torch and, with the `files` its trace ran and read (`files_of`)
+    and its `DEVICE`, their digest (`files_reading`), else the engine
+    `source`'s reading (`traced_under`): a graph traced under another torch or
+    source, or whose files or declared device read otherwise, is another
+    entry."""
     from compass.cost import artifacts as a
 
     under = traced_under(source)
@@ -344,7 +352,8 @@ def graph_key(structure: str, shape: str, source: Source, files: dict | None = N
 
 def files_reading(files: dict):
     """The ATOM-source reading of an `op_graph` whose trace ran and read
-    `files` (`files_of`): their digest, of kind `FILES`."""
+    `files` (`files_of`), its `DEVICE` among them: their digest, of kind
+    `FILES`."""
     from compass.cost.artifacts import Reading
 
     text = json.dumps(files, sort_keys=True, separators=(",", ":"))
@@ -432,7 +441,8 @@ def lookup_by_files(store, structure: str, shape: str, source: Source):
 
 def changed(store, key, source: Source) -> tuple[str, ...]:
     """Each file the `op_graph` at `key` in `store` states whose reading here
-    (`file_reading`) is not its trace's, as ``<root>/<path>``, and each of
+    (`file_reading`) is not its trace's, as ``<root>/<path>``, each property it
+    declared that reads otherwise here, as ``device/<name>``, and each of
     `ROOTS` it states no file of."""
     return _here(str(store.root), key, source)[1]
 
@@ -448,9 +458,10 @@ def source_of(store, key, source: Source):
 
 @functools.cache
 def _here(root: str, key, source: Source):
-    """The reading of the files the `op_graph` at `key` in the store at `root`
-    states, as they read here (`files_reading`), and each that reads
-    otherwise than in its trace (`changed`); read once a process."""
+    """The reading of the files and device properties the `op_graph` at `key`
+    in the store at `root` states, as they read here (`files_reading`), and
+    each that reads otherwise than in its trace (`changed`); read once a
+    process."""
     from compass.cost.artifacts import ArtifactStore, Topology
 
     entry = ArtifactStore(root).read(key)
@@ -460,6 +471,10 @@ def _here(root: str, key, source: Source):
     here = {
         r: {p: file_reading(r, p, source) for p in held} for r, held in files.items()
     }
+    declared = json.loads(entry.read_member("declared", rank, "json"))
+    if stated := declared.get(DEVICE):
+        device = source.device(declared["arch"])
+        files[DEVICE], here[DEVICE] = stated, {p: device.get(p) for p in stated}
     moved = [r for r, held in files.items() if not held]
     moved += [
         f"{r}/{p}" for r, held in files.items() for p in held if here[r][p] != held[p]
@@ -516,7 +531,7 @@ def publish(store, graph, model, declared, tp, atom_args, command, source: Sourc
     """Publish `graph` of `model` at TP `tp`, traced under the engine `source`,
     as one `op_graph` in `store`, at its `graph_key`: keyed by the files
     `declared` states its trace ran and read (`files_of`) when it states them,
-    which it holds as its ``files`` member."""
+    which it holds as its ``files`` member, and by its `DEVICE`, if any."""
     from compass.cost import artifacts as a
     from compass.cost.artifacts.keys import NO_PTL
     from compass.cost.artifacts.provenance import host_cpu
@@ -525,10 +540,13 @@ def publish(store, graph, model, declared, tp, atom_args, command, source: Sourc
 
     applicability = graph.applicability
     files = declared.get("files")
-    key = graph_key(applicability.structure, applicability.shape, source, files)
+    read = files
+    if files is not None and DEVICE in declared:
+        read = files | {DEVICE: declared[DEVICE]}
+    key = graph_key(applicability.structure, applicability.shape, source, read)
     under = traced_under(source)
-    if files is not None:
-        under = under | {"atom_src": files_reading(files)}
+    if read is not None:
+        under = under | {"atom_src": files_reading(read)}
     roots = a.roots_for({"atom": "atom", "aiter": "aiter"})
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
     rank = next(iter(a.Topology().ranks()))

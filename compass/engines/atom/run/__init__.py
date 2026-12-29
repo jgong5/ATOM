@@ -4957,10 +4957,12 @@ def atom_source(digest: str | None = None) -> Reading:
 @functools.cache
 def traced_source():
     """ATOM's source here as `capture` reads it (`capture.Source`):
-    `atom_source`, and its files as `atom_text` reads them."""
+    `atom_source`, its files as `atom_text` reads them, and the properties a
+    capture declares in place of a device."""
+    from compass.engines.atom.capture.driverless import properties
     from compass.pricing.op.capture import Source
 
-    return Source(atom_source(), atom_text)
+    return Source(atom_source(), atom_text, properties)
 
 
 def atom_digest(root: Path | None = None) -> str:
