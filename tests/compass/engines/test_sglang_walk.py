@@ -458,6 +458,16 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
+def test_a_layer_of_packed_weights_is_unclassified():
+    tree = _qwen3_8b(layers=1)
+    for m in tree.modules():
+        if isinstance(m, LinearBase):  # as SGLang's 4-bit compressed-tensors schemes
+            m.weight_packed = m._parameters.pop("weight")
+    odd = [m.name for m in walk.walk(tree, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    linears = ["QKVParallelLinear", "RowParallelLinear", "MergedColumnParallelLinear"]
+    assert [name.split()[0] for name in odd] == [*linears, "SiluAndMul"]
+
+
 @pytest.mark.parametrize(
     "norm, count", [("q_norm", "num_heads"), ("k_norm", "num_kv_heads")]
 )
