@@ -197,8 +197,6 @@ def test_a_rotary_embeddings_kernel_moves_the_bytes_of_every_module_it_runs(
 @pytest.mark.parametrize(
     ("norm", "handed", "triton", "most", "n", "launches"),
     [
-        (RMS, False, False, 8, 8, 4),  # the KV write its own
-        (RMS, False, True, 8, 8, 3),
         (RMS, True, False, 8, 9, 1),
         (GEMMA, True, False, 8, 8, 1),
         (GEMMA, True, False, 8, 9, 3),

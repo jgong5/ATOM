@@ -400,8 +400,7 @@ class Module:
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
-    decode, on a prefill with nothing cached and on one of a cached prefix, -1 on those
-    where another module's kernel runs it. `latent_act`
+    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
     request it runs on at most, 0 for all.
@@ -464,8 +463,6 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.launches or m.quantized:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
         step = 1 + cached if view.prefill else 0
-        if m.launches and m.launches[step] < 0:
-            return None
         past = Work(launches=m.launches[step] if m.launches else 0)
         projects = view.prefill and (m.whole or not cached)
         act = m.act if projects else m.latent_act or m.act

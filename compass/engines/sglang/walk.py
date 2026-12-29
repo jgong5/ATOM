@@ -152,13 +152,15 @@ def walk(
     gfx1250=False,
     lean=None,
     fp8_gemm="auto",
+    qk_norm_rope=None,
 ) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
     keeps on the runner, not the layer (None: the attention is unclassified).
     Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
     `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
-    and `lean` are `Module`'s, `fp8_gemm` is `--fp8-gemm-backend`. A model that builds
+    and `lean` are `Module`'s, `fp8_gemm` is `--fp8-gemm-backend`, `qk_norm_rope`
+    `--enable-fused-qk-norm-rope`, on where None. A model that builds
     two attentions a layer runs one of them a step, `attn_mqa` over the latent or
     `attn_mha` over up-projected keys: they are one module. A layer without
     `dispatch_attn_forward_method`, which alone picks `attn_mha` on these backends,
@@ -189,17 +191,14 @@ def walk(
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
         if m.kind == "rotary" and m.write[0]:
-            # A decode's one kernel runs the layer's norms too, a prefill's three do not.
-            at, apart = m.name.rpartition(".")[0], (-1, 0, 0)
+            # Its kernel runs the layer's norms too. A prefill's is another, off by the
+            # option or deterministic inference, and there is none for heads over 256.
+            at = m.name.rpartition(".")[0]
             norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
+            found = [n for n in found if n not in norms]
             dims = (sum(n.dims[0] for n in (m, *norms)),)
-            found = [
-                dataclasses.replace(n, launches=apart) if n in norms else n
-                for n in found
-            ]
-            fused = dataclasses.replace(m, name=f"{at}.qk_norm_rope", dims=dims)
-            found.append(dataclasses.replace(fused, launches=(0, -1, -1)))
-            m = dataclasses.replace(m, write=(0, 0), launches=apart)
+            off = qk_norm_rope is False or backends[0] == "unified" or m.dims[0] > 256
+            m = dataclasses.replace(m, dims=dims, launches=(0, 2 * off, 2 * off))
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format

@@ -151,7 +151,8 @@ nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
-A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE norms, rotates and writes in one.
+A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE norms, rotates and writes in one,
+and its prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
 An addition a decoder layer runs outside its modules, as OLMo2's two, is a launch, and so
 is a scaling, as Granite's two, but for one Inductor fuses into the addition it feeds.

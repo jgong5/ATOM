@@ -136,25 +136,12 @@ def _expected_layer(i: int) -> list[Module]:
     p = f"model.layers.{i}."
     dims, write = (HEADS, KV_HEADS, HEAD_DIM), (2 * KV_HEADS * HEAD_DIM * 4, 0)
     attn = Module(p + "self_attn.attn", "attention", dims, "bf16", layer=i, write=write)
-    rope = Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i)
-    norms = [
-        Module(p + "self_attn.q_norm", "norm", (HEADS * HEAD_DIM,), layer=i),
-        Module(p + "self_attn.k_norm", "norm", (KV_HEADS * HEAD_DIM,), layer=i),
-    ]
-    fused = dataclasses.replace(
-        rope,
-        name=p + "self_attn.qk_norm_rope",
-        dims=(sum(m.dims[0] for m in (rope, *norms)),),
-        write=write,
-        launches=(0, -1, -1),
-    )
-    off = {"launches": (-1, 0, 0)}  # a decode's run in `fused`
+    wide = ((HEADS + KV_HEADS + 1) * HEAD_DIM,)  # its kernel norms Q and K too
+    rope = Module(p + "self_attn.rotary_emb", "rotary", wide, layer=i, write=write)
     return [
-        *(dataclasses.replace(m, **off) for m in norms),
         Module(p + "self_attn.qkv_proj", "gemm", (6144, HIDDEN), "bf16", layer=i),
         Module(p + "self_attn.o_proj", "gemm", (HIDDEN, 4096), "bf16", layer=i),
-        fused,
-        dataclasses.replace(rope, **off),
+        dataclasses.replace(rope, launches=(0, 0, 0)),
         dataclasses.replace(attn, name=attn.name + ".kv_write", kind="kv_write"),
         attn,
         Module(p + "mlp.gate_up_proj", "gemm", (2 * INTER, HIDDEN), "bf16", layer=i),
@@ -179,12 +166,14 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
     LongRoPE = _cls(
         L + "rotary_embedding.rope_variant.Phi3LongRoPEScaledRotaryEmbedding"
     )
-    tree = _qwen3_8b()
+    tree, plain = _qwen3_8b(), _qwen3_8b()
+    for layer in (*tree.model.layers, *plain.model.layers):
+        # Of another model than Qwen3, whose plain one's kernel runs its norms too.
+        layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
     for layer in tree.model.layers:
         layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
-    plain = walk.walk(_qwen3_8b(), torch.bfloat16)
+    plain = walk.walk(plain, torch.bfloat16)
     eager = walk.walk(tree, torch.bfloat16)
-    # A prefill: a decode's plain rotary embedding runs in one kernel with others.
     row = project.batch_view(_extend([_req("a")], [511], [1]))
     before = _terms(StepRooflineBackend(MACHINE, plain), row)
     after = _terms(StepRooflineBackend(MACHINE, eager), row)
@@ -199,63 +188,47 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
 )
 def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
     """A Qwen3 decode's write is in its rotary embedding's kernel, a prefill's and any
-    other model's a launch of its own, which Triton casts K and V to fp8 ahead of."""
-    llama = _qwen3_8b()
-    for layer in llama.model.layers:
-        layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
+    other model's a launch of its own, which Triton casts K and V to fp8 ahead of. A
+    plain rotary embedding's kernel norms Q and K too, but not a prefill's where SGLang
+    is told so, or has none so wide: its three launches are priced in one term."""
+    llama, scaled, wide = _qwen3_8b(), _qwen3_8b(), _qwen3_8b()
+    rope = _cls(L + "rotary_embedding.rope_variant.Llama3RotaryEmbedding", Rotary)
+    for tree, name, new in (
+        (llama, "__class__", _cls("sglang.srt.models.llama.LlamaAttention")),
+        (scaled, "rotary_emb", _with(rope, rotary_dim=HEAD_DIM)),
+        (wide, "rotary_emb", _with(Rotary, rotary_dim=512)),
+    ):
+        for layer in tree.model.layers:
+            setattr(layer.self_attn, name, new)
     decode = project.batch_view(_decode(*[512] * 4))
+    fresh = project.batch_view(_extend([_req("a")], [0], [4]))
     prefill = project.batch_view(_extend([_req("a")], [508], [4]))
-    rope, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
-    norms = rope * (HEADS + KV_HEADS)
+    turn, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
+    normed = turn * (HEADS + KV_HEADS + 1)
+    off, unified = {"qk_norm_rope": False}, {"backends": ("unified", "triton")}
 
     def kernels(moved, past=0):  # one a layer
         return 2 * price(Work({}, moved, launches=past), MACHINE)
 
-    for tree, view, want in (
-        (_qwen3_8b(), decode, (kernels(norms + rope + write), None)),
-        (_qwen3_8b(), prefill, (kernels(rope), kernels(write, casts))),
-        (llama, decode, (kernels(rope), kernels(write, casts))),
+    own = kernels(write, casts)
+    norms = kernels(turn * HEADS) + kernels(turn * KV_HEADS)
+    for tree, flags, view, want in (
+        (_qwen3_8b(), {}, decode, (0, kernels(normed + write), 0)),
+        (_qwen3_8b(), off, decode, (0, kernels(normed + write), 0)),
+        (_qwen3_8b(), {}, prefill, (0, kernels(normed), own)),
+        (_qwen3_8b(), off, fresh, (0, kernels(normed, 2), own)),
+        (_qwen3_8b(), off, prefill, (0, kernels(normed, 2), own)),
+        (_qwen3_8b(), unified, prefill, (0, kernels(normed, 2), own)),
+        (wide, {}, prefill, (0, kernels(normed + 3 * turn, 2), own)),
+        (scaled, {}, decode, (norms, kernels(turn), own)),
+        (llama, {}, decode, (norms, kernels(turn), own)),
     ):
-        modules = walk.walk(tree, getattr(torch, cache))
-        terms = _terms(StepRooflineBackend(MACHINE, modules), view)
-        found = (terms["roofline.rotary"], terms.get("roofline.kv_write"))
+        modules = walk.walk(tree, getattr(torch, cache), **flags)
+        about = [m for m in modules if "self_attn." in m.name and "_proj" not in m.name]
+        terms = _terms(StepRooflineBackend(MACHINE, about), view)
+        kinds = "norm", "rotary", "kv_write"
+        found = [terms.get(f"roofline.{k}", 0) for k in kinds]
         assert found == pytest.approx(want)
-
-
-@pytest.mark.parametrize("model", ["qwen3.Qwen3Attention", "llama.LlamaAttention"])
-@pytest.mark.parametrize(
-    "scaled", [None, "rope_variant.Phi3LongRoPEScaledRotaryEmbedding"]
-)
-def test_a_qwen3_decode_with_a_plain_rope_norms_rotates_and_writes_in_one_launch(
-    model, scaled
-):
-    layer = _layer()
-    layer.self_attn.__class__ = _cls("sglang.srt.models." + model)
-    if scaled:
-        rope = _cls(L + "rotary_embedding." + scaled)
-        layer.self_attn.rotary_emb = _with(rope, rotary_dim=HEAD_DIM)
-    modules = walk.walk(layer, torch.bfloat16)
-    fused = model.startswith("qwen3") and not scaled
-    apart = 3 + (22 if scaled else 1)  # its norms, its KV write, its rotation's kernels
-    wide = (HEADS + KV_HEADS + 1) * HEAD_DIM * 4  # a row's norms and rotation
-    write = 4 * 2 * KV_HEADS * HEAD_DIM * 4
-    decode = project.batch_view(_decode(*[512] * 4))
-    prefill = project.batch_view(_extend([_req("a")], [508], [4]))
-    joined = 1 if fused else 3 + (2 if scaled else 1)
-    # 4 rows in a graph of 8, whose pads write no K or V.
-    for walked, view, rows, launches in (
-        (modules, decode, 8, 1 if fused else apart),
-        (walk.compiled(modules, 2), decode, 8, joined),
-        (modules, prefill, 4, apart),
-    ):
-        ran = [
-            (m.kernels, work)
-            for m in walked
-            if m.kind in ("norm", "rotary", "kv_write") and "self_attn" in m.name
-            if (work := _work(m, view, rows, 0))
-        ]
-        assert sum(k * (1 + work.launches) for k, work in ran) == launches
-        assert sum(work.bytes for _, work in ran) == rows * wide + write
 
 
 SCALE = torch.ones((), device="meta")
@@ -279,8 +252,7 @@ def test_an_fp8_write_is_charged_the_kernels_ahead_of_it(
     assert [m.launches for m in modules if m.kind == "kv_write"] == [launches]
     mla = Module("mla", "latent_attention", launches=(3, 3, 3))
     decode = walk.compiled([*modules, mla], 1)
-    writes = [m for m in decode if m.kind in ("kv_write", "latent_attention")]
-    assert [m.launches[0] for m in writes] == [compiled, 3]
+    assert [m.launches[0] for m in decode if m.launches] == [0, compiled, 3]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -471,6 +443,7 @@ def test_a_norm_as_wide_as_the_groups_projection_gathers_it_first():
     # OLMo2's at TP2: the rank holds half the heads.
     layer = _layer()
     attn, q, k = layer.self_attn, 2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM
+    attn.__class__ = _cls("sglang.srt.models.olmo2.Olmo2Attention")
     attn.head_dim, attn.tp_size = HEAD_DIM, 2
     attn.q_norm, attn.k_norm = _with(RMSNorm, q), _with(RMSNorm, k)
     view = project.batch_view(_extend([_req("a")], [0], [512]))
