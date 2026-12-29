@@ -5100,16 +5100,12 @@ def _drafter_at(shape, op: dict, line: dict, config) -> list:
 
 
 def _rows(line, rung: int) -> tuple[int, int]:
-    """A step's lowest and highest row context: at least 1, the least over
-    `k`, the powers of two up to the rung, of `rowmod(k)` per row of the
-    `rung` a class `i mod k` holds (`k = 1`: the mean over the rung's rows,
-    padding included); and the max."""
-    from compass.pricing.step.step_linear import rowmod
+    """A step's lowest and highest row context: the mean of the `rung`'s rows, padding
+    included, below which no `slot(k)` per row falls; and the max."""
+    from compass.pricing.step.step_linear import graph_contexts
 
-    contexts = [row[1] for row in line["rows"]]
-    ks = [1 << i for i in range(rung.bit_length())]
-    lo = min(rowmod(contexts, k) // -(-rung // k) for k in ks)
-    return max(lo, 1), max(contexts)
+    contexts = graph_contexts([row[1] for row in line["rows"]], rung)
+    return sum(contexts) // rung, max(contexts)
 
 
 def _real(line) -> int | None:

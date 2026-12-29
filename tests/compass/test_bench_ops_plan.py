@@ -582,7 +582,7 @@ def test_a_bracket_holds_only_between_points_of_one_kernel(lo, hi, why):
     "rows, rung, lo",
     [
         ([4000] * 5, 8, 2500),  # three rows of padding: the rung's mean
-        ([6, 10, 6], 3, 6),  # rows 0 and 2 against row 1: 12 over two
+        ([6, 10, 6], 3, 7),  # the mean, whatever the order
         ([1000, 3000], 2, 2000),  # the mean
         ([3], 8, 1),  # at least a token
     ],

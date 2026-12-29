@@ -426,6 +426,21 @@ class TestRowsTheShapesAreNotDefinedOver:
         assert totals(3, 3) == (0, 0)
         assert view(decode, runner()).replayssm is None
 
+    def test_a_dummy_step_states_no_records_and_moves_no_request_s(self, trace):
+        r, decode = runner(), _decode(trace).batch
+        r.attn_metadata_builder = SimpleNamespace(
+            **vars(GRAPHABLE),
+            replayssm=True,
+            replayssm_cache_len=16,
+            replayssm_max_query_len=4,
+        )
+        decode.num_bonus = np.array([3, 1], dtype=np.int32)
+        dummy = copy.copy(decode)
+        dummy.is_dummy_run = True
+        steps = decode, dummy, decode
+        stated = [view(batch, r).replayssm for batch in steps]
+        assert stated == [(0, 0), None, (4 + 2, 0)]
+
     def test_a_row_reading_less_than_it_writes_is_refused(self):
         with pytest.raises(ValueError, match="fewer than"):
             RequestShape(100, 40, False)

@@ -81,7 +81,7 @@ from compass.pricing.step.step_grid_residual import (
     fit,
     kind,
 )
-from compass.pricing.step.step_linear_fit import ROWMOD_CELL_STEPS as CELL_STEPS
+from compass.pricing.step.step_linear_fit import SLOT_CELL_STEPS as CELL_STEPS
 
 #: What a bundle's point holds: `measure steps`' bench window, the device time
 #: from the forward's entry to its exit with work queued ahead.

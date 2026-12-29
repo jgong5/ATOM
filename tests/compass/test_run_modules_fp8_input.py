@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""Which launch quantizes each fp8 linear's input: its own, or the norm's ahead of
-it, which then writes fp8. ATOM reads its fusion switches at import, so each case
-builds its model on the meta device in a process of its own."""
+"""Which launch quantizes each fp8 or fp4 linear's input: its own, or the kernel's
+ahead of it, which then writes that format. ATOM reads its fusion switches at import,
+so each case builds its model on the meta device in a process of its own."""
 
 import json
 import pathlib
+from dataclasses import replace
 
 import pytest
 import torch
@@ -15,17 +16,18 @@ from test_backend_step_roofline_v41 import CONFIG as V41
 from test_run_modules import _ran
 from test_run_modules_dspark_draft import DRAFT, M3
 from test_run_modules_minimax_m3 import MXFP4
-from test_run_modules_refused_modes import MXFP8
+from test_run_modules_refused_modes import MXFP8, _stub
 
-from compass.cost.work import Module
-from compass.engines.atom.run.modules import _feed
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.work import Module, _work
+from compass.engines.atom.run.modules import _classify, _feed
 
 HERE = pathlib.Path(__file__).parent
 #: What each launch writes in each layer, a drafter's as `d0`: a norm's by the norm's
-#: name and the formats, a linear's own by the linear's name, and where it runs on some
-#: of `STEPS` alone, those: decodes of so many rows, in a graph of as many at `g`, and
-#: prefills: dense ones of so many tokens at `p`, and two sparse ones, by the transport
-#: they take under DCP.
+#: name and the formats, another kernel's by its name and the bytes a token it saves, a
+#: linear's own by the linear's name, and where on some of `STEPS` alone, those: decodes
+#: of so many rows, in a graph of as many at `g`, and prefills: dense ones of so many
+#: tokens at `p`, and two sparse ones, by the transport they take under DCP.
 BUILD = """
 import dataclasses, sys
 from compass.cost.shape import BatchView, RequestShape as R
@@ -39,13 +41,15 @@ STEPS |= {at: ([R(1024, n, False)],) for at, n in (("kv", 4096), ("q", 300000))}
 def runs(m, rows, *graph):
     step, n = BatchView(tuple(rows), *graph), sum(r.query_tokens for r in rows)
     whole, bare = (_work(x, step, n, n) for x in (m, dataclasses.replace(m, quantized=())))
-    return whole.launches > bare.launches
+    return whole.launches - bare.launches, (bare.bytes - whole.bytes) / n
 config, model = _build(sys.argv[1] + "/model", int(sys.argv[2]), args, "gfx950", sys.argv[1])
 for m in walk(model, drafter(config)):
     layer = "d" * m.name.startswith("drafter") + str(m.layer)
     name = m.name.rpartition(".")[2]
-    if m.kind == "gemm" and m.act == "fp8" and m.quantized:
-        on = [at for at, step in STEPS.items() if runs(m, *step)]
+    if m.quantized:
+        ran = {at: runs(m, *step) for at, step in STEPS.items()}
+        on = [at for at, (own, saved) in ran.items() if own or m.saves and saved]
+        name += "".join({f"={saved:g}" for own, saved in ran.values() if saved and not own})
         print("@", layer, name + (":" + ",".join(on)) * (len(on) < len(STEPS)))
     elif m.kind == "norm" and [abs(w) for w in m.dims[1:]] == [m.dims[0]]:
         both = ":fp8+bf16" if m.dims[1] < 0 else ":fp8"
@@ -70,6 +74,7 @@ FULL = {"layer_types": ["full_attention"] * 2}
 
 FOUR = "qkv_proj o_proj gate_up_proj down_proj"
 NORMS = "o_proj down_proj input_layernorm:fp8 post_attention_layernorm:fp8"
+WRITES_FP4 = "o_proj act_fn=1152 input_layernorm=1536 post_attention_layernorm=1536"
 FED = "q_a_layernorm:fp8 o_proj gate_up_proj down_proj"
 
 
@@ -113,8 +118,11 @@ def _launches(held, tmp_path, env, *run, arch="gfx950"):
         ),
         # `in_proj_ba` stays with the input norm's bf16 output.
         (NEXT, {}, BLOCK, (), ["in_proj_ba norm:fp8 input_layernorm:fp8+bf16"] * 2),
+        # Fused, both norms and the activation write fp4 alone: half a byte a value.
+        (QWEN, LLAMA, MXFP4, (), [WRITES_FP4] * 2),
+        (QWEN, {}, MXFP4, (), [FOUR] * 2),
         # The activation quantizes for MiniMax-M3's down projection.
-        (M3, {}, MXFP8, (), ["qkv_proj o_proj gate_up_proj"] * 2),
+        (M3, {}, MXFP8, (), ["qkv_proj o_proj mlp=3072 gate_up_proj"] * 2),
         # Its norms quantize per token with an all-reduce: the first has none.
         (
             M3,
@@ -161,8 +169,8 @@ FP4_KV = "--kv_cache_dtype", "nvfp4", "--block-size", "128"
 
 def test_minimax_m31s_sparse_decode_quantizes_its_output_from_8_to_128_rows(tmp_path):
     found = _launches(M31, tmp_path, {}, "4", *FP4_KV)
-    own = f"qkv_proj o_proj:2,3,7,129,1024,1025,g129,{DENSE},kv,q gate_up_proj"
-    assert found == dict.fromkeys("01", own)
+    own = f"qkv_proj o_proj:2,3,7,129,1024,1025,g129,{DENSE},kv,q attn=2048:8,128,g128"
+    assert found == dict.fromkeys("01", own + " mlp=3072 gate_up_proj")
 
 
 def test_minimax_m3s_fused_layers_quantize_at_tp1_on_a_producer(tmp_path):
@@ -176,21 +184,28 @@ def test_minimax_m3s_fused_layers_quantize_at_tp1_on_a_producer(tmp_path):
     fused = "1", *FP4_KV, "--kv-transfer-config", producer
     norm = "post_attention_layernorm:fp8"
     assert _launches(held, tmp_path, {}, *fused) == {
-        "0": f"qkv_proj o_proj {norm}",
-        "1": f"o_proj input_layernorm:fp8 {norm}+bf16",
+        "0": f"qkv_proj o_proj mlp=12288 {norm}",
+        "1": f"o_proj shared_experts=3072 input_layernorm:fp8 {norm}+bf16",
     }
 
 
 # Up to the mailbox's 128 rows a graph's merge leaves it to the linear, as a prefill
 # with none does. MI308X has no mailbox, and merges a prefill's partials in fp32.
 @pytest.mark.parametrize(
-    "arch, own", [("gfx950", f"g128,{DENSE},kv"), ("gfx942", f"{DENSE},kv,q")]
+    "arch, own, merged",
+    [
+        ("gfx950", f"g128,{DENSE},kv", "g129,q"),
+        ("gfx942", f"{DENSE},kv,q", "g128,g129"),
+    ],
 )
-def test_the_merge_of_a_context_parallel_mla_quantizes_its_output(arch, own, tmp_path):
+def test_the_merge_of_a_context_parallel_mla_quantizes_its_output(
+    arch, own, merged, tmp_path
+):
     held = {**GLM53, "num_hidden_layers": 2, "quantization_config": TOKEN}
     run = "4", "--block-size", "16", "--decode-context-parallel-size", "4"
     found = _launches(held, tmp_path, {}, *run, arch=arch)
-    assert f"o_proj:{own}" in found["1"].split()
+    merge = f"mla_attn=4096:2,3,7,8,128,129,1024,1025,{merged}"
+    assert {f"o_proj:{own}", merge} <= set(found["1"].split())
 
 
 def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
@@ -204,12 +219,19 @@ def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
     assert found == {"d-1": "qkv_proj qkv_proj", "d0": FOUR, "d1": FOUR}
 
 
-def test_deepseek_v41s_kernels_quantize_all_but_its_mlps_inputs(tmp_path):
+# MI455X's shared expert writes no fp8 with its activation, so its `w2` quantizes.
+@pytest.mark.parametrize(
+    "arch, mlp", [("gfx950", "shared_experts=576"), ("gfx1250", "w2")]
+)
+def test_deepseek_v41s_kernels_quantize_all_but_its_mlps_inputs(arch, mlp, tmp_path):
     run = "4", "--method", "dspark", "--num-speculative-tokens", "5"
-    found = _launches(json.loads(V41.read_text()), tmp_path, {}, *run)
-    assert found["0"] == "gate_up_proj"
-    # The draft, of layers unnumbered here, quantizes ahead of its MLPs.
-    assert found["d-1"] == "context_kv main_proj"
+    found = _launches(json.loads(V41.read_text()), tmp_path, {}, *run, arch=arch)
+    # The hyper-connection writes fp8 beside its bf16 output.
+    mixed = "attn_hc=-5120 wo_a=2048"
+    assert sorted(found["0"].split()) == sorted(f"{mixed} {mlp} gate_up_proj".split())
+    # The draft's, unlike the target's, quantizes ahead of its MLPs too.
+    first, *rest = (f"attn_hc=-5120 {i}=-5120 wo_a=2048 {mlp}" for i in range(3))
+    assert found["d-1"] == " ".join(["context_kv", first, "main_proj", *rest])
 
 
 def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
@@ -219,21 +241,42 @@ def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
     held["quantization_config"] = {**TOKEN, "exclude": bf16}
     run = "1", "--method", "mtp", "--num-speculative-tokens", "1"
     found = _launches(held, tmp_path, {}, *run)
+    # Its kernel takes 3 to 1024 rows, a prefill's too, and writes bf16 as well.
+    mix = "mix=-2560:3,7,8,128,129,1024,g128,g129,p100,p1024,kv,q"
     assert {at: found[at] for at in ("0", "3", "d0")} == {
-        # Its kernel takes 3 to 1024 rows, a prefill's too.
-        "0": "in_proj_qkvz:2,1025,p2,p1025 norm:fp8",
-        "3": "qkv_proj:2,1025,p2,p1025 o_proj index_qk_proj",
+        "0": f"{mix} in_proj_qkvz:2,1025,p2,p1025 norm:fp8",
+        "3": f"{mix} qkv_proj:2,1025,p2,p1025 o_proj index_qk_proj",
         "d0": "qkv_proj o_proj index_qk_proj gate_up_proj down_proj",
     }
 
 
-def test_a_linear_dequantized_at_load_quantizes_no_input():
-    tree = torch.nn.Module()
-    tree.proj = torch.nn.Module()
-    tree.proj.runs_bf16 = True
-    found = [Module("proj", "gemm", (8, 8), "fp8", act="fp8")]
-    _feed(tree, found)
-    assert found[0].quantized == ()
+@pytest.mark.parametrize("runs_bf16, act", [(True, "bf16"), (False, "fp8")])
+def test_a_linear_dequantized_at_load_reads_its_input_in_bf16(runs_bf16, act):
+    weight = torch.empty(8, 32, dtype=torch.bfloat16, device="meta")
+    held = {"weight": weight, "input_size": 32, "native_a8_group_rows": 32}
+    linear = _stub("LinearBase", "atom.model_ops.linear", runs_bf16=runs_bf16, **held)
+    assert _classify(linear, "proj", None).act == act
+
+
+# Three rows in a graph of 8: an attention is priced on the three alone.
+@pytest.mark.parametrize(
+    "held, dims, given, moved",
+    [
+        ("gemm", (8, 32), {"act": "fp4", "quantized": (0, 0, 0)}, (8 * 32 * 2.5, 1)),
+        ("act", (4,), {"saves": 4, "quantized": (8, 8, 8)}, (-32, 0)),
+        (
+            "block_sparse_attention",
+            (16, 1, 128, 16, 128, 1, 128),
+            {"saves": 4, "quantized": (8, 8, 8)},
+            (-12, 0),
+        ),
+    ],
+)
+def test_what_a_padded_decode_moves_to_quantize_by_hand(held, dims, given, moved):
+    step = BatchView((RequestShape(1, 1024, True),) * 3, 8)
+    own = Module("m", held, dims, "fp4", **given)
+    own, bare = (_work(m, step, 8, 3) for m in (own, replace(own, quantized=())))
+    assert (own.bytes - bare.bytes, own.launches - bare.launches) == moved
 
 
 def test_a_norm_quantizes_the_merged_gdn_projections_input():

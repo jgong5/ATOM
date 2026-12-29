@@ -17,7 +17,7 @@ of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 (`arch_of`).
 
 `k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline, and
-`v41_kernels` DeepSeek-V4.1's.
+`v41_kernels` DeepSeek-V4.1's, `m3_kernels` MiniMax-M3's.
 `mono_layers` names those GLM-5.2's and Qwen3.8's runs, one a layer.
 """
 
@@ -451,6 +451,85 @@ def _v41_draft(config, deploy, drafted, kernels):
     return plan
 
 
+def m3_kernels(tree, found: list) -> list:
+    """`found`, the walk of MiniMax-M3's or M3.1's `tree`, with the kernel its mono
+    decode runs each module in, as ATOM's refusal and binders place them, and the
+    `dims` it runs it at; `found` itself where ATOM's own modules serve it.
+
+    A sparse layer is one kernel. A dense one is a kernel before its attention, that
+    attention's own launch and a kernel after it, but M3.1's first layers keep their
+    modules' launches. Under indexer context parallelism a kernel projects the other
+    ranks' index queries for a long request alone: left out, a lower bound."""
+    from atom.config import get_current_atom_config
+    from atom.distributed.indexer_cp import indexer_cp_enabled
+    from atom.models.minimax_m3.mono import config as sizes
+    from atom.models.minimax_m3.mono import dispatch, runner, weights
+    from atom.mono.runtime.consensus import MonoUnsupported
+    from atom.utils import envs
+
+    with _deployed(get_current_atom_config()) as config:
+        if not envs.ATOM_MONO_ENABLE or dispatch._config_refusal(config) is not None:
+            return found
+    layers, first = getattr(tree, "language_model", tree).model.layers, runner.N_DENSE
+    heads = sizes.IndexHeads(sizes.TP) if indexer_cp_enabled() else sizes.ONE_INDEX_HEAD
+    try:  # as `MonoDecodeRunner._bind`
+        split = runner.dense_prefix_mono(layers)
+        bound = {}
+        for n in range(first, len(layers)):
+            with _m3_caches(layers[n].self_attn.attn.impl):
+                bound[n] = weights.SparseMoeLayer.from_layer(layers[n], n, heads)
+        for n in range(first if split else 0):
+            weights.DenseLayer.from_layer(layers[n], n)
+    except MonoUnsupported:  # ATOM runs its own modules
+        return found
+    alike = {(b.attn_mxfp8, b.fused_shared) for b in bound.values()}
+    one, most = bound[first], dispatch.MONO_MAX_ROWS
+    impl = one.attn_impl
+    if (
+        len(alike) > 1
+        or not one.index_topk
+        or (one.attn_mxfp8 and split)
+        or (impl.kv_cache_dtype == "nvfp4" and heads.count > 1)
+    ):
+        return found
+
+    def placed(m):
+        name, own = m.name.partition(f"layers.{m.layer}.")[2], ()
+        if m.layer < (0 if split else first) or m.draft or m.passes:
+            return m
+        if (layer := bound.get(m.layer)) is None:
+            if name == "self_attn.attn":
+                return m
+            before = name == "input_layernorm" or name.startswith("self_attn.")
+            half = "pre" if before and name != "self_attn.o_proj" else "post"
+            return replace(m, mono=((most, f"mono_{half}.{m.layer}"),))
+        if name == "self_attn.qkv_proj":  # a reused selection's rows: q, k and v
+            q_k_v = (sizes.LOCAL_Q_HEADS + 2) * sizes.HEAD_DIM
+            own = (sizes.qkv_rows(1) if layer.index_topk else q_k_v, *m.dims[1:])
+        elif name == "self_attn.attn" and layer.index_topk:
+            kept = impl.local_blocks, sizes.LONG_FROM_BLOCKS
+            own = (*m.dims[:7], heads.count, *kept)
+        own = () if own == m.dims else own
+        return replace(m, mono=((most, f"mono_layer.{m.layer}"),), mono_dims=own)
+
+    return [placed(m) for m in found]
+
+
+def _m3_caches(impl):
+    """A sparse layer's `impl` with the caches a runner allocates it, on meta here."""
+    import torch
+    from aiter import dtypes
+
+    from atom.model_ops.minimax_m3.nvfp4_pages import INDEX_PAGE_BYTES
+
+    nvfp4 = impl.kv_cache_dtype == "nvfp4"
+    dtype, width = (torch.uint8, INDEX_PAGE_BYTES) if nvfp4 else (dtypes.fp8, 1)
+    scale = torch.empty(1, dtype=torch.float32, device="meta")
+    cache = torch.empty(1, width, dtype=dtype, device="meta")
+    held = {"index_cache": cache, "nvfp4_k_scale": scale, "nvfp4_v_scale": scale}
+    return patch.multiple(impl, create=True, **held)
+
+
 def mono_layers(tree, drafted, found: list) -> list:
     """`found`, the walk of `tree` and its drafter, with the kernel each module of
     a layer mono runs as one runs in, and on which decodes (`MONO_LAYERS`)."""
@@ -459,6 +538,8 @@ def mono_layers(tree, drafted, found: list) -> list:
 
     if type(tree).__name__ == "DeepseekV41RuntimeModel":
         return v41_kernels(tree, drafted, found)
+    if type(tree).__name__.startswith("MiniMaxM3Sparse"):
+        return m3_kernels(tree, found)
     if (read := MONO_LAYERS.get(type(tree).__name__)) is None:
         return found
     with _deployed(get_current_atom_config()) as config:
