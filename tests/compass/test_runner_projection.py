@@ -14,6 +14,7 @@ against `Scheduler.compute_detailed_aggregates`, and the rung against the
 ladder search inside `ForwardMode.decide`.
 """
 
+import copy
 from itertools import count
 from types import SimpleNamespace
 from typing import NamedTuple
@@ -396,6 +397,34 @@ class TestRowsTheShapesAreNotDefinedOver:
         batch.state_save_all = [[(8, 400), (9, 576)], [(4, 512), (7, 300)]]
         offsets = view(batch, runner()).checkpoint_offsets
         assert offsets == ((1, 80), (1, 256), (0, 44))
+
+    def test_a_replaying_decode_states_the_records_its_rows_hold(self, trace):
+        """A buffer of 16 for verifies of 4 stores a state past 8 records."""
+        r = runner()
+        replay = {"replayssm": True, "replayssm_cache_len": 16}
+        r.attn_metadata_builder = SimpleNamespace(
+            **vars(GRAPHABLE), **replay, replayssm_max_query_len=4
+        )
+        prefill, decode = trace[0].batch, _decode(trace).batch
+        assert list(prefill.req_ids) == list(decode.req_ids)
+
+        def totals(*bonus, forks=()):
+            step = copy.copy(decode)
+            step.num_bonus = np.array(bonus, dtype=np.int32)
+            step.state_rows, step.state_fork_srcs = (1,), forks
+            return view(step, r).replayssm
+
+        assert totals(3, 1) == (0, 0)  # each row's first decode
+        assert totals(3, 1) == (4 + 2, 0)
+        assert totals(3, 1) == (8 + 4, 0)
+        assert totals(3, 1) == (12 + 6, 1)
+        assert totals(0, 3) == (1 + 10, 1)  # from none, the row that stored
+        assert totals(0, 0) == (2 + 1, 0)
+        assert totals(3, 3, forks=(-1,)) == (6 + 5, 0)
+        assert totals(0, 3, forks=(5,)) == (7 + 0, 0)  # the second reads a fork
+        assert view(prefill, r).replayssm is None  # both preempted, run again
+        assert totals(3, 3) == (0, 0)
+        assert view(decode, runner()).replayssm is None
 
     def test_a_row_reading_less_than_it_writes_is_refused(self):
         with pytest.raises(ValueError, match="fewer than"):

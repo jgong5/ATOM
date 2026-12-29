@@ -654,7 +654,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
     # the row has history; two matrix-vector products a token and head. A
-    # ReplaySSM decode writes each token's (k, u, g) record, no state (`_kda`).
+    # ReplaySSM decode writes each token's (k, u, g) record, reads back those it
+    # holds, and writes a state only where a row's buffer fills (`_kda`).
     vh, kh, dk, dv, *records = d
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
@@ -662,7 +663,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     state = vh * dk * dv * ELEMENT_BYTES[m.fmt]
     written = len(rows) * state
     if any(records) and not view.prefill:
-        written = real * vh * ((dk + dv) * act + ELEMENT_BYTES["fp32"])
+        read, stores = view.replayssm or (0, 0)
+        written = (real + read) * vh * ((dk + dv) * act + ELEMENT_BYTES["fp32"])
+        written += stores * state
     moved += held * state + written
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
@@ -695,7 +698,9 @@ def _kda(m: Module, view: BatchView) -> Work:
     fp32, once; and reads a row's state where the row has history. The
     chunked kernel writes each row's last state; the fused kernel the state
     after each token, a snapshot a verified position; the replay kernel each
-    token's (k, u, g) record, k and u in bf16 and g in fp32, and no state.
+    token's (k, u, g) record, k and u in bf16 and g in fp32, after reading back
+    those its rows hold, and the state of a row whose buffer fills
+    (`BatchView.replayssm`).
 
     Each token and head runs three products with its state: k against it, its
     rank-1 update, and q against it. The chunked kernel also runs, in each
@@ -720,13 +725,13 @@ def _kda(m: Module, view: BatchView) -> Work:
         squares = sum(n * KDA_CHUNK**2 + tail**2 for n, tail in chunks)
         flops += 10 * heads * dim * squares
     elif records:
-        moved += real * heads * dim * (2 * act + fp32)
+        read, stores = view.replayssm or (0, 0)
+        moved += (real + read) * heads * dim * (2 * act + fp32) + stores * state
     else:
         moved += real * state
-    # ponytail: a record replayed from the buffer, the checkpoint rewritten
-    # when the buffer fills, and the triangular inverse are left out of this
-    # lower bound: the view states none of them. The state is priced at the bf16
-    # rate, a lower bound on an fp32 accumulation the spec states no rate for.
+    # ponytail: the triangular inverse is left out of this lower bound. The
+    # state is priced at the bf16 rate, a lower bound on an fp32 accumulation
+    # the spec states no rate for.
     return Work({ACT: flops}, moved)
 
 

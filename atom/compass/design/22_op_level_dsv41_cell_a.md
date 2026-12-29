@@ -421,18 +421,21 @@ same plans, which measures only the points S[k+1] lacks (GPU), and fits S[k+1]'s
 list (CPU). Its run files, re-pricing and `validate` read S[k+1]; S[k] stays as round k's
 grades read it. The copy may hard-link, since a published entry is never written again.
 
-- Basis. code: a Compass-only port moves no artifact key.
-  `compass/pricing/op/capture/__init__.py: graph_key` keys an op graph by the `atom` and
-  `aiter` files its trace ran (`ROOTS`, `files_reading`);
+- Basis. code: a port of the capture moves the op graph's key alone, and any other
+  Compass-only port moves no artifact key.
+  `compass/pricing/op/capture/__init__.py: graph_key` keys an op graph by the files its
+  trace ran under the roots `ROOTS` holds: `atom`, `aiter`,
+  `compass/engines/atom/capture` and `compass/pricing/op/capture`;
   `compass/engines/atom/bench/ops.py: point_key` keys a point by the run's ATOM source
   (`run_fields`) and the point's shape, context and leaf; `_price_list_key` keys by
   `atom_digest`. `compass/cost/artifacts/store.py: ArtifactStore.publish` refuses a
-  second entry at a key (`_refuse_overwrite`). So on S itself `trace ops` and `fit ops`
-  are refused, `measure ops` takes a stored point in place of measuring it
-  (`bench/ops.py: plan` and `main` skip a point whose key the store holds), and a run's
-  `capture.lookup` answers from the old graph. The store has no index, and each entry
-  restates its key and its members' digests (`store.py`'s module docstring), so a copied
-  entry reads back as published; #5075 step 0.3 already copies S to the GPU node.
+  second entry at a key (`_refuse_overwrite`). So on S itself `fit ops` is
+  refused, `measure ops` takes a stored point in place of measuring it
+  (`bench/ops.py: plan` and `main` skip a point whose key the store holds), and, unless
+  the port is of the capture, `trace ops` is refused and a run's `capture.lookup` answers
+  from the old graph. The store has no index, and each entry restates its key and its
+  members' digests (`store.py`'s module docstring), so a copied entry reads back as
+  published; #5075 step 0.3 already copies S to the GPU node.
   principle: README principle 8 (each round's grades name a store that still holds what
   they priced); README principle 10 (costly measurements reused and stated where used:
   each round names what it copied and what it re-made); Measure first; prefer two-way

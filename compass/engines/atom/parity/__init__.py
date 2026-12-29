@@ -200,7 +200,8 @@ class StepRecord:
         step replays or None, and `moe_rows`, the rows the DP group's MoE
         gather carries, absent at DP width 1, and `draft_moe_rows`, `draft_bs`, `draft_rows`, `target_bs`, `moe_tokens` and `tbo_tokens`, each where the
         view has it, `group_needs_eager` where it is true, `kda`, a KDA
-        model's state counts (`projection.kda_counts`), and `mono`, the
+        model's state counts (`projection.kda_counts`), `replayssm`, a decode's
+        records read back and states stored (`projection.replayed`), and `mono`, the
         DeepSeek-V4.1 mono route a simulated runner's plan takes the view on
         (`features.route`). The view's mode is the one `forward` settled, stamped by
         `run_model` under `forward_mode`; without one it is `forward_mode`'s,
@@ -329,6 +330,8 @@ class StepRecord:
             line["group_needs_eager"] = True
         if view.recurrent_state is not None:
             line["kda"] = view.recurrent_state
+        if view.replayssm is not None:
+            line["replayssm"] = view.replayssm
         # A simulated runner's DeepSeek-V4.1 mono plan (`run._mono_plan`) routes it.
         routed = route(getattr(runner, "__dict__", {}).get("compass_mono"), view)
         if routed is not None:
