@@ -15,12 +15,13 @@
 # figure #5824's table compares; then the client stops the deployment, as the launchers do. Every word added is
 # listed in OUT.words.txt beside the launcher's. POINT: a row of IN/hppkg/cmds/points.tsv.
 PKG=$IN/hppkg
+[ -s "$IN/hppkg.env" ] && . "$IN/hppkg.env"  # intake.sh's: the launcher's name, the tokens
 TE=$T/../tree.env
 [ -s "$TE" ] || { echo "HPP: no $TE (setup.sh lays it beside the tree)"; exit 2; }
 . "$TE"
 [ -s "$IN/laws/HP.tokens" ] || { echo "HPP: no $IN/laws/HP.tokens (setup.sh's laws step)"; exit 2; }
 mapfile -t L < <(PRINT=1 PKG=$PKG T=$T MODEL=$IN/models/m31 TRACES=$IN/traces/cc.jsonl STORE=$IN/laws/HP \
-  LAWS="$(cat "$IN/laws/HP.tokens")" bash "$PKG/cmds/run_hp_point.sh" "$POINT" /HPOUT "${HP_SEED:-1}")
+  LAWS="$(cat "$IN/laws/HP.tokens")" bash "$PKG/${HP_LAUNCHER:-cmds/run_hp_point.sh}" "$POINT" /HPOUT "${HP_SEED:-1}")
 pick() {  # KEY: the launcher's words under KEY, NUL-terminated
   local l; for l in "${L[@]}"; do [[ $l == "$1 "* ]] && printf '%s\0' "${l#"$1 "}"; done
 }

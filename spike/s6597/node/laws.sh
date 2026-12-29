@@ -19,8 +19,9 @@ case $LAYOUT in
 esac
 echo "$D" > "$IN/atom_digest.txt"
 SRC=$IN/hppkg/law_store
-read -r SP SD HP HD < "$IN/hppkg/cmds/tokens.txt"
-[ -n "${HD:-}" ] || { echo "laws: $IN/hppkg/cmds/tokens.txt does not hold four tokens"; exit 1; }
+[ -s "$IN/hppkg.env" ] && . "$IN/hppkg.env"  # intake.sh's HP_TOKENS, where the package has no cmds/tokens.txt
+read -r SP SD HP HD <<< "${HP_TOKENS:-$(cat "$IN/hppkg/cmds/tokens.txt")}"
+[ -n "${HD:-}" ] || { echo "laws: no four tokens (hppkg.env HP_TOKENS or hppkg/cmds/tokens.txt)"; exit 1; }
 echo "tree $T ($SHA, layout $LAYOUT), ATOM digest $D, store $SRC, step $SP $SD, host $HP $HD"
 rm -rf "$IN/laws/HP" "$IN/laws/HP.tokens"; mkdir -p "$IN/laws"
 if [ "$LAYOUT" = tip ]; then

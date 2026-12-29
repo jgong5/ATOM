@@ -14,7 +14,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from table import tag, tsv  # noqa: E402
+from table import tag, tsv
 
 WARM = ("c1", "c16", "c64")
 
@@ -44,4 +44,6 @@ if __name__ == "__main__":
     has_store = not tree.startswith("hpsnp")
     lines, load = plan(tree, has_store and os.environ.get("PREP_WARMED") != "1")
     print("\n".join(lines))
-    print(f"# lane A ~{load['A']} min, lane B ~{load['B']} min of runs", file=sys.stderr)
+    print(
+        f"# lane A ~{load['A']} min, lane B ~{load['B']} min of runs", file=sys.stderr
+    )

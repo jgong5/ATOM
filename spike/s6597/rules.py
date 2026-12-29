@@ -20,9 +20,10 @@ VOID (set aside, run again; at most MAX_TRIES tries a run), over the aiperf wind
     2.84). A cold run has warmed the lane's store, so its rerun is warm.
 PROVISIONAL (counted, flagged, the figure kept):
   - CLOCK: the lane's mean clock over the window outside MHZ_BAND (#5692's band, which #5824 counted within);
-  - RUN_DELAY: the run's threads waited runnable for more than RUN_DELAY_SHARE of the window's wall (owner, 12-28).
-    Quiet 16-core K2P lanes waited 7% to 12% (batch S vs T0's 1a), so most runs may carry this flag: the share is
-    printed for every run.
+  - RUN_DELAY: an LP's main thread waited runnable for more than RUN_DELAY_SHARE of the window's wall (owner, 12-28;
+    ctrix, 12-29: the line reads the LP main threads, schedmon.py's once-a-second schedstat; the run_delay of all the
+    run's threads, 7% to 12% of wall on quiet 16-core K2P lanes in the batch S vs T0's 1a, is recorded, never judged).
+    The largest LP main thread's share and its role are printed for every run.
 RATIO (table.py), per point: the real's figure over the counted run's, each two ways:
   - client wall: the real client's whole run (warmup in, the deployment's startup out; #823's minutes) over the
     simulated client_wall.json (launch to return), as #5824's table;
@@ -36,6 +37,8 @@ CRITICAL PATH (table.py --shares), each point below 1: one traced, untimed run o
   shown, each with the open task that addresses it by TASKS (first match wins), or "none of the three".
 LABEL: every figure names its tree. A run on the snapshot wip/p2/hp is labelled snapshot.
 """
+
+import re
 
 AIPERF = "0.12.0"
 MAX_TRIES = 3
@@ -53,6 +56,8 @@ SNAPSHOT_SHA = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
 # when its role is in roles (None: any) and its segment or bucket in the set given. Roles are crit.py's.
 P_STAGES = {"P stage 1", "P stage 2", "P stage 3"}
 D_SIDE = {"D engine", "D frontend", "client", "router"}
+# schedpost's roles (cpu_phase.roles) whose main thread is an LP's
+LP_MAIN = re.compile(r"^(P|D) (frontend|engine \d+)$|^(Store|router|client|authority \(run process\))$")
 TASKS = (
     ("#5814", None, set(), {"store_model"}),
     (
@@ -126,10 +131,11 @@ def verdict(r):
     m = r.get("lane_mhz")
     if m is None or not MHZ_BAND[0] <= m <= MHZ_BAND[1]:
         prov.append(f"lane clock {m} MHz outside {MHZ_BAND[0]}-{MHZ_BAND[1]}")
-    d = r.get("run_delay_per_wall")
+    d = r.get("lp_run_delay_max")
     if d is None or d > RUN_DELAY_SHARE:
         prov.append(
-            f"run_delay {d if d is None else f'{d:.1%}'} of wall > {RUN_DELAY_SHARE:.0%}"
+            f"LP main thread run_delay {'unknown' if d is None else f'{d:.1%}'} of wall"
+            f" ({r.get('lp_run_delay_role')}) > {RUN_DELAY_SHARE:.0%}"
         )
     return {
         "counted": not bad and not void,

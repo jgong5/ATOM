@@ -53,6 +53,10 @@ if [ $LAYOUT = tip ]; then
     -e 's/atom\.compass\.validate\.curves/compass.tools.report.curves/g'
   ! grep -rnE "from atom\.compass|import atom\.compass|atom\.compass\.run" "$C/spike" || { echo "stage: atom.compass left" >&2; exit 1; }
 fi
+if [ $LAYOUT = atom ]; then  # cpu_phase.py names the authority's run process by the tip's module
+  sed -i 's/compass\.engines\.atom\.run --compass-run/atom.compass.run --compass-run/' "$C/spike/sim_speed_k2/cpu_phase.py"
+  grep -q 'atom\.compass\.run --compass-run' "$C/spike/sim_speed_k2/cpu_phase.py" || { echo "stage: cpu_phase.py's authority not renamed" >&2; exit 1; }
+fi
 for f in spike/window.py spike/sim_speed_k2/cpu_phase.py; do
   sed -i 's/Phase (warmup|profiling) \\(\\w+\\) (started|complete)/Phase (?:\\w+\\.)?(warmup|profiling) \\(\\w+\\) (started|complete)/' "$C/$f"
   grep -qF 'Phase (?:\w+\.)?(warmup|profiling) \(\w+\) (started|complete)' "$C/$f" || { echo "stage: $f's phase match not widened" >&2; exit 1; }
@@ -87,7 +91,7 @@ has() {  # the tree's code (the harness as laid out) names $1
   echo "LAYOUT=$LAYOUT"
   echo "TRACED=${TR:-0}"
   echo "HARNESS_SHA=${HSHA:-$SHA}"
-  echo "AIPERF_PIN=$(grep -oE 'agentx-harness/archive/[0-9a-f]+' "$C/compass_harness/pyproject.toml" | cut -d/ -f3 | cut -c1-12)"
+  echo "AIPERF_PIN=$(grep -oE "[0-9a-f]{40}" "$C/compass_harness/pyproject.toml" | head -1 | cut -c1-12)"
   echo "HAS_TOKSTORE=$(has ATOM_COMPASS_TOKEN_IDS)"
   echo "HAS_RARE_GC=$(has 'rare_full_gc')"
   echo "HAS_EARLY_HANDOFF=$(has ATOM_PD_EARLY_HANDOFF)"

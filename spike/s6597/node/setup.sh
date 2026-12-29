@@ -91,7 +91,12 @@ for N in $TREES; do
     for x in $B/in/*; do case ${x##*/} in laws|k2pkg|hppkg) ;; *) ln -s $S/4921/in/${x##*/} $B/in_$N.part/ ;; esac; done
     mv $B/in_$N.part $B/in_$N || { log "in_$N: layout failed"; exit 1; }
   fi
-  if [ $HPPKG = 1 ] && [ ! -d $B/in_$N/hppkg ]; then cp -a "$H/hppkg" $B/in_$N/hppkg.part && mv $B/in_$N/hppkg.part $B/in_$N/hppkg || { log "in_$N: hppkg copy failed"; exit 1; }; fi
+  if [ $HPPKG = 1 ] && [ ! -d $B/in_$N/hppkg ]; then
+    cp -a "$H/hppkg" $B/in_$N/hppkg.part && mv $B/in_$N/hppkg.part $B/in_$N/hppkg || { log "in_$N: hppkg copy failed"; exit 1; }
+    [ ! -s "$H/hppkg.env" ] || cp "$H/hppkg.env" $B/in_$N/hppkg.env
+    (cd $B/in_$N/hppkg && sha256sum --quiet -c "$(sed -n 's/^HP_MANIFEST=//p' ../hppkg.env 2> /dev/null || echo MANIFEST.sha256)") ||
+      { log "in_$N/hppkg fails its manifest"; exit 1; }
+  fi
   p=$PREP/$N.tgz
   if [ ! -e $B/in_$N/laws/HP.done ] && [ -s "$p" ] && [ "$(tar -xOzf "$p" ./prep.txt 2> /dev/null)" = "$(cat "$ST/st_$N/commit" "$ST/st_$N/spike_head")" ]; then
     tar -C $B/in_$N -xzf "$p" && log "laws of $N from $p"

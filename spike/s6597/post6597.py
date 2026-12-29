@@ -41,6 +41,20 @@ def socket_foreign(contend, start, end, same):
     return (round(sum(xs) / len(xs), 2), round(max(xs), 2)) if xs else (None, None)
 
 
+def lp_delay(sched):
+    """The LP main thread that waited runnable longest over the window (schedpost's sched.json), its share of wall."""
+    rows = [
+        x
+        for x in ((sched.get("window") or {}).get("threads") or [])
+        if rules.LP_MAIN.match(str(x.get("role")))
+    ]
+    top = max(rows, key=lambda x: x["run_delay_per_wall"], default=None)
+    return {
+        "lp_run_delay_max": top["run_delay_per_wall"] if top else None,
+        "lp_run_delay_role": top["role"] if top else None,
+    }
+
+
 def main():
     run, contend = Path(sys.argv[1]), sys.argv[2]
     kv = dict(a.split("=", 1) for a in sys.argv[3:])
@@ -90,6 +104,7 @@ def main():
         "set_outside_cores": res.get("outside_cores"),
         "lane_mhz": win.get("lane_mhz_mean"),
         "run_delay_per_wall": win.get("run_delay_per_wall"),
+        **lp_delay(load(run / "sched.json")),
         "memory": bst.get("memory"),
         "hashes": bst.get("hashes"),
     }
@@ -99,7 +114,7 @@ def main():
     state = "counted" if v["counted"] else ("void" if v["void"] else "not counted")
     print(
         f"{r['tag']}: {state}; client wall {r['client_wall_s']} s, window {r['window_s']} s, socket outside "
-        f"{mean}/{peak}, MHz {r['lane_mhz']}, run_delay {r['run_delay_per_wall']}, store +{growth}"
+        f"{mean}/{peak}, MHz {r['lane_mhz']}, run_delay {r['run_delay_per_wall']} (LP main {r['lp_run_delay_max']}), store +{growth}"
         + (f"; void: {'; '.join(v['void_why'])}" if v["void"] else "")
         + (f"; not counted: {'; '.join(v['bad'])}" if v["bad"] else "")
         + (f"; provisional: {'; '.join(v['provisional'])}" if v["provisional"] else "")
