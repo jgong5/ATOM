@@ -1023,7 +1023,8 @@ and shuffled rows keep most of the gain, since where n divides `k` the slot is n
   disagree: prompt-only steps read 7.8% at 1 and 13.4% at 16, mixed ones 94.5% and 51.5%.
 - With under two loads of 100 steps, `k` is 1, a plain sum that claims no order, and the law
   says so. That is both engines' case today, prompts and decodes: SGLang's `fit` has one load, not
-  the three spike serves of #6143 behind the figures above. #6203's two loads decide both.
+  the three spike serves of #6143 behind the figures above. #6203's two loads decide
+  SGLang's, #6588's vLLM's.
 
 **No step is dropped.** Each engine's `fit` keeps the outliers, as the code does today, with one
 load or more. Dropping them gains under a point held out on SGLang: 3.9% against 4.2% on those
@@ -1044,8 +1045,8 @@ marks a step past the recorded contexts, 84,021 at most today, as `EXTRAPOLATED`
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
 prompts of unequal length share a step; else the columns take each other's cost. Each engine
 has one such load to fit on, so `k` is 1 until #6203 records SGLang's second and #6588 vLLM's.
-vLLM's is #6315's. `fit` refuses #5988's and #6092's first together: they come from two cards,
-two context lengths and two KV cache settings.
+vLLM's is #6315's. `fit` refuses #5988's and #6092's first together: they come from two cards
+and two KV cache settings.
 
 **What stays wrong.** Errors of these laws, fitted once, on loads they were not fitted on unless
 said. vLLM's are #6092's second load and an earlier recording of #5988's.

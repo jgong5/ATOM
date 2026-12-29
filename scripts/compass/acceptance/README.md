@@ -336,15 +336,17 @@ turn still running 30 s later is cancelled, and the run fails.
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
 valid serves of the same seven turns at `500581340eaf`, one request at a time, against one simulated
 run. Both laws were fitted once, at `71a3462fec`, on the recording of
-[#6315](https://github.com/jgong5/ATOM/issues/6315), on the serves' card `0001:82:00.0`.
+[#6315](https://github.com/jgong5/ATOM/issues/6315), on the serves' card `0001:82:00.0`,
+with the `tokenizer` term #6315 timed on this node.
 
 | Serves 1, 2 and 4 against | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
 | these laws ([#6665](https://github.com/jgong5/ATOM/issues/6665)) | +0.6% each | +8.4%, +8.7%, +8.6% | -3.7% to -3.8% |
 | #6315's, whose step law named a kernel and is refused now | +1.1%, +1.1%, +1.0% | the same | -3.8% each |
 
-- **Untested by these serves:** decode steps' prices, for each decode has one row and ends with its launch,
-  which the host law prices; and a prompt beside one-token rows, up to 197% off at p90 held out
+- **Untested by these serves**, whose every step has one row: `k`, for one row reads the same at any; decode
+  steps' prices, for each decode ends with its launch, which the host law prices; and a prompt beside
+  one-token rows, held out up to 197% high at p90, where #6315's law read at most 8.3% high
   ([#6626](https://github.com/jgong5/ATOM/issues/6626)). 7 of the 10 prompt steps are extrapolated.
 - **`k` is 1**, for the recording holds one load. [#6588](https://github.com/jgong5/ATOM/issues/6588)
   records the second; a prompt `k` above 1 needs at least 100 prompt steps in each.
