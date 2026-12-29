@@ -16,6 +16,7 @@ import sys
 
 import pytest
 import test_backend_step_roofline_mla as mla
+from test_run_modules_minimax_m3 import MXFP4
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
@@ -255,3 +256,38 @@ def test_a_replicated_router_gate_is_a_product_in_fp32(config, gate):
     [found] = [m for m in walked if m.name.endswith(".gate")]
     facts = found.name, found.dims, found.kind, found.fmt, found.act, found.ranks
     assert facts == (*gate, "gemm", "fp32", "fp32", 1)
+
+
+#: The passes of each launch that gates and sums a shared expert, its bytes on 8 tokens.
+SHARED = """
+import sys
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.work import _work
+from compass.engines.atom.run.modules import _build, drafter, walk
+args = ["--method", "mtp", "--num-speculative-tokens", "1"]
+config, tree = _build(sys.argv[1] + "/model", 4, args, "gfx950", sys.argv[1])
+step = BatchView((RequestShape(8, 8, False),))
+for m in walk(tree, drafter(config)):
+    if m.name.endswith(".shared_gate"):
+        print("@", m.passes, _work(m, step, 8, 8).bytes)
+"""
+
+
+@pytest.mark.parametrize("apart", [True, False])
+@pytest.mark.parametrize("config", ["qwen3_next_80b_a3b", "qwen3_5_35b_a3b_fp8"])
+def test_a_shared_expert_run_apart_is_gated_and_summed_in_one_launch(
+    config, apart, tmp_path
+):
+    held = json.loads(CONFIG.with_name(f"{config}_config.json").read_text())
+    held.get("text_config", held).update(num_hidden_layers=2, layer_types=None)
+    # Kept in bf16 beside fp4 experts, it runs outside their kernel.
+    bf16 = ["*shared_expert*"] if apart else []
+    held["quantization_config"] = {**MXFP4, "exclude": bf16}
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_text(json.dumps(held))
+    found = [x for x in _ran([SHARED, str(tmp_path)], {}) if x.startswith("@ ")]
+    # Two bf16 values read and one written, over the hidden width of 2048: in each of
+    # the target's layers, and in the drafter's one pass.
+    moved = 8 * 2048 * 3 * 2
+    each = [f"@ 0 {moved}", f"@ 0 {moved}", f"@ 1 {moved}"]
+    assert found == (each if apart else [])
