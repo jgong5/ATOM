@@ -1,0 +1,184 @@
+"""What the launches the walk leaves out of a model cost, in SGLang's step roofline.
+
+    python3 spike/price.py <machine.json>
+
+Builds each model of `MODELS` on the meta device with SGLang's own loader and
+Compass's own runner, which refuses a model that holds a layer it does not match,
+then prices one step with the walk's modules and again with the launches read by
+hand added. Needs the SGLang image and Compass's plugins registered; no GPU.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+# The public checkpoints' config.json, less the fields that move no kernel.
+LONGROPE = [1.0] * 64  # the factors' values move no kernel, their count does
+MODELS = {
+    "mistralai/Devstral-2-123B-Instruct-2512": {
+        "architectures": ["Ministral3ForCausalLM"],
+        "model_type": "ministral3",
+        "dtype": "bfloat16",
+        "head_dim": 128,
+        "hidden_size": 12288,
+        "intermediate_size": 28672,
+        "max_position_embeddings": 262144,
+        "num_attention_heads": 96,
+        "num_hidden_layers": 88,
+        "num_key_value_heads": 8,
+        "rms_norm_eps": 1e-05,
+        "rope_parameters": {
+            "beta_fast": 4.0,
+            "beta_slow": 1.0,
+            "factor": 64.0,
+            "mscale": 1.0,
+            "mscale_all_dim": 0.0,
+            "original_max_position_embeddings": 4096,
+            "llama_4_scaling_beta": 0.0,
+            "rope_theta": 1000000.0,
+            "rope_type": "yarn",
+            "type": "yarn",
+        },
+        "sliding_window": None,
+        "vocab_size": 131072,
+        "quantization_config": {
+            "activation_scheme": "static",
+            "modules_to_not_convert": ["lm_head"],
+            "quant_method": "fp8",
+            "weight_block_size": None,
+        },
+    },
+    "LGAI-EXAONE/EXAONE-4.0-1.2B": {
+        "architectures": ["Exaone4ForCausalLM"],
+        "model_type": "exaone4",
+        "dtype": "bfloat16",
+        "head_dim": 64,
+        "hidden_size": 2048,
+        "intermediate_size": 4096,
+        "layer_types": ["full_attention"] * 30,
+        "max_position_embeddings": 65536,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 30,
+        "num_key_value_heads": 8,
+        "rope_theta": 1000000.0,
+        "rope_scaling": {
+            "rope_type": "llama3",
+            "factor": 16.0,
+            "high_freq_factor": 4.0,
+            "low_freq_factor": 1.0,
+            "original_max_position_embeddings": 8192,
+        },
+        "sliding_window": None,
+        "sliding_window_pattern": None,
+        "tie_word_embeddings": True,
+        "vocab_size": 102400,
+    },
+    "openbmb/MiniCPM4-8B": {
+        "architectures": ["MiniCPMForCausalLM"],
+        "model_type": "minicpm",
+        "auto_map": {"AutoConfig": "configuration_minicpm.MiniCPMConfig"},
+        "dtype": "bfloat16",
+        "hidden_size": 4096,
+        "intermediate_size": 16384,
+        "max_position_embeddings": 32768,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 32,
+        "num_key_value_heads": 2,
+        "rms_norm_eps": 1e-06,
+        "rope_theta": 10000.0,
+        "rope_scaling": {
+            "rope_type": "longrope",
+            "long_factor": LONGROPE,
+            "short_factor": LONGROPE,
+            "original_max_position_embeddings": 32768,
+        },
+        "scale_emb": 12,
+        "scale_depth": 1.4,
+        "dim_model_base": 256,
+        "hidden_act": "silu",
+        "tie_word_embeddings": False,
+        "bos_token_id": 1,
+        "eos_token_id": 2,
+        "pad_token_id": 2,
+        "vocab_size": 73448,
+    },
+}
+
+MINICPM = """from transformers import PreTrainedConfig
+
+class MiniCPMConfig(PreTrainedConfig):
+    model_type = "minicpm"
+"""
+
+
+def missed(name, q, k) -> list[tuple[int, ...]]:
+    """The bf16 elements a token that each launch the walk leaves out of one layer
+    reads and writes, `q` and `k` wide; () for a launch over one value a token."""
+    if "Devstral" in name:  # div, floor, 1 +, log, beta *, 1 +, to; then q * scale
+        return [()] * 7 + [(q, q)]
+    if "EXAONE" in name:  # `_reshape_for_qk_norm` of each
+        return [(q, q), (k, k)]
+    return [(q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k)]  # to fp32 and back
+
+
+def price(name, directory):
+    from types import SimpleNamespace
+
+    from sglang.srt.plugins import load_plugins
+
+    load_plugins()
+    from sglang.srt.configs.model_config import ModelConfig
+    from sglang.srt.distributed import bootstrap
+    from sglang.srt.runtime_context import SpawnRanks, publish
+    from sglang.srt.server_args import prepare_server_args
+
+    from compass.core import runtime
+    from compass.cost.shape import BatchView, RequestShape
+    from compass.cost.work import Module
+    from compass.engines.sglang.runner import Runner
+
+    args = prepare_server_args(
+        ["--model-path", directory, "--skip-tokenizer-init", "--trust-remote-code"]
+    )
+    publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+    runtime.install(SimpleNamespace(now=0.0, read_clock=lambda: 0.0))
+    config = ModelConfig.from_server_args(args)
+    bootstrap.init_parallel_runtime(server_args=args, device="cpu", dist_port=0)
+    bootstrap.init_layer_runtime(model_config=config)
+    runner = Runner(config, 0.75, 0, nccl_port=0, server_args=args)
+
+    heads = config.num_attention_heads, config.get_num_kv_heads(1)
+    q, k = (n * config.head_dim for n in heads)
+    a_layer = missed(name, q, k)
+    added = [
+        Module(f"missed.{layer}.{i}", "launch", dims, layer=layer)
+        for layer in range(config.num_hidden_layers)
+        for i, dims in enumerate(a_layer)
+    ]
+    after = runner._backend(runner.modules + added)
+    for step, view in {
+        "prefill of 8192": BatchView((RequestShape(8192, 8192, False),)),
+        "decode of 32 at 8192": BatchView((RequestShape(1, 8192, True),) * 32),
+    }.items():
+        a, b = (x.price(view).seconds * 1e3 for x in (runner.backend, after))
+        cost = f"{a:.3f} -> {b:.3f} ms, {100 * (b / a - 1):+.2f}%"
+        print(f"RESULT {name}: {len(a_layer)} a layer, {step}: {cost}", flush=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3:
+        price(*sys.argv[1:])
+        sys.exit()
+    machine = json.loads(Path(sys.argv[1]).read_text())
+    run = {"engine": "sglang", "bound_s": 600.0, "step_roofline": True}
+    for name, config in MODELS.items():
+        with tempfile.TemporaryDirectory() as d:
+            # Transformers has no `minicpm`; the checkpoint brings the class of its config.
+            Path(d, "configuration_minicpm.py").write_text(MINICPM)
+            Path(d, "config.json").write_text(json.dumps(config))
+            Path(d, "run.json").write_text(json.dumps(run | {"machine": machine}))
+            env = os.environ | {"ATOM_COMPASS_RUN": f"{d}/run.json"}
+            subprocess.run([sys.executable, __file__, name, d], env=env, check=True)

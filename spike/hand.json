@@ -1,0 +1,18 @@
+{
+  "_": "What reading each launch the reader reports, and each class it reports none for, corrects. not: launches nothing of its own (a stage or an mlp called, a list appended to, a kernel in place of a matched norm or rope, a no-op cast, a branch ROCm never takes). ranks: only with more than one rank. missed: launches the reader does not see. unread: latent attentions and engine-sized classes, where the reader's word stands unchecked.",
+  "vllm": {
+    "not": "zaya.py:341 minimax_m2.py:240 qwen3_next.py:428 param2moe.py:193 param2moe.py:194",
+    "ranks": "molmo.py:487 molmo.py:488 molmo2.py:979 molmo2.py:980 olmo_hybrid.py:168 olmo_hybrid.py:169 commandr.py:329 moondream3.py:695 moondream3.py:703 moondream3.py:706 moondream3.py:707 moondream3.py:710 internlm2.py:162 internlm2.py:164 internlm2.py:165 utils.py:1318",
+    "missed": {"zaya.ZayaDecoderLayer": "zaya.py:506 zaya.py:510"},
+    "unread": ""
+  },
+  "sglang": {
+    "not": "qwen3_5.py:1677 qwen4_exp.py:1991 deepseek_v2.py:2924 deepseek_v2.py:2972 deepseek_v2.py:2982 gigachat35.py:522 glm5_next.py:1036 glm5_next.py:1070 xing4_0.py:371 xing4_0.py:424 mimo_v2.py:1020 inkling.py:592 inkling.py:560 inkling.py:626 nemotron_h_mtp.py:109 nemotron_h_mtp.py:117 nemotron_h_mtp.py:119 minimax_m3.py:1865 deepseek_v4.py:3789 qwen3_next.py:622 qwen3_next.py:627 lfm2.py:486 lfm2_moe.py:493 beam.py:613 utils.py:777 utils.py:778 qwen3.py:138 qwen3.py:167 qwen3.py:173 qwen3.py:389 qwen3.py:415 dflash.py:568 mellum.py:270 gemma3_causal.py:309 gemma4_causal.py:502 gemma4_causal.py:516 gemma4_causal.py:818 gemma4_causal.py:850 gemma4_diffusion.py:176 gemma4_diffusion.py:191 gemma4_diffusion.py:340 gemma4_diffusion.py:344 qwen3_next.py:936 qwen3_next.py:1027 qwen3_next.py:1028 grok.py:573 grok.py:583 grok.py:600 olmo2.py:182 olmo2.py:186",
+    "ranks": "olmo2.py:172 olmo2.py:173 cohere2_moe.py:455 grok.py:598 muse_spark.py:1043 beam.py:760",
+    "missed": {
+      "phi3_small.Phi3SmallSelfAttention": "phi3_small.py:223 phi3_small.py:224 phi3_small.py:225",
+      "iquest_q1.IQuestQ1Attention": "iquest_q1.py:145"
+    },
+    "unread": "deepseek_v2.DeepseekV2AttentionMLA bailing_moe_linear.DsV3MLA bailing_moe_v3.DsV3MLA dflash.DFlashMLAAttention gigachat35.GigaChat35AttentionMLA hunyuan_v4.HYV4Attention kimi_k3.KimiK3MLAAttention ernie55.Ernie5_5HcaAttention ernie55.Ernie5_5MlaAttention ernie55.Ernie5_5DecoderLayer ernie55_dspark.Ernie5_5DSparkAttention deepseek_v4.MQALayer deepseek_v4.DeepseekV4PlatformDecoderLayer deepseek_v4_dspark.DSparkAttention modeling.Dots3AttentionMLA sarvam_moe.SarvamMoEMLAAttention minicpm3.MiniCPM3AttentionMLA minimax_m3.MiniMaxM3Attention dspark_minimax.DSparkMiniMaxAttention attn.InklingAttention"
+  }
+}
