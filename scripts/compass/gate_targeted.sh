@@ -266,8 +266,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         fi
     }
     # run_jobs N DEAL WHAT: N processes at once, process k as run_tests UNITS...
-    # with what `DEAL k` sets. Process 1 prints as it runs, the others' output
-    # follows, under a header that starts with WHAT.
+    # with what `DEAL k` sets; WHAT starts the header of its output.
     run_jobs() {
         local n=$1 out=$LOGS/$2 k c pids=()
         for ((k = n; k > 0; k--)); do
@@ -331,13 +330,12 @@ print(os.path.expanduser(os.path.expandvars(path)))
     done
     # The other selected files run as JOBS processes, never more than the units
     # gate_units.py prices them as, dealt by cpu_gate_durations.txt as
-    # gate_cpu.sh deals its own (_lib.sh, compass_pack), and the selected
-    # tests/compile_only files, after them, as COMPILE_JOBS. A caller's
-    # --junitxml or --basetemp path is process 1's; process k writes
-    # <path>.shard<k>, the k-th file run alone, the smoke included,
-    # <path>.alone<k>, and tests/compile_only process k <path>.compile<k>. More
-    # than one of the JOBS processes can run cargo in atom/mesh (_lib.sh,
-    # compass_cargo_serial).
+    # gate_cpu.sh deals its own (_lib.sh, compass_pack). Process 1 prints as it
+    # runs, the others' output follows. A caller's --junitxml or --basetemp path
+    # is process 1's; process k writes <path>.shard<k>, the k-th file run alone,
+    # the smoke included, <path>.alone<k>, and tests/compile_only process k
+    # <path>.compile<k>. More than one of the JOBS processes can run cargo in
+    # atom/mesh (_lib.sh, compass_cargo_serial).
     if [ "${#MAIN[@]}" -gt 0 ]; then
         PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
             finish 94 "gate_units.py could not price the selected files by cpu_gate_durations.txt; the files outside cpu_gate_alone.txt were not run"
