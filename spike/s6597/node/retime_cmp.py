@@ -6,15 +6,20 @@ HP_cNNN_time.old<stamp>), bit for bit, by the four hashes
 bst_post.py wrote into each post (ident_cmp.py's FIELDS: the step table, the engine steps, the client summary, the
 records). c160 is a segment of c120's server run, whose hashes cover both segments: it is judged with c120. A point
 that differs is VOID for the table: rerun it on another tree (the 44 starter's TREE and POINTS). With --rows RUNS
-(on the node, where the runs' directories are) each differing kind's first differing row is named. Stdlib only;
+(on gpu-44, where the runs' directories are) each differing kind's first differing row is named, and a step table
+that differs only in its first line's law-store tree name (/tmp/xingjche_spk/4921/in_<tree>/hppkg/law_store, the
+staged tree's name, not a result) counts as the same; without it such a point is UNSETTLED. Stdlib only;
 reads RES/<tag>/post.v8.json before post.json (rejudge.sh's). Prints one line a point, then a summary line."""
 
 import json
+import os
+import re
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ident_cmp import FIELDS, KINDS, OLD_SHA, first_diff, old_timed  # noqa: E402
+from ident_cmp import FIELDS, KINDS, NOTES, OLD_SHA, compare, old_timed  # noqa: E402  (the step-table normalization)
 
 POINTS = ("c1", "c16", "c64", "c120", "c128", "c140", "c256")
 SHAS = {
@@ -43,6 +48,16 @@ def main():
         runs = a[i + 1]
         del a[i : i + 2]
     res, sfx = a[0], a[1]
+    if runs:  # reading the runs' step tables on gpu-44 waits for its timing to end (ctrix, 12-30 00:52)
+        busy = []
+        for cmd in (["podman", "ps", "--format", "{{.Names}}"], ["pgrep", "-u", str(os.getuid()), "-f", "[n]ode/(drive|lane).sh"]):
+            try:
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False).stdout
+            except (OSError, subprocess.TimeoutExpired) as e:
+                sys.exit(f"REFUSED: {cmd[0]} did not answer ({e.__class__.__name__}): is timing running?")
+            busy += [x for x in out.split() if cmd[0] == "pgrep" or re.match(r"xingjche_6597_[AB]$", x)]
+        if busy:
+            sys.exit(f"REFUSED: --rows reads the runs' files, and this node is timing ({' '.join(busy)}): run it after the timing ends")
     print(f"FIELDS {FIELDS}")
     same, void, pending = [], [], []
     for p in POINTS:
@@ -67,14 +82,20 @@ def main():
             void.append(p)
             continue
         ho, hn = o.get("hashes") or {}, n.get("hashes") or {}
-        diff = [k for k in KINDS if ho.get(k) != hn.get(k)] if ho and hn else ["no hashes"]
         state = "counted" if n["verdict"]["counted"] else ("void" if n["verdict"]["void"] else "not counted")
-        if diff:
-            rows = "; ".join(f"{k}: {first_diff(runs, k, o['tag'], nt)}" for k in diff if k in KINDS) if runs else ""
-            print(f"POINT {names} DIFF {','.join(diff)}: VOID for the table, rerun on another tree{(' (' + rows + ')') if rows else ''}")
+        if [k for k in KINDS if ho.get(k) != hn.get(k)] == ["step_table"] and not runs:
+            # the step table's first line names the tree's law store (ident_cmp.LAW_STORE): only the run files tell
+            print(f"POINT {names} UNSETTLED: the step tables' hashes differ, the rest equal; run on gpu-44 with --rows")
+            pending.append(p)
+            continue
+        n0 = len(NOTES)
+        d = compare(runs, {**o, "tag": o["tag"]}, {**n, "tag": nt})
+        if d:
+            print(f"POINT {names} DIFF {d}: VOID for the table, rerun on another tree")
             void.append(p)
         else:
-            print(f"POINT {names} SAME as {ot} (the new run {state})")
+            note = f" ({NOTES[-1].split(': ', 1)[1]})" if len(NOTES) > n0 else ""
+            print(f"POINT {names} SAME as {ot} (the new run {state}){note}")
             same.append(p)
     print(f"SUMMARY {sfx}: same {' '.join(same) or '-'}; void {' '.join(void) or '-'}; pending {' '.join(pending) or '-'}"
           f"{'; rerun: TIMED_POINTS=' + repr(' '.join(void)) if void else ''}")

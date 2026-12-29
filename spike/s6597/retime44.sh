@@ -6,7 +6,8 @@
 # Environment: VER and VER_MD5 (AAC ~/agent_team/s6597/VER and its MD5SUMS md5: both required), TIMED_POINTS (a rerun:
 # those points alone, e.g. "c256 c64"; c160 is a segment of c120's server run, so "c160" means c120's line).
 # Gates, read from AAC's results/ident before anything is asked (none skipped without --force-gates, which is logged):
-#   - the newest identity verdict with a VERDICT line (verdict_identity_*.txt) is "VERDICT PASS"; with "#5841 not passed" (c16 did not
+#   - the newest identity verdict with a VERDICT line (verdict_identity_*.txt; the newest re-judge,
+#     verdict_identity_rejudge*.txt, before any call's own file) is "VERDICT PASS"; with "#5841 not passed" (c16 did not
 #     reach the keep path) a TREE holding #5841 (hpsnp1, hpsnpx) needs --accept-5841-unreached;
 #   - no c256check verdict holds STOP_CHECK_FAIL for a TREE holding #5841 (ctrix 00:30: a raise before timing starts
 #     means timing without #5841); one not finished does not hold it back.
@@ -46,7 +47,9 @@ gates() {  # prints the gate lines; exit 0 when they pass
 res, w5841, acc = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
 ok = True
 idv = sorted((f for f in glob.glob(res + "/verdict_identity_*.txt") if any(l.startswith("VERDICT ") for l in open(f))),
-             key=os.path.getmtime)  # a verdict file without a VERDICT line (the v9j comparator) is not read
+             key=lambda f: ("_rejudge" in os.path.basename(f), os.path.getmtime(f)))
+# a verdict file without a VERDICT line (the v9j comparator) is not read; a re-judge (verdict_identity_rejudge*.txt,
+# the fixed comparator over the same runs) is read before the file of any identity call, whatever their times
 if not idv:
     print("GATE identity: no verdict with a VERDICT line yet"); sys.exit(1)
 v = [l for l in open(idv[-1]) if l.startswith("VERDICT ")]
@@ -121,6 +124,9 @@ if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (a
 fi
 log "per point against the old snapshot:"
 timeout 300 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX 2>&1 | while read -r l; do log "$l"; done
+# an UNSETTLED point (the step tables' hashes differ, the rest equal) is settled from gpu-44's run files once its
+# timing has ended, by hand under a lease there (retime_cmp refuses while a lane or driver is up)
+log "UNSETTLED points, after gpu-44's timing, under a lease there: $O 44 bash -c 'cd /tmp && timeout 3000 nice -n 10 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX --rows /media/NVME/var/tmp/xingjche_qle/spk/4921/runs_6597'"
 [ $rc != 9 ] || die "containers or lease $L left behind, see timed.log: by hand"
 exit 0
 }

@@ -23,6 +23,7 @@ INCONCLUSIVE where the old tree's two runs differ, INVALID on a wrong tree), the
 SC_FAIL=..." (yes / no / pending, or held: with an OLD_REPEAT_DIFF the drop order blames no commit; SC_FAIL is yes
 only on a raise or a missing line)."""
 
+import hashlib
 import json
 import re
 import subprocess
@@ -44,7 +45,9 @@ TREE_SHAS = {
     "hpsnpy": "510eaf44f1539323acee7af82317cbdaef1d40b9",
     "hpsnpw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
 }
-FIELDS = ("compared, whole: the step table (step_table.txt, sha256 and rows); the engine steps (every steps/*.jsonl, "
+FIELDS = ("compared, whole: the step table (step_table.txt, sha256 and rows; where they differ under one HP manifest and "
+          "row count, hashed again from the run files with line 1's law-store tree name, /tmp/xingjche_spk/4921/in_<tree>/"
+          "hppkg/law_store, written TREE, and lines 2 on byte for byte); the engine steps (every steps/*.jsonl, "
           "ATOM's per-run request, early-handoff and transfer ids renumbered by first use); the client summary "
           "(profile_export_aiperf.csv, the whole file); the client records (profile_export.jsonl as a sorted multiset, "
           f"metadata keys dropped: {', '.join(sorted(RANDOM))} and every *_correlation_id). Not compared: the "
@@ -83,10 +86,14 @@ def old_timed(timed, point):
     return None
 
 
-def first_lines(a, b):
+def first_lines(a, b, law_store=False):
+    """The first differing line; with law_store, line 1's law-store tree name written TREE first (LAW_STORE)."""
     try:
         with open(a, errors="replace") as fa, open(b, errors="replace") as fb:
             for n, (x, y) in enumerate(zip(fa, fb), 1):
+                if law_store and n == 1:
+                    pat = re.compile(LAW_STORE.pattern.decode())
+                    x, y = pat.sub(r"\1TREE\2", x), pat.sub(r"\1TREE\2", y)
                 if x != y:
                     return f"line {n}: {x.strip()[:160]!r} vs {y.strip()[:160]!r}"
             return "one file is a prefix of the other"
@@ -140,6 +147,38 @@ def first_diff(runs, kind, ta, tb):
     return "no differing step line found"
 
 
+# The step table's first line ("configuration {...}") names the run's law store, /tmp/xingjche_spk/4921/in_<tree>/
+# hppkg/law_store: the staged tree's name, not a result. hpsnp1's c1 differed from hpsnp0's there alone (12-30 00:48,
+# its other 2,939,437 lines equal). So where two runs' step-table hashes differ, both record one HP manifest
+# (hp_manifest_sha256) and one row count, the two files are hashed again from the runs' directories (RUNS) with that
+# path's tree name, one of TREE_SHAS's, written "TREE" in the first line alone; every other byte still counts, and
+# lines 2 on are hashed apart too. NOTES prints both hashes for each pair it spares.
+LAW_STORE = re.compile(rb"(/tmp/xingjche_spk/4921/in_)(?:" + "|".join(TREE_SHAS).encode() + rb")(/hppkg/law_store)")
+NOTES = []
+_NORM = {}
+
+
+def step_table_norm(path):
+    """(sha256 with the first line's law-store tree name written TREE, sha256 of lines 2 on, lines); None if unreadable
+    or the first line is not the configuration line."""
+    if path not in _NORM:
+        whole, rest, n = hashlib.sha256(), hashlib.sha256(), 0
+        try:
+            with open(path, "rb") as f:
+                first = f.readline()
+                if not first.startswith(b"configuration "):
+                    return None
+                whole.update(LAW_STORE.sub(rb"\1TREE\2", first))
+                n = 1
+                for n, line in enumerate(f, 2):
+                    whole.update(line)
+                    rest.update(line)
+        except OSError:
+            return None
+        _NORM[path] = (whole.hexdigest(), rest.hexdigest(), n)
+    return _NORM[path]
+
+
 def compare(runs, pa, pb):
     """None when equal, else 'KIND first difference'."""
     ha, hb = pa.get("hashes") or {}, pb.get("hashes") or {}
@@ -147,6 +186,19 @@ def compare(runs, pa, pb):
         return "no hashes in a post"
     for k in KINDS:
         if ha.get(k) != hb.get(k):
+            if (k == "step_table" and runs and pa.get("hp_manifest_sha256")
+                    and pa.get("hp_manifest_sha256") == pb.get("hp_manifest_sha256")
+                    and (ha.get(k) or [None, None])[1] == (hb.get(k) or [None, None])[1]):
+                na = step_table_norm(Path(runs) / pa["tag"] / "sim" / "step_table.txt")
+                nb = step_table_norm(Path(runs) / pb["tag"] / "sim" / "step_table.txt")
+                if na is not None and nb is not None and na != nb:
+                    return (f"{k} (line 1's law-store tree name aside) " + first_lines(
+                        Path(runs) / pa["tag"] / "sim" / "step_table.txt", Path(runs) / pb["tag"] / "sim" / "step_table.txt", True))
+                if na is not None and na == nb:
+                    NOTES.append(f"STEP_TABLE_NORMALIZED {pa['tag']} {pb['tag']}: equal once the law store's tree name in "
+                                 f"line 1 is written TREE (sha256 {na[0]}); lines 2-{na[2]} equal byte for byte (sha256 "
+                                 f"{na[1]}); the raw files differ in that name alone")
+                    continue
             return f"{k} {first_diff(runs, k, pa['tag'], pb['tag']) if runs else 'differs'}"
     return None
 
@@ -229,9 +281,10 @@ def main():
                     lines.append(f"{name}_DIFF {pt} {t} {d}" if d else f"{name} {pt} {t} same as {old[0]}")
                     if key:
                         mark(key, bool(d) or done[t].get("rc") != [0, 0])
-        if timed:
+        if timed:  # the old tree's runs alone: a new tree's step table names its own law store (NOTES), so it meets
+            # gpu-44's run through NEW_VS_OLD (the old tree's run here equal to gpu-44's)
             ref = old_timed(timed, pt)
-            for t in (old + new)[:4] if ref else ():
+            for t in old[:2] if ref else ():
                 rt = ref["tag"].split(".old")[0]
                 if len(rt) != len(t):  # #5693: a run's tag length reaches what is priced; a run of another length compares to none
                     lines.append(f"VS_44_NA {pt} {t} not comparable with {ref['tag']} (tag length {len(t)} vs {len(rt)})")
@@ -275,6 +328,7 @@ def main():
             "" if reached else "; #5841 not passed: c16 did not reach the keep path (c16 没走到)")
     if old_diff or wrong:
         fail = dict.fromkeys(fail, "held")
+    lines += sorted(set(NOTES))
     print(f"FIELDS {FIELDS}")
     print("\n".join(lines))
     print(f"VERDICT {verdict}")
