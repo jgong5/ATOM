@@ -106,7 +106,8 @@ class Shape(NamedTuple):
     micro-batch, which its structure names (`forward.structure`), not its text.
     `real` is how many of a padded decode's MoE rows are real, the rest pad
     rows that route to no expert, None at all of them: a `measure ops` point
-    states it, and a graph is read at its shape without it. `verifies` is
+    states it, a DP prefill's block drafter's at every request's
+    (`bench.ops.plan`), and a graph is read at its shape without it. `verifies` is
     the drafts each row of a decode under a drafter verifies where fewer
     than its drafter's, None at its drafter's: a P/D producer's decode step
     decodes one token a row (`op_graph.verified`)."""
