@@ -396,6 +396,9 @@ class ClockAuthority:
         # Per LP, the term of its LBTS (`(j, lookahead)`) that last held it at
         # or below its N (`_due`).
         self._held_by = {}
+        # (LP, its LBTS) as `_due` summed it, while the grant the scan found
+        # due is made: its ceiling reads that LBTS (`_lbts_granted`).
+        self._least = None
         for i in self._ids:
             pairs = ((j, first_hop(j, i, True), first_hop(j, i, False)) for j, _ in self._from[i])
             self._floored[i] = {j: (dc, du) for j, dc, du in pairs if dc < du}
@@ -898,15 +901,34 @@ class ClockAuthority:
         held = self._held_by.get(i)
         if held is not None and self._term(i, *held) <= n:
             return False
-        for j, d in self._from[i]:
-            if self._term(i, j, d) <= n:
-                self._held_by[i] = (j, d)
-                return False
+        least = math.inf
+        if self._floor and self._floored[i]:
+            for j, d in self._from[i]:
+                term = self._term(i, j, d)
+                if term <= n:
+                    self._held_by[i] = (j, d)
+                    return False
+                if term < least:  # noqa: PLR1730 - the least, as `_lbts` takes it
+                    least = term
+        else:  # no floor raises a term: each is `nv[j] + d`, as in `_row`
+            nv = self._nv
+            for j, d in self._from[i]:
+                term = nv[j] + d
+                if term <= n:
+                    self._held_by[i] = (j, d)
+                    return False
+                if term < least:  # noqa: PLR1730
+                    least = term
+        # Due: every term is past n, and `least` is `_lbts(i)`. Nothing it
+        # reads moves before the grant's ceiling reads it (`_lbts_granted`).
+        self._least = (i, least)
         return True
 
     def _lbts_granted(self, i: LpId) -> float:
-        """LBTS(i) for the grant being made: the refined one it was made on."""
-        lbts = self._lbts(i)
+        """LBTS(i) for the grant being made: the refined one it was made on,
+        or the plain one as the scan that found it due summed it (`_due`)."""
+        least = self._least
+        lbts = least[1] if least is not None and least[0] is i else self._lbts(i)
         hint = self._hint
         return max(lbts, hint[1]) if hint is not None and hint[0] == i else lbts
 
@@ -984,7 +1006,7 @@ class ClockAuthority:
         replies = []
         state, nv = self._state, self._nv
         while True:
-            self._hint = None
+            self._hint = self._least = None
             # `state` iterates in name order and the sort is stable, so equal
             # N stay in name order without comparing two LpIds.
             waiting = sorted(
@@ -1003,6 +1025,7 @@ class ClockAuthority:
             if due is not None:
                 short = state[due[0]] == TAR and due[1] < self._target[due[0]]
                 replies.append(self._grant(*due))
+                self._least = None  # read by that grant's ceiling alone
                 replies += [] if short else self._grant_ahead(due[0])
             elif len(waiting) < len(self._ids):
                 return replies
