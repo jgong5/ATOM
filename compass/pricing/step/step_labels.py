@@ -2064,11 +2064,11 @@ def _dummy_hosts(
     lines,
     peaks,
     tails,
-    decodes,
     peer_cut=None,
     starts=None,
     busy=None,
     dropped=frozenset(),
+    decodes=frozenset(),
 ) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
@@ -2193,11 +2193,11 @@ def _label(
             lines,
             peaks,
             tails or frozenset(),
-            decodes,
             peer_cut,
             starts,
             group_busy,
             dropped=jit_host,
+            decodes=decodes,
         )
     for i, s in enumerate(lines):
         if s["is_dummy_run"]:
