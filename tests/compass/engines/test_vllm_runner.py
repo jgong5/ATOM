@@ -7,6 +7,7 @@ stand-ins for the vLLM modules it imports, as a module no other test sees."""
 
 import dataclasses
 import importlib.util
+import itertools
 import json
 import logging
 import os
@@ -353,7 +354,7 @@ def test_a_server_on_mi455_finishes_a_request(tmp_path, name, tokens, entry):
         ("TRITON_ATTN", None, False, False),
     ],
 )
-def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
+def test_the_worker_refuses_a_decode_kernel_the_card_or_the_cache_name_rules_out(
     runner, monkeypatch, backend, block, sink, refused
 ):
     first, layer = (_layer().self_attn.attn for _ in range(2))
@@ -385,12 +386,18 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
     worker.model_config.__dict__.update(dtype=torch.bfloat16, hf_text_config=text)
     modes = NS(STOCK_TORCH_COMPILE=1, VLLM_COMPILE=3)
     monkeypatch.setattr(runner, "CompilationMode", modes)
-    message = (
-        f"^attention backend {backend}: .* ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN$"
-    )
-    for machine in (SPEC, MI308X, MI455):
-        worker.machine, refusal = machine, refused and machine is MI455
-        error = (ValueError, message) if refusal else (InterruptedError, None)
+    card = f"^attention backend {backend}: .* ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN$"
+    name = f"^--kv-cache-dtype bfloat16: .* {backend} .* set auto, .* the same cache "
+    for machine, cache in itertools.product(
+        (SPEC, MI308X, MI455), ("auto", "fp8", "fp8_e4m3", "bfloat16")
+    ):
+        worker.machine = machine
+        first.kv_cache_dtype = layer.kv_cache_dtype = cache
+        # No cache name serves on a gfx1250, so the card's message comes first there.
+        refusal = refused and (
+            card if machine is MI455 else cache == "bfloat16" and name
+        )
+        error = (ValueError, refusal) if refusal else (InterruptedError, None)
         with pytest.raises(error[0], match=error[1]):
             worker.load_model()
 
