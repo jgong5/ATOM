@@ -13,7 +13,8 @@
 #   trace  one lane a plan line, untimed: the traced runs table.py --trace-plan wrote to ~/agent_team/s6597/plans/trace.txt.
 # Environment (watch.sh): A_CPUS A_SIBS [B_CPUS B_SIBS] OURS MEMNODE SOCKCPUS; TREES (prep, default "hpsnp0 hpsnpT";
 # NO_WARM=1: smokes only);
-# CELL (default HPP; K2P smokes the flow on #5824's s5758a with K2's inputs, SKIP_SETUP=1); IMG; CTR_MEM (default 200g);
+# OTHER_CTR / OTHER_STATE (node/other.sh: the other socket's task's run state, waited on before setup and every
+# untimed run); CELL (default HPP; K2P smokes the flow on #5824's s5758a with K2's inputs, SKIP_SETUP=1); IMG; CTR_MEM (default 200g);
 # MINMEM_GB (default 450 for timed, 220 else); STORE_TAR, STORE_N, STORE_DIGEST (setup.sh). Writes L (the node's
 # /media/NVME/var/tmp/xingjche_qle/s6597/STEP): drive.log, plan_<LANE>.txt, lane logs, and drive.done ("rc summary")
 # or drive.fail / drive.refused at its end; results in ~/agent_team/s6597/results/STEP (RES), with table.txt.
@@ -63,7 +64,9 @@ esac
 log "plans: A $(grep -c . "$L/plan_A.txt") runs, B $(grep -c . "$L/plan_B.txt") runs; trees $TREES"
 [ -n "${B_CPUS:-}" ] || [ ! -s "$L/plan_B.txt" ] || finish 2 "plan B without lane B's CPUs"
 SETUP_CPUS=$A_CPUS${B_CPUS:+,$B_CPUS}
+. "$V/node/other.sh"  # other_wait: no compile, smoke run or large copy while the other socket's task has a run up
 if [ -z "${SKIP_SETUP:-}" ]; then
+  other_wait "setup"
   taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 || finish 20 "setup failed (drive.log)"
 fi
 MINE=$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS
@@ -110,6 +113,7 @@ python3 -I "$V/table.py" "$RES" > "$RES/table.txt" 2>&1
 [ "$STEP" = trace ] && python3 -I "$V/table.py" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
 if [ "$STEP" = prep ] && [ $fail = 0 ] && [ -d "$B/tok_6597_A/cc.token_ids" ]; then
   mkdir -p "$H/prep"
+  other_wait "the store's copy to AAC home"
   tar -C "$B/tok_6597_A" -cf "$H/prep/tok6597.tar.part" cc.token_ids warmed.txt && mv "$H/prep/tok6597.tar.part" "$H/prep/tok6597.tar"
   python3 -I - "$B/tok_6597_A/cc.token_ids" > "$H/prep/tok6597.txt" <<'PY'
 import hashlib, os, sys

@@ -55,6 +55,7 @@ small() {  # TAG DEST
   a=$(find "$r/sim" -name aiperf.log -print -quit 2> /dev/null); [ -n "$a" ] && cp "$a" "$d"/
   a=$(ls -d "$r"/sim/client-* 2> /dev/null | sort -t- -k2 -n | tail -1); [ -n "$a" ] && cp "$a/summary.json" "$d/client_summary.json"
 }
+. "$V/node/other.sh"
 store=0
 while read -r _ _ t _; do [ -n "${t:-}" ] && [ "$(te "$t" HAS_TOKSTORE)" = 1 ] && store=1; done < <(grep -v '^#' "$PLAN")
 if [ $store = 1 ]; then
@@ -85,6 +86,7 @@ while read -r -u 3 kind point tree tag to; do
     [ "${CELL:-HPP}" = K2P ] && env+=(-e ATOM_GC_THRESHOLD=10000,10,1000000 -e K2_RARE_FULL_GC=1)  # #5824's timing setting, as queue.sh
     [ "$kind" = smoke ] && env+=(-e "SMOKE_S=${SMOKE_S:-120}")
     nb=0; [ "$ts" = 1 ] && nb=$(find "$TOK/cc.token_ids" -type f | wc -l)
+    [ "$kind" = timed ] || other_wait "$tag ($kind)"  # node/other.sh: untimed work waits out the other task's run
     if [ "$kind" = timed ] && [ -n "${SOCKCPUS:-}" ]; then  # #5824's chain_lane.sh look, before each timed run
       for i in $(seq 1 30); do
         q=$(python3 -I "$V/node/quiet.py" "$SOCKCPUS" "$MINE" 30)

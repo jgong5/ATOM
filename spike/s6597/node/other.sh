@@ -1,0 +1,22 @@
+# other.sh, sourced by drive.sh and lane.sh: other_wait WHAT holds untimed work (setup's compiles and copies, smoke,
+# warm and traced runs) while the task on the node's other socket has a run up (ctrix, 12-29: once timing starts on
+# either socket, neither side compiles, smoke-runs or copies large files; the second waits for the other's current run
+# to end and works between runs). The other task's run is up while
+#   OTHER_CTR    (an extended regex) names a running container of this uid (`podman ps`), or
+#   OTHER_STATE  (a glob) matches a file, as our own L/cur_<LANE> does while our run is up.
+# With neither set there is nothing to wait for. Checked every 30 s, logged each 10 min; it never gives up: STOPAT and
+# the stop file still end the step around it (drive.sh, watch.sh). Needs log().
+other_busy() {
+  if [ -n "${OTHER_CTR:-}" ] && podman ps --format '{{.Names}}' 2> /dev/null | grep -qE "$OTHER_CTR"; then return 0; fi
+  if [ -n "${OTHER_STATE:-}" ] && compgen -G "$OTHER_STATE" > /dev/null; then return 0; fi
+  return 1
+}
+other_wait() {
+  local n=0
+  while other_busy; do
+    [ -e "${L:-/nonexistent}/stop" ] && return 0
+    [ $((n % 20)) = 0 ] && log "$1 waits: the other socket's task has a run up (${OTHER_CTR:+containers /$OTHER_CTR/}${OTHER_STATE:+ state $OTHER_STATE})"
+    n=$((n + 1)); sleep 30
+  done
+  [ $n = 0 ] || log "$1: the other socket's run ended after ~$((n / 2)) min"
+}

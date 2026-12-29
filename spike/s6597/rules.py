@@ -20,7 +20,8 @@ VOID (set aside, run again; at most MAX_TRIES tries a run), over the aiperf wind
     2.84). A cold run has warmed the lane's store, so its rerun is warm.
 PROVISIONAL (counted, flagged, the figure kept):
   - CLOCK: the lane's mean clock over the window outside MHZ_BAND (#5692's band, which #5824 counted within);
-  - RUN_DELAY: an LP's main thread waited runnable for more than RUN_DELAY_SHARE of the window's wall (owner, 12-28;
+  - RUN_DELAY: an LP's main thread waited runnable for more than RUN_DELAY_SHARE of the window's wall: provisional
+    only, never void and never rerun (owner, 12-28;
     ctrix, 12-29: the line reads the LP main threads, schedmon.py's once-a-second schedstat; the run_delay of all the
     run's threads, 7% to 12% of wall on quiet 16-core K2P lanes in the batch S vs T0's 1a, is recorded, never judged).
     The largest LP main thread's share and its role are printed for every run.
