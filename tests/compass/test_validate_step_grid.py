@@ -56,6 +56,8 @@ from compass.tools.validate.cost import cost_accuracy, declined_text
 ATOM_ARGS = ["--model", "planted", "--max-model-len", "2048"]
 # The grid's reason for a decode step at context c + 1 whose node holds no point.
 NO_POINT = "step-grid: the decode rung 1 cell has no measurement at B=1, c={0}"
+#: `STACK`, and a module of launches enough to show in a row printed to 0.01%.
+PLANTED = [*STACK, Module("clamp", "launch", (), kernels=1000)]
 #: The fields the roofline reads for a GEMM.
 READ = (
     "device.kernel_floor_s",
@@ -69,7 +71,7 @@ STEP_15 = BatchView((RequestShape(1, 27000, True),), graph_rows=1, produces_outp
 
 def _spec(assumed=()):
     """A spec whose every field is a datasheet's but `assumed`, at a bandwidth
-    that prices `STACK` on step 15 within `WARM_FACTOR` of its real seconds."""
+    that prices `PLANTED` on step 15 within `WARM_FACTOR` of its real seconds."""
     document = copy.deepcopy(ROOFLINE)
     document["device"]["memory"]["bandwidth_curve"] = [[1, 1e10], [2**40, 1e10]]
     document["provenance"]["origin"] = "mixed" if assumed else "datasheet"
@@ -81,13 +83,13 @@ def _spec(assumed=()):
 
 
 def _planted(monkeypatch) -> list:
-    """Plant `STACK` as the modules of every meta build grading asks for, and
+    """Plant `PLANTED` as the modules of every meta build grading asks for, and
     return the ATOM arguments each build is asked for."""
     asked = []
 
     def planted(args, machine):
         asked.append(args)
-        return STACK
+        return PLANTED
 
     monkeypatch.setattr(validate_main, "_modules", planted, raising=False)
     return asked
@@ -243,7 +245,7 @@ def test_a_real_step_the_grid_declines_is_priced_by_the_roofline_below_it(
 
     rows = _graded(capsys, tmp_path / "c4")
     decode = [_price(r) for r, rung in _steps() if rung]
-    roofline = StepRooflineBackend(MachineSpec.from_mapping(_spec(stated)), STACK)
+    roofline = StepRooflineBackend(MachineSpec.from_mapping(_spec(stated)), PLANTED)
     roofline = roofline.price(STEP_15).seconds
     for real in ("real0", "real1", "real2"):
         value = rows[f"cost {real}", "fallback decode rung 1"][0]

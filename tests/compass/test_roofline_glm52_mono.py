@@ -90,7 +90,8 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     for m in walked:
         if m.mono and not m.passes:
             if m.again:
-                m = dataclasses.replace(m, dims=m.again, ranks=1, fused=False)
+                dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
+                m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
                 moved[dataclasses.replace(m, **plain)] += 1
             elif m.mono_dims or m.mono_fp8:
                 moved[dataclasses.replace(m, **plain)] -= 1
