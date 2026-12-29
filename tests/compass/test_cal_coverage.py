@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from test_step_linear_mixed import NARROW, OPERATORS
+from test_step_linear_mixed import KNOWN, OPERATORS
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "cal_coverage.py"
 ROOT = SCRIPT.parents[2]
@@ -109,24 +109,41 @@ def test_a_population_s_hull_replaces_the_law_s(tmp_path):
     assert rows["decode rung 1"][:2] == ["4", "75.0%"]
 
 
-def test_a_step_across_the_long_context_bound_is_held_by_no_hull(tmp_path):
+def test_a_step_is_counted_under_the_engine_vector_that_prices_it(tmp_path):
     file = _law(tmp_path / "law.json")
-    law = json.loads(file.read_text())
-    law["params"]["operators"] = OPERATORS
-    law["params"]["decode"] = {
-        "eager": {
-            "coefficients": NARROW,
-            "hull": {"equal": {}, "facets": [[0, -1, 0, 0, 100], [0, 1, 0, 0, -2e5]]},
-            "long_context": False,
-        }
+    params = json.loads(file.read_text())["params"]
+    tokens = {"equal": {}, "facets": [[1, 0, 0, 0, 0, -1000]]}
+    ones = {
+        "equal": {},
+        "facets": [[0, 0, 0, 0, 0, 1, -5000]],
+    }  # to 5000 `ones_context`
+    slot = {"equal": {}, "facets": [[0, 0, 0, 1, -8000]]}
+    vectors = {
+        key: {"coefficients": KNOWN[key], "hull": hull, "slot": 2}
+        for key, hull in (("prefill", tokens), ("prefill_ones", ones), ("eager", slot))
     }
-    file.write_text(json.dumps(law))
-    real = _record(tmp_path / "real", [500, 900, 100_000, 140_000], rung=None)
-    assert _rows(file, real)["decode rung eager"][:2] == ["4", "75.0%"]
-    # Nor does such a step of a population stretch its hull over the 100,000.
-    dry = _record(tmp_path / "dry", [300, 500, 900, 1200, 2400, 150_000], rung=None)
-    rows = _rows(file, real, "--population", dry)
-    assert rows["decode rung eager"][:2] == ["4", "50.0%"]
+    for key in "prefill", "prefill_ones":
+        vectors[key]["order"] = "query_tokens"
+    params |= {"operators": OPERATORS, "decode": {"eager": vectors.pop("eager")}}
+    file.write_text(json.dumps({"params": params | vectors}))
+
+    record = _record(tmp_path / "real", [500, 9000], rung=None)
+    steps = record / "steps" / "dp0.jsonl"
+    line = json.loads(steps.read_text().splitlines()[-1])
+    rows = [
+        [[900, 900, False]],
+        [[1, 4000, True], [2000, 2000, False]],
+        [[1, 9000, True], [2000, 2000, False]],
+        [[1, 9000, True], [1, 100, True], [2000, 2000, False]],
+        [[1, 3000, True], [1, 5001, True]],  # twice its longer context, past 8000
+    ]
+    added = [line | {"step": 3 + i, "rows": r} for i, r in enumerate(rows)]
+    with steps.open("a") as out:
+        out.writelines(json.dumps(x) + "\n" for x in added)
+    counted = _rows(file, record)
+    assert counted["prefill"][:2] == ["2", "50.0%"]
+    assert counted["prefill_ones"][:2] == ["3", "33.3%"]
+    assert counted["decode rung eager"][:2] == ["3", "33.3%"]
 
 
 def _group_record(path: Path, tokens) -> Path:

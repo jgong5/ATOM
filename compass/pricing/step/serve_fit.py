@@ -6,7 +6,6 @@ of the engine's own `fit` module, which describes it and gives the law's form, t
 name of its key's field, its kinds of step and how it charges one."""
 
 import argparse
-import dataclasses
 import json
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -23,10 +22,9 @@ from compass.pricing.step.serve_laws import LOOP, SEGMENTS, launch
 from compass.pricing.step.serve_record import read
 from compass.pricing.step.step_labels import Sample
 from compass.pricing.step.step_linear import (
-    LONG_CONTEXT,
     StepLinearBackend,
     StepLinearLaw,
-    long_context,
+    engine_key,
 )
 
 #: What every record holds, by its first DP rank.
@@ -123,30 +121,8 @@ def _ranks(name: str, record: dict) -> Iterator[list[tuple[dict, Sample]]]:
         yield rank
 
 
-def _one_side(
-    samples: list[Sample], form: dict
-) -> tuple[list[Sample], dict[str, bool]]:
-    """`samples` with those of each vector's smaller side of `LONG_CONTEXT` cut,
-    as they ran another attention kernel, and whether the side kept is past it."""
-    past: dict[str, list[bool]] = {}
-    kernels = fitting._kernels(form)
-    for s in samples:
-        past.setdefault(fitting._vector_of(s, form), []).append(
-            long_context(s.view, kernels)
-        )
-    sides, out = {v: sum(p) > len(p) / 2 for v, p in past.items()}, []
-    for s in samples:
-        name = fitting._vector_of(s, form)
-        if long_context(s.view, kernels) != sides[name]:
-            where = "up to" if sides[name] else "past"
-            cut = f"{name}, {where} {LONG_CONTEXT} tokens of context"
-            s = dataclasses.replace(s, cut=cut)
-        out.append(s)
-    return out, sides
-
-
 def _priced(law: dict, sample: Sample) -> float:
-    """The seconds `law` gives the step, on either side of `LONG_CONTEXT`, or nan."""
+    """The seconds `law` gives the step, or nan."""
     try:
         return StepLinearBackend(StepLinearLaw(law)).price(sample.view).seconds
     except CostRefused:
@@ -154,7 +130,7 @@ def _priced(law: dict, sample: Sample) -> float:
 
 
 def _vector(sample: Sample, form: dict) -> str:
-    return fitting._vector_of(sample, form).removeprefix("decode ")
+    return engine_key(sample.view, form["order"])
 
 
 def _told(sample: Sample, seconds: float, price: float) -> str:
@@ -171,22 +147,15 @@ def furthest(held: list[Sample], law: dict, name: str, form: dict) -> str:
     return f"furthest step, its tokens, recorded and priced ms | {told}"
 
 
-def left_out(held: list[Sample], law: dict, form: dict) -> tuple[list[str], dict]:
-    """A table of the steps of `held` that `law` is not fitted on, and the cut ones'
-    relative errors under the law of the other spans (`fitting.held_out` has the
-    rest), by why they were cut."""
-    folds = {run: fold for run, _, fold in fitting._fold_laws(held, form, 0)}
-    lines, errors = ["left out | step | tokens | recorded | priced, ms"], {}
+def left_out(held: list[Sample], law: dict, form: dict) -> list[str]:
+    """A table of the steps of `held` whose vector `law` could not fit."""
+    lines = ["left out | step | tokens | recorded | priced, ms"]
     for s in held:
         name = _vector(s, form)
-        if s.cut is None and name not in law["unfitted"]:
-            continue
-        why = s.cut or f"{name}, {law['unfitted'][name]}"
-        lines.append(f"{why} | {_told(s, s.device_s, _priced(law, s))}")
-        if s.cut:
-            error = _priced(folds[s.provenance["run"]], s) / s.device_s - 1
-            errors.setdefault(why, []).append(error)
-    return lines, errors
+        if name in law["unfitted"]:
+            told = _told(s, s.device_s, _priced(law, s))
+            lines.append(f"{name}, {law['unfitted'][name]} | {told}")
+    return lines
 
 
 def _solved(rows: list[tuple]) -> tuple[list | None, dict]:
@@ -235,15 +204,7 @@ def fit_host(
     return fitted, report, errors
 
 
-def elapsed(
-    ranks,
-    law: dict,
-    host: dict,
-    sides: dict[str, bool],
-    form: dict,
-    kind_of: Callable,
-    charge: Callable,
-) -> dict:
+def elapsed(ranks, law: dict, host: dict, kind_of: Callable, charge: Callable) -> dict:
     """Per kind, the (recorded, recurrence's) elapsed seconds of the first free step two
     or three behind each held one, whose recorded launch end and arrival the recurrence
     starts from; None for one it cannot price: no law for it or a step between, or a
@@ -251,9 +212,8 @@ def elapsed(
     backend, out = StepLinearBackend(StepLinearLaw(law)), {k: [] for k in host}
 
     def seconds(s):
-        fitted, side = host[kind_of(s.view)], sides.get(fitting._vector_of(s, form))
-        past = long_context(s.view, fitting._kernels(form))
-        if not fitted.keys() >= set(SEGMENTS) or side != past:
+        fitted = host[kind_of(s.view)]
+        if not fitted.keys() >= set(SEGMENTS):
             return None
         try:
             device = backend.price(s.view).seconds
@@ -334,13 +294,13 @@ def main(
     for steps, what in ((held, "held step's device_s"), (free, "free step's E")):
         if not steps:
             p.error(f"{', '.join(records)}: no {what}, so there is no law to fit")
-    held, sides = _one_side(held, form)
     law, report = fitting.fit(held, form)
+    form |= {"slots": law["slots"]}  # a fold's too: a span alone would pick another
     if not (law.get("prefill") or law["decode"]):
         p.error(f"no vector of the step law is fitted: {json.dumps(law['unfitted'])}")
     # Its figures would set a span's first slow steps aside as warm.
     fitting.mark_held_out(law, report, held, form, figures=False)
-    left, cut = left_out(held, law, form)
+    left = left_out(held, law, form)
     law["provenance"] = f"the held steps of {', '.join(records)}; held out: {HELD_OUT}"
     host, law["host_fit"], errors = fit_host(free, kinds, kind_of)
     for s in (s for s in samples if s.host and s.cut not in (None, MET)):
@@ -359,7 +319,7 @@ def main(
     tried = {k: told.keys() - {LOOP} for k, told in law["host_fit"].items()}
     whole = {k: c for k, c in host.items() if c.keys() >= tried[k]}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
-    checked = elapsed(ranks, law, host, sides, form, kind_of, charge)
+    checked = elapsed(ranks, law, host, kind_of, charge)
     args.out.mkdir(parents=True)
     json_file.write_json(law, args.out / "step_linear.json")
     json_file.write_json(entry, args.out / "host.json")
@@ -374,10 +334,13 @@ def main(
             print("  for a burst, and which of them met one is unknown")
     print(f"unfitted: {json.dumps(law['unfitted'])}")
     print("\n".join(left) if left[1:] else "left out: none")
+    for kind, told in law["slots"].items():
+        print(f"slot's k, {kind} vectors: {json.dumps(told)}")
     for name, vector in fitting._vectors(law):
         fitted, told = vector["coefficients"], vector["fit"]
         print(f"{name}, {told['samples']} steps for {len(fitted)} coefficients:")
         print(f"  {json.dumps(fitted)} {json.dumps(told)}")
+        print(f"  {vector['hull']['kind']} hull, k={vector['slot']}")
         print(f"  {furthest(held, law, name, form)}")
     for kind in kinds:
         for segment, told in law["host_fit"][kind].items():
@@ -385,6 +348,6 @@ def main(
             told = {k: v for k, v in told.items() if k != "hull"}  # `host_fit` has it
             print(f"host {kind} {segment}: {json.dumps(fitted)} {json.dumps(told)}")
     print(f"\nheld out: {HELD_OUT}")
-    print(fitting._table(fitting.held_out(held, form) | cut | errors))
+    print(fitting._table(fitting.held_out(held, form) | errors))
     print("\nfree steps' elapsed time less the recurrence's")
     print(_elapsed_table(checked))

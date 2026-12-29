@@ -96,7 +96,7 @@ def _leading_slow(
         mad = 1.4826 * np.median(np.abs(error - centre))
         vector = {}
         if law is not None:
-            vector = law["prefill"] if key == "prefill" else law["decode"][key]
+            vector = law["decode"].get(key) or law[key]
         fit = vector.get("fit", {})
         mad = fit.get("mad", mad)
         bound = max(step_linear_fit.MAD_K * mad, step_linear_fit.MAD_FLOOR)
@@ -182,11 +182,11 @@ def run_accuracy(
         # A recorded step is priced on the route it took.
         backend = copy.copy(backend)
         backend.features = RecordedRoutes(s for rank in run for s in rank)
-    # The mixed form keys its eager decode steps by their row count.
-    mixed = isinstance(backend, StepLinearBackend) and backend.law.by_rows
+    mixed = isinstance(backend, StepLinearBackend) and backend.law.mixed
     form = step_linear_fit.MIXED_FORM if mixed else "base"
+    cols = {"order": backend.law.order} if mixed else None
     joined, cut, _ = step_linear_fit._groups(
-        run, form, steps=steps, dummies=dummies, routed=routed
+        run, form, steps=steps, dummies=dummies, cols=cols, routed=routed
     )
     views = [{s.step: s.view for s in rank} for rank in run]
     drafts = [{s.step: s.draft_s for s in rank} for rank in run]
@@ -261,7 +261,7 @@ def run_accuracy(
     by_rank: dict[str, dict] = {}
     aside: dict[str, Counter] = {g: Counter() for g in groups}
     for key, band, step, seconds, price, target, draft, cost, top in priced:
-        kind = "prefill" if key == "prefill" else "decode"
+        kind = "prefill" if key.startswith("prefill") else "decode"
         if (
             step in leading
             or seconds > WARM_FACTOR * price

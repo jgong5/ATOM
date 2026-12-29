@@ -337,6 +337,8 @@ turn still running 30 s later is cancelled, and the run fails.
 valid serves of the same seven turns, one request at a time, against one simulated run
 ([#6315](https://github.com/jgong5/ATOM/issues/6315)): TPOT p90 reads +8.4% to +8.7%, TTFT p90 +1.0% to
 +1.1%, requests/s and output tokens/s -3.8%. The margin on TPOT p90 is 1.3 points.
+That run's step law priced attention by its kernel's work groups and is refused now;
+[#6665](https://github.com/jgong5/ATOM/issues/6665) fits and grades its successor.
 
 - **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 20 of 224 CPUs busy. A serve
   was valid where its CPU's median clock was 2,850 to 2,950 MHz and bursts filled at most 3% of it,
@@ -352,7 +354,7 @@ valid serves of the same seven turns, one request at a time, against one simulat
   72,000 tokens) are charged, none fitted to a serve above.
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
-- No real serve tests the step law's vector for decode steps of 6 and more requests.
+- No real serve tests the step law on decode steps of 6 and more requests.
 
 ## `engine_tests.sh`
 
