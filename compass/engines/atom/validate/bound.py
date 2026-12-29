@@ -189,6 +189,7 @@ def steps(record, tbo=False, mtp=False):
                 group_prefills=dp and step in prefills,
                 prefill_duty=duties[rank][step] if dp else None,
                 replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,
+                recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             )
             measured = s.get("d_target_ns", s["d_busy_ns"])
             if "d_target_ns" in s and s["produces_output"]:

@@ -254,6 +254,15 @@ def test_a_replaying_decode_s_view_holds_the_records_its_line_states(tmp_path):
     assert replaying == dataclasses.replace(plain, replayssm=(24, 2))
 
 
+def test_a_step_s_view_holds_the_kda_counts_its_line_states(tmp_path):
+    record(tmp_path, [LINES[1], {**LINES[1], "kda": [1, 2, 3, 4]}])
+
+    (_, plain, _), (_, counted, _) = bound.steps(tmp_path)
+
+    assert plain.recurrent_state is None
+    assert counted == dataclasses.replace(plain, recurrent_state=(1, 2, 3, 4))
+
+
 def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE):
     config = SimpleNamespace(
         tensor_parallel_size=tp,
