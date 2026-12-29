@@ -186,8 +186,7 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
   their 0.008452 s.
 - It scales Devstral-2-123B's Q by 1, in eight launches a layer, for a `llama_4_scaling_beta` of
   0.0 (#6668). Not priced: at TP1 on one MI308X, a prefill of 8192 tokens would take 8.99 ms more
-  than its 4624.463 ms (0.19%), and 32 decodes at 8192 tokens, not compiled, 1.27 ms more than
-  their 50.312 ms (2.52%).
+  (0.19%), and 32 decodes at 8192 tokens, not compiled, 1.27 ms more (2.52%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its
