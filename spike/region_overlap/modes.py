@@ -4,7 +4,7 @@ it, node by node (`Complex graph detected`, with its segments and their mean
 nodes) or by segment (`ScheduleNodesIntoBatches`: nodes and segments), and,
 where the log holds packets (mask AQL), each graph's launches and the hardware
 queues their packets went to. --last N keeps the last N graphs of at least
-100 nodes, named in turn by --names."""
+--min-nodes nodes (100), named in turn by --names."""
 
 import argparse
 import collections
@@ -66,11 +66,12 @@ def main():
     p.add_argument("logs", nargs="+")
     p.add_argument("--last", type=int, default=0)
     p.add_argument("--names", default="")
+    p.add_argument("--min-nodes", type=int, default=100)
     a = p.parse_args()
     names = a.names.split(",") if a.names else []
     for path in a.logs:  # a file a process: HIP appends its pid to the name
         graphs, launched = read([path])
-        big = [(i, g) for i, g in enumerate(graphs) if g[1] >= 100]
+        big = [(i, g) for i, g in enumerate(graphs) if g[1] >= a.min_nodes]
         if a.last:
             big = big[-a.last :]
         print(
