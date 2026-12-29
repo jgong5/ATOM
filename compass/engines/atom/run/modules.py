@@ -128,7 +128,8 @@ DeepSeek-V4's modules, each priced and then gone into:
   kernels take Q in fp8 as well. It writes its window in a launch a plane on
   a prefill, in its KV norm's on a decode. Its linears and the
   compressors' are priced as linears, `wo_a` at fp8 activations where it runs
-  the fp8 batched GEMM.
+  the fp8 batched GEMM. Before it a launch rotates the attention's output back
+  (`_unrotated`).
 - `Expert` (the shared expert): its activation, between its two linears.
 - `FusedMoE`, not gone into: the routed experts, at the activation format
   its quant method runs them at, and the exchange around them: the
@@ -161,7 +162,7 @@ bf16, fp8 or fp4 is unclassified:
   them.
 - `Attention`: its Q and KV norms in one launch, Q in fp8; the rotation of both,
   in that launch where ATOM fuses it (`fused_attn`, an fp8 pool alone), else in
-  one of its own; its window's write, a decode's in the last of those; sparse
+  one of its own, as then its output's rotation back is (`_unrotated`); its window's write, a decode's in the last of those; sparse
   attention over the window and, where its layer compresses, the top k of
   the compressed KV, which its indexer scores where it has one, at most its
   candidates where an earlier layer chose them; and where it compresses,
@@ -225,8 +226,8 @@ module's, are left out of this lower bound.
 
 On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
-layer on its last row, and the first decoder layer on that window but for its
-compression.
+layer on its last row past what stores that window's KV and its first mix, and the
+first decoder layer on that window but for its first mix and its compression.
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -283,7 +284,8 @@ from the target's config, as `DSparkProposer` builds it, and laid out as
 (`write_context_kv`): the first stage's `main_proj` and `main_norm` over the
 joined taps, then each stage's whole QKV A projection, KV norm and rotation
 of its rope dims, and the copy of their last rows to its window; beside a bf16
-one, the KV's round trip through fp8, which its block's runs too. Its block: the
+one, the KV's round trip through fp8, which its block's runs too, as it copies
+that window from the ring and joins its own rows to it. Its block: the
 block's tokens through the target's embedding; each stage, a V4 block, its
 two mixes and its sub-layers as the target's, but its attention over the
 block and the window before it, the window at fp8 beside an fp8 KV cache,
@@ -463,6 +465,8 @@ V41_BLOCK, DRAFT_BLOCK = V41 + "model.Block", V41 + "dspark.DraftBlock"
 V41_RUNTIME = V41 + "runtime.DeepseekV41RuntimeModel"
 #: The models whose final norm runs in `compute_logits`, not in the forward.
 NORMED_IN_LOGITS = (V4 + "DeepseekV4Model", V41_RUNTIME)
+#: What V4.1's last layer runs before it drops to its asked rows (`QueryRows.take`).
+WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write")
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
@@ -607,7 +611,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             if p.mailbox and (p.draft or passes):
                 held = min(p.mailbox, _draft_rows(p.draft or 1))
                 p = dataclasses.replace(p, mailbox=held)
-            rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
+            rows = 0 if p.draft or passes else _replayed(replay, layer, p)
             if p.draft == CONTEXT and replay:
                 rows = replay[2]
             if rows and p.kind == "rotary" and layer == replay[1]:
@@ -1085,6 +1089,19 @@ def _v4_writes(attn, name, most: int) -> list[Module]:
     ]
 
 
+def _unrotated(name, heads: int, dim: int, rope: int, fp8: bool) -> Module:
+    """The launch that rotates V4's or V4.1's attention output back before `wo_a`: its
+    rope lanes in place, or all of it into the fp8 a quantized `wo_a` reads, whose
+    E8M0 scales are left out of this lower bound (`inverse_rope_group_quant`)."""
+    dims = (heads * dim, heads * dim // 2) if fp8 else (heads * rope,) * 2
+    return Module(f"{name}.wo_inverse_rope", "hc_mix", dims)
+
+
+def _v4_unrotated(attn, name) -> Module:
+    heads, dim, rope = attn.n_local_heads, attn.head_dim, attn.rope_head_dim
+    return _unrotated(name, heads, dim, rope, attn._wo_a_mxscale)
+
+
 def _v4_fake_fp8(attn, name) -> tuple[Module, ...]:
     """The eager operators that pass a DSpark stage's KV, but its rope lanes, through
     fp8 and back (`_fake_fp8_e4m3_inplace`), a launch each: a scale a block of 64."""
@@ -1116,10 +1133,17 @@ def _v4_stage(attn, name, most: int):
     if window == "fp8":  # `quantize_bf16_to_v4_2buff_triton`
         packed = (attn.head_dim, sum(w.dims[0] for w in writes) // 2)
         writes.insert(0, Module(f"{name}.quantize", "hc_mix", packed))
-    faked = () if window == "fp8" else _v4_fake_fp8(attn, name)
+    faked, held = () if window == "fp8" else _v4_fake_fp8(attn, name), ()
+    if window == "bf16":  # `dspark_paged_window_gather`'s zeros and copy, then the
+        # concatenation with the block's rows, `most` with the window's
+        k, rows = attn.head_dim, attn.window_size
+        passes = {"zeros": (0, k, rows), "gather": (k, k, rows), "join": (k, k, most)}
+        held = [Module(f"{name}.window_{n}", "hc_mix", d) for n, d in passes.items()]
     context = (*_context(attn, name, ("wqkv_a", "kv_norm")), rotary, *faked, *writes)
     return (
         Module(name, "block_attention", dims, window),
+        _v4_unrotated(attn, name),
+        *held,
         *faked,
         *(dataclasses.replace(m, draft=CONTEXT, write=(0, 0)) for m in context),
     )
@@ -1133,17 +1157,18 @@ def _replay(tree):
     return tree.decoder_start, tree.last_layer, tree.config.sliding_window
 
 
-def _replayed(replay, layer: int, name: str, kind: str) -> int:
-    """`Module.replay` for a module of `layer` named `name`: the decoder's
-    window, the last layer's last row but for the KV it stores whole, and every
-    row before the decoder and for the first decoder layer's compression."""
+def _replayed(replay, layer: int, m: Module) -> int:
+    """`Module.replay` for `m`, a module of `layer`: the decoder's window, the last
+    layer's last row past what stores the window's KV (`WHOLE`), and every row
+    before the decoder and for the first decoder layer's first mix and
+    compression."""
     if replay is None:
         return 0
     start, last, window = replay
-    if layer == last and kind not in ("rotary", "window_write"):
+    if layer == last and not m.name.endswith(WHOLE):
         return 1
-    compresses = ".compressor" in name or kind == "index_keys"
-    return window if layer > start or layer == start and not compresses else 0
+    before = ".attn_hc" in m.name or ".compressor" in m.name or m.kind == "index_keys"
+    return window if layer > start or layer == start and not before else 0
 
 
 def _reduced_after(tree) -> dict[int, int]:
@@ -1355,7 +1380,7 @@ def _classify(module, name, parent):
     if _is(module, V41_BLOCK):
         width = module.attn_norm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc_attn_fn.shape[1] // width, width))
-        return mix, mix, DESCEND
+        return dataclasses.replace(mix, name=f"{name}.attn_hc"), mix, DESCEND
     if _is(module, V41_ATTENTION):
         found = _csa2(module, name)
         return found and (*found, DESCEND)
@@ -1381,7 +1406,8 @@ def _classify(module, name, parent):
         q = "fp8" if module.kv_fp8 else "bf16"
         index = "fp4" if ix and ix._indexer_fp4 else "fp8"
         attn = Module(name, "sparse_attention", dims, "fp8", act=q, index=index)
-        return attn, *_v4_writes(module, name, module.window_size), DESCEND
+        writes = _v4_writes(module, name, module.window_size)
+        return attn, *writes, _v4_unrotated(module, name), DESCEND
     if _is(module, V4 + "Expert"):
         return Module(name, "act", (_in_width(module.w2),)), DESCEND
     if _is(module, OPS + "moe.FusedMoE"):
@@ -1779,7 +1805,8 @@ def _v41_write(name, stages: int = 0) -> Module:
 def _csa2(module, name):
     """V4.1's attention: its Q and KV norms' one launch; their rotation's, but where
     it is that one (`fused_attn` over an fp8 pool): Q's rope lanes in place, or all
-    of an MXFP8 Q, and the KV row at the window's format; a draft's block
+    of an MXFP8 Q, and the KV row at the window's format; its output's rotation back,
+    but where the attention's kernel then runs it; a draft's block
     attention, or the sparse attention of its layer's mode; and where it
     compresses, the index keys it writes. The caches are at the formats
     ATOM's config states: the KV pool bf16, fp8 or fp4, a draft's window
@@ -1814,6 +1841,8 @@ def _csa2(module, name):
         # A bf16 Q's prefill attends a bf16 KV row beside the fp8 one it stores.
         both = wide + (2 * dims[1] if act == "bf16" and kept == "fp8" else 0)
         found.append(Module(f"{name}.rotary_emb", "rotary", row, write=(wide, both)))
+        rope, fp8 = hf.qk_rope_head_dim, not module.wo_a.runs_bf16
+        found.append(_unrotated(name, *dims[:2], rope, fp8))
     if drafts:
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
