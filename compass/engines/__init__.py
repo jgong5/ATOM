@@ -158,6 +158,8 @@ GATES = {
 
 #: The update of an SGLang stage that adds the residual after the norm.
 POST_NORM_ADD = "sglang.srt.layers.layer_boundary.residual.post_norm.PostNormAdd"
+#: The read of one that adds the residual ahead of its norm, in a launch of its own.
+UNFUSED_READ = "sglang.srt.layers.layer_boundary.residual.add_norm.UnfusedNormReadout"
 
 
 @dataclass(frozen=True)
@@ -228,12 +230,18 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
     grandchildren = (a for c in layer.children() for a in c.children())
     if not any(_is(a, types.attention) for a in grandchildren):
         return []
-    forward = ast.parse(textwrap.dedent(inspect.getsource(type(layer).forward)))
-    always = [s for s in forward.body[0].body if not isinstance(s, ast.If)]
-    ops = [type(getattr(n, "op", None)) for s in always for n in ast.walk(s)]
-    stages = (getattr(s, "declaration", None) for s in vars(layer).values())
-    updates = [_is(getattr(s, "update", None), POST_NORM_ADD) for s in stages]
-    adds, scales = ops.count(ast.Add) + sum(updates), ops.count(ast.Mult)
+    written, adds, ops = [type(layer).forward], 0, []
+    for stage in vars(layer).values():
+        declared = getattr(stage, "declaration", None)
+        adds += _is(getattr(declared, "update", None), POST_NORM_ADD)
+        adds += _is(getattr(declared, "read", None), UNFUSED_READ)
+        transform = getattr(getattr(declared, "output_transform", None), "apply", None)
+        written += [transform] * inspect.ismethod(transform)
+    for function in written:
+        source = ast.parse(textwrap.dedent(inspect.getsource(function)))
+        always = [s for s in source.body[0].body if not isinstance(s, ast.If)]
+        ops += [type(getattr(n, "op", None)) for s in always for n in ast.walk(s)]
+    adds, scales = adds + ops.count(ast.Add), ops.count(ast.Mult)
     # The whole model's at any TP, as the hidden states are.
     wide = next(
         (c.weight.shape[0] for c in layer.children() if _is(c, *types.norms)), 0
