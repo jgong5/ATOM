@@ -98,6 +98,23 @@ scaling of Q, each at least a launch floor.
 The additions and scalings a decoder layer runs over its hidden states outside its
 modules, as Muse Glimmer's two and Granite's four, are launches where eager.
 
+The step roofline charges a kernel its launch and its bytes once, not the loads and
+stores it splits the bytes into. These kernels take longer than their charge:
+
+| Kernel | Read, 1 row | Charged | Read, 8192 rows | Charged |
+|---|---|---|---|---|
+| KV cache write, MiniCPM3-4B | 8.4 us | 1.9 us | 974 us | 57 us |
+| KV cache write, Qwen3-8B | 4.9 us | 1.9 us | 268 us | 16 us |
+| MiniCPM3's pad of V | | | 54 us | 25 us |
+| MiniCPM3's cut of its output | | | 66 us | 20 us |
+
+They were read in a step of 4 layers with dummy weights, on one MI308X under vLLM 0.35.0
+in its default compile mode. The split accounts for the write at 8192 rows and for part of
+it at one; why the pad and the cut take longer is not known. Computed over all the layers,
+not read, the price of an 8192-token prefill leaves out 57 ms for the write and 4.7 ms for
+the pad and the cut on MiniCPM3-4B, priced at 370 ms, and 9 ms on Qwen3-8B, priced at
+507 ms. The two fitted laws take no roofline, so they do not have this gap.
+
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
 decode one, and refuses any other: PP, PCP or DCP above 1, `cudagraph_mode` `FULL`, speculative decoding,
