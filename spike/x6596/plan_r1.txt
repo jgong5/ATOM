@@ -1,0 +1,5 @@
+# Round 1: #4922's 8P16D C1228 with early handoff off, the default first, then one switch a run (node.sh round).
+default x_def_r1
+no-local-grants x_nlg_r1
+no-select-serve x_nss_r1
+decode-lead x_dld_r1

@@ -8,10 +8,12 @@ measure.py sample OUT STOP: in the timing container, every 2 s until the file ST
     of their sibling threads (/proc/stat; g08 has no sibling threads, so 0 there). Then OUT, the
     figures over the whole span (load): "cpu_s", "wait_s", "wait_share", and the load in busy cores, "own_cores" the
     container's, "outside_cores" the rest on its CPUs, "sibling_cores" all on the siblings.
-measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes RUN's bulky files:
+measure.py result RUN [SOCKMON]: RUN/result.json from a finished run.sh RUN (its bulky files are kept: the step
+    tables and engine steps are compared and checked after it, spike/x6596/node.sh):
     window_s   the graded client run's aiperf window, its first "Phase warmup (warmup) started" to its last "Phase
-               profiling (profiling) complete" (RUN/artifacts/logs/aiperf.log, wall stamps), as the speed spike
-               #4315 times a run; warmup_s and profiling_s its two parts; window_start and window_end its stamps;
+               profiling (profiling) complete" (aiperf 0.16 names them "Phase agentic.warmup (warmup)" and "Phase
+               agentic.profiling (profiling)"; the run's aiperf.log, wall stamps, full or time-of-day), as the speed
+               spike #4315 times a run; warmup_s and profiling_s its two parts; window_start and window_end its stamps;
     window_load  the load figures over that window, from sample's rows (RUN.logs/load.jsonl) interpolated to its ends;
     sim_s, client_wall_s, calls, grants: from the graded client run's summary (RUN/client-<last>/summary.json): its
                simulated span, the authority's wall over it, its clock-authority calls (cost.requests_total) and
@@ -19,7 +21,12 @@ measure.py result RUN: RUN/result.json from a finished run.sh RUN, then removes 
     step_table the authority's step_table.txt, sha256 and lines; steps: each engine step record file (steps/*.jsonl),
                its sha256, the per-run request ids and early-handoff transfer ids (uuid4) ATOM gives renumbered by
                first appearance over all of them;
-    summary    aiperf's profile_export_aiperf.csv, sha256; errors: clock errors and tracebacks in the logs.
+    summary    aiperf's profile_export_aiperf.csv, sha256; errors: clock errors and tracebacks in the logs;
+    records    the client's per-request records (artifacts/profile_export.jsonl) as a sorted multiset, aiperf's
+               per-run random ids dropped (the batch S vs T0's bst_post.py), sha256 and count;
+    keys       the run file's clock keys (RUN/run_file.json), each absent one as null;
+    socket     with SOCKMON (vendor/sockmon.py's rows beside the run): over the window, the busy cores on the run's
+               socket outside its CPUs and their siblings, mean and max, and its CPUs' busy-weighted clock (MHz).
 measure.py table RUN...: per run, its raw counters; then per cell and setting, each figure against the cell's default
     runs. A run whose outside load on its CPUs over the aiperf window exceeds 2 busy cores is void and left out of the
     second table; its run-queue wait and the load on the sibling threads are logged, not void rules.
@@ -30,16 +37,23 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import statistics
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
-ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}")
+ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}|xfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+# the run-file keys a setting flips, each as `compass/engines/atom/drive/runfile.py` writes it
+KEYS = ("local_grants", "wide_local_grants", "select_serve", "decode_lead", "store_paired", "stream_bypass",
+        "ids_by_ref", "rare_full_gc", "decode_idle_floor", "kv_early_handoff")
+# aiperf's per-run random ids, dropped from a record before it is hashed
+RANDOM = {"x_request_id", "x_correlation_id", "root_correlation_id", "parent_correlation_id", "worker_id",
+          "record_processor_id"}
 ERROR = re.compile(r"BackdatedEvent|Straggler|ClockAbort|ServeError|Traceback")
 STAMP = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+) - ")
+SHORT = re.compile(r"^(\d\d:\d\d:\d\d\.\d+) +[A-Z]+ ")
+PHASE = re.compile(r"Phase (?:\w+\.)?(warmup|profiling) \((\w+)\) (started|complete)")
 VOID = 2.0  # busy cores of outside load
 
 
@@ -127,14 +141,39 @@ def sha(path, lines=False):
     return [h.hexdigest(), n] if lines else h.hexdigest()
 
 
+def stamps(log):
+    """Each line's wall time (s since the epoch, the host's zone), or None: a full stamp, else a time of day dated
+    from the log's mtime, walked back over every midnight the log crosses (as #4921's spike/window.py reads one)."""
+    lines = open(log, errors="replace").read().splitlines()
+    shorts = [SHORT.match(x) for x in lines]
+    day = datetime.fromtimestamp(os.path.getmtime(log)).date()
+    if not any(STAMP.match(x) for x in lines):
+        day = date.fromordinal(day.toordinal() - sum(1 for a, b in zip(shorts, shorts[1:]) if a and b and b[1] < a[1]))
+    last = None
+    for x, sh in zip(lines, shorts):
+        m = STAMP.match(x)
+        if m:
+            t = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S.%f")
+        elif sh:
+            t = datetime.combine(day, datetime.strptime(sh[1], "%H:%M:%S.%f").time())
+            if last and t < last:
+                day = date.fromordinal(day.toordinal() + 1)
+                t = datetime.combine(day, t.time())
+        else:
+            yield x, None
+            continue
+        last = t
+        yield x, t.timestamp()
+
+
 def window(log):
     marks = {}
-    for line in open(log, errors="replace"):
-        m = STAMP.match(line)
-        for key, text in (("w", "Phase warmup (warmup) started"), ("p", "Phase profiling (profiling) started"),
-                          ("e", "Phase profiling (profiling) complete")):
-            if m and text in line and (key == "e" or key not in marks):
-                marks[key] = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S.%f").timestamp()
+    for line, t in stamps(log):
+        e = PHASE.search(line) if t is not None else None
+        key = e and {("warmup", "started"): "w", ("profiling", "started"): "p",
+                     ("profiling", "complete"): "e"}.get((e[1], e[3]))
+        if key and e[1] == e[2] and (key == "e" or key not in marks):
+            marks[key] = t
     return {"window_s": marks["e"] - marks["w"], "warmup_s": marks["p"] - marks["w"],
             "profiling_s": marks["e"] - marks["p"], "window_start": marks["w"], "window_end": marks["e"]}
 
@@ -150,24 +189,49 @@ def steps(run):
     return out
 
 
-def result(run):
+def aiperf_log(run):
+    return next(p for p in (run / "artifacts" / "logs" / "aiperf.log", run / "client" / "aiperf.log",
+                            run / "client" / "logs" / "aiperf.log") if p.is_file())
+
+
+def records(run):
+    out = []
+    with open(run / "artifacts" / "profile_export.jsonl", "rb") as f:
+        for line in f:
+            r = json.loads(line)
+            md = r.get("metadata", {})
+            for k in [k for k in md if k in RANDOM or k.endswith("_correlation_id")]:
+                del md[k]
+            out.append(json.dumps(r, sort_keys=True))
+    out.sort()
+    return [hashlib.sha256("\n".join(out).encode()).hexdigest(), len(out)]
+
+
+def socket_load(sockmon, a, b):
+    rows = [r for r in map(json.loads, open(sockmon)) if a <= r["t"] <= b]
+    busy = [r["socket_busy_outside"] for r in rows]
+    mhz = [r["lane_mhz_w"] for r in rows if r.get("lane_mhz_w")]
+    return {"rows": len(rows), "outside_mean": round(sum(busy) / len(busy), 2) if busy else None,
+            "outside_max": max(busy) if busy else None, "mhz": round(sum(mhz) / len(mhz)) if mhz else None}
+
+
+def result(run, sockmon=None):
     run = Path(run)
     last = max(run.glob("client-*/summary.json"), key=lambda p: int(p.parent.name.split("-")[1]))
     s = json.load(open(last))
     art = run / "artifacts"
     logs = [p for p in [*run.glob("*.log"), *run.glob("*/*.log"), *Path(f"{run}.logs").glob("*.log")] if p.is_file()]
-    w = window(art / "logs" / "aiperf.log")
+    w = window(aiperf_log(run))
     rows = [json.loads(line) for line in open(f"{run}.logs/load.jsonl")]
     out = {**w, "window_load": load(at(rows, w["window_start"]), at(rows, w["window_end"])),
            "sim_s": s["client_run"]["end"] - s["client_run"]["start"], "client_wall_s": s["cost"]["wall_seconds"],
            "calls": s["cost"]["requests_total"], "grants": s["schedule"]["grants_total"],
            "step_table": sha(run / "step_table.txt", lines=True), "steps": steps(run),
-           "summary": sha(art / "profile_export_aiperf.csv"),
+           "summary": sha(art / "profile_export_aiperf.csv"), "records": records(run),
+           "keys": {k: json.load(open(run / "run_file.json")).get(k) for k in KEYS},
+           "socket": socket_load(sockmon, w["window_start"], w["window_end"]) if sockmon else None,
            "errors": sum(1 for p in logs for line in open(p, errors="replace") if ERROR.search(line))}
     json.dump(out, open(run / "result.json", "w"), indent=1)
-    for p in [run / "step_table.txt", *run.glob("**/steps"), *run.glob("**/client/traces"),
-              *run.glob("**/aiperf_mmap_*"), *run.glob("**/profile_export_raw.jsonl*"), *run.glob("**/metrics-*")]:
-        shutil.rmtree(p) if p.is_dir() else p.unlink()
 
 
 def table(runs):

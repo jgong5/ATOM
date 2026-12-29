@@ -10,6 +10,9 @@
 #               client run (c 64, 194 s, OUT/railwarm), then the graded one (c 1228, 900 s). Its clients keep idle
 #               connections 3600 s, not aiperf's 300 s: on node2 the graded warmup outlasted 300 s, and its 1,100 lanes
 #               reconnecting at once flooded the router's port
+#               jgong5/ATOM#6596: with ATOM_PD_EARLY_HANDOFF=0 in the cell's own environment and both sides' (the
+#               three exports of #5338): r8 was recorded before ATOM's early handoff, which the tree simulates
+#               whenever the variable is unset (#5264); on AAC spike/x6596/node.sh starts it, one run a container
 #            p  DeepSeek-V4.1-Flash 1P1D c 256, cell P's graded point p_c256_r2, as agent_team/m3exit/kit/sim_p.sh
 #            q  Qwen3.8-Flash-Next TP1 MTP 2 c 64, its Cell A (law q38a1r_sldsrpt), by `compass run` as its graded run
 #   SETTING  default, no-local-grants, no-wide-local-grants, no-select-serve or decode-lead
@@ -43,7 +46,7 @@ x)  # sim_tip.sh's deployment, environment (x8p16d/x8.env) and clients
       MC_LOG_LEVEL=INFO ATOM_DSV41_MOE_FP8_ACTIVATIONS=0 MC_NUM_QP_PER_EP=1 HSA_ENABLE_IPC_MODE_LEGACY=1
       MOONCAKE_DISABLE_HIP_DMABUF=1 MC_GID_INDEX=1 MC_IB_TC=104 ATOM_MOONCAKE_MATCHED_RAILS=auto NCCL_IB_DISABLE=0
       NCCL_IB_GID_INDEX=1 NCCL_IB_TC=104 NCCL_SOCKET_IFNAME=eno0 GLOO_SOCKET_IFNAME=eno0 ATOM_ENABLE_METRICS_DEVICE_TIMER=1"
-    COMMON=$(echo ${COMMON//eno0/lo})
+    COMMON="$(echo ${COMMON//eno0/lo}) ATOM_PD_EARLY_HANDOFF=0"
     export $COMMON PREFILL_ENV=$COMMON DECODE_ENV=$COMMON ATOM_HOST_IP=127.0.0.1
     export AIPERF_DATASET_WEKA_LIVE_ASSISTANT_RESPONSES=0 AIPERF_HTTP_X_DYNAMO_SESSION_ID_FROM_CORRELATION_ID=1 \
         AIPERF_DATASET_CONFIGURATION_TIMEOUT=1800 AIPERF_SERVICE_PROFILE_CONFIGURE_TIMEOUT=1800 \

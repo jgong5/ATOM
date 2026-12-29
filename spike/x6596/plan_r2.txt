@@ -1,0 +1,5 @@
+# Round 2: the default first, then the switches in the other order.
+default x_def_r2
+decode-lead x_dld_r2
+no-select-serve x_nss_r2
+no-local-grants x_nlg_r2
