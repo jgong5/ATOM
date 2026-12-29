@@ -18,7 +18,7 @@
 # (lane A c120's server, c140, c16; lane B c1 first, c64, c128, c256 last), the old snapshot's lanes, quiet line, void
 # and provisional rules (rules.py); watch.sh releases the lease by id at its end, YIELD stops the lanes at their
 # run's end; a lease watch.sh left (an exit before the launch) is released here once gpu-44 shows no xingjche_6597_*
-# container. At the end: node/retime_cmp.py on AAC, each point against the old snapshot's by sha (SAME / DIFF: VOID /
+# container and no live timed driver (node/drive.sh). At the end: node/retime_cmp.py on AAC, each point against the old snapshot's by sha (SAME / DIFF: VOID /
 # PENDING). Logs "r:" lines to /var/tmp/xingjche_queue/t6597.log.
 {
 set -u
@@ -112,7 +112,7 @@ cd "$SDIR" || die "scripts missing"
 TIMED_TREE=$TREE TIMED_POINTS=${TIMED_POINTS:-} IMG=localhost/xingjche_6597:aiter_c2f06e016 bash ./watch.sh timed 44 $L $J $VER $BUD > $Q/w6597_retime_$TREE.out 2>&1; rc=$?
 log "timed ended rc=$rc: $(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -E 'driver ended|refused|YIELD|gone' | tail -2 | tr '\n' ' ')"
 if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (an exit before the launch): release once no container is up
-  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'" 2>&1)
+  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'; pgrep -u \$USER -f 'node/drive.sh timed' | sed 's/^/driver pid /'" 2>&1)
   if [ "$(echo "$c" | head -1)" = NODE_OK ] && [ -z "$(echo "$c" | tail -n +2)" ]; then
     log "release $L (watch.sh left it): $($O agp release $L --note "#6597 re-time: watch.sh ended rc $rc before or without releasing; no container" 2>&1 | head -1)"
   else

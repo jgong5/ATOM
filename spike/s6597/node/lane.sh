@@ -142,7 +142,7 @@ while read -r -u 3 kind point tree tag to; do
       [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -I "$V/schedpost_fixed.py" "$RUNS/$tag" \
         "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
       if [ -d "$RUNS/$tag/frames" ]; then
-        taskset -c "${CPUS%%[-,]*}" python3 -I $T/spike/crit_k2/crit.py "$RUNS/$tag" --json "$RUNS/$tag/crit.json" > "$RUNS/$tag/crit.txt" 2>&1
+        taskset -c "${CPUS%%[-,]*}" python3 -B -I $T/spike/crit_k2/crit.py "$RUNS/$tag" --json "$RUNS/$tag/crit.json" > "$RUNS/$tag/crit.txt" 2>&1
         log "$tag crit.py rc=$?"
       fi
       taskset -c "$OURS" python3 -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
@@ -153,7 +153,7 @@ while read -r -u 3 kind point tree tag to; do
         rm -rf "$sh" && mkdir -p "$sh" && ln -s "../$tag/sim/seg_$sc" "$sh/sim"
         if [ -d "$RUNS/$tag/frames" ]; then  # the stand-in directory: the segment's client run beside the server's frames
           ln -s "../$tag/frames" "$sh/frames"
-          taskset -c "${CPUS%%[-,]*}" python3 -I $T/spike/crit_k2/crit.py "$sh" --json "$sh/crit.json" > "$sh/crit.txt" 2>&1
+          taskset -c "${CPUS%%[-,]*}" python3 -B -I $T/spike/crit_k2/crit.py "$sh" --json "$sh/crit.json" > "$sh/crit.txt" 2>&1
           log "$segtag stand-in crit.py rc=$?: $(head -1 "$sh/crit.txt" | cut -c1-200)"
         fi
         [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -I "$V/schedpost_fixed.py" "$sh" "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
