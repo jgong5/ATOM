@@ -1,22 +1,26 @@
 #!/bin/bash
-# run.sh ROCR CPUS MEM MEMLIMIT TREE: #6487 on one leased AAC card, never landed. Does a DeepSeek-V4.1 two-stream region
+# run.sh ROCR CPUS MEM MEMLIMIT TREE [RUN]: #6487 on one leased AAC card, never landed. Does a DeepSeek-V4.1 two-stream region
 # take more than the probe's fork and join (13.6 us) because its two branches share the card? At decode rungs 1, 16
 # and 32, measure ops --fork-join (tree TREE, branch 5980/region-check) times the whole decode pass with each region on
 # two streams, the same with each region's side branch replaced by a sleep as long as that branch alone, and the
 # one-stream twin; each per region is the pass less the twin, over its regions. Then one logged replay of each rung
 # under AMD_LOG_LEVEL=5 (API|AQL|QUEUE|CODE), whose packets show each graph's hardware queues (queues.py).
-# jit.py 15 s first; one container xingjche_6487_r (the pinned image, the card by UUID, --memory MEMLIMIT, the node's
+# jit.py 15 s first; one container xingjche_6487_RUN (the pinned image, the card by UUID, --memory MEMLIMIT, the node's
 # FlyDSL cache), ATOM_MONO_ENABLE=1, graphs traced by 5075@63ac939304's trace.sh into a fresh store. Removes only its
-# container. Outputs X=N/6487/r, durable copy ~/oplevel/dsv41/6487/r. Last line "region_excess done".
+# container. Outputs X=N/6487/RUN, durable copy ~/oplevel/dsv41/6487/RUN; RUN defaults to <host>_<card UUID>_<UTC time>,
+# and a RUN that already has either directory exits 2. Last line "region_excess done".
 # TREE is ~/agent_team/trees/TREE/ATOM on AAC: 547da2f098 with measured.patch applied (the bench's pass timing
 # from #5608 and #5880 and this spike's --fork-join, none landed), its atom/ replaced by DeepSeek-V4.1's engine pin
 # 2169599ae's; the figures in the PR were measured at such a tree, 5980/region-check@33cd3b880d.
 set -u
-ROCR=$1 CPUS=$2 MEM=$3 LIMIT=$4 TREE=$5 NAME=xingjche_6487_r
+ROCR=$1 CPUS=$2 MEM=$3 LIMIT=$4 TREE=$5 C=${1//GPU-/}
+RUN=${6:-$(hostname -s)_${C//,/-}_$(date -u +%Y%m%dT%H%M%SZ)}
+[[ $RUN =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || { echo "RUN $RUN: letters, digits, _ . - only"; exit 2; }
+NAME=xingjche_6487_$RUN
 IMG=docker.io/rocm/atom-dev@sha256:b1dba76e168983ee538bb6aecd7275efdc020dc33638750b3f577c64321bd788
 N=/media/NVME/var/tmp/xingjche_qle/5075 H=/shared/amdgpu/home/xingjche_qle D=$(cd "$(dirname "$0")" && pwd)
-X=$N/6487/r O=$H/oplevel/dsv41/6487/r T=$H/agent_team/trees/$TREE/ATOM T5=$H/agent_team/trees/5075@63ac939304/ATOM
-[ -e $X ] && { echo "$X exists"; exit 2; }
+X=$N/6487/$RUN O=$H/oplevel/dsv41/6487/$RUN T=$H/agent_team/trees/$TREE/ATOM T5=$H/agent_team/trees/5075@63ac939304/ATOM
+for d in $X $O; do [ -e $d ] && { echo "$d exists"; exit 2; }; done
 mkdir -p $X/S $X/log $O
 exec >> $X/run.log 2>&1
 echo "$(date -u +%FT%TZ) start ROCR=$ROCR CPUS=$CPUS MEM=$MEM memory $LIMIT tree $TREE host $(hostname)"
@@ -54,7 +58,8 @@ CELL=(--trust-remote-code -tp 4 --enable-dp-attention --moe-backend standard --a
 SECONDS=0
 numactl --membind=$MEM podman exec -w / -e PYTHONPATH="$T5" -e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENABLE=1 $NAME \
     nice -n 10 timeout 900 bash $T5/spike/dsv41_op_level/aac/trace.sh $X/S --width 1 --width 16 --width 32 > $X/trace.log 2>&1
-echo "$(date -u +%FT%TZ) trace ops rc=$? ${SECONDS}s; $(grep -c '^published ' $X/trace.log) published"
+rc=$?
+echo "$(date -u +%FT%TZ) trace ops rc=$rc ${SECONDS}s; $(grep -c '^published ' $X/trace.log) published"
 rung() {  # WIDTH TAG ENV...
     local w=$1 tag=$2; shift 2
     SECONDS=0
@@ -62,7 +67,8 @@ rung() {  # WIDTH TAG ENV...
         $NAME nice -n 10 timeout 1200 "$T/scripts/compass/compass" measure ops --width $w --context 8192 --fork-join \
         --llc-mib 256 --gpu "$G" --store $X/S --out $X/$tag -- --model /models/dsv41 "${CELL[@]}" --enforce-eager \
         --level 0 --max-model-len 1048576 --gpu-memory-utilization 0.6 > $X/$tag.log 2>&1
-    echo "$(date -u +%FT%TZ) $tag rc=$? ${SECONDS}s; $(grep -c '^FORK_JOIN' $X/$tag.log) results; $(tail -1 $X/$tag.log | cut -c1-120)"
+    local rc=$?
+    echo "$(date -u +%FT%TZ) $tag rc=$rc ${SECONDS}s; $(grep -c '^FORK_JOIN' $X/$tag.log) results; $(tail -1 $X/$tag.log | cut -c1-120)"
 }
 for w in 1 16 32; do rung $w t$w; done
 for w in 1 16 32; do
