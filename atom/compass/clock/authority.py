@@ -902,7 +902,7 @@ class ClockAuthority:
             if self._term(i, j, d) <= n:
                 self._held_by[i] = (j, d)
                 return False
-        return True
+        return n < math.inf  # with no term, `_lbts` is inf
 
     def _lbts_granted(self, i: LpId) -> float:
         """LBTS(i) for the grant being made: the refined one it was made on."""
