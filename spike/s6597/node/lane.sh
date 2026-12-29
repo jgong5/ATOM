@@ -9,7 +9,10 @@
 #          already names POINT (its warmed.txt, which the prep step's store carries);
 #   timed  counted under rules.py (post6597.py): a VOID run is set aside as TAG.void<try> and run again, MAX_TRIES tries
 #          in all; a COLD one has warmed the store, so its rerun is warm;
-#   trace  untimed: #5855's trace on (COMPASS_TRACE_DIR, COMPASS_TRACE_HZ=20; TREE a traced tree), crit.py after;
+#   trace  untimed: #5855's trace on (COMPASS_TRACE_DIR, COMPASS_TRACE_HZ=20; TREE a traced tree), crit.py after; an
+#          earlier client segment of the server (c120's c160) gets crit.py too, on a stand-in directory: the segment's
+#          client run as its sim, the server's frames (its post and crit.json as point c160's); a trace counts as done
+#          once its crit.json is there, so a stand-in's spares c160's own run;
 #   ident  untimed, whole (no SMOKE_S): the identity check's run (node/ident.sh), its post and hashes; never counted;
 #   slice  untimed: SLICE_S graded seconds (default 300) a segment instead, as smoke; the identity check's c256 slice.
 #   RUN_ENV (ident.sh's): words NAME=VALUE each run of a kind other than timed gets (COMPASS_KV_STOP_CHECK=1).
@@ -38,7 +41,7 @@ te() {  # TREE KEY: the tree's fact (its tree.env; a tree staged before #6597, s
   if [ -s "$B/tree/$1/tree.env" ]; then sed -n "s/^$2=//p" "$B/tree/$1/tree.env"; else v=TE_$2; echo "${!v:-0}"; fi
 }
 est() {  # POINT TREE KIND: minutes
-  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsnp* ]] && echo 3 || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
+  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsnp* || $2 == hpsn1T ]] && echo 3 || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
   case $3 in smoke) m=15 ;; slice) m=${SLICE_MIN:-100} ;; trace) m=$((m * 3 / 2 + 10)) ;; esac
   echo "${m:-60}"
 }
@@ -50,7 +53,8 @@ done_before() {  # TAG TREE KIND: RES/TAG's post (post.v8.json, a re-judged one,
 d = json.load(open(sys.argv[1])); v = d["verdict"]
 sys.exit(not (d.get("sha") == sys.argv[2] and d.get("hp_manifest_sha256") == sys.argv[4]
              and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
-    "$p" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" 2> /dev/null
+    "$p" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" 2> /dev/null &&
+    { [ "$3" != trace ] || [ -s "$RES/$1/crit.json" ]; }  # a trace is done once its crit.json is (a stand-in's too)
 }
 clean_ctr() { podman stop -t 20 $CTR > /dev/null 2>&1; podman rm -f $CTR > /dev/null 2>&1; }
 small() {  # TAG DEST
@@ -147,6 +151,11 @@ while read -r -u 3 kind point tree tag to; do
         [ -d "$sd" ] || continue
         sc=${sd##*/seg_} segtag=HP_c$(printf %03d "${sc#c}")_${tag##*_} sh=$RUNS/$tag.seg_$sc
         rm -rf "$sh" && mkdir -p "$sh" && ln -s "../$tag/sim/seg_$sc" "$sh/sim"
+        if [ -d "$RUNS/$tag/frames" ]; then  # the stand-in directory: the segment's client run beside the server's frames
+          ln -s "../$tag/frames" "$sh/frames"
+          taskset -c "${CPUS%%[-,]*}" python3 -I $T/spike/crit_k2/crit.py "$sh" --json "$sh/crit.json" > "$sh/crit.txt" 2>&1
+          log "$segtag stand-in crit.py rc=$?: $(head -1 "$sh/crit.txt" | cut -c1-200)"
+        fi
         [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -I "$V/schedpost_fixed.py" "$sh" "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
         taskset -c "$OURS" python3 -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
           sha=$sha try=$try store_before=$nb has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm image="$IMG" image_id="${imgid:-unknown}" segment="$sd" point=$sc \
@@ -154,6 +163,7 @@ while read -r -u 3 kind point tree tag to; do
         [ -e "$RES/$segtag" ] && mv "$RES/$segtag" "$RES/$segtag.old$(date -u +%Y%m%dT%H%M%S)"
         mkdir -p "$RES/$segtag"; cp "$RUNS/$tag/post_$sc.json" "$RES/$segtag/post.json"
         cp "$sd/client_wall.json" "$sd"/artifacts/profile_export_aiperf.{json,csv} "$sh/sched.json" "$RES/$segtag"/ 2> /dev/null
+        [ -s "$sh/crit.json" ] && cp "$sh/crit.json" "$sh/crit.txt" "$RES/$segtag"/
         a=$(find "$sd" -name aiperf.log -print -quit 2> /dev/null); [ -n "$a" ] && cp "$a" "$RES/$segtag"/
       done
     fi

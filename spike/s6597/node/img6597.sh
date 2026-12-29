@@ -1,8 +1,8 @@
 #!/bin/bash
 # img6597.sh CPUS JOB [check]: on an AAC node, the image IMG (default localhost/xingjche_6597:aiter_c2f06e016), accepted
 # by what it holds, not by its id (ctrix, 12-30 00:42: each node builds its own, so ids differ):
-#   - its base is docker.io/rocm/atom-dev:nightly_202612201550 of digest BASE_DIGEST (the tag gpu-44 used, whole; a
-#     caller's BASE_DIGEST is refused unless it is a full sha256): the base is on the node with that digest, and
+#   - its base is docker.io/rocm/atom-dev:nightly_202612201550 of digest BASE_DIGEST (the tag gpu-44 used, pinned
+#     whole below): the base is on the node with that digest, and
 #     IMG's layers are the base's plus one (the commit of the checkout: nothing else added);
 #   - /app/aiter-test: `git describe --tags --always --dirty` is v0.1.30-101-gc2f06e016 (clean),
 #     3rdparty/composable_kernel is at f93c029e09, and `import aiter` loads it (aiter.__file__ under /app/aiter-test);
@@ -15,10 +15,8 @@ set -u
 CPUS=${1:?cpus} JOB=${2:?job} MODE=${3:-ensure}
 U=/media/NVME/var/tmp/$USER IMG=${IMG:-localhost/xingjche_6597:aiter_c2f06e016}
 BASE=docker.io/rocm/atom-dev:nightly_202612201550 BUILD=xingjche_6597_imgbuild_$JOB
-# the base's whole digest: BASE_DIGEST, else ~/agent_team/s6597/base_digest.txt (one line, as `podman image inspect -f
-# '{{.Digest}}'` prints it on the node that holds the base), refused unless a full sha256 beginning e10b02308d1c
-BASE_DIGEST=${BASE_DIGEST:-$(head -1 "$HOME/agent_team/s6597/base_digest.txt" 2> /dev/null)}
-[[ $BASE_DIGEST =~ ^sha256:e10b02308d1c[0-9a-f]{52}$ ]] || { echo "image: no full base digest sha256:e10b02308d1c... (BASE_DIGEST or ~/agent_team/s6597/base_digest.txt): '$BASE_DIGEST'"; exit 1; }
+# the base's whole digest, as `podman image inspect -f '{{.Digest}}'` printed it on gpu-43 (ctrix, 12-30 00:38)
+BASE_DIGEST=sha256:e10b02308d1c108d33e9a5c701bc7ec73182469d8deab08c4e2c25f877ac0f44
 log() { echo "$(date -u +%FT%TZ) image: $*"; }
 mkdir -p "$U"
 if [ "$MODE" != check ] && ! podman image exists "$IMG"; then

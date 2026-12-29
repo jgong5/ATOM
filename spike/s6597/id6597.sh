@@ -66,7 +66,7 @@ if [ "$MODE" != end ]; then
     if [ "$(echo "$x" | head -1)" != NODE_OK ]; then miss=$((miss + 1)); [ $miss -lt 10 ] && continue; say "the node did not answer for 10 min"; break; fi
     miss=0
     new=$(echo "$x" | sed '1,/^---$/d'); [ -n "$new" ] && { echo "$new"; n=$((n + $(echo "$new" | wc -l))); }
-    e=$(echo "$x" | sed -n '2,/^---$/p' | grep -v '^---$')
+    e=$(echo "$x" | sed 1d | sed '/^---$/,$d')  # the end file's lines: none while it is absent (ctrix's fix, 00:38)
     [ -n "$e" ] && { say "ident.sh ended: $e"; break; }
     m=$(timeout 120 $O agp mine 2>&1)
     if ! echo "$m" | grep -qE "^ *$LEASE "; then say "lease $LEASE is gone"; break; fi
