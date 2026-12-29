@@ -280,8 +280,9 @@ def test_a_decode_and_a_prefill_price_qsa_and_the_streams_by_hand(built, step):
 
 
 def test_an_image_inside_a_row_is_stored_twice_for_the_fp32_state_pool(built):
-    """An image of three GDN layers: the fp32 state and the bf16 window copied to
-    its slot. Inside a row, the recurrence stores that state once more first."""
+    """Each image copies three GDN layers' fp32 state and bf16 window to its
+    slot, and the PLE layer's 9 bf16 rows and 2 token ids. Inside a row, each
+    recurrence stores that state once more first."""
     gdn = [m for m in built["modules"] if m.kind in ("linear_attention", "image_copy")]
     spec, state = machine(1e18), 48 * 128 * 128 * 4  # bound by bytes
 
@@ -290,11 +291,46 @@ def test_an_image_inside_a_row_is_stored_twice_for_the_fp32_state_pool(built):
         return _cost(gdn, step, spec)
 
     image = state + 3 * (2 * 16 * 128 + 48 * 128) * 2
-    plain = priced()
-    end = {**plain, "roofline.image_copy": 3 * _module(Work({}, 2 * image), spec)}
-    assert priced((0, 8192)) == pytest.approx(end)
-    end["roofline.linear_attention"] += 3 * _module(Work({}, state), spec)
-    assert priced((0, 4096)) == pytest.approx(end)
+    ple, plain = 9 * 4 * 2560 * 2 + 2 * 8, priced()
+    for saves, inside in ((8192,), 0), ((4096,), 1), ((4096, 2048), 2):
+        copied = [Work({}, 2 * len(saves) * n) for n in (image, ple)]
+        gdn_copies, ple_copies = (_module(w, spec) for w in copied)
+        found = {**plain, "roofline.image_copy": 3 * gdn_copies + ple_copies}
+        again = Work({}, inside * state)
+        found["roofline.linear_attention"] += 3 * _module(again, spec)
+        assert priced(*((0, n) for n in saves)) == pytest.approx(found)
+
+
+@pytest.mark.parametrize("replays", [1, 0])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16", None])
+def test_a_row_moves_its_state_at_its_pool_s_format(built, monkeypatch, dtype, replays):
+    """The format is the config's `mamba_ssm_dtype`, fp32 without one. A decode
+    writes its state, or under ReplaySSM a record of k, u and an fp32 g a head."""
+    from compass.engines.atom.run import modules
+
+    monkeypatch.setenv("ATOM_ENABLE_REPLAYSSM", str(replays))
+    heads = {"num_v_heads": 48, "num_k_heads": 16, "head_k_dim": 128, "head_v_dim": 128}
+    heads |= {"impl": SimpleNamespace(tp_size=1), "A_log": torch.ones(1).bfloat16()}
+    layer = _stub(
+        "Qwen4ExpLinearAttention",
+        "atom.models.qwen4_exp",
+        config=SimpleNamespace(**({"mamba_ssm_dtype": dtype} if dtype else {})),
+        conv_kernel_size=4,
+        attn=_stub("LinearAttention", "atom.model_ops.base_attention", **heads),
+    )
+    gdn = modules.walk(layer)[0]
+    if dtype == "float32" and replays:  # as the served checkpoint's own walk
+        served = [m for m in built["modules"] if m.kind == "linear_attention"]
+        assert {(m.dims, m.fmt) for m in served} == {(gdn.dims, gdn.fmt)}
+    state, record = 48 * 128 * 128 * (2 if dtype == "bfloat16" else 4), 48 * 516
+    token = (2 * 16 * 128 + 2 * 48 * 128 + 2 * 48) * 2
+    decode = 64 * (token + state + (record if replays else state))
+    for rows, moved in (
+        (((1, 9000, True),) * 64, decode),
+        (((8192, 108192, False),), 8192 * token + 2 * state),
+    ):
+        found = _cost([gdn], view(*rows), machine(1e18))["roofline.linear_attention"]
+        assert found == pytest.approx(_module(Work({}, moved), machine(1e18)))
 
 
 def test_a_step_that_samples_nothing_runs_no_logits_mix(built):
