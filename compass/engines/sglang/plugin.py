@@ -293,11 +293,12 @@ def _resolve(orig, server_args) -> None:
 def _verify_quantization(orig, config) -> None:
     """SGLang's check of a model's quantization, with what the quantization
     modules asked of the card as they loaded, before this plugin, answered by the
-    run's machine: whether `mxfp4` is a method, and what `mxfp4` and `mxfp8` run
-    on. Every process that loads a model makes the check before the load."""
+    run's machine: whether `mxfp4` is a method, what `mxfp4` and `mxfp8` run
+    on, and whether AITER multiplies fp8 weights. Every process that loads a model
+    makes the check before the load."""
     from sglang.srt.layers import quantization
-    from sglang.srt.layers.quantization import fp8, mxfp4
-    from sglang.srt.utils.device import is_gfx95_supported
+    from sglang.srt.layers.quantization import fp8, fp8_utils, mxfp4
+    from sglang.srt.utils.device import is_gfx95_supported, is_gfx1250_supported
 
     gfx95 = is_gfx95_supported()
     mxfp4._is_hip = fp8._is_hip = True
@@ -305,6 +306,8 @@ def _verify_quantization(orig, config) -> None:
     fp8._mxfp8_to_block_fp8_required = not gfx95 or fp8.get_bool_env_var(
         "SGLANG_FORCE_MXFP8_BLOCK_CONVERT"
     )
+    aiter = fp8.get_bool_env_var("SGLANG_USE_AITER")
+    fp8_utils._use_aiter = aiter and not is_gfx1250_supported()
     if gfx95:
         quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
     orig(config)
