@@ -1042,6 +1042,15 @@ FORK_JOIN_ROUNDS = 6
 #: SPIKE #6487: a unit of the slept pass, a sleep of so many device cycles, and
 #: the cycles that calibrate the sleep's rate.
 SLEEP, SLEEP_CAL = "sleep", 10**6
+#: SPIKE #6614: units of the stand-in passes, compute only and memory only
+#: (`side_kernels`), and the sizes each kind of stand-in is calibrated at:
+#: device cycles a sleep, iterations a spin, blocks a program a read.
+SPIN, STREAM = "spin", "stream"
+LADDERS = {
+    SLEEP: [250 * 2**i for i in range(11)],
+    SPIN: [2**i for i in range(17)],
+    STREAM: [2**i for i in range(8)],
+}
 #: `--cold-code`: the rounds it times each kind in, the launches of a kind's
 #: leaf it times at most, and the ns alone under which a unit is a view or a
 #: no-op, no kernel of its own.
@@ -1520,7 +1529,8 @@ def measure(config, todo, llc: int, rank: int = 0, passes=None) -> list[dict]:
                 got += points
                 if units and held.get("fork_join"):
                     timed = _kept(units, _alone(stub, points))
-                    joined = stub.fork_join(timed, _alone(stub, points))
+                    kernels = {r["leaf"]: r.get("kernels") or [] for r in points}
+                    joined = stub.fork_join(timed, _alone(stub, points), kernels)
                     joined = {"shape": str(shape)} | joined
                     print("FORK_JOIN", json.dumps(joined), flush=True)
                 # each before `_passed`, whose pass frees the leaves' calls
@@ -2700,15 +2710,22 @@ class Stub:
         finally:
             forward_context._forward_context = forward_context.ForwardContext()
 
-    def fork_join(self, timed, alone, rounds=FORK_JOIN_ROUNDS) -> dict:
+    def fork_join(self, timed, alone, kernels=None, rounds=FORK_JOIN_ROUNDS) -> dict:
         """SPIKE #5980: the pass of `timed` (`_kept`'s units) replayed whole,
         each `Par` on two streams, less its one-stream twin, where each `Par`
         is its longer branch's launches by their ns `alone`, over the pass's
-        `Par`s, in each of `rounds` rounds, the two alternated; with each
+        `Par`s, in each of `rounds` rounds, the graphs in turn; with each
         region's branches' ns alone. SPIKE #6487: also the pass with each
         region's branches but its longer one a sleep of that branch's ns alone,
         less the same twin (``slept``); ``COMPASS_FORK_JOIN_ROUNDS`` sets the
-        rounds."""
+        rounds. SPIKE #6614: with `kernels` (each leaf's kernels a call), also
+        the pass with those branches' kernels each replaced by one stand-in as
+        long as it alone (its leaf's ns alone over its kernels): a sleep
+        (``sleepn``), compute only (``spin``) or memory only (``stream``,
+        `side_kernels`), each kind's sizes read off a ladder of its own timed
+        lengths (`LADDERS`); each region's shorter branches, real and stood
+        in, timed alone in a graph as the pass is; and each graph's nodes as
+        the leaves' kernels count them."""
         from atom.utils import forward_context
 
         rounds = int(os.environ.get("COMPASS_FORK_JOIN_ROUNDS", rounds))
@@ -2716,15 +2733,30 @@ class Stub:
             self.streams = torch.cuda.Stream(), torch.cuda.Stream()
         capture, side = self.streams
         anchor = torch.zeros(1, device=self.runner.device)
+        stand = None
+        if kernels is not None:
+            from compass.engines.atom.bench.side_kernels import SideKernels
+
+            stand = SideKernels(self.runner.device, self.flush.view(torch.int32))
 
         def ns(branch):
             return sum(alone[u[0]][1] for u in branch)
+
+        def count(unit):  # the graph nodes a unit captures: its leaf's kernels
+            if unit[0] in (SLEEP, SPIN, STREAM):
+                return 1
+            k = len(kernels.get(unit[0], ())) if kernels is not None else 1
+            return k or int(alone[unit[0]][1] > 0)
 
         def run(unit=None):
             if unit is None:
                 anchor.zero_()
             elif isinstance(unit, tuple) and unit[0] == SLEEP:
                 torch.cuda._sleep(unit[1])
+            elif isinstance(unit, tuple) and unit[0] == SPIN:
+                stand.spin(unit[1])
+            elif isinstance(unit, tuple) and unit[0] == STREAM:
+                stand.stream(unit[1], unit[2])
             elif isinstance(unit, tuple):
                 fn, calls = self.kept[unit[0]]
                 kwargs, forward_context._forward_context = calls[unit[1] % len(calls)]
@@ -2749,6 +2781,12 @@ class Stub:
             times = _replay(run, calls, self.flush, capture)
             return statistics.median(times) * len(calls)
 
+        def nodes(units) -> int:
+            return 1 + sum(
+                count(u) if isinstance(u, tuple) else sum(nodes(b) - 1 for b in u)
+                for u in units
+            )
+
         try:
             capture.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(capture):
@@ -2765,23 +2803,75 @@ class Stub:
                 ]
 
             sleeps = [u if isinstance(u, tuple) else slept(u) for u in timed]
-            forked, single, asleep = [], [], []
-            graphs = [(forked, timed), (single, twin), (asleep, sleeps)]
+            graphs = {
+                "forked": timed,
+                "twin": twin,
+                "slept": sleeps,
+            }
+            extra = {}
+            if stand is not None:
+                extra = self._stand_ins(run, snap, capture, pars, ns, count, stand)
+                for kind, make in extra.pop("make").items():
+                    graphs[kind] = [
+                        u if isinstance(u, tuple) else make(u, max(u, key=ns))
+                        for u in timed
+                    ]
+                    # once eager, so each stand-in's kernel compiles outside a capture
+                    with torch.cuda.stream(capture):
+                        for unit in graphs[kind]:
+                            run(unit)
+                torch.cuda.synchronize()
+            got = {k: [] for k in graphs}
+            order = list(graphs)
             for r in range(rounds):
-                for which in graphs[r % 3 :] + graphs[: r % 3]:
-                    which[0].append(total(which[1]))
+                for which in order[r % len(order) :] + order[: r % len(order)]:
+                    got[which].append(total(graphs[which]))
             n = len(pars)
-            return {
+            # each kind's first region's shorter branches, in turn on one stream
+            longest, base = max(pars[0], key=ns), total([])
+            side_alone = {}
+            for k, g in graphs.items():
+                if k != "twin":
+                    u = next(u for u in g if not isinstance(u, tuple))
+                    side_alone[k] = (
+                        total([x for b in u if b is not longest for x in b]) - base
+                    )
+            return extra | {
                 "cycles_per_ns": rate,
-                "slept_ns": asleep,
-                "slept_per_region_ns": [(s - t) / n for s, t in zip(asleep, single)],
+                "slept_ns": got["slept"],
+                "slept_per_region_ns": [
+                    (s - t) / n for s, t in zip(got["slept"], got["twin"])
+                ],
                 "units": len(timed),
                 "twin_units": len(twin),
                 "regions": n,
                 "branches_ns": sorted({tuple(round(ns(b)) for b in u) for u in pars}),
-                "forked_ns": forked,
-                "twin_ns": single,
-                "per_region_ns": [(f - t) / n for f, t in zip(forked, single)],
+                "forked_ns": got["forked"],
+                "twin_ns": got["twin"],
+                "per_region_ns": [
+                    (f - t) / n for f, t in zip(got["forked"], got["twin"])
+                ],
+                # SPIKE #6614: every graph's rounds and ns a region past the twin
+                "arms": {
+                    k: {
+                        "ns": v,
+                        "per_region_ns": [(f - t) / n for f, t in zip(v, got["twin"])],
+                        "nodes": nodes(graphs[k]),
+                    }
+                    for k, v in got.items()
+                },
+                "side_alone_ns": side_alone,
+                "side_nodes": sorted(
+                    {
+                        sum(nodes(b) - 1 for b in u if b is not max(u, key=ns))
+                        for u in pars
+                    }
+                ),
+                "replay_stream": torch.cuda.current_stream().cuda_stream,
+                "capture_stream": capture.cuda_stream,
+                "segment_scheduling": os.environ.get(
+                    "DEBUG_HIP_GRAPH_SEGMENT_SCHEDULING"
+                ),
                 # the twin's leaves: op, signature, launches in the pass, ns alone
                 "twin_leaves": [
                     [alone[sig][0], sig, k, alone[sig][1]]
@@ -2790,6 +2880,84 @@ class Stub:
             }
         finally:
             forward_context._forward_context = forward_context.ForwardContext()
+
+    def _stand_ins(self, run, snap, capture, pars, ns, count, stand) -> dict:
+        """SPIKE #6614: for `fork_join`, by kind of stand-in, ``make``: a
+        region `u` with each branch but `longest` replaced kernel for kernel
+        (`count`) by stand-ins as long as the kernel alone, its size read off
+        the kind's ladder (`LADDERS`, each size one kernel's ns in a graph
+        replayed as a point is), piecewise linearly; and the ladders, with
+        the bytes a read of each size moves."""
+        targets = [
+            ns([x]) / count(x)
+            for u in pars
+            for b in u
+            if b is not max(u, key=ns)
+            for x in b
+            if count(x)
+        ]
+        longest = max(targets, default=0.0)
+
+        def one(unit) -> float:
+            calls = [({"unit": unit}, snap)]
+            return statistics.median(_replay(run, calls, self.flush, capture))
+
+        offsets = itertools.count()
+
+        def unit(kind, size):
+            if kind != STREAM:
+                return (kind, size)
+            per = size * len(stand.out)  # int32 a read of `size` blocks a program
+            room = stand.src.numel() - per
+            return (kind, size, (next(offsets) * per) % max(room, 1))
+
+        ladders = {}
+        for kind, sizes in LADDERS.items():
+            sizes = [s for s in sizes if kind != STREAM or s <= stand.max_blocks()]
+            got = []
+            for s in sizes:
+                got.append((s, one(unit(kind, s))))
+                if got[-1][1] > 1.2 * longest and len(got) > 1:
+                    break
+            ladders[kind] = got
+
+        def size(kind, target) -> int:
+            lad = ladders[kind]
+            pairs = list(itertools.pairwise(lad))
+            (s0, t0), (s1, t1) = next(
+                ((a, b) for a, b in pairs if target <= b[1]), pairs[-1]
+            )
+            return max(
+                lad[0][0], round(s0 + (s1 - s0) * (target - t0) / max(t1 - t0, 1e-9))
+            )
+
+        def maker(kind):
+            def make(u, longest):
+                return [
+                    (
+                        b
+                        if b is longest
+                        else [
+                            unit(kind, size(kind, ns([x]) / count(x)))
+                            for x in b
+                            for _ in range(count(x))
+                        ]
+                    )
+                    for b in u
+                ]
+
+            return make
+
+        return {
+            "make": {
+                "sleepn": maker(SLEEP),
+                "spin": maker(SPIN),
+                "stream": maker(STREAM),
+            },
+            "ladders": ladders,
+            "stream_bytes_a_block": stand.stream_bytes(1),
+            "stand_in_programs": stand.programs,
+        }
 
     def region_units(self, timed, alone) -> list[list]:
         """`_region_rows` of `timed` (`_kept`'s units, whose leaves' calls
