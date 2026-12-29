@@ -407,7 +407,7 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
-rotary, rotations, backs = {}, {}, {}
+rotary, rotations, backs, lists = {}, {}, {}, {}
 for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
     ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
@@ -426,6 +426,8 @@ for case, pool, fused, draft_kv in [
     rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
                        for m in mods if m.kind == "rotary"]
     backs[case] = [[m.draft, m.replay, m.dims] for m in mods if m.kind == "hc_mix"]
+    lists[case] = [[m.layer, m.replay, m.kernels, *m.dims] for m in mods
+                   if m.kind == "launch"]
     rotary[case] = {}
     for name, step in steps.items():
         cost = prices.price(step)
@@ -433,10 +435,16 @@ for case, pool, fused, draft_kv in [
                               if t.name.endswith((".rotary", ".window_write", ".hc_mix"))}
 config.kv_cache_dtype = "fp16"  # a pool format the walk does not price
 other = [m.name for m in walk(tree, draft) if m.kind == "unclassified"]
+tails = {}
+for on in True, False:
+    for m in tree.modules():
+        if hasattr(m, "hc_fuse_quant"):
+            m.hc_fuse_quant = on
+    tails[str(on)] = [m.dims for m in walk(tree) if m.name == "replay.tail"]
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits, "last": last,
                   "writes": writes, "normed": normed, "rotary": rotary,
-                  "rotations": rotations, "backs": backs}))
+                  "rotations": rotations, "backs": backs, "lists": lists, "tails": tails}))
 """
 
 
@@ -553,7 +561,7 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     # (`SinglePassHCState.collapse`): it holds no `hc_head` before its norm.
     assert not [k for k in target if k[0] == "hc_head"]
     # The final norm runs in `compute_logits` alone, as V4's.
-    assert done["logits"] == ["norm", "replay.zeros"]
+    assert done["logits"] == ["norm"]
     # The drafter: three stages over blocks of 5 attending the window, the
     # LM head and the sampler on a quarter of the vocabulary, and its KV pass
     # on the target's rows, on a replayed prefill's window as the decoder.
@@ -600,6 +608,51 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
     # An fp8 pool reads each KV entry at half bf16's bytes: no step costs more.
     for name, seconds in done["fp8_priced"].items():
         assert 0 < seconds <= target[name] + draft[name]
+
+
+#: The layers that start an index group of V4.1-Flash, each with its group's layers,
+#: compression ratio and top k.
+GROUPS = {0: (2, 0, 0), **dict.fromkeys((2, 8, 14), (6, 2, 512))}
+GROUPS |= dict.fromkeys((20, 24, 28, 32, 36), (4, 1, 512))
+
+
+@pytest.mark.parametrize("case, size", [("bf16", 0), ("fp8", 4), ("fp4", 8)])
+def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
+    """A list a layer in a bf16 pool, one in all beside an fp8 window, its entries
+    int32, or int64 where a bf16 Q attends an fp4 pool. The first launches twice, the
+    step's pointers before its lists."""
+    groups = [
+        (0 if layer < 20 else 128, 1 + (not layer), ratio, top, size or 4 * layers)
+        for layer, (layers, ratio, top) in GROUPS.items()
+    ]
+    found = [[*g[:4], 128, g[4]] for g in groups]
+    assert built[1]["lists"][case] == [[n, *g] for n, g in zip(GROUPS, found)]
+
+    spec = machine(1e18)
+    modules = [
+        Module("lists", "launch", tuple(dims), replay=replay, kernels=kernels)
+        for _, replay, kernels, *dims in built[1]["lists"][case]
+    ]
+
+    def build(query, context, launches, ratio, top, size):
+        """A row's compressed entries and the window rows cached before the step, in
+        each list, and the window rows the step brings, in int32."""
+        at = range(context - query + 1, context + 1)
+        own = [min(i + 1, 128) for i in range(query)]
+        listed = sum(min(p, 128) - n for p, n in zip(at, own))
+        listed += sum(min(p // ratio, top) for p in at) if ratio else 0
+        moved = Work({}, listed * size + 4 * sum(own), launches=launches - 1)
+        return _module(moved, spec)
+
+    for context, output in (4096, True), (8192, True), (8192, False):
+        every = sum(build(4096, context, *g) for tail, *g in groups if not tail)
+        # The decoder's groups, on the 128 rows a finished prompt replays.
+        tail = sum(build(128, 128, *g) for tail, *g in groups if tail)
+        priced = _cost(modules, prefill((4096, context), output=output), spec)
+        assert priced == pytest.approx({"roofline.launch": every + output * tail})
+    # A decode builds the window's rows apart: the scan, that and the 8 groups' lists.
+    decode = _cost(modules, view((6, 4096, True)), spec)
+    assert decode == pytest.approx({"roofline.launch": 10 * _module(Work(), spec)})
 
 
 #: The launches a prefill that replays its decoder runs alone.
@@ -696,34 +749,45 @@ def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built)
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     # A window row: its normed values in bf16 and in fp8, a scale each 32, and its
     # 4 residual copies. Of the last row Q's 1280 values in fp8, the 4 copies, its
-    # position and its pointers. The output: zeros on every row, then that row.
+    # position and its pointers; the scans of the window's and that row's own pointers,
+    # and its lists. The output: zeros on every row, then that row.
     tail = 5120 + 5120 // 2 + 5120 // 64 + 4 * 5120
     moves = [(128, tail, tail), (1, 640, 640), (1, 4 * 5120, 4 * 5120)]
-    moves += [(1, 0, 0)] * 2 + [(1, 5120, 5120)]
+    moves += [(1, 0, 0)] * 4 + [(128, 0, 0), (1, 5120, 5120)]
     found = [(n, *dims) for _, n, kind, dims, *_ in built[1]["modules"] if kind == KIND]
     assert sorted(found) == sorted([*moves, (0, 0, 5120)])
-    seconds = sum(
-        _module(Work({}, rows * 2 * (read + written)), spec)
-        for rows, read, written in [*moves, (4096, 0, 5120)]
-    )
+    # A chunk that finishes no prompt zeroes its output alone.
+    zeros = _module(Work({}, 4096 * 2 * 5120), spec)
+    gathers = sum(_module(Work({}, n * 2 * (r + w)), spec) for n, r, w in moves)
+    replays = {"middle": zeros, **dict.fromkeys(("prefill", "cached"), zeros + gathers)}
     for step, (terms, _) in built[1]["priced"].items():
-        finishes = step in ("prefill", "cached")
-        assert terms.get(f"roofline.{KIND}", 0) == pytest.approx(finishes * seconds)
+        assert terms.get(f"roofline.{KIND}", 0) == pytest.approx(replays.get(step, 0))
+
+
+def test_a_v41_build_whose_first_mix_quantizes_nothing_gathers_no_fp8_rows(built):
+    # Its bf16 values and its 4 residual copies; else the fp8 rows and scales too.
+    fp8 = 5120 // 2 + 5120 // 64
+    assert built[1]["tails"] == {"True": [[25600 + fp8] * 2], "False": [[25600] * 2]}
 
 
 def test_a_step_that_replays_no_decoder_launches_none_of_its_gathers():
-    spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
-    gathers = [Module("rows", KIND, (8, 8), replay=4)]
-    gathers += [Module("zeros", KIND, (0, 8), logits=True)]
-    step = prefill((6, 6))
-    assert len(_cost([TARGET, *gathers], step, spec)) == 2
-    for other in (
-        prefill((6, 6), output=False),
-        view((6, 30, True)),
-        dataclasses.replace(step, dp_dummy=True),
-        dataclasses.replace(step, micro_batch_tokens=((3,), (3,))),
+    spec = machine(1e18)
+    lists = Module("lists", "launch", (1, 2, 4, 8))
+    zeros = Module("zeros", KIND, (0, 1 << 20))
+    modules = [TARGET, lists, Module("rows", KIND, (8, 8), replay=4), zeros]
+    step, rows = prefill((6, 6)), _module(Work({}, 4 * 2 * 16), spec)
+    zeroed = _module(Work({}, 6 * 2 << 20), spec)
+    for other, builds, seconds in (
+        (step, True, zeroed + rows),
+        (prefill((6, 6), output=False), True, zeroed),
+        # Of a dummy, the output alone: its attention sees no request.
+        (dataclasses.replace(step, dp_dummy=True), False, zeroed),
+        (view((6, 30, True)), True, 0),
+        (dataclasses.replace(step, micro_batch_tokens=((3,), (3,))), True, 0),
     ):
-        assert f"roofline.{KIND}" not in _cost([TARGET, *gathers], other, spec)
+        priced = _cost(modules, other, spec)
+        assert ("roofline.launch" in priced) == builds
+        assert priced.get(f"roofline.{KIND}", 0) == pytest.approx(seconds)
 
 
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
@@ -744,7 +808,8 @@ config.kv_cache_dtype, a8w4 = "fp4", {}
 for mode in "auto", "off":
     os.environ["ATOM_DSV41_A8W4_ATTN"] = mode
     a8w4[mode] = [[[m.dims, m.write] for m in walk(tree) if m.kind == "rotary"],
-                  [m.act for m in walk(tree) if m.kind == "sparse_attention"]]
+                  [m.act for m in walk(tree) if m.kind == "sparse_attention"],
+                  [m.dims[-1] for m in walk(tree) if m.kind == "launch"]]
 print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads,
                   "a8w4": a8w4}))
 """
@@ -759,12 +824,13 @@ def test_a_v41_layer_over_an_fp4_pool_takes_atoms_choice_of_q(dep4):
     # MI355X runs A8W4, an MXFP8 Q, unless it is switched off; then a bf16 Q, whose
     # prefill attends a bf16 copy of the KV row, on each of its 40 layers; the last
     # rotates its one query apart. At TP 1 a rank holds all 64 heads.
-    for mode, act, query, copy in (
-        ("auto", "fp8", 4 * Q_FP8, 0),
-        ("off", "bf16", 4 * Q_BF16, 512 * 2),
+    # A8W4 lists its entries in int32, the bf16 Q's attention in int64.
+    for mode, act, query, copy, entry in (
+        ("auto", "fp8", 4 * Q_FP8, 0, 4),
+        ("off", "bf16", 4 * Q_BF16, 512 * 2, 8),
     ):
-        rotary, acts = dep4["a8w4"][mode]
-        assert acts == [act] * 40
+        rotary, acts, lists = dep4["a8w4"][mode]
+        assert acts == [act] * 40 and lists == [entry] * 9
         assert rotary[:-1] == [[[512] * 2, [query, query + copy]]] * 39
         assert rotary[-1] == [[512] * 2, [query, copy]]
 

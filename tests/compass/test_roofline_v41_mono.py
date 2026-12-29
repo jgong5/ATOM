@@ -67,7 +67,7 @@ def _at(m, rows: int):
     return next((name for most, name in m.mono if rows <= most), None)
 
 
-K1 = {"seam 0", "attn.qk_norm", "attn.rotary_emb"}
+K1 = {"seam 0", "attn.qk_norm", "attn.rotary_emb", "attn.index_lists"}
 K1 |= {f"attn.{s}" for s in ("window_write", "wqkv_a", "wq_b")}
 SCORER = {"attn.indexer.wq_b", "attn.indexer.weights_proj"}
 MOE = {"gate", "experts", "shared_experts"}
