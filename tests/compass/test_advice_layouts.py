@@ -54,17 +54,28 @@ def test_a_decode_side_takes_every_width_combination_up_to_its_gpus():
 
 
 @pytest.mark.parametrize("speculative", [True, False])
-def test_each_layout_once_its_widths_1_2_4_or_8_with_the_recipe_s_mtp(speculative):
+def test_each_layout_once_tp_and_pcp_1_2_4_or_8_pp_1_to_8_with_the_recipe_s_mtp(
+    speculative,
+):
     held = layouts.generate("prefill", 8, speculative)
 
-    for field in ("tp", "pp", "pcp", "dcp"):
+    for field in ("tp", "pcp", "dcp"):
         assert {getattr(one, field) for one in held} == {1, 2, 4, 8}, field
+    assert {one.pp for one in held} == set(range(1, 9))
     assert all(one.gpus <= 8 and one.tp % one.dcp == 0 for one in held)
     assert len({one.name for one in held}) == len(held)
     assert {one.mtp for one in held} == {speculative}
     assert {one.pcp for one in layouts.generate("decode", 8, speculative)} == {1}
-    # Within 7 GPUs, no width of 8 and none between.
-    assert {one.gpus for one in layouts.generate("decode", 7, speculative)} == {1, 2, 4}
+    # Within 7 GPUs, no width of 8, and none but PP's between.
+    seven = layouts.generate("decode", 7, speculative)
+    assert {one.tp for one in seven} == {1, 2, 4}
+    assert {(one.tp, one.pp) for one in seven if one.gpus in (3, 5, 6, 7)} == {
+        (1, 3),
+        (1, 5),
+        (1, 6),
+        (2, 3),
+        (1, 7),
+    }
 
 
 def test_a_layout_is_named_by_its_widths_and_a_pair_by_its_sides():
@@ -125,6 +136,13 @@ def test_placement_backtracks_where_widest_first_on_the_first_free_node_fails():
     # and leaves a D2 over; the search places one P3 and two D2 on each.
     assert layouts.place(3, 2, 2, 4, 2, 7, 14) == [["P", "D", "D"], ["P", "D", "D"]]
     assert layouts.place(3, 2, 2, 5, 2, 7, 16) is None
+
+
+def test_a_placement_that_fits_by_count_alone_is_refused_without_retrying_dead_ends():
+    # 63 of 64 GPUs: five nodes of a D5 and a P2, three of four P2, two P2
+    # over. Each dead end tried again would take minutes.
+    assert layouts.place(2, 19, 5, 5, 8, 8, 64) is None
+    assert layouts.place(2, 17, 5, 5, 8, 8, 64) == [["D", "P"]] * 5 + [["P"] * 4] * 3
 
 
 def test_a_rule_names_its_side_and_the_values_it_matches():

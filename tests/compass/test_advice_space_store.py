@@ -52,21 +52,20 @@ def entry(tmp_path, layout: str, world: int) -> str:
     return str(path)
 
 
-def case(tmp_path, store) -> dict:
-    """The case's budget space, its ``common.mooncake_store`` `store`,
-    expanded."""
+def case(tmp_path, store, *rules) -> dict:
+    """The case's budget space, its ``common.mooncake_store`` `store` and
+    `rules` after its ``layouts`` rules, expanded."""
     common = CASE["common"] | {"mooncake_store": store}
-    budget_space(
-        tmp_path, budget=CASE["budget"], common=common, layouts=CASE["layouts"]
-    )
+    held = [*CASE["layouts"], *rules]
+    budget_space(tmp_path, budget=CASE["budget"], common=common, layouts=held)
     return space.expand(tmp_path / "space.json")
 
 
-def paired(expansion: dict) -> dict:
-    """The pairs of each prefill layout of `WORLDS` with decode TP4, by
+def paired(expansion: dict, prefills=WORLDS) -> dict:
+    """The pairs of each prefill layout of `prefills` with decode TP4, by
     their prefill's name."""
     searchable = {
-        "prefill": {(name, True) for name in WORLDS},
+        "prefill": {(name, True) for name in prefills},
         "decode": {("TP4", True)},
     }
     candidates, _ = space.pairs(expansion, searchable)
@@ -105,6 +104,25 @@ def test_each_pair_holds_its_prefill_layout_s_entry_else_its_world_s_else_none(
     assert held["TP2"]["mooncake_store"] == stores["2"]
     assert held["TP1.PP4"]["mooncake_store"] == stores["4"]
     assert "mooncake_store" not in held["TP8"]
+
+
+def test_a_pipeline_of_3_stages_takes_its_rule_s_layer_split_and_its_world_s_entry(
+    tmp_path,
+):
+    stores = entries(tmp_path, (3, 4))
+    split = {"VLLM_PP_LAYER_PARTITION": "20,21,19"}
+    rule = {"when": {"side": "prefill", "pp": 3}, "env": split}
+
+    held = paired(case(tmp_path, stores, rule), ("TP1.PP3", "DEP2.PP3", "TP1.PP4"))
+
+    for prefill, world, given in (
+        ("TP1.PP3", "3", split),
+        ("DEP2.PP3", "3", split),
+        ("TP1.PP4", "4", {}),
+    ):
+        assert held[prefill]["mooncake_store"] == stores[world], prefill
+        env = held[prefill]["instances"]["prefill"]["env"]
+        assert {k: v for k, v in env.items() if k in split} == given, prefill
 
 
 def test_a_layout_key_its_entry_s_world_is_not_is_refused_by_name(tmp_path):

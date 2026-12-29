@@ -693,9 +693,14 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   `--layouts` lists, a relative path, an entry whose `world` is not its
   key's, and the object anywhere but a budget space's `common`.
 - **The layouts.** Each side's widths in ATOM's words: TP 1, 2, 4 or 8,
-  attention TP or DP, MoE TP or EP, PP 1, 2, 4 or 8, on the prefill side PCP
+  attention TP or DP, MoE TP or EP, PP 1 to 8, on the prefill side PCP
   1, 2, 4 or 8, DCP over TP's divisors, and `ATOM_M3_INDEXER_CP=1`, an
-  instance within one node and the budget less one. A layout is named
+  instance within one node and the budget less one. Each PP width takes
+  ATOM's default layer split, which is uneven where it does not divide the
+  layers, unless a rule sets another, such as `{"when": {"side": "prefill",
+  "pp": 3}, "env": {"VLLM_PP_LAYER_PARTITION": "20,21,19"}}` for 60 layers.
+  Set one where the bottleneck report shows one stage much busier than the
+  others. A layout is named
   `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`, then `.PP<p>`, `.PCP<k>`, `.DCP<d>`
   and `.ICP`; a pair `<prefill>-<decode>`, then `-mtp` where the recipe
   states speculative words.
@@ -869,8 +874,8 @@ takes it through these steps in order, and keeps these rules:
    recommendation.
 6. After a budget search, ask what limits its best point
    (`python -m compass.tools.report.bottleneck OUT/runs/<point>`) and simulate, as
-   listed configurations, the neighbours it does not rule out, a pipeline width the
-   search does not generate among them (the skill's *Candidates from the bottleneck*).
+   listed configurations, the neighbours it does not rule out, a pipeline width
+   that lacked its memory readings among them (the skill's *Candidates from the bottleneck*).
    One that does better under step linear laws, meeting the SLO with no
    refusal, is the recommendation instead, named as listed. No real run is part
    of this.
