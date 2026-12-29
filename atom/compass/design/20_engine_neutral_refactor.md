@@ -1071,8 +1071,8 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 - A miss is reported with its gap split. It moves neither the bar, `k` nor a column, and the
   removed laws do not come back for it.
 
-*Rejected:* plain sums alone, which hold on the same serves but, even with a vector a graph
-size, are 12.6% off at p90 on SGLang's very uneven decodes, and 97.6% on vLLM's slowest
+*Rejected:* plain sums alone, which meet the bar on the serves these laws do, read only with
+#6481's fit made twice, but, even with a vector a graph size, are 12.6% off at p90 on SGLang's very uneven decodes, and 97.6% on vLLM's slowest
 prompts; and `slot(k)` with a vector a graph size, 3.7% held out on SGLang against 3.9%.
 
 **Code tasks.** Lines are estimates, added and removed apart. None needs a card.
@@ -1990,8 +1990,8 @@ Decision record, which rules the top-level package.
 second rename of most files, the double conflict D124 avoids.
 
 **The engines' steps by ATOM's columns, refitted (D134).** No `slot(k)`, so K1 goes, and K2 gets
-smaller. It holds the bar on the real serves at hand, all of even contexts, and misses the
-recorded steps of uneven ones by 12.6% at p90 on SGLang's decodes and 97.6% on vLLM's slowest
+smaller. It meets the bar on the real serves the chosen laws do, all of even contexts, and
+misses the recorded steps of uneven ones by 12.6% at p90 on SGLang's decodes and 97.6% on vLLM's slowest
 prompts. A ratio on the roofline's price is shorter still, and the owner's rule bars a factor
 with no shown cause.
 
@@ -2030,7 +2030,8 @@ D134, SGLang's laws: two spikes, both closed. #6142 (PR #6149 at
 products, not its attention, hold the time the roofline lacks. #6143 (PR #6164 at
 43809e7fe5e4c53364f371cd7a084c975a4a0397) found the decode attention's queue and one vector
 for the graph sizes. S1 waits on #6099, and on #6190, which may change the code it moves.
-#6144, #6171, #6228, #6428 and #6626 block no task; the section states what each leaves a run off by.
+#6144, #6171, #6228, #6428 and #6626 block no task; the section states what each leaves a run
+off by.
 
 D134, both engines' step laws: spike #6481 (PR #6493 at
 d5486b9ebb07828c2bb53f8b04486141cc2acff5), closed, gave the columns, the rules and the errors.
