@@ -1582,6 +1582,17 @@ def group_prefills(ranks: Iterable[list[dict]]) -> frozenset[int]:
     )
 
 
+def group_decodes(ranks: list[list[dict]]) -> frozenset[int]:
+    """The steps of `group_prefills` at which another rank of `ranks` decodes:
+    its line, not a dummy run, holds decode rows alone."""
+    return group_prefills(ranks) & frozenset(
+        s["step"]
+        for lines in ranks
+        for s in lines
+        if not s["is_dummy_run"] and all(d for _, _, d in s["rows"])
+    )
+
+
 def prefill_duties(lines: list[dict], prefills) -> list[float | None]:
     """Per line of one rank's `lines`, in order, its `shape.PrefillDuty` at
     its `t_enter_ns` over the lines before it, each from `t_enter_ns` to
@@ -1919,6 +1930,7 @@ def label_run(
     sent = _group_rows(records[0], ranks) if len(records) > 1 else {}
     widths = group_draft_widths(ranks, stated_engine(records[0])) if records else {}
     tails, prefills = group_tails(ranks), group_prefills(ranks)
+    decodes = group_decodes(ranks)
     stalled = launch_stalls(ranks) if launch_stall_on() else None
     cuts = dp_peer_cuts(ranks) if len(ranks) > 1 and dp_peer_cut_on() else None
     loop = group_busy(ranks) if len(ranks) > 1 and dummy_loop_on() else None
@@ -1945,6 +1957,7 @@ def label_run(
                 parked=parked,
                 sent=sent,
                 widths=widths,
+                decodes=decodes,
             )
         )
         for i, (r, x) in enumerate(zip(records, ranks))
@@ -2048,14 +2061,21 @@ DUMMY_LOOP_SEGMENTS = ("E", "E_out")
 
 
 def _dummy_hosts(
-    lines, peaks, tails, peer_cut=None, starts=None, busy=None, dropped=frozenset()
+    lines,
+    peaks,
+    tails,
+    decodes,
+    peer_cut=None,
+    starts=None,
+    busy=None,
+    dropped=frozenset(),
 ) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
-    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`) and
-    its line's `group_needs_eager`, its `DUMMY_SEGMENTS` in seconds, `W_pre`
-    less its `peer_cut` (`dp_peer_cuts`) where one is given, and its line's
-    launch features; none at a step of
+    group's fields from `peaks`, `tails` and `decodes` (`group_peaks`,
+    `group_tails`, `group_decodes`) and its line's `group_needs_eager`, its
+    `DUMMY_SEGMENTS` in seconds, `W_pre` less its `peer_cut` (`dp_peer_cuts`)
+    where one is given, and its line's launch features; none at a step of
     `dropped`, whose host segments overlap a compile (`jit_hosts`). Given
     `busy` (`group_busy`, by line index) and `starts` (`label_run`'s), its
     `DUMMY_LOOP_SEGMENTS` too: ``E`` from the start before its line where
@@ -2079,6 +2099,7 @@ def _dummy_hosts(
                 group_max_tokens=peaks.get(s["step"]),
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=s["step"] in tails,
+                group_decodes=s["step"] in decodes,
             )
         )
         view = dataclasses.replace(view, produces_output=s["produces_output"])
@@ -2110,10 +2131,12 @@ def _label(
     parked=None,
     sent=None,
     widths=None,
+    decodes=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
-    `prefills` the steps its group prefills at (`group_prefills`), read from
-    the rank records beside it when None; `spans` the compiles it is cut by;
+    `prefills` the steps its group prefills at (`group_prefills`) and `decodes`
+    those a rank decodes at beside it (`group_decodes`), both read from the
+    rank records beside it when `prefills` is None; `spans` the compiles it is cut by;
     `stage` the pipeline stage it ran at, None off a pipeline; `stalled` the
     steps cut as `STALLED` (`launch_stalls`), none when None; `peer_cut` by
     step the ns each `W_pre` leaves out (`dp_peer_cuts`), none when None;
@@ -2153,9 +2176,10 @@ def _label(
     samples, table, prev, ranks = [], [], None, None
     busy, admits = busy_gaps(lines), admissions(lines)
     if prefills is None:
-        prefills = group_prefills(
+        group = (
             [read_jsonl(p) for p in _peers(path)] if "moe_rows" in steps[0] else [lines]
         )
+        prefills, decodes = group_prefills(group), group_decodes(group)
     duties = prefill_duties(lines, prefills)
     save_q = save_poll_q(lines) if save_poll_on() else None
     dummy_host = ()
@@ -2169,6 +2193,7 @@ def _label(
             lines,
             peaks,
             tails or frozenset(),
+            decodes,
             peer_cut,
             starts,
             group_busy,
@@ -2227,6 +2252,7 @@ def _label(
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
             group_prefills=dp and s["step"] in prefills,
+            group_decodes=dp and s["step"] in decodes,
             prefill_duty=duties[i],
             recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,

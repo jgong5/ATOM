@@ -10,6 +10,7 @@ samples the fit adopts both columns and a run prices them.
 """
 
 import json
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,11 +21,15 @@ from torch import nn
 pytest.importorskip("triton")  # the decoder's tail gather is a Triton kernel
 
 import test_parity_device_window
+from test_backend_step_linear_fit import _timed_record
+from test_dp_step_max import decode, dp_group, runner
 from test_parity_device_window import _recorded
 from test_parity_record import _config, _drive
 from test_parity_recurrence import _labelled, _law, record
 
+from atom.model_engine.scheduler import ScheduledBatch
 from atom.models.deepseek_v41 import decoder_graph
+from atom.models.deepseek_v41.bounded_replay import decoder_runs
 from atom.models.deepseek_v41.decoder_graph import DecoderGraph
 from atom.utils.forward_context import ForwardMode
 from atom.utils.region_graph import ReqGraph, TokenGraph
@@ -34,7 +39,7 @@ from compass.engines.atom.features import GRAPHS, REGISTRY, stated
 from compass.engines.atom.parity import ENV, recorded_graphs
 from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 from compass.engines.atom.runner.projection import batch_view, forward_mode
-from compass.pricing.step.step_labels import Sample, label
+from compass.pricing.step.step_labels import Sample, label, label_run
 from compass.pricing.step.step_linear_fit import fit_host
 from compass.tools.parity import recurrence
 
@@ -194,6 +199,65 @@ def test_a_step_its_group_needs_eager_runs_body_and_tail_eagerly(
     }
     assert atom == {"eager_body": 1.0, "eager_tail": float(output)}
     assert V41.predict(batch_view(batch, mode, runner), _graphs()) == atom
+
+
+@pytest.mark.parametrize("decodes", [True, False])
+@pytest.mark.parametrize("own", ["finishing", "middle", "dummy"])
+def test_beside_a_decoding_rank_a_group_s_prefills_run_their_tails_eagerly(
+    monkeypatch, buckets, own, decodes
+):
+    """Rank 0 beside a middle chunk of 192 tokens and a third rank that decodes
+    or runs another: `decide` on the group's own gather, then `decoder_runs`."""
+    middle = _prefill([192], output=False)
+    idle = ScheduledBatch(seqs={}, num_scheduled_tokens=[], total_tokens_num=0)
+    mine = {"finishing": _prefill([192]), "middle": middle, "dummy": idle}[own]
+
+    def rank(r, batch):
+        run = runner(None, dp_size=3, dp_rank=r)
+        run.capture_sizes_np, run.enforce_eager = LADDER, False
+        mode = forward_mode(batch, run)
+        return mode, batch_view(batch, mode, run)
+
+    group = (mine, middle, decode(40) if decodes else middle)
+    with dp_group(monkeypatch, 3) as ranks:
+        mode, view = ranks(*(partial(rank, *x) for x in enumerate(group)))[0]
+    runs = decoder_runs(SimpleNamespace(context=SimpleNamespace(forward_mode=mode)))
+    tail = runs and _run_decoder(_decoder(monkeypatch, DECODER), mode)
+    assert tail == ("decoded" if decodes else own == "finishing" and "replayed")
+    atom = {
+        "eager_body": float(not mode.prefill_token_graph),
+        "eager_tail": float(tail == "decoded"),
+    }
+    assert V41.predict(view, _graphs()) == atom
+
+
+def test_a_record_with_a_prefill_beside_a_decode_fits(tmp_path):
+    """Rank 0 prefills 192 tokens at every step, a middle chunk at each fourth,
+    and rank 2 runs a dummy at three of four; rank 1 decodes at the even steps, where both tails
+    launched eagerly, and prefills at the odd ones, where they replayed."""
+    prompt, token = ([(192, 192, False)], None, 0.02), ([(1, 900, True)], None, 0.01)
+    key = {"engine": {GRAPHS: _graphs()}}
+    records = [tmp_path / f"dp{r}.jsonl" for r in range(3)]
+    for r, path in enumerate(records):
+        steps = [token if r == 1 and i % 2 == 0 else prompt for i in range(12)]
+        _timed_record(path, steps, key=key)
+        lines = [json.loads(x) for x in path.open()]
+        for i, line in enumerate(lines):
+            line.update(dp_rank=r, moe_rows=1)
+            line["launch"] = dict.fromkeys(V41.features, 0.0)
+            line["launch"]["eager_tail"] = float(r != 1 and i % 2 == 0)
+            if r == 2 and i % 4 < 3:
+                line.update(is_dummy_run=True, batch=[], rows=[[1, 1, False]])
+            elif line["produces_output"] and not line["rows"][0][2]:
+                line["named"] = [[r, "digest", f"req-{r}-{i}"]]
+        path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+
+    samples = [s for held, _ in label_run(records) for s in held]
+    held = [h[0] for h in next(s for s in samples if s.rank == 2).dummy_host]
+    assert held == [i for i in range(12) if i % 4 < 3]
+    fit_host(samples)  # every step and dummy predicted as it launched
+    alone = [s.step for s in label(records[0])[0] if s.view.group_decodes]
+    assert alone == list(range(0, 12, 2))
 
 
 def test_a_decode_and_a_model_that_does_not_replay_its_decoder_run_no_tail():
