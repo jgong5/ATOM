@@ -2072,10 +2072,11 @@ def _dummy_hosts(
 ) -> tuple:
     """`Sample.dummy_host` of a rank's `lines`: each dummy forward at a step
     its group prefills, its line holding a prefill row, with its view, the
-    group's fields from `peaks`, `tails` and `decodes` (`group_peaks`,
-    `group_tails`, `group_decodes`) and its line's `group_needs_eager`, its
-    `DUMMY_SEGMENTS` in seconds, `W_pre` less its `peer_cut` (`dp_peer_cuts`)
-    where one is given, and its line's launch features; none at a step of
+    group's fields from `peaks` and `tails` (`group_peaks`, `group_tails`),
+    `decodes` (`group_decodes`) and
+    its line's `group_needs_eager`, its `DUMMY_SEGMENTS` in seconds, `W_pre`
+    less its `peer_cut` (`dp_peer_cuts`) where one is given, and its line's
+    launch features; none at a step of
     `dropped`, whose host segments overlap a compile (`jit_hosts`). Given
     `busy` (`group_busy`, by line index) and `starts` (`label_run`'s), its
     `DUMMY_LOOP_SEGMENTS` too: ``E`` from the start before its line where
@@ -2134,9 +2135,9 @@ def _label(
     decodes=None,
 ) -> tuple[list[Sample], list[dict]]:
     """`label` of `record`'s `lines`, each `E` from `starts` at the line before;
-    `prefills` the steps its group prefills at (`group_prefills`) and `decodes`
-    those a rank decodes at beside it (`group_decodes`), both read from the
-    rank records beside it when `prefills` is None; `spans` the compiles it is cut by;
+    `prefills` the steps its group prefills at (`group_prefills`), read from
+    the rank records beside it when None; `spans` the compiles it is cut by;
+    `decodes` its `group_decodes`, given and read with `prefills`;
     `stage` the pipeline stage it ran at, None off a pipeline; `stalled` the
     steps cut as `STALLED` (`launch_stalls`), none when None; `peer_cut` by
     step the ns each `W_pre` leaves out (`dp_peer_cuts`), none when None;
