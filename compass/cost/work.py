@@ -465,6 +465,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             # A launch of its own reads two bytes a value of its input and writes one.
             launches = int(tokens > m.quantized[step])
             rows = launches * tokens
+            rows *= m.dims[2] if len(m.dims) > 2 else 1  # each copy of each token
             if m.whole and view.prefill:
                 launches += _prefix_chunks(view.requests, m.chunk)
                 rows += sum_context(view.requests) - sum_tokens(view.requests)

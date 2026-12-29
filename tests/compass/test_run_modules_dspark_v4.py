@@ -124,7 +124,7 @@ def test_the_v4_pro_dspark_at_tp8_classifies_every_module(built):
     assert draft["gemm", (2048, 7168), "fp8", "fp8", 1] == 3
     assert draft["gemm", (8192, 1536), "fp8", "fp8", 1] == 3
     assert draft["gemm", (7168, 2048), "fp8", "fp8", 8] == 3
-    assert draft["norm", (1536,), "bf16", "bf16", 1] == 3
+    assert draft["norm", (1536, 1536), "bf16", "bf16", 1] == 3  # Q, written fp8
     assert draft["norm", (512,), "bf16", "bf16", 1] == 3
     assert sum(n for k, n in draft.items() if k[0] == "moe") == 3
     # The last stage's reduction and norm on every block row, the target's
@@ -190,16 +190,17 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
     target = {t.name: t.seconds for t in cost.terms}
     draft = {t.name: t.seconds for t in cost.draft_terms}
 
+    def fp8(n, k):  # quantizes its input in a launch of its own, read bf16
+        own = Work({}, 6 * k * 3, launches=1)
+        return _module(gemm(6, n, k, "fp8", "fp8") + own, spec)
+
     def passes(*widths):
         return sum(_module(Work({}, elementwise(6 * w).bytes), spec) for w in widths)
 
     assert {n: s for n, s in target.items() if n.startswith("draft_kv ")} == (
         pytest.approx(
             {
-                "draft_kv roofline.gemm": _module(
-                    gemm(6, 7168, 21504, "fp8", "fp8"), spec
-                )
-                + 3 * _module(gemm(6, 2048, 7168, "fp8", "fp8"), spec),
+                "draft_kv roofline.gemm": fp8(7168, 21504) + 3 * fp8(2048, 7168),
                 "draft_kv roofline.norm": passes(7168, 512, 512, 512),
                 "draft_kv roofline.rotary": passes(64, 64, 64),
                 "draft_kv roofline.hc_mix": 3
@@ -224,8 +225,9 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
     assert draft["draft roofline.block_attention"] == pytest.approx(
         3 * _module(attention, spec)
     )
-    # The block's window rows, 640 bytes each, in the KV norms' own launches.
-    norms = [(1536, 0)] * 3 + [(512, 640)] * 3 + [(7168, 0)]
+    # The block's window rows, 640 bytes each, in the KV norms' own launches,
+    # and the Q norms' output in fp8.
+    norms = [(1536, -1536)] * 3 + [(512, 640)] * 3 + [(7168, 0)]
     assert draft["draft roofline.norm"] == pytest.approx(
         sum(_module(Work({}, 5 * (n * 4 + kept)), spec) for n, kept in norms)
     )

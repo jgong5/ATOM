@@ -393,6 +393,8 @@ split prefill is not priced under: a drafter, two-batch overlap.
 """
 
 import dataclasses
+import functools
+import inspect
 import tempfile
 from types import SimpleNamespace as NS
 
@@ -585,6 +587,34 @@ MUSE = "atom.models.muse_spark."
 #: `top_k` copies (`MuseSparkMoE.forward`), and its fp32 router.
 MUSE_MOE, MUSE_ROUTER = MUSE + "MuseSparkMoE", MUSE + "MuseRouter"
 
+#: What may quantize an fp8 linear's input ahead, by name: a norm beside it or up to two
+#: modules above, or "", then other switches there, a child's dotted, "a b" both on.
+FEEDS = {
+    "fused_qkv_a_proj": ("input_layernorm", "fuse_input_norm_quant"),
+    "qkv_proj": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
+    "in_proj_qkvz": ("input_layernorm", "fused_hc _attn_input_quant_dtype"),
+    "in_proj_qkvzba": ("input_layernorm",),
+    "in_proj": ("input_layernorm",),
+    "g_proj": ("input_layernorm",),
+    "routed_expert_up_proj": ("routed_expert_norm",),
+    "gate_up_proj": ("post_attention_layernorm", "hc_ffn_fuse_quant"),
+    "q_b_proj": ("q_a_layernorm", "fuse_qknorm_quant", "fuse_qknorm quant_dtype"),
+    "wq_b": ("q_norm", "qk_norm", "quantized_q"),
+    "wqkv_a": ("", "hc_fuse_quant"),
+    "wo_a": ("", "wo_a"),  # quantized with its inverse rotation
+    "wo_b": ("", "_fuse_woa_quant"),
+    "w2": ("", "use_fused_clamp_act_mul", "w2_takes_silu_and_mul_mxfp8"),
+    "down_proj": ("", "fuse_swiglu_mxfp8", "_fuse_act_quant act_fn.fused_quant"),
+    "o_proj": (
+        "",
+        "use_fused_sigmoid_mul_quant",
+        "_attn_qout",
+        "fuse_sigmoid_mul_quant",
+        "o_norm.quant_type",
+    ),
+    "out_proj": ("norm",),
+}
+
 
 def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, then
@@ -640,6 +670,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             )
 
     visit(tree, "", None, 0)
+    _feed(tree, found)
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
@@ -652,6 +683,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     if not _is(drafted, *SERIAL, EAGLE3):
         start, width = len(found), _block_width(drafted)
         visit(drafted, "drafter", None, width)
+        _feed(drafted, found, "drafter")
         if not _is(drafted, DSPARK):
             # Its block embeds through, and samples from, the target's own,
             # the head unsharded: a draft pass never takes the group's
@@ -673,6 +705,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
     visit(drafted, "drafter", None, 0, passes)
+    _feed(drafted, found, "drafter")
     if not any(m.passes and m.kind == "lm_head" for m in found):
         # V4's MTP blocks run the target's (`share_with_target`), a draft's
         # head unsharded by the target's group (`is_draft`).
@@ -692,6 +725,53 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
         if shards and head and not m.dims[0] % shards[0]:
             found[i] = dataclasses.replace(m, dims=m.dims + shards)
     return mono_layers(tree, drafted, found)
+
+
+def _on(module, *switches) -> bool:
+    """Whether each of `switches` in `module` is on: neither false nor bf16."""
+    held = functools.partial(functools.reduce, lambda m, name: getattr(m, name, None))
+    values = (held(s.split("."), module) for s in switches)
+    values = (v() if inspect.ismethod(v) else v for v in values)
+    return all(v and v is not torch.bfloat16 for v in values)
+
+
+def _feed(tree, found: list[Module], root: str = "") -> None:
+    """Settles which launch quantizes each fp8 linear's input, and a norm's fp8 output."""
+    mods = dict(tree.named_modules(prefix=root, remove_duplicate=False))
+    norms = {m.name: i for i, m in enumerate(found) if m.kind == "norm"}
+    for i, m in enumerate(found):
+        if m.kind != "gemm" or m.act != "fp8" or not m.name.startswith(root):
+            continue
+        linear, leaf = mods.get(m.name), m.name.rpartition(".")[2]
+        paths = [m.name.rsplit(".", n)[0] for n in (1, 2, 3)]
+        _, layer, _ = above = [mods.get(path) for path in paths]
+        norm, *switches = FEEDS.get(leaf, ("",))
+        where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
+        n, quant = mods.get(where), getattr(linear, "quant_type", None)
+        per_token = getattr(quant, "name", None) == "per_Token"
+        fed = any(_on(module, *s.split()) for module in above for s in switches)
+        # A Gemma norm quantizes per token in one launch only with its all-reduce.
+        apart = _on(n, "per_token_quant") and not _on(n, "fused_allreduce")
+        fed |= _on(n, "use_fused_fp8_quant") or _on(n, "use_fused_quant") and not apart
+        if m.draft == CONTEXT:  # the copies whose K and V one GEMM writes
+            fed = leaf == "qkv_proj" and _on(tree, "_context_kv_weight")
+            where = f"{root}.hidden_norm"
+        elif leaf == "w2" or _is(n, QWEN_GATED_NORM):
+            fed = per_token if n else fed and not per_token
+        elif n and _is(layer, M3 + "MiniMaxM3DecoderLayer"):
+            first = leaf == "qkv_proj"
+            mxfp8 = layer.input_ar_mxfp8 if first else layer.post_attention_ar_mxfp8
+            apart = per_token and (_tp_width() == 1 or first and layer.input_reduced)
+            fed = (per_token or mxfp8) and not apart and _m3_reduces(n, where, layer)
+        if not fed and not _on(linear, "runs_bf16"):
+            found[i] = dataclasses.replace(m, quantized=(0, 0, 0))
+        elif fed and where in norms:
+            at, holder = norms[where], mods[where.rpartition(".")[0]]
+            both = _on(holder, "fuse_input_norm_quant", "emit_bf16_for_indexer")
+            both |= found[at].fused and _on(mods[where], "fused_quant_emit_bf16")
+            both |= _on(mods[where], "write_bf16")
+            w = found[at].dims[0]
+            found[at] = dataclasses.replace(found[at], dims=(w, -w if both else w))
 
 
 def _draft_rows(width: int) -> int:
