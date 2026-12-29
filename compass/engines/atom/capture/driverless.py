@@ -144,9 +144,8 @@ def _props(arch, read=None):
 
 
 def properties(arch: str) -> dict:
-    """Each property a capture declares for `arch` off its datasheet, by name:
-    what `torch.cuda` answers (`_props`) and the stepping, so no value that
-    pricing alone reads; none for an arch no datasheet declares."""
+    """Each property a capture declares for `arch`, by name: what `torch.cuda`
+    answers and the stepping; none for an arch no datasheet declares."""
     if arch not in _declared():
         return {}
     return vars(_props(arch)) | {"revision": declared(arch).get("device.revision", 0)}
@@ -317,8 +316,9 @@ def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
     device = read or properties(arch)
     revision = device["revision"]
     _declare_arch(tmpdir, arch, props.multi_processor_count, revision, props.warp_size)
-    stated = {"card" if read else "device": device}
-    return {"cuda": sorted(cuda), "arch": arch, "flags": flags} | stated
+    return {"cuda": sorted(cuda), "arch": arch, "flags": flags} | (
+        {"card" if read else "device": device}
+    )
 
 
 def _answer_getters(**answers) -> None:
