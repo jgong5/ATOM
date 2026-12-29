@@ -6,6 +6,7 @@ contend rows) into post.json; table.py reads them with reals.tsv and k2.tsv. Pri
 """
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -102,7 +103,7 @@ def run(
     c = Path(res) / f"{tag}.contend.jsonl"
     c.write_text(
         "".join(
-            json.dumps({"t": t0 + 30 * i, "sock_out": sock, "other": other}) + "\n"
+            json.dumps({"t": t0 + 30 * i, "dt": 30.0, "sock_out": sock, "other": other, "foreign": 3.0, "mhz": mhz, "run_delay_s": 2.7, "cpu_s": 40.0}) + "\n"
             for i in range(1, 40)
         )
     )
@@ -132,6 +133,9 @@ def run(
 
 with tempfile.TemporaryDirectory() as t:
     res = Path(t) / "res"
+    stub = Path(t) / "reals.tsv"  # K2's c128 (two recordings) and c160 figures
+    stub.write_text("c128\tcellb2\t24.3\t1319.7\tk2-log\nc128\trr2\t24.3\t1310.1\tk2-log\nc160\tcellb3\t26.1\t1417.8\tk2-log\n")
+    os.environ["REALS"] = str(stub)
     r, _ = run(res, "HP_c128_time", "c128", 1200.0, 1100.0)
     check(
         r["verdict"]["counted"] and not r["verdict"]["provisional"],
@@ -264,5 +268,37 @@ with tempfile.TemporaryDirectory() as t:
         "a stage's transport: #6212 (closed)",
     )
     check("6 largest of 9 cells" in sh, "six shares shown of the path's nine cells")
+    # c120's server runs c160 first: that segment is posted as point c160 (HPP.sh, lane.sh)
+    run(Path(t) / "r2", "HP_c120_time", "c120", 1000.0, 950.0)
+    seg = Path(t) / "r2" / "HP_c120_time" / "sim" / "seg_c160"
+    (seg / "artifacts" / "logs").mkdir(parents=True)
+    (seg / "client_wall.json").write_text(json.dumps({"client_wall_s": 1500.0}))
+    (seg / "artifacts" / "profile_export_aiperf.json").write_text(json.dumps({"aiperf_version": "0.12.0"}))
+    (seg / "artifacts" / "profile_export.jsonl").write_text("{}\n" * 4000)
+    (seg / "artifacts" / "logs" / "aiperf.log").write_text(
+        "2026-12-29 03:01:00.000 - PhaseRunner - NOTICE - Phase warmup (warmup) started | target\n"
+        "2026-12-29 03:05:00.000 - PhaseRunner - NOTICE - Phase profiling (profiling) started | target\n"
+        "2026-12-29 03:21:00.000 - PhaseRunner - NOTICE - Phase profiling (profiling) complete | x\n")
+    tree = Path(t) / "tree"
+    (tree / "spike").mkdir(parents=True)
+    (tree / "spike" / "window.py").write_text(subprocess.run(
+        ["git", "-C", str(HERE), "show", "2890659183:spike/window.py"], capture_output=True, text=True, check=True).stdout)
+    out = Path(t) / "r2" / "HP_c120_time" / "post_c160.json"
+    sp = subprocess.run(
+        [sys.executable, "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
+         str(Path(t) / "r2" / "HP_c120_time.contend.jsonl"), "kind=timed", "lane=A", "tree=hpsnp0", f"sha={SNAP}",
+         "try=1", "store_before=0", "has_tokstore=0", "other_same_socket=1", f"segment={seg}", "point=c160",
+         f"out={out}", f"tree_dir={tree}", "tag=HP_c160_time"], capture_output=True, text=True, check=False)
+    print(sp.stderr[-800:]) if sp.returncode else None
+    p = json.loads(out.read_text())
+    check(p["point"] == "c160" and p["window_s"] == 1200.0 and p["client_wall_s"] == 1500.0 and p["requests"] == 4000,
+          "the c160 segment: its own window (1,200 s), client wall and requests")
+    check(p["tag"] == "HP_c160_time" and p["segment_of"] == "HP_c120_time" and p["verdict"]["counted"], "posted as c160, counted")
+    (Path(t) / "r3" / "HP_c160_time").mkdir(parents=True)
+    (Path(t) / "r3" / "HP_c160_time" / "post.json").write_text(out.read_text())
+    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(Path(t) / "r3")], capture_output=True, text=True, check=True).stdout
+    row = next(ln for ln in tb.splitlines() if ln.startswith("| c160 "))
+    check("| 1.04 |" in row and "first segment of HP_c120_time" in row and "snapshot" in row,
+          "the table: c160 1566 s over 1500 s is 1.04, marked as c120's first segment, snapshot")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

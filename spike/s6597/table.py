@@ -25,14 +25,29 @@ POINTS = ("c1", "c16", "c64", "c120", "c128", "c140", "c160", "c256")
 SEGS = ("lp_work", "msg_wait", "transport", "ca_queue", "ca_serve")
 
 
-def tsv(path):
+def tsv(path, many=False):
+    """{first column: the rest}, or with many {first column: [the rest of each of its rows]}."""
     out = {}
     with open(path) as f:
         for line in f:
             if line.strip() and not line.startswith("#"):
                 x = line.rstrip("\n").split("\t")
-                out[x[0]] = x[1:]
+                if many:
+                    out.setdefault(x[0], []).append(x[1:])
+                else:
+                    out[x[0]] = x[1:]
     return out
+
+
+def real_of(rows):
+    """A point's real figures over its graded recordings (reals.tsv rows: recording, client minutes, window s):
+    (client wall s, window s or None while a recording's window is missing, "rec1,rec2")."""
+    if not rows:
+        return None, None, None
+    wall = sum(float(r[1]) for r in rows) / len(rows) * 60
+    ws = [r[2] for r in rows]
+    win = sum(map(float, ws)) / len(ws) if all(w not in ("", "-") for w in ws) else None
+    return wall, win, ",".join(r[0] for r in rows)
 
 
 def runs(dirs, kind):
@@ -54,15 +69,14 @@ def chosen(rs):
 
 
 def rows(dirs):
-    reals, k2 = tsv(os.environ.get("REALS", HERE / "reals.tsv")), tsv(
-        os.environ.get("K2", HERE / "k2.tsv")
-    )
+    reals = tsv(os.environ.get("REALS", HERE / "reals.tsv"), many=True)
+    k2 = tsv(os.environ.get("K2", HERE / "k2.tsv"))
     by = runs(dirs, "timed")
     out = []
     for p in POINTS:
         r = chosen(by.get(p, []))
-        real = reals.get(p)
-        rw, rwin = (float(real[1]) * 60, float(real[2])) if real else (None, None)
+        rw, rwin, recs = real_of(reals.get(p))
+        real = [recs, f"{rw / 60:.2f}", "-" if rwin is None else f"{rwin:.1f}"] if recs else None
         sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
         a, b = rules.ratio(rw, sw), rules.ratio(rwin, swin)
         below, near = rules.below_one(a, b)
@@ -113,6 +127,8 @@ def table(dirs):
             )
         if not r:
             flags.append(f"no counted run ({len(x['tried'])} tried)")
+        elif r.get("segment_of"):
+            flags.append(f"the first segment of {r['segment_of']}'s server")
         sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
         print(
             f"| {x['point']} | {r['label'] if r else '-'} | {f'{real[1]} ({real[0]})' if real else '-'} "

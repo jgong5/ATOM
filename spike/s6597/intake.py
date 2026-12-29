@@ -7,13 +7,13 @@ no ATOM import, so it runs on g27). Prints one line a check and ends with "INTAK
   MANIFEST   the checksum list, relative to PKG (default MANIFEST.sha256);
   DIGEST     the ATOM digest the laws must be keyed to (default: only checked to be one).
 Checks, each refusing when it fails:
-  1. manifest: every line's sha256 matches, and every file under PKG but the manifest is listed in it;
+  1. manifest: every line's sha256 matches, and every file under PKG but the manifests (MANIFEST.*) is listed in it;
   2. layout: the launcher, cmds/points.tsv holding the eight graded points, four tokens, each a law entry of the store
      (law_store/step_linear_law/*-<P-step>, *-<D-step>, law_store/host_laws/*-<P-host>, *-<D-host>);
   3. keys: every entry.json under law_store names one ATOM digest (key.atom_src), DIGEST when given, and one software
      stack; each digest and stack is printed;
   4. words: the launcher, run with PRINT=1 for each point (K2's run_k2_point.sh contract), prints ALL, DEPLOY and
-     CLIENT words; DEPLOY names the four tokens; no word turns ATOM_PD_EARLY_HANDOFF on; every word that names a path
+     CLIENT (or CLIENT_<n>, a client segment a line: the second landing's) words; DEPLOY names the four tokens; no word turns ATOM_PD_EARLY_HANDOFF on; every word that names a path
      under the package names one that exists. The COMPASS_* and ATOM_* words each point sets are printed, a column a
      point, for the record.
 The real runs' list is not checked here: its rows go to reals.tsv in a commit of their own (rules.py).
@@ -65,7 +65,7 @@ have = {
     for r, _, fs in os.walk(pkg)
     for f in fs
 }
-unlisted = sorted(have - set(listed) - {os.path.relpath(man, pkg)})
+unlisted = sorted(x for x in have - set(listed) if not os.path.basename(x).startswith("MANIFEST."))
 say(
     os.path.isfile(man),
     f"manifest {os.path.relpath(man, pkg)}: {len(listed)} files listed",
@@ -159,7 +159,7 @@ if os.path.isfile(lp) and len(tokens) == 4:
             key, _, val = line.partition(" ")
             w.setdefault(key, []).append(val)
         words[p] = w
-        ok = r.returncode == 0 and all(w.get(k) for k in ("ALL", "DEPLOY", "CLIENT"))
+        ok = r.returncode == 0 and w.get("ALL") and w.get("DEPLOY") and any(k == "CLIENT" or k.startswith("CLIENT_") for k in w)
         say(
             ok,
             f"{p}: the launcher prints ALL, DEPLOY and CLIENT (rc {r.returncode}{', ' + r.stderr.strip()[:200] if r.stderr.strip() else ''})",
@@ -200,7 +200,7 @@ if os.path.isfile(lp) and len(tokens) == 4:
             for w in words.values()
             for k in ("ALL", "P_ENV", "D_ENV", "CLIENT_ENV")
             for x in w.get(k, [])
-            if x.startswith(("COMPASS_", "ATOM_"))
+            if x.startswith(("COMPASS_", "ATOM_", "AITER_"))
         }
     )
     if keys:

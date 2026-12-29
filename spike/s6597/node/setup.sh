@@ -94,7 +94,7 @@ for N in $TREES; do
   if [ $HPPKG = 1 ] && [ ! -d $B/in_$N/hppkg ]; then
     cp -a "$H/hppkg" $B/in_$N/hppkg.part && mv $B/in_$N/hppkg.part $B/in_$N/hppkg || { log "in_$N: hppkg copy failed"; exit 1; }
     [ ! -s "$H/hppkg.env" ] || cp "$H/hppkg.env" $B/in_$N/hppkg.env
-    (cd $B/in_$N/hppkg && sha256sum --quiet -c "$(sed -n 's/^HP_MANIFEST=//p' ../hppkg.env 2> /dev/null || echo MANIFEST.sha256)") ||
+    (HP_MANIFEST=MANIFEST.sha256; [ ! -s $B/in_$N/hppkg.env ] || . $B/in_$N/hppkg.env; cd $B/in_$N/hppkg && sha256sum --quiet -c "$HP_MANIFEST") ||
       { log "in_$N/hppkg fails its manifest"; exit 1; }
   fi
   p=$PREP/$N.tgz

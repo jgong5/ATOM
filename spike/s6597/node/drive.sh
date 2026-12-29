@@ -3,10 +3,13 @@
 # from ~/agent_team/s6597/VER/node (put.sh's, never rewritten), it copies VER to the node (B/s6597_VER, checked by its
 # MD5SUMS) and runs from there. STOPAT (epoch s): no run starts that cannot end before it; HARD: the lanes are stopped
 # and their containers removed. Steps:
+#   setup  setup.sh alone for TREES: trees, routers and, once the package is imported, its copy and laws (the node-side
+#          step of a package that lands after timing started: run it between the other socket's runs, OTHER_*);
 #   prep   one lane, untimed: a smoke run (SMOKE_S graded seconds) on each tree in TREES, then, on a tree with the
 #          token-ids store, a warm run of c1, c16 and c64 into the lane's store, saved as ~/agent_team/s6597/prep/
 #          tok6597.tar with its file count and path+size digest (tok6597.txt) for the timed step;
-#   timed  two lanes on one socket: split.py's plans for tree TIMED_TREE (default hpsnp0), every timed run under
+#   timed  two lanes on one socket: plans/timed_<TIMED_TREE>.txt (default hpsnp0; split.py's where there is none),
+#          lane B's c1 first when its plan starts with it, lane A once c1 has run with rc 0; every timed run under
 #          rules.py; before the lanes start, the socket outside them must show at most 0.5 busy cores over 30 s
 #          (#5824's chain_lane.sh look), retried every 30 s for 10 min, and no other user's process may be pinned into
 #          them (pins.py); every timed run looks again before it starts (lane.sh);
@@ -42,6 +45,8 @@ log "memory: MemAvailable $mem GB (refused under $min), each container --memory 
 tag() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from table import tag; print(tag(sys.argv[2], sys.argv[3]))' "$V" "$1" "$2"; }
 : > "$L/plan_A.txt"; : > "$L/plan_B.txt"
 case $STEP in
+  setup)
+    TREES=${TREES:-hpsnp0 hpsnpT} ;;
   prep)
     TREES=${TREES:-hpsnp0 hpsnpT}
     for t in $TREES; do
@@ -52,14 +57,15 @@ case $STEP in
       [[ $t == *T ]] || [ -n "${NO_WARM:-}" ] && continue
       for p in c1 c16 c64; do echo "warm $p $t $(tag $p warm) $((2 * $(awk -v p=$p '$1 == p {print $2}' "$V/est.tsv") * 60))" >> "$L/plan_A.txt"; done
     done ;;
-  timed)
+  timed)  # the committed plan for the tree (plans/timed_<tree>.txt), else split.py's
     TREES=${TIMED_TREE:-hpsnp0}
-    python3 -I "$V/split.py" "$TREES" 2>> "$L/drive.log" | while read -r ln rest; do echo "$rest" >> "$L/plan_$ln.txt"; done ;;
+    { if [ -s "$V/plans/timed_$TREES.txt" ]; then grep -v '^#' "$V/plans/timed_$TREES.txt"; else python3 -I "$V/split.py" "$TREES" 2>> "$L/drive.log"; fi; } |
+      while read -r ln rest; do [ -n "$ln" ] && echo "$rest" >> "$L/plan_$ln.txt"; done ;;
   trace)
     i=0; while read -r line; do [[ -z $line || $line == \#* ]] && continue
       ln=A; [ -n "${B_CPUS:-}" ] && [ $((i % 2)) = 1 ] && ln=B; echo "$line" >> "$L/plan_$ln.txt"; i=$((i + 1)); done < "$H/plans/trace.txt"
     TREES=$(awk '{print $3}' "$L"/plan_*.txt | sort -u | tr '\n' ' ') ;;
-  *) finish 2 "step prep, timed or trace" ;;
+  *) finish 2 "step setup, prep, timed or trace" ;;
 esac
 log "plans: A $(grep -c . "$L/plan_A.txt") runs, B $(grep -c . "$L/plan_B.txt") runs; trees $TREES"
 [ -n "${B_CPUS:-}" ] || [ ! -s "$L/plan_B.txt" ] || finish 2 "plan B without lane B's CPUs"
@@ -69,6 +75,7 @@ if [ -z "${SKIP_SETUP:-}" ]; then
   other_wait "setup"
   taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 || finish 20 "setup failed (drive.log)"
 fi
+[ "$STEP" != setup ] || finish 0 "step setup: trees $TREES laid out, routers built$([ -d "$H/hppkg" ] && echo ", laws keyed" || echo "; laws wait for the package")"
 MINE=$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS
 pins=$(python3 -I "$V/node/pins.py" "$MINE")
 log "other users' processes pinned into our CPUs: $pins"
@@ -94,8 +101,24 @@ start() {  # LANE CPUS SIBS OTHER
     setsid $nm bash "$V/node/lane.sh" "$1" "$2" "$3" "${4:-$OURS}" "$OURS" "$L/plan_$1.txt" > "$L/lane_$1.out" 2>&1 < /dev/null 9>&- &
   pids+=($!); echo $! > "$L/lane_$1.pid"; log "lane $1 pid $!: CPUs $2, siblings $3"
 }
-start A "$A_CPUS" "$A_SIBS" "${B_CPUS:+$B_CPUS,$B_SIBS}"
-[ -n "${B_CPUS:-}" ] && start B "$B_CPUS" "$B_SIBS" "$A_CPUS,$A_SIBS"
+first=$(grep -v '^#' "$L/plan_B.txt" 2> /dev/null | head -1 | awk '{print $4}')
+if [ -n "${B_CPUS:-}" ] && [ "$first" = HP_c001_time ] && [ -s "$L/plan_A.txt" ]; then
+  # c1 first, the launcher's smoke (ctrix, 12-29): lane A starts once lane B's c1 has posted with rc 0
+  start B "$B_CPUS" "$B_SIBS" "$A_CPUS,$A_SIBS"
+  until [ -s "$RES/HP_c001_time/post.json" ] || ! kill -0 "${pids[0]}" 2> /dev/null; do
+    [ "$(date +%s)" -lt "$HARD" ] || break; sleep 20
+  done
+  if python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["rc"] != [0, 0])' "$RES/HP_c001_time/post.json" 2> /dev/null; then
+    log "c1 ran with rc 0: lane A starts"
+    start A "$A_CPUS" "$A_SIBS" "$B_CPUS,$B_SIBS"
+  else
+    touch "$L/stop"
+    log "c1 did not run (no post, or rc not 0): lane A not started, the stop file set; serve.log's tail: $(tail -5 "$B/runs_6597/HP_c001_time/serve.log" 2> /dev/null | tr '\n' '|' | cut -c1-600)"
+  fi
+else
+  start A "$A_CPUS" "$A_SIBS" "${B_CPUS:+$B_CPUS,$B_SIBS}"
+  [ -n "${B_CPUS:-}" ] && start B "$B_CPUS" "$B_SIBS" "$A_CPUS,$A_SIBS"
+fi
 fail=0
 for p in "${pids[@]}"; do
   while kill -0 "$p" 2> /dev/null; do

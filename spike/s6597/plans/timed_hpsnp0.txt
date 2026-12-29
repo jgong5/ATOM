@@ -1,10 +1,12 @@
-# LANE KIND POINT TREE TAG TIMEOUT_S: split.py hpsnp0 (the snapshot: no token-ids store, so no warm runs); drive.sh's timed step
-# lane A ~250 min, lane B ~249 min of runs
-A timed c256 hpsnp0 HP_c256_time 18360
-A timed c128 hpsnp0 HP_c128_time 7680
-A timed c64 hpsnp0 HP_c064_time 3960
-B timed c160 hpsnp0 HP_c160_time 10200
-B timed c140 hpsnp0 HP_c140_time 9360
-B timed c120 hpsnp0 HP_c120_time 7440
-B timed c16 hpsnp0 HP_c016_time 1680
-B timed c1 hpsnp0 HP_c001_time 1200
+# LANE KIND POINT TREE TAG TIMEOUT_S: the timed step on the snapshot (ctrix, 12-29). Lane B runs c1 first, the smoke
+# of the launcher (drive.sh starts lane A only once c1 has run with rc 0), then the longest, c256. Lane A's c120 is one
+# server running c160, then c120 (the package's run_hp_point.sh, as the reals were recorded); its c160 segment is
+# posted as point c160, so c160 has no run of its own. Minutes from est.tsv: lane A ~201 after c1's ~9, lane B ~234.
+# The timeout is twice the estimate.
+A timed c120 hpsnp0 HP_c120_time 16200
+A timed c128 hpsnp0 HP_c128_time 6240
+A timed c16 hpsnp0 HP_c016_time 1680
+B timed c1 hpsnp0 HP_c001_time 1080
+B timed c256 hpsnp0 HP_c256_time 15840
+B timed c140 hpsnp0 HP_c140_time 7440
+B timed c64 hpsnp0 HP_c064_time 3720

@@ -109,7 +109,12 @@ while :; do
   fi
   if ! echo "$st" | grep -q '^ALIVE$'; then log "driver $pid gone without an end file: $(echo "$st" | tail -1)"; finish "#6597 $STEP: driver ended without a result"; break; fi
   if [ -z "$yielded" ] && $O agp mine 2> /dev/null | grep -E "^ *$LEASE " | grep -q YIELD; then
-    yielded=1; on "touch $L/stop"; log "lease $LEASE YIELD: stop file set, the lanes end at their run's end"
-    inbox "$STEP 的租约 $LEASE 被标 YIELD" "已设停止文件，各 lane 在当前这一遍结束时停"
+    yielded=1
+    if [ $SHARED = 1 ]; then  # the lease's holder decides (ctrix): logged and reported, the lanes go on
+      log "lease $LEASE YIELD: a shared lease, reported, lanes not stopped"; inbox "共享租约 $LEASE 被标 YIELD" "#6597 $STEP 未停，等租约持有方决定"
+    else
+      on "touch $L/stop"; log "lease $LEASE YIELD: stop file set, the lanes end at their run's end"
+      inbox "$STEP 的租约 $LEASE 被标 YIELD" "已设停止文件，各 lane 在当前这一遍结束时停"
+    fi
   fi
 done

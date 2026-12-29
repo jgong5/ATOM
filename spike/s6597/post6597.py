@@ -7,6 +7,11 @@ tree, sha, try, store_before, store_after, has_tokstore (0/1), other_same_socket
 lane's socket, so its busy cores leave the socket's outside load).
 CONTEND is contend_bst.py's 30 s rows; their socket outside load less the other lane's, over the aiperf window, is the
 QUIET figure (mean and max); a run with no rows in its window is void.
+segment=DIR point=P out=FILE [sched=FILE] tree_dir=T: an earlier client segment of the run's server (HPP.sh's
+RUN/sim/seg_<conc>), posted as point P to FILE: its window from DIR's aiperf log (T's spike/window.py), its client wall
+and export from DIR, its lane clock and run_delay from CONTEND's rows in that window, its LP main threads' run_delay
+from FILE (schedpost over the segment); rc, errors, aborts and causality are the run's. The store's growth is the
+run's, over both segments, so a segment is never judged cold.
 """
 
 import json
@@ -55,6 +60,45 @@ def lp_delay(sched):
     }
 
 
+def segment(kv, res, contend):
+    """An earlier client segment: (res, export, window stats, requests) with the segment's own figures."""
+    sys.path.insert(0, str(Path(kv["tree_dir"]) / "spike"))
+    import window
+
+    d = Path(kv["segment"])
+    ph = window.phases(window.aiperf_log(str(d)))
+    a, b = ph.get(("warmup", "started")) or ph.get(("profiling", "started")), ph.get(("profiling", "complete"))
+    pa, pb = ph.get(("profiling", "started")), ph.get(("profiling", "complete"))
+    seg = {
+        **res,
+        "point": kv["point"],
+        "client_wall_s": load(d / "client_wall.json").get("client_wall_s"),
+        "window_s": round((b - a).total_seconds(), 1) if a and b else None,
+        "profiling_s": round((pb - pa).total_seconds(), 1) if pa and pb else None,
+        "start": f"{a:%FT%T}" if a else None,
+        "end": f"{b:%FT%T}" if b else None,
+    }
+    rows = []
+    if a and b and Path(contend).is_file():
+        t0, t1 = utc(seg["start"]), utc(seg["end"])
+        with open(contend) as f:
+            rows = [r for r in map(json.loads, f) if "t" in r and t0 < r["t"] <= t1 + 30]
+    mhz = [r["mhz"] for r in rows if r.get("mhz")]
+    timed = [r for r in rows if "run_delay_s" in r]
+    tw = sum(r["dt"] for r in timed)
+    win = {
+        "lane_mhz_mean": round(sum(mhz) / len(mhz)) if mhz else None,
+        "run_delay_per_wall": round(sum(r["run_delay_s"] for r in timed) / tw, 4) if tw else None,
+        "other_lane_mean": round(sum(r.get("other", 0) for r in rows) / len(rows), 2) if rows else None,
+        "foreign_mean": round(sum(r.get("foreign", 0) for r in rows) / len(rows), 2) if rows else None,
+    }
+    n = None
+    if (d / "artifacts" / "profile_export.jsonl").is_file():
+        with open(d / "artifacts" / "profile_export.jsonl", "rb") as f:
+            n = sum(1 for _ in f)
+    return seg, load(d / "artifacts" / "profile_export_aiperf.json"), win, n
+
+
 def main():
     run, contend = Path(sys.argv[1]), sys.argv[2]
     kv = dict(a.split("=", 1) for a in sys.argv[3:])
@@ -65,12 +109,18 @@ def main():
     )
     exp = load(run / "sim" / "artifacts" / "profile_export_aiperf.json")
     win = (bst.get("contention") or {}).get("window") or {}
+    nreq = ((bst.get("hashes") or {}).get("records") or {}).get("n")
+    sched = load(run / "sched.json")
+    if kv.get("segment"):
+        res, exp, win, nreq = segment(kv, res, contend)
+        sched = load(kv["sched"]) if kv.get("sched") else {}
+        kv["store_after"] = kv.get("store_before")
     mean, peak = socket_foreign(
         contend, res.get("start"), res.get("end"), kv.get("other_same_socket") == "1"
     )
     try:
         growth = int(kv["store_after"]) - int(kv["store_before"])
-    except (KeyError, ValueError):
+    except (KeyError, TypeError, ValueError):
         growth = None
     r = {
         "tag": run.name,
@@ -94,7 +144,7 @@ def main():
         "aborts": len(res.get("aborts") or []),
         "causality_ok": bool(cau.get("ok")),
         "aiperf_version": exp.get("aiperf_version"),
-        "requests": ((bst.get("hashes") or {}).get("records") or {}).get("n"),
+        "requests": nreq,
         "has_tokstore": kv.get("has_tokstore") == "1",
         "store_growth": growth,
         "socket_foreign_mean": mean,
@@ -104,12 +154,14 @@ def main():
         "set_outside_cores": res.get("outside_cores"),
         "lane_mhz": win.get("lane_mhz_mean"),
         "run_delay_per_wall": win.get("run_delay_per_wall"),
-        **lp_delay(load(run / "sched.json")),
+        **lp_delay(sched),
         "memory": bst.get("memory"),
         "hashes": bst.get("hashes"),
     }
+    if kv.get("segment"):
+        r.update(tag=kv.get("tag", r["tag"]), segment_of=run.name, hashes=None)
     r["verdict"] = rules.verdict(r)
-    (run / "post.json").write_text(json.dumps(r, indent=1))
+    Path(kv.get("out", run / "post.json")).write_text(json.dumps(r, indent=1))
     v = r["verdict"]
     state = "counted" if v["counted"] else ("void" if v["void"] else "not counted")
     print(
