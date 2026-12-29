@@ -96,7 +96,7 @@ def _leading_slow(
         mad = 1.4826 * np.median(np.abs(error - centre))
         vector = {}
         if law is not None:
-            vector = law["decode"].get(key) or law[key]
+            vector = law[key] if key.startswith("prefill") else law["decode"][key]
         fit = vector.get("fit", {})
         mad = fit.get("mad", mad)
         bound = max(step_linear_fit.MAD_K * mad, step_linear_fit.MAD_FLOOR)

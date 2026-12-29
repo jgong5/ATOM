@@ -85,8 +85,8 @@ class Serve(list):
 def serve(monkeypatch, start, request):  # noqa: F811
     """The directory of a record of `n` steps: a prefill, a mixed step, a decode of
     up to 5 rows and one of more, in turn, the turn one further on every four steps, or
-    `lone`: decodes of one row but every fifth, of 2 to 5. `off` is what a step takes
-    over its price, by step."""
+    `lone`: decodes of one row but every fifth, of 2 to 5, or `mixed` steps alone. `off`
+    is what a step takes over its price, by step."""
     config = start()  # vLLM's own modules load before `recording` stands in for some
     recorder = request.getfixturevalue("recording")
 
@@ -97,11 +97,11 @@ def serve(monkeypatch, start, request):  # noqa: F811
 
     monkeypatch.setattr(GpuWorker, "execute_model", execute_model)
 
-    def write(n, lone=False, off=(), ahead=0):
+    def write(n, lone=False, off=(), ahead=0, mixed=False):
         rng, steps = np.random.default_rng(1), Serve()
         steps.device = recorder.device
         for i in range(n):
-            turn = (i + i // 4) % 4
+            turn = 1 if mixed else (i + i // 4) % 4
             rows = rng.integers(*[(0, 1), (1, 13), (1, 6), (6, 13)][turn])
             contexts = rng.integers(100, 30000, rows).tolist()
             chunks = rng.integers(16, 4096, (rng.integers(1, 4) * (turn < 2), 2))
@@ -412,6 +412,12 @@ def test_a_serve_too_short_for_any_vector_is_refused(serve, capsys):
     with pytest.raises(SystemExit):
         fit.main([str(record), "--out", str(record / "laws"), *_operators(record)])
     assert "no vector of the step law is fitted" in capsys.readouterr().err
+
+
+def test_a_serve_of_mixed_steps_alone_gives_their_vector(serve, capsys):
+    law, *_ = _fit(serve(80, mixed=True), capsys)
+    assert law["prefill_ones"]["fit"]["samples"] and not law["decode"]
+    assert "prefill" not in law
 
 
 @pytest.mark.parametrize(

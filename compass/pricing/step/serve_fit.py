@@ -296,7 +296,7 @@ def main(
             p.error(f"{', '.join(records)}: no {what}, so there is no law to fit")
     law, report = fitting.fit(held, form)
     form |= {"slots": law["slots"]}  # a fold's too: a span alone would pick another
-    if not (law.get("prefill") or law["decode"]):
+    if not fitting._vectors(law):
         p.error(f"no vector of the step law is fitted: {json.dumps(law['unfitted'])}")
     # Its figures would set a span's first slow steps aside as warm.
     fitting.mark_held_out(law, report, held, form, figures=False)
