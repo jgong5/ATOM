@@ -326,7 +326,21 @@ The term is the CPU time of the server's event loop. It leaves out a chat templa
 SGLang runs in a pool job, the wait for that job, and every encode, which `tokenizer` prices. A
 request whose text prompt the loop encodes, that sends nothing (`/tokenize`'s, or one refused) or
 sends more than once is not fitted on, nor is a request or burst it ran beside. A body outside `bytes`
-is charged by the same line, with a warning. `/generate` requests are not stamped, and are charged as the others.
+is charged by the same line, with a warning. `/generate` requests are not stamped, and are charged as
+the others. Requests over gRPC are not stamped either, and a run refuses their server.
+
+Nothing charges the render. It grows with the messages, more than with the tokens. One thread of a
+Xeon Platinum 8480C renders Qwen3-8B's template in these ms, each the median of 50:
+
+| Prompt tokens | 1 message | 13 | 29 | 99 |
+|---|---|---|---|---|
+| 1,000 | 0.08 | 0.31 | 0.60 | 1.89 |
+| 10,000 | 0.11 | 0.35 | 0.66 | 1.92 |
+
+The conversation `mvp.sh` sends is at 17 messages and 85,000 tokens in its tenth request, the last a
+recorded 60 s run has completed, and that render takes 0.6 to 0.7 ms. The job's copies of its messages,
+which nothing charges either, add 0.2 ms. By 30 messages and 114,000 tokens the render takes 1.08 ms.
+SGLang renders the template once as it starts, so no request pays the 19 ms of its compile.
 
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and
