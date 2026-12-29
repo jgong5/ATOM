@@ -29,7 +29,7 @@ set -u
 STEP=${1:?step} NODE=${2:?node} LEASE=${3:?lease} JOB=${4:?job} VER=${5:?version} BUDGET=${6:?budget minutes} SOCK=${7:-}
 KEEP=  # set only by a driver refusal below, never from the environment (it skips the container cleanup)
 O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team/s6597 H=$(cd "$(dirname "$0")" && pwd)
-. "$H/lease_flags.sh"  # yield_flag: the lease line's flag column, not its purpose
+. "$H/lease_flags.sh" || { echo "lease_flags.sh missing beside $0"; exit 2; }  # yield_flag: what agp prints for the lease, not its purpose
 D=/share_nfs/xingjche/agent_team/scratch/6597 INBOX=${INBOX:-/share_nfs/xingjche/agent_team/owner_inbox.md}
 L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP
 mkdir -p "$D/logs" "$D/results"; LOG=$D/logs/$STEP.log
@@ -135,7 +135,7 @@ while :; do
     finish "#6597 $STEP: $(echo "$r" | cut -c1-150)"; break
   fi
   if ! echo "$st" | grep -q '^ALIVE$'; then log "driver $pid gone without an end file: $(echo "$st" | tail -1)"; finish "#6597 $STEP: driver ended without a result"; break; fi
-  if [ -z "$yielded" ] && yield_flag "$($O agp mine 2> /dev/null | grep -E "^ *$LEASE " | head -1)"; then
+  if [ -z "$yielded" ] && yield_flag "$(lease_block "$($O agp mine 2> /dev/null)" "$LEASE")"; then
     yielded=1
     if [ $SHARED = 1 ]; then  # the lease's holder decides (ctrix): logged and reported, the lanes go on
       log "lease $LEASE YIELD: a shared lease, reported, lanes not stopped"; inbox "共享租约 $LEASE 被标 YIELD" "#6597 $STEP 未停，等租约持有方决定"

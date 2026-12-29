@@ -34,4 +34,9 @@ flag_ no "flags CPU, the purpose naming YIELD (21:55Z)" "Ae2e893  xingjche_qle  
 flag_ no "no flags, the purpose bracketing YIELD" "A6666bb  xingjche_qle  45[0]   10m  ends 12-30 06:00Z  GPU test, its purpose names [YIELD]"
 flag_ yes "no end time, flags YIELD" "A5555aa  xingjche_qle  45[0]   10m  ends ?  [YIELD] a purpose"
 flag_ yes "flags YIELD,CPU,adopted" "A7777cc  xingjche_qle  44[4]   3h01m  ends 12-30 06:00Z  [YIELD,CPU,adopted] an adopted job"
+nl=$'\n'
+mine="Ad10ae5  xingjche_qle  44[4,5,6]   4h04m / -t 11h00m  ends 12-30 04:34Z  [YIELD,NEWFLAG] GPU unused: #6596${nl}    YIELD: running 3h00m, over 3h -> release at the next safe point${nl}    mi355-gpu-44: GPU4 0GB 0%${nl}Ae2e893  xingjche_qle  44[1,2,3,7]   49m / -t 3h00m  ends 12-29 23:49Z  [CPU] [CPU] CPU only: stops between runs on YIELD${nl}    mi355-gpu-44: GPU1 0GB 0%${nl}waiting R0bbd2e: 1 GPU, 1h33m  only 43, [CPU] something"
+flag_ yes "a flag word agp adds later: its YIELD line under the lease" "$(lease_block "$mine" Ad10ae5)"
+flag_ no "a lease beside a yielding one, its purpose naming YIELD" "$(lease_block "$mine" Ae2e893)"
+flag_ no "a lease not in agp mine" "$(lease_block "$mine" A0000ff)"
 echo "$ok/$n pass"; [ $ok = $n ]
