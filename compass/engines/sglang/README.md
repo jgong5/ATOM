@@ -157,10 +157,21 @@ Under `--rl-on-policy-target` a Qwen3 fuses none of these: each operator of its 
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
 An addition a decoder layer runs outside its modules, as OLMo2's two, is a launch, and so
 is a scaling, as Granite's two, but for one Inductor fuses into the addition it feeds.
+So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
+
+- EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, and a Qwen3 step that no kernel fuses copy Q and K ahead of
+  their norms, where a step has more than one token. A compiled decode keeps the copies.
+- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
+- Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
+  Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced.
+- MiniCPM3 copies its latents in and out. Past one token, a compiled decode keeps two of the five copies.
+
+An M-RoPE of one position a token, a text model's, rotates in 21 launches, a compiled decode's in two.
+What a `forward` of any other class launches between its modules is not priced.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
-on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and
-an 8k prefill 0.715 s where it takes 2.697 s. Most of the gap is SGLang's attention
+on one MI308X, 32 decodes at 8k context take 0.0110 s where SGLang takes 0.1104 s, and
+an 8k prefill 0.725 s where it takes 2.697 s. Most of the gap is SGLang's attention
 kernels, which run far below the roofline's rates.
 
 On aiter SGLang also runs MLA work that it could skip:

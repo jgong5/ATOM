@@ -10,7 +10,7 @@ import sys
 from math import inf
 
 from compass import engines
-from compass.cost.work import ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
+from compass.cost.work import ACT, ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
 
 LAYERS = "sglang.srt.layers."
 TYPES = engines.LayerTypes(
@@ -61,13 +61,56 @@ DECODERS = tuple(
 FP8 = "sglang.srt.layers.quantization.fp8.Fp8LinearMethod"
 # (Output, input) widths of `smallm_fp8_blockscale_gfx950`: it quantizes up to 32 rows.
 SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
-QWEN3 = "sglang.srt.models.qwen3.Qwen3Attention"
+MODELS = "sglang.srt.models."
+QWEN3 = MODELS + "qwen3.Qwen3Attention"
 MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
 # A Qwen3's kernels under `--rl-on-policy-target` by a module's last names, the last match
 # counting: one an operator, a cast to bf16 of its output with it. A plain rotation of Q or
 # K is compiled, an M-RoPE's not (19). The first input norm has no residual to add.
 NATIVE = {"norm": 10, "layers.0.input_layernorm": 7, "q_norm": 8, "k_norm": 8}
 NATIVE |= {"rotary_emb": 7, "act_fn": 2}
+ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
+
+
+def _norm_copies(layer, q, k) -> list:
+    """The reshapes of a joined projection's Q and K to one head a row, ahead of their
+    norms: views where a rank has one head, or a projection for each."""
+    size = layer.attn.head_dim
+    return [("copy", w, w) for w in (q, k) if w > size and hasattr(layer, "qkv_proj")]
+
+
+def _latent_copies(layer, q, k) -> list:
+    """V's latent, Q's rope part, Q's and K's rotated ones into the attention's inputs,
+    whose bytes are the attention's, and the output's heads."""
+    latent, heads = layer.attn.v_head_dim, layer.num_local_heads
+    rope, out = heads * (layer.attn.head_dim - latent), heads * layer.v_head_dim
+    fused = [("launch", rope, rope), ("launch",), ("launch",)]
+    return [("copy", latent, latent), *fused, ("copy", out, out)]
+
+
+# What an attention's `forward` launches around its rotary embedding, by class: each a kind
+# and the bf16 elements a token it reads and writes, for a rank's Q and K `q` and `k` wide.
+# Inductor fuses a `launch` into its neighbour, and a `copy` into a native norm alone.
+MINICPM = MODELS + "minicpm.MiniCPMAttention"
+MINISTRAL3 = MODELS + "ministral3.Ministral3Attention"
+NORMED = (
+    "exaone4.Exaone4",
+    "sdar.SDAR",
+    "moss_vl.MossVLSelf",
+    "muse_glimmer.MuseGlimmer",
+)
+AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3")} | {
+    MODELS + "minicpm3.MiniCPM3AttentionMLA": _latent_copies,
+    # The casts of Q and K to fp32, in which it rotates them, and back.
+    MINICPM: lambda layer, q, k: [
+        ("launch", *d) for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
+    ],
+    # A scale a token by div, floor, add, log, mul, add and a cast, and Q times it. At 0.0
+    # all eight are work SGLang could skip.
+    MINISTRAL3: lambda layer, q, k: (
+        [("launch",)] * 7 + [("launch", q, q)] if layer.llama_4_scaling_beta else []
+    ),
+}
 
 
 def _is_mrope(rope) -> bool:
@@ -93,16 +136,18 @@ def compiled(modules, rows) -> list[Module]:
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
     it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
-    It fuses a native norm into one, and an activation (at 1 and 8 rows)."""
-    most = 3 if rows > 2 else 2
+    It fuses a native norm into one, and an activation (at 1 and 8 rows). An M-RoPE of
+    one position a token is one for Q and one for K (at 1, 2, 3, 8 and 32 rows)."""
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
         # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
         if not m.launches and inf not in m.quantized[1:]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
-        kernels = min(m.kernels, most if m.kind == "rotary" else 1)
-        return dataclasses.replace(m, kernels=kernels, launches=past)
+        rotary = m.kind == "rotary"
+        most = 2 + (rows > 2 and m.kernels != ONE_POSITION) if rotary else 1
+        m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
+        return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 
     return [fused(m) for m in modules if not m.eager]
 
@@ -209,16 +254,33 @@ def walk(
             rope = getattr(layer, "rotary_emb", None)
             if engines._is(layer, QWEN3) and getattr(rope, "_force_native", 0):
                 native = NATIVE | ({"rotary_emb": 19} if _is_mrope(rope) else {})
-        if m.kind == "rotary" and m.write[0]:
-            # Its kernel runs the layer's norms too. A prefill's is another, off by the
-            # option or deterministic inference, and none is for heads over 256 or an M-RoPE.
+        if m.kind == "rotary":
             at = m.name.rpartition(".")[0]
-            norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
-            found = [n for n in found if n not in norms]
-            dims = (sum(n.dims[0] for n in (m, *norms)),)
+            # The kernel that norms Q and K too: a prefill's is off by the option or
+            # deterministic inference, and none is for heads over 256 or an M-RoPE.
             off = qk_norm_rope is False or backends[0] == "unified" or m.dims[0] > 256
             off = off or _is_mrope(rope)
-            m = dataclasses.replace(m, dims=dims, launches=(0, 2 * off, 2 * off))
+            # A model passes an M-RoPE one position a token unless it says otherwise.
+            one = _is_mrope(rope) and not getattr(tree, "is_mrope_enabled", False)
+            around = next((f for c, f in AROUND.items() if engines._is(layer, c)), None)
+            if around and (off or not m.write[0]):
+                heads = layer.attn.tp_q_head_num, layer.attn.tp_k_head_num
+                for kind, *dims in around(
+                    layer, *(n * layer.attn.head_dim for n in heads)
+                ):
+                    eager = kind == "launch" or bool(native)
+                    own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
+                    found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
+            if engines._is(layer, MINICPM):
+                m = dataclasses.replace(m, fmt="fp32")
+            if m.write[0]:
+                norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
+                found = [n for n in found if n not in norms]
+                dims = (sum(n.dims[0] for n in (m, *norms)),)
+                past = 2 * off + (ONE_POSITION - 1) * one
+                m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
+            elif one:
+                m = dataclasses.replace(m, kernels=ONE_POSITION)
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
