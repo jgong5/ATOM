@@ -40,8 +40,9 @@ A view also takes its line's `target_bs`, `draft_bs`, `draft_moe_rows` and
 `draft_rows`, the widths and rows its target and drafter ran at, which an op
 graph reads, and its `group_needs_eager`, which a line states only where it is
 true, so a record written before the field reads false throughout, and its
-`kda`, which a KDA model's lines state (`runner.projection.kda_counts`), None
-where a line states none. No line states the batch a DSpark drafter ran at
+`kda`, which a KDA model's lines state (`runner.projection.kda_counts`), and
+its `replayssm`, which a decode's under ReplaySSM state (`replayed` there), each
+None where a line states none. No line states the batch a DSpark drafter ran at
 in a data-parallel group, its view's `draft_group_bs`: it is rebuilt from
 every rank's line and the record's engine file (`group_draft_widths`).
 
@@ -2228,6 +2229,7 @@ def _label(
             group_prefills=dp and s["step"] in prefills,
             prefill_duty=duties[i],
             recurrent_state=tuple(s["kda"]) if "kda" in s else None,
+            replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,
         )
         cut = None
         # An untraced prefill labelled from its own window (`PREFILL_LABEL_ENV`):

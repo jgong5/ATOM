@@ -238,6 +238,21 @@ def test_a_dp_side_s_ranks_walk_one_list_of_steps_with_the_group_s_moe_rows(
     assert [r.running_tokens_per_dp_rank.tolist() for r in ranks] == [[7, 7], [7, 7]]
 
 
+def test_a_designed_step_replays_no_record_and_leaves_the_requests_their_own(readings):
+    backend = Recording()
+    runner = sized(readings, backend, "kv_consumer")
+    replay = {"replayssm": True, "replayssm_cache_len": 16}
+    builder = SimpleNamespace(**vars(runner.attn_metadata_builder), **replay)
+    builder.replayssm_max_query_len = 4
+    runner.attn_metadata_builder = builder
+    runner._replay_records = {0: 12, 1: 4}  # a designed step's request ids too
+
+    designed_prices(runner, backend, "D", {"2": {"context": 300}})
+
+    assert [v.replayssm for v in backend.views] == [(0, 0)] * 4
+    assert runner._replay_records == {0: 12, 1: 4}
+
+
 def test_a_refused_view_names_its_step_in_the_record(tmp_path, monkeypatch, readings):
     runner = sized(readings, Narrow(), "kv_consumer")
     _, written = record(tmp_path, monkeypatch, runner, {"2": {"context": 50}})
