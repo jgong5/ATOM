@@ -2,9 +2,9 @@
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
 """What the recorders of real serves share between engines, and the timing of a
-model's kernels alone on one card. An engine's worker and engine core write the files
-`read` joins, `serve` runs its server under them, and `time_operators` writes the
-operators a step law prices from."""
+model's matrix products alone on one card. An engine's worker and engine core write
+the files `read` joins, `serve` runs its server under them, and `time_operators`
+writes the operators a step law prices from."""
 
 import bisect
 import collections
@@ -46,7 +46,7 @@ HOST_S, BURST, BUSY_SHARE = 0.05, 30, 0.03
 #: In Linux's name of the process an engine's scheduler runs in: vLLM's or SGLang's.
 SCHEDULER = "EngineCor|sglang::schedul"
 #: How often each launch is timed.
-ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
+PRODUCT_PASSES, DECODE_PASSES = 9, 5
 #: How often in a row a launch is taken before it is refused. Of the runs that ended,
 #: none took one more than 272 times.
 TAKES = 1000
@@ -382,17 +382,6 @@ def serve(args, command: Sequence[str], variable: str) -> None:
     print(out)
 
 
-def card_counts(gpu: int) -> dict[str, int]:
-    """The compute dies of the rocm-smi GPU `gpu`, its shader engines a die and its
-    compute units an engine."""
-    at = node.KFD / f"topology/nodes/{node._nodes((gpu,))[gpu]}/properties"
-    held = {k: int(v) for k, v in map(str.split, at.read_text().splitlines())}
-    engines = held["array_count"] // held["simd_arrays_per_engine"]
-    units = held["simd_count"] // held["simd_per_cu"]
-    dies = held["num_xcc"]
-    return {"dies": dies, "engines": engines // dies, "units": units // engines}
-
-
 def timed(
     calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
 ) -> dict[object, list[float]]:
@@ -476,38 +465,26 @@ def time_operators(
     args,
     config: Mapping,
     key: Mapping,
-    attention: Callable,
     product: Callable,
     step_rows: int,
     ahead: Callable | None = None,
-    stated: Mapping | None = None,
-    passes: Mapping | int = ATTENTION_PASSES,
 ) -> None:
-    """Time the operators of the model of `config` alone on the one GPU `args.gpu`,
-    and write them to `args.out` for the start `key` describes but for its platform.
-    `attention`, given what times launches, behind a kernel that outlasts each, and the
-    card's counts, gives its launches' seconds and its `Operators.COSTS`; `product` is
-    `products`' `step`, for a step of up to `step_rows` rows. With 0 of them none is
-    timed and `product` launches the layer's.
+    """Time the matrix products of the model of `config` alone on the one GPU
+    `args.gpu`, and write them to `args.out` for the start `key` describes but for its
+    platform.
+    `product` is `products`' `step`, for a step of up to `step_rows` rows. With 0 of
+    them none is timed and `product` launches the layer's.
 
-    `ahead` launches that kernel, a matrix product unless given; the layer's products
-    run behind a given one too, and else on an idle card. `stated` is laid over the
-    file's operators, and `passes` is what it states of the attention's."""
-    (gpu,) = args.gpu
+    A step's products run behind the kernel `ahead` launches, a matrix product unless
+    given; the layer's run behind a given one too, and else on an idle card."""
     platform, (card,) = measure._platform(args.gpu), node._device(args.gpu)
     measure._quiet(args.gpu, "before the launches")
-    card, units = _card(card), card_counts(gpu)
-    layers, heads = config["num_hidden_layers"], config["num_attention_heads"]
-    began = time.monotonic()
+    card, began = _card(card), time.monotonic()
     with torch.inference_mode():
         idle = ahead
         if ahead is None:
             long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
             ahead = partial(torch.mm, long, long)
-        took, costs = attention(
-            lambda calls: median(calls, ATTENTION_PASSES, ahead), units
-        )
-        print(f"attention costs {json.dumps(costs)}", flush=True)
         layer = products(config, args.rows, layer=None if step_rows else product)
         calls = {n: partial(layer, n) for n in range(1, args.rows + 1)}
         by_rows = median(calls, PRODUCT_PASSES, idle)
@@ -516,22 +493,18 @@ def time_operators(
             steps = {n: partial(step, n) for n in range(1, step_rows + 1)}
             decoding = median(steps, DECODE_PASSES, ahead)
     measure._quiet(args.gpu, "after the launches")
-    operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
-    operators["kv_heads"] = config["num_key_value_heads"]
-    operators["attention_timed"] = Operators.TIMED
+    operators = {"layers": config["num_hidden_layers"]}
     operators["products_s"] = [by_rows[n] for n in calls]
-    timed_passes = {"attention": passes, "products": PRODUCT_PASSES}
+    passes = {"products": PRODUCT_PASSES}
     if step_rows:
         operators["step_products_s"] = [decoding[n] for n in steps]
-        timed_passes["step_products"] = DECODE_PASSES
-    operators |= stated or {}
+        passes["step_products"] = DECODE_PASSES
     Operators(operators)  # refuses what no law could hold
     held = {
         "key": {**key, **keyed_platform(Kind.STEP_LINEAR_LAW, platform)},
         "node": {"host": args.host, "cards": [card]},
-        "passes": timed_passes,
+        "passes": passes,
         "seconds": time.monotonic() - began,
-        "launches": [[*at, s] for at, s in took.items()],
         "operators": operators,
     }
     write_whole(args.out, json.dumps(held) + "\n")

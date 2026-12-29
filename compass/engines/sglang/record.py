@@ -245,7 +245,7 @@ class Intake:
     `fit_intake` pairs each ``body`` with one ``send``. A request that sends nothing, as
     `/tokenize`'s or one refused, is closed by a ``send`` as it ends, and a request's
     sends after its first are the loop's `other` work. `/generate` and `/v1/messages` do
-    not go through `handle`, and are not taken for requests."""
+    not go through `handle`, and are not taken for requests, nor is one over gRPC."""
 
     file = None  # until its first request, and nothing is stamped
 
@@ -287,7 +287,10 @@ class Intake:
 
     async def handle(self, orig, serving, request, raw_request):
         """The request is read and parsed, and its pool job comes next."""
-        now, (called, read, sizes) = _clocks(), raw_request.scope["compass_intake"]
+        now, scope = _clocks(), getattr(raw_request, "scope", {})
+        if "compass_intake" not in scope:  # as the gRPC bridge's stand-in for a request
+            return await orig(serving, request, raw_request)
+        called, read, sizes = scope["compass_intake"]
         if self.file is None:
             path = Path(json.loads(os.environ[RECORD_ENV])["out"], INTAKE_RECORD)
             self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)

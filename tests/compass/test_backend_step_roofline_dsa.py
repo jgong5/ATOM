@@ -93,11 +93,10 @@ def test_a_sparse_decode_attends_each_querys_top_k_by_hand(spec):
     # the latent output in bf16.
     attn = Work({"fp8": 12 * 4 * (2 * 12 + 2 * 8)})
     attn += Work({}, 3 * 4 * 12 + 8 * 12 + 3 * 4 * 8 * 2)
-    # The indexer: each query's 2 heads of 8 read in bf16 and written at a
-    # byte, each new key read in bf16 and written; every query scores all 23
-    # pairs, reading its query and the 10 + 7 keys.
-    index = Work({"fp8": 2 * 2 * 8 * 23}, 3 * 16 * 3 + 3 * (16 + 8))
-    index += Work({}, 3 * 16 + 17 * 8)
+    # The indexer: each query's 2 heads of 8 read once, in bf16, each new key
+    # read in bf16 and written at a byte; every query scores all 23 pairs,
+    # reading the 10 + 7 keys.
+    index = Work({"fp8": 2 * 2 * 8 * 23}, 3 * 16 * 2 + 3 * (16 + 8) + 17 * 8)
 
     assert _price(_modules(), view(*DECODE), spec) == _expect(
         spec, attn, _absorbed(3, 2, 2), index
@@ -112,8 +111,8 @@ def test_a_prefill_past_the_top_k_runs_the_latent_kernel_and_within_it_dense(spe
     # The indexer scores all 34 pairs, reading the 10 keys and writing each
     # pair's logit in fp32; its top k reads them and writes the 4 rows' 4
     # selections, an int32 each.
-    index = Work({"fp8": 2 * 2 * 8 * 34}, 4 * 16 * 3 + 4 * (16 + 8))
-    index += Work({}, 4 * 16 + 10 * 8 + 34 * 4)
+    index = Work({"fp8": 2 * 2 * 8 * 34}, 4 * 16 * 2 + 4 * (16 + 8))
+    index += Work({}, 10 * 8 + 34 * 4)
     topk = Work({}, (34 + 4 * 4) * 4)
     assert _price(_modules(), view(*PREFILL), spec) == _expect(
         spec, attn, _absorbed(4, 2, 2), index, topk
@@ -124,7 +123,7 @@ def test_a_prefill_past_the_top_k_runs_the_latent_kernel_and_within_it_dense(spe
     priced = _price(_modules(), within, spec)
     assert priced == _price(dense, within, spec) | {
         "roofline.dsa_index": pytest.approx(
-            _module(Work({}, 3 * 16 * 3 + 3 * (16 + 8)), spec)
+            _module(Work({}, 3 * 16 * 2 + 3 * (16 + 8)), spec)
         )
     }
 
@@ -137,12 +136,12 @@ def test_a_sparse_dcp4_decode_runs_the_groups_heads_over_its_share_by_hand(spec)
     attn = Work({"fp8": 12 / 4 * 8 * 40})
     attn += Work({}, 3 * 8 * 12 + 8 / 4 * 12 + 3 * 8 * (8 * 2 + 4))
     sent = 3 * 2 * 4 * (5 + 2) * 2
-    attn += Work({}, 2 * sent) + all_to_all(4, sent) + Work({}, sent + 3 * 2 * 5 * 2)
-    # The indexer: every query written, a quarter of the keys; its quarter of
-    # the 23 pairs and 17 keys; then each row's 4 top-k scores all-gathered
+    attn += Work({}, sent) + all_to_all(4, sent) + Work({}, sent + 3 * 2 * 5 * 2)
+    # The indexer: every query read, a quarter of the keys written; its quarter
+    # of the 23 pairs and 17 keys; then each row's 4 top-k scores all-gathered
     # from the 4 ranks in fp32.
-    index = Work({"fp8": 2 * 2 * 8 * 23 / 4}, 3 * 16 * 3 + 3 / 4 * (16 + 8))
-    index += Work({}, 3 * 16 + 17 / 4 * 8) + allgather(4, 4 * 3 * 4 * 4)
+    index = Work({"fp8": 2 * 2 * 8 * 23 / 4}, 3 * 16 * 2 + 3 / 4 * (16 + 8))
+    index += Work({}, 17 / 4 * 8) + allgather(4, 4 * 3 * 4 * 4)
     priced = _price(_modules(4, (100, 0, 100)), view(*DECODE), spec)
 
     assert sent == 336
@@ -162,10 +161,10 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
     # new token, at most 6, "q".
     bound = (2, 2 if transport == "kv" else 1, 100)
     if transport == "kv":
-        # This rank's 2.5 of the 10 entries read and copied out, the 10
-        # all-gathered; the kernel then at the rank's 4 padded heads, as at
-        # DCP 1, and the output projected at its 2 heads.
-        attn = Work({}, 2 * 10 / 4 * 12) + allgather(4, 10 * 12)
+        # This rank's 2.5 of the 10 entries read, the 10 all-gathered; the
+        # kernel then at the rank's 4 padded heads, as at DCP 1, and the output
+        # projected at its 2 heads.
+        attn = Work({}, 10 / 4 * 12) + allgather(4, 10 * 12)
         attn += Work({"fp8": 16 * 4 * 40}, 4 * 4 * 12 + 4 * 12 + 4 * 4 * 16)
         out = 2
     else:
@@ -181,14 +180,14 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
         sent = 4 * 2 * 4 * (5 + 2) * 2
         attn += all_to_all(4, sent) + Work({}, sent + 4 * 2 * 5 * 2)
         if past != 3:
-            attn += Work({}, 2 * sent)
+            attn += Work({}, sent)
         out = 8
     # The indexer scores its quarter of the 34 pairs against all 10 keys, its
-    # own 2.5 read, copied out and gathered, writing their logits in fp32,
+    # own 2.5 read and gathered, writing their logits in fp32,
     # and the 4 rows' selections of 4 int32 all-gathered; its top k reads its
     # quarter's logits and writes its quarter of the selections.
-    index = Work({"fp8": 2 * 2 * 8 * 34 / 4}, 4 * 16 * 3 + 4 / 4 * (16 + 8))
-    index += Work({}, 4 / 4 * 16 + 10 * 8 + 2 * 10 / 4 * 8 + 34 / 4 * 4)
+    index = Work({"fp8": 2 * 2 * 8 * 34 / 4}, 4 * 16 * 2 + 4 / 4 * (16 + 8))
+    index += Work({}, 10 * 8 + 10 / 4 * 8 + 34 / 4 * 4)
     index += allgather(4, 10 * 8) + allgather(4, 4 * 4 * 4)
     topk = Work({}, (34 + 4 * 4) / 4 * 4)
     priced = _price(_modules(4, bound, past), view(*PREFILL), spec)

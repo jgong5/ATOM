@@ -9,6 +9,7 @@ from pathlib import Path
 
 from test_step_linear_mixed import KNOWN, OPERATORS
 
+from compass.cost.shape import DUTY_TAU
 from compass.pricing.step.step_linear import KDA, KDA_CHUNK
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "cal_coverage.py"
@@ -215,3 +216,70 @@ def test_a_kda_law_holds_a_step_at_the_counts_its_line_states(tmp_path):
     assert _rows(file, plain)["refused"][0] == "1"
     real = _record(tmp_path / "real", [500], kda=[1, 2, 3, 4])
     assert _rows(file, real)["prefill"][:2] == ["1", "100.0%"]
+
+
+def _dp_law(path: Path, column: str, facets, **duty) -> Path:
+    """`_law` whose prompt vector holds `column` too, its hull `facets` over
+    (tokens, query_square, `column`)."""
+    law = json.loads(_law(path).read_text())
+    law["params"]["prefill"] = {
+        "coefficients": {**VECTOR, column: 1e-7},
+        "hull": {"equal": {"query_cached": 0}, "facets": facets},
+        **duty,
+    }
+    path.write_text(json.dumps(law))
+    return path
+
+
+def _edit(record: Path, edit) -> Path:
+    """`record`, each line changed by `edit(rank, line)`."""
+    for r, path in enumerate(sorted((record / "steps").glob("dp*.jsonl"))):
+        lines = [json.loads(x) for x in path.read_text().splitlines()]
+        for line in lines:
+            edit(r, line)
+        path.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    return record
+
+
+def test_a_dp_prefill_is_held_at_the_duty_its_record_s_stamps_give(tmp_path):
+    """The first step enters after no prefill, all its peer's rows cold; the
+    next after 20 time constants of one, none of them."""
+    facets = [[0, 0, -1, 100]]
+    law = tmp_path / "law.json"
+    _dp_law(law, "cold_peer_rows", facets, duty_tau=DUTY_TAU)
+    record = _group_record(tmp_path / "real", [3000, 3000])
+    assert _rows(law, record)["refused"][0] == "2"  # no stamps, no duty
+
+    def stamp(rank, line):
+        enter = line["step"] * 20 * DUTY_TAU
+        line["t_enter_ns"] = int(enter * 1e9)
+        line["t_exit_ns"] = int((enter + 20 * DUTY_TAU) * 1e9)
+
+    rows = _rows(law, _edit(record, stamp))
+    assert rows["prefill"][:2] == ["2", "50.0%"] and "refused" not in rows
+
+
+def test_a_prefill_its_group_split_holds_no_serial_moe_rows(tmp_path):
+    law = _dp_law(tmp_path / "law.json", "serial_moe_rows", [[0, 0, 1, 0]])
+    record = _group_record(tmp_path / "real", [3000, 3000])
+    assert _rows(law, record)["prefill"][:2] == ["2", "0.0%"]
+
+    def split(rank, line):
+        if line["step"]:
+            line["tbo_tokens"] = [[1000, 1500], [1000, 1500]]
+
+    assert _rows(law, _edit(record, split))["prefill"][:2] == ["2", "50.0%"]
+
+
+def test_an_eager_decode_beside_a_prefilling_peer_refuses_no_step(tmp_path):
+    """The law holds no eager decode vector: such a decode costs 0 s beside a
+    prefill, whose rank the step is counted at, and refuses with none."""
+    law = _law(tmp_path / "law.json")
+    record = _group_record(tmp_path / "real", [2000, 2000])
+
+    def decode(rank, line):
+        if rank == 1 or line["step"]:
+            line["rows"] = [[1, 500, True]]
+
+    rows = _rows(law, _edit(record, decode))
+    assert rows["prefill"][0] == "1" and rows["refused"][0] == "1"

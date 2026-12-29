@@ -111,6 +111,7 @@ from compass.cost.work import COMM, KERNEL
 from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_labels import (
+    empty_dummies,
     group_prefills,
     group_tails,
     group_tokens,
@@ -191,7 +192,7 @@ def steps(record, tbo=False, mtp=False):
                 produces_output=s["produces_output"],
                 micro_batch_tokens=split,
                 moe_tokens=tokens if dp else None,
-                empty_dummies=dp and tokens < group,
+                empty_dummies=dp and empty_dummies(s, lines),
                 group_dummies=dummies[step] if dp else 0,
                 group_max_tokens=peaks[step] if dp else None,
                 group_needs_eager=s.get("group_needs_eager", False),

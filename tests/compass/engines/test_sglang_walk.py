@@ -337,6 +337,9 @@ def test_a_layer_that_rotates_nothing_still_copies_what_it_norms():
     layer.self_attn.rotary_emb = None
     walked = walk.walk(layer, torch.bfloat16)
     assert _launched(walked, "copy", "rotary") == [4 * Q, 4 * K]
+    # Nor does one that its config gives no such norms.
+    layer.self_attn.qk_norm = None
+    assert _launched(walk.walk(layer, torch.bfloat16), "copy") == []
     # A MiniCPM without a rotary embedding, which it then does not set, casts nothing.
     layer = _around("minicpm.MiniCPMAttention")
     del layer.self_attn.rotary_emb
@@ -395,6 +398,24 @@ def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
     assert _launched(walked, *kinds, rows=1) == [rope, 0, 0]
     assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
     assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == []
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
+    layer = _around("olmo2.Olmo2Attention", tp_size=ranks)
+    layer.self_attn.q_norm = _with(RMSNorm, Q)
+    layer.self_attn.k_norm = _with(RMSNorm, K)
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "copy") == [4 * Q, 4 * K]
+    assert _launched(walked, "copy", rows=1) == []
+    compiled = walk.compiled(walked, 8)
+    # Past one rank a gather reads the copies, which Inductor does not fuse.
+    copies = [4 * Q, 4 * K] if ranks > 1 else []
+    assert _launched(compiled, "copy", rows=8) == copies
+    # The layer's own two norms stay one kernel each.
+    for modules, own in (walked, 8), (compiled, 1):
+        kernels = [m.kernels for m in modules if m.kind == "norm"]
+        assert kernels == [own, own, 1, 1]
 
 
 @pytest.mark.parametrize("rope, rotation", [(Rotary, 7), (MRope, 19)])
@@ -1112,15 +1133,16 @@ def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
         work = _work(up, prefill, 2049, 0)
         assert work.flops_by_format == {"bf16": 2 * tokens * width * 512}
         assert _work(up, decode, 1, 0).flops_by_format == {"bf16": 2 * width * 512}
-    # The kernel's Q, K, V and output are all at the padded heads.
+    # The kernel multiplies at the padded heads, which stay inside it.
     kernel = walk.walk(layer, torch.float8_e4m3fn, True, ("aiter",) * 2, True)[0]
     pairs = 2048 * 6144 + 2048 * 2049 // 2 + 100
     work, ran = _work(kernel, prefill, 2049, 0), padded or heads
     fmt = "fp8" if padded else "bf16"
     assert work.flops_by_format == {fmt: 2 * ran * (192 + value) * pairs}
     q, kv = 2049 * 192, 8292 * (192 + value)
-    # Read and written in bf16: in fp8 the kernel's own copies of Q, K and V are free.
-    assert work.bytes == ran * 2 * (q + kv + 2049 * value)
+    # Read and written in bf16 at the rank's own heads, a key's rope once.
+    spared = 8292 * (heads - 1) * 64
+    assert work.bytes == 2 * (heads * (q + kv + 2049 * value) - spared)
 
 
 @pytest.mark.parametrize(
@@ -1146,11 +1168,10 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
     if not dense:
         return
     fresh = 2048 * 2049 // 2
-    # Q, K, V and the output in bf16; a cached key's rope is read once, not once a head,
-    # and with nothing cached a new one's.
+    # Q, K, V and the output in bf16; a key's rope is read once, not once a head.
     head, spared = 2048 * 192 + 2048 * 128, 2 * 11 * 64
     for cached, pairs, size in (
-        (6144, 2048 * 6144 + fresh, 24 * (head + 8192 * UP) - 6144 * spared),
+        (6144, 2048 * 6144 + fresh, 24 * (head + 8192 * UP) - 8192 * spared),
         (0, fresh, 24 * (head + 2048 * UP) - 2048 * spared),
     ):
         view = project.batch_view(_extend([_req("a")], [cached], [2048]))
@@ -1176,11 +1197,12 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
     ):
         reqs = [_req(n) for n in "abc"]
         view = project.batch_view(_extend(reqs, cached, [8, 1, 1], decoding=reqs[2:]))
-        head = 2 * (10 * 192 + (sum(cached) + 10) * UP + 10 * 128)
-        # aiter runs one launch at any length, at 16 heads.
-        assert _work(aiter, view, 10, 0).bytes == 16 * head
+        held = sum(cached) + 10
+        moved = 2 * (12 * (10 * 192 + held * UP + 10 * 128) - held * 11 * 64)
+        # aiter runs one launch at any length.
+        assert _work(aiter, view, 10, 0).bytes == moved
         work = _work(triton, view, 10, 0)
-        assert work.bytes == 12 * head - 2 * sum(cached) * 11 * 64
+        assert work.bytes == moved
         assert work.launches == 8 + (4 * chunks or 2)
 
 

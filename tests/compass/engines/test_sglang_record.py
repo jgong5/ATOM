@@ -257,7 +257,8 @@ def api_server(monkeypatch, tmp_path):
     before its app call, 300 to its body, 1 a byte to parse and 400 to send, and a text
     prompt 5000 to encode. It sends once, unless told otherwise. A pool job takes 50 of
     its own thread's, and the loop gets to the next request while it runs. The body is
-    read once, as a form's is."""
+    read once, as a form's is, or in chunks of the sizes given. A request over gRPC is
+    given in place of its route."""
     now = {"loop": 0, "pool": 0, "host": 10**9}
     on = ["loop"]
     clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
@@ -300,13 +301,19 @@ def api_server(monkeypatch, tmp_path):
             for _ in range(sends):
                 await send(work, 400)
 
+        if not isinstance(route, str):
+            return await handle(handler, None, None, route)
+        chunks = [size] if isinstance(size, int) else [*size]
+        size = sum(chunks)
+
         async def receive():
             tick(200)
-            return {"type": "http.request", "body": b"x" * size}
+            return {"type": "http.request", "body": b"x" * chunks.pop(0)}
 
         async def endpoint(scope, receive, send_):
             tick(100)
-            await receive()
+            while chunks:
+                await receive()
             tick(size)
             if route == "/v1/completions":
                 return await handle(handler, None, None, NS(scope=scope))
@@ -362,6 +369,24 @@ def test_another_routes_request_is_served_before_the_record_is_open(api_server, 
     stamps = api_server([(300, False, route)], [(300,)])
     kinds = [line.split()[2] for line in stamps.open()]
     assert kinds == ["app", "body", "prep", "send", "head", "out"]
+
+
+def test_a_body_that_comes_in_chunks_is_counted_whole(api_server):
+    stamps = [line.split() for line in api_server([((100, 50, 150),)]).open()]
+    assert [size for _, _, kind, _, size, *_ in stamps if kind == "body"] == ["300"]
+
+
+def test_a_request_over_grpc_is_answered_unstamped_and_hides_no_later_one(api_server):
+    bridge = pytest.importorskip("sglang.srt.entrypoints.grpc_bridge")
+    over_grpc = (300, False, bridge._GrpcRequest())
+    stamps = api_server([(300,)], [over_grpc], *LONE, [(300,)] * 8, [(300,)] * 32)
+    kinds = [line.split()[2] for line in stamps.open()]
+    # Its pool job ran, and its `prep` is all that tells of it.
+    assert [kinds.count(kind) for kind in ("body", "send", "prep")] == [61, 61, 62]
+    term, told = serve_fit.fit_intake([stamps.parent])
+    want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
+    assert term == pytest.approx(want | {"bytes": [100, 800]}), told
+    assert '"samples": 20' in told  # each of LONE
 
 
 def test_requests_that_send_nothing_or_often_hide_no_later_one_from_the_fit(api_server):

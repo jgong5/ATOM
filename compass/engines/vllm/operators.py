@@ -1,133 +1,39 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""The seconds of vLLM's prefill attention, of a layer's matrix products and of a
-decode step's, each timed alone on one card, for the step law's vectors:
+"""The seconds of a layer's matrix products in vLLM and of a decode step's, each timed
+alone on one card, for the step law:
 
     python -m compass.engines.vllm.operators --gpu G --model DIR --host H \\
         --image DIGEST --out FILE
 
 It runs in the image the law's serves are recorded in, on the free rocm-smi GPU
-`--gpu`. `H` is the node's name and `DIGEST` the image's. It launches the attention
-kernel of the ROCm backend over one prompt of each length of `PROMPTS`, over rows of
-one token and over the short prompts of `PAST_END`, and the four products of a layer,
-together, at every row count to `--rows`. For the decode steps it launches all the
-products of a step of each row count to `DECODE_ROWS`, by the function vLLM's layers
-call, back to back. They and each attention launch run behind a kernel that outlasts
-their launch, as in a step: on an idle card an attention launch takes up to 0.2 ms
-more, and one layer's products hold the gaps between them. A pass takes each launch
+`--gpu`. `H` is the node's name and `DIGEST` the image's. It launches the four products
+of a layer, together, at every row count to `--rows`. For the decode steps it launches
+all the products of a step of each row count to `DECODE_ROWS`, by the function vLLM's
+layers call, back to back, behind a kernel that outlasts their launch, as in a step: one
+layer's products on an idle card hold the gaps between them. A pass takes each launch
 once, in an order of its own, as some run slow for several launches in a row; a
 launch's time is its median over the passes. One that KFD stops the queues of is
 dropped and taken again, as is one that outlasts the kernel ahead of it.
 
-`FILE` gets the ``operators`` a law holds (`step_linear.Operators`), whose
-attention costs are fitted on those launches (`attention_costs`), the ``key`` of the
-start they hold for, their ``node`` and the attention ``launches`` themselves.
+`FILE` gets the ``operators`` a law holds (`step_linear.Operators`), the ``key`` of the
+start they hold for and their ``node``.
 """
 
 import argparse
 import json
-import math
 import os
-from collections.abc import Callable, Mapping
 from pathlib import Path
-
-import numpy as np
 
 from compass.cost import node
 from compass.cost.records import _file_digest
-from compass.pricing.step.step_linear import TILE, Operators, attention_s
 
 #: The most requests a step of vLLM holds, unless told otherwise.
 DECODE_ROWS = 1024
-#: One prompt's (query, cached) tokens, to 70 tiles together, and launches of so many
-#: rows of one token.
-PROMPTS = tuple(
-    (TILE * query, TILE * cached)
-    for query in (1, 2, 4, 8, 16, 28, 40, 55, 70)
-    for cached in (0, 8, 16, 28, 40, 55, 69)
-    if query + cached <= 70
-)
-RETURNING = (1, 4096)
-#: Short prompts whose launch has the groups of one of so many tiles, by cached tokens.
-PAST_END = tuple(
-    (((TILE, cached),) * 16, tiles) for tiles in (1, 11, 21, 41) for cached in (0, 1024)
-)
-#: Every launch the attention costs are fitted on.
-LAUNCHES = (
-    *(((prompt,), 0) for prompt in PROMPTS),
-    *((((1, 0),) * n, 0) for n in RETURNING),
-    *PAST_END,
-)
 #: The model whose layer's products `serve_record.products` launches, and its KV
 #: cache's block.
 MODEL, BLOCK = "Qwen3ForCausalLM", 16
-
-#: Each request's (query, cached) tokens, and `attention_s`'s `tiles`.
-Launch = tuple[tuple[tuple[int, int], ...], int]
-
-
-def attention_costs(
-    seconds: Mapping[Launch, float], heads: int, card: tuple[int, int, int]
-) -> dict[str, float]:
-    """`Operators.COSTS` from the `seconds` of launches of prompts and of rows of
-    one token. Such rows' groups all return at once, so what the most of them take
-    over one is shared by the card's units; the other costs are the least squares of
-    the prompts' launches' relative errors."""
-    rows = {len(r): s for (r, _), s in seconds.items() if r[-1][0] == 1}
-    most = max(rows)
-    returning = (rows[most] - rows[1]) * math.prod(card) / ((most - 1) * heads)
-    prompts = [launch for launch in seconds if launch[0][-1][0] > 1]
-    took = np.array([seconds[launch] for launch in prompts])
-
-    def priced(costs):
-        costs = (*costs, returning)
-        at = [attention_s(r, heads, card, costs, tiles) for r, tiles in prompts]
-        return np.array(at) / took
-
-    costs, step = np.array([rows[1], *[1e-5] * 4]), 1e-8
-    for _ in range(6):  # the queue is linear in its costs between changes of order
-        at = priced(costs)
-        slope = [(priced(costs + step * unit) - at) / step for unit in np.eye(5)]
-        costs += np.linalg.lstsq(np.stack(slope, 1), 1 - at, rcond=None)[0]
-    return dict(zip(Operators.COSTS, map(float, (*costs, returning))))
-
-
-def attention(config: Mapping, most: int = 16384) -> Callable[[Launch], Callable]:
-    """What gives the launch of the ROCm backend's prefill attention kernel over
-    requests of up to `most` query tokens, for a model of `config`."""
-    import torch
-    from vllm.v1.attention.ops.prefix_prefill import context_attention_fwd
-
-    heads, kv = config["num_attention_heads"], config["num_key_value_heads"]
-    size = config["head_dim"]
-    # Triton compiles a kernel's loads from a storage of up to 2 GiB another way, and
-    # a serve's KV cache is larger.
-    blocks = 2**31 // (2 * kv * size * BLOCK) + 1
-    half = {"device": "cuda", "dtype": torch.bfloat16}
-    query = torch.randn(most, heads, size, **half)
-    key, value = (torch.randn(most, kv, size, **half) for _ in range(2))
-    out, scale = torch.zeros_like(query), torch.ones(1, device="cuda")
-    keys = torch.randn(blocks, kv, size // 8, BLOCK, 8, **half)
-    values = torch.randn(blocks, kv, size, BLOCK, **half)
-
-    def launch(launched):
-        requests, tiles = launched
-        lens = [q for q, _ in requests]
-        ends = torch.tensor([0, *lens], device="cuda").cumsum(0).int()
-        context = [q + c for q, c in requests]
-        width = -(-max(context) // BLOCK)
-        table = torch.arange(width * len(lens), device="cuda") % blocks
-        n = sum(lens)
-        args = (
-            *(query[:n], key[:n], value[:n], out[:n], "auto", keys, values),
-            *(table.view(len(lens), width).int(), ends),
-            torch.tensor(context, device="cuda").int(),
-            *(max(context), max(*lens, TILE * tiles), scale, scale),
-        )
-        return lambda: context_attention_fwd(*args, skip_decode=True)
-
-    return launch
 
 
 def main(argv=None) -> None:
@@ -150,11 +56,6 @@ def main(argv=None) -> None:
 
     from compass.pricing.step import serve_record
 
-    def timed(seconds, units):
-        launch, heads = attention(config), config["num_attention_heads"]
-        took = seconds({at: launch(at) for at in LAUNCHES})
-        return took, attention_costs(took, heads, tuple(units.values()))
-
     key = {
         "engine": "vllm",
         "image": args.image,
@@ -166,7 +67,7 @@ def main(argv=None) -> None:
         "tensor_parallel_size": 1,
     }
     serve_record.time_operators(
-        args, config, key, timed, rocm_unquantized_gemm_impl, DECODE_ROWS
+        args, config, key, rocm_unquantized_gemm_impl, DECODE_ROWS
     )
 
 

@@ -10,7 +10,13 @@ import sys
 from math import inf
 
 from compass import engines
-from compass.cost.work import ACT, ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
+from compass.cost.work import (
+    ACT,
+    ELEMENT_BYTES,
+    TRITON_PREFIX_TOKENS,
+    UNCLASSIFIED,
+    Module,
+)
 
 LAYERS = "sglang.srt.layers."
 TYPES = engines.LayerTypes(
@@ -63,6 +69,7 @@ FP8 = "sglang.srt.layers.quantization.fp8.Fp8LinearMethod"
 SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
 MODELS = "sglang.srt.models."
 QWEN3 = MODELS + "qwen3.Qwen3Attention"
+OLMO2 = MODELS + "olmo2.Olmo2Attention"
 MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
 # A Qwen3's kernels under `--rl-on-policy-target` by a module's last names, the last match
 # counting: one an operator, a cast to bf16 of its output with it. A plain rotation of Q or
@@ -75,6 +82,8 @@ ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q
 def _norm_copies(layer, q, k) -> list:
     """The reshapes of a joined projection's Q and K to one head a row, ahead of their
     norms: views where a rank has one head, or a projection for each."""
+    if getattr(layer, "qk_norm", True) is None:  # Muse Glimmer's, off by its config
+        return []
     size = layer.attn.head_dim
     return [("copy", w, w) for w in (q, k) if w > size and hasattr(layer, "qkv_proj")]
 
@@ -101,6 +110,8 @@ NORMED = (
 )
 AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3")} | {
     MODELS + "minicpm3.MiniCPM3AttentionMLA": _latent_copies,
+    # Its native norms, each over every head, make their slice of a projection contiguous.
+    OLMO2: lambda layer, q, k: [("copy", q, q), ("copy", k, k)],
     # The casts of Q and K to fp32, in which it rotates them, and back.
     MINICPM: lambda layer, q, k: [
         ("launch", *d) for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
@@ -255,6 +266,8 @@ def walk(
             rope = getattr(layer, "rotary_emb", False)
             if engines._is(layer, QWEN3) and getattr(rope, "_force_native", 0):
                 native = NATIVE | ({"rotary_emb": 19} if _is_mrope(rope) else {})
+            if engines._is(layer, OLMO2):  # with no option set
+                native = {n: NATIVE[n] for n in ("q_norm", "k_norm")}
         if m.kind == "rotary" or (m.kind == "attention" and rope is None):
             at = m.name.rpartition(".")[0]
             # The kernel that norms Q and K too: a prefill's is off by the option or
@@ -266,10 +279,13 @@ def walk(
             around = next((f for c, f in AROUND.items() if engines._is(layer, c)), None)
             if around and (off or not m.write[0]):
                 heads = layer.attn.tp_q_head_num, layer.attn.tp_k_head_num
+                # Inductor fuses a copy into the native norm that reads it, but OLMo2's
+                # past one rank go to a gather.
+                fuses = native and (not engines._is(layer, OLMO2) or layer.tp_size == 1)
                 for kind, *dims in around(
                     layer, *(n * layer.attn.head_dim for n in heads)
                 ):
-                    eager = kind == "launch" or bool(native)
+                    eager = kind == "launch" or bool(fuses)
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
             if engines._is(layer, MINICPM):
@@ -329,5 +345,6 @@ def walk(
             m = dataclasses.replace(m, quantized=quantized)
         if not m.name.endswith("attn_mha"):
             found.append(m)
-    ran = {m.name: n for e, n in native.items() for m in found if m.name.endswith(e)}
+    known = [m for m in found if m.kind != UNCLASSIFIED]
+    ran = {m.name: n for e, n in native.items() for m in known if m.name.endswith(e)}
     return [dataclasses.replace(m, kernels=ran.get(m.name, m.kernels)) for m in found]

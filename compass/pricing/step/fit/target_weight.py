@@ -143,6 +143,7 @@ def record_descriptors(
                 moe_routed_rows=s.get("moe_rows"),
                 moe_tokens=s.get("moe_tokens"),
                 produces_output=s.get("produces_output"),
+                micro_batch_tokens=tuple(map(tuple, s.get("tbo_tokens") or ())) or None,
                 dp_rank=s.get("dp_rank") if dp else None,
                 group_dummies=dummies.get(s["step"], 0) if dp else 0,
                 group_max_tokens=peaks.get(s["step"]) if dp else None,
