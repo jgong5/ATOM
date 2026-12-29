@@ -336,8 +336,9 @@ class Module:
     not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
     writes at most), `launch` (as `hc_mix`, or none: its floor alone, or V4.1's
-    index lists: compression ratio, top k, window, bytes an entry), `replay_launch` (as
-    `launch`, on a prefill that replays its decoder), `pick_rows` (as `hc_mix`, only
+    index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
+    decode), `replay_launch` (as `launch`, on a prefill that replays its decoder),
+    `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -349,7 +350,8 @@ class Module:
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
-    every row; `draft` a drafter's block width, `CONTEXT` for a drafter's
+    every row, and `unpadded` that a data-parallel dummy's, all padding, skip it;
+    `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
     cached tokens past which it gathers only those, 0 for none, as an
@@ -422,6 +424,7 @@ class Module:
     wire: tuple[str, str] = (ACT, ACT)
     index: str = "fp8"
     replay: int = 0
+    unpadded: bool = False
     draft: int = 0
     kv: str = "fp8"
     chunk: int = 0
@@ -546,7 +549,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     split = view.micro_batch_tokens is not None
     if m.kind == "replay_launch" and (view.decode or split):
         return None  # steps ATOM replays no decoder on
-    if m.kind == "launch" and len(d) == 4:
+    if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
     if m.kind in ("launch", "pick_rows", "replay_launch"):
         return Work({}, tokens * sum(d) * act)
@@ -1222,21 +1225,35 @@ def _sparse_reads(rows, window: int, ratio: int, top: int | None = None):
     return keys, read, span(ratio=ratio), int(entries.sum())
 
 
+def _alone(rows) -> list[RequestShape]:
+    """`rows` with nothing cached before them."""
+    return [RequestShape(r.query_tokens, r.query_tokens, r.decode) for r in rows]
+
+
+def _windowed(m: Module, rows):
+    """`rows` as the window of `m` sees them: a replayed tail's attend one another."""
+    return _alone(rows) if m.replay and not any(r.decode for r in rows) else rows
+
+
 def _index_lists(m: Module, view: BatchView) -> Work | None:
-    """V4.1's index lists for a group of layers: a prefill row's compressed entries and
-    its window's cached rows, at the group's bytes an entry, and the window's new
-    rows, four bytes each. A dummy, which attends nothing, builds none.
-    shortcut: a decode costs its launch's floor alone, at most 0.5 us short on MI355X at
-    384 rows; count its entries too where wider ones are priced."""
+    """V4.1's index lists for a group of layers: the compressed entries its rows
+    selected, their ids read at four bytes each, and the lists written. A prefill writes
+    those entries and its windows' cached rows at the group's bytes an entry, and the
+    windows' new rows at four. A decode writes one list of both at eight bytes, or two
+    at four, the windows' once a step, in the launches that build the step's pointers.
+    A dummy, which attends nothing, builds none."""
     if view.dp_dummy:
         return None
-    if not view.prefill:
-        return Work()
-    ratio, top, window, size = m.dims
-    new = [RequestShape(r.query_tokens, r.query_tokens, False) for r in view.requests]
+    ratio, top, window, size, step = m.dims
+    rows = _windowed(m, view.requests)
     picked = _sparse_reads(view.requests, 0, ratio, top)[0]
-    held, own = (_sparse_reads(rows, window, 0)[0] for rows in (view.requests, new))
-    return Work({}, size * (picked + held - own) + 4 * own)
+    near = _sparse_reads(rows, window, 0)[0]
+    if view.prefill:
+        own = _sparse_reads(_alone(rows), window, 0)[0]
+        return Work({}, 4 * picked + size * (picked + near - own) + 4 * own)
+    if step == 4 and m.kernels == 1:
+        near = 0
+    return Work({}, 4 * picked + step * (picked + near))
 
 
 def _sparse_products(rows, heads, dim, q, kv, window, ratio, top=None) -> Work:
@@ -1289,7 +1306,8 @@ def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
     """V4's attention (`_sparse_products`) at Q's format `act` and the KV's
     `fmt`, at most the top `k` compressed entries where it has a top k, which
     an indexer scores where it has one, every compressed entry, or at most its
-    `cap`, at `index`. Q is read at `act`, O written in bf16.
+    `cap`, at `index`. Q is read at `act`, O written in bf16. A replayed tail's window
+    is its own rows (`_windowed`), its compressed entries its request's whole context's.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1298,7 +1316,9 @@ def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
     reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
     cap = m.dims[7] if len(m.dims) > 7 else None
-    work = _sparse_products(rows, heads, dim, m.act, m.fmt, window, ratio, top or None)
+    near = _windowed(m, rows)
+    work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
+    work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
         work += _index_scores(rows, ratio, index_heads, index_dim, m.index, cap)
     q = sum_tokens(rows) * heads * dim

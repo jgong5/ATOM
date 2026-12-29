@@ -479,6 +479,9 @@ V41_RUNTIME = V41 + "runtime.DeepseekV41RuntimeModel"
 NORMED_IN_LOGITS = (V4 + "DeepseekV4Model", V41_RUNTIME)
 #: What V4.1's last layer runs before it drops to its asked rows (`QueryRows.take`).
 WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write")
+#: What V4.1's attention skips on a step of no request, its indexer's projections too.
+UNPADDED = (".attn", ".index_lists", ".window_write")
+UNPADDED += (".indexer.wq_b", ".indexer.weights_proj")
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
@@ -664,9 +667,13 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             if rows and p.kind == "rotary" and layer == replay[1]:
                 # Its queries, not its KV's rows, rotate in a launch of their own.
                 write = (p.write[0], p.write[1] - p.write[0])
-                p = dataclasses.replace(p, write=write, launches=(0, 1, 1))
+                p = dataclasses.replace(
+                    p, write=write, launches=(0, 1, 1), unpadded=True
+                )
             most = ring if p.draft == CONTEXT else 0
-            found.append(dataclasses.replace(p, replay=rows, most=most))
+            skips = p.unpadded or bool(rows) and p.name.endswith(UNPADDED)
+            p = dataclasses.replace(p, replay=rows, most=most, unpadded=skips)
+            found.append(p)
         if then is DESCEND:
             children = list(module.named_children())
             mtp = getattr(drafted, "model", None)
@@ -1328,8 +1335,8 @@ def _replay_launches(tree) -> list[Module]:
     the last row, those of the last layer's Q in fp8 and of its residual, then of its
     position and its index pointers, a few words each; the window's and the last
     row's own index pointers and the latter's lists, a few KiB; and the last row
-    written into the output. A data-parallel dummy beside a rank that finishes one
-    replays a tail of padding, which is left out of this lower bound."""
+    written into the output. The tail of padding a data-parallel dummy replays gathers
+    its rows, and neither builds pointers nor writes a row out."""
     config, (start, _, window) = tree.config, _replay(tree)
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
@@ -1346,7 +1353,13 @@ def _replay_launches(tree) -> list[Module]:
     }
     kind = "replay_launch"
     return [Module("replay.zeros", kind, (0, width))] + [
-        Module(f"replay.{name}", kind, (n, n), replay=rows)
+        Module(
+            f"replay.{name}",
+            kind,
+            (n, n),
+            replay=rows,
+            unpadded=name not in ("tail", "query", "residual", "positions"),
+        )
         for name, (n, rows) in gathers.items()
     ]
 
@@ -2053,7 +2066,9 @@ def _csa2(module, name):
     bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
     the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
     out of this lower bound. The first layer of an index group builds the group's
-    lists: one a layer in a bf16 pool, one in all beside an fp8 window. Over an fp8
+    lists: one a layer in a bf16 pool, one in all beside an fp8 window. The norms
+    that rotate too, and the rotation over an fp8 or fp4 pool, return at once on a
+    step of no request (`unpadded`). Over an fp8
     pool the attention's Q is MXFP8
     (`cache.query_fp8`), at fp4 too where ATOM runs A8W4, else bf16; a draft's Q
     and KV are at `draft_kv_dtype`. None under a KV cache of another
@@ -2066,7 +2081,6 @@ def _csa2(module, name):
         return None
     hf, spec, ix = config.hf_config, module.spec, module.indexer
     q, kv = (n.weight.shape[0] for n in (module.q_norm, module.kv_norm))
-    found = [Module(f"{name}.qk_norm", "norm", (q + kv, q))]
     dims = (module.heads, module.head_dim, hf.sliding_window)
     drafts = _is(module, DRAFT_ATTENTION)
     window = "bf16" if pool == "bf16" else "fp8"
@@ -2076,26 +2090,29 @@ def _csa2(module, name):
         query = NS(device=torch.device("cuda"), shape=torch.Size((1, *dims[:2])))
         a8w4 = module._use_a8w4_attention(query, NS(packed=pool == "fp4"))
         act, kept = "fp8" if pool == "fp8" or a8w4 else "bf16", window
+    fused = not drafts and pool == "fp8" and module.fused_attn
+    found = [Module(f"{name}.qk_norm", "norm", (q + kv, q), unpadded=fused)]
     # Q's bytes a token, read and written; the KV row is the pass's elements.
     wide = module.heads * (3 * dims[1] if act == "fp8" else 4 * hf.qk_rope_head_dim)
-    if drafts or pool != "fp8" or not module.fused_attn:
+    if not fused:
         row = (module.head_dim,) * (1 if kept == "bf16" else 2)
         # A bf16 Q's prefill attends a bf16 KV row beside the fp8 one it stores.
         both = wide + (2 * dims[1] if act == "bf16" and kept == "fp8" else 0)
-        found.append(Module(f"{name}.rotary_emb", "rotary", row, write=(wide, both)))
+        rotary = Module(f"{name}.rotary_emb", "rotary", row, write=(wide, both))
+        found.append(dataclasses.replace(rotary, unpadded=pool != "bf16"))
         rope, fp8 = hf.qk_rope_head_dim, not module.wo_a.runs_bf16
         found.append(_unrotated(name, *dims[:2], rope, fp8))
     if drafts:
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
-    if spec.index_group_size == 1 or spec.layer_id == spec.index_group_start:
+    if spec.layer_id == spec.index_group_start:
         # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
-        size = 4 * spec.index_group_size if window == "bf16" else 4
-        size *= 1 + (pool == "fp4" and act == "bf16")
+        step = 8 if pool == "fp4" and act == "bf16" else 4
+        size = step * (spec.index_group_size if window == "bf16" else 1)
         # The step's pointers are a launch of their own, before the first lists.
         n = 1 + (spec.layer_id == 0)
-        lists = (*dims[3:], dims[2], size)
+        lists = (*dims[3:], dims[2], size, step)
         found.append(Module(f"{name}.index_lists", "launch", lists, kernels=n))
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:

@@ -62,13 +62,15 @@ every row and all-reduces the output over the group
 
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
-only each other as their window; on none when the step samples nothing. A view
+only each other as their window and the compressed entries of its whole
+context; on none when the step samples nothing. A view
 does not say which rows finish, so one is counted, the least of every row's:
 a lower bound. Under data-parallel attention a rank replays so too
 (`bounded_replay.decoder_stages`), its MoE gathering those rows, the least a
-gather carries; one that finishes no prompt runs the decoder on a tail of
-padding only beside a peer that does, counted as none. A step with decode
-rows or a split replays nothing.
+gather carries. A dummy beside a peer that finishes one
+(`BatchView.group_tail`) runs them on a tail of padding, as many rows,
+which routes to no expert, but for those that skip padding
+(`Module.unpadded`). A step with decode rows or a split replays nothing.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
@@ -307,7 +309,8 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     if local == experts:
         gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
-    own = sum_tokens(view.requests)
+    padding = m.replay and view.dp_dummy and view.prefill
+    own = 0 if padding else sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
     dispatch = all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])
     return dispatch, work, all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])
@@ -504,7 +507,7 @@ class StepRooflineBackend(CostBackend):
         units: dict = {}
         notes = stated.setdefault("tbo", [])
         for m in self.layered:
-            shape = dataclasses.replace(m, name="", layer=-1)
+            shape = dataclasses.replace(m, name="", layer=-1, replay=0)
             segments = layers.setdefault(m.layer, [[0.0, 0.0] for _ in range(4)])
             for k, half in enumerate(views):
                 if (shape, k) not in units:
@@ -648,15 +651,20 @@ class StepRooflineBackend(CostBackend):
             return BatchView(block, graph_rows=graph), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
-        # A data-parallel dummy forward finishes no prompt, though its view
-        # produces output.
-        rows = () if view.dp_dummy else _finishing(view)
+        if view.dp_dummy:
+            if m.unpadded or m.draft or not view.group_tail:
+                return None
+            # Its peer's tail holds one real row at least.
+            moe = view.moe_routed_rows is not None
+            gather = {"moe_routed_rows": m.replay, "moe_tokens": 1} if moe else {}
+            return BatchView(view.requests, dp_dummy=True, **gather), m.replay
+        rows = _finishing(view)
         if not rows:
             return None
         tail = min(rows[0].query_tokens, m.replay)
         # A data-parallel group's MoE gathers at least this rank's tail rows.
         gathered = tail if view.moe_routed_rows is not None else None
-        shape = (RequestShape(tail, tail, False),)
+        shape = (RequestShape(tail, rows[0].context_tokens, False),)
         return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
 
     def _serial(self, m: Module, view: BatchView, drafting: bool):
