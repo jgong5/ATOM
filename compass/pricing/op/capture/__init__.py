@@ -48,8 +48,9 @@ step was traced, less FlyDSL's cache, with its own digest (`files_of`). A
 lookup reads a graph while each of its files reads here as it did then
 (`lookup`), so an edit to a file no trace ran, or to other Compass code,
 misses no graph, and a trace whose files read otherwise publishes its graph
-beside the old one. The digest holds, and a lookup compares, each property a
-declared device states too (`driverless.properties`); a card's graph states none.
+beside the old one. The digest holds each property a declared device states too
+(`driverless.properties`), which a lookup compares, or a card's (`_device`),
+which only a reader on a card compares, with its own.
 A prefill shape is published twice, as a middle chunk, which samples nothing,
 and as a final one. ATOM's engine arguments after `--`
 configure the engine as they would a server's; `--arch` names the declared
@@ -92,8 +93,9 @@ ROOTS = {
 }
 #: The kind of the ATOM-source reading of an `op_graph` keyed by its files.
 FILES = "files"
-#: Beside its files, the properties a trace declared in place of a card.
-DEVICE = "device"
+#: Beside its files, the properties a trace declared in place of a card, or
+#: those of the card it read.
+DEVICE, CARD = "device", "card"
 
 
 class Source(NamedTuple):
@@ -371,6 +373,15 @@ def files_of(reads, source: Source) -> dict:
     return {root: dict(sorted(held[root].items())) for root in sorted(held)}
 
 
+def _device(declared: dict) -> dict:
+    """The device a trace `declared`, as its graph's digest holds it: its
+    datasheet's properties, or its card's with the stepping, less the index:
+    another card that reads the same picks the same kernels."""
+    if card := declared.get(CARD):
+        return {CARD: card["props"] | {"revision": card["revision"]}}
+    return {DEVICE: declared[DEVICE]} if declared.get(DEVICE) else {}
+
+
 @functools.cache
 def _roots() -> dict:
     """Each of `ROOTS`, its directory resolved, located without importing it."""
@@ -426,23 +437,47 @@ def lookup(store, structure: str, shape: str, source: Source):
     return lookup_by_files(store, structure, shape, source)
 
 
-def lookup_by_files(store, structure: str, shape: str, source: Source):
+def lookup_by_files(store, structure: str, shape: str, source: Source, card=None):
     """The key of an `op_graph` `store` holds at `structure` and `shape`,
     traced under this process's torch, whose files each read here as they did
-    then (`changed`); None for none. One that declared its device, the one a run
-    prices, answers before a card's."""
+    then, and whose card reads as this process's `card` where it has one
+    (`changed`); None for none. One that declared its device, the one a run
+    prices, answers before a card's; with none, graphs of cards that read
+    otherwise refuse, for nothing here says which card is meant."""
+    from compass.cost.artifacts import ArtifactRefusal, Rule
+
     torch = traced_under(source)["torch"].value
     keyed = _keyed_by_files(store).get((structure, shape, torch), ())
-    found = [key for key in keyed if not changed(store, key, source)]
-    return min(found, key=lambda k: _here(str(store.root), k, source)[2], default=None)
+    found = [key for key in keyed if not changed(store, key, source, card)]
+    found.sort(key=lambda key: key.token())
+    cards = [_here(str(store.root), key, source, card)[2] for key in found]
+    if None in cards:
+        return found[cards.index(None)]
+    for key, other in zip(found, cards):
+        if other != cards[0]:
+            differ = [
+                f"{p} ({cards[0].get(p)!r} and {other.get(p)!r})"
+                for p in sorted(cards[0] | other)
+                if cards[0].get(p) != other.get(p)
+            ]
+            raise ArtifactRefusal(
+                Rule.INVALIDATED,
+                f"the op_graphs {found[0].token()} and {key.token()} both answer "
+                f"{shape} on {structure.split()[1]}, traced on cards that differ "
+                f"in {', '.join(differ)}",
+                "compass trace ops --arch captures the one of the declared "
+                "device, which answers before a card's",
+            )
+    return found[0] if found else None
 
 
-def changed(store, key, source: Source) -> tuple[str, ...]:
+def changed(store, key, source: Source, card=None) -> tuple[str, ...]:
     """Each file the `op_graph` at `key` in `store` states whose reading here
     (`file_reading`) is not its trace's, as ``<root>/<path>``, and each of
     `ROOTS` it states no file of; and each property it declared that reads
-    otherwise here, as ``device/<name>``."""
-    return _here(str(store.root), key, source)[1]
+    otherwise here, as ``device/<name>``, or on this process's `card`, a
+    function that reads it, as ``card/<name>``."""
+    return _here(str(store.root), key, source, card)[1]
 
 
 def source_of(store, key, source: Source):
@@ -455,10 +490,11 @@ def source_of(store, key, source: Source):
 
 
 @functools.cache
-def _here(root: str, key, source: Source):
+def _here(root: str, key, source: Source, card=None):
     """The reading of the files the `op_graph` at `key` in the store at `root`
     states, as they read here (`files_reading`), each that reads otherwise than
-    in its trace (`changed`), and whether it states no device; read once a process."""
+    in its trace (`changed`), and its card's properties, None for one that
+    declared its device; read once a process."""
     from compass.cost.artifacts import ArtifactStore, Topology
 
     entry = ArtifactStore(root).read(key)
@@ -469,14 +505,18 @@ def _here(root: str, key, source: Source):
         r: {p: file_reading(r, p, source) for p in held} for r, held in files.items()
     }
     declared = json.loads(entry.read_member("declared", rank, "json"))
-    if stated := declared.get(DEVICE):
-        device = source.device(declared["arch"])
-        files[DEVICE], here[DEVICE] = stated, {p: device.get(p) for p in stated}
+    for name, stated in _device(declared).items():
+        now = stated
+        if name == DEVICE:
+            now = source.device(declared["arch"])
+        elif card:
+            now = _device({CARD: card()})[CARD]
+        files[name], here[name] = stated, {p: now.get(p) for p in stated}
     moved = [r for r, held in files.items() if not held]
     moved += [
         f"{r}/{p}" for r, held in files.items() for p in held if here[r][p] != held[p]
     ]
-    return files_reading(here), tuple(moved), DEVICE not in files
+    return files_reading(here), tuple(moved), files.get(CARD)
 
 
 #: Per `op_graph` folder, its modification time when last listed, the entries
@@ -527,8 +567,8 @@ def _files_key(place: pathlib.Path):
 def publish(store, graph, model, declared, tp, atom_args, command, source: Source):
     """Publish `graph` of `model` at TP `tp`, traced under the engine `source`,
     as one `op_graph` in `store`, at its `graph_key`: keyed by the files
-    `declared` states its trace ran and read (`files_of`) when it states them,
-    which it holds as its ``files`` member."""
+    `declared` states its trace ran and read (`files_of`) and its device's
+    properties when it states them, the files as its ``files`` member."""
     from compass.cost import artifacts as a
     from compass.cost.artifacts.keys import NO_PTL
     from compass.cost.artifacts.provenance import host_cpu
@@ -537,7 +577,7 @@ def publish(store, graph, model, declared, tp, atom_args, command, source: Sourc
 
     applicability = graph.applicability
     files = declared.get("files")
-    read = files and files | {k: v for k, v in declared.items() if k == DEVICE}
+    read = files and files | _device(declared)
     key = graph_key(applicability.structure, applicability.shape, source, read)
     under = traced_under(source)
     if files is not None:

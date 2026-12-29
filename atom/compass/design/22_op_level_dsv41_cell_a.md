@@ -421,8 +421,9 @@ same plans, which measures only the points S[k+1] lacks (GPU), and fits S[k+1]'s
 list (CPU). Its run files, re-pricing and `validate` read S[k+1]; S[k] stays as round k's
 grades read it. The copy may hard-link, since a published entry is never written again.
 
-- Basis. code: a port of the capture moves the op graph's key alone, and any other
-  Compass-only port moves no artifact key.
+- Basis. code: a port of the capture moves the op graph's key alone, as does an edit to a
+  datasheet property a trace declares (`07` D41), and any other Compass-only port moves no
+  artifact key.
   `compass/pricing/op/capture/__init__.py: graph_key` keys an op graph by the files its
   trace ran under the roots `ROOTS` holds: `atom`, `aiter`,
   `compass/engines/atom/capture` and `compass/pricing/op/capture`;

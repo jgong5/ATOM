@@ -16,7 +16,9 @@ an edit to one misses, as does a graph that states none.
 A graph of a declared device also answers while each property its capture
 declared reads as it did: an edit to the datasheet's compute units misses,
 one to its bandwidth does not, and neither misses a graph traced on a card,
-which answers only where no graph of the declared device does.
+which answers only where no graph of the declared device does. Two cards of one
+arch publish a graph each: `measure ops` on either reads its own, and a run,
+which is on neither, refuses.
 
 No device: but for the real capture and the edits to Compass, the one root is a
 package this test writes, and a run's lazy traces take a stand-in tracer, in a
@@ -44,6 +46,7 @@ from compass.cost.artifacts import (
     ArtifactStore,
     Kind,
     Reading,
+    Rule,
     Topology,
 )
 from compass.cost.spec import layers
@@ -120,7 +123,13 @@ def datasheet(tmp_path, monkeypatch, root):
     return state
 
 
-def tracer(config, leaf, package, card=False):  # noqa: F811
+def a_card(units, index=0):
+    """Card `index` of `ARCH` as `driverless.card` reads one of `units` CUs."""
+    props = vars(driverless._props(ARCH)) | {"multi_processor_count": units}
+    return {"index": index, "arch": ARCH, "revision": 0, "props": props}
+
+
+def tracer(config, leaf, package, card=None):  # noqa: F811
     """A stand-in for `forward.Tracer` that runs as a capture of `config` on
     `ARCH`: it imports `watched.ran`, reads `table.json` and writes a file
     beside it, then gives each decode shape as one graph of the one leaf named
@@ -137,13 +146,13 @@ def tracer(config, leaf, package, card=False):  # noqa: F811
         graph = Graph(Traced(at, str(shapes[0])), Op(leaf, "opaque_leaf", (), ()))
         declared = {"arch": ARCH, "files": capture.files_of(reads, traced_source())}
         held = driverless.properties(ARCH)
-        declared |= {"card": {"index": 0}} if card else {"device": held}
+        declared |= {"card": card} if card else {"device": held}
         return [(graph, model, declared)]
 
     return SimpleNamespace(trace=trace)
 
 
-def published(store, config, package, leaf="aiter.held", card=False):  # noqa: F811
+def published(store, config, package, leaf="aiter.held", card=None):  # noqa: F811
     """The key `trace ops` publishes the stand-in's decode B=2 graph at, and
     the files it states."""
     stand_in = tracer(config, leaf, package, card)
@@ -258,27 +267,67 @@ def test_a_graph_traced_on_a_card_answers_whatever_the_datasheet_states(
     tmp_path, config, root, datasheet  # noqa: F811
 ):
     store = ArtifactStore(tmp_path / "store")
-    held, _ = published(store, config, root, card=True)
+    held, _ = published(store, config, root, card=a_card(80))
     datasheet("compute_units", 40)
 
     at = held.values["structure"]
     assert capture.lookup(store, at, "decode B=2", traced_source()) == held
 
 
-@pytest.mark.parametrize("backwards", [False, True])
-def test_a_graph_of_the_declared_device_answers_before_a_cards(
-    monkeypatch, tmp_path, config, root, backwards  # noqa: F811
-):
-    """Whichever of the two the store lists first."""
-    store = ArtifactStore(tmp_path / "store")
-    published(store, config, root, "aiter.card", card=True)
-    held, _ = published(store, config, root)
-    real = os.listdir
-    listed = functools.partial(sorted, reverse=backwards)
+@pytest.fixture(params=[False, True], ids=["forwards", "backwards"])
+def listing(request, monkeypatch):
+    """The store's entries, listed in one order and in the other."""
+    real, listed = os.listdir, functools.partial(sorted, reverse=request.param)
     monkeypatch.setattr(os, "listdir", lambda at: listed(real(at)))
+
+
+def test_a_graph_of_the_declared_device_answers_before_a_cards(
+    tmp_path, config, root, listing  # noqa: F811
+):
+    """Two cards' among them, whichever of the three the store lists first."""
+    store = ArtifactStore(tmp_path / "store")
+    for units in (80, 304):
+        published(store, config, root, f"aiter.cu{units}", a_card(units))
+    held, _ = published(store, config, root)
 
     at = held.values["structure"]
     assert capture.lookup(store, at, "decode B=2", traced_source()) == held
+
+
+def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_the_two(
+    monkeypatch, tmp_path, config, root, listing  # noqa: F811
+):
+    store = ArtifactStore(tmp_path / "store")
+    keys = {
+        units: published(store, config, root, f"aiter.cu{units}", a_card(units))[0]
+        for units in (80, 304)
+    }
+    # A card that reads the same at another index is one card to the key.
+    with pytest.raises(ArtifactRefusal, match="immutable"):
+        published(store, config, root, "aiter.cu80", a_card(80, index=3))
+
+    monkeypatch.setattr(forward, "device_arch", lambda: ARCH)
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "3,4")
+
+    def bench(units):
+        monkeypatch.setattr(driverless, "card", {3: a_card(units, 3)}.get)
+        ops._card.cache_clear()
+        forget()
+        return ops.graph(store, config, decode(2))["region"]["op"]
+
+    assert [bench(units) for units in keys] == ["aiter.cu80", "aiter.cu304"]
+    with pytest.raises(ArtifactRefusal, match="card/multi_processor_count") as other:
+        bench(64)
+    assert other.value.rule is Rule.RESOLUTION  # which `--plan` traces past
+
+    for read in (
+        lambda: compass_run._op_graphs(str(store.root), config, ARCH)("decode", 2, 2),
+        lambda: ops.graph(store, config, decode(2), ARCH),
+    ):
+        with pytest.raises(ArtifactRefusal, match="multi_processor_count") as run:
+            read()
+        assert all(key.token() in str(run.value) for key in keys.values())
+        assert run.value.rule is Rule.INVALIDATED  # which no trace answers
 
 
 def with_roots(monkeypatch, *names):

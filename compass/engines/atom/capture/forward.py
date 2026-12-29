@@ -379,20 +379,21 @@ def _engine(text: str):
     return isinstance(engine, dict) and (head, engine, text[end:])
 
 
-def missed(store, key) -> str:
+def missed(store, key, card=None) -> str:
     """For an `op_graph` `key` `store` holds no entry at, each field in which
     a graph it holds at the key's shape and otherwise the key's structure
     differs, as text: the ATOM source or torch it was traced under, or each
-    file or property of one keyed by its files that reads otherwise (`changed`), then
-    each engine field (`step_grid.differ`); "" when it holds none."""
+    file or property of one keyed by its files that reads otherwise, a card's on
+    this process's `card` (`changed`), then each engine field
+    (`step_grid.differ`); "" when it holds none."""
     from compass.cost.artifacts import Key
     from compass.cost.artifacts.store import ENTRY_FILE
     from compass.engines.atom.run import traced_source
     from compass.engines.atom.run.step_grid import differ
-    from compass.pricing.op.capture import DEVICE, FILES, changed
+    from compass.pricing.op.capture import CARD, DEVICE, FILES, changed
 
     head, here, tail = _engine(key.values["structure"])
-    named = []
+    named, device = [], (DEVICE + "/", CARD + "/")
     for path in sorted((store.root / key.kind.value).glob(f"[!.]*/{ENTRY_FILE}")):
         there = json.loads(path.read_bytes())["key"]
         if there.get("shape") == key.values["shape"]:
@@ -407,10 +408,10 @@ def missed(store, key) -> str:
                     and not (files and name == "source_root")
                 ]
                 moved = files and changed(
-                    store, Key.of(key.kind, **there), traced_source()
+                    store, Key.of(key.kind, **there), traced_source(), card
                 )
                 for what, own in (("files", False), ("device properties", True)):
-                    held = [m for m in moved or () if m.startswith(DEVICE + "/") is own]
+                    held = [m for m in moved or () if m.startswith(device) is own]
                     if held:
                         more = f" and {len(held) - 5} more" * (len(held) > 5)
                         fields.append(f"{what} {', '.join(held[:5])}{more}")
