@@ -1044,11 +1044,11 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     """A DSA indexer (`sparse_attn_indexer`) over the step's rows, at `fmt`, its
     index cache sharded over a decode context-parallel group of `ranks`.
 
-    Each row's query is read in bf16 and written at `fmt`, every head; each
-    new token's key read in bf16 and written to the cache at `fmt` by the rank
-    that owns it, by the fused RoPE writer or, for a NoPE indexer's
-    (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the key on
-    the way. A decode row scores every key before it, one product of the
+    Each row's query is read in bf16, every head, its copy at `fmt` staying
+    inside; each new token's key read in bf16 and written to the cache at
+    `fmt` by the rank that owns it, by the fused RoPE writer or, for a NoPE
+    indexer's (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the
+    key on the way. A decode row scores every key before it, one product of the
     head dim a head at `fmt`, each request's keys read once: under DCP each
     rank its own share of them, then the group all-gathers each row's top-k
     scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
@@ -1070,17 +1070,16 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     heads, dim, top = m.dims
     dcp, key = m.ranks, dim * ELEMENT_BYTES[m.fmt]
     q = sum_tokens(view.requests)
-    query = heads * dim * ELEMENT_BYTES[m.fmt]
-    written = query + heads * dim * ELEMENT_BYTES[ACT]
-    work = Work({}, q * written + q / dcp * (dim * ELEMENT_BYTES[ACT] + key))
+    query = heads * dim * ELEMENT_BYTES[ACT]
+    work = Work({}, q * query + q / dcp * (dim * ELEMENT_BYTES[ACT] + key))
     if rows := view.decode:
         n = sum_tokens(rows)
-        moved = n * query + sum_context(rows) / dcp * key
+        moved = sum_context(rows) / dcp * key
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
         work += allgather(dcp, dcp * n * top * ELEMENT_BYTES["fp32"])
     if _sparse_prefill(rows := view.prefill, top):
         n, held, pairs = sum_tokens(rows), sum_context(rows), _pairs(rows) / dcp
-        moved = n / dcp * query + held * key + pairs * ELEMENT_BYTES["fp32"]
+        moved = held * key + pairs * ELEMENT_BYTES["fp32"]
         work += Work({m.fmt: 2 * heads * dim * pairs}, moved)
         if dcp > 1:
             work += Work({}, 2 * held / dcp * key) + allgather(dcp, held * key)
