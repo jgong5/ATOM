@@ -17,7 +17,7 @@ of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 (`arch_of`).
 
 `k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline, and
-`v41_kernels` DeepSeek-V4.1's, `m3_kernels` MiniMax-M3's, where `under_pool` serves it.
+`v41_kernels` DeepSeek-V4.1's, `m3_kernels` MiniMax-M3's, unless `under_pool` drops them.
 `mono_layers` names those GLM-5.2's and Qwen3.8's runs, one a layer.
 """
 
@@ -513,7 +513,7 @@ def m3_kernels(tree, found: list) -> list:
             kept = impl.local_blocks, sizes.LONG_FROM_BLOCKS
             own = (*m.dims[:7], heads.count, *kept)
         elif name == "input_layernorm" and m.layer == first and not split:
-            # `MonoDecodeRunner.run_dense` sums the layer before's output, then copies it.
+            # `MonoDecodeRunner.run_dense` sums the last dense output, then copies it.
             summed = replace(m, dims=m.dims[:1])
             apart = summed, replace(summed, ranks=1, fused=False)
             m = replace(m, again=m.dims, apart=apart)
