@@ -963,14 +963,11 @@ def drafter(config):
 def _own_all_gather():
     """Put back this process's own `ATOM_USE_CUSTOM_ALL_GATHER`, which
     `driverless.install` turns off for the build and ATOM's Mono plan reads."""
-    name = "ATOM_USE_CUSTOM_ALL_GATHER"
-    own = os.environ.get(name)
-    try:
+    from atom.process_env import scoped_env
+
+    own = os.environ.get("ATOM_USE_CUSTOM_ALL_GATHER")
+    with scoped_env(ATOM_USE_CUSTOM_ALL_GATHER=own):
         yield
-    finally:
-        os.environ.pop(name, None)
-        if own is not None:
-            os.environ[name] = own
 
 
 @_own_all_gather()
