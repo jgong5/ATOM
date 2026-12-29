@@ -175,7 +175,7 @@ def main():
                      and (prev.get("old_step_tables") or {}).get(p) == olds[p])
             k, why = own_cmp(runs, o, n, nt, known)
             print(f"POINT {names} " + {"SAME": f"SAME as {ot} (the new run {state}){f' ({why})' if why else ''}",
-                                       "VOID": f"DIFF {why}: VOID for the table, rerun on another tree",
+                                       "VOID": f"DIFF {why}: VOID (own: no row read; settle with rows mode after #6596, which names the first differing row)",
                                        "UNSETTLED": f"UNSETTLED: {why}; settle44.sh reads it with --rows"}[k])
             {"SAME": same, "VOID": void, "UNSETTLED": unsettled}[k].append(p)
             continue
@@ -209,7 +209,8 @@ def main():
         os.replace(tmp, out)
     print(f"SETTLED {n8['SAME']}/8 (identical to the old snapshot), UNSETTLED {n8['UNSETTLED']}, VOID {n8['VOID']}, "
           f"PENDING {n8['PENDING']}{'' if n8['SAME'] == 8 else ': not to be published until SETTLED 8/8'}"
-          f"{f' (written to {out})' if runs else ' (no --rows: nothing written)'}")
+          f"{f' (written to {out})' if runs else ' (no --rows: nothing written)'}"
+          f"{'; VOID here: own read no row, settle with rows mode after #6596' if own and n8['VOID'] else ''}")
 
 
 if __name__ == "__main__":

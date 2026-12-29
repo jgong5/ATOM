@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""test_rules.py: each pre-registered rule seen to fire, on stub runs (stdlib only; python3 -I test_rules.py).
+"""test_rules.py: each pre-registered rule seen to fire, on stub runs (stdlib only; python3 -B -I test_rules.py, in the
+git clone, never in an AAC VER directory or a run copy).
 
 post6597.py turns stub run directories (result.json, bst.json, causality.json, sched.json, the client's export and
 contend rows) into post.json; table.py reads them with reals.tsv and k2.tsv. Prints one line a check and "N/N pass".
@@ -14,6 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # rules.py, imported below: python3 -I leaves this directory off sys.path
+sys.dont_write_bytecode = True  # no __pycache__ beside the scripts (put.sh's copies are checked by MD5SUMS)
 SNAP = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
 ok, n = 0, 0
 
@@ -111,6 +113,7 @@ def run(
     out = subprocess.run(
         [
             sys.executable,
+            "-B",
             "-I",
             str(HERE / "post6597.py"),
             str(d),
@@ -194,7 +197,7 @@ with tempfile.TemporaryDirectory() as t:
     # the table: c128 real 24.3 min = 1458 s over 1200 s -> 1.22; c160 1566 s over 1800 s -> 0.87 (window 1417.8/1500)
     run(res, "HP_c160_time", "c160", 1800.0, 1500.0)
     tb = subprocess.run(
-        [sys.executable, "-I", str(HERE / "table.py"), str(res)],
+        [sys.executable, "-B", "-I", str(HERE / "table.py"), str(res)],
         capture_output=True,
         text=True,
         check=True,
@@ -215,6 +218,7 @@ with tempfile.TemporaryDirectory() as t:
     tp = subprocess.run(
         [
             sys.executable,
+            "-B",
             "-I",
             str(HERE / "table.py"),
             "--trace-plan",
@@ -252,7 +256,7 @@ with tempfile.TemporaryDirectory() as t:
     }
     (res / "HP_c160_trac" / "crit.json").write_text(json.dumps(crit))
     sh = subprocess.run(
-        [sys.executable, "-I", str(HERE / "table.py"), "--shares", str(res)],
+        [sys.executable, "-B", "-I", str(HERE / "table.py"), "--shares", str(res)],
         capture_output=True,
         text=True,
         check=True,
@@ -299,7 +303,7 @@ with tempfile.TemporaryDirectory() as t:
         ["git", "-C", str(HERE), "show", "2890659183:spike/sample.py"], capture_output=True, text=True, check=True).stdout)
     out = Path(t) / "r2" / "HP_c120_time" / "post_c160.json"
     sp = subprocess.run(
-        [sys.executable, "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
+        [sys.executable, "-B", "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
          str(Path(t) / "r2" / "HP_c120_time.contend.jsonl"), "kind=timed", "lane=A", "tree=hpsnp0", f"sha={SNAP}",
          "try=1", "store_before=0", "has_tokstore=0", "other_same_socket=1", f"segment={seg}", "point=c160",
          f"out={out}", f"tree_dir={tree}", "tag=HP_c160_time", "image=localhost/xingjche_6597:aiter_c2f06e016", "image_id=bc18206e899c"], capture_output=True, text=True, check=False)
@@ -310,7 +314,7 @@ with tempfile.TemporaryDirectory() as t:
     check(p["tag"] == "HP_c160_time" and p["segment_of"] == "HP_c120_time" and p["verdict"]["counted"], "posted as c160, counted")
     (Path(t) / "r3" / "HP_c160_time").mkdir(parents=True)
     (Path(t) / "r3" / "HP_c160_time" / "post.json").write_text(out.read_text())
-    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(Path(t) / "r3")], capture_output=True, text=True, check=True).stdout
+    tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(Path(t) / "r3")], capture_output=True, text=True, check=True).stdout
     row = next(ln for ln in tb.splitlines() if ln.startswith("| c160 "))
     check("| 1.04 |" in row and "first segment of HP_c120_time" in row and "snapshot" in row,
           "the table: c160 1566 s over 1500 s is 1.04, marked as c120's first segment, snapshot")
@@ -319,35 +323,35 @@ with tempfile.TemporaryDirectory() as t:
     run(mt, "HP_c128_time", "c128", 1200.0, 1100.0, sha=SNAP)
     run(mt, "HP_c128_time.old20261229T030000", "c128", 600.0, 600.0, sha=SNAP)
     run(Path(t) / "mt2", "HP_c128_time", "c128", 900.0, 900.0)
-    two = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=False)
+    two = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=False)
     check(two.returncode != 0 and "name one with --sha" in two.stderr, "runs of two trees without --sha: refused")
-    one = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), "--sha", SNAP, str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=True).stdout
+    one = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), "--sha", SNAP, str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=True).stdout
     row = next(ln for ln in one.splitlines() if ln.startswith("| c128 "))
     check("| 20.0 |" in row and "snapshot" in row, "--sha picks the snapshot's c128 (20.0 min), not the other tree's nor the .old result")
     # a speed-up run not shown identical to the snapshot (retime_cmp's RES/retime_cmp_<sfx>.json) is flagged and warned
     SPD = "7ac2c640b236bd03a0ce310c59c61f51f4c5c674"
     sp = Path(t) / "sp"
     run(sp, "HP_c128_spd1", "c128", 1200.0, 1100.0, sha=SPD)
-    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
     check("WARNING: speed-up runs not shown identical" in tb and "c128 none" in tb
           and "not shown identical to the snapshot (retime_cmp: none)" in next(ln for ln in tb.splitlines() if ln.startswith("| c128 ")),
           "a speed-up run without retime_cmp's verdict: flagged and warned")
     st = json.loads((sp / "HP_c128_spd1" / "post.json").read_text()).get("hashes", {}).get("step_table", [None])[0]
     (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "UNSETTLED"}, "step_tables": {"c128": st}}))
-    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
     check("c128 UNSETTLED" in tb, "an UNSETTLED one: warned")
     (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "SAME"}, "step_tables": {"c128": "other"}}))
-    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
     check("judged on another run" in tb, "SAME for another run of the point (a rerun since): warned")
     (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "SAME"}, "step_tables": {"c128": st}}))
-    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
     check("WARNING" not in tb and "snapshot+speed-ups" in tb, "a SAME one: no warning, labelled snapshot+speed-ups")
     # a traced run that is not causal supplies no shares
     bad = Path(t) / "bad"
     run(bad, "HP_c160_time", "c160", 1800.0, 1500.0)
     run(bad, "HP_c160_trac", "c160", 2400.0, 2000.0, kind="trace", causal=False)
     (bad / "HP_c160_trac" / "crit.json").write_text(json.dumps(crit))
-    sh2 = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), "--shares", str(bad)], capture_output=True, text=True, check=True).stdout
+    sh2 = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), "--shares", str(bad)], capture_output=True, text=True, check=True).stdout
     check("c160: below 1, no valid traced run" in sh2 and "| 25.0% " not in sh2, "a non-causal traced run supplies no shares")
     # the c160 segment's own-set outside load is read over its own window (03:01 to 03:21), not c120's
     series, busy, own = [], 0.0, 0.0
@@ -360,7 +364,7 @@ with tempfile.TemporaryDirectory() as t:
     (Path(t) / "r2" / "HP_c120_time" / "sample.json").write_text(json.dumps({"n_cpus": 16, "n_siblings": 16, "series": series}))
     out2 = Path(t) / "r2" / "HP_c120_time" / "post_c160b.json"
     subprocess.run(
-        [sys.executable, "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
+        [sys.executable, "-B", "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
          str(Path(t) / "r2" / "HP_c120_time.contend.jsonl"), "kind=timed", "sha=" + SNAP, "store_before=0",
          "has_tokstore=0", "other_same_socket=1", f"segment={seg}", "point=c160", f"out={out2}", f"tree_dir={tree}",
          "tag=HP_c160_time", "image_id=bc18206e899c"],
@@ -378,7 +382,7 @@ with tempfile.TemporaryDirectory() as t:
     pj = json.loads((rj / "HP_c128_time" / "post.json").read_text())
     pj["causality_ok"], pj["verdict"] = True, rules.verdict({**pj, "causality_ok": True})
     (rj / "HP_c128_time" / "post.v8.json").write_text(json.dumps(pj))
-    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(rj)], capture_output=True, text=True, check=True).stdout
+    tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(rj)], capture_output=True, text=True, check=True).stdout
     row = next(ln for ln in tb.splitlines() if ln.startswith("| c128 "))
     check("| 1.22 |" in row, "the table reads the re-judged post.v8.json in place of post.json")
     # node/retime_cmp.py on gpu-44: --rows refuses beside #6596's round driver (its gap between runs too), --own reads
@@ -413,7 +417,7 @@ with tempfile.TemporaryDirectory() as t:
 
     def rcmp(mode, ps, ctrs=""):
         env = {**os.environ, "PATH": f"{fb}:{os.environ['PATH']}", "FAKE_PS": ps, "FAKE_PODMAN": ctrs}
-        return subprocess.run([sys.executable, "-I", str(HERE / "node" / "retime_cmp.py"), str(rr), "spd1", mode, str(ru)],
+        return subprocess.run([sys.executable, "-B", "-I", str(HERE / "node" / "retime_cmp.py"), str(rr), "spd1", mode, str(ru)],
                               capture_output=True, text=True, check=False, env=env)
 
     x = rcmp("--rows", n6596)
@@ -424,7 +428,8 @@ with tempfile.TemporaryDirectory() as t:
     x = rcmp("--own", n6596, "xingjche_6596_run")
     js = json.loads((rr / "retime_cmp_spd1.json").read_text()) if (rr / "retime_cmp_spd1.json").exists() else {}
     check(x.returncode == 0 and js.get("points", {}).get("c1") == "SAME" and js["points"].get("c16") == "VOID"
-          and js["points"].get("c64") == "SAME" and js["points"].get("c120") == "PENDING" and "SETTLED 2/8" in x.stdout,
+          and js["points"].get("c64") == "SAME" and js["points"].get("c120") == "PENDING" and "SETTLED 2/8" in x.stdout
+          and "VOID (own: no row read; settle with rows mode after #6596" in x.stdout,
           "--own beside #6596: c1 SAME (law-store name alone; the old run's file gone), c16 VOID, c64 SAME unread (no table there), the rest PENDING")
     (ru / "HP_c001_spd1" / "sim" / "step_table.txt").unlink()  # a later turn: c1's table, settled SAME before, is not read
     x = rcmp("--own", "")

@@ -129,10 +129,14 @@ log "per point against the old snapshot, by the posts' hashes alone (no run file
 timeout 300 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX 2>&1 | while read -r l; do log "$l"; done
 s=$(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -oE 'settle: SETTLED .*' | tail -1)
 log "settled before the release (retime_cmp --own, the run files; RES/retime_cmp_$SFX.json): $([ -n "$s" ] && echo "${s#settle: }" || echo "none: see $TL")"
-# a point left UNSETTLED (a step table not readable there), or no settle, is settled from gpu-44's run files once its
-# timing has ended, #6596's too, by settle44.sh (a lease of its own; retime_cmp --rows refuses while either times);
-# a settle that did not run is run right after the re-time by settle44.sh own (--own under a fresh socket-0 lease)
-case $s in *"UNSETTLED 0,"*) ;; *) log "UNSETTLED points: now (beside #6596), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh own $SFX; once gpu-44's timing is over (#6596's too), the fallback: VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX" ;; esac
+# no settle before the release: settle44.sh own right after the re-time (--own under a fresh socket-0 lease, beside
+# #6596); a point it leaves UNSETTLED (a step table not readable) or VOID (no row read) goes to settle44.sh's rows mode
+# once gpu-44's timing has ended, #6596's too (retime_cmp --rows refuses while either times; it names the first row)
+case $s in
+  "") log "no settle before the release: now (beside #6596), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh own $SFX; for its UNSETTLED or VOID points, once gpu-44's timing is over (#6596's too): VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX" ;;
+  *"UNSETTLED 0, VOID 0,"*) ;;
+  *) log "UNSETTLED or VOID points (own: no row read): once gpu-44's timing is over (#6596's too), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX" ;;
+esac
 [ $rc != 9 ] || die "containers or lease $L left behind, see timed.log: by hand"
 exit 0
 }
