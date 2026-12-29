@@ -383,6 +383,11 @@ KV_CHUNKED = "kv_chunked"
 KV_SERVE = "kv_serve"
 #: The kv_transfer_config key a deployment names its index among them by.
 INSTANCE_KEY = "compass_instance"
+#: The interpreter's switch interval in an API server that hosts the clock
+#: authority: a thread serving the other LPs' requests waits for the lock at most
+#: this long, not CPython's 5 ms (jgong5/ATOM#5262); 0.5 ms takes DPA4 c128
+#: 2.4 s below 1 ms, and 0.25 ms no further (jgong5/ATOM#5151).
+AUTHORITY_SWITCH_INTERVAL_S = 0.0005
 #: The run-file key of each side's worker order in the router, a per-run outcome.
 WORKER_ORDER = "worker_order"
 #: ``1``: `deploy.sh run` lists each side the run file's `WORKER_ORDER` does not
@@ -2113,6 +2118,7 @@ def frontend(config):
     authority = None
     if not standalone:
         _authority = authority = _RecordingAuthority(run)
+        sys.setswitchinterval(AUTHORITY_SWITCH_INTERVAL_S)
         serve(_authority, run["clock_endpoint"])
         # Not a daemon: the API server's main thread may die of the early end
         # before this thread has written the summary.
