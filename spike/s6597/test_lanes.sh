@@ -23,4 +23,15 @@ case_ "SHARED=1 A_CPUS=0-15 A_SIBS=128-143 B_CPUS=32-47 B_SIBS=160-175 OURS=63,1
   "7 cards shared, socket 0" 0-79,96-127 128-207,224-255 timed 0
 case_ "REFUSE: a shared lease: our CPUs 32-47,160-175 on socket 0" "shared, our lane B's cores not granted" 0-31,48-127 128-159,176-255 timed 0
 case_ "REFUSE: the lease's cores 0-79,96-127 span both sockets" "7 cards without SOCK" 0-79,96-127 128-207,224-255 timed
+# the YIELD flag (lease_flags.sh): agp mine's flag column only, never the purpose
+. "$H/lease_flags.sh"
+flag_() {  # WANT(yes|no) DESCRIPTION LINE
+  local got=no; yield_flag "$3" && got=yes
+  n=$((n + 1)); if [ "$got" = "$1" ]; then ok=$((ok + 1)); echo "PASS $2"; else echo "FAIL $2: $got ($(lease_flags "$3"))"; fi
+}
+flag_ yes "flags YIELD,CPU" "Ad10ae5  xingjche_qle       44[4,5,6]   4h04m / -t 11h00m  ends 12-30 04:34Z  [YIELD,CPU] GPU unused: #6596"
+flag_ no "flags CPU, the purpose naming YIELD (21:55Z)" "Ae2e893  xingjche_qle  44[1,2,3,7]   49m / -t 3h00m  ends 12-29 23:49Z  [CPU] [CPU] CPU only: stops between runs on YIELD"
+flag_ no "no flags, the purpose bracketing YIELD" "A6666bb  xingjche_qle  45[0]   10m  ends 12-30 06:00Z  GPU test, its purpose names [YIELD]"
+flag_ yes "no end time, flags YIELD" "A5555aa  xingjche_qle  45[0]   10m  ends ?  [YIELD] a purpose"
+flag_ yes "flags YIELD,CPU,adopted" "A7777cc  xingjche_qle  44[4]   3h01m  ends 12-30 06:00Z  [YIELD,CPU,adopted] an adopted job"
 echo "$ok/$n pass"; [ $ok = $n ]

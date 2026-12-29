@@ -19,6 +19,8 @@ set -u
 MODE=${1:?MODE prep, identity, c256check or end} LEASE=${2:?LEASE} JOB=${3:?JOB} REL=${4:-}
 VER=${VER:?VER (AAC ~/agent_team/s6597/VER)} VER_MD5=${VER_MD5:?VER_MD5 (the md5 of VER/MD5SUMS)}
 O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team
+H=$(cd "$(dirname "$0")" && pwd)
+. "$H/lease_flags.sh"  # yield_flag: the lease line's flag column, not its purpose
 UI=/media/NVME/var/tmp/xingjche_qle/s6597/ident
 say() { echo "$(date -u +%FT%TZ) id6597 $MODE $LEASE/$JOB: $*"; }
 case $MODE in prep | identity | c256check | end) ;; *) say "MODE is prep, identity, c256check or end"; exit 2 ;; esac
@@ -70,7 +72,7 @@ if [ "$MODE" != end ]; then
     [ -n "$e" ] && { say "ident.sh ended: $e"; break; }
     m=$(timeout 120 $O agp mine 2>&1)
     if ! echo "$m" | grep -qE "^ *$LEASE "; then say "lease $LEASE is gone"; break; fi
-    if echo "$m" | grep -E "^ *$LEASE " | grep -q YIELD; then on "touch $UI/$JOB/stop" > /dev/null && say "YIELD: ident.sh stops at its run's end"; fi
+    if yield_flag "$(echo "$m" | grep -E "^ *$LEASE " | head -1)"; then on "touch $UI/$JOB/stop" > /dev/null && say "YIELD: ident.sh stops at its run's end"; fi
   done
 fi
 c=$(on "for p in \$(pgrep -f 'node/ident.sh (prep|identity|c256check) $JOB '); do kill -- -\$p 2> /dev/null; done; sleep 5; bash $R/s6597/$VER/node/ident.sh clean $JOB" 300)

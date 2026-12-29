@@ -183,13 +183,13 @@ SPEEDUP_SHAS = {
 # warned as any other (table.py `excepted`).
 IDENTITY_EXCEPTIONS = {}  # c140's, VOID, gave way to its ALT_REFERENCES entry once id0a matched (12-30)
 
-# A named alternate old-side reference for a speed-up run (ctrix, 12-30): where the old snapshot has two outcomes at a
-# point (#5375's turn-order race, which #5407 fixes and neither tree has), its untimed rerun that the speed-up run
-# matches byte for byte stands as the reference. (sha, point) -> (the rerun's tag, the rerun's tree sha, the rerun's
-# step-table sha256, the speed-up run's step-table sha256, the note table.py prints). The two sha256s pin the full
-# compare (node/c140_cmp.py tables: equal once line 1's tree name is written TREE); table.py checks the rerun's post
-# against them and its engine steps, client summary and client records hashes against the run's (table.py
-# `alt_reference`). The real/sim figures stay the timed run's.
+# A named alternate old-side reference for a speed-up run (ctrix, 12-30): where the old snapshot gives more than one
+# outcome at a point (c140: three in three runs; #5375's turn-order race, which #5407 fixes and neither tree has), its
+# untimed rerun that the speed-up run matches byte for byte stands as the reference. (sha, point) -> (the rerun's tag,
+# the rerun's tree sha, the rerun's step-table sha256, the speed-up run's step-table sha256, the note table.py prints).
+# The two sha256s pin the whole-file compare: the speed-up run's step table, line 1's tree name written as the rerun's,
+# hashes to the rerun's raw sha256; table.py checks the rerun's post against them and its engine steps, client summary
+# and client records hashes against the run's (table.py `alt_reference`). The real/sim figures stay the timed run's.
 ALT_REFERENCES = {
     ("7ac2c640b236bd03a0ce310c59c61f51f4c5c674", "c140"): (
         "HP_c140_id0a",
