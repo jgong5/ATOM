@@ -130,8 +130,9 @@ timeout 300 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/s6597/$VER/n
 s=$(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -oE 'settle: SETTLED .*' | tail -1)
 log "settled before the release (retime_cmp --own, the run files; RES/retime_cmp_$SFX.json): $([ -n "$s" ] && echo "${s#settle: }" || echo "none: see $TL")"
 # a point left UNSETTLED (a step table not readable there), or no settle, is settled from gpu-44's run files once its
-# timing has ended, #6596's too, by settle44.sh (a lease of its own; retime_cmp --rows refuses while either times)
-case $s in *"UNSETTLED 0,"*) ;; *) log "UNSETTLED points: once gpu-44's timing is over (#6596's too), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX" ;; esac
+# timing has ended, #6596's too, by settle44.sh (a lease of its own; retime_cmp --rows refuses while either times);
+# a settle that did not run is run right after the re-time by settle44.sh own (--own under a fresh socket-0 lease)
+case $s in *"UNSETTLED 0,"*) ;; *) log "UNSETTLED points: now (beside #6596), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh own $SFX; once gpu-44's timing is over (#6596's too), the fallback: VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX" ;; esac
 [ $rc != 9 ] || die "containers or lease $L left behind, see timed.log: by hand"
 exit 0
 }
