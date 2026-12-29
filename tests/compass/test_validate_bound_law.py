@@ -273,7 +273,8 @@ def keyed_record(path, lines=LINES, atom=ATOM, **more):
     """`record`, with the key a recording runner writes beside its steps,
     its graph sets among the engine config's fields."""
     rec = record(path, lines, **more)
-    engine = ENGINE | {GRAPHS: {"architecture": "AnyForCausalLM"}}
+    graphs = {"architecture": "AnyForCausalLM", "token": {"prefill": [], "decode": []}}
+    engine = ENGINE | {GRAPHS: graphs}
     key = {"host_cpu": "a cpu", "atom": atom, "model": MODEL, "engine": engine}
     (rec / "steps" / "dp0.key.json").write_text(json.dumps(key))
     return str(rec)
