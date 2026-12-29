@@ -108,7 +108,20 @@ PY
       echo "clock tests, _due checked: rc $R2 $(grep -E "ident_due_check" "$P/pytest_clock_due.txt" | tail -1) $(tail -1 "$P/pytest_clock_due.txt")"
       if [ $TP = 0 ] && [ $R1 = 0 ] && [ $R2 = 0 ]; then echo PREP_OK; else echo "PREP_FAIL tests (threadpoolctl $TP, ported $R1, clock $R2)"; fi
     } > "$P/summary.txt"
-    finish 0 "$(tail -1 "$P/summary.txt")" ;;
+    v=$(tail -1 "$P/summary.txt"); echo "$v" > "$I/prep.verdict"; log "$v (tests done; the image save, if any, follows)"
+    # after the tests: gpu-44's own image (bc18206e899c) found here: saved once to AAC home for the nodes whose drive.sh refuses another id
+    # (podman load keeps the id), as .part then moved, pinned to this lease's CPUs, nice 10; a built one is not saved
+    IT=$H/image/xingjche_6597_aiter_c2f06e016.tar id=$(podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)
+    if [ "$id" = bc18206e899c ] && [ ! -s "$IT" ] && mkdir -p "$H/image" && mkdir "$IT.claim" 2> /dev/null; then
+      log "saving $IMG ($id) to $IT"
+      if taskset -c "$CPUS,$SIBS" nice -n 10 podman save -o "$IT.part" "$IMG" 2>> "$LOG" && mv "$IT.part" "$IT"; then
+        echo "$id $(stat -c %s "$IT") $(date -u +%FT%TZ) $(hostname -s)" > "$IT.id"; log "saved: $(cat "$IT.id")"
+      else rm -f "$IT.part"; log "save failed"; fi
+      rmdir "$IT.claim"
+    fi
+    echo "image id $id$([ -s "$IT" ] && echo ", saved as $IT ($(cat "$IT.id" 2> /dev/null))")" >> "$P/summary.txt"
+    echo "$v" >> "$P/summary.txt"
+    finish 0 "$v" ;;
   identity | c256check)
     : "${STOPAT:?}"
     PLAN=$V/plans/ident.txt TIMED=$H/results/timed
