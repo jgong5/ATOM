@@ -1133,15 +1133,16 @@ def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
         work = _work(up, prefill, 2049, 0)
         assert work.flops_by_format == {"bf16": 2 * tokens * width * 512}
         assert _work(up, decode, 1, 0).flops_by_format == {"bf16": 2 * width * 512}
-    # The kernel's Q, K, V and output are all at the padded heads.
+    # The kernel multiplies at the padded heads, which stay inside it.
     kernel = walk.walk(layer, torch.float8_e4m3fn, True, ("aiter",) * 2, True)[0]
     pairs = 2048 * 6144 + 2048 * 2049 // 2 + 100
     work, ran = _work(kernel, prefill, 2049, 0), padded or heads
     fmt = "fp8" if padded else "bf16"
     assert work.flops_by_format == {fmt: 2 * ran * (192 + value) * pairs}
     q, kv = 2049 * 192, 8292 * (192 + value)
-    # Read and written in bf16: in fp8 the kernel's own copies of Q, K and V are free.
-    assert work.bytes == ran * 2 * (q + kv + 2049 * value)
+    # Read and written in bf16 at the rank's own heads, a key's rope once.
+    spared = 8292 * (heads - 1) * 64
+    assert work.bytes == 2 * (heads * (q + kv + 2049 * value) - spared)
 
 
 @pytest.mark.parametrize(
@@ -1167,11 +1168,10 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
     if not dense:
         return
     fresh = 2048 * 2049 // 2
-    # Q, K, V and the output in bf16; a cached key's rope is read once, not once a head,
-    # and with nothing cached a new one's.
+    # Q, K, V and the output in bf16; a key's rope is read once, not once a head.
     head, spared = 2048 * 192 + 2048 * 128, 2 * 11 * 64
     for cached, pairs, size in (
-        (6144, 2048 * 6144 + fresh, 24 * (head + 8192 * UP) - 6144 * spared),
+        (6144, 2048 * 6144 + fresh, 24 * (head + 8192 * UP) - 8192 * spared),
         (0, fresh, 24 * (head + 2048 * UP) - 2048 * spared),
     ):
         view = project.batch_view(_extend([_req("a")], [cached], [2048]))
@@ -1197,11 +1197,12 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
     ):
         reqs = [_req(n) for n in "abc"]
         view = project.batch_view(_extend(reqs, cached, [8, 1, 1], decoding=reqs[2:]))
-        head = 2 * (10 * 192 + (sum(cached) + 10) * UP + 10 * 128)
-        # aiter runs one launch at any length, at 16 heads.
-        assert _work(aiter, view, 10, 0).bytes == 16 * head
+        held = sum(cached) + 10
+        moved = 2 * (12 * (10 * 192 + held * UP + 10 * 128) - held * 11 * 64)
+        # aiter runs one launch at any length.
+        assert _work(aiter, view, 10, 0).bytes == moved
         work = _work(triton, view, 10, 0)
-        assert work.bytes == 12 * head - 2 * sum(cached) * 11 * 64
+        assert work.bytes == moved
         assert work.launches == 8 + (4 * chunks or 2)
 
 
