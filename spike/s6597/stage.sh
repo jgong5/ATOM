@@ -8,7 +8,7 @@
 #   SHA          the full sha of the measured tree: 5d22db8ea6bd082330631cc6f122c836e87e31f2 (wip/p2/hp) or the stack's head.
 #   HARNESS_SHA  when given, the tree's compass_harness/ is replaced by that commit's: the stack's head pins aiperf
 #                0.16.0 (#5788) and refuses 0.12.0 at import, so its 0.12.0 client is another commit's harness
-#                (which one is Perry's to name: inputs.txt).
+#                (which one is for Perry to name: the PR's input list).
 # OUT/tree.tar holds ATOM/: a depth-1 clone of SHA with the spike layers laid over it, untracked, so its HEAD stays SHA:
 #   #4921's spike/ at 2890659183 (timed.sh, window.py, sample.py, hits.py), #5758's at e021701d28 (PR #5824's head:
 #   send_floor/result.py, sim_speed_k2/), for a traced tree #5855's spike/crit_k2/ at 39025cc330, and this branch's

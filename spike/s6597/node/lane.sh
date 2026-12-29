@@ -85,6 +85,14 @@ while read -r -u 3 kind point tree tag to; do
     [ "${CELL:-HPP}" = K2P ] && env+=(-e ATOM_GC_THRESHOLD=10000,10,1000000 -e K2_RARE_FULL_GC=1)  # #5824's timing setting, as queue.sh
     [ "$kind" = smoke ] && env+=(-e "SMOKE_S=${SMOKE_S:-120}")
     nb=0; [ "$ts" = 1 ] && nb=$(find "$TOK/cc.token_ids" -type f | wc -l)
+    if [ "$kind" = timed ] && [ -n "${SOCKCPUS:-}" ]; then  # #5824's chain_lane.sh look, before each timed run
+      for i in $(seq 1 30); do
+        q=$(python3 -I "$V/node/quiet.py" "$SOCKCPUS" "$MINE" 30)
+        python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.5)' "$q" && break
+        log "$tag waits: socket outside our lanes $q busy cores over 30 s ($i of 30)"; sleep 30
+      done
+      log "$tag: socket outside our lanes $q busy cores at its start"
+    fi
     clean_ctr
     IMG=$IMG CTR_MEM=${CTR_MEM:-} taskset -c "$CPUS,$SIBS" bash "$V/node/ctr.sh" $CTR 4921 >> "$L/lane_$LANE.log" 2>&1 || { log "container $CTR failed"; exit 90; }
     rm -f "$RUNS/$tag.done" "$RUNS/$tag.contend.jsonl" "$RUNS/$tag.schedmon.jsonl"

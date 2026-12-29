@@ -1,0 +1,113 @@
+#!/bin/bash
+# watch.sh STEP NODE LEASE JOB VER BUDGET_MIN [SOCK]: on g27, once a lease LEASE (Slurm job JOB) on mi355-gpu-NODE is
+# granted, jgong5/ATOM#6597's STEP there (node/drive.sh from ~/agent_team/s6597/VER), watched to its end; after the
+# batch S vs T0's run_bst.sh (v5.15.1), cut to this spike.
+#   CPUs: the job's own (~/agent_team/s5758/aac/lease_cpus.py). A whole node (0-127 and 128-255) is a lease shared with
+#   another task (ctrix's): SOCK (0 or 1) names ours, lane A takes cores 64*SOCK+0..15, lane B 64*SOCK+32..47, both
+#   with their siblings idle, our housekeeping 64*SOCK+63 and its sibling, memory on NUMA SOCK; the lease is NOT
+#   released here. Any other grant is ours alone: lane A its first 16 cores (two lanes when it holds 32), our
+#   housekeeping its last sibling, and it is released by id at the end.
+#   BUDGET_MIN: no run starts that cannot end within it; the lanes are stopped 50 min after it (HARD).
+# Before the launch: other users' processes pinned into our CPUs refuse (drive.sh too). Every minute: the driver's
+# end file, whether the node answers (a look without NODE_OK is never read as clean), `agp mine` (YIELD: the stop
+# file, the lanes end at their run's end). "launched (已起跑)" is logged only once every lane's container is up. At the
+# end: every xingjche_6597_* container removed and `podman ps -a` checked clean of them (no other container is
+# touched), results fetched to scratch/6597/results/STEP, then the lease released by id (own lease) or reported (shared).
+# Lines that need a person go to the owner inbox. Every remote command carries its own timeout. Node 43 is refused.
+set -u
+STEP=${1:?step} NODE=${2:?node} LEASE=${3:?lease} JOB=${4:?job} VER=${5:?version} BUDGET=${6:?budget minutes} SOCK=${7:-}
+O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team/s6597
+D=/share_nfs/xingjche/agent_team/scratch/6597 INBOX=${INBOX:-/share_nfs/xingjche/agent_team/owner_inbox.md}
+L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP
+mkdir -p "$D/logs" "$D/results"; LOG=$D/logs/$STEP.log
+log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG"; }
+on() { $O "$NODE" timeout "${2:-120}" bash -c "$1"; }
+inbox() { echo "$(TZ=Asia/Shanghai date '+%m-%d %H:%M') 北京时间 | #6597 | $1 | gpu-$NODE $LEASE/$JOB: $2 | 0 h" >> "$INBOX"; }
+[ "$NODE" != 43 ] || { log "node 43 stalls (owner 12-25): refused"; exit 2; }
+read -r PRI SIB < <($O login python3 -I "$R/../s5758/aac/lease_cpus.py" "$JOB")
+log "$STEP on mi355-gpu-$NODE, lease $LEASE job $JOB: CPUs $PRI, siblings $SIB"
+span() { local a=$1 b=$2; echo "$a-$b"; }
+if [ "$PRI" = 0-127 ] && [ "$SIB" = 128-255 ]; then
+  SHARED=1; [[ $SOCK =~ ^[01]$ ]] || { log "a whole-node lease is shared: name our socket (0 or 1)"; exit 2; }
+  b=$((64 * SOCK))
+  A_CPUS=$(span $b $((b + 15))) A_SIBS=$(span $((b + 128)) $((b + 143)))
+  B_CPUS=$(span $((b + 32)) $((b + 47))) B_SIBS=$(span $((b + 160)) $((b + 175)))
+  OURS=$((b + 63)),$((b + 191)) MEMNODE=$SOCK SOCKCPUS=$(span $b $((b + 63))),$(span $((b + 128)) $((b + 191)))
+  [ "$STEP" = timed ] || B_CPUS= B_SIBS=
+else
+  SHARED=0; [ -z "$SOCK" ] || { log "SOCK is for a whole-node lease only"; exit 2; }
+  first=${PRI%%-*} sfirst=${SIB%%-*} n=$(( ${PRI##*-} - first + 1 ))
+  [[ $PRI =~ ^[0-9]+-[0-9]+$ && $SIB =~ ^[0-9]+-[0-9]+$ ]] && [ $((n % 16)) = 0 ] || { log "lease CPUs '$PRI' '$SIB' not 16-core blocks"; exit 2; }
+  A_CPUS=$(span $first $((first + 15))) A_SIBS=$(span $sfirst $((sfirst + 14)))
+  B_CPUS= B_SIBS=; OURS=$((sfirst + n - 1)) MEMNODE=$([ "$first" -ge 64 ] && echo 1 || echo 0) SOCKCPUS=
+  if [ $n -ge 32 ]; then A_SIBS=$(span $sfirst $((sfirst + 15))) B_CPUS=$(span $((first + 16)) $((first + 31))) B_SIBS=$(span $((sfirst + 16)) $((sfirst + 30))); fi
+fi
+log "lanes: A $A_CPUS ($A_SIBS idle)${B_CPUS:+, B $B_CPUS ($B_SIBS idle)}, ours $OURS, memory node $MEMNODE, shared lease $SHARED"
+STOPAT=$(( $(date +%s) + BUDGET * 60 )) HARD=$(( $(date +%s) + (BUDGET + 50) * 60 ))
+lease_state() { local m; m=$($O agp mine 2>&1) || { echo unknown; return; }; echo "$m" | grep -qE "^ *$LEASE " && echo here || echo gone; }
+ours() {  # this spike's containers, or PODMAN_ERROR and our lane processes; NODE_UNREACHABLE when the node did not answer
+  local x; x=$(on "echo NODE_OK; if out=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; ps -u \$USER -o pid=,args= | grep -E 'xingjche_6597_|s6597_.*/node/(lane|drive)\.sh' | grep -v grep || true; fi")
+  if [ "$(echo "$x" | head -1)" = NODE_OK ]; then echo "$x" | tail -n +2; else echo NODE_UNREACHABLE; fi
+}
+finish() {  # NOTE
+  local left i out rc
+  left=$(ours)
+  for i in 1 2 3; do [ "$left" = NODE_UNREACHABLE ] || break; sleep 20; left=$(ours); done
+  if [ "$left" = NODE_UNREACHABLE ]; then
+    log "the node does not answer: our containers NOT verified; lease $LEASE NOT released"; inbox "$STEP 结束但节点不回应" "xingjche_6597_* 容器未能核实，租约未还"; exit 9
+  fi
+  if [ "$(echo "$left" | head -1)" = PODMAN_ERROR ]; then
+    log "podman errors on the node; ps shows: $(echo "$left" | tail -n +2 | tr '\n' '|'); lease $LEASE NOT released"; inbox "$STEP 结束时 podman 出错" "未核实容器，租约未还"; exit 9
+  fi
+  [ -z "$left" ] || { on "for x in $(echo $left); do podman rm -f -t 20 \$x; done > /dev/null 2>&1" 300; left=$(ours); }
+  [ -z "$left" ] || { log "containers still there: $left; lease $LEASE NOT released"; inbox "$STEP 结束后容器未清" "$left"; exit 9; }
+  log "podman ps -a: no xingjche_6597_ container left"
+  $O get "$R/results/$STEP" "$D/results/$STEP" && log "results fetched to $D/results/$STEP"
+  if [ $SHARED = 1 ]; then
+    log "shared lease $LEASE not released (its other socket's task may run): $1"
+    inbox "#6597 $STEP 已结束，容器已清" "共享租约 $LEASE 未还（另一 socket 的任务可能仍在跑）：$1"; return
+  fi
+  out=$($O agp release "$LEASE" --note "$1" 2>&1); rc=$?
+  echo "$out" | tee -a "$LOG"
+  if [ $rc != 0 ] || ! echo "$out" | grep -q "^released $LEASE "; then
+    log "RELEASE FAILED (not retried), lease $LEASE ($(lease_state) per agp mine), rc $rc"
+    inbox "$STEP 结束后还租约失败" "agp release $LEASE 原样输出（rc $rc）：$(echo "$out" | tr '\n|' ' /' | cut -c1-600)"; exit 9
+  fi
+  log "released $LEASE: $1"
+}
+pins=$(on "python3 -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS'")
+log "other users' processes pinned into our CPUs: $pins"
+[ "$pins" = none ] || { finish "#6597 $STEP: other users' processes pinned into our CPUs; not run"; exit 3; }
+env="A_CPUS=$A_CPUS A_SIBS=$A_SIBS B_CPUS=$B_CPUS B_SIBS=$B_SIBS OURS=$OURS MEMNODE=$MEMNODE SOCKCPUS=$SOCKCPUS"
+for k in TREES TIMED_TREE PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE_TAR STORE_N STORE_DIGEST IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE; do
+  [ -n "${!k:-}" ] && env="$env $k='${!k}'"
+done
+pid=$(on "cd /tmp; env $env setsid nohup bash $R/$VER/node/drive.sh $STEP $VER $STOPAT $HARD > /dev/null 2>&1 < /dev/null & echo \$!")
+[[ $pid =~ ^[0-9]+$ ]] || { log "launch failed: '$pid'"; finish "#6597 $STEP: launch failed"; exit 4; }
+log "driver started, setting up and checking (驱动已启动、检查中): pid $pid, runs end by $(date -u -d @$STOPAT +%FT%TZ), hard stop $(date -u -d @$HARD +%FT%TZ)"
+nl=1; [ -n "$B_CPUS" ] && nl=2
+launched= yielded= miss=0
+while :; do
+  sleep 60
+  st=$(on "echo NODE_OK; for f in done fail refused; do [ -s $L/drive.\$f ] && echo END \$f \$(cat $L/drive.\$f); done; kill -0 $pid 2> /dev/null && echo ALIVE
+    echo UP \$(podman ps --format '{{.Names}}' 2> /dev/null | grep -c '^xingjche_6597_[AB]\$') \$(for f in $L/plan_A.txt $L/plan_B.txt; do [ -s \$f ] && echo x; done | wc -l); tail -1 $L/drive.log 2> /dev/null | cut -c1-200")
+  if [ "$(echo "$st" | head -1)" != NODE_OK ]; then
+    [ "$(lease_state)" = gone ] && { log "lease $LEASE gone: ended from outside; containers NOT verified"; inbox "$STEP 的租约已被外部结束" "容器未能核实"; exit 8; }
+    miss=$((miss + 1)); log "the node did not answer ($miss in a row)"; continue
+  fi
+  miss=0
+  if [ -z "$launched" ]; then
+    read -r nup nplan <<< "$(echo "$st" | sed -n 's/^UP //p' | head -1)"
+    if [[ ${nup:-} =~ ^[0-9]+$ && ${nplan:-} =~ ^[0-9]+$ ]] && [ "$nplan" -gt 0 ] && [ "$nup" -ge "$nplan" ]; then
+      launched=1; log "launched (已起跑): $nup of $nplan lanes' containers up"
+    fi
+  fi
+  if echo "$st" | grep -q '^END '; then
+    r=$(echo "$st" | grep -m1 '^END ' | cut -c5-); log "driver ended: $r"; finish "#6597 $STEP: $(echo "$r" | cut -c1-150)"; break
+  fi
+  if ! echo "$st" | grep -q '^ALIVE$'; then log "driver $pid gone without an end file: $(echo "$st" | tail -1)"; finish "#6597 $STEP: driver ended without a result"; break; fi
+  if [ -z "$yielded" ] && $O agp mine 2> /dev/null | grep -E "^ *$LEASE " | grep -q YIELD; then
+    yielded=1; on "touch $L/stop"; log "lease $LEASE YIELD: stop file set, the lanes end at their run's end"
+    inbox "$STEP 的租约 $LEASE 被标 YIELD" "已设停止文件，各 lane 在当前这一遍结束时停"
+  fi
+done

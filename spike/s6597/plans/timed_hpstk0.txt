@@ -1,0 +1,13 @@
+# LANE KIND POINT TREE TAG TIMEOUT_S: split.py hpstk0 (the stack, with the store; c1, c16 and c64 warm first unless the prep step warmed them: PREP_WARMED=1)
+# lane A ~121 min, lane B ~128 min of runs
+A timed c160 hpstk0 HP_c160_time 4320
+A timed c120 hpstk0 HP_c120_time 3360
+A timed c128 hpstk0 HP_c128_time 3240
+A warm c16 hpstk0 HP_c016_warm 1800
+A timed c16 hpstk0 HP_c016_time 1800
+B timed c140 hpstk0 HP_c140_time 4080
+B timed c256 hpstk0 HP_c256_time 3840
+B warm c64 hpstk0 HP_c064_warm 2280
+B timed c64 hpstk0 HP_c064_time 2280
+B warm c1 hpstk0 HP_c001_warm 1440
+B timed c1 hpstk0 HP_c001_time 1440

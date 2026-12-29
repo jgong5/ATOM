@@ -1,0 +1,10 @@
+# LANE KIND POINT TREE TAG TIMEOUT_S: split.py hpsnp0 (the snapshot: no token-ids store, so no warm runs); drive.sh's timed step
+# lane A ~250 min, lane B ~249 min of runs
+A timed c256 hpsnp0 HP_c256_time 18360
+A timed c128 hpsnp0 HP_c128_time 7680
+A timed c64 hpsnp0 HP_c064_time 3960
+B timed c160 hpsnp0 HP_c160_time 10200
+B timed c140 hpsnp0 HP_c140_time 9360
+B timed c120 hpsnp0 HP_c120_time 7440
+B timed c16 hpsnp0 HP_c016_time 1680
+B timed c1 hpsnp0 HP_c001_time 1200

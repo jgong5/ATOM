@@ -72,7 +72,7 @@ PY
 fi
 podman image exists "$IMG" || pin podman pull -q "$IMG" > /dev/null || { log "no image $IMG"; exit 1; }
 HPPKG=0; [ -d "$H/hppkg/cmds" ] && HPPKG=1
-[ $HPPKG = 1 ] || log "no second-landing package $H/hppkg yet (inputs.txt, items 1 and 2): trees and routers only, no laws"
+[ $HPPKG = 1 ] || log "no second-landing package $H/hppkg yet (the PR's input list): trees and routers only, no laws"
 if [ $HPPKG = 1 ] && [ -s "$H/hppkg/MANIFEST.sha256" ]; then
   (cd "$H/hppkg" && pin sha256sum --quiet -c MANIFEST.sha256) || { log "$H/hppkg fails its MANIFEST.sha256"; exit 1; }
 fi
