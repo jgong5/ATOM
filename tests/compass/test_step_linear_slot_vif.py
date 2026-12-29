@@ -59,6 +59,8 @@ def test_the_switch_reads_one_and_refuses_other_values():
     assert env_options({SLOT_VIF_ENV: "0"}) == {}
     with pytest.raises(ValueError, match=SLOT_VIF_ENV):
         env_options({SLOT_VIF_ENV: "2"})
+    with pytest.raises(ValueError, match=f"ROWMOD_VIF .*{SLOT_VIF_ENV}"):
+        env_options({"COMPASS_FIT_ROWMOD_VIF": "1"})
 
 
 def test_a_slot_column_its_rung_cannot_hold_is_adopted_under_the_gate(tmp_path):

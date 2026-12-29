@@ -1180,6 +1180,8 @@ def env_options(environ=None) -> dict:
         out["moe_select"] = select
     if _switch(env, MOE_BOTH_ENV):
         out["moe_both"] = True
+    if env.get("COMPASS_FIT_ROWMOD_VIF"):
+        raise ValueError(f"COMPASS_FIT_ROWMOD_VIF is not read; set {SLOT_VIF_ENV}")
     if _switch(env, SLOT_VIF_ENV):
         out["slot_vif"] = True
     if folds := env.get(MOE_FOLDS_ENV):
