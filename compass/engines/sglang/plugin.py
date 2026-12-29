@@ -32,6 +32,7 @@ runs as it would.
 import contextlib
 import functools
 import inspect
+import logging
 import math
 import os
 import threading
@@ -49,6 +50,8 @@ from compass.engines.sglang.topology import CONTROLLER, DETOKENIZER, ROUTER_S
 
 MANAGERS = "sglang.srt.managers."
 OPENAI = "sglang.srt.entrypoints.openai."
+#: The seconds an ``http_intake`` term states, as `loop.IntakeTerms` orders them.
+INTAKE_SECONDS = ("fixed_s", "per_byte_s", "idle_s")
 #: The jobs a chat or completion request hands the API server's pool: its
 #: conversion to SGLang's request, the chat template rendered.
 REQUEST_JOBS = frozenset(
@@ -232,12 +235,13 @@ def _measure() -> None:
 
 
 def _record() -> None:
-    """A recorded serve's hooks, around the scheduler's passes and its forward."""
+    """A recorded serve's hooks, around the scheduler's passes and its forward, and
+    around the API server's intake of a request."""
     from sglang.srt.plugins.hook_registry import HookRegistry, HookType
 
-    from compass.engines.sglang.record import Recorder
+    from compass.engines.sglang.record import Intake, Recorder
 
-    around = Recorder().hooks()
+    around = Recorder().hooks() | Intake().hooks()
     HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {*around})
     for target, hook in around.items():
         HookRegistry.register(target, hook, hook_type=HookType.AROUND)
@@ -367,7 +371,6 @@ def check_server(run: dict, server_args) -> None:
     from compass.core import loop
     from compass.engines import refuse_environment
     from compass.engines.sglang.memory import environment, rank_readings
-    from compass.pricing.step.serve_laws import without_laws
     from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
@@ -489,7 +492,8 @@ def check_server(run: dict, server_args) -> None:
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
-    if stated_term(without_laws(run), TOKENIZER_KINDS, "SGLang") is not None:
+    _check_intake(run)
+    if stated_term(_tokenizer_alone(run), TOKENIZER_KINDS, "SGLang") is not None:
         _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
@@ -545,6 +549,65 @@ def _check_laws(run: dict, server_args) -> None:
             ours["host_cpu"] = theirs.get("host_cpu")
         serve_laws.refuse_key(name, theirs, ours)
     serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS, ("idle",))
+
+
+def _tokenizer_alone(run: dict) -> dict:
+    """`run` less what its ``host`` entry states beside the ``tokenizer`` term."""
+    from compass.pricing.step.serve_laws import without_laws
+
+    host = run.get("host")
+    if isinstance(host, dict):
+        host = {k: v for k, v in host.items() if k != "http_intake"}
+        run = run | {"host": host}
+    return without_laws(run)
+
+
+def _check_intake(run: dict) -> None:
+    """Refuse an ``http_intake`` term stated otherwise than `fit` writes it."""
+    from compass.pricing.step.ingress import _number
+
+    host = run.get("host")
+    if not isinstance(host, dict) or "http_intake" not in host:
+        return
+    term = host["http_intake"]
+    if not (
+        isinstance(term, dict)
+        and term.keys() == {*INTAKE_SECONDS, "bytes"}
+        and all(_number(term[k]) for k in INTAKE_SECONDS)
+        and isinstance(term["bytes"], list)
+        and len(term["bytes"]) == 2
+        and all(map(_number, term["bytes"]))
+        and term["bytes"][0] <= term["bytes"][1]
+    ):
+        raise ValueError(
+            f"the run file's host http_intake is {term!r}: state exactly "
+            f"{', '.join(INTAKE_SECONDS)}, each a finite number of at least 0, and "
+            "bytes, the [lo, hi] of the bodies it was fitted on"
+        )
+
+
+def _intake_terms(run: dict):
+    """What `loop.HttpChannel` charges: the ``http_intake`` term, if stated."""
+    from compass.core import loop
+
+    terms = dict.fromkeys(loop.IntakeTerms._fields)
+    terms |= {"extrapolated": _outside_hull, "knot": False}
+    if term := (run.get("host") or {}).get("http_intake"):
+        fixed, per_byte, idle = (term[k] for k in INTAKE_SECONDS)
+        terms |= {
+            "intake": (fixed, per_byte, idle),
+            "hull": tuple(term["bytes"]),
+            "intake_bytes": lambda nbytes: per_byte * nbytes,
+        }
+    return loop.IntakeTerms(**terms)
+
+
+def _outside_hull(lp, nbytes, hull, at, seconds) -> None:
+    logging.getLogger(__name__).warning(
+        "%s takes in a request body of %d B, outside the %d to %d B the run file's "
+        "host http_intake was fitted on, for %.6f s",
+        *(lp, nbytes, *hull, seconds),
+    )
 
 
 def _tokenizer_term(run: dict) -> dict | None:
@@ -1003,16 +1066,7 @@ def _frontend(run: dict):
         loop.register(
             fast_paths=lambda: None,
             record_dir=lambda: None,
-            intake_terms=lambda: loop.IntakeTerms(
-                intake=None,
-                hull=None,
-                extrapolated=lambda *a: None,
-                intake_bytes=None,
-                relay=None,
-                relay_bytes=None,
-                stream=None,
-                knot=False,
-            ),
+            intake_terms=lambda: _intake_terms(run),
             stamp_router_conn=lambda *a: None,
             inline_extra=lambda body: 0,
             id_count=len,

@@ -367,6 +367,26 @@ def test_the_frontend_sends_its_requests_to_the_lp_that_takes_them(
     }
 
 
+@pytest.mark.parametrize("stated", [True, False])
+def test_the_frontend_charges_a_requests_intake_as_the_run_file_states_it(
+    http_server, runtimes, caplog, stated
+):
+    term = {"fixed_s": 1e-3, "per_byte_s": 2e-9, "idle_s": 3e-3, "bytes": [10, 90]}
+    run = _run(1) | ({"host": {"http_intake": term}} if stated else {})
+    manager = types.SimpleNamespace(recv_from_detokenizer=Socket())
+    init = mock.create_autospec(http_server.TokenizerManager.__init__)
+    plugin._frontend(run)(init, manager, None, PORTS)
+    channel = loop.HttpChannel(None, None)
+    assert channel.per_event is None and channel.relay is None
+    if not stated:
+        assert channel.intake is channel.hull is channel.intake_b is None
+        return
+    assert channel.intake == (1e-3, 2e-9, 3e-3) and channel.hull == (10, 90)
+    assert channel.intake_b(50) == pytest.approx(1e-7)
+    channel.extrapolated("frontend", 100, (10, 90), 0.0, 3e-3)
+    assert "a request body of 100 B, outside the 10 to 90 B" in caplog.text
+
+
 LOADS = {f"scheduler-dp{r}->controller:load#dp{r}" for r in (0, 1)}
 
 
