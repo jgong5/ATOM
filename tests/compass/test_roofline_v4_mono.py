@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A decode DeepSeek-V4 Mono serves, priced by the kernels Mono runs it in, and
+every other step as its modules price alone. The build owns its process, the
+driverless declarations being process-global."""
+
+import base64
+import collections
+import dataclasses
+import functools
+import itertools
+import json
+import pickle
+
+import pytest
+import test_backend_step_roofline_mla as mla
+from test_backend_step_roofline_v4 import CONFIG
+from test_roofline_glm52_mono import NATIVE
+from test_roofline_kimi_mono_launches import _machine, _step
+
+from compass.cost.work import Work, _work, bounds
+from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+
+#: The model walked as ATOM's recipe serves it, then after each change named, undone
+#: before the next: to the environment, the engine's config, or the model.
+WALKS = """
+import base64, json, os, pickle, sys
+from unittest.mock import patch
+args, root = json.loads(sys.argv[1]), sys.argv[2]
+os.environ |= {"ATOM_MOE_GU_ITLV": "1", "AITER_BF16_FP8_MOE_BOUND": "0"}
+from compass.engines.atom.run.modules import _build, drafter, walk
+config, tree = _build(root + "/model", 8, args, "gfx950", root)
+draft = drafter(config) if "--method" in args else None
+graphs, last = config.compilation_config, tree.model.layers[-1]
+scorer = tree.model.layers[2].attn.indexer.wq_b
+method = last.ffn.experts.quant_method
+CHANGES = {
+    "served": patch.dict(os.environ),
+    "off": patch.dict(os.environ, ATOM_MONO_ENABLE="0"),
+    "bf16 experts": patch.dict(os.environ, AITER_BF16_FP8_MOE_BOUND="256"),
+    "prefix cache": patch.object(config, "enable_prefix_caching", True),
+    "experts": patch.object(method, "is_guinterleave", False),
+    "q_norm": patch.object(last.attn.q_norm, "_aiter_e8m0_scale", False),
+    "indexer": patch.object(scorer, "scale_dtype", None),
+    "geometry": patch.object(tree.args, "moe_inter_dim", 1536),
+    "short": patch.object(tree.model, "layers", tree.model.layers[:43]),
+    "three": patch.object(config, "max_num_seqs", 3),
+    "sixteens": patch.object(graphs, "cudagraph_capture_sizes", [16, 32]),
+    "evens": patch.object(graphs, "cudagraph_capture_sizes", [2, 4, 8]),
+    "eager": patch.object(graphs, "cudagraph_mode", type(graphs.cudagraph_mode).NONE),
+}
+walks = {}
+for name, change in CHANGES.items():
+    with change:
+        walks[name] = walk(tree, draft)
+print(base64.b64encode(pickle.dumps(walks)).decode())
+"""
+FORMATS = "--kv_cache_dtype=fp8", "--index-cache-dtype=fp4"
+MTP3 = "--method", "mtp", "--num-speculative-tokens", "3"
+
+
+@functools.cache
+def _walks(name: str = "plain") -> dict:
+    args = *FORMATS, "--no-enable_prefix_caching", *(MTP3 if name == "mtp3" else ())
+    printed = mla._printed(WALKS, json.dumps(args), json.loads(CONFIG.read_text()))
+    return pickle.loads(base64.b64decode(printed))
+
+
+def _decode(requests: int, query: int = 1):
+    return _step(*[(query, 1024, True)] * requests)
+
+
+def _native(walked) -> list:
+    return [dataclasses.replace(m, **NATIVE, live=False) for m in walked]
+
+
+def _at(m, rows: int):
+    return next((name for most, name in m.mono if rows <= most), None)
+
+
+def _seconds(walked, step) -> dict:
+    cost = StepRooflineBackend(_machine(), walked).price(step)
+    return {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+
+
+ATTENTION = {"seam 0", "attn", "attn.compressor.wkv_gate", "attn.compressor.norm"}
+ATTENTION |= {f"attn.{s}" for s in ("wqkv_a", "wq_b", "wo_a", "wo_b", "q_norm")}
+ATTENTION |= {f"attn.{s}" for s in ("kv_norm", "window_write", "wo_inverse_rope")}
+SCORER = {f"attn.indexer.{s}" for s in ("wq_b", "weights_proj")}
+SCORER |= {f"attn.indexer.compressor.{s}" for s in ("wkv_gate", "norm")}
+HEAD = "hc_head", "norm", "lm_head"
+MOE = {"seam 1", "ffn.gate", "ffn.experts", "ffn.shared_experts"}
+MOE |= {f"ffn.shared_experts.{s}" for s in ("gate_up_proj", "w2")}
+
+
+@pytest.mark.parametrize(
+    "name,layer,attention",
+    [
+        ("plain", 1, ATTENTION),
+        ("plain", 2, ATTENTION | SCORER),
+        ("mtp3", 2, ATTENTION | SCORER),
+    ],
+)
+def test_a_layer_is_one_kernel_at_one_row_and_its_two_halves_at_more(
+    name, layer, attention
+):
+    one, two = collections.defaultdict(set), collections.defaultdict(set)
+    seams, walked = itertools.count(), _walks(name)["served"]
+    for m in walked:
+        if m.layer == layer:
+            part = m.name.partition(f"layers.{layer}.")[2] or f"seam {next(seams)}"
+            one[_at(m, 1)].add(part)
+            two[_at(m, 2)].add(part)
+            assert _at(m, 8 if name == "mtp3" else 4) == _at(m, 2)
+    halves = {f"mono_k1.{layer}": attention, f"mono_k2.{layer}": MOE}
+    assert two == halves
+    assert one == (
+        halves if name == "mtp3" else {f"mono_layer.{layer}": attention | MOE}
+    )
+    apart = {m.kind for m in walked if not m.mono and not m.passes}
+    assert apart == {"embedding", *HEAD}
+    assert {m.layer for m in walked if m.mono} == set(range(61))
+
+
+@pytest.mark.parametrize(
+    "name,requests,query,kernels",
+    [
+        ("plain", 1, 1, {"mono_layer": 61}),
+        ("plain", 2, 1, {"mono_k1": 61, "mono_k2": 61}),
+        ("plain", 4, 1, {"mono_k1": 61, "mono_k2": 61}),
+        ("mtp3", 1, 4, {"mono_k1": 61, "mono_k2": 61}),
+        ("mtp3", 2, 4, {"mono_k1": 61, "mono_k2": 61}),
+    ],
+)
+def test_a_served_decode_prices_each_kernel_as_one_launch(
+    name, requests, query, kernels
+):
+    """On its modules' summed work, with one floor. The experts' all-reduce is one
+    more bound of the kernel that runs them, the attention's its own time."""
+    step, rows = _decode(requests, query), requests * query
+    walks, held = _walks(name), collections.defaultdict(Work)
+    for m in walks["off"]:
+        if m.layer < 0:
+            continue
+        m, moe = dataclasses.replace(m, quantized=()), m.kind == "moe"
+        half = "k2" if moe or ".ffn." in m.name else "k1"
+        if m.kind == "mhc" and (m.layer, "k1") in held:
+            half = "k2"
+        kernel = "layer" if rows == 1 else half
+        work = sum(_moe(m, step, rows), Work()) if moe else _work(m, step, rows, rows)
+        held[m.layer, "k1"] += Work()
+        held[m.layer, kernel] += work or Work()
+    price, count = collections.Counter(), collections.Counter()
+    for (_, kernel), work in held.items():
+        if work.bytes:
+            bound = bounds(dataclasses.replace(work, launches=0), _machine())
+            comm = bound.pop("comm")
+            own = max(bound.values())
+            price[f"roofline.mono_{kernel}"] += (
+                own + comm if kernel == "k1" else max(own, comm)
+            )
+            count[f"mono_{kernel}"] += 1
+    assert count == kernels
+    served, off = (_seconds(walks[at], step) for at in ("served", "off"))
+    own = {term: s for term, s in served.items() if ".mono_" in term}
+    assert own == pytest.approx(dict(price))
+    assert sum(served.values()) < sum(off.values())
+
+
+@pytest.mark.parametrize(
+    "change,serves",
+    [
+        ("served", {1, 2, 3, 4}),
+        ("bf16 experts", set()),
+        ("prefix cache", set()),
+        ("experts", set()),
+        ("q_norm", set()),
+        ("indexer", set()),
+        ("geometry", set()),
+        ("short", set()),
+        ("three", {1, 2}),
+        ("sixteens", set()),
+        ("evens", {1, 2, 3, 4}),
+        ("eager", {1, 2, 4}),
+    ],
+)
+def test_mono_serves_the_decodes_its_profile_and_the_runners_graphs_admit(
+    change, serves
+):
+    walked = _walks()[change]
+    native = _native(walked)
+    for requests in range(1, 7):
+        step = _decode(requests)
+        terms = _seconds(walked, step)
+        assert any(".mono_" in t for t in terms) == (requests in serves)
+        assert (terms == _seconds(native, step)) == (requests not in serves)
+
+
+def test_one_request_in_a_graph_of_two_runs_its_own_row_in_mono_or_in_atoms_modules():
+    """The plain profile launches the one row, and only the head's modules run the
+    graph's two. The drafted profile refuses it, and ATOM's graph of two runs."""
+    plain, mtp3 = _walks()["evens"], _walks("mtp3")["evens"]
+    one, wide = _decode(1), dataclasses.replace(_decode(1), graph_rows=2)
+    own, two = _seconds(plain, one), _seconds(plain, _decode(2))
+    head = {f"roofline.{kind}": two[f"roofline.{kind}"] for kind in HEAD}
+    assert "roofline.mono_layer" in own
+    assert _seconds(plain, wide) == own | head
+    wide = dataclasses.replace(_decode(1, 4), graph_rows=2)
+    assert _seconds(mtp3, wide) == _seconds(_native(mtp3), wide)
+    assert "roofline.mono_k1" in _seconds(mtp3, _decode(2, 4))
+
+
+def test_a_step_mono_does_not_serve_prices_its_modules_alone():
+    walks, mtp3 = _walks(), _walks("mtp3")
+    for walked in walks, mtp3:
+        assert walked["off"] == _native(walked["served"])
+    prefill, row = (512, 1024, False), (1, 1024, True)
+    uneven = _step(row, (2, 1024, True))
+    for step in _step(prefill), _step(prefill, row), uneven, _decode(8):
+        assert _seconds(walks["served"], step) == _seconds(walks["off"], step)
+    for step in _decode(3, 4), _decode(4), _step((4, 1024, True), row):
+        assert _seconds(mtp3["served"], step) == _seconds(mtp3["off"], step)
+    assert not [m for m in mtp3["served"] if m.passes and m.mono]
+    assert [m for m in mtp3["served"] if m.passes]
