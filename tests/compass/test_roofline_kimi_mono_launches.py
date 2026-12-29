@@ -49,16 +49,16 @@ print(base64.b64encode(pickle.dumps(walks)).decode())
 
 
 @functools.cache
-def _walks(dcp: int = 1) -> dict:
+def _walks(dcp: int = 1, quant=str(QUANT)) -> dict:
     """Kimi-K3's first four layers at TP8, KDA ones but the third, a full
     attention one, the first with a dense MLP, walked each way of `WALKS`, over
-    `dcp` decode context-parallel ranks."""
+    `dcp` decode context-parallel ranks, `quant` its online quantization."""
     linear = {**CONFIG["text_config"]["linear_attn_config"]}
     linear |= {"kda_layers": [1, 2, 4], "full_attn_layers": [3]}
     text = {"num_hidden_layers": 4, "linear_attn_config": linear}
     config = {**CONFIG, "text_config": {**CONFIG["text_config"], **text}}
     script = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
-    stated = f"online_quant_config={QUANT}, decode_context_parallel_size={dcp}, "
+    stated = f"online_quant_config={quant}, decode_context_parallel_size={dcp}, "
     # A DCP MLA layer asks the device's arch as it builds.
     declared = 'driverless.install(str(root), "gfx950")\n'
     script = script.replace(declared, declared + 'driverless._mla_arch_as("gfx950")\n')
@@ -68,6 +68,8 @@ def _walks(dcp: int = 1) -> dict:
 
 
 def _walk(name: str) -> list:
+    if name == "bf16":
+        return _walks(quant=None)["folded"]
     return _walks(8)["folded"] if name == "dcp8" else _walks()[name]
 
 
@@ -134,12 +136,14 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     backend = StepRooflineBackend(_machine(), walked)
     cost = backend.price(step)
     by_name = {t.name: t.seconds for t in cost.terms}
-    ran = collections.defaultdict(Work)
+    ran, runs = collections.defaultdict(Work), []
     for m in walked:
         if m.mono and m.mono[0][0]:  # a refused fold's width is 0
+            m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
             moe = m.kind == "moe"
             work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
             ran[m.mono[0][1]] += work or Work()
+        runs.append(m)
 
     for kernel in ("mono_k1", "mono_k2"):
         works = [w for name, w in ran.items() if name.startswith(kernel)]
@@ -150,9 +154,30 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     for m, count in backend._kernels(step, 1)[0].items():
         for part in m.parts or [m]:
             held[part] += count
-    assert held == backend.shapes
+    assert held == StepRooflineBackend(_machine(), runs).shapes
     bare = StepRooflineBackend(_machine(), _bare(walked)).price(step)
     assert cost.seconds < bare.seconds
+
+
+@pytest.mark.parametrize(
+    "walk,rows,read",
+    [
+        ("folded", 16, {6400: 1, 6288: 2, 2112: 1}),
+        ("folded", 17, {6400: 1, 6288: 2, 2176: 1}),
+        ("folded", 65, {6400: 3, 2176: 1}),
+        ("99 blocks", 1, {6400: 1, 6288: 2, 2176: 1}),
+        ("bf16", 1, {6284: 3, 2112: 1}),
+    ],
+)
+def test_a_kernel_reads_a_projection_without_what_pads_its_own_launch(walk, rows, read):
+    # The first layer, whose MLP is dense, runs no kernel.
+    backend, held = StepRooflineBackend(_machine(), _walk(walk)), collections.Counter()
+    step = _step(*[(1, 1024, True)] * rows)
+    for m, count in backend._kernels(step, rows)[0].items():
+        for part in m.parts or [m]:
+            if part.dims and part.dims[0] in (6400, 6288, 6284, 2176, 2112):
+                held[part.dims[0]] += count
+    assert held == read
 
 
 @pytest.mark.parametrize(

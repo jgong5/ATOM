@@ -389,7 +389,7 @@ class Module:
     decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
-    alike.
+    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
@@ -439,6 +439,7 @@ class Module:
     parts: tuple[Module, ...] = ()
     again: tuple[int, ...] = ()
     mono_dims: tuple[int, ...] = ()
+    mono_fp8: int = 0
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
@@ -500,7 +501,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
             return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + Work(launches=launches)
+        saved = m.mono_fp8 * d[1] * (_size(m.fmt) - _size("fp8"))
+        past = Work(bytes=-saved, launches=launches)
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + past
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
