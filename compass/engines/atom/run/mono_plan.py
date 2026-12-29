@@ -295,8 +295,8 @@ V41_PARTS = (
     ("attn.indexer", "compress"),  # the index rows of the compressed entries
     ("attn.wo_", "k2"),
     ("attn.", "k1"),
-    ("ffn.experts", "experts"),
-    ("", "k2"),  # its attention, the rest of its MoE
+    ("ffn.", "moe"),
+    ("", "k2"),  # its attention and its seam
 )
 
 
@@ -357,7 +357,7 @@ def v41_kernels(tree, found: list) -> list:
                 kernels[n, "k1"].append(k1)
                 kernels[n, "k2"].append(k2)
                 kernels[n, "compress"].append(pack)
-                kernels[n, "experts"].append(None if plan.experts_mega(s) else k2)
+                kernels[n, "moe"].append(None if plan.experts_mega(s) else k2)
                 kernels[n, "engram"].append(
                     f"mono_engram.{n}" if plan.shard(s) else None
                 )
@@ -382,7 +382,7 @@ def v41_kernels(tree, found: list) -> list:
             own = (d[0], d[1] // plan.tp) if sharded else ()
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
-        elif part == "experts":
+        elif name == "ffn.experts":
             held = d[8] * dims.inter_real // d[3]
             own = (*d[:3], dims.inter_real, *d[4:8], held, *d[9:])
         at = kernels[m.layer, part]

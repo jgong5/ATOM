@@ -74,7 +74,7 @@ MOE = {"gate", "experts", "shared_experts"}
 MOE |= {"shared_experts.gate_up_proj", "shared_experts.w2"}
 K2 = {"attn", "attn.wo_a", "attn.wo_b", "seam 1"} | {f"ffn.{s}" for s in MOE}
 PACK, ENGRAM = {"attn.compressor.wkv_gate", "attn.indexer"}, {"engram.wkv"}
-MEGA = {"ffn.experts"}  # aiter's MegaMoE, a launch of its own on wide steps
+MEGA = {f"ffn.{s}" for s in MOE}  # the whole MoE, apart on MegaMoE's wide steps
 SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
 
 
@@ -156,14 +156,19 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
     served, off, unread = _walks("fp4")
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
     prefill, decode = (512, 1024, False), (1, 1024, True)
+    uneven = _step(decode, (3, 1024, True))
     peer = dataclasses.replace(_decode(1), group_prefills=True)
     for step in _decode(49), _step(prefill), _step(prefill, decode), peer:
         assert _seconds(served, step) == _seconds(off, step)
-    for step in _decode(1), _step(decode, (3, 1024, True)):  # any split it serves
+    cost = StepRooflineBackend(_machine(), served)  # one backend, both steps
+    alone, fused = (cost.price(s).terms for s in (peer, _decode(1)))
+    assert not any(".mono_" in t.name for t in alone)
+    assert any(".mono_" in t.name for t in fused)
+    for step in _decode(1), uneven:  # any split it serves
         assert "roofline.mono_layer" in _seconds(served, step)
         assert _seconds(unread, step) == _seconds(off, step)
-    for rows, said in (48, True), (49, False):
-        terms = StepRooflineBackend(_machine(), unread).price(_decode(rows)).terms
+    for step, said in (_decode(48), True), (uneven, True), (_decode(49), False):
+        terms = StepRooflineBackend(_machine(), unread).price(step).terms
         assert said == all("do not import" in t.provenance.detail for t in terms)
 
     served, off, _ = _walks("dp8")
