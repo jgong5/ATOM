@@ -21,8 +21,10 @@
 #   - smoke: the default with DURATION=120 (W/smoke/x_def_s0), measured and checked like a timed run; not data.
 # round, PLAN's lines "SETTING NAME" in order on CPUS (16 primaries of one socket; SIBS, their siblings, idle; OURS,
 #   cores of the same socket for the samplers), memory bound to NUMA, after these checks: not gpu-43; CPUS, SIBS and
-#   OURS on one socket and NUMA; MemAvailable at least MINMEM_GB; setup done at this tree and at the spike head these
-#   scripts are from (W/bin/<head>); PREV, when given, a default run that counts; vendor/stallcheck.py
+#   OURS on one socket and NUMA; MemAvailable at least MINMEM_GB; setup done at this tree, its ATOM commit the one
+#   these scripts were staged with (V/commit); a tree staged at another spike head only when each in-tree file of
+#   the spike overlay has the md5 these scripts' stage recorded (V/intree.md5, stage.sh); PREV, when given, a default
+#   run that counts; vendor/stallcheck.py
 #   (20 s, every CPU stalled together refuses); vendor/preflight.sh (other users' running container processes, and
 #   over 2 busy cores outside this socket's lane and OURS, refuse; this uid's containers are logged: #6597's run on
 #   the other socket). Then, per run:
@@ -34,7 +36,7 @@
 #     is killed at STOPAT less 10 min, 150 min at most, so its container is gone before the lease ends;
 #   - a fresh container xingjche_6596_run (memory limit CTR_MEM), vendor/sockmon.py beside it on OURS, run.sh in it
 #     pinned to CPUS, then measure.py result (window, loads, hashes, keys, the socket's foreign load and clock);
-#     result.json gains the host, the spike head and the tree's commit;
+#     result.json gains the host, the spike head, and the tree's commit and spike head;
 #   - rc not 0 (not measured then), or run-file keys not the setting's (judge.py check): moved to NAME.fail<k>, the
 #     lane stops (rc 20);
 #   - void (judge.py void: VOID_CORES on the set, or on the socket less OURS, or no socket reading over the window):
@@ -247,10 +249,16 @@ round() {
   [ -n "${sock:-}" ] && [ "$numa" = "$NUMA" ] || stop 2 "CPUs $CPUS,$SIBS,$OURS: not all on one socket and NUMA $NUMA"
   [ "$(hostname -s)" != mi355-gpu-43 ] || stop 2 "nothing of this spike runs on gpu-43"
   [ "$(mem)" -ge "$MINMEM_GB" ] || stop 2 "MemAvailable $(mem) GB, under $MINMEM_GB"
-  [ "${V##*/}" = "$(cat $W/tree/spike_head)" ] ||
-    stop 2 "these scripts are spike ${V##*/}, W/tree is staged at spike $(cat $W/tree/spike_head)"
-  [ "$(cut -d' ' -f1-2 $C/setup.done 2> /dev/null)" = "$(git -C $T rev-parse HEAD) ${V##*/}" ] ||
-    stop 2 "no setup done at this tree and spike head"
+  [ "$(git -C $T rev-parse HEAD)" = "$(cat $V/commit 2> /dev/null)" ] ||
+    stop 2 "W/tree is at $(git -C $T rev-parse HEAD), these scripts were staged with $(cat $V/commit 2> /dev/null)"
+  [ "$(cut -d' ' -f1-2 $C/setup.done 2> /dev/null)" = "$(git -C $T rev-parse HEAD) $(cat $W/tree/spike_head)" ] ||
+    stop 2 "no setup done at this tree"
+  if [ "${V##*/}" != "$(cat $W/tree/spike_head)" ]; then
+    x=$(cd $T && md5sum -c --quiet $V/intree.md5 2>&1) && [ -s $V/intree.md5 ] ||
+      stop 2 "these scripts are spike ${V##*/}, W/tree spike $(cat $W/tree/spike_head); in-tree files differ: $(echo $x)"
+    log "W/tree staged at spike $(cat $W/tree/spike_head); its in-tree files match spike ${V##*/}'s:" \
+      "$(cut -c35- $V/intree.md5 | tr '\n' ' ')"
+  fi
   if [ -n "$PREV" ]; then
     [[ $PREV == /* ]] || PREV=$RUNS/$PREV
     python3 -I $V/judge.py counts $PREV default >> $W/node.log 2>&1 && [ -s $PREV/step_table.txt ] ||
@@ -318,10 +326,11 @@ round() {
         $RUNS/$name.sockmon.jsonl >> $W/node.log 2>&1
       gone xingjche_6596_run || stop 20 "container xingjche_6596_run stays after $name"
       python3 -I -c 'import json, sys
-p, host, head, commit = sys.argv[1:]
+p, host, head, commit, tree_head = sys.argv[1:]
 r = json.load(open(p))
-r.update(host=host, spike_head=head, tree_commit=commit)
-json.dump(r, open(p, "w"), indent=1)' $RUNS/$name/result.json "$(hostname -s)" "${V##*/}" "$(cat $W/tree/commit)" 2>> $W/node.log ||
+r.update(host=host, spike_head=head, tree_commit=commit, tree_spike_head=tree_head)
+json.dump(r, open(p, "w"), indent=1)' $RUNS/$name/result.json "$(hostname -s)" "${V##*/}" "$(cat $W/tree/commit)" \
+        "$(cat $W/tree/spike_head)" 2>> $W/node.log ||
         { aside $name fail; stop 20 "$name: no result.json, kept as $A"; }
       python3 -I $V/judge.py check $RUNS/$name $setting >> $W/node.log 2>&1 ||
         { aside $name fail; stop 20 "$name: run-file keys, kept as $A"; }
