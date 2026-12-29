@@ -337,6 +337,9 @@ def test_a_layer_that_rotates_nothing_still_copies_what_it_norms():
     layer.self_attn.rotary_emb = None
     walked = walk.walk(layer, torch.bfloat16)
     assert _launched(walked, "copy", "rotary") == [4 * Q, 4 * K]
+    # Nor does one that its config gives no such norms.
+    layer.self_attn.qk_norm = None
+    assert _launched(walk.walk(layer, torch.bfloat16), "copy") == []
     # A MiniCPM without a rotary embedding, which it then does not set, casts nothing.
     layer = _around("minicpm.MiniCPMAttention")
     del layer.self_attn.rotary_emb
@@ -395,6 +398,24 @@ def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
     assert _launched(walked, *kinds, rows=1) == [rope, 0, 0]
     assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
     assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == []
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_an_olmo2_norms_q_and_k_an_operator_a_kernel(ranks):
+    layer = _around("olmo2.Olmo2Attention", tp_size=ranks)
+    layer.self_attn.q_norm = _with(RMSNorm, Q)
+    layer.self_attn.k_norm = _with(RMSNorm, K)
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "copy") == [4 * Q, 4 * K]
+    assert _launched(walked, "copy", rows=1) == []
+    compiled = walk.compiled(walked, 8)
+    # Past one rank a gather reads the copies, which Inductor does not fuse.
+    copies = [4 * Q, 4 * K] if ranks > 1 else []
+    assert _launched(compiled, "copy", rows=8) == copies
+    # The layer's own two norms stay one kernel each.
+    for modules, own in (walked, 8), (compiled, 1):
+        kernels = [m.kernels for m in modules if m.kind == "norm"]
+        assert kernels == [own, own, 1, 1]
 
 
 @pytest.mark.parametrize("rope, rotation", [(Rotary, 7), (MRope, 19)])

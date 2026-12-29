@@ -162,7 +162,9 @@ So is what these attentions launch around their rotary embedding, by the table `
 
 - EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3
   step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
-  A compiled decode keeps the copies.
+  A compiled decode keeps the copies. A Muse Glimmer whose `use_qk_norm` is false makes none.
+- OLMo2 norms Q and K in eight launches each, and copies both first, where a step has more than one
+  token. A compiled decode runs one launch a norm, with the copy in it at one TP rank.
 - MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
 - Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
