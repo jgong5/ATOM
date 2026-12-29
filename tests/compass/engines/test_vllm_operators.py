@@ -104,6 +104,7 @@ def test_a_launch_no_take_times_is_refused_with_its_key_and_the_cause(card, caps
 
 
 def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_path):
+    import functools
     import json
     from collections import defaultdict
 
@@ -118,8 +119,8 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
         card.now += seconds + late * card.idle
         card.idle = False
 
-    def product(x, weight):
-        launch(product_s * len(x))
+    def product(x, weight, seconds=product_s):
+        launch(seconds * len(x))
 
     class Event:
         def __init__(self, enable_timing):
@@ -147,7 +148,8 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
     monkeypatch.setattr(torch, "mm", lambda *_: behind.append(launch(1)))
-    monkeypatch.setattr(torch.nn.functional, "linear", product)
+    slower = functools.partial(product, seconds=2 * product_s)
+    monkeypatch.setattr(torch.nn.functional, "linear", slower)
     kernels = NS(rocm_unquantized_gemm_impl=product)
     monkeypatch.setitem(sys.modules, "vllm.model_executor.layers.utils", kernels)
     monkeypatch.setattr(serve_record, "_card", lambda gpu: gpu)
@@ -175,6 +177,7 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     assert len(behind) == 3 * 5  # one ahead of each timed launch of a step's products
     law = Operators(told["operators"])
     assert law.layers == 2
-    # A layer's four products alone, which start late, and a step's nine, which do not.
-    assert law.products == pytest.approx([4 * product_s * n + late for n in (1, 2)])
+    # A layer's four products are torch's own, and start late on an idle card. A step's
+    # nine are the function vLLM's layers call, and do not.
+    assert law.products == pytest.approx([8 * product_s * n + late for n in (1, 2)])
     assert law.step_products == pytest.approx([9 * product_s * n for n in (1, 2, 3)])
