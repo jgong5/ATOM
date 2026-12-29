@@ -2102,7 +2102,7 @@ names one.
 | `graph_padding` (r.max N_KV - Sum N_KV) | TP, DP, EP | the one-long group, and the gap batch's groups |
 | `moe_tokens`, `moe_experts` | one rank: TP, or EP at DP 1 | the gap batch's groups; at a rung with no gap the tokens are fixed under any load |
 | `moe_tokens`, `moe_experts` | DP, or EP above DP 1 | the middle level's group with its other ranks at half, one row and empty: the group's tokens move at the full rank's own rows, and each empty rank's dummy moves `moe_experts` apart from `moe_tokens` |
-| `rowmod(k)` | TP, DP, EP | the half-long pair, one multiset in two orders, which moves rowmod(k) at fixed Sum N_KV and max N_KV for every power of two k from 2 to r/2, the k `step_linear_fit.py::_rowmod` tries; T127 |
+| `slot(k)` | TP, DP, EP | the half-long pair, one multiset in two orders, which moves slot(k) at fixed Sum N_KV and max N_KV for every power of two k from 2 to r/2. `step_linear_fit.py::_rowmod` also tries k = r, where no order moves it; T127 |
 | the draft's decode vectors | MTP, DSpark | the target's groups; the draft law adopts no MoE column (`step_linear_fit.py::_draft_options`) |
 | `draft_kv`: `step`, `seqs` | MTP, DSpark | the rungs and the gap batches |
 | `forward` per pass: `step`, `tokens`, `query_square`, `query_cached`; `propose`: `step`, `seqs` | EAGLE3 | the target's groups: rows and levels per pass, and the first pass's K+1-token rows against the later passes' one-token rows, which tell `tokens` from `query_square` (`step_linear.py::serial_passes`) |
@@ -2144,8 +2144,8 @@ The layouts and the step kinds no vector fits:
   1.09 to 1.38 times its p90, and its 64 take 19.7M to 26.6M of the 28.4M a rank allows, so
   the cap does not bind on their mean (Summary).
 - **The groups.** A level group moves Sum N_KV with `graph_padding` near 0, the one-long
-  group `graph_padding`. On a full level or one-long group, rowmod(k) is about Sum N_KV / k
-  plus (1 - 1/k) / (r - 1) times `graph_padding`, so those groups cannot tell the column from
+  group `graph_padding`. On a full level or one-long group, slot(k) is about Sum N_KV
+  plus (k - 1) / (r - 1) times `graph_padding`, so those groups cannot tell the column from
   the base features; the half-long pair moves it alone, and shuffling its rows undoes that,
   the test its rule applies (`step_linear_fit.py::_rowmod`). At one rank a rung's MoE
   tokens move only with its rows; under DP they are the group's, so peers' rows move them
@@ -2284,7 +2284,7 @@ it holds ([#3618](https://github.com/jgong5/ATOM/issues/3618)).
                      stop; cover by rows; missing points -> a new record
    fit steps         folds: real, design 1 and 2, trace 16, trace design 1 and 2
                        -> decode and draft decode vectors at every rung, a MoE
-                          column or rowmod where its rule adopts one, draft_kv;
+                          column or slot(k) where its rule adopts one, draft_kv;
                           prefill, draft prefill, propose, output_prefill_kv;
                           a held-out error at every rung and on prefill
    fit host          real, design 1 and 2: each kind's segments, admit,
@@ -2528,7 +2528,7 @@ load-bearing assumptions and their check plans, is [`12_open_items.md`](12_open_
 | T124 | Whether designed rows stand for real raggedness and row order, which alone move decode attention 1.77x (D39), and the calibration traces for the graded ones' contexts (D119) | the real record's fold and the validation check it |
 | T125 | Decode two-batch overlap's validation: whether the law's features carry how a group's rows divide between a decode's halves, its scheduled order's first and second half, under `--enable-tbo all`, where a group with an empty rank, or a rank at two rows or fewer, runs unsplit on every rank; the half-long pair gives balanced and unbalanced halves (D119) | cell A runs no two-batch overlap, its records stating `enable_tbo` off ([#3720](https://github.com/jgong5/ATOM/issues/3720)), so it waits for a configuration the GPU plan runs under `--enable-tbo all`, another model's, since DeepSeek-V4.1 refuses decode TBO (`atom/models/deepseek_v41/config.py::validate_runtime_config`) |
 | T126 | Pacing: whether a design group's rows enter decode together at the deployment's own pacing, a wide group's taking several prefill steps, else D106's parked decodes, and whether a trace design point's rows share one step at DP 1 under D106's pacing variables; and the frontend's spread of a group's rows: the event loop takes requests in one at a time, the chat template's render among it (`api_server.py::chat_completions`), on cell A some 2.2 s for a rung-64 top-level group's 256 bodies against their 40 decode steps of about 2 s, and a row under 100,000 characters, most of the bottom level's, encodes whole, up to 30 ms on the default executor's threads; rows that do not enter together decode until the last has (D119) | the mechanism check measures the first two; cell A's validation the frontend's spread, from each group's sends and acknowledgements; D106 measured the second at DP 8 only |
-| T127 | The `rowmod` column at a rung the real record reaches with fewer steps than `ROWMOD_CELL_STEPS`: its rule holds every record to that many there, so the column stays off at that rung (D119) | a change to the rule of its own, if the validation shows the column missing where it pays |
+| T127 | The `slot(k)` column at a rung the real record reaches with fewer steps than `ROWMOD_CELL_STEPS`: its rule holds every record to that many there, so the column stays off at that rung (D119) | a change to the rule of its own, if the validation shows the column missing where it pays |
 | T128 | Designed prefill under DP: `moe_rows`, `serial_moe_rows`, and a DP drafter's prefill and `propose`, from the trace design points in #3509's gated record once it lands (D119) | `compass record --trace` refuses DP (#3010), so a DP law's prefill stays unfitted, as a DP list's is, but where `COMPASS_PREFILL_LABEL=record` labels untraced prefill steps from their windows, as cell A's laws are fitted |
 | T129 | Designed load at a pipeline stage (D119), and a stage's decode (`09` D54.1) | ATOM builds no PrefillDelayer above one stage, so a designed point's rows are not one batch (T105); a stage's decode window holds the last send's stream hold and its wait for the stage before, which no label rule parts, so the fit cuts it; both wait until a configuration that decodes on a pipeline needs a law |
 | T130 | `short_propose`: once a fit writes it, the trace design's output prefills under its `below` move it (D119) | the law reads it, and no fit writes it |
