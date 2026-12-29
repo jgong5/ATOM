@@ -72,6 +72,7 @@ PY
   [ -z "${STORE_DIGEST:-}" ] || [ "$SD" = "$STORE_DIGEST" ] || { log "store $ST0: digest $SD, expected $STORE_DIGEST: refused"; exit 1; }
 fi
 podman image exists "$IMG" || pin podman pull -q "$IMG" > /dev/null || { log "no image $IMG"; exit 1; }
+log "image $IMG, id $(podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)"
 HPPKG=0 HM=none; [ -d "$H/hppkg/cmds" ] && HPPKG=1 HM=$( (HP_MANIFEST_SHA256=unknown; . "$H/hppkg.env" 2> /dev/null; echo "$HP_MANIFEST_SHA256") )
 [ $HPPKG = 1 ] || log "no second-landing package $H/hppkg yet (the PR's input list): trees and routers only, no laws"
 if [ $HPPKG = 1 ] && [ -s "$H/hppkg/MANIFEST.sha256" ]; then

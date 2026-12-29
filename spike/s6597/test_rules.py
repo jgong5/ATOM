@@ -123,6 +123,8 @@ def run(
             f"store_after={store[1]}",
             f"has_tokstore={tok}",
             f"other_same_socket={same}",
+            "image=localhost/xingjche_6597:aiter_c2f06e016",
+            "image_id=bc18206e899c",
         ],
         capture_output=True,
         text=True,
@@ -140,6 +142,10 @@ with tempfile.TemporaryDirectory() as t:
     check(
         r["verdict"]["counted"] and not r["verdict"]["provisional"],
         "a quiet, warm, causal 0.12.0 run counts",
+    )
+    check(
+        r["image_id"] == "bc18206e899c" and r["image"].endswith("aiter_c2f06e016"),
+        "the run records its container's image and id",
     )
     check(
         r["socket_foreign_mean"] == 0.1,

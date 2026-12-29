@@ -166,7 +166,7 @@ def table(dirs):
                 f"rc={r.get('rc')} causality={'OK' if r.get('causality_ok') else 'FAIL'} aiperf={r.get('aiperf_version')} "
                 f"requests={r.get('requests')} store+={r.get('store_growth')} socket_outside={r.get('socket_foreign_mean')}/"
                 f"{r.get('socket_foreign_max')} other_lane={r.get('other_lane_mean')} foreign={r.get('foreign_mean')} "
-                f"MHz={r.get('lane_mhz')} run_delay={r.get('run_delay_per_wall')}"
+                f"MHz={r.get('lane_mhz')} run_delay={r.get('run_delay_per_wall')} image={str(r.get('image_id'))[:12]} package={str(r.get('hp_manifest_sha256'))[:12]}"
                 + (f" void: {'; '.join(v['void_why'])}" if v["void"] else "")
                 + (f" bad: {'; '.join(v['bad'])}" if v["bad"] else "")
             )

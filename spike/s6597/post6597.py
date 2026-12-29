@@ -129,6 +129,8 @@ def main():
         "tree": kv.get("tree"),
         "sha": kv.get("sha"),
         "hp_manifest_sha256": kv.get("hp_manifest"),
+        "image": kv.get("image"),
+        "image_id": kv.get("image_id"),
         "label": rules.label(kv.get("sha")),
         "try": kv.get("try"),
         "point": res.get("point"),
