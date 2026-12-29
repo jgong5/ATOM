@@ -427,7 +427,8 @@ with tempfile.TemporaryDirectory() as t:
     (bad / "HP_c160_trac" / "crit.json").write_text(json.dumps(crit))
     sh2 = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), "--shares", str(bad)], capture_output=True, text=True, check=True).stdout
     check("c160: below 1, no valid traced run" in sh2 and "| 25.0% " not in sh2, "a non-causal traced run supplies no shares")
-    # the speed-up head's traced run (the snapshot's layout, no WrappedSocket) carries the msg_wait caveat too
+    # the speed-up head's traced run (the snapshot's layout: the trace does not time WrappedSocket.settle) carries the
+    # msg_wait caveat too
     sut = Path(t) / "sut"
     run(sut, "HP_c160_spd1", "c160", 1800.0, 1500.0, sha="7ac2c640b236bd03a0ce310c59c61f51f4c5c674")
     run(sut, "HP_c160_trc1", "c160", 2400.0, 2000.0, kind="trace", sha="7ac2c640b236bd03a0ce310c59c61f51f4c5c674")
