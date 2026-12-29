@@ -168,7 +168,7 @@ def mimo_window(rows) -> Work:
 def mimo_pass(rows, sampled: int) -> float:
     """One pass of MiMo-V2-Flash's MTP layer over `rows` at TP 4, module by
     module from its config, its LM head on `sampled` rows: each module's
-    kernel bound, then its collective. Its fp8 linears read fp8 activations;
+    kernel bound, then its collective. Its fp8 linears quantize their own input;
     `eh_proj` and `o_proj`, which the checkpoint holds unscaled, run bf16."""
     hf = json.loads(MIMO.read_text())
     h, d = hf["hidden_size"], hf["swa_head_dim"]
@@ -176,18 +176,22 @@ def mimo_pass(rows, sampled: int) -> float:
     inter, v = hf["intermediate_size"] // TP, hf["swa_v_head_dim"]
     rotary = int(d * hf["partial_rotary_factor"])
     t = sum_tokens(rows)
+
+    def fp8(n, k):  # the input read in bf16 and written in fp8 by its own launch
+        return gemm(t, n, k, "fp8", "fp8") + Work({}, t * k * 3, launches=1)
+
     works = [
         elementwise(t * h) + allreduce(TP, t * h * 2),  # embed_tokens
         *[elementwise(t * h)] * 5,  # enorm, hnorm, the block's two, final
         gemm(t, h, 2 * h),  # eh_proj over the embedding and the hidden state
-        gemm(t, (q + kv) * d + kv * v, h, "fp8", "fp8"),  # qkv_proj
+        fp8((q + kv) * d + kv * v, h),  # qkv_proj
         elementwise(t * rotary),  # rotary_emb, a third of the head
         mimo_window(rows),
         Work({}, t * 2 * kv * d * 4),  # K and V, written in bf16
         gemm(t, h, q * v) + allreduce(TP, t * h * 2),  # o_proj
-        gemm(t, 2 * inter, h, "fp8", "fp8"),  # gate_up_proj
+        fp8(2 * inter, h),  # gate_up_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
-        gemm(t, h, inter, "fp8", "fp8") + allreduce(TP, t * h * 2),  # down_proj
+        fp8(h, inter) + allreduce(TP, t * h * 2),  # down_proj
     ]
     if sampled:
         vocab = hf["vocab_size"] // TP
@@ -249,6 +253,28 @@ def test_a_qwen3_next_mtp2_decode_is_priced_with_its_draft_by_hand(built):
     )
     assert all(t.startswith("draft roofline.") for t in terms)
     assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)
+
+
+def test_a_qwen3_next_prefill_is_charged_each_checkpoint_image_it_writes(built):
+    """The named result: Qwen3-Next-80B-A3B at TP 4 on MI355X, 8192 tokens over
+    100k. Each GDN layer copies an image, wherever in the row it ends, in one
+    launch: its state and the convolution's window of three tokens, in bf16.
+    Before, no image was charged."""
+    layers = json.loads(QWEN3_NEXT.read_text())["num_hidden_layers"] * 3 // 4
+
+    def priced(*saves):
+        rows = (RequestShape(8192, 108_192, False),)
+        view = BatchView(rows, produces_output=True, checkpoint_offsets=saves)
+        cost = built["qwen3-next-mtp2"]["installed"].price(view)
+        return {t.name: t.seconds for t in cost.terms}
+
+    plain = priced()
+    image = (8 * 128 * 128 + 3 * (2 * 4 * 128 + 8 * 128)) * 2
+    assert "roofline.image_copy" not in plain
+    for saves in ((0, 4096),), ((0, 8192),), ((0, 4096), (0, 8192)):
+        copied = layers * serial(Work({}, 2 * len(saves) * image), MACHINE)
+        found = {**plain, "roofline.image_copy": copied}
+        assert priced(*saves) == pytest.approx(found, rel=1e-12)
 
 
 def test_a_middle_chunk_runs_the_first_qwen3_next_pass_alone_and_no_head(built):

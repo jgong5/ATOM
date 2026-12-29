@@ -336,7 +336,7 @@ def test_a_k3_prefill_runs_kda_again_before_an_image_inside_it(built):
     for saves, runs in (
         (((1, 4096),), (8192, 4096)),
         (((0, 4096),), (8192, 4096, 4096)),
-        (((0, 4096), (0, 8192), (1, 128)), (8192, 4096, 4096, 128)),
+        (((0, 4096), (0, 2048), (1, 128)), (8192, 4096, 4096, 2048, 128)),
     ):
         # A token's q, k, v and gate, and beta a head, in bf16; the output too.
         tokens = sum(runs) * 12 * 2

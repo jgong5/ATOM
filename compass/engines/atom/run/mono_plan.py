@@ -264,12 +264,20 @@ def k3_kernels(tree, found: list) -> list:
                 ),
             }
 
+    # Of a product padded for its own launch, the rows the kernel reads.
+    rows = {
+        "self_attn.in_proj": folds.dims.nproj,
+        "self_attn.fused_qkv_a_proj": weights.mla.QKV_A,
+    }
+
     def placed(m):
         if m.layer not in kernels or m.kind == "mla_attention":
             return m
         name = m.name.split(f"layers.{m.layer}.", 1)[1]
         at = (k for start, k in kernels[m.layer].items() if name.startswith(start))
-        return replace(m, mono=next(at, ()))
+        own = rows.get(name, 0)
+        read = (own, *m.dims[1:]) if 0 < own < m.dims[0] else ()
+        return replace(m, mono=next(at, ()), mono_dims=read)
 
     return [placed(m) for m in found]
 
@@ -457,7 +465,9 @@ def _glm52(tree, _, config) -> dict:
         qkv: {"again": rows},
         "self_attn.q_a_layernorm": {"again": (cfg.q_lora,)},
     }
-    plain = steps, (), {qkv: {"mono_dims": rows}}
+    # The kernel holds the index K rows of this bf16 weight in fp8 (`indexer_weights`).
+    index = {"self_attn.indexer.wk_weights_proj": {"mono_fp8": weights.INDEX_DIM}}
+    plain = steps, (), {qkv: {"mono_dims": rows}, **index}
     selecting = steps, ("self_attn.indexer",), again
     return {
         (layer.layer_idx, False): selecting if layer in selects else plain
