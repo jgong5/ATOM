@@ -179,12 +179,16 @@ def test_minimax_m3s_fused_layers_quantize_at_tp1_on_a_producer(tmp_path):
     }
 
 
-def test_the_merge_of_a_context_parallel_mla_quantizes_its_output(tmp_path):
+# Up to the mailbox's 128 rows a graph's merge leaves it to the linear, as a prefill
+# with none does. MI308X has no mailbox, and merges a prefill's partials in fp32.
+@pytest.mark.parametrize("arch, own", [("gfx950", "g128,p,kv"), ("gfx942", "p,kv,q")])
+def test_the_merge_of_a_context_parallel_mla_quantizes_its_output(
+    arch, own, tmp_path
+):
     held = {**GLM53, "num_hidden_layers": 2, "quantization_config": TOKEN}
     run = "4", "--block-size", "16", "--decode-context-parallel-size", "4"
-    found = _launches(held, tmp_path, {}, *run)
-    # Up to the mailbox's 128 rows a graph's merge leaves it, as a prefill with none.
-    assert "o_proj:g128,p,kv" in found["1"].split()
+    found = _launches(held, tmp_path, {}, *run, arch=arch)
+    assert f"o_proj:{own}" in found["1"].split()
 
 
 def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
