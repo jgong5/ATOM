@@ -32,7 +32,14 @@ from test_dp_step_max import runner
 from test_moe_gather_rows import decode
 
 from compass.cost.spec import MachineSpec
-from compass.cost.work import Collective, Work, allgather, elementwise, gemm
+from compass.cost.work import (
+    Collective,
+    Work,
+    allgather,
+    elementwise,
+    gemm,
+    max_rank_load,
+)
 from compass.engines.atom.runner import projection
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.roofline.step_roofline import (
@@ -40,7 +47,6 @@ from compass.pricing.roofline.step_roofline import (
     Module,
     StepFallbackBackend,
     StepRooflineBackend,
-    _moe,
 )
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
@@ -284,8 +290,11 @@ def test_a_dummy_replays_a_tail_of_padding_beside_a_peer_that_finishes_a_prompt(
     priced = _cost(modules, dataclasses.replace(alone, group_tail=True), spec)
     tail = _module(gemm(4, 8, 16), spec) + _module(gemm(1, 8, 32), spec)
     assert priced["roofline.gemm"] == pytest.approx(first + tail)
-    gather = BatchView(alone.requests, moe_routed_rows=4, moe_tokens=1)
-    experts = _module(_moe(dataclasses.replace(moe, replay=0), gather, 1)[1], spec)
+    # That row's 2 of 8 experts, one a rank, and the busier rank's share of its two
+    # routes: 32 wide in and out in bf16, with two 4-byte ids and weights a row.
+    load = max_rank_load(1, 2, 8, 2)
+    moved = 1632 + load / 2 * (32 * (2 + 2) + 2 * 2 * 4)
+    experts = _module(Work({"fp8": 2 * load * (64 + 32) * 32}, moved), spec)
     hop = _module(Work(comm=(Collective(2, 0),)), spec)
     assert priced["roofline.moe"] == pytest.approx(hop + experts + hop)
 
@@ -451,7 +460,7 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
-rotary, rotations, backs, lists, unpadded = {}, {}, {}, {}, {}
+rotary, rotations, backs, lists, padded = {}, {}, {}, {}, {}
 for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
     ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
@@ -470,7 +479,8 @@ for case, pool, fused, draft_kv in [
     rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
                        for m in mods if m.kind == "rotary"]
     backs[case] = [[m.draft, m.replay, m.dims] for m in mods if m.kind == "hc_mix"]
-    unpadded[case] = [m.name for m in mods if m.replay and m.unpadded]
+    padded[case] = [m.name for m in mods
+                    if m.replay and not m.unpadded and not m.draft]
     lists[case] = [[m.layer, m.replay, m.kernels, *m.dims] for m in mods
                    if m.kind == "launch"]
     rotary[case] = {}
@@ -490,7 +500,7 @@ print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits, "last": last,
                   "writes": writes, "normed": normed, "rotary": rotary,
                   "rotations": rotations, "backs": backs, "lists": lists, "tails": tails,
-                  "unpadded": unpadded}))
+                  "padded": padded}))
 """
 
 
@@ -717,23 +727,17 @@ def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
     assert decode == pytest.approx(first + 8 * _module(Work({}, later), spec))
 
 
-@pytest.mark.parametrize(
-    "case, live",
-    [("bf16", ()), ("fp4", ("rotary_emb",)), ("fp8-fused", ("qk_norm",))],
-)
-def test_a_dummys_tail_skips_what_atom_returns_from_with_no_request(built, case, live):
-    kept = built[1]["unpadded"][case]
-    own = {"", ".window_write", ".index_lists"}
-    own |= {".indexer.wq_b", ".indexer.weights_proj"}
-    own |= {f".{name}" for name in live}
-    assert {n[14:] for n in kept if n.startswith("layers.20.attn")} == own
-    last = {"", ".window_write"} | {f".{n}" for n in live}
-    if case != "fp8-fused":  # its rotation rides on the norms' launch
-        last.add(".rotary_emb")
-    assert {n[14:] for n in kept if n.startswith("layers.39.attn")} == last
-    launches = {n for n in kept if n.startswith("replay.")}
-    skipped = {"pointers", "tail_indptrs", "query_indptrs", "query_lists", "output"}
-    assert launches == {f"replay.{n}" for n in skipped}
+@pytest.mark.parametrize("case", ["bf16", "fp4", "fp8-fused"])
+def test_a_dummys_tail_runs_all_of_its_layers_but_the_attention(built, case):
+    """ATOM's `v41_attention` returns before the attention's first launch on a step of
+    no request. The mixes around it and the FFN run on the padding, and the gathers of
+    its rows, residual and position. Layer 20's first mix runs on the full rows."""
+    ffn = ("gate", "experts", "shared_experts")
+    ffn += ("shared_experts.gate_up_proj", "shared_experts.w2")
+    parts = ("", ".attn_hc", *(f".ffn.{n}" for n in ffn))
+    runs = {f"layers.{i}{part}" for i in range(20, 40) for part in parts}
+    runs |= {"replay.tail", "replay.residual", "replay.positions"}
+    assert set(built[1]["padded"][case]) == runs - {"layers.20.attn_hc"}
 
 
 #: The launches a prefill that replays its decoder runs alone.
