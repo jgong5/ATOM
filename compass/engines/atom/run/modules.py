@@ -480,7 +480,8 @@ V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Index
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
 #: The block drafter whose passes the step roofline lays out. Methods of it, of
-#: V4's DSpark and of a standalone draft write the KV and sample: no module does.
+#: V4's DSpark and of a standalone draft, no module's forward, write the KV of
+#: the target's rows and sample.
 DSPARK = V41 + "dspark.DeepseekV41DSpark"
 #: DeepSeek-V4's DSpark, whose stages are V4 blocks, and a stage.
 V4_DSPARK = "atom.models.deepseek_v4_dspark.DeepseekV4DSpark"
