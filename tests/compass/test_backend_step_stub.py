@@ -192,6 +192,7 @@ class TestPerRequestSums:
             "group_rows",
             "group_needs_eager",
             "group_tail",
+            "group_finals",
             "prefill_duty",
             "recurrent_state",
             "skips_attention",

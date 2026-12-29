@@ -319,7 +319,10 @@ class BatchView:
     prefills at this step; False on one rank. `group_tail` says some rank of
     the group finishes a prompt's prefill at this step, which runs the decoder
     on that tail on every rank of the group, its MoE collectives being the
-    group's (DeepSeek-V4.1); False on one rank. `group_max_tokens` is the most
+    group's (DeepSeek-V4.1); False on one rank. `group_finals` is how many
+    prompts the group's ranks finish there, whose last windows are that tail's
+    real rows; None on one rank, at a step that finishes none, or when the
+    caller did not say. `group_max_tokens` is the most
     tokens any rank of the group scheduled at this step, which ATOM picks the
     step's prefill token-graph bucket by (`ForwardMode._pad_to_token_graph`),
     never fewer than this rank's; None on one rank. `group_rows` is every
@@ -383,6 +386,7 @@ class BatchView:
     group_rows: tuple[int, ...] | None = None
     group_needs_eager: bool = False
     group_tail: bool = False
+    group_finals: int | None = None
     prefill_duty: float | None = None
     recurrent_state: tuple[int, int, int, int] | None = None
     skips_attention: bool = False

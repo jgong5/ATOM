@@ -5,8 +5,9 @@
 keys its points and `fit ops` reads them back: its `signature`, a collective's
 family and message bytes (`exchange`, `exchange_at`), the kernel the DP
 all-gather launches (`gatherv_path`), how the DP group's ranks split an
-exchange's rows (`rank_rows`, `rest`, `at_rows`), the rows a routed leaf moves
-(`routed_rows`), and which leaf kinds depend on context (`_dependent`)."""
+exchange's rows (`rank_rows`, `rest`, `at_rows`), and which leaf kinds depend
+on context (`_dependent`); a leaf's tensor arguments and the rows a routed leaf
+moves are `op_work`'s (`_specs`, `routed_rows`)."""
 
 import hashlib
 import json
@@ -17,7 +18,7 @@ import torch
 from compass.cost.artifacts import Key, Kind
 from compass.cost.work import LAYER
 from compass.pricing.op.capture.peers import COMM_FUSED, MORI
-from compass.pricing.op.op_work import DP_GROUP, GATHERV
+from compass.pricing.op.op_work import DP_GROUP, GATHERV, _specs
 
 #: A window ring's five scalars, which DeepSeek-V4.1's window writes and index
 #: builds take as its pool places a layer's ring, the capture's pool its own.
@@ -106,45 +107,11 @@ def _unplaced(value):
     return value
 
 
-def routed_rows(leaf: dict) -> int | None:
-    """The rows of the expert ids a routed leaf reads or writes (`Stub._route`):
-    its first two-dimensional int32 or int64 activation or metadata argument's;
-    None where it has none."""
-    for _, spec in _specs(leaf["args"]):
-        ids = spec["dtype"] in ("torch.int32", "torch.int64")
-        if (
-            ids
-            and spec["role"] in ("activation", "metadata")
-            and len(spec["shape"]) == 2
-        ):
-            return spec["shape"][0]
-    return None
-
-
 def _split(context) -> tuple:
     """A point's context and its rows' mean context in permille of it, None
     when its rows hold it alike: a ragged decode point's context is the
     pair."""
     return tuple(context) if isinstance(context, (tuple, list)) else (context, None)
-
-
-def _specs(args):
-    """Each tensor argument in `args`, by its slot path."""
-    return [(p, v) for p, v in _values(args) if isinstance(v, dict) and "role" in v]
-
-
-def _values(args, path=""):
-    """Each argument value in `args` by its slot path, `slot`, `slot.i` in a
-    list, `slot.i.1` for an object's i-th attribute or item."""
-    items = args.items() if isinstance(args, dict) else enumerate(args)
-    for slot, value in items:
-        where = f"{path}.{slot}" if path else str(slot)
-        if isinstance(value, dict) and "object" in value:
-            value = value["state"]
-        if isinstance(value, list):
-            yield from _values(value, where)
-        else:
-            yield where, value
 
 
 def _mori_counts(op) -> tuple[int, int, int]:

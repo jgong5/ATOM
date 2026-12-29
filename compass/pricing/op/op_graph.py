@@ -32,6 +32,16 @@ rows' tokens unpadded. A DP prefill's block drafter pads its pass to the
 batch its group runs at (`draft_group_bs`), and is read at that width.
 A target that replays no graph yet pads past its rows (`target_bs`) is read
 at that width, `W=`: an eager decode's model, a sampling prefill's LM head.
+A prefill step whose DP group replays a token graph (`replayed_bucket`) runs,
+as ATOM does (`ForwardMode._pad_to_token_graph`), every launch outside the
+model's eager regions at the group's bucket and those regions at its own
+tokens: its target reads the graph at the bucket, its rows, G at its
+default, beside its own, and takes from its own each leaf of an eager region
+(`EAGER`) and each leaf the two hold alike (`_merged`), priced at the step's
+own bound, the rest from the bucket's, priced at the bucket's bound, which
+states the group's real gathered rows; such a step is priced whole, and
+refused, naming them, where an eager leaf of either graph pairs with none of
+the other's.
 A block drafter (`block`) runs its draft-KV pass between its target's forward
 and the sampling on a step that samples: that step also reads the pass's
 graph, `graph(..., draft=KV)`, at the target's shape, and prices it among the
@@ -116,6 +126,7 @@ whose collective leaves the scale-up domain.
 
 from __future__ import annotations
 
+import difflib
 import functools
 import json
 from collections import Counter
@@ -126,9 +137,9 @@ from compass.cost.base import CostBackend, Granularity
 from compass.cost.cost import CostTerm, StepCost, fold_parts, fold_seconds
 from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
-from compass.cost.shape import IMAGES, BatchView
+from compass.cost.shape import IMAGES, BatchView, sum_tokens
 from compass.cost.work import Work, _reads, binding, micro_batches, overlap
-from compass.pricing.op.op_work import DP_GROUP, ROUTED, _tensors, work
+from compass.pricing.op.op_work import DP_GROUP, ROUTED, _tensors, routed_rows, work
 
 SOURCE = "op-graph"
 LISTED = "price-list"
@@ -438,6 +449,119 @@ class _Roofline(CostSource):
         )
 
 
+#: Where a bound states every rank's rows its DP group's gather sends.
+GROUP = 9
+#: Where a bound states the prompts its DP group finishes (`BatchView.group_finals`).
+FINALS = 10
+#: The rows of a finishing prompt DeepSeek-V4.1's decoder tail runs, its
+#: ``sliding_window`` (`bounded_replay.tail_width`), the real ones among them.
+TAIL = 128
+#: The prefill MoE leaf read along its gathered rows (`fit.ops.moe_lines`).
+MOE = "aiter.fused_moe_.default"
+#: The leaves of DeepSeek-V4.1's eager regions, which a replayed prefill runs at
+#: its own tokens (`deepseek_v41.backend`: every launch outside them is sized
+#: by the token count alone): attention, index scoring and its top-k, the
+#: index build, compression and its state writes, and Engram's UVA gather.
+EAGER = frozenset(
+    {
+        "aiter._fused_norm_rope_attn_rope_cast_fwd.default",
+        "aiter.ops.triton.attention.pa_mqa_logits:deepgemm_fp8_paged_mqa_logits",
+        "aiter_routed.top_k_per_row_decode.default",
+        "atom.model_ops.attentions.deepseek_v41.indices:_launch_indices",
+        "atom.model_ops.v4_kernels.fused_compress:_launch_fused_compress",
+        "atom.model_ops.v4_kernels.state_writes:update_compressor_states",
+        "atom.model_ops.engram.device.uva:UvaGather.__call__",
+    }
+)
+
+
+def replayed_bucket(view: BatchView) -> int | None:
+    """The bucket a prefill step's DP group replays its token graph at: every
+    rank's rows (`BatchView.group_rows`) one bucket no fewer than this rank's
+    tokens, the group's real gathered rows fewer than theirs; else None."""
+    group = view.group_rows
+    if not group or len(set(group)) != 1 or any(r.decode for r in view.requests):
+        return None
+    real, bucket = view.moe_routed_rows, group[0]
+    if real is None or sum_tokens(view.requests) > bucket:
+        return None
+    return bucket if real < len(group) * bucket else None
+
+
+def _kind(region: dict) -> str:
+    """What `_merged` matches a region by: its leaf's op, its repeat's count
+    or its join."""
+    if "op" in region:
+        return region["op"]
+    if "repeat" in region:
+        return f"repeat {region['count']}"
+    return "seq" if "seq" in region else "par"
+
+
+def _merged(at: dict, own: dict, mine: set) -> dict:
+    """The bucket's graph's region `at` with each leaf of an eager region
+    (`EAGER`), and each leaf `own`, the step's own graph's, holds alike, taken
+    from `own`, their ids added to `mine`; regions matched by `_kind`, a
+    sequence's items as `difflib` aligns them, the bucket's where they part."""
+    if _kind(at) != _kind(own):
+        return at
+    if "op" in at:
+        if at["op"] not in EAGER and at != own:
+            return at
+        mine.add(id(own))
+        return own
+    if "repeat" in at:
+        return at | {"repeat": _merged(at["repeat"], own["repeat"], mine)}
+    if "par" in at:
+        if len(at["par"]) != len(own["par"]):
+            return at
+        pairs = zip(at["par"], own["par"])
+        return at | {"par": [_merged(a, b, mine) for a, b in pairs]}
+    a, b, out = at["seq"], own["seq"], []
+    matched = difflib.SequenceMatcher(None, [*map(_kind, a)], [*map(_kind, b)], False)
+    for tag, i, j, k, n in matched.get_opcodes():
+        if tag != "equal":
+            out += a[i:j]
+            continue
+        out += [_merged(x, y, mine) for x, y in zip(a[i:j], b[k:n])]
+    return at | {"seq": out}
+
+
+def live_rows(bound: tuple, leaf: dict) -> tuple[int, int] | None:
+    """(gathered rows, real rows) of a prefill `bound`'s MoE `leaf` where its
+    DP group runs it on pad rows: a replayed token graph's recorded part, its
+    bound at the bucket stating the group's real gathered rows (``real``,
+    `op_graph.OpGraphBackend._bound`), the leaf holding every rank's bucket of
+    rows; a step at its own rows stating none, where its group's
+    `BatchView.group_rows` are one bucket past them, at every rank's bucket
+    (a mixed step's); a finishing prefill's decoder tail, the leaf holding
+    `TAIL` rows a request of the group's widest batch on each rank, `TAIL` of
+    them real a prompt the group finishes (`FINALS`). None else."""
+    group = bound[GROUP] if len(bound) > GROUP else None
+    if bound[0] != "prefill" or not group:
+        return None
+    ranks, ran, real = len(group), routed_rows(leaf) or 0, bound[6]
+    if real is not None and ran == ranks * bound[1]:  # a replay's recorded part
+        return (ran, real) if real < ran else None
+    own = bound[3] or ranks * bound[1]
+    if real is None and own <= ran < own + ranks:  # the step's own rows
+        bucket = group[0]
+        if len(set(group)) == 1 and bound[1] <= bucket and own < ranks * bucket:
+            return ranks * bucket, own
+        return None
+    finals = bound[FINALS] if len(bound) > FINALS else None
+    if finals and ran and ran % (ranks * TAIL) == 0:
+        return ran, min(TAIL * finals, ran)
+    return None
+
+
+def _pads(region: dict, bound) -> bool:
+    """Whether a two-stream `region`'s MoE runs pad rows at `bound`, its rows'
+    where it is a padded target's (`live_rows`)."""
+    rows = bound[0] if len(bound) == 4 and isinstance(bound[0], tuple) else bound
+    return any(leaf["op"] == MOE and live_rows(rows, leaf) for leaf in _run(region))
+
+
 def counted_rows(rows) -> frozenset:
     """`rows`, each its query and context tokens, with how many rows hold
     each, as a set: a run hashes a step's bound once a leaf, and a set keeps
@@ -601,6 +725,11 @@ class OpGraphBackend(CostBackend):
         # leaf of a drafter's pass that does not run the step's tokens, this
         # step (`_pass_views`).
         self._passes: dict[int, BatchView] = {}
+        # A replayed prefill's target: the ids of the leaves its own graph
+        # gives (`_merged`) and its own bound, which they are priced at; by its
+        # two graphs' ids, the region they make.
+        self._own: tuple = ((), None)
+        self._merges: dict[tuple, tuple] = {}
         self.resolver = price_list and Resolver([price_list, _Roofline(self)])
 
     @property
@@ -610,6 +739,7 @@ class OpGraphBackend(CostBackend):
     def price(self, batch_view: BatchView) -> StepCost:
         refused: list[Refusal] = []
         self._step, self._passes, self._read = {}, {}, set()
+        self._own = ((), None)
         if batch_view.micro_batch_tokens is None or batch_view.image_tokens:
             return self._graphs(batch_view, *self._region(batch_view))
         at, priced = self._overlapped(batch_view, refused)
@@ -637,6 +767,14 @@ class OpGraphBackend(CostBackend):
             else (None, None)
         )
         at = at or kv_at  # a split step's draft-KV pass, at its whole shape
+        bucket = region is not None and replayed_bucket(batch_view)
+        if bucket:  # its recorded part the bucket's graph's, its eager part its own's
+            at, padded = self._region(batch_view, bucket=bucket)
+            region, mine, unpaired = self._merge(padded, region)
+            if unpaired:
+                why = f"its bucket's graph pairs no eager leaf of its own: {unpaired}"
+                raise CostRefused(batch_view, [Refusal(SOURCE, why)])
+            self._own = (mine, self.resolver and self._bound(batch_view))
         graph = (at, id(region), drafted_at, id(drafted), id(kv))
         # A graph's first step keeps only the graphs, whose ids `graph` names,
         # and prices them whole: a graph a run reads once, as most prefill
@@ -647,17 +785,19 @@ class OpGraphBackend(CostBackend):
                 self._plans.clear()
                 self._viewed.clear()
             self._plans[graph] = (region, kv, drafted)
-        elif not isinstance(held, _Plan):
+        elif not isinstance(held, _Plan) and not bucket:
             self._plans[graph] = _Plan(held, (at, drafted_at))
         # A view priced lately at these graphs prices as it did, a DP rank's
         # dummy forwards among them.
         if (cost := self._viewed.get((batch_view, graph))) is not None:
             return cost
-        bound = self.resolver and self._bound(batch_view)
+        bound = self.resolver and self._bound(batch_view, bucket=bucket)
         draft = self.resolver and self.drafts and self._bound(batch_view, draft=True)
         if drafted and samples and batch_view.moe_routed_rows is None:
             self._passes = self._pass_views(drafted, batch_view)
-        plan, bounds = self._plans[graph], (bound, bound, draft)
+        # a replayed prefill's draft-KV pass keeps its own graph and bound
+        own = self._own[1] if bucket else bound
+        plan, bounds = self._plans[graph], (bound, own, draft)
         if isinstance(plan, _Plan):
             cost = self._planned(plan, batch_view, bounds)
         else:
@@ -757,6 +897,27 @@ class OpGraphBackend(CostBackend):
         """`reads`, as the one object of its value the backend holds."""
         return self._interned.setdefault(reads, reads)
 
+    def _merge(self, padded: dict, own: dict) -> tuple[dict, frozenset, list]:
+        """`_merged` of the bucket's region `padded` and the step's own `own`,
+        its own leaves' ids, and the eager leaves' ops (`EAGER`) it left the
+        bucket's or dropped of `own`, unpaired; kept by the two."""
+        key = id(padded), id(own)
+        if (got := self._merges.get(key)) is None:
+            if len(self._merges) >= VIEWED:
+                self._merges.clear()
+            mine: set = set()
+            region = _merged(padded, own, mine)
+            unpaired = sorted(
+                {
+                    x["op"]
+                    for r in (region, own)
+                    for x in _run(r)
+                    if x["op"] in EAGER and id(x) not in mine
+                }
+            )
+            got = self._merges[key] = (padded, own, region, frozenset(mine), unpaired)
+        return got[2:]
+
     def describe(self) -> str:
         rows = "the rows a graph pads to" if self.padded else "real rows"
         first = "a price list, then " if self.resolver else ""
@@ -795,7 +956,7 @@ class OpGraphBackend(CostBackend):
         )
         return dict.fromkeys(later, replace(view, requests=rows))
 
-    def _bound(self, view: BatchView, draft: bool = False) -> tuple:
+    def _bound(self, view: BatchView, draft: bool = False, bucket=None) -> tuple:
         """What a price list reads of a step: its phase, its T and B, the rows
         its MoE gathers, None at their default (`gathered_off_default`),
         and two of its rows' contexts (`band`): a decode's max and its mean
@@ -829,10 +990,15 @@ class OpGraphBackend(CostBackend):
         they complete a compressed entry (`fit.ops.completion`); and a
         target's every rank's rows its DP group's gather sends
         (`BatchView.group_rows`), which the DP exchanges on RCCL are priced
-        by, a drafter's None."""
+        by, and the prompts the group finishes (`BatchView.group_finals`),
+        which a finishing prefill's decoder tail runs its MoE for, a drafter's
+        None each. With `bucket`, a replayed prefill's recorded part's
+        (`replayed_bucket`): T the bucket, G its default, and the group's real
+        gathered rows as its ``real``."""
         rung = view.graph_rows if self.padded and not draft else None
         rows = [(r.query_tokens, r.decode) for r in view.requests]
         phase, t, b = step_shape(rows, rung, self.drafts)
+        t = bucket or t
         drafts = verified(rows, self.drafts) if phase == "decode" else self.drafts
         width = self.padded and (view.draft_bs if draft else view.target_bs)
         block = draft and self.block
@@ -842,7 +1008,7 @@ class OpGraphBackend(CostBackend):
         if draft and self.drafts > 1 and view.draft_rows:
             width = b
         ran = phase == "decode" and width or t
-        gathered = view.moe_routed_rows
+        gathered = None if bucket else view.moe_routed_rows
         if draft:
             gathered = drafter_g(
                 phase, gathered, view.draft_moe_routed_rows, view.draft_bs
@@ -857,10 +1023,12 @@ class OpGraphBackend(CostBackend):
         own = sum(r.query_tokens for r in view.requests)
         dummies = 0 if view.empty_dummies else view.group_dummies
         real = real_rows(own, view.moe_routed_rows, view.moe_tokens, dummies)
-        bound += (real if phase == "decode" and not draft else None,)
+        if phase != "decode" or draft:
+            real = bucket and view.moe_routed_rows or None
+        bound += (real,)
         stated = g is not None and not draft
         bound += (view.group_max_tokens if stated else None, counted_rows(rows))
-        bound += (None if draft else view.group_rows,)
+        bound += (None, None) if draft else (view.group_rows, view.group_finals)
         if not width:
             return bound
         if ran == t:
@@ -886,7 +1054,11 @@ class OpGraphBackend(CostBackend):
         return bound, wide, both, (frozenset(counts), frozenset(wides))
 
     def _region(
-        self, view: BatchView, draft: bool | str = False, micro_batch: bool = False
+        self,
+        view: BatchView,
+        draft: bool | str = False,
+        micro_batch: bool = False,
+        bucket=None,
     ) -> tuple[str, dict]:
         """The graph the step reads, by its shape and output, and its region;
         with `draft`, its drafter's, a decode's at its rows, at its G
@@ -895,7 +1067,8 @@ class OpGraphBackend(CostBackend):
         pads past its rows without a replay at `target_bs`, as a block
         drafter's draft-KV pass in
         its step is read (`draft` is `KV`). With `micro_batch`, a
-        two-batch-overlap micro-batch's."""
+        two-batch-overlap micro-batch's; with `bucket`, a replayed prefill's
+        at that bucket of tokens, G at its default (`replayed_bucket`)."""
         if view.image_tokens:
             reason = IMAGES
         else:
@@ -903,6 +1076,7 @@ class OpGraphBackend(CostBackend):
                 rung = view.graph_rows if self.padded else None
                 rows = [(r.query_tokens, r.decode) for r in view.requests]
                 shape = step_shape(rows, rung, self.drafts)
+                shape = ("prefill", bucket, shape[2]) if bucket else shape
             except ValueError as exc:
                 reason = f"a step that {exc}"
             else:
@@ -915,7 +1089,7 @@ class OpGraphBackend(CostBackend):
                     shape = ("decode", len(rows), width or shape[2])
                     width = None
                 none = "" if output else " that produces no output"
-                gathered = view.moe_routed_rows
+                gathered = None if bucket else view.moe_routed_rows
                 if own:
                     gathered = drafter_g(
                         shape[0], gathered, view.draft_moe_routed_rows, view.draft_bs
@@ -1030,7 +1204,9 @@ class OpGraphBackend(CostBackend):
         `origins` the price list's provenances and `declined` its reasons for a
         roofline; what refuses goes to `refused`. With a `bound`, a leaf
         resolves through the price list first, and with `pooled`, inside a
-        resource_bound, carries its work beside the list's price."""
+        resource_bound, carries its work beside the list's price; a
+        resource_bound whose MoE runs pad rows (`_pads`) takes its longest
+        branch's prices."""
         if "op" in region:
             got = self._leaf(region, view, refused, bound, pooled)
             return [_ridden(region, got)] if got else []
@@ -1053,7 +1229,8 @@ class OpGraphBackend(CostBackend):
         comm = None if any(p[4] is not False for b in branches for p in b) else False
         each = [fold_seconds(p[1] for p in b) for b in branches]
         priced = None
-        if region["join"] == "resource_bound":
+        # its floor counts an MoE on pad rows at uniform work on every row
+        if region["join"] == "resource_bound" and not (bound and _pads(region, bound)):
             name = "par.resource_bound"
             unit = self._unit(name, summed, refused)
             if unit is None:
@@ -1084,7 +1261,11 @@ class OpGraphBackend(CostBackend):
         places in `bound` laid flat (`_flat`) of the items it read and the
         names of the attributes of `view` its work read, or `VIEW` where it
         refused or read its pass's view. A leaf `_pass_views` holds reads its
-        pass's view. A `pooled` leaf is kept apart, since it carries its work."""
+        pass's view. A `pooled` leaf is kept apart, since it carries its work.
+        A replayed prefill's target's leaf its own graph gives is priced at the
+        step's own bound (`_own`)."""
+        if id(leaf) in self._own[0]:
+            bound = self._own[1]
         kept = self._kept.get(id(leaf))
         if kept is None:
             if len(self._kept) >= KEPT:

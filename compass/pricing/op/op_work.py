@@ -118,6 +118,40 @@ def _tensors(value):
             yield from _tensors(item)
 
 
+def _specs(args):
+    """Each tensor argument in `args`, by its slot path."""
+    return [(p, v) for p, v in _values(args) if isinstance(v, dict) and "role" in v]
+
+
+def _values(args, path=""):
+    """Each argument value in `args` by its slot path, `slot`, `slot.i` in a
+    list, `slot.i.1` for an object's i-th attribute or item."""
+    items = args.items() if isinstance(args, dict) else enumerate(args)
+    for slot, value in items:
+        where = f"{path}.{slot}" if path else str(slot)
+        if isinstance(value, dict) and "object" in value:
+            value = value["state"]
+        if isinstance(value, list):
+            yield from _values(value, where)
+        else:
+            yield where, value
+
+
+def routed_rows(leaf: dict) -> int | None:
+    """The rows of the expert ids a routed leaf reads or writes (`Stub._route`):
+    its first two-dimensional int32 or int64 activation or metadata argument's;
+    None where it has none."""
+    for _, spec in _specs(leaf["args"]):
+        ids = spec["dtype"] in ("torch.int32", "torch.int64")
+        if (
+            ids
+            and spec["role"] in ("activation", "metadata")
+            and len(spec["shape"]) == 2
+        ):
+            return spec["shape"][0]
+    return None
+
+
 def _bytes(tensor) -> int:
     shape, stride = tensor["shape"], tensor["stride"]
     return math.prod(n for n, s in zip(shape, stride) if s) * _size(tensor["dtype"])
