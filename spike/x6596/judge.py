@@ -10,9 +10,10 @@ judge.py table RUN...: the result table and each run's verdict, from each run's 
 
 The rules, fixed before any run:
 - Window W: the graded client run's aiperf window, its warmup started to its profiling complete (measure.py).
-- Void: outside load over the window above VOID_CORES busy cores, on the run's own 16 CPUs (#4922's line, the
-  Ruling of 2026-12-16 06:39 UTC) or on the rest of its socket (the same line, read on the socket's foreign load).
-  A void run is rerun, at most twice, and stays listed.
+- Void: foreign load over the window above VOID_CORES busy cores, either on the run's own 16 CPUs (#4922's line,
+  the Ruling of 2026-12-16 06:39 UTC) or on the rest of its socket (the same line; ctrix, 2026-12-29). The socket's
+  figure leaves out this spike's own samplers' cores, whose load is reported apart. A void run is rerun, at most
+  twice, and stays listed.
 - Change c = W(setting, round) / W(default, same round) - 1.
 - Spread S = |W(default, r1) - W(default, r2)| / min of the two: the larger default window over the smaller, less 1.
 - A run's call: |c| <= S "no change"; c < -S "faster"; c > S "slower". A setting's call is its two rounds' call when
@@ -132,6 +133,7 @@ def load(run):
         "set_out": wl["outside_cores"],
         "sock_out": out,
         "mhz": sock.get("mhz"),
+        "ours": sock.get("ours_mean"),
         "delay": wl["wait_s"] / wl["sampled_s"],
         "void": ".void" in run.name
         or wl["outside_cores"] > VOID_CORES
@@ -241,7 +243,7 @@ def table(runs):
             f"{x['name']} {x['setting']} r{x['round']} head={x['head'][:10]} window={x['W']:.1f} "
             f"warmup={x['warmup']:.1f} wall={x['wall']:.1f} calls={x['calls']} grants={x['grants']} "
             f"rc={x['rc'][0]}/{x['rc'][1]} set_outside={x['set_out']:.2f} socket_outside={x['sock_out']} "
-            f"MHz={x['mhz']} run_delay/wall={x['delay']:.3f} void={'yes' if x['void'] else 'no'} "
+            f"samplers={x['ours']} MHz={x['mhz']} run_delay/wall={x['delay']:.3f} void={'yes' if x['void'] else 'no'} "
             f"provisional={'yes' if prov else 'no'} causality={x['c'].get('causality', '?')} "
             f"steps={r['step_table'][0][:12]} summary={r['summary'][:12]} "
             f"records={r['records'][0][:12]}/{r['records'][1]} errors={r['errors']}"

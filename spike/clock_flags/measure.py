@@ -26,7 +26,8 @@ measure.py result RUN [SOCKMON]: RUN/result.json from a finished run.sh RUN (its
                per-run random ids dropped (the batch S vs T0's bst_post.py), sha256 and count;
     keys       the run file's clock keys (RUN/run_file.json), each absent one as null;
     socket     with SOCKMON (vendor/sockmon.py's rows beside the run): over the window, the busy cores on the run's
-               socket outside its CPUs and their siblings, mean and max, and its CPUs' busy-weighted clock (MHz).
+               socket outside its CPUs, their siblings and the samplers' own cores, mean and max; those own cores'
+               busy cores, mean; and its CPUs' busy-weighted clock (MHz).
 measure.py table RUN...: per run, its raw counters; then per cell and setting, each figure against the cell's default
     runs. A run whose outside load on its CPUs over the aiperf window exceeds 2 busy cores is void and left out of the
     second table; its run-queue wait and the load on the sibling threads are logged, not void rules.
@@ -211,8 +212,10 @@ def socket_load(sockmon, a, b):
     rows = [r for r in map(json.loads, open(sockmon)) if a <= r["t"] <= b]
     busy = [r["socket_busy_outside"] for r in rows]
     mhz = [r["lane_mhz_w"] for r in rows if r.get("lane_mhz_w")]
+    ours = [r.get("ours_busy", 0) for r in rows]
     return {"rows": len(rows), "outside_mean": round(sum(busy) / len(busy), 2) if busy else None,
-            "outside_max": max(busy) if busy else None, "mhz": round(sum(mhz) / len(mhz)) if mhz else None}
+            "outside_max": max(busy) if busy else None,
+            "ours_mean": round(sum(ours) / len(ours), 2) if ours else None, "mhz": round(sum(mhz) / len(mhz)) if mhz else None}
 
 
 def result(run, sockmon=None):

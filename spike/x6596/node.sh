@@ -29,7 +29,8 @@
 #   - a fresh container xingjche_6596_run (memory limit CTR_MEM), vendor/sockmon.py beside it on OURS, run.sh in it
 #     pinned to CPUS, then measure.py result (window, loads, hashes, keys, the socket's foreign load and clock);
 #   - rc not 0, or run-file keys not the setting's (judge.py check): the lane stops (rc 20);
-#   - void (judge.py's VOID_CORES on the set or on the socket): moved to NAME.void<k>, run again, at most twice;
+#   - void (judge.py's VOID_CORES on the set, or on the socket less OURS): moved to NAME.void<k>, run again, at
+#     most twice;
 #   - checks.json: vendor/causality.py over the run's own records, vendor/steptable.py against the round's
 #     default (the default's against PREV_DEFAULT, round 1's, when given); causality failing stops the lane (rc 21);
 #   - its small files to ~/agent_team/x6596/results/NAME on AAC home.
@@ -252,7 +253,7 @@ round() {
       [ $(($(date +%s) + ${RUN_MIN:-75} * 60)) -le "$STOPAT" ] || stop 12 "$name: ${RUN_MIN:-75} min do not fit before STOPAT"
       rm -rf $RUNS/$name $RUNS/$name.logs $RUNS/$name.tok $RUNS/$name.chk
       ctr xingjche_6596_run "$CPUS" >> $W/node.log 2>&1 || stop 20 "container failed before $name"
-      taskset -c "$OURS" nice -n 10 python3 -I $V/vendor/sockmon.py $RUNS/$name.sockmon.jsonl "$CPUS" "$SIBS" 2> /dev/null &
+      taskset -c "$OURS" nice -n 10 python3 -I $V/vendor/sockmon.py $RUNS/$name.sockmon.jsonl "$CPUS" "$SIBS" "$OURS" 2> /dev/null &
       v=$!
       echo "$name $(date +%s)" > $C/current
       log "start $name: $setting (try $try), MemAvailable $(mem) GB, load $(cut -d' ' -f1-3 /proc/loadavg)"
