@@ -1132,10 +1132,11 @@ def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
     down.tp_group, down.quant_method = _group(ranks), _method([128, 128])
     found = walk.walk(layer, torch.bfloat16, gfx95=True)
     [m] = [m for m in found if m.name == "mlp.down_proj"]
-    prefills = [_extend([_req("a")], [cached], [512]) for cached in (0, 1024)]
-    # A prefill's product quantizes its own input up to 32 rows alone, tuned or not.
-    for batch, n in zip([_decode(*[600] * 512), *prefills], (launches, 1, 1)):
-        assert _work(m, project.batch_view(batch), 512, 0).launches == n
+    steps = [(_decode(*[600] * rows), rows, launches) for rows in (32, 512)]
+    # A prefill's product quantizes its own input up to 32 rows, but not these shapes'.
+    steps += [(_extend([_req("a")], [n], [32]), 32, 1) for n in (0, 1024)]
+    for batch, rows, n in steps:
+        assert _work(m, project.batch_view(batch), rows, 0).launches == n
 
 
 def test_sglang_has_its_table_of_tuned_shapes_on_a_host_with_no_card(monkeypatch):
