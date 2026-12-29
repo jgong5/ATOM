@@ -25,14 +25,14 @@ rc=$?
 M=${A[MANIFEST]:-MANIFEST.sha256}
 L=${A[LAUNCHER]:-cmds/run_hp_point.sh} T=${A[TOKENS]:-}
 out=$($O login bash -c "cd $R || exit 1
-  ms=\$(sha256sum < $P/$M | cut -c1-64)
+  ms=\$(sha256sum < ~/$P/$M | cut -c1-64)
   if [ -e hppkg ]; then
     have=\$(sed -n 's/^HP_MANIFEST_SHA256=//p' hppkg.env 2> /dev/null)
     [ \"\$have\" = \"\$ms\" ] && { echo \"ALREADY \$ms\"; exit 0; }
     echo \"OTHER \${have:-unknown}\"; exit 2
   fi
   [ ! -e hppkg.part ] && [ ! -e hppkg.env.part ] || { echo PARTLEFT; exit 1; }
-  cp -a $P hppkg.part && (cd hppkg.part && sha256sum --quiet -c $M) || { echo COPYFAIL; exit 1; }
+  cp -a ~/$P hppkg.part && (cd hppkg.part && sha256sum --quiet -c $M) || { echo COPYFAIL; exit 1; }
   { echo \"HP_LAUNCHER='$L'\"; echo \"HP_TOKENS='$T'\"; echo \"HP_MANIFEST='$M'\"
     echo HP_MANIFEST_SHA256=\$ms; echo \"HP_SOURCE='$n'\"; } > hppkg.env.part
   mv hppkg.part hppkg && mv hppkg.env.part hppkg.env && echo \"IMPORTED \$ms\" && cat hppkg.env && md5sum hppkg.env")
