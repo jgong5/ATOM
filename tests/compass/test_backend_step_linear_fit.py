@@ -1136,18 +1136,14 @@ def test_a_rung_whose_cost_follows_row_order_adopts_slot_and_prices_the_order(
     )
     assert set(evidence["held_out_p50"]) == {"0", "1"}
 
-    # The records' own cost leaves the padding out; the law counts it at a context of 1.
-    # `own` holds that cost's coefficients, not refitted: exact on a graph its rows fill.
+    # The records' own cost leaves the padding out: a part-filled graph's price is exact
+    # only where the law counts it at a context of 0.
     backend = StepLinearBackend(StepLinearLaw(law))
-    stated = {**vector, "coefficients": SLOT}
-    own = StepLinearBackend(StepLinearLaw({**law, "decode": {"8": stated}}))
     recorded = [step for s in (20, 21) for step in _slot_steps(s, 150)]
     assert {len(rows) for rows, _, _ in recorded} == {5, 6, 7, 8}
     for rows, rung, seconds in recorded:
-        view = _view(rows, rung)
-        assert backend.price(view).seconds == pytest.approx(seconds, rel=7e-5)
-        if len(rows) == rung:
-            assert own.price(view).seconds == pytest.approx(seconds, rel=1e-9)
+        price = backend.price(_view(rows, rung)).seconds
+        assert price == pytest.approx(seconds, rel=1e-9)
 
     # One multiset of rows in two orders: rows 0 and 4 share a residue mod 4.
     rows = [(1, c, True) for c in (50000, 1000, 1000, 1000, 50000, 1000)]
@@ -1173,8 +1169,8 @@ def test_slot_is_g_times_the_largest_sum_over_every_gth_row(weights, k, by_hand)
     assert slot(weights, k) == by_hand
 
 
-def test_a_graph_s_padding_rows_count_last_at_a_context_of_one():
-    assert graph_contexts([50, 10, 60], 5) == [50, 10, 60, 1, 1]
+def test_a_graph_s_padding_rows_count_last_at_a_context_of_zero():
+    assert graph_contexts([50, 10, 60], 5) == [50, 10, 60, 0, 0]
     assert graph_contexts([50, 10, 60], None) == [50, 10, 60]
 
 

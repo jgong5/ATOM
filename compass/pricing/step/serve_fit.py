@@ -15,6 +15,7 @@ import numpy as np
 from compass.cost import json_file
 from compass.cost.artifacts import Kind
 from compass.cost.artifacts.keys import differ
+from compass.cost.records import INTAKE_RECORD
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView
 from compass.pricing.step import step_linear_fit as fitting
@@ -257,6 +258,22 @@ def _elapsed_table(checked: dict) -> str:
     return "\n".join(lines)
 
 
+def fit_intake(records: Sequence[Path]) -> tuple[dict | None, str]:
+    """The ``http_intake`` term of the API server's stamps in those of `records` that
+    hold any, its ``fixed_s`` fitted on the loop's busy periods, or None, and what to
+    print of it."""
+    paths = [path for r in records if (path := r / INTAKE_RECORD).is_file()]
+    if not paths:
+        return None, "no record holds the API server's stamps"
+    try:
+        term, report = fitting.fit_intake(paths, busy=[None] * len(paths))
+    except ValueError as e:
+        return None, str(e)
+    if why := report.get("fixed_s_is_idle_s"):
+        return None, why
+    return term, f"{json.dumps(term)} {json.dumps(report)}"
+
+
 def main(
     argv,
     doc: str,
@@ -319,6 +336,9 @@ def main(
     tried = {k: told.keys() - {LOOP} for k, told in law["host_fit"].items()}
     whole = {k: c for k, c in host.items() if c.keys() >= tried[k]}
     entry = {"key": keys[Kind.HOST_LAWS.value], "node": node, "laws": whole}
+    intake, told_intake = fit_intake(args.records)
+    if intake:
+        entry["http_intake"] = intake
     checked = elapsed(ranks, law, host, kind_of, charge)
     args.out.mkdir(parents=True)
     json_file.write_json(law, args.out / "step_linear.json")
@@ -347,6 +367,7 @@ def main(
             fitted = dict(zip(fitting.HOST_FEATURES, host[kind].get(segment, ())))
             told = {k: v for k, v in told.items() if k != "hull"}  # `host_fit` has it
             print(f"host {kind} {segment}: {json.dumps(fitted)} {json.dumps(told)}")
+    print(f"http_intake{'' if intake else ' not stated'}: {told_intake}")
     print(f"\nheld out: {HELD_OUT}")
     print(fitting._table(fitting.held_out(held, form) | errors))
     print("\nfree steps' elapsed time less the recurrence's")

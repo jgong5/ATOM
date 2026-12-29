@@ -4,6 +4,7 @@
 """A recorded SGLang serve: the host law's key, and the record a stand-in scheduler
 writes under both schedules, on a clock and a device stepped by hand."""
 
+import asyncio
 import contextlib
 import itertools
 import json
@@ -20,8 +21,9 @@ from compass.core import hooks as clock_hooks
 from compass.core import runfile
 from compass.cost import node
 from compass.cost.artifacts.keys import differ, machine_platform
+from compass.cost.records import INTAKE_RECORD
 from compass.engines.sglang import laws, plugin, record
-from compass.pricing.step import serve_record
+from compass.pricing.step import serve_fit, serve_record, step_linear_fit
 
 
 def resolved(decode="full", prefill="disabled", bs=(1, 2, 4), overlap=True, **moved):
@@ -236,7 +238,7 @@ def test_a_start_or_a_pass_the_recorder_does_not_time_is_refused(serve):
 
 
 def test_a_recording_start_hooks_the_loop_and_refuses_a_hook_dropped(monkeypatch):
-    names = [*record.Recorder().hooks()]
+    names = [*record.Recorder().hooks(), *record.Intake().hooks()]
     registry = Registry(names[:1])
     modules = NS(HookRegistry=registry, HookType=NS(AROUND="around"))
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", modules)
@@ -247,3 +249,127 @@ def test_a_recording_start_hooks_the_loop_and_refuses_a_hook_dropped(monkeypatch
     assert [name for name, _, _ in registry.registered] == names
     with pytest.raises(SystemExit, match="ingest_requests"):
         registry.apply_hooks()
+
+
+@pytest.fixture
+def api_server(monkeypatch, tmp_path):
+    """An API server under the recorder's hooks: a request takes its loop 100 us of CPU
+    before its app call, 300 to its body, 1 a byte to parse and 400 to send, and a text
+    prompt 5000 to encode. It sends once, unless told otherwise. A pool job takes 50 of
+    its own thread's, and the loop gets to the next request while it runs. The body is
+    read once, as a form's is."""
+    now = {"loop": 0, "pool": 0, "host": 10**9}
+    on = ["loop"]
+    clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
+    monkeypatch.setattr(record, "time", clocks)
+    thread = NS(get_ident=lambda: int(on[0] == "pool"))
+    monkeypatch.setattr(record, "threading", thread)
+    monkeypatch.setenv(plugin.RECORD_ENV, json.dumps({"out": str(tmp_path)}))
+    hooks = {path.rpartition(".")[2]: h for path, h in record.Intake().hooks().items()}
+    app, handle, chat, send, encode, output = map(
+        hooks.get,
+        (
+            "__call__",
+            "handle_request",
+            "_convert_to_internal_request",
+            "_send_one_request",
+            "_tokenize_texts",
+            "_handle_batch_output",
+        ),
+    )
+
+    def tick(us):
+        now[on[0]] += us * 1000
+        now["host"] += us * 1000
+
+    async def work(us):
+        tick(us)
+
+    async def serve(size, text=False, route="/v1/completions", behind=False, sends=1):
+        async def handler(serving, request, raw):
+            on[0] = "pool"
+            chat(lambda: tick(50))
+            on[0] = "loop"
+            await asyncio.sleep(0)
+            if behind:
+                await output(work, 70)
+            if text:
+                await encode(work, 5000)
+            if sends == "late":
+                return asyncio.create_task(send(work, 400))
+            for _ in range(sends):
+                await send(work, 400)
+
+        async def receive():
+            tick(200)
+            return {"type": "http.request", "body": b"x" * size}
+
+        async def endpoint(scope, receive, send_):
+            tick(100)
+            await receive()
+            tick(size)
+            if route == "/v1/completions":
+                return await handle(handler, None, None, NS(scope=scope))
+            if route == "/v1/messages":
+                chat(lambda: tick(50))
+            await send(work, 400)
+
+        tick(100)
+        await app(lambda _, *given: endpoint(*given), None, {}, receive, None)
+
+    async def load(bursts):
+        for burst in bursts:
+            tick(1000)
+            await asyncio.gather(*(serve(*request) for request in burst))
+            await output(work, 70)
+
+    def run(*bursts):
+        asyncio.run(load(bursts))
+        return tmp_path / INTAKE_RECORD
+
+    return run
+
+
+LONE = [[(size,)] for size in (100, 200, 400, 800) for _ in range(5)]
+
+
+def test_the_api_servers_stamps_give_the_seconds_of_each_requests_intake(api_server):
+    # Neither an encode, which the tokenizer term prices, nor another route's
+    # request is in them, nor an output between two requests or amid one.
+    other = [[(300, True)], [(300, False, "/generate")], [(300, True)] * 3]
+    other.append([(300, False, "/v1/completions", True)])
+    stamps = api_server(*LONE, *other, *LONE, [(300,)] * 8, [(300,)] * 32)
+    term, report = step_linear_fit.fit_intake([stamps], busy=[None])
+    want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
+    assert {k: term[k] for k in want} == pytest.approx(want)
+    assert term["bytes"] == [100, 800] and report["samples"] == 40
+    assert (report["busy"]["periods"], report["busy"]["requests"]) == (2, 40)
+
+
+SILENT, THRICE, LATE = [
+    (300, False, "/v1/completions", False, sends) for sends in (0, 3, "late")
+]
+
+
+@pytest.mark.parametrize("request_", [(300,), SILENT, THRICE, LATE])
+def test_a_requests_body_is_stamped_with_one_send(api_server, request_):
+    kinds = [line.split()[2] for line in api_server([request_]).open()]
+    assert [kinds.count(kind) for kind in ("app", "body", "send")] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("route", ["/generate", "/v1/messages"])
+def test_another_routes_request_is_served_before_the_record_is_open(api_server, route):
+    stamps = api_server([(300, False, route)], [(300,)])
+    kinds = [line.split()[2] for line in stamps.open()]
+    assert kinds == ["app", "body", "prep", "send", "head", "out"]
+
+
+def test_requests_that_send_nothing_or_often_hide_no_later_one_from_the_fit(api_server):
+    # A lone request or a burst that such a request ran beside is left out.
+    mixed = [[SILENT], [THRICE], [(300,), SILENT]]
+    mixed += [[odd] + [(300,)] * 4 for odd in (SILENT, THRICE)]
+    stamps = api_server(*mixed, *LONE, [(300,)] * 8, [(300,)] * 32)
+    term, told = serve_fit.fit_intake([stamps.parent])
+    want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
+    assert term == pytest.approx(want | {"bytes": [100, 800]}), told
+    assert '"samples": 21' in told and '"periods": 2, "requests": 40' in told

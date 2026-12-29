@@ -1003,9 +1003,11 @@ tokens, N_KV its context with them, cached is N_KV − N_Q, and n is the step's 
 **`slot(k)`.** For n rows of weights w and g = gcd(n, k), it is g times the largest sum of w
 over the rows i ≡ r (mod g). It is Σ w at k = 1, and n·max w where n divides k. It says how
 unevenly the weight falls on every g-th row. The rows are those the step runs. A graph's
-padding rows count, in every decode column, at a context of 1: over the real rows alone,
-`slot(k)` is up to 71% away on a part-filled graph. vLLM's model runner sorts a prompt step's
-requests by N_Q before any kernel sees them, so that order is the batch's.
+padding rows count, in every decode column, at a context of 1, the length SGLang fills them
+with (ATOM's law has 0, `09`): over the real rows alone, `slot(k)` is up to 71% away on a
+part-filled graph. vLLM's laws take an eager serve alone, which pads none. vLLM's model
+runner sorts a prompt step's requests by N_Q before any kernel sees them, so that order is
+the batch's.
 
 **What picks `k`.** The recorded steps alone, never the card or a kernel's source. A load is
 one recorded serve. Candidates are every power of two up to the most rows a step has, as for
@@ -1022,8 +1024,9 @@ and shuffled rows keep most of the gain, since where n divides `k` the slot is n
 - vLLM's two prompt vectors share one `k`, since neither has 100 steps in each load. Alone they
   disagree: prompt-only steps read 7.8% at 1 and 13.4% at 16, mixed ones 94.5% and 51.5%.
 - With under two loads of 100 steps, `k` is 1, a plain sum that claims no order, and the law
-  says so. That is SGLang's case today, prompts and decodes: its `fit` reads one recording, not
-  the three spike serves of #6143 behind the figures above. #6203's two loads decide both.
+  says so. That is both engines' case today, prompts and decodes: SGLang's `fit` has one load, not
+  the three spike serves of #6143 behind the figures above. #6203's two loads decide
+  SGLang's, #6588's vLLM's.
 
 **No step is dropped.** Each engine's `fit` keeps the outliers, as the code does today, with one
 load or more. Dropping them gains under a point held out on SGLang: 3.9% against 4.2% on those
@@ -1042,9 +1045,10 @@ its steps at 131,072 tokens of context, where it leaves its paged attention kern
 marks a step past the recorded contexts, 84,021 at most today, as `EXTRAPOLATED`.
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
-prompts of unequal length share a step; else the columns take each other's cost. vLLM has two
-such loads, #5988's and #6092's first, so its laws need no card. SGLang has one, so #6203
-records a second seed, about 25 minutes more of one MI308X.
+prompts of unequal length share a step; else the columns take each other's cost. Each engine
+has one such load to fit on, so `k` is 1 until #6203 records SGLang's second and #6588 vLLM's.
+vLLM's is #6315's. `fit` refuses #5988's and #6092's first together: they come from two cards
+and two KV cache settings.
 
 **What stays wrong.** Errors of these laws, fitted once, on loads they were not fitted on unless
 said. vLLM's are #6092's second load and an earlier recording of #5988's.
@@ -1092,7 +1096,7 @@ until #6203. K4 and K5 move none.
 |---|---|---|---|---|---|
 | K1 | `slot(k)` replaces `rowmod(k)` in ATOM's law, its fit and its bench (`09` D61), names included. Every law in the tree prices to the same digit | `compass/pricing/step/{step_linear,step_linear_fit,step_grid_fit,calib/columns}.py`, `compass/engines/atom/bench/ops.py`, `tests/compass/{test_backend_step_labels,test_backend_step_linear_fit,test_calib_v1,test_step_linear_moe_column,test_step_linear_rowmod_vif}.py`, `scripts/compass/cpu_gate_durations.txt`, `07`, `09`, `12` | +45 −45 | +40 −40 | this design |
 | K2 | The five vectors, the rule for `k`, and one fit. The splits at 5 rows and 131,072 tokens go. A law reads `layers` and the products from an operators file and ignores the rest, so files timed before K4 serve. An engine's law with an `attention` column is refused | `compass/pricing/step/{step_linear,step_linear_fit,serve_fit}.py`, `compass/engines/{sglang,vllm}/{fit.py,README.md}`, `scripts/compass/cal_coverage.py`, `scripts/compass/acceptance/{README.md,vllm_laws.py}`, `tests/compass/{test_step_linear_sglang,test_step_linear_mixed,test_cal_coverage}.py`, `tests/compass/engines/{test_vllm_laws,test_vllm_fit,test_vllm_operators,test_sglang_laws}.py` | +220 −90 | +180 −80 | K1 |
-| K3 | vLLM's laws fitted once on the two recordings, and graded by simulation against #5988's three real serves, each metric printed beside the bar | `scripts/compass/acceptance/README.md` | +10 | 0 | K2 |
+| K3 | vLLM's laws fitted once on #6315's recording, and graded by simulation against its three valid real serves, each metric printed beside the bar | `scripts/compass/acceptance/README.md` | +10 | 0 | K2 |
 | K4 | The `operators` commands time the products alone: the attention launches, the kernels built for them and the fit of their costs go | `compass/engines/{sglang,vllm}/{operators.py,README.md}`, `compass/pricing/step/serve_record.py`, `scripts/compass/acceptance/{README.md,vllm_laws.sh}`, `tests/compass/engines/{test_sglang_operators,test_vllm_operators}.py`, `tests/compass/sync_sites.json` | +20 −510 | +20 −310 | K3 |
 | K5 | The rest of the removal: the walk, vLLM's prefill queue `attention_s`, `engine_context`, the counts of heads, dies, engines and units | `compass/pricing/step/{attention_walk.c,attention_walk.py,step_linear.py,step_linear_fit.py}`, both `pyproject.toml`, `tests/compass/{test_step_linear_sglang,test_step_linear_mixed,test_backend_interface}.py`, `tests/compass/engines/{test_vllm_laws,test_vllm_fit}.py`, `tests/compass/sync_sites.json` | −495 | −240 | K4 |
 
@@ -1487,7 +1491,8 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 | A result read before the launch (`should_process_last_batch_early`) | Refused, as today: it takes `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL`, or a grammar under a drafter |
 | Bursts | Slow passes on a shared node, 0.23 to 0.27 ms a decode on average, cause not traced. The host fit's outlier rule drops them, and no run prices them |
 
-**What neither law covers.** The frontend, as for vLLM, and these, until each issue closes:
+**What neither law covers.** The frontend, as for vLLM, less the API server's
+intake of a request (the `host` entry's `http_intake`), and these, until each issue closes:
 
 | Left out | A run is off by |
 |---|---|
