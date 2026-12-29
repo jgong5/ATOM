@@ -1,4 +1,4 @@
-# causality.py RUN [--out FILE]: the owner's causality condition (12-27: no LP receives an event earlier than its own clock) read
+# causality.py RUN: the owner's causality condition (12-27: no LP receives an event earlier than its own clock) read
 # from one finished spike/timed.sh run RUNS/TAG's own records, as #6216's designer specified it (12-28), stdlib only.
 # Writes RUN/causality.json, prints one line per check, and exits 0 only when every check holds.
 #   0. Not vacuous: the last client run's summary.json exists, its schedule's ended_by is "end_workload" and no
@@ -18,13 +18,13 @@
 #   5. The authority's step table (sim/step_table.txt): release rows at or after the receiver's clock, step rows not
 #      backwards, no LP's clock moving back (each 0); an LP's previous instant keeps finite values only, so a grant up
 #      to +inf followed by a row back at its last finite instant passes, and every row (+inf ones too) is checked.
+#      One row back is exempt (jgong5/ATOM#6596, ctrix 12-29): a client run that is not the last ends with the client's
+#      open NER answered to +inf at that run's end (ClockAuthority._end_client_run), and the table, sorted by time_to,
+#      puts that row after the next client run's rows. It is exempt only as an NER step row to +inf whose time_from is
+#      exactly an earlier client run's end (its summary's client_run.end) and an instant the same LP reached (an
+#      earlier row of it ends there), at most one a client run but the last; more fail. Every other row back fails,
+#      one with a finite time_to above all. The exempt rows are counted and shown apart.
 #   Secondary, shown only: the summaries' `stragglers` field (always 0: no code sets DetectorState, designer 12-28).
-# jgong5/ATOM#6597's copy of the batch S vs T0's v5.15.1 node/causality.py (md5 eee294d765fcc3a558771cc77fdd5cd3), with
-# one exemption (ctrix, 12-29, after #6596's two-client smoke): a run with several client runs writes each finished
-# client's final NER row of the traffic LP (t1 = +inf) at shutdown, after the next client has advanced that LP, so its
-# t0 reads as the clock moving back. Such a row is exempt from "LP clock back" only when its event is NER, its t1 is
-# +inf, its t0 equals a grant end the LP reached before it, and at most (client runs - 1) rows are so exempt; the count
-# is printed. A row with a finite t1 that moves back still fails. --out writes the JSON there (default RUN/causality.json).
 import glob
 import json
 import re
@@ -32,6 +32,8 @@ import sys
 from pathlib import Path
 
 run = Path(sys.argv[1])
+# jgong5/ATOM#6597: --out FILE writes the JSON there instead of RUN/causality.json (node/rejudge.sh); nothing else of
+# #6596's fixed copy (scratch/6596/fix_causality/causality.py, md5 fdee7cf7f4e8c252991a96a39e4c6bcc) changes.
 out_path = Path(sys.argv[3]) if sys.argv[2:3] == ["--out"] else run / "causality.json"
 sim = run / "sim"
 out = {"run": run.name, "examples": {}}
@@ -47,9 +49,11 @@ def ex(kind, text):
 summaries = sorted(
     sim.glob("client-*/summary.json"), key=lambda p: int(p.parent.name.split("-")[1])
 )
-reasons, ended, stragglers_field = [], [], 0
+reasons, ended, stragglers_field, client_ends = [], [], 0, []
 for p in summaries:
-    s = json.loads(p.read_text()).get("schedule", {})
+    d = json.loads(p.read_text())
+    s = d.get("schedule", {})
+    client_ends.append((d.get("client_run") or {}).get("end"))
     ended.append(s.get("ended_by"))
     stragglers_field += int(s.get("stragglers") or 0)
     reasons += [(r, int(n)) for r, n in (s.get("refusals") or {}).get("reasons", [])]
@@ -133,41 +137,59 @@ for r, n in reasons:
     ex(f"sender refusal: {kind}", r)
 out["sender_refusals"] = sender
 # 5. the step table
-table = sim / "step_table.txt"
-st = {"rows": 0, "release_before_clock": 0, "step_backwards": 0, "lp_clock_back": 0, "exempt_client_end": 0}
-last, ends = {}, {}
-n_clients = len(summaries)
-if table.is_file():
-    with open(table, errors="replace") as f:
-        f.readline()
-        for line in f:
-            p = line.rstrip("\n").split(" ", 6)
-            if len(p) < 6:
-                continue
-            lp, t0, t1, event, ch = p[0], float(p[1]), float(p[2]), p[3], p[4]
-            st["rows"] += 1
-            if event == "release":
-                if t1 < t0:
-                    st["release_before_clock"] += 1
-                    ex("step table", line)
-            elif ch == "-":
-                if t1 < t0:
-                    st["step_backwards"] += 1
-                    ex("step table", line)
-                if lp in last and t0 < last[lp]:
-                    if (event == "NER" and t1 == float("inf") and t0 in ends.get(lp, ())
-                            and st["exempt_client_end"] < max(0, n_clients - 1)):
-                        st["exempt_client_end"] += 1  # a finished client's final NER, written at shutdown
-                        ex("exempt: a finished client's final NER", line)
-                    else:
-                        st["lp_clock_back"] += 1
+def step_table_check(table, early_ends, exempt_max):
+    """The step-table checks over `table` (a step_table.txt path), self-contained (stdlib only): the counts and up
+    to five examples of each kind. `early_ends`: the end instants of the client runs before the last; `exempt_max`:
+    how many rows back may be exempt, one a client run but the last (jgong5/ATOM#6596)."""
+    inf = float("inf")
+    st = {"rows": 0, "release_before_clock": 0, "step_backwards": 0, "lp_clock_back": 0,
+          "lp_clock_back_exempt": 0, "lp_clock_back_exempt_max": exempt_max}
+    examples, last, reached = {}, {}, {}
+
+    def ex(kind, text):
+        if len(examples.setdefault(kind, [])) < 5:
+            examples[kind].append(text.strip()[:300])
+
+    if Path(table).is_file():
+        with open(table, errors="replace") as f:
+            f.readline()
+            for line in f:
+                p = line.rstrip("\n").split(" ", 6)
+                if len(p) < 6:
+                    continue
+                lp, t0, t1, event, ch = p[0], float(p[1]), float(p[2]), p[3], p[4]
+                st["rows"] += 1
+                if event == "release":
+                    if t1 < t0:
+                        st["release_before_clock"] += 1
                         ex("step table", line)
-                # an LP's previous instant keeps finite values only: a grant up to +inf (the traffic LP's NER at the
-                # end) is no instant its clock reached; its last "running" row writes back its last finite one
-                # (ctrix, 12-28: the m31 / ident false positive). No other rule is relaxed.
-                if t1 != float("inf"):
-                    last[lp] = max(t1, last.get(lp, t1))
-                    ends.setdefault(lp, set()).add(t1)
+                elif ch == "-":
+                    if t1 < t0:
+                        st["step_backwards"] += 1
+                        ex("step table", line)
+                    if lp in last and t0 < last[lp]:
+                        if event == "NER" and t1 == inf and t0 in early_ends and t0 in reached.get(lp, ()):
+                            st["lp_clock_back_exempt"] += 1
+                            ex("step table, exempt (an earlier client run's NER to +inf)", line)
+                        else:
+                            st["lp_clock_back"] += 1
+                            ex("step table", line)
+                    # an LP's previous instant keeps finite values only: a grant up to +inf (the traffic LP's NER at
+                    # the end) is no instant its clock reached; its last "running" row writes back its last finite one
+                    # (ctrix, 12-28: the m31 / ident false positive). No other rule is relaxed.
+                    if t1 != inf:
+                        last[lp] = max(t1, last.get(lp, t1))
+                        if t1 in early_ends:
+                            reached.setdefault(lp, set()).add(t1)
+    st["exempt_over"] = st["lp_clock_back_exempt"] > exempt_max
+    return st, examples
+
+
+early = {float(e) for e in client_ends[:-1] if e is not None}
+st, table_examples = step_table_check(sim / "step_table.txt", early, max(0, len(summaries) - 1))
+for k, v in table_examples.items():
+    for x in v:
+        ex(k, x)
 out["step_table"] = st
 out["stragglers_field"] = stragglers_field
 out["ok"] = bool(
@@ -177,7 +199,7 @@ out["ok"] = bool(
     and n_other == 0
     and not any(sender.values())
     and st["rows"] > 0
-    and not (st["release_before_clock"] or st["step_backwards"] or st["lp_clock_back"])
+    and not (st["release_before_clock"] or st["step_backwards"] or st["lp_clock_back"] or st["exempt_over"])
 )
 out_path.write_text(json.dumps(out, indent=1))
 print(f"{run.name}: causality {'OK' if out['ok'] else 'FAIL'}")
@@ -191,8 +213,11 @@ print(f"  ClockAbort (other): {n_other}")
 print("  sender refusals: " + ", ".join(f"{k} {v}" for k, v in sender.items()))
 print(
     f"  step table: {st['rows']} rows; release before clock {st['release_before_clock']}, step backwards "
-    f"{st['step_backwards']}, LP clock back {st['lp_clock_back']}; exempt (a finished client's final NER) "
-    f"{st['exempt_client_end']} of at most {max(0, n_clients - 1)}"
+    f"{st['step_backwards']}, LP clock back {st['lp_clock_back']}"
+)
+print(
+    f"  LP clock back exempt (an earlier client run's NER to +inf): {st['lp_clock_back_exempt']}, at most "
+    f"{st['lp_clock_back_exempt_max']}{' (OVER)' if st['exempt_over'] else ''}"
 )
 print(
     f"  secondary: the summaries' stragglers field {stragglers_field} (never set: proves nothing); logs read {len(logs)}"
