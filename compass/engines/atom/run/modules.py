@@ -683,7 +683,10 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
                 write = (p.write[0], p.write[1] - p.write[0])
                 p = dataclasses.replace(p, write=write, launches=(0, 1, 1))
             most = ring if p.draft == CONTEXT else 0
-            found.append(dataclasses.replace(p, replay=rows, most=most))
+            # V4.1 enters no attention on a step of no request (`v41_attention`).
+            skips = bool(rows) and ".attn." in f"{p.name}."
+            p = dataclasses.replace(p, replay=rows, most=most, unpadded=skips)
+            found.append(p)
         if then is DESCEND:
             children = list(module.named_children())
             mtp = getattr(drafted, "model", None)
@@ -1365,8 +1368,8 @@ def _replay_launches(tree) -> list[Module]:
     the last row, those of the last layer's Q in fp8 and of its residual, then of its
     position and its index pointers, a few words each; the window's and the last
     row's own index pointers and the latter's lists, a few KiB; and the last row
-    written into the output. A data-parallel dummy beside a rank that finishes one
-    replays a tail of padding, which is left out of this lower bound."""
+    written into the output. The tail of padding a data-parallel dummy replays gathers
+    its rows, residual and position, and runs none of the others."""
     config, (start, _, window) = tree.config, _replay(tree)
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
@@ -1383,7 +1386,13 @@ def _replay_launches(tree) -> list[Module]:
     }
     kind = "replay_launch"
     return [Module("replay.zeros", kind, (0, width))] + [
-        Module(f"replay.{name}", kind, (n, n), replay=rows)
+        Module(
+            f"replay.{name}",
+            kind,
+            (n, n),
+            replay=rows,
+            unpadded=name not in ("tail", "residual", "positions"),
+        )
         for name, (n, rows) in gathers.items()
     ]
 
@@ -2128,13 +2137,13 @@ def _csa2(module, name):
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
-    if spec.index_group_size == 1 or spec.layer_id == spec.index_group_start:
+    if spec.layer_id == spec.index_group_start:
         # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
-        size = 4 * spec.index_group_size if window == "bf16" else 4
-        size *= 1 + (pool == "fp4" and act == "bf16")
+        step = 8 if pool == "fp4" and act == "bf16" else 4
+        size = step * (spec.index_group_size if window == "bf16" else 1)
         # The step's pointers are a launch of their own, before the first lists.
         n = 1 + (spec.layer_id == 0)
-        lists = (*dims[3:], dims[2], size)
+        lists = (*dims[3:], dims[2], size, step)
         found.append(Module(f"{name}.index_lists", "launch", lists, kernels=n))
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:

@@ -380,6 +380,7 @@ def v41_kernels(tree, found: list) -> list:
         name, d = m.name.partition(f"layers.{m.layer}.")[2], m.dims
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         own = {
+            "attn.index_lists": (0,),  # K1 writes none
             "ffn.shared_experts": (share * dp,),
             "ffn.shared_experts.gate_up_proj": (2 * share, *d[1:2], dp),
             "ffn.shared_experts.w2": (*d[:1], share, dp),
