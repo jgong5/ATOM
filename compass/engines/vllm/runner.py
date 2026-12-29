@@ -63,6 +63,9 @@ logger = logging.getLogger("compass")
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
 
+#: The two ops that read K and V. A graph cut at either holds one reader at most.
+KV_READERS = {"vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"}
+
 
 @dataclass(slots=True)
 class Priced(ModelRunnerOutput):
@@ -173,8 +176,13 @@ class Worker(WorkerBase):
         stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
         # What compiles nothing runs op by op, as the graph `eager` traces does.
         compiler = cc.backend if compiled or stock else "eager"
-        # Only the default mode's backend cuts the graph it hands Inductor.
-        whole = compiler == "inductor" and cc.mode != CompilationMode.VLLM_COMPILE
+        # Only the default mode's backend cuts the graph it hands Inductor, unless it
+        # leaves the cut to Inductor, which makes it once the kernels are formed.
+        whole = compiler == "inductor" and (
+            cc.mode != CompilationMode.VLLM_COMPILE
+            or cc.use_inductor_graph_partition
+            or KV_READERS.isdisjoint(cc.splitting_ops)
+        )
         modules = walk.walk(self.model, whole)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
