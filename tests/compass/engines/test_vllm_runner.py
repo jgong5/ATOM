@@ -381,7 +381,8 @@ def test_the_worker_refuses_an_attention_backend_a_gfx1250_has_no_kernel_for(
     worker.model_config = config.model_config
     text = NS(hidden_size=8)
     worker.model_config.__dict__.update(dtype=torch.bfloat16, hf_text_config=text)
-    monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
+    modes = NS(STOCK_TORCH_COMPILE=1, VLLM_COMPILE=3)
+    monkeypatch.setattr(runner, "CompilationMode", modes)
     message = (
         f"^attention backend {backend}: .* ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN$"
     )
@@ -408,7 +409,10 @@ def _decode(ids, skip_special_tokens):
         (True, 3, "eager", True),
         (False, 3, "inductor", True),
         (False, 1, "inductor", False),
+        (False, 1, "eager", True),
+        (True, 2, "inductor", False),
         (False, 0, "aot_eager", True),
+        (False, 0, "inductor", True),
         (False, 1, "aot_eager", None),  # refused
         (True, 2, "aot_eager", None),
     ],
@@ -420,7 +424,8 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: nn.Module())
     monkeypatch.setattr(runner, "has_compiled_submodule", lambda model: submodule)
-    monkeypatch.setattr(runner, "CompilationMode", NS(STOCK_TORCH_COMPILE=1))
+    modes = NS(STOCK_TORCH_COMPILE=1, VLLM_COMPILE=3)
+    monkeypatch.setattr(runner, "CompilationMode", modes)
     longrope = Module("rotary_emb", "rotary", (128,), kernels=15)
     walk = MagicMock(return_value=[longrope])
     monkeypatch.setattr(runner.walk, "walk", walk)
@@ -454,7 +459,7 @@ def test_the_worker_prices_a_step_at_the_graph_vllm_settles_on(
             worker.load_model()
         return
     worker.load_model()
-    walk.assert_called_once_with(worker.model)
+    walk.assert_called_once_with(worker.model, mode in (1, 2) and not eager)
     caplog.set_level("INFO", "compass")
     for so, lens in (_step(5), _step(1, new=100)):
         so.total_num_scheduled_tokens, worker.lens, worker.asks = 1, lens, {}
