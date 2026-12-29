@@ -483,9 +483,14 @@ def test_a_server_on_mi455_prices_a_step_and_lacks_memory_readings(tmp_path, mac
 
 
 def test_a_qwen3_under_rl_on_policy_target_prices_a_step_without_a_card(tmp_path):
-    steps, qwen = [], os.environ.get("COMPASS_TEST_QWEN3_8B")
+    pytest.importorskip("sglang")
+    qwen = Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
+    # A plain RoPE: a scaled one asks for no card.
+    plain = json.loads(qwen) | {"rope_scaling": None}
+    (tmp_path / "config.json").write_text(json.dumps(plain))
+    steps = []
     for flags in [], ["--rl-on-policy-target", "fsdp"]:
-        out = _under_a_run(tmp_path, STEP, qwen, *flags, machine="mi308x-node1")
+        out = _under_a_run(tmp_path, STEP, tmp_path, *flags, machine="mi308x-node1")
         steps += [float(x.split()[1]) for x in out if x.startswith("step ")]
     plain, native = steps
     assert 0 < plain < native  # which runs a kernel an operator
