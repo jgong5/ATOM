@@ -433,7 +433,7 @@ def _v41_draft(config, deploy, drafted, kernels):
     held = copy.copy(drafted.config)
     held.n_routed_experts = held.dspark_n_routed_experts
     held.num_experts_per_tok = held.dspark_num_experts_per_tok
-    try:  # as `V41MonoDraftRunner._bind_draft`
+    try:  # as `DraftMonoRunner._bind_draft`
         runner.refuse_mixed_moe(drafted.mtp)
         weights.refuse_unsorted_experts(held.n_routed_experts)
         for block in drafted.mtp:

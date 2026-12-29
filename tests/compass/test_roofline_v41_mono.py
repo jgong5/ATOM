@@ -54,14 +54,19 @@ DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
 FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
 DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
+DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
+#: One norm of the draft's last stage in a dtype ATOM's `bind_layer` refuses.
+REFUSED = WALKS.replace("walks =", "draft.mtp[-1].ffn_norm.float()\nwalks =")
 
 
 @functools.cache
 def _walks(name: str) -> list:
     config = json.loads(CONFIG.read_text())
-    sampled = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int(name == "sampled"))}
-    with patch.dict(os.environ, sampled):
-        printed = mla._printed(WALKS, json.dumps(DEPLOYED[name]), config)
+    script = REFUSED if name == "refused" else WALKS
+    sampler = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int(name == "sampled"))}
+    sampler["ATOM_DSPARK_FUSED_MARKOV_SAMPLE"] = str(int(name != "unfused"))
+    with patch.dict(os.environ, sampler):
+        printed = mla._printed(script, json.dumps(DEPLOYED[name]), config)
     return pickle.loads(base64.b64decode(printed))
 
 
@@ -220,6 +225,8 @@ def _drafts(name: str) -> list:
         ("fp8 pool", 8, "mono_layer", "mono_layer", "mono_head"),
         ("fp8 draft", 1, None, None, None),
         ("sampled", 8, "mono_layer", "mono_layer", None),
+        ("unfused", 8, "mono_layer", "mono_layer", None),
+        ("refused", 1, None, None, None),
     ],
 )
 def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
