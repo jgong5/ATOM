@@ -265,6 +265,9 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
         # Without sections it is another embedding, which nothing fuses.
         (1, "rotary", (size,), (0, 0), ()),
     ]
+    sectioned = [m for m in walked if m.layer == 0]
+    assert _launched(sectioned, "copy") == [4 * HEADS * size, 4 * KV_HEADS * size]
+    assert _launched(sectioned, "copy", rows=8) == []
 
 
 @pytest.mark.parametrize("three, kernels", [(True, 1), (False, 21)])
@@ -327,6 +330,19 @@ def test_a_norm_a_head_copies_a_joined_projections_rows_first(attention):
     assert _launched(walk.walk(layer, torch.bfloat16), "copy") == [4 * Q]
     del layer.self_attn.qkv_proj  # nor is a projection of Q's own a slice
     assert _launched(walk.walk(layer, torch.bfloat16), "copy") == []
+
+
+def test_a_layer_that_rotates_nothing_still_copies_what_it_norms():
+    layer = _around("muse_glimmer.MuseGlimmerAttention")
+    layer.self_attn.rotary_emb = None
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "copy", "rotary") == [4 * Q, 4 * K]
+    # A MiniCPM without a rotary embedding, which it then does not set, casts nothing.
+    layer = _around("minicpm.MiniCPMAttention")
+    del layer.self_attn.rotary_emb
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "launch") == []
+    assert [m.fmt for m in walked if m.kind == "attention"] == ["bf16"]
 
 
 def test_a_qwen3s_kernel_that_norms_and_rotates_copies_no_rows():

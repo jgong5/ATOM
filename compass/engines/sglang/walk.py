@@ -251,10 +251,11 @@ def walk(
         if m.kind in ("rotary", "attention"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
-            rope = getattr(layer, "rotary_emb", None)
+            # None in a layer that rotates nothing, as some of Muse Glimmer's.
+            rope = getattr(layer, "rotary_emb", False)
             if engines._is(layer, QWEN3) and getattr(rope, "_force_native", 0):
                 native = NATIVE | ({"rotary_emb": 19} if _is_mrope(rope) else {})
-        if m.kind == "rotary":
+        if m.kind == "rotary" or (m.kind == "attention" and rope is None):
             at = m.name.rpartition(".")[0]
             # The kernel that norms Q and K too: a prefill's is off by the option or
             # deterministic inference, and none is for heads over 256 or an M-RoPE.
