@@ -105,6 +105,10 @@ into them. There and where eager these cost at least a launch floor each:
 - InternLM2's copies of Q and K.
 - Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors where
   eager.
+- A Gemma norm's cast of its weight and the addition of 1, which are 2 floors where eager.
+- The scaling of K2 Horizon's Q and K after their norms, where a norm takes several groups.
+- A model's scaling of its embedding, as Granite's or MiniCPM's. In `mode` 1 or 2 it costs
+  this over several TP ranks alone: on one, Inductor fuses it into the embedding's kernel.
 - The additions a decoder layer runs over its hidden states outside its modules, as Muse
   Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
 
@@ -113,7 +117,11 @@ several TP ranks it also costs an all-gather of Q, K and V and the copy that joi
 by rank. With one KV head it costs none of these copies.
 Each norm of K2 Horizon over several groups costs three launch floors more: the addition
 of the residual, which the first norm has not, the fill of a weight of ones, and the
-scaling. The norms of Q and K its `query_key_norm` turns on are priced as plain ones.
+scaling. In the default mode Inductor writes that sum twice, which is waste and not priced.
+The norms of Q and K its `query_key_norm` turns on take no residual. Each costs the fill, a
+copy into heads, which a step of one row makes in the default mode and `mode` 2 alone, and
+the scaling, as above.
+MiniCPM costs the division of its last norm's output in every mode.
 Any other launch a model's own `forward` adds is not priced unless `walk.py` lists its class.
 
 The step roofline charges a kernel its launch and its bytes once, not the loads and
