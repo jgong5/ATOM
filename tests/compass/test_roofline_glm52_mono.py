@@ -17,7 +17,7 @@ import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_dsa import GLM53, MTP3, _glm53
 from test_backend_step_roofline_v4 import _module
-from test_roofline_kimi_mono_launches import _bare, _machine, _step
+from test_roofline_kimi_mono_launches import _bare, _held, _machine, _step
 from test_run_modules_mtp import HERE
 
 from compass.cost.shape import sum_tokens
@@ -105,7 +105,7 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     price = sum(launched(layer, step) for layer in layers.values())
     assert terms["roofline.mono_layer"] == pytest.approx(price)
     held = collections.Counter()
-    for m, count in backend._kernels(step, tokens)[0].items():
+    for m, count in _held(backend, step, tokens):
         for part in m.parts or [m]:
             held[part] += count
     assert held == backend.shapes + moved
@@ -157,7 +157,7 @@ def test_a_kernel_reads_the_index_k_rows_of_the_indexer_it_holds_in_fp8(drafts):
     # The three dense layers select too, and ATOM launches their indexers itself.
     for walked, read in zip(_glm52(drafts)[:2], ({own: 5}, {own: 3, fp8: 2})):
         held, backend = collections.Counter(), StepRooflineBackend(_machine(), walked)
-        for m, count in backend._kernels(step, n)[0].items():
+        for m, count in _held(backend, step, n):
             for part in m.parts or [m]:
                 if part.dims == (160, 6144):
                     work = _work(part, step, n, 1)

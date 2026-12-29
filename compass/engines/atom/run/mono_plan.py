@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import copy
 import logging
 import os
 from dataclasses import replace
@@ -142,8 +143,6 @@ def plan_of(config, arch: str) -> dict | None:
     `draft_runner.draft_plan` fill it from the loaded model."""
     if refusal(config, arch) is not None:
         return None
-    from atom.models.deepseek_v41.mono import build_plan
-
     target, deploy = _target(config)
     widths = range(1, target.max_rows + 1)
     summary = {
@@ -158,27 +157,25 @@ def plan_of(config, arch: str) -> dict | None:
         "poll_sleep_units": poll_sleep_units(config),
     }
     if _dspark(config):
-        # `draft_runner.draft_plan`; a draft caching its KV in fp8 is never
-        # routed (`MonoDraftModel.block_backbone`)
-        draft = build_plan.of_draft_config(
-            config.hf_config,
-            build_plan.Deploy(
-                tp=deploy.tp,
-                dp=deploy.dp,
-                ep_on=deploy.ep_on,
-                mega=deploy.mega,
-                kv_fp8=deploy.kv_fp8,
-                debug=deploy.debug,
-            ),
-        )
+        draft, most = _draft(config, deploy)
         summary["draft"] = {
-            "max_requests": (
-                0 if _draft_kv_fp8(config) else draft.max_rows // draft.block_rows
-            ),
+            "max_requests": most,
             "block_rows": draft.block_rows,
             "refused": [],
         }
     return summary
+
+
+def _draft(config, deploy):
+    """ATOM's build plan of `config`'s DSpark draft on the target's `deploy`, filled as
+    `draft_runner.draft_plan` fills it, and the most requests of a pass it serves: a
+    draft caching its KV in fp8 is never routed (`MonoDraftModel.block_backbone`)."""
+    from atom.models.deepseek_v41.mono import build_plan
+
+    own = ("tp", "dp", "ep_on", "mega", "kv_fp8", "debug")
+    deploy = build_plan.Deploy(**{field: getattr(deploy, field) for field in own})
+    draft = build_plan.of_draft_config(config.hf_config, deploy)
+    return draft, 0 if _draft_kv_fp8(config) else draft.max_rows // draft.block_rows
 
 
 def keyed_entry(config) -> dict | None:
@@ -257,6 +254,8 @@ def k3_kernels(tree, found: list) -> list:
             kernels[n] = {
                 K3_K2: ((most, k2),),
                 "self_attn.g_proj": ((up, k2),),
+                # Its own launch writes bf16, which K2 reads.
+                "self_attn.gate": ((up, k2), (most, f"mla_gate.{n}")),
                 K3_PREP: ((seam, f"mono_k2.{n - 1}"),),
                 # Past one fold's width alone, the other's half is one launch.
                 "self_attn.kv_b_proj": (
@@ -429,12 +428,14 @@ V41_PARTS = (
     ("ffn.", "moe"),
     ("", "k2"),  # its attention and its seam
 )
+#: What one launch runs after the draft's last stage, two of them that stage's own.
+V41_DRAFT_HEAD = ("head", "markov", "norm", "confidence_head")
 
 
-def v41_kernels(tree, found: list) -> list:
-    """`found`, the walk of DeepSeek-V4.1's `tree`, with the kernel its mono decode
-    runs each module in at each row count, as ATOM's plan and runner place them, and
-    the `dims` it runs it at; `found` itself where ATOM's own modules serve it.
+def v41_kernels(tree, drafted, found: list) -> list:
+    """`found`, the walk of DeepSeek-V4.1's `tree` and its drafter, with the kernel its
+    mono decode runs each module in at each row count, as ATOM's plan and runner place
+    them, and the `dims` it runs it at; `found` itself where ATOM's own modules serve it.
 
     A layer runs as one kernel, or as K1 and K2 where its compressor or its scorer is
     launched apart, and consecutive layers of one build as one run kernel. A rank's
@@ -442,7 +443,12 @@ def v41_kernels(tree, found: list) -> list:
     every row of a DP group, and fold the streams' columns it owns: where the rows are
     split instead, that is its rows' share, and the step's price a lower bound. The
     Engram's projection, launched apart or in an earlier layer's kernel, is a kernel of
-    its own on the rank's columns."""
+    its own on the rank's columns.
+
+    A DSpark block's stages run as the target's layers do, each launched alone, and what
+    follows them in one launch where the block is greedy, as every one is taken to be
+    but under `ATOM_SPEC_LOSSLESS_SAMPLING`, whose sampled block launches it apart.
+    The write of the draft's KV after the target's step keeps its modules' launches."""
     from atom.config import get_current_atom_config
     from atom.models.deepseek_v41.mono.config import MAX_ROWS
     from atom.mono.runtime.consensus import MonoUnsupported
@@ -479,51 +485,96 @@ def v41_kernels(tree, found: list) -> list:
             layers = tree.topology, tree.layers, plan.layers, tree.layers, keys, posts
             runs = runner.V41MonoDecodeRunner._runs(spans, s, list(zip(*layers)))
             first = {n: at for at, k in runs.items() for n in range(at, at + k)}
-            for n, (shape, key) in enumerate(zip(plan.layers, keys)):
-                k1, k2, pack = f"mono_k1.{n}", f"mono_k2.{n}", None
-                if shape.compress_ratio and launched:
-                    pack = f"mono_compress.{n}"
-                if plan.fuses(s, shape, key) and (pack or not shape.compresses):
-                    k1 = k2 = pack = f"mono_layer.{first.get(n, n)}"
-                kernels[n, "k1"].append(k1)
-                kernels[n, "k2"].append(k2)
-                kernels[n, "compress"].append(pack)
-                kernels[n, "moe"].append(None if plan.experts_mega(s) else k2)
-                kernels[n, "engram"].append(
-                    f"mono_engram.{n}" if plan.shard(s) else None
-                )
-
-    dims, dp = plan.moe_dims, plan.dp
-    share, sharded = dims.sh_inter, any(map(plan.shard, range(1, plan.max_rows + 1)))
+            for n in range(len(plan.layers)):
+                runs_in = _v41_layer(plan, s, n, first.get(n, n), launched)
+                for part, kernel in runs_in.items():
+                    kernels[n, part].append(kernel)
+    draft = drafted if _dspark(config) else None
+    draft = draft and _v41_draft(config, deploy, draft, kernels)
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
-        if m.layer < 0 or m.draft:
+        if m.draft < 0 or (draft is None if m.draft else m.layer < 0):
             return m
-        name, d = m.name.partition(f"layers.{m.layer}.")[2], m.dims
+        layer, built, rows, d = m.layer, plan, 1, m.dims
+        name = m.name.partition(f"layers.{layer}.")[2]
+        if m.draft:
+            built, rows = draft, m.draft
+            name = m.name.removeprefix("drafter.").removeprefix("mtp.")
+            layer, _, name = name.partition(".")
+        dims, dp, share = built.moe_dims, built.dp, built.moe_dims.sh_inter
+        sharded = any(map(built.shard, range(1, built.max_rows + 1)))
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         own = {
+            "attn.index_lists": (0,),  # K1 writes none
             "ffn.shared_experts": (share * dp,),
             "ffn.shared_experts.gate_up_proj": (2 * share, *d[1:2], dp),
             "ffn.shared_experts.w2": (*d[:1], share, dp),
         }.get(name, ())
-        if m.kind == "mhc":
-            part = "k2" if m.layer in seams else "k1"
-            seams.add(m.layer)
-            own = (d[0], d[1] // plan.tp) if sharded else ()
+        if m.draft and (name or layer).startswith(V41_DRAFT_HEAD):
+            layer, part, own = -1, "head", (*d, 1) if m.kind == "markov" else ()
+        elif m.kind == "mhc":
+            part = "k2" if layer in seams else "k1"
+            seams.add(layer)
+            own = (d[0], d[1] // built.tp) if sharded else ()
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
         elif name == "ffn.experts":
             held = d[8] * dims.inter_real // d[3]
             own = (*d[:3], dims.inter_real, *d[4:8], held, *d[9:])
-        at = kernels[m.layer, part]
+        at = kernels[layer, part]
         ends = [s for s in range(1, len(at) + 1) if at[s - 1 : s] != at[s : s + 1]]
         if not any(at):
             return m
-        mono = tuple((s, at[s - 1]) for s in ends)
-        return replace(m, mono=mono, steps=ANY, mono_dims=() if own == d else own)
+        mono = tuple((s * rows, at[s - 1]) for s in ends)
+        steps = () if m.draft else ANY
+        return replace(m, mono=mono, steps=steps, mono_dims=() if own == d else own)
 
     return [placed(m) for m in found]
+
+
+def _v41_layer(plan, s, n, first, launched=False, mark="") -> dict:
+    """The kernel each part of `plan`'s layer `n`, in the run of layer `first`, runs in
+    at `s` rows; `launched` where its compressor has a kernel."""
+    shape, key = plan.layers[n], plan.layer_keys(s)[n]
+    k1, k2, pack = f"mono_k1.{mark}{n}", f"mono_k2.{mark}{n}", None
+    if shape.compress_ratio and launched:
+        pack = f"mono_compress.{mark}{n}"
+    if plan.fuses(s, shape, key) and (pack or not shape.compresses):
+        k1 = k2 = pack = f"mono_layer.{mark}{first}"
+    moe = None if plan.experts_mega(s) else k2
+    engram = f"mono_engram.{mark}{n}" if plan.shard(s) else None
+    return {"k1": k1, "k2": k2, "compress": pack, "moe": moe, "engram": engram}
+
+
+def _v41_draft(config, deploy, drafted, kernels):
+    """The build plan of `config`'s DSpark draft, its kernels by a pass's requests put
+    into `kernels`; None where ATOM's own modules run every pass."""
+    from atom.models.deepseek_v41.mono import runner, weights
+    from atom.models.deepseek_v41.mono.kernels.dims import Dims
+    from atom.mono.runtime.consensus import MonoUnsupported
+    from atom.utils import envs
+
+    plan, most = _draft(config, deploy)
+    held = copy.copy(drafted.config)
+    held.n_routed_experts = held.dspark_n_routed_experts
+    held.num_experts_per_tok = held.dspark_num_experts_per_tok
+    try:  # as `DraftMonoRunner._bind_draft`
+        runner.refuse_mixed_moe(drafted.mtp)
+        weights.refuse_unsorted_experts(held.n_routed_experts)
+        for block in drafted.mtp:
+            weights.bind_layer(block, held, Dims(plan.tp, plan.ep), plan.moe_tp)
+    except MonoUnsupported:
+        return None
+    greedy = drafted.mtp[-1].markov_head.fused_sample
+    greedy = greedy and not envs.ATOM_SPEC_LOSSLESS_SAMPLING
+    for rows in range(plan.block_rows, most * plan.block_rows + 1, plan.block_rows):
+        for n in range(len(plan.layers)):
+            for part, kernel in _v41_layer(plan, rows, n, n, mark="mtp.").items():
+                kernels[f"{n}", part].append(kernel)
+        head = greedy and plan.draft_head_key(rows)
+        kernels[-1, "head"].append("mono_head" if head else None)
+    return plan
 
 
 def m3_kernels(tree, found: list) -> list:
@@ -615,7 +666,7 @@ def mono_layers(tree, drafted, found: list) -> list:
         laid = any(m.layer >= 0 for m in found)
         return v4_kernels(tree, drafted, found) if laid else found
     if type(tree).__name__ == "DeepseekV41RuntimeModel":
-        return v41_kernels(tree, found)
+        return v41_kernels(tree, drafted, found)
     if type(tree).__name__.startswith("MiniMaxM3Sparse"):
         return m3_kernels(tree, found)
     if (read := MONO_LAYERS.get(type(tree).__name__)) is None:
