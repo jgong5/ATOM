@@ -5614,18 +5614,6 @@
    "mechanism_why": "a simulated runner loads its law while it is built, before its first forward asks the clock anything, and a fit is a command that is no LP; no simulated time passes in it"
   },
   {
-   "id": "compass/engines/sglang/operators.py::read_prompts::subprocess.run([sys.executable, \"-c\", code], env=env, check=True)::subprocess_wait#0",
-   "file": "compass/engines/sglang/operators.py",
-   "symbol": "read_prompts",
-   "call": "subprocess.run",
-   "expr": "subprocess.run([sys.executable, \"-c\", code], env=env, check=True)",
-   "shape": "subprocess_wait",
-   "peer": "process",
-   "why": "SGLang's operators command waits for the process that launches the build of the prompt kernel that writes its groups' times, with no bound",
-   "mechanism": "K9",
-   "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
-  },
-  {
    "id": "compass/engines/sglang/record.py::Intake.send::self.taken.get()::queue_get#0",
    "file": "compass/engines/sglang/record.py",
    "symbol": "Intake.send",

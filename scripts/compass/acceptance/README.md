@@ -301,7 +301,8 @@ named alone reads the earlier ones' there:
   (`compass/engines/vllm/README.md`), warms it as `mvp_compare.sh` does, and sends the load
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, then single
   completions and batches of long and short contexts;
-- `operators` times the operators' launches alone on the card, about an hour;
+- `operators` times a layer's matrix products at each row count, and a decode step's, alone
+  on the card;
 - `fit` fits both laws into `OUT/laws`, and prints their held-out errors and the check of a
   step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`

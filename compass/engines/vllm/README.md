@@ -229,8 +229,7 @@ candidate's error. One recording alone, or two of under 100 such steps, gives `k
 `slots` says why. A `k` holds for the card and model it was recorded on.
 
 A law fitted before these columns is refused, as is one that states no `operators`, and a
-step of more rows than they were timed at. `operators` times attention too, which no law
-reads.
+step of more rows than they were timed at.
 
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a

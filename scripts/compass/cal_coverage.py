@@ -51,6 +51,11 @@ def steps(run: str):
     tails, at = step_labels.group_tails(ranks), [
         {s["step"]: s for s in r} for r in ranks
     ]
+    prefills = step_labels.group_prefills(ranks)
+    duties = [
+        {s["step"]: d for s, d in zip(r, step_labels.prefill_duties(r, prefills))}
+        for r in ranks
+    ]
     for n in sorted(set().union(*at)):
         group = {r: x[n] for r, x in enumerate(at) if n in x}
         real = {r: s for r, s in group.items() if not s["is_dummy_run"]}
@@ -65,12 +70,15 @@ def steps(run: str):
                 moe_tokens=s.get("moe_tokens")
                 or step_labels.group_tokens(list(group.values())),
                 produces_output=s["produces_output"],
+                micro_batch_tokens=tuple(map(tuple, s.get("tbo_tokens") or ())) or None,
                 draft_bs=s.get("draft_bs"),
                 dp_rank=s["dp_rank"],
                 group_dummies=dummies.get(n, 0),
+                group_prefills="moe_rows" in s and n in prefills,
                 group_max_tokens=peaks.get(n),
                 group_tail=n in tails,
                 group_needs_eager=s.get("group_needs_eager", False),
+                prefill_duty=duties[r][n],
                 recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             )
         peer = next(iter(views.values()))
