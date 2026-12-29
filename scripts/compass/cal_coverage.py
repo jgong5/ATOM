@@ -73,6 +73,7 @@ def steps(run: str):
                 group_max_tokens=peaks.get(n),
                 group_tail=n in tails,
                 group_needs_eager=s.get("group_needs_eager", False),
+                recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             )
         peer = next(iter(views.values()))
         if peer.prefill:
