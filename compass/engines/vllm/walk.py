@@ -71,16 +71,19 @@ def _beside(tree, m):
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
     owner = m.name.rpartition(".")[0]
+    qk = m.dims[0] * m.dims[2]
     if engines._is(tree.get_submodule(owner), MINICPM3):
         # Run eagerly, the pad of V is a fill and a copy, and Q and K take 4 copies
         # more, which Inductor fuses into the rotary embedding's kernel.
-        # shortcut: a long prompt's bytes cost more; charge them once one is measured.
-        yield Module(f"{owner}.pad", "launch", layer=m.layer, kernels=6)
-        yield Module(f"{owner}.slice", "launch", layer=m.layer)
+        # shortcut: the bytes are the default compile mode's. Stock mode writes the
+        # padded V twice, and the eager fill and 4 copies move more; charge a mode its
+        # own bytes when a long prompt is served in it.
+        v = m.dims[0] * tree.get_submodule(owner).v_head_dim
+        yield Module(f"{owner}.pad", "launch", (v, qk), layer=m.layer, kernels=6)
+        yield Module(f"{owner}.slice", "launch", (v, v), layer=m.layer)
     if engines._is(tree.get_submodule(owner), GLIMMER):
         # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
-        q = (m.dims[0] * m.dims[2],) * 2
-        yield Module(f"{owner}.scale", "launch", q, layer=m.layer, eager=True)
+        yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=True)
 
 
 def _attention(layer):
