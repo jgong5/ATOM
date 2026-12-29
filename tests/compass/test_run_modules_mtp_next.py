@@ -62,6 +62,11 @@ QWEN3_NEXT = HERE / "qwen3_next_80b_a3b_config.json"
 MIMO = HERE / "mimo_v2_flash_config.json"
 V3 = json.loads((HERE / "deepseek_v3_config.json").read_text())
 V3 = {k: v for k, v in V3.items() if k not in ("auto_map", "quantization_config")}
+FLASH = json.loads((HERE / "glm5_3_flash_config.json").read_text())
+FLASH["quantization_config"] = None
+#: `WALK`, after two walks of one build that must give the same rows.
+TWICE = "draft = drafter(config)\nassert walk(tree, draft) == walk(tree, draft)\nprint("
+TWICE = WALK.replace("print(", TWICE)
 MACHINE = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
 TP = 4
 #: Each build: its config, its edits, its drafts and its drafter's class.
@@ -334,23 +339,26 @@ def test_mimo_v2_s_windowed_mtp_block_is_priced_over_its_window(built):
         (GLM53, "per_block_fp8", 1, ["prologue", "eh_proj", "embed_tokens"]),
         # A sharded embedding is all-reduced before the norms read it.
         (V3, "ptpc_fp8", TP, ["prologue", "eh_proj", "embed_tokens"]),
+        # Its draft's own is whole, and gives way to its target's sharded one.
+        (FLASH, "ptpc_fp8", TP, ["prologue", "eh_proj", "embed_tokens"]),
     ],
-    ids=["glm52-token", "glm52-block", "v3-token"],
+    ids=["glm52-token", "glm52-block", "v3-token", "glm53flash-token"],
 )
 def test_a_deepseek_mtp_pass_embeds_norms_and_quantizes_as_its_forward_does(
     config, quant, ranks, launches
 ):
-    """GLM-5.2 and DeepSeek-V3 cut to 8 target layers, fp8 online, MTP 3 at TP 4:
+    """GLM-5.2 and DeepSeek-V3 cut to 8 target layers and GLM-5.3-Flash as its
+    config cuts it, fp8 online, MTP 3 at TP 4, walked twice to the same rows:
     each pass through `eh_proj` by hand, on a decode of 1 at 1024 tokens."""
     config = config | {"num_hidden_layers": 8}
     online = {"global_quant_config": quant, "exclude_layer": ["lm_head", "*.mlp.gate"]}
     args = [*MTP3, "-tp", str(TP), "--online_quant_config", json.dumps(online)]
-    (walked,) = _stages(WALK, {"model": config}, args)
+    (walked,) = _stages(TWICE, {"model": config}, args)
     names = "embed_tokens", "enorm", "hnorm", "prologue", "eh_proj"
     held = [m for m in walked if m.passes and m.name.split(".")[-1] in names]
     assert [m.name.split(".")[-1] for m in held] == launches
 
-    h = config["hidden_size"]
+    h = config.get("text_config", config)["hidden_size"]
     project = gemm(1, h, 2 * h, "fp8", "fp8")
     works = [Work({}, 2 * h * 3), project]  # read in bf16 and written in fp8
     if "embed_tokens" in launches:

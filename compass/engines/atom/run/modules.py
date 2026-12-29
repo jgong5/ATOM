@@ -334,8 +334,8 @@ norm runs in `compute_draft_ids`, on the rows its LM head samples alone. The
 target's aux capture, the concatenation `fc` reads and, with `norm_output`
 off, the plain residual add that ends its forward are left out of this lower
 bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
-MTP embeddings (`use_replicated_vocab_embed`), GLM-5.3's, and GLM-5.3-Flash's
-MTP one.
+MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3's. GLM-5.3-Flash's
+MTP one gives way to its target's sharded one at load (`Drafter.attach_to_target`).
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
 draft (#4190).
 
@@ -710,6 +710,14 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     config = get_current_atom_config()
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
+    if not hasattr(drafted, "share_with_target"):  # V4's: its rows are added below
+        from atom.spec_decode.drafter import Drafter
+
+        # The load's own rule puts the target's embedding in the draft. Its heads
+        # stay: whether one is shared rests on the checkpoint, and prices the same.
+        load = NS(speculative_config=config.speculative_config, model=drafted)
+        load._share_if_not_loaded = lambda *_: None
+        Drafter.attach_to_target(load, tree, set())
     visit(drafted, "drafter", None, 0, passes)
     _feed(drafted, found, "drafter")
     if not any(m.passes and m.kind == "lm_head" for m in found):
@@ -1696,7 +1704,7 @@ def _fuses_prologue(model) -> bool:
     fp8 = FORMATS.get(proj.weight.dtype) == "fp8"
     per_token = fp8 and proj.quant_type.name == "per_Token"
     whole = _is(model.embed_tokens, OPS + "embed_head.ReplicatedEmbedding")
-    return whole and per_token and getattr(proj, "input_scale", None) is None
+    return whole and per_token
 
 
 def _mtp_prologue(module, name, parent):
