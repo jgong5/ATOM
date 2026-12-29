@@ -155,15 +155,28 @@ A plain attention's KV write is a launch too, but a Qwen3 decode with a plain Ro
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 Under `--rl-on-policy-target` a Qwen3 fuses none of these: each operator of its norms, rotary embedding and activation is a launch.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
-An addition a decoder layer runs outside its modules, as OLMo2's two, is a launch, and so
-is a scaling, as Granite's two, but for one Inductor fuses into the addition it feeds.
+An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
+Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0, but for one Inductor
+fuses into the addition it feeds.
+So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
+
+- EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3
+  step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
+  A compiled decode keeps the copies.
+- MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
+- Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
+  Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
+- MiniCPM3 copies its latents in and out. Past one token, a compiled decode keeps two of the five copies.
+
+An M-RoPE of one position a token, a text model's, rotates in 21 launches, a compiled decode's in two.
+What a `forward` of any other class launches between its modules is not priced.
 
 Simulated MLA decodes and prefills on Triton are far too fast. For MiniCPM3-4B at TP1
-on one MI308X, 32 decodes at 8k context take 0.0096 s where SGLang takes 0.1104 s, and
-an 8k prefill 0.715 s where it takes 2.697 s. Most of the gap is SGLang's attention
+on one MI308X, 32 decodes at 8k context take 0.0110 s where SGLang takes 0.1104 s, and
+an 8k prefill 0.725 s where it takes 2.697 s. Most of the gap is SGLang's attention
 kernels, which run far below the roofline's rates.
 
-On aiter SGLang also runs MLA work that it could skip:
+SGLang also runs work that it could skip, the first two for an MLA model on aiter:
 
 - On a gfx95 card it prefills at the next head count in its own table, which lacks
   some that aiter takes: 12 heads run as 16. Priced.
@@ -171,6 +184,9 @@ On aiter SGLang also runs MLA work that it could skip:
   first result, up to 131072 context tokens a batch. Not priced: for DeepSeek-V3 cut to
   4 dense layers on MI355X, 2k tokens over 6k cached would take 0.00017 s more than
   their 0.008452 s.
+- It scales Devstral-2-123B's Q by 1, in eight launches a layer, for a `llama_4_scaling_beta` of
+  0.0 (#6668). Not priced: at TP1 on one MI308X, a prefill of 8192 tokens would take 8.99 ms more
+  (0.19%), and 32 decodes at 8192 tokens, not compiled, 1.27 ms more (2.52%).
 
 A request for its prompt's logprobs, by `return_logprob` with a `logprob_start_len`
 inside the prompt or by a completion's `echo` with `logprobs`, stops the run at its

@@ -338,8 +338,9 @@ class Module:
     `window_write` (bytes a row, copied as stored, and the last rows a request
     writes at most), `launch` (as `hc_mix`, or none: its floor alone, or V4.1's
     index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
-    decode), `replay_launch` (as `launch`, on a prefill that replays its decoder),
-    `pick_rows` (as `hc_mix`, only
+    decode), `copy` (as `launch`, of a slice of each token's row: one token's is
+    contiguous, a view), `replay_launch` (as `launch`, on a prefill that replays its
+    decoder), `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -391,7 +392,7 @@ class Module:
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
-    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, or a
+    `kv_write` (a `norm`, `copy`, `window_write`) too moves on a decode and on a prefill, or a
     V4.1 one its query, else 0.
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
@@ -402,7 +403,9 @@ class Module:
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `apart` what ATOM launches before that kernel in place of its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
-    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`.
+    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
+    `live` whether it runs a decode's own rows alone, not its graph's pad rows, and `steps`
+    counts requests so.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
@@ -458,6 +461,7 @@ class Module:
     apart: tuple[Module, ...] = ()
     mono_dims: tuple[int, ...] = ()
     mono_fp8: int = 0
+    live: bool = False
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
@@ -469,7 +473,7 @@ class Module:
 
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
 UNPLACED = {"mono": (), "steps": (), "again": (), "apart": ()}
-UNPLACED |= {"mono_dims": (), "mono_fp8": 0}
+UNPLACED |= {"mono_dims": (), "mono_fp8": 0, "live": False}
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -569,7 +573,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return None  # steps ATOM replays no decoder on
     if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
-    if m.kind in ("launch", "pick_rows", "replay_launch"):
+    if m.kind == "copy" and (fused or tokens == 1):
+        return None
+    if m.kind in ("launch", "copy", "pick_rows", "replay_launch"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:

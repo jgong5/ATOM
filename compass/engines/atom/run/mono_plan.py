@@ -19,6 +19,7 @@ of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 `k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline, and
 `v41_kernels` DeepSeek-V4.1's, `m3_kernels` MiniMax-M3's, unless `under_pool` drops them.
 `mono_layers` names those GLM-5.2's and Qwen3.8's runs, one a layer.
+`v4_kernels` names those DeepSeek-V4's runs, one or two a layer.
 """
 
 from __future__ import annotations
@@ -279,6 +280,126 @@ def k3_kernels(tree, found: list) -> list:
         return replace(m, mono=next(at, ()), mono_dims=read)
 
     return [placed(m) for m in found]
+
+
+def v4_kernels(tree, drafted, found: list) -> list:
+    """`found`, the walk of DeepSeek-V4's `tree`, with the kernel its mono decode
+    runs each module in, on the steps its profile serves; `found` itself where
+    ATOM's own modules serve it. The drafter's passes are never mono's.
+
+    A layer runs as one kernel at one row, else as its attention and its MoE. Each
+    rank's kernels fold every column of the streams, and its experts hold no padding,
+    so a module reads there what its own launch does."""
+    from atom.config import get_current_atom_config
+    from atom.models.deepseek_v4.mono import profile as profiles
+    from atom.models.deepseek_v4.mono.build import launch_plan
+    from atom.utils import envs
+
+    config = get_current_atom_config()
+    profile = profiles.select_profile(config, drafted)
+    if (
+        not envs.ATOM_MONO_ENABLE
+        or profiles.deployment_refusal(config, profile, model_args=tree.args)
+        or not _v4_binds(tree)
+    ):
+        return found
+    query, widths = profile.tokens_per_seq, profile.auto_request_widths
+    ran = widths  # the requests of the steps it serves
+    if config.compilation_config.cudagraph_mode.decode_mode().name == "FULL":
+        ladder = {n for n in config.capture_sizes if n <= config.max_num_seqs}
+        served = profile.capture_request_widths(n for n in widths if n in ladder)
+        # In a wider graph the plain profile launches the step's own rows, and the
+        # drafted one refuses the step.
+        own = profile is profiles.ORDINARY_PROFILE
+        ran = range(1, max(served, default=0) + 1) if own else sorted(served)
+    steps = tuple((n, query) for n in ran)
+    halves = [(n * query, launch_plan(n * query)["launch_shape"] == "two") for n in ran]
+    seams = set()  # layers whose first `mhc`, the attention's, is placed
+
+    def placed(m):
+        if m.layer < 0:
+            return m
+        name = m.name.partition(f"layers.{m.layer}.")[2]
+        moe = name.startswith("ffn.") or m.kind == "mhc" and m.layer in seams
+        if m.kind == "mhc":
+            seams.add(m.layer)
+        half = f"mono_k2.{m.layer}" if moe else f"mono_k1.{m.layer}"
+        mono = tuple((n, half if two else f"mono_layer.{m.layer}") for n, two in halves)
+        return replace(m, mono=mono, steps=steps, live=True)
+
+    return [placed(m) for m in found]
+
+
+def _v4_binds(tree) -> bool:
+    """Whether `V4MonoDecodeRunner.from_model` binds `tree`: the refusals of
+    `weights.bind_layer` that a tree without weights can meet."""
+    import torch
+    from aiter.fused_moe import resolve_activation_dtype
+    from aiter.ops.flydsl.moe_common import GateMode
+
+    from atom.models import deepseek_v4
+    from atom.models.deepseek_v4.mono.config import V4Config
+
+    args, own, tp = tree.args, V4Config(), 8
+    same = {
+        "dim": own.hidden,
+        "n_heads": own.heads * tp,
+        "head_dim": own.head_dim,
+        "rope_head_dim": own.rope_dim,
+        "q_lora_rank": own.q_lora,
+        "o_lora_rank": own.o_lora,
+        "o_groups": own.o_groups * tp,
+        "window_size": own.window,
+        "moe_inter_dim": own.inter * tp,
+        "n_routed_experts": own.n_experts,
+        "n_activated_experts": own.top_k,
+        "route_scale": own.route_scale,
+        "swiglu_limit": own.swiglu_limit,
+        "index_n_heads": own.index_heads,
+        "index_head_dim": own.index_head_dim,
+        "index_topk": own.index_topk,
+        "hc_mult": own.hc_mult,
+        "hc_sinkhorn_iters": own.hc_sinkhorn_iters,
+        "hc_eps": own.hc_eps,
+        "norm_eps": own.eps,
+    }
+
+    def binds(block) -> bool:
+        attn, shared, experts = block.attn, block.ffn.shared_experts, block.ffn.experts
+        if shared is None or block.ffn._fuse_shared_into_routed:
+            return False
+        method = experts.quant_method
+        blocks = [attn.wqkv_a, attn.wq_b, attn.wo_b, shared.gate_up_proj, shared.w2]
+        if attn.indexer is not None and not attn.skip_topk:
+            blocks.append(attn.indexer.wq_b)
+        return (
+            attn._is_gfx950
+            and attn._wo_a_mxscale
+            and attn.q_norm.use_fused_quant
+            and attn.q_norm._aiter_e8m0_scale
+            and all(m.blockscale_e8m0_scale for m in blocks)
+            and not shared.use_fused_clamp_act_mul
+            and getattr(method, "is_guinterleave", False)
+            and not getattr(method, "use_triton", False)
+            and not getattr(method, "use_triton_ep", False)
+            and resolve_activation_dtype(
+                method.quant_type,
+                experts.w13_weight.dtype,
+                activation=experts.activation,
+                gate_mode=GateMode.INTERLEAVE,
+                M=1,
+                hidden_dtype=torch.bfloat16,
+                gfx="gfx950",
+            )
+            == torch.float8_e4m3fn
+        )
+
+    return (
+        not deepseek_v4._V4_USE_REF_QUANT
+        and len(tree.model.layers) == 61
+        and all(getattr(args, name) == value for name, value in same.items())
+        and all(map(binds, tree.model.layers))
+    )
 
 
 def _unread(model: str, most: int, found: list, error, **steps) -> list:
@@ -562,6 +683,9 @@ def mono_layers(tree, drafted, found: list) -> list:
     from atom.config import get_current_atom_config
     from atom.mono.runtime.consensus import MonoUnsupported
 
+    if type(tree).__name__ == "DeepseekV4ForCausalLM":
+        laid = any(m.layer >= 0 for m in found)
+        return v4_kernels(tree, drafted, found) if laid else found
     if type(tree).__name__ == "DeepseekV41RuntimeModel":
         return v41_kernels(tree, drafted, found)
     if type(tree).__name__.startswith("MiniMaxM3Sparse"):

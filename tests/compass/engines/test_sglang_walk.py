@@ -237,7 +237,10 @@ MRope = _cls(L + "rotary_embedding.mrope.MRotaryEmbedding", Rotary)
 
 
 @pytest.mark.parametrize("option", [None, True, False])
-def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(option):
+@pytest.mark.parametrize("three, past", [(True, 2), (False, 22)])
+def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(
+    option, three, past
+):
     # At a head width no plain rotary embedding's kernel takes; a subclass too.
     size, tree = 96, _qwen3_8b(2)
     of = _cls(L + "rotary_embedding.mrope.YaRNScalingMRotaryEmbedding", MRope)
@@ -246,6 +249,8 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(opti
         attn.q_norm, attn.k_norm = _with(RMSNorm, size), _with(RMSNorm, size)
         attn.rotary_emb = _with(of, rotary_dim=size, mrope_section=section)
         attn.attn.head_dim = attn.attn.v_head_dim = size
+    # As SGLang asks its model whether to pass three positions a token.
+    tree.__dict__.update({"is_mrope_enabled": True} if three else {})
     walked = walk.walk(tree, torch.bfloat16, qk_norm_rope=option)
     kinds = ("norm", "rotary", "kv_write"), ("rotary",)
     found = [
@@ -255,11 +260,141 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(opti
     ]
     write = 2 * KV_HEADS * size * 4, 0
     assert found == [
-        (0, "rotary", ((HEADS + KV_HEADS + 1) * size,), write, (0, 2, 2)),
+        (0, "rotary", ((HEADS + KV_HEADS + 1) * size,), write, (0, past, past)),
         (0, "kv_write", (HEADS, KV_HEADS, size), write, ()),
         # Without sections it is another embedding, which nothing fuses.
         (1, "rotary", (size,), (0, 0), ()),
     ]
+    sectioned = [m for m in walked if m.layer == 0]
+    assert _launched(sectioned, "copy") == [4 * HEADS * size, 4 * KV_HEADS * size]
+    assert _launched(sectioned, "copy", rows=8) == []
+
+
+@pytest.mark.parametrize("three, kernels", [(True, 1), (False, 21)])
+def test_an_mrope_of_one_position_rotates_an_operator_a_kernel(three, kernels):
+    layer = _layer()
+    layer.self_attn.__class__ = _cls("sglang.srt.models.qwen3_moe.Qwen3MoeAttention")
+    sections = [24, 20, 20]
+    layer.self_attn.rotary_emb = _with(MRope, rotary_dim=128, mrope_section=sections)
+    layer.is_mrope_enabled = three
+    walked = walk.walk(layer, torch.bfloat16)
+
+    def ran(modules):
+        return [m.kernels for m in modules if m.kind == "rotary"]
+
+    assert ran(walked) == [kernels]
+    for rows in (1, 8):  # Q's and K's
+        assert ran(walk.compiled(walked, rows)) == [min(kernels, 2)]
+
+
+def _around(attention, **attrs) -> nn.Module:
+    """A layer of `attention`, whose rotary embedding Q and K's norms never share."""
+    layer = _layer()
+    llama3 = _cls(L + "rotary_embedding.rope_variant.Llama3RotaryEmbedding", Rotary)
+    layer.self_attn.__class__ = _cls("sglang.srt.models." + attention)
+    layer.self_attn.rotary_emb = _with(llama3, rotary_dim=HEAD_DIM)
+    layer.self_attn.__dict__.update(attrs)
+    return layer
+
+
+def _launched(modules, *kinds, rows=None) -> list[float]:
+    """The bytes each launch of `kinds` moves a token, on a prefill or `rows` decodes."""
+    batch = _decode(*[512] * rows) if rows else _extend([_req("a")], [0], [512])
+    n, view = rows or 512, project.batch_view(batch)
+    works = [_work(m, view, n, 0) for m in modules if m.kind in kinds]
+    return [w.bytes / n for w in works if w]
+
+
+Q, K = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
+
+
+@pytest.mark.parametrize(
+    "attention",
+    [
+        "exaone4.Exaone4Attention",
+        "sdar.SDARAttention",
+        "moss_vl.MossVLSelfAttention",
+        "muse_glimmer.MuseGlimmerAttention",
+        "qwen3.Qwen3Attention",
+    ],
+)
+def test_a_norm_a_head_copies_a_joined_projections_rows_first(attention):
+    layer = _around(attention)
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "copy", "launch") == [4 * Q, 4 * K]
+    for modules in walked, walk.compiled(walked, 8):
+        assert _launched(modules, "copy", "launch", rows=8) == [4 * Q, 4 * K]
+        # One token's slice is contiguous: a view.
+        assert _launched(modules, "copy", "launch", rows=1) == []
+    layer.self_attn.attn.tp_k_head_num = 1  # and one head's is as wide as the slice
+    assert _launched(walk.walk(layer, torch.bfloat16), "copy") == [4 * Q]
+    del layer.self_attn.qkv_proj  # nor is a projection of Q's own a slice
+    assert _launched(walk.walk(layer, torch.bfloat16), "copy") == []
+
+
+def test_a_layer_that_rotates_nothing_still_copies_what_it_norms():
+    layer = _around("muse_glimmer.MuseGlimmerAttention")
+    layer.self_attn.rotary_emb = None
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "copy", "rotary") == [4 * Q, 4 * K]
+    # A MiniCPM without a rotary embedding, which it then does not set, casts nothing.
+    layer = _around("minicpm.MiniCPMAttention")
+    del layer.self_attn.rotary_emb
+    walked = walk.walk(layer, torch.bfloat16)
+    assert _launched(walked, "launch") == []
+    assert [m.fmt for m in walked if m.kind == "attention"] == ["bf16"]
+
+
+def test_a_qwen3s_kernel_that_norms_and_rotates_copies_no_rows():
+    for option, prefill in (None, []), (False, [4 * Q, 4 * K]):
+        walked = walk.walk(_layer(), torch.bfloat16, qk_norm_rope=option)
+        assert _launched(walked, "copy") == prefill
+        assert _launched(walked, "copy", rows=8) == []
+    # Under `--rl-on-policy-target` a native norm follows, which Inductor fuses it into.
+    layer = _layer()
+    layer.self_attn.rotary_emb._force_native = True
+    walked = walk.walk(layer, torch.bfloat16, backends=("unified", "triton"))
+    assert _launched(walked, "copy", rows=8) == [4 * Q, 4 * K]
+    assert _launched(walk.compiled(walked, 8), "copy", rows=8) == []
+
+
+def test_a_minicpm_casts_q_and_k_to_fp32_to_rotate_them_and_back():
+    walked = walk.walk(_around("minicpm.MiniCPMAttention"), torch.bfloat16)
+    casts = [6 * Q, 6 * K, 6 * Q, 6 * K]
+    assert _launched(walked, "launch") == casts
+    assert _launched(walked, "launch", rows=1) == casts
+    own = _launched(
+        walk.walk(_around("llama.LlamaAttention"), torch.bfloat16), "rotary"
+    )
+    assert _launched(walked, "rotary") == [2 * n for n in own]
+    compiled = walk.compiled(walked, 8)
+    assert _launched(compiled, "launch", rows=8) == []
+    assert _launched(compiled, "rotary", rows=8) == own  # it reads and writes bf16
+
+
+@pytest.mark.parametrize("beta", [0.1, 0.0, None])
+def test_a_ministral3_scales_q_by_its_positions(beta):
+    layer = _around("ministral3.Ministral3Attention", llama_4_scaling_beta=beta)
+    walked = walk.walk(layer, torch.bfloat16)
+    # Seven operators over a value a token, then Q's product; none that change nothing.
+    want = [0] * 7 + [4 * Q] if beta else []
+    assert _launched(walked, "launch") == _launched(walked, "launch", rows=1) == want
+    assert _launched(walk.compiled(walked, 8), "launch", rows=8) == []
+
+
+def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
+    layer = _around("minicpm3.MiniCPM3AttentionMLA", num_local_heads=40, v_head_dim=64)
+    heads = {"tp_q_head_num": 40, "tp_k_head_num": 1, "head_dim": 288}
+    layer.self_attn.attn.__dict__.update(heads, v_head_dim=256)
+    walked = walk.walk(layer, torch.bfloat16, mla=True)
+    latent, rope, out = 4 * 256, 4 * 40 * 32, 4 * 40 * 64
+    kinds = "copy", "launch"
+    # The two joins write the attention's inputs, whose bytes are its own.
+    assert _launched(walked, *kinds) == [latent, rope, 0, 0, out]
+    assert _launched(walked, *kinds, rows=8) == [latent, rope, 0, 0, out]
+    assert _launched(walked, *kinds, rows=1) == [rope, 0, 0]
+    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
+    assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == []
 
 
 @pytest.mark.parametrize("rope, rotation", [(Rotary, 7), (MRope, 19)])
@@ -434,14 +569,37 @@ def _halved(self, h):  # as DeepSeek's scales fp16 alone
     return self.mlp(self.self_attn(h))
 
 
+def _whole(self, h):  # Granite 4.0's, whose stages do the rest
+    return self.mlp(self.self_attn(h))
+
+
+class _Facts:
+    def scale(self, h):
+        return h * 0.5
+
+
+def _stage(**declared) -> NS:
+    return NS(declaration=NS(**declared))
+
+
+POST = _stage(
+    update=_cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
+)
+APART = _cls(L + "layer_boundary.residual.add_norm.UnfusedNormReadout", object)()
+GRANITE = _stage(read=APART, output_transform=NS(apply=_Facts().scale))
+NORMED = _stage(output_transform=NS(apply=_with(RMSNorm, HIDDEN)))  # GLM-4's
+
+
 @pytest.mark.parametrize(
     ("forward", "stages", "moved", "compiled"),
     [
-        pytest.param(_sandwich, 0, (6, 6), (6, 6), id="sums"),
-        pytest.param(_scaled, 0, (4, 4, 6, 6), (6, 6), id="scaled-sums"),
-        pytest.param(_multiplied, 0, (4, 4), (4, 4), id="scalings"),
-        pytest.param(_halved, 0, (), (), id="branch"),
-        pytest.param(_halved, 2, (6, 6), (6, 6), id="stages"),  # EXAONE 4's
+        pytest.param(_sandwich, [], (6, 6), (6, 6), id="sums"),
+        pytest.param(_scaled, [], (4, 4, 6, 6), (6, 6), id="scaled-sums"),
+        pytest.param(_multiplied, [], (4, 4), (4, 4), id="scalings"),
+        pytest.param(_halved, [], (), (), id="branch"),
+        pytest.param(_halved, [POST] * 2, (6, 6), (6, 6), id="stages"),  # EXAONE 4's
+        pytest.param(_whole, [GRANITE] * 2, (4, 4, 6, 6), (6, 6), id="granite-4.0"),
+        pytest.param(_whole, [NORMED] * 2, (), (), id="norms"),
     ],
 )
 def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
@@ -453,9 +611,8 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
     bare = walk.walk(tree, torch.bfloat16)
     layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
     tree.model.__class__ = layer.__class__  # adds and scales too, but is no layer
-    post = _cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
-    for i in range(stages):
-        setattr(layer, f"stage{i}", NS(declaration=NS(update=post)))
+    for i, stage in enumerate(stages):
+        setattr(layer, f"stage{i}", stage)
     walked = walk.walk(tree, torch.bfloat16)
     view = project.batch_view(_extend([_req("a")], [0], [512]))
     for modules, each in (walked, moved), (walk.compiled(walked, 32), compiled):

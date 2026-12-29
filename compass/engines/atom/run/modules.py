@@ -93,6 +93,7 @@ module's own per-rank parameter shapes and attributes:
   `KimiRMSNormGated` normalizes each head of a token by its gate.
 - Kimi-K3's `KimiFullAttention`, priced and then gone into: the sigmoid gate on
   its attention's output (`act`), one launch, which quantizes for an fp8 `o_proj`.
+  Qwen3-Next's `Qwen3NextAttention` (Qwen3.5's too) likewise, where it has a gate.
 - Kimi-K3's `MergedBF16Linears`, a latent MoE block's `front_proj`: nothing.
   It runs the shared experts' gate-up projection, the router gate and the
   routed down-projection as one BF16 GEMM over their weights stacked by rows
@@ -588,6 +589,7 @@ DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 #: Kimi-K3's MLA attention, whose DSA layers (Kimi-K3.1's) build that indexer
 #: and run their sparse MLA in it.
 K3_MLA = K3 + "model.KimiFullAttention"
+NEXT_ATTENTION = "atom.models.qwen3_next.Qwen3NextAttention"
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's, GLM-5-Next's
 #: and Kimi-K3.1's.
 DSA = (DSA_ATTENTION, GLM_MLA, K3_MLA)
@@ -1584,6 +1586,8 @@ def _classify(module, name, parent):
     if _is(module, K3_MLA):
         width = module.num_local_heads * module.v_head_dim
         return Module(f"{name}.gate", "act", (width,)), DESCEND
+    if _is(module, NEXT_ATTENTION) and module.attn_output_gate:
+        return Module(f"{name}.gate", "act", (module.q_size,)), DESCEND
     if _is(module, GLM_LAYER):
         width = module.input_layernorm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc.hc_mult, width))

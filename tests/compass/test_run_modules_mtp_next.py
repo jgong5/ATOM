@@ -140,6 +140,7 @@ def next_pass(rows, sampled: int, tokens: int = 0) -> float:
         *[elementwise(t * h)] * 5,  # the two pre-fc norms, the layer's two, the last
         gemm(t, h // TP, 2 * h) + allgather(TP, t * h * 2),  # fc, gathered
         gemm(t, 2 * q * d + 2 * kv * d, h),  # qkv_proj, its query gated
+        elementwise(t * q * d, reads=2),  # the sigmoid gate on the attention's output
         gemm(t, h, q * d) + allreduce(TP, t * h * 2),  # o_proj
         elementwise(t * rotary),  # rotary_emb, a quarter of the head
         *[elementwise(t * d)] * 2,  # q_norm, k_norm
