@@ -15,6 +15,10 @@ import subprocess
 import sys
 
 import pytest
+import test_backend_step_roofline_mla as mla
+
+from compass.cost.shape import BatchView, RequestShape
+from compass.cost.work import _work
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
@@ -214,3 +218,50 @@ def test_the_27b_classifies_every_module_at_its_ranks_shapes(tp, gemma, tmp_path
     fuse = 2 * layers if gemma else 0
     kept = 2 * layers + 1 + 2 * full + linear - fuse
     assert norms == collections.Counter({(1, False): kept, (tp, True): fuse})
+
+
+MIMO = json.loads((TREE / "tests/compass/mimo_v2_flash_config.json").read_text())
+MIMO.pop("auto_map")
+#: MiniMax-M2's published sizes, one layer of them.
+M2 = {
+    "architectures": ["MiniMaxM2ForCausalLM"],
+    "model_type": "mixtral",
+    "hidden_size": 3072,
+    "intermediate_size": 1536,
+    "num_attention_heads": 48,
+    "num_key_value_heads": 8,
+    "head_dim": 128,
+    "rotary_dim": 64,
+    "num_hidden_layers": 1,
+    "num_local_experts": 256,
+    "num_experts_per_tok": 8,
+    "vocab_size": 200064,
+    "use_qk_norm": True,
+    "torch_dtype": "bfloat16",
+}
+
+
+@pytest.mark.parametrize(
+    "config, gate",
+    [
+        (M2, ("model.layers.0.block_sparse_moe.gate", (256, 3072))),
+        # Its first layer is dense.
+        ({**MIMO, "num_hidden_layers": 2}, ("model.layers.1.mlp.gate", (256, 4096))),
+    ],
+    ids=["minimax-m2", "mimo-v2-flash"],
+)
+def test_a_replicated_router_gate_is_a_product_in_fp32(config, gate):
+    walked = mla._build("tp4", config)
+    assert not [m.name for m in walked if m.kind == "unclassified"]
+    [found] = [m for m in walked if m.name.endswith(".gate")]
+    assert (found.name, found.dims) == gate
+    assert (found.kind, found.fmt, found.act, found.ranks) == (
+        "gemm",
+        "fp32",
+        "fp32",
+        1,
+    )
+    # 4 bytes a value: the weight, the row in, a value an expert out.
+    (experts, hidden), step = found.dims, BatchView((RequestShape(1, 1024, True),))
+    moved = 4 * (experts * hidden + hidden + experts)
+    assert _work(found, step, 1, 0).bytes == moved
