@@ -779,7 +779,8 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     FlyDSL's fp8 kernel. What that reads is quantized inside this module
     (`MLAAttention._flash_attn_prefill`), so Q, K and V are read once, as they
     reach it: in bf16, but the cached K and V as the chunked path's gather
-    writes them (`kv_out`).
+    writes them (`kv_out`). K's rope reaches it once a token, before the join
+    with K spreads it over the heads, but in the cached K ATOM's gather wrote.
 
     Under decode context parallelism over `ranks` ranks (`dims[6]`, MLA with
     query replication, the projection before the merge and the all-to-all
@@ -827,16 +828,16 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
         work += _latent(m, rows, m.dims[7], dcp)
         return work + _dcp_merge(q, heads, dcp, v, packed=not past or q <= past)
     if rows:
-        width = nope + rope * (not m.zero_rope) + v  # ATOM slices the pad off
-        new, held = sum_tokens(rows), sum_context(rows)
-        moved = (new + held) * heads * width * ELEMENT_BYTES[ACT]
-        if m.act != ACT:
-            chunked = _chunked(m, rows, dcp)
-            if chunked or held == new:  # the quantizer reads a new key's rope once
-                moved -= new * (heads - 1) * rope * ELEMENT_BYTES[ACT]
-            if chunked:
-                saved = ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.kv_out]
-                moved -= (held - new) * heads * width * saved
+        rope *= not m.zero_rope  # ATOM slices the pad off
+        width, new, held = nope + rope + v, sum_tokens(rows), sum_context(rows)
+        chunked = _chunked(m, rows, dcp)
+        whole = held == new or m.kind == "latent_attention"  # no gather wrote K
+        joined = held if whole else new * bool(chunked)
+        moved = (new + held) * heads * width - joined * (heads - 1) * rope
+        moved *= ELEMENT_BYTES[ACT]
+        if chunked:
+            saved = ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.kv_out]
+            moved -= (held - new) * heads * width * saved
         work += Work({m.act: 2 * heads * width * _pairs(rows)}, moved)
         if dcp > 1 and (cached := held - new):
             # This rank's share of the cached entries read
@@ -937,16 +938,13 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
         # A row that decodes in the batch runs as a prefill of its one token.
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
-        # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
-        spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
-        moved = -spared * _size(ACT)
         chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
         launches = chunks * (4 if chunks > 1 else 2)  # fetch and cast, attend and merge
         work = _mla_attention(m, BatchView(rows))
         if len(up) > 2:  # aiter's fp8 kernel tiles Q, K and V to these heads, inside
             flops = {f: n // heads * up[2] for f, n in work.flops_by_format.items()}
             work = dataclasses.replace(work, flops_by_format=flops)
-        return work + Work({}, moved, launches=launches)
+        return work + Work(launches=launches)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     tiled = backend == "aiter" and m.upcast and not view.prefill
     if backend == "aiter":

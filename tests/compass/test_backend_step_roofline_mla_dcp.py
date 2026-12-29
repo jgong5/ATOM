@@ -82,8 +82,10 @@ def test_a_dcp_decode_runs_the_groups_heads_over_its_share_then_merges_by_hand(s
 def test_a_dcp_prefill_gathers_the_cached_entries_over_the_group_by_hand(spec):
     attn = Module("attn", "mla_attention", DCP, "fp8", 2)
     up = Module("up", "mla_up", UP, "fp8", act="fp8", chunk=16384)
-    # Two heads, QK at 6 + 4 and PV at 5, in bf16, over the whole context.
-    kernel = Work({"bf16": 34 * 2 * (2 * 10 + 2 * 5)}, (4 + 10) * 2 * 15 * 2)
+    # Two heads, QK at 6 + 4 and PV at 5, in bf16, over the whole context, a new
+    # K's rope of 4 read once a token, not a head.
+    moved = ((4 + 10) * 2 * 15 - 4 * 4) * 2
+    kernel = Work({"bf16": 34 * 2 * (2 * 10 + 2 * 5)}, moved)
     # This rank's 3 of the 6 cached entries read, then the 6 all-gathered over
     # the group, an entry 12 bytes.
     gather = Work({}, 3 * 12) + allgather(2, 6 * 12)

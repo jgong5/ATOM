@@ -98,6 +98,26 @@ def test_a_prefill_step_up_projects_each_context_by_hand(spec):
 
 
 @BOUND
+@pytest.mark.parametrize(
+    "held,fields,joined",
+    [(3, {}, 7), (9, {"chunk": 4}, 7), (9, {}, 0), (3, {"zero_rope": True}, 0)],
+    ids=["uncached", "chunked", "one-pass", "zero-rope"],
+)
+def test_a_bf16_prefill_reads_a_joined_rope_once_a_token_by_hand(
+    spec, held, fields, joined
+):
+    attn = Module("attn", "mla_attention", MLA, "fp8", **fields)
+    rows, qk = [(4, 4, False), (3, held, False)], 6 if "zero_rope" in fields else 10
+    # Each head reads its own no-rope K; the rope K of 4 is one for both heads
+    # until the module joins them, but where a gather has written the join.
+    moved = (7 + 4 + held) * 2 * (qk + 5) * 2 - joined * 4 * 2
+    kernel = Work({"bf16": _causal_pairs(rows) * 2 * (2 * qk + 2 * 5)}, moved)
+    priced = _price([attn], view(*rows), spec)["roofline.mla_attention"]
+
+    assert priced == pytest.approx(_module(kernel, spec))
+
+
+@BOUND
 def test_a_fused_shared_expert_takes_every_row_the_experts_run_by_hand(spec):
     group = Module("experts", "moe", EP_OFF + (1,), "fp4", ranks=2)
     deferred = Module("experts", "moe", EP_OFF[:6] + (1, 0, 816, 1), "fp4")
