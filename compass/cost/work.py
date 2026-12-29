@@ -34,7 +34,7 @@ import bisect
 import dataclasses
 import functools
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import cycle
 from math import comb, inf
 
@@ -1398,6 +1398,9 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     key each, to the rank that owns the head (`exchange_candidates`): its
     mailbox and its all-gather move no less. A prefill row scores as it does
     without it, at this rank's own index heads.
+
+    In Mono's layer kernel, which `dims` names by its two more entries, only the
+    requests and keys `_mono_scored` gives are scored.
     """
     heads, kv_heads, dim, top, block, index_heads, index_dim = m.dims[:7]
     rows = view.requests
@@ -1416,13 +1419,31 @@ def _block_sparse_attention(m: Module, view: BatchView) -> Work:
     q = "fp8" if m.index == "fp4" else ACT
     rate = _wider(m.index, "fp8" if view.prefill else q)
     cp = m.dims[7] if len(m.dims) > 7 and not view.prefill else 1
-    scored = index_heads * cp
-    moved = tokens * scored * index_dim * ELEMENT_BYTES[q]
-    moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index] / cp
-    work += Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
-    if cp > 1:
-        work += all_to_all(cp, scored * tokens * top * 8)
+    each = _mono_scored(m, rows) if len(m.dims) > 8 else ((cp, rows),)
+    for cp, rows in each:
+        scored = index_heads * cp
+        tokens = sum_tokens(rows)
+        moved = tokens * scored * index_dim * ELEMENT_BYTES[q]
+        moved += sum_context(rows) * index_dim * ELEMENT_BYTES[m.index] / cp
+        work += Work({rate: 2 * index_heads * index_dim * _pairs(rows)}, moved)
+        if cp > 1:
+            work += all_to_all(cp, scored * tokens * top * 8)
     return work
+
+
+def _mono_scored(m: Module, rows) -> Iterable[tuple[int, list]]:
+    """The `rows` MiniMax-M3 Mono's layer kernel scores, at the keys it does, by the
+    ranks that share those (`step_rows`, `scored_count`): none of a request of at most
+    `top` blocks, all of which it attends, nor the last `dims[8]` blocks of another's.
+    One past `dims[9]` blocks is shared over the `dims[7]` ranks, any other on this."""
+    top, block, cp, pinned, most = (*m.dims[3:5], *m.dims[7:])
+    shared: dict[int, list] = {}
+    for r in rows:
+        blocks = -(-r.context_tokens // block)
+        if blocks > top:
+            keys = dataclasses.replace(r, context_tokens=(blocks - pinned) * block)
+            shared.setdefault(cp if blocks > most else 1, []).append(keys)
+    return shared.items()
 
 
 def _kpool_index(m: Module, view: BatchView) -> Work:

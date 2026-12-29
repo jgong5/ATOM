@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A decode MiniMax-M3 Mono serves, priced by the kernels Mono runs it in, and every
+other step as its modules price alone. The build owns its process, the driverless
+declarations being process-global."""
+
+import collections
+import dataclasses
+import functools
+import os
+from unittest.mock import patch
+
+import pytest
+import test_roofline_glm52_mono as glm52
+from test_backend_step_roofline_v4 import view
+from test_roofline_kimi_mono_launches import _machine, _step
+from test_run_modules_minimax_m3 import M3, VISION
+
+from compass.cost.work import Work, _work, all_to_all
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
+
+#: The published stack cut to its three dense layers and two sparse ones, and
+#: M3.1's, whose dense MLPs follow sparse attention.
+SPARSE = M3["sparse_attention_config"]
+M3 = {**M3, "num_hidden_layers": 5, "moe_layer_freq": [0, 0, 0, 1, 1]}
+M3 |= {"n_shared_experts": 1, "use_routing_bias": True, "scoring_func": "sigmoid"}
+M3 |= {"routed_scaling_factor": 2.0}
+M31 = {**M3, "architectures": ["MiniMaxM3SparseForConditionalGeneration"]}
+M3["sparse_attention_config"] = {**SPARSE, "sparse_attention_freq": [0, 0, 0, 1, 1]}
+ALL = {"use_sparse_attention": True, "sparse_attention_freq": [1] * 5}
+M31["sparse_attention_config"] = {**SPARSE, **ALL}
+#: Sets `VISION` on the config `_build` makes.
+SEES = f"""
+from compass.engines.atom.capture import forward
+made = forward._config
+def _config(*args):
+    config = made(*args)
+    exec({VISION!r})
+    return config
+forward._config = _config
+"""
+REUSE = '{"use_index_cache": true, "index_topk_freq": 4}'
+NVFP4 = "nvfp4", "--index-cache-dtype", "nvfp4", "--block-size", "128"
+#: Each deployment's config, whether its indexer is context parallel, and its KV cache
+#: format and ATOM arguments: three Mono serves, one its binder refuses and one its
+#: config check does.
+DEPLOYED = {
+    "m3": (M3, "0", "fp8", "--block-size", "128", "--hf-overrides", REUSE),
+    "m31": (M31, "1", "fp8", "--block-size", "128"),
+    "m31 nvfp4": (M31, "0", *NVFP4),
+    "m31 nvfp4 cp": (M31, "1", *NVFP4),
+    "m3 block 64": (M3, "0", "fp8", "--block-size", "64"),
+}
+
+
+@functools.cache
+def _walks(name: str) -> list:
+    """The walk as ATOM serves it, and with mono off."""
+    config, cp, *args = DEPLOYED[name]
+    args = ["-tp", "4", "--kv_cache_dtype", *args]
+    own = ["*lm_head", "*embed_tokens*", "*vision*", "*multi_modal*", "*patch_merge*"]
+    skip = [*own, "*self_attn.*", "*block_sparse_moe.gate*", "*layers.[012].*"]
+    sees = SEES if config is M31 else ""
+    envs = {"ATOM_M3_INDEXER_CP": cp}
+    with patch.object(glm52, "WALKS", sees + glm52.WALKS), patch.dict(os.environ, envs):
+        off = ({"ATOM_MONO_ENABLE": "0"},)
+        return glm52.walks(config, skip, [*own, "*block_sparse_moe"], *args, envs=off)
+
+
+PRE = {"input_layernorm", "self_attn.qkv_proj", "self_attn.rotary_emb"}
+PRE |= {"self_attn.attn.kv_write"}
+POST = {"self_attn.o_proj", "post_attention_layernorm"}
+MLP = {"mlp", "mlp.gate_up_proj", "mlp.down_proj"}
+MOE = {f"block_sparse_moe.{s}" for s in ("gate", "experts")}
+ATTN = {"self_attn.attn"}
+DENSE = {"mono_pre": PRE, None: ATTN, "mono_post": POST | MLP}
+WHOLE = {"mono_layer": PRE - {"self_attn.attn.kv_write"} | ATTN | POST | MOE}
+
+
+def _kernels(walked) -> dict:
+    ran = collections.defaultdict(list)
+    for m in walked:
+        if m.layer >= 0:
+            ran[m.layer, m.mono[0][1] if m.mono else None].append(m)
+    return ran
+
+
+def test_a_dense_layer_is_two_kernels_about_its_attention_and_a_sparse_one_a_kernel():
+    for name, dense in ("m3", DENSE), ("m31", None):
+        placed = collections.defaultdict(dict)
+        for (n, kernel), held in _kernels(_walks(name)[0]).items():
+            kind = kernel and kernel.removesuffix(f".{n}")
+            placed[n][kind] = {m.name.partition(f"layers.{n}.")[2] for m in held}
+            assert not kernel or {m.mono for m in held} == {((12, kernel),)}
+        assert [placed[n] for n in (3, 4)] == [WHOLE, WHOLE]
+        assert all(
+            placed[n] == dense if dense else {*placed[n]} == {None} for n in range(3)
+        )
+
+
+@pytest.mark.parametrize("name", ["m3", "m31", "m31 nvfp4"])
+@pytest.mark.parametrize("rows, context", [(1, 1024), (12, 1024), (2, 70000)])
+def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, context):
+    step, price = _step(*[(1, context, True)] * rows), collections.Counter()
+    for (_, kernel), held in _kernels(_walks(name)[0]).items():
+        if kernel:
+            held = [dataclasses.replace(m, dims=m.mono_dims or m.dims) for m in held]
+            held = [dataclasses.replace(m, quantized=()) for m in held]
+            term = f"roofline.{kernel.split('.')[0]}"
+            price[term] += glm52.launched(held, step)
+    own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if ".mono_" in k}
+    assert own == pytest.approx(dict(price))
+
+
+def test_a_kernel_reads_its_ranks_rows_and_the_index_keys_it_scores():
+    at = {
+        (name, m.layer, m.name.rpartition(".")[2]): dataclasses.replace(
+            m, dims=m.mono_dims or m.dims, mono_dims=()
+        )
+        for name in ("m3", "m31")
+        for m in _walks(name)[0]
+        if m.mono
+    }
+    # Q's 16 heads, K and V, then on a layer that selects an index query head and the
+    # index key, this rank's query head alone of M3.1's four.
+    qkv = {key[:2]: m.dims[0] for key, m in at.items() if key[2] == "qkv_proj"}
+    selects = ("m3", 3), ("m31", 3), ("m31", 4)
+    assert qkv == dict.fromkeys(selects, 20 * 128) | {
+        ("m3", n): 18 * 128 for n in (0, 1, 2, 4)
+    }
+    # 16 blocks are all attended. Of more, every key but the newest block's is scored,
+    # past 512 blocks over four ranks, which exchange 16 8-byte entries a head.
+    for name, layer in *selects, ("m3", 4):
+        m = at[name, layer, "attn"]
+        bare = dataclasses.replace(m, dims=(*m.dims[:5], 0, 128))
+        for context, blocks in (2048, 0), (2049, 16), (65536, 511), (65537, 512):
+            step, work = view((1, context, True)), Work()
+            if blocks and (name, layer) in selects:
+                cp = 4 if name == "m31" and blocks == 512 else 1
+                keys = blocks * 128 / cp
+                work = Work({"bf16": 2 * cp * 128 * keys}, (keys + 2 * cp) * 128)
+                work += all_to_all(cp, cp * 16 * 8) if cp > 1 else Work()
+            assert _work(m, step, 1, 1) == _work(bare, step, 1, 1) + work
+
+
+def _seconds(walked, step) -> dict:
+    terms = StepRooflineBackend(_machine(), walked).price(step).terms
+    return {t.name: t.seconds for t in terms}
+
+
+def test_a_step_or_a_deployment_mono_does_not_serve_prices_its_modules_alone():
+    decode, prefill = (1, 1024, True), (512, 1024, False)
+    for name in DEPLOYED:
+        served, off = _walks(name)
+        assert off == [dataclasses.replace(m, **glm52.NATIVE) for m in served]
+        assert (served == off) == (name in ("m31 nvfp4 cp", "m3 block 64"))
+        for rows in (
+            [decode] * 13,
+            [prefill],
+            [decode, prefill],
+            [decode, (2, 1024, True)],
+        ):
+            assert _seconds(served, _step(*rows)) == _seconds(off, _step(*rows))

@@ -100,8 +100,8 @@ module's own per-rank parameter shapes and attributes:
 - Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
   the model's) own, priced there; they run in it alone. A draft that reads a
   layer's mixture (`KimiK3DSparkGQA`) has the next layer's run once more.
-- a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
-  GEMM of its weight, its input and output in fp32.
+- a plain `torch.nn.Linear` or a `ReplicatedLinear` with fp32 weights (a router
+  gate): a GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
   projectors that run on their output alone, a NoPE model's identity rotary,
   and V4's rotary tables: nothing. ATOM's text
@@ -273,7 +273,8 @@ Above TP 1, where ATOM shards a large forward's tokens over the ranks
 (#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
 program a layer (`atom/models/qwen38/mono/`), the drafter's too, and so the
 roofline prices them (`mono_plan.mono_layers`). DeepSeek-V4.1 Mono runs a served
-decode's in the kernels `mono_plan.v41_kernels` names.
+decode's in the kernels `mono_plan.v41_kernels` names, and MiniMax-M3
+Mono in those `mono_plan.m3_kernels` names.
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
@@ -1220,7 +1221,8 @@ def _draft(module, name, width: int):
         if joined:
             # The caches are one pool's, so one launch writes every layer's.
             n, rope = len(module.layers), rest[-1]
-            dims, write = (n * attn.rotary_emb.rotary_dim,), (n * rope.write[0],) * 2
+            dims = (n * (rope.dims[0] - _widths([attn.q_norm])),)  # its K norms too
+            write = (n * rope.write[0],) * 2
             proj = dataclasses.replace(proj, dims=tuple(joined[0].shape))
             rest = [dataclasses.replace(rope, dims=dims, write=write)]
         elif _is(attn, M3_DRAFT):  # its rope norms K too, and here has no query
@@ -1644,10 +1646,12 @@ def _classify(module, name, parent):
         if not _first_stage():
             return NOTHING
         return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
-    if (
-        _is(module, "torch.nn.modules.linear.Linear", MUSE_ROUTER)
-        and weight.dtype == torch.float32
-    ):
+    gates = (
+        "torch.nn.modules.linear.Linear",
+        MUSE_ROUTER,
+        OPS + "linear.ReplicatedLinear",
+    )
+    if _is(module, *gates) and weight.dtype == torch.float32:
         # Its input cast to fp32, its output fp32 (GLM-5-Next's router gate,
         # Muse Spark's router).
         dims = (weight.shape[0], weight.shape[1])

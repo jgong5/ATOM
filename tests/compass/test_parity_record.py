@@ -801,6 +801,36 @@ def test_a_replaying_decode_states_one_count_priced_recorded_and_on_a_real_run(
         assert [totals and list(totals) for totals in viewed] == recorded
 
 
+def test_a_replaying_decode_without_deferred_output_counts_its_last_verdict(
+    tmp_path, monkeypatch
+):
+    """The scheduler that built a batch has seen its last verdict, so the count
+    reads that one, not the one this step's own reply states."""
+    replay = {"replayssm": True, "replayssm_cache_len": 16}
+    builder = SimpleNamespace(**vars(GRAPHABLE), **replay, replayssm_max_query_len=4)
+    monkeypatch.setitem(globals(), "GRAPHABLE", builder)
+    monkeypatch.setattr("atom.model_engine.scheduler.defers_output", lambda *a: False)
+    forward, accepts = _Runner.forward, iter([3, 0, 2, 3, 1, 0])
+
+    def drafted(self, batch):
+        accepted = 0 if batch.total_seqs_num_prefill else next(accepts)
+        self._token_stream.deferred = False
+        self._token_stream.rates = [float(i < accepted) for i in range(3)]
+        return forward(self, batch)
+
+    monkeypatch.setattr(_Runner, "forward", drafted)
+    mtp = SimpleNamespace(method="mtp", num_speculative_tokens=3)
+    mtp.use_dspark = lambda: False
+    (tmp_path / "config.json").write_text("{}")
+    spec = {"speculative_config": mtp, "model": str(tmp_path)}
+    _drive(tmp_path / "steps", monkeypatch, {0: [0]}, max_tokens=16, **spec)
+
+    recorded = [step.get("replayssm") for step in read(tmp_path / "steps")[0]]
+    # Past 8 a row stores its state, and counts again from none.
+    held = [[0, 0], [4, 0], [5, 0], [8, 0], [12, 1], [2, 0]]
+    assert [totals for totals in recorded if totals] == held
+
+
 def test_a_dp2_real_runner_records_moe_rows_from_its_forwards_one_collective(
     tmp_path, monkeypatch, dp2  # noqa: F811
 ):

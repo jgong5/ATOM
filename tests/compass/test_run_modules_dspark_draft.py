@@ -319,17 +319,17 @@ def test_an_mxfp8_m31_draft_writes_every_layers_k_and_v_in_one_launch(tmp_path):
     context = {k: n for k, n in _counted(built["modules"]).items() if k[0] == CONTEXT}
 
     # Past `fc` and its norm, which writes the fp8 the next reads, one GEMM over
-    # two layers' K and V rows, 256 a layer, and one launch that norms, rotates
-    # and writes them.
+    # two layers' K and V rows, 256 a layer, and one launch that norms each
+    # K, rotates and writes them.
     assert context == {
         (CONTEXT, "gemm", (1536, 12288), "bf16", 1): 1,
         (CONTEXT, "norm", (6144, 6144), "bf16", 1): 1,
         (CONTEXT, "gemm", (512, 6144), "fp8", 1): 1,
-        (CONTEXT, "rotary", (128,), "bf16", 1): 1,
+        (CONTEXT, "rotary", (2 * (64 + 128),), "bf16", 1): 1,
     }
     target, _ = built["priced"]["prefill"]
     kv = gemm(4096, 512, 6144, a="fp8", b="fp8")
-    write = Work({}, elementwise(4096 * 128).bytes + 4096 * 512 * 3)
+    write = Work({}, elementwise(4096 * 384).bytes + 4096 * 512 * 3)
     assert target["draft_kv roofline.gemm"] == pytest.approx(
         _module(gemm(4096, 1536, 12288), spec) + _module(kv, spec)
     )
