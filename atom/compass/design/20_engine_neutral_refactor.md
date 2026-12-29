@@ -1052,7 +1052,7 @@ said. vLLM's are #6092's second load and an earlier recording of #5988's.
 | vLLM decodes | 5.1% at p90 on #6092's; 3.1% on #5988's, where 3,521 of 6,570 repeat a fitted shape |
 | vLLM prompt steps | 20.1% at p90 on #6092's, 15.0% on #5988's; the slowest tenth, 20 steps of #5988's, 14.6%. Held out of the fit, 43.5% |
 | vLLM steps with two or three unequal prompts | #5988's: 71.3 s priced 49% low, 11.0 s 29% low. #6092's: 0.07 s, 35% low |
-| vLLM prompts of a few tokens, 2 to 8 rows, both loads | 35 to 63% dear |
+| vLLM prompts of a few tokens, 2 to 8 rows, both loads | 8 of 14 are 20 to 63% dear, the rest within 11% |
 
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
@@ -1079,8 +1079,9 @@ fit), but with even a vector a graph size are 13.7% off at p90 on SGLang's very 
 97.6% on vLLM's slowest prompts; and `slot(k)` with that vector, 3.7% held out against 4.2%.
 
 **Code tasks.** Lines are estimates, added and removed apart. None needs a card, and each lands
-green alone. K1 moves no price. K2 refuses a law file made before it, by name, so a run then
-takes the step roofline: vLLM's until K3 fits its laws, SGLang's until #6203. K4 and K5 move none.
+green alone. K1 moves no price. K2 refuses a law file made before it, by name, so a run that names
+one stops, and a run without laws takes the step roofline: vLLM's until K3 fits its laws, SGLang's
+until #6203. K4 and K5 move none.
 
 | # | Task | File set | Code | Tests | Depends on |
 |---|---|---|---|---|---|
@@ -1088,7 +1089,7 @@ takes the step roofline: vLLM's until K3 fits its laws, SGLang's until #6203. K4
 | K2 | The five vectors, the rule for `k`, and one fit. The splits at 5 rows and 131,072 tokens go. A law reads `layers` and the products from an operators file and ignores the rest, so files timed before K4 serve. An engine's law with an `attention` column is refused | `compass/pricing/step/{step_linear,step_linear_fit,serve_fit}.py`, `compass/engines/{sglang,vllm}/{fit.py,README.md}`, `scripts/compass/cal_coverage.py`, `scripts/compass/acceptance/{README.md,vllm_laws.py}`, `tests/compass/{test_step_linear_sglang,test_step_linear_mixed,test_cal_coverage}.py`, `tests/compass/engines/{test_vllm_laws,test_vllm_fit,test_vllm_operators,test_sglang_laws}.py` | +220 −90 | +180 −80 | K1 |
 | K3 | vLLM's laws fitted once on the two recordings, and graded by simulation against #5988's three real serves, each metric printed beside the bar | `scripts/compass/acceptance/README.md` | +10 | 0 | K2 |
 | K4 | The `operators` commands time the products alone: the attention launches, the kernels built for them and the fit of their costs go | `compass/engines/{sglang,vllm}/{operators.py,README.md}`, `compass/pricing/step/serve_record.py`, `scripts/compass/acceptance/{README.md,vllm_laws.sh}`, `tests/compass/engines/{test_sglang_operators,test_vllm_operators}.py`, `tests/compass/sync_sites.json` | +20 −510 | +20 −310 | K3 |
-| K5 | The rest of the removal: the walk, vLLM's prefill queue `attention_s`, `engine_context`, the counts of heads, dies, engines and units | `compass/pricing/step/{attention_walk.c,attention_walk.py,step_linear.py,step_linear_fit.py}`, both `pyproject.toml`, `tests/compass/{test_step_linear_sglang,test_step_linear_mixed,test_backend_interface}.py`, `tests/compass/sync_sites.json` | −495 | −240 | K4 |
+| K5 | The rest of the removal: the walk, vLLM's prefill queue `attention_s`, `engine_context`, the counts of heads, dies, engines and units | `compass/pricing/step/{attention_walk.c,attention_walk.py,step_linear.py,step_linear_fit.py}`, both `pyproject.toml`, `tests/compass/{test_step_linear_sglang,test_step_linear_mixed,test_backend_interface}.py`, `tests/compass/engines/{test_vllm_laws,test_vllm_fit}.py`, `tests/compass/sync_sites.json` | −495 | −240 | K4 |
 
 In all about 295 lines of code and 240 of tests come, and 1,140 and 670 go. #6203 follows K5,
 since its fixed commit stands only while `compass/pricing/step/` does.
