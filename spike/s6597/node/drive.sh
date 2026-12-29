@@ -11,7 +11,8 @@
 #          (#5824's chain_lane.sh look), retried every 30 s for 10 min, and no other user's process may be pinned into
 #          them (pins.py); every timed run looks again before it starts (lane.sh);
 #   trace  one lane a plan line, untimed: the traced runs table.py --trace-plan wrote to ~/agent_team/s6597/plans/trace.txt.
-# Environment (watch.sh): A_CPUS A_SIBS [B_CPUS B_SIBS] OURS MEMNODE SOCKCPUS; TREES (prep, default "hpsnp0 hpsnpT");
+# Environment (watch.sh): A_CPUS A_SIBS [B_CPUS B_SIBS] OURS MEMNODE SOCKCPUS; TREES (prep, default "hpsnp0 hpsnpT";
+# NO_WARM=1: smokes only);
 # CELL (default HPP; K2P smokes the flow on #5824's s5758a with K2's inputs, SKIP_SETUP=1); IMG; CTR_MEM (default 200g);
 # MINMEM_GB (default 450 for timed, 220 else); STORE_TAR, STORE_N, STORE_DIGEST (setup.sh). Writes L (the node's
 # /media/NVME/var/tmp/xingjche_qle/s6597/STEP): drive.log, plan_<LANE>.txt, lane logs, and drive.done ("rc summary")
@@ -47,7 +48,7 @@ case $STEP in
       echo "smoke c1 $t $(tag c1 $k) 3600" >> "$L/plan_A.txt"
     done
     for t in $TREES; do
-      [[ $t == *T ]] && continue
+      [[ $t == *T ]] || [ -n "${NO_WARM:-}" ] && continue
       for p in c1 c16 c64; do echo "warm $p $t $(tag $p warm) $((2 * $(awk -v p=$p '$1 == p {print $2}' "$V/est.tsv") * 60))" >> "$L/plan_A.txt"; done
     done ;;
   timed)

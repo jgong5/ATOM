@@ -79,7 +79,7 @@ pins=$(on "python3 -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || { finish "#6597 $STEP: other users' processes pinned into our CPUs; not run"; exit 3; }
 env="A_CPUS=$A_CPUS A_SIBS=$A_SIBS B_CPUS=$B_CPUS B_SIBS=$B_SIBS OURS=$OURS MEMNODE=$MEMNODE SOCKCPUS=$SOCKCPUS"
-for k in TREES TIMED_TREE PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE_TAR STORE_N STORE_DIGEST IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE; do
+for k in TREES NO_WARM TIMED_TREE PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE_TAR STORE_N STORE_DIGEST IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE; do
   [ -n "${!k:-}" ] && env="$env $k='${!k}'"
 done
 pid=$(on "cd /tmp; env $env setsid nohup bash $R/$VER/node/drive.sh $STEP $VER $STOPAT $HARD > /dev/null 2>&1 < /dev/null & echo \$!")
