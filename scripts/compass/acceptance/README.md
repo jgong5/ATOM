@@ -333,20 +333,25 @@ The recorded serve, the operators and the fit run in `<MVP_CONTAINER>_rec`, whic
 both sides are inside the same turn, for percentiles over different turns do not compare. A
 turn still running 30 s later is cancelled, and the run fails.
 
-**The 10% bar is not met**, and [#6315](https://github.com/jgong5/ATOM/issues/6315) owns closing it.
-Of nine real serves of the same seven turns, one request at a time on one MI308X card, five are past
-it on TPOT p90, by +10.9%, +12.2%, +13.5%, +14.5% and +21.0%. The other four read -0.4% to +4.0%
-there, and all nine -0.2% to +0.3% on TTFT p90 and -8.1% to -0.3% on requests/s and output tokens/s.
-[#6225](https://github.com/jgong5/ATOM/issues/6225) has each serve's errors.
+**The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
+valid serves of the same seven turns, one request at a time, against one simulated run
+([#6315](https://github.com/jgong5/ATOM/issues/6315)): TPOT p90 reads +8.4% to +8.7%, TTFT p90 +1.0% to
++1.1%, requests/s and output tokens/s -3.8%. The margin on TPOT p90 is 1.3 points.
 
-- Outside steps, `W_post` (0.2 ms a step) and the prompt's block hash (12 to 14 ms at 64,000 to 72,000
-  tokens) are charged, neither fitted to a serve above. The rest of the engine core's loop, about
-  0.14 ms a step past vLLM's own stamp of a step's end, is not: laws that state `W_loop` charge the
-  0.10 ms of it that no launch holds, and [#6315](https://github.com/jgong5/ATOM/issues/6315) records them.
+- **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 20 of 224 CPUs busy. A serve
+  was valid where its CPU's median clock was 2,850 to 2,950 MHz and bursts filled at most 3% of it,
+  decided before its errors were read. Bursts filled 7.6% of the recorded serve.
+- **Starts:** each began once a 90 s reading of the host showed bursts in at most 3% of it, never by a
+  result. Of four, one met bursts for 9.6% of its time and is void: TPOT p90 +6.6%, the rest within 3.1%.
+- **On another node the bar can still be missed.** Nine serves on a second node of the same CPU and card
+  read -9.4% to +10.2% on TPOT p90 against these laws. The one past the bar is the quietest of them.
+- **What is left on TPOT p90:** the laws price a one-request step's launch at 20.01 ms, where the valid
+  serves' median step is 18.3 ms. The recorder's free steps, by vLLM's own timer, take about 1.0 ms more
+  than a plain serve's ([#6251](https://github.com/jgong5/ATOM/issues/6251)).
+- Outside steps, `W_post` (0.13 ms a step), `W_loop` (0.06 ms) and the prompt's block hash (13 ms at
+  72,000 tokens) are charged, none fitted to a serve above.
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
-- The laws hold for the host state they were recorded in. They price a one-request step's launch at
-  21.96 ms, where the quietest serve took 18.01 ms a step: that puts TPOT p90 past the bar.
 - No real serve tests the step law's vector for decode steps of 6 and more requests.
 
 ## `engine_tests.sh`
