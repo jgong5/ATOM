@@ -6,7 +6,7 @@
 # Environment: VER and VER_MD5 (AAC ~/agent_team/s6597/VER and its MD5SUMS md5: both required), TIMED_POINTS (a rerun:
 # those points alone, e.g. "c256 c64"; c120 runs c160 too).
 # Gates, read from AAC's results/ident before anything is asked (none skipped without --force-gates, which is logged):
-#   - the newest identity verdict (verdict_identity_*.txt) is "VERDICT PASS"; with "#5841 not passed" (c16 did not
+#   - the newest identity verdict with a VERDICT line (verdict_identity_*.txt) is "VERDICT PASS"; with "#5841 not passed" (c16 did not
 #     reach the keep path) a TREE holding #5841 (hpsnp1, hpsnpx) needs --accept-5841-unreached;
 #   - no c256check verdict holds STOP_CHECK_FAIL for a TREE holding #5841 (ctrix 00:30: a raise before timing starts
 #     means timing without #5841); one not finished does not hold it back.
@@ -39,9 +39,10 @@ gates() {  # prints the gate lines; exit 0 when they pass
   timeout 120 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I -c 'import glob, os, sys
 res, w5841, acc = sys.argv[1], sys.argv[2] == "1", sys.argv[3] == "1"
 ok = True
-idv = sorted(glob.glob(res + "/verdict_identity_*.txt"), key=os.path.getmtime)
+idv = sorted((f for f in glob.glob(res + "/verdict_identity_*.txt") if any(l.startswith("VERDICT ") for l in open(f))),
+             key=os.path.getmtime)  # a verdict file without a VERDICT line (the v9j comparator) is not read
 if not idv:
-    print("GATE identity: no verdict yet"); sys.exit(1)
+    print("GATE identity: no verdict with a VERDICT line yet"); sys.exit(1)
 v = [l for l in open(idv[-1]) if l.startswith("VERDICT ")]
 v = v[-1].strip() if v else "VERDICT none"
 print(f"GATE identity ({os.path.basename(idv[-1])}): {v}")
@@ -51,7 +52,8 @@ elif "#5841 not passed" in v and w5841 and not acc:
     print("GATE #5841: c16 did not reach the keep path (c16 没走到); a tree holding #5841 needs --accept-5841-unreached"); ok = False
 for f in sorted(glob.glob(res + "/verdict_c256check_*.txt")):
     sc = [l.strip() for l in open(f) if l.startswith("STOP_CHECK")]
-    print(f"GATE c256check ({os.path.basename(f)}): {sc[-1][:300] if sc else 'no STOP_CHECK line yet'}")
+    last = sc[-1][:300] if sc else "no STOP_CHECK line yet"
+    print(f"GATE c256check ({os.path.basename(f)}): {last}")
     if any(l.startswith("STOP_CHECK_FAIL") for l in sc) and w5841:
         print("GATE #5841: the c256 slice raised: time without #5841 (TREE hpsnpw or hpsnpy)"); ok = False
 sys.exit(not ok)' "$R/s6597/results/ident" "${W5841:-0}" "${ACC:-0}"
