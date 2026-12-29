@@ -19,6 +19,9 @@
 # container, on exit too. Outputs X=N/6614/RUN, durable copy ~/oplevel/dsv41/6614/RUN; RUN defaults to
 # <host>_<card UUID>_<PLAN>_<UTC time>, and a RUN that already has either directory exits 2. Last line
 # "region_overlap done" (rc= on a refusal).
+# DEADLINE (env, epoch seconds; 44's window): a process (the trace, a rung, a probe) starts only when it would end
+#   before DEADLINE by the longest its kind has taken in this run, or a default (trace 600 s, a rung 600 s, a probe
+#   300 s), times 1.2; one that would not is skipped, logged "skipped".
 set -u
 ROCR=$1 CPUS=$2 MEM=$3 LIMIT=$4 TREE=$5 PLAN=$6 C=${1//GPU-/}
 RUN=${7:-$(hostname -s)_${C//,/-}_${PLAN}_$(date -u +%Y%m%dT%H%M%SZ)}
@@ -70,29 +73,45 @@ CELL=(--trust-remote-code -tp 4 --enable-dp-attention --moe-backend standard --a
     --state-checkpoint-interval-tokens 8192 --level 3 --cudagraph-mode FULL
     --cudagraph-capture-sizes "[1,2,4,8,16,24,32,48,64]" --method dspark --num-speculative-tokens 5
     --dspark-config '{"confidence_schedule":false}' --spec-decode-acceptance-length 3.51)
+DEADLINE=${DEADLINE:-}
+declare -A LONGEST
+fits() {  # KIND DEFAULT_S TAG: true when a KIND process would end before DEADLINE
+    [ -z "$DEADLINE" ] && return 0
+    local est=${LONGEST[$1]:-$2}
+    (($(date +%s) + est * 6 / 5 < DEADLINE)) && return 0
+    echo "$(date -u +%FT%TZ) $3 skipped: about ${est}s would end after $(date -u -d @$DEADLINE +%TZ)"
+    return 1
+}
+took() { ((${2} > ${LONGEST[$1]:-0})) && LONGEST[$1]=$2; return 0; }
+fits trace 600 trace || done_ 3
 SECONDS=0
 numactl --membind=$MEM podman exec -w / -e PYTHONPATH="$T5" -e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENABLE=1 $NAME \
     nice -n 10 timeout 900 bash $T5/spike/dsv41_op_level/aac/trace.sh $X/S --width 1 --width 16 --width 32 > $X/trace.log 2>&1
 rc=$?
+took trace $SECONDS
 echo "$(date -u +%FT%TZ) trace ops rc=$rc ${SECONDS}s; $(grep -c '^published ' $X/trace.log) published"
 rung() {  # TAG WIDTH ENV...: one measure ops --fork-join process at decode WIDTH, its log X/TAG.log
     local tag=$1 w=$2; shift 2
+    fits rung$w 600 $tag || return 0
     SECONDS=0
     numactl --membind=$MEM podman exec -w / -e PYTHONPATH="$T" -e AITER_LOG_LEVEL=WARNING -e ATOM_MONO_ENABLE=1 "$@" \
         $NAME nice -n 10 timeout 1200 "$T/scripts/compass/compass" measure ops --width $w --context 8192 --fork-join \
         --llc-mib 256 --gpu "$G" --store $X/S --out $X/$tag -- --model /models/dsv41 "${CELL[@]}" --enforce-eager \
         --level 0 --max-model-len 1048576 --gpu-memory-utilization 0.6 > $X/$tag.log 2>&1
     local rc=$?
+    took rung$w $SECONDS
     echo "$(date -u +%FT%TZ) $tag rc=$rc ${SECONDS}s; $(grep -c '^FORK_JOIN' $X/$tag.log) results; $(tail -1 $X/$tag.log | cut -c1-120)"
 }
 probe() {  # TAG ARG... -- ENV...: probe.py in the container, its log X/TAG.log
     local tag=$1 args=() rc; shift
     while [ $# -gt 0 ] && [ "$1" != -- ]; do args+=("$1"); shift; done
     shift
+    fits probe 300 $tag || return 0
     SECONDS=0
     numactl --membind=$MEM podman exec -w / "$@" $NAME nice -n 10 timeout 900 python3 $D/probe.py "${args[@]}" \
         > $X/$tag.log 2>&1
     rc=$?
+    took probe $SECONDS
     echo "$(date -u +%FT%TZ) $tag rc=$rc ${SECONDS}s; $(tail -1 $X/$tag.log | cut -c1-120)"
 }
 mode() {  # d: HIP's default scheduling; z: node by node; f: by segment, as podman exec -e arguments
