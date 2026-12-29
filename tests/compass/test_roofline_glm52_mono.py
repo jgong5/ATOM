@@ -73,9 +73,9 @@ def _glm52(drafts=3) -> list:
     return walks(config, skip, [*own, "*.mlp.*expert*"], *args, envs=envs)
 
 
-def launched(modules, step) -> float:
-    """The price of one kernel that runs `modules` on `step` (`one_kernel`)."""
-    work = one_kernel("mono_layer", modules, step)
+def launched(modules, step, kernel="mono_layer") -> float:
+    """The price of the one `kernel` that runs `modules` on `step` (`one_kernel`)."""
+    work = one_kernel(kernel, modules, step)
     own = dataclasses.replace(work, comm=())
     return max(_module(w, _machine()) for w in (own, Work(comm=work.comm)))
 

@@ -116,7 +116,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, context):
             alone = {"ranks": 1, "fused": False}  # on rows summed before it
             held = [dataclasses.replace(m, **alone) if m.again else m for m in held]
             term = f"roofline.{kernel.split('.')[0]}"
-            price[term] += glm52.launched(held, step)
+            price[term] += glm52.launched(held, step, kernel)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if ".mono_" in k}
     assert own == pytest.approx(dict(price))
 
@@ -124,8 +124,8 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, context):
 @pytest.mark.parametrize("rows", [1, 12])
 def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(rows):
     """No row one of its modules writes for the next. A layer reads the last one's output
-    and the residual, and writes both. A sparse layer's 1024 tokens of
-    context are all attended, so it scores no index key, and stores one a row."""
+    and the residual, and writes both. A sparse layer's 1024 tokens of context are all
+    attended, so it scores no index key, and stores one a row."""
     walked, step, hidden = _walks("m3")[0], _step(*[(1, 1024, True)] * rows), 6144
     qkv, o_proj, router = 18 * 128 * hidden, hidden * 2048, 128 * hidden * 2
     new, row = rows * 2 * 128, rows * hidden * 2
