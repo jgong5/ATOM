@@ -397,7 +397,9 @@ class Module:
     requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
-    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`.
+    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
+    `live` whether it runs a decode's own rows alone, not its graph's pad rows, and `steps`
+    counts requests so.
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
@@ -450,6 +452,7 @@ class Module:
     again: tuple[int, ...] = ()
     mono_dims: tuple[int, ...] = ()
     mono_fp8: int = 0
+    live: bool = False
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0

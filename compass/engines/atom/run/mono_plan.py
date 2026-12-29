@@ -305,18 +305,18 @@ def v4_kernels(tree, drafted, found: list) -> list:
     ):
         return found
     query, widths = profile.tokens_per_seq, profile.auto_request_widths
-    ran = {n: n for n in widths}  # by the requests of a step, those its launch holds
+    ran = widths  # the requests of the steps it serves
     if config.compilation_config.cudagraph_mode.decode_mode().name == "FULL":
         ladder = {n for n in config.capture_sizes if n <= config.max_num_seqs}
         served = profile.capture_request_widths(n for n in widths if n in ladder)
         graphs, most = sorted(ladder.union(served)), max(served, default=0)
-        ran = {n: next(g for g in graphs if g >= n) for n in range(1, most + 1)}
-        ran = {n: graph for n, graph in ran.items() if graph in served}
+        graph = {n: next(g for g in graphs if g >= n) for n in range(1, most + 1)}
+        # In a wider graph the plain profile launches the step's own rows, and the
+        # drafted one refuses the step.
+        own = profile is profiles.ORDINARY_PROFILE
+        ran = [n for n, g in graph.items() if g in served and (own or g == n)]
     steps = tuple((n, query) for n in ran)
-    halves = [
-        (n * query, launch_plan(rows * query)["launch_shape"] == "two")
-        for n, rows in ran.items()
-    ]
+    halves = [(n * query, launch_plan(n * query)["launch_shape"] == "two") for n in ran]
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
@@ -328,7 +328,7 @@ def v4_kernels(tree, drafted, found: list) -> list:
             seams.add(m.layer)
         half = f"mono_k2.{m.layer}" if moe else f"mono_k1.{m.layer}"
         mono = tuple((n, half if two else f"mono_layer.{m.layer}") for n, two in halves)
-        return replace(m, mono=mono, steps=steps)
+        return replace(m, mono=mono, steps=steps, live=True)
 
     return [placed(m) for m in found]
 
@@ -372,11 +372,14 @@ def _v4_binds(tree) -> bool:
         if shared is None or block.ffn._fuse_shared_into_routed:
             return False
         method = experts.quant_method
-        blocks = attn.wqkv_a, attn.wq_b, attn.wo_b, shared.gate_up_proj, shared.w2
+        blocks = [attn.wqkv_a, attn.wq_b, attn.wo_b, shared.gate_up_proj, shared.w2]
+        if attn.indexer is not None and not attn.skip_topk:
+            blocks.append(attn.indexer.wq_b)
         return (
             attn._is_gfx950
             and attn._wo_a_mxscale
             and attn.q_norm.use_fused_quant
+            and attn.q_norm._aiter_e8m0_scale
             and all(m.blockscale_e8m0_scale for m in blocks)
             and not shared.use_fused_clamp_act_mul
             and getattr(method, "is_guinterleave", False)
