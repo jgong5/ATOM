@@ -100,7 +100,8 @@ Muse Glimmer's costs its output gate's product, and where eager its sigmoid.
 In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
 into them. There and where eager these cost at least a launch floor each:
 
-- Muse Glimmer's scaling of Q, and its copies of Q and K on a step of more than one row.
+- Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither,
+  except in `mode` 2, where the code compiled for more rows serves it too.
 - InternLM2's copies of Q and K.
 - Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors where
   eager.

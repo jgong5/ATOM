@@ -185,7 +185,7 @@ class Worker(WorkerBase):
         )
         # And only it lowers vLLM's norm and rotary ops to ones Inductor fuses into.
         calls = whole and cc.mode != CompilationMode.VLLM_COMPILE
-        modules = walk.walk(self.model, whole, calls)
+        modules = walk.walk(self.model, whole, calls, calls and not stock)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(

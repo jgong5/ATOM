@@ -273,7 +273,8 @@ def test_no_other_cache_vllm_holds_as_uint8_is_priced(cache):
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("rows", [1, 2, 2048])
 @pytest.mark.parametrize(
-    "graph, moved", [("cut", [6]), ("calls", [6, 4]), ("eager", [4, 6, 4])]
+    "graph, moved",
+    [("cut", [6]), ("stock", [6, 4]), ("once", [6, 4]), ("eager", [4, 6, 4])],
 )
 def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     graph, moved, rows, ranks
@@ -291,23 +292,28 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
     terms = _terms(build_backend({"step_roofline": True}, d), prefill)
     # Bytes an element, over the machine's own bandwidth for them.
     each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
-    if graph != "cut" and rows > 1:  # Q's copy and K's, which are views of one row
+    # Q's copy and K's, which are views of one row unless a graph of more serves it.
+    if graph == "once" or graph != "cut" and rows > 1:
         each.append(Module("x", "hc_mix", (2 * wide, 0)))
         if ranks == 1:  # K's copy, a view of one head at 2 ranks
             each.append(Module("x", "hc_mix", (2 * KV_HEADS * HEAD_DIM, 0)))
     want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
-    assert terms["roofline.launch"] == pytest.approx(want)
+    launched = terms["roofline.launch"] + terms.get("roofline.copy", 0)
+    assert launched == pytest.approx(want)
     assert want >= len(each) * MACHINE.value("device.kernel_floor_s")
 
 
-#: What `walk` is told of a graph: `cut` is the default mode's, `calls` that of modes 1
-#: and 2.
+#: What `walk` is told of a graph: `cut` is the default mode's, `stock` that of mode 1 and
+#: `once` that of mode 2.
 GRAPHS = {
-    "cut": (False, False),
-    "whole": (True, False),
-    "calls": (True, True),
-    "eager": (False, False),
+    "cut": (False, False, False),
+    "whole": (True, False, False),
+    "stock": (True, True, False),
+    "once": (True, True, True),
+    "eager": (False, False, False),
 }
+#: The graphs that call vLLM's norm and rotary ops.
+CALLS = ("stock", "once")
 
 
 def _launched(attention, graph, rows, each, **attrs):
@@ -346,7 +352,8 @@ def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
         "cut": [2 * k * ranks],
         # One graph writes this rank's V twice.
         "whole": [3 * k],
-        "calls": [3 * k, 2 * q, 2 * k],
+        "stock": [3 * k, 2 * q, 2 * k],
+        "once": [3 * k, 2 * q, 2 * k],
         "eager": [2 * q * ranks, 2 * k * ranks, 2 * k * ranks],
     }[graph]
     if ranks > 1:  # every rank's Q, K and V joined
@@ -364,7 +371,7 @@ def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
     assert launched == want
 
 
-@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("ranks", [1, 2, 4])
 @pytest.mark.parametrize("model", ["internlm2.InternLM2", "qwen3.Qwen3"])
 def test_internlm2_alone_gathers_every_ranks_qkv(model, ranks):
     layer = _layer()
@@ -375,7 +382,7 @@ def test_internlm2_alone_gathers_every_ranks_qkv(model, ranks):
     [m] = [m for m in walk.walk(layer) if m.name == "self_attn.wqkv"]
     decode = BatchView((RequestShape(1, 512, decode=True),) * 8)
     gathers = model == "internlm2.InternLM2" and ranks > 1
-    want = allgather(2, 8 * 2 * 6144 * 2).comm if gathers else ()
+    want = allgather(ranks, 8 * ranks * 6144 * 2).comm if gathers else ()
     assert _work(m, decode, 8, 8).comm == want
 
 
@@ -387,9 +394,9 @@ def test_internlm2_alone_gathers_every_ranks_qkv(model, ranks):
 def test_mistrals_scaling_of_q_is_eight_launches_eagerly_and_one_before_a_called_rope(
     scaling, graph, rows
 ):
-    scales = graph in ("eager", "calls") and any(scaling.values())
+    scales = graph in ("eager", *CALLS) and any(scaling.values())
     # Inductor fuses the eight into one.
-    each = [(2 * HEADS * HEAD_DIM, 1 if graph == "calls" else 8)] * scales
+    each = [(2 * HEADS * HEAD_DIM, 1 if graph in CALLS else 8)] * scales
     launched, want = _launched("mistral.MistralAttention", graph, rows, each, **scaling)
     assert launched == want
 
@@ -412,7 +419,7 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
     layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
     # Bytes an element, over the machine's own bandwidth for them. Inductor fuses the
     # scalings into the sums.
-    for graph, moved in (("eager", (4, 4, 6, 6)), ("calls", (6, 6))):
+    for graph, moved in (("eager", (4, 4, 6, 6)), ("once", (6, 6))):
         each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in moved]
         want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
         assert terms(layer, graph)["roofline.launch"] == pytest.approx(want)
