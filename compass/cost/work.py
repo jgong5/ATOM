@@ -630,14 +630,14 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     # the row has history; two matrix-vector products a token and head. A
     # ReplaySSM decode writes each token's (k, u, g) record, no state (`_kda`).
     vh, kh, dk, dv, *records = d
-    state, fp32 = vh * dk * dv * ELEMENT_BYTES[m.fmt], ELEMENT_BYTES["fp32"]
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
     moved = real * (2 * kh * dk + 2 * vh * dv + 2 * vh) * act
+    state = vh * dk * dv * ELEMENT_BYTES[m.fmt]
+    written = len(rows) * state
     if any(records) and not view.prefill:
-        moved += held * state + real * vh * ((dk + dv) * act + fp32)
-    else:
-        moved += (len(rows) + held) * state
+        written = real * vh * ((dk + dv) * act + ELEMENT_BYTES["fp32"])
+    moved += held * state + written
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
     # ponytail: the state is priced at the bf16 rate, a lower bound on an

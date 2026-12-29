@@ -252,8 +252,8 @@ the hyper-connections, which are priced whole:
 - the PLE layer: its n-gram lookup (`embedding`, `ple_embed_dim` a token,
   the table's ``tp_size`` its all-reduce), its depthwise dilated `Conv1d`
   (`conv`), its gate, its output's sum, the stream add and the pending
-  combine it materializes first (`hc_mix`), and the windows a checkpoint
-  image keeps (`image_copy`); its projections and norms as theirs.
+  combine it materializes first (`hc_mix`); its projections and norms as
+  theirs, and the windows a checkpoint image keeps (`image_copy`).
 - `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
   root's `embed_tokens`, the model's held twice (Qwen3-Next's too):
   nothing.
@@ -1513,10 +1513,11 @@ def _classify(module, name, parent):
         vh, kh = module.num_v_heads // tp, module.num_k_heads // tp
         dk, dv, size = module.head_k_dim, module.head_v_dim, ELEMENT_BYTES[state]
         dims = (vh, kh, dk, dv)
+        # Qwen4-Exp's state pool alone follows its config, fp32 by default.
         if _is(parent, QWEN + "Qwen4ExpLinearAttention"):
-            # Its state pool alone follows its config, fp32 by default.
-            bf16 = getattr(parent.config, "mamba_ssm_dtype", "") == "bfloat16"
-            state, dims = "bf16" if bf16 else "fp32", (*dims, int(_replayssm()))
+            dims += (int(_replayssm()),)
+            if getattr(parent.config, "mamba_ssm_dtype", "") != "bfloat16":
+                state = "fp32"
         image = vh * dk * dv * ELEMENT_BYTES[state]
         image += (parent.conv_kernel_size - 1) * (2 * kh * dk + vh * dv) * size
         images = Module(f"{name}.images", "image_copy", (image,))
@@ -1651,8 +1652,8 @@ def _qwen(module, name, parent, fmt):
         # An image's windows: the convolution's rows and the int64 token ids.
         image = module.conv_state_len * wide * ELEMENT_BYTES[ACT]
         image += (module.ple_embedding.ngram_size - 1) * 8
-        images = Module(f"{name}.images", "image_copy", (image,))
-        return (*found, images, DESCEND)
+        found.append(Module(f"{name}.images", "image_copy", (image,)))
+        return (*found, DESCEND)
     if _is(module, QWEN_MODEL):
         if module.sp_start_layer < module.end_layer and (why := _token_shards()):
             return why
@@ -1839,10 +1840,11 @@ def _replayssm() -> bool:
     from atom.config import get_current_atom_config
     from atom.utils import envs
 
-    if envs.ATOM_ENABLE_REPLAYSSM is not None:
-        return envs.ATOM_ENABLE_REPLAYSSM
-    spec = get_current_atom_config().speculative_config
-    return bool(spec and spec.num_speculative_tokens)
+    replayssm = envs.ATOM_ENABLE_REPLAYSSM
+    if replayssm is None:
+        spec = get_current_atom_config().speculative_config
+        replayssm = bool(spec and spec.num_speculative_tokens)
+    return replayssm
 
 
 def _kda(module, name):
