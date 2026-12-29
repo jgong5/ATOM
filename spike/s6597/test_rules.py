@@ -407,6 +407,7 @@ with tempfile.TemporaryDirectory() as t:
             "tag": tag, "sha": SNAP if tag.endswith("_time") else SPD, "rc": [0, 0], "hp_manifest_sha256": "m",
             "verdict": {"counted": True, "void": False},
             "hashes": {"step_table": st, "steps": "s", "summary": "u", "records": "r"}}))
+    (ru / "HP_c001_time" / "sim" / "step_table.txt").unlink()  # lane.sh removes a run's directory before its rerun
     n6596 = "111 bash /media/NVME/var/tmp/xingjche_qle/spk/4922/x6596/bin/9077c3f2ca/node.sh round /x/plan_r1.txt 64-79"
     d6597 = "222 bash /shared/amdgpu/home/xingjche_qle/agent_team/s6597/v9t/node/drive.sh timed v9t 1 2"
 
@@ -424,6 +425,6 @@ with tempfile.TemporaryDirectory() as t:
     js = json.loads((rr / "retime_cmp_spd1.json").read_text()) if (rr / "retime_cmp_spd1.json").exists() else {}
     check(x.returncode == 0 and js.get("points", {}).get("c1") == "SAME" and js["points"].get("c16") == "VOID"
           and js["points"].get("c64") == "SAME" and js["points"].get("c120") == "PENDING" and "SETTLED 2/8" in x.stdout,
-          "--own beside #6596: c1 SAME (law-store name alone), c16 VOID, c64 SAME unread (no table there), the rest PENDING")
+          "--own beside #6596: c1 SAME (law-store name alone; the old run's file gone), c16 VOID, c64 SAME unread (no table there), the rest PENDING")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

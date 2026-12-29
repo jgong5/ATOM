@@ -19,9 +19,10 @@ xingjche_6596_* container, or podman or pgrep not answering (settle44.sh runs it
 ctrix 12-30 01:16), beside #6596's timing as the lanes' posts were: it refuses only while a #6597 lane, driver or lane
 container is up, or podman or pgrep does not answer, and reads no more than those posts did: no file where the four
 hashes agree; where the step table alone differs (one HP manifest, one row count), the new run's step_table.txt once,
-whole, its line 1's law-store tree name written as the old run's (read from the old table's first line alone), SAME
-when that hashes to the old post's step-table sha256 (equal bytes but that name); nothing else is read, so another
-difference is VOID with no row named (--rows names it), and a table not readable leaves the point UNSETTLED."""
+whole, its line 1's law-store tree name written as the old run's (its sha's TREE_SHAS name, hpsnp0: no old file is
+read, so lane.sh's removal of a run's directory before a rerun does not matter), SAME when that hashes to the old post's
+step-table sha256 (equal bytes but that name); nothing else is read, so another difference is VOID with no row named
+(--rows names it), and a table not readable leaves the point UNSETTLED."""
 
 import hashlib
 import json
@@ -32,7 +33,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ident_cmp import FIELDS, KINDS, LAW_STORE, NOTES, OLD_SHA, compare, old_timed  # noqa: E402  (the step-table normalization)
+from ident_cmp import FIELDS, KINDS, LAW_STORE, NOTES, OLD_SHA, TREE_SHAS, compare, old_timed  # noqa: E402  (the step-table normalization)
 
 POINTS = ("c1", "c16", "c64", "c120", "c128", "c140", "c256")
 SHAS = {
@@ -67,20 +68,16 @@ def timing(other=True):
     return busy
 
 
-def as_old(old, new):
-    """sha256 of the step table `new`, read once in 16 MiB blocks, with its line 1's law-store path written as the one
-    line 1 of `old` names (only that line of `old` is read); None when either is unreadable or names none."""
+def as_old(new, tree):
+    """sha256 of the step table `new`, read once in 16 MiB blocks, with its line 1's law-store tree name written `tree`;
+    None when it is unreadable or not a step table."""
     try:
-        with open(old, "rb") as f:
-            m = LAW_STORE.search(f.readline())
-        if not m:
-            return None
         h = hashlib.sha256()
         with open(new, "rb") as f:
             first = f.readline()
             if not first.startswith(b"configuration "):
                 return None
-            h.update(LAW_STORE.sub(lambda _: m.group(0), first))
+            h.update(LAW_STORE.sub(rb"\g<1>" + tree.encode() + rb"\g<2>", first))
             for b in iter(lambda: f.read(1 << 24), b""):
                 h.update(b)
         return h.hexdigest()
@@ -99,7 +96,8 @@ def own_cmp(runs, o, n, nt):
     if (kinds != ["step_table"] or not o.get("hp_manifest_sha256") or o.get("hp_manifest_sha256") != n.get("hp_manifest_sha256")
             or (ho["step_table"] or [None, None])[1] != (hn["step_table"] or [None, None])[1]):
         return "VOID", f"{' and '.join(kinds)} differ (HP manifest or rows apart where the step table alone does; no row read)"
-    x = as_old(Path(runs) / o["tag"] / "sim" / "step_table.txt", Path(runs) / nt / "sim" / "step_table.txt")
+    tree = next((k for k, v in TREE_SHAS.items() if v == o.get("sha")), None)
+    x = as_old(Path(runs) / nt / "sim" / "step_table.txt", tree) if tree else None
     if x is None:
         return "UNSETTLED", "a step table not readable here"
     if x != ho["step_table"][0]:
