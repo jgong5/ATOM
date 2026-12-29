@@ -30,7 +30,6 @@ import base64, json, os, pickle, sys
 (tp, arch, *args), root = json.loads(sys.argv[1]), sys.argv[2]
 from compass.engines.atom.run.modules import _build, drafter, walk
 config, tree = _build(root + "/model", tp, args, arch, root)
-os.environ["ATOM_USE_CUSTOM_ALL_GATHER"] = "1"  # as served; `_build` turns it off
 draft = drafter(config) if "--method" in args else None
 walks = [walk(tree, draft)]
 os.environ["ATOM_MONO_ENABLE"] = "0"
@@ -115,7 +114,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
     ran, price = collections.defaultdict(Work), collections.Counter()
     for m in walked:
         if kernel := _at(m, rows):
-            m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
+            m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             moe = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
             ran[kernel] += moe or _work(m, step, rows, rows) or Work()
     for kernel, work in ran.items():
@@ -151,6 +150,23 @@ def test_a_kernel_reads_what_its_rank_holds(name, mhc, ranks, experts, engram):
 def _seconds(walked, step) -> dict:
     cost = StepRooflineBackend(_machine(), walked).price(step)
     return {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+
+
+def test_only_a_launch_of_its_own_quantizes_a_modules_input():
+    walked, step = _walks("tp8")[0], _decode(48)
+    inside = [m for m in walked if m.quantized and _at(m, 48)]
+    alone = [m for m in walked if m.quantized and not (_at(m, 48) or m.draft)]
+    assert {m.name.rpartition(".")[2] for m in inside} == {"gate_up_proj"}
+    assert {m.name for m in alone} == {f"layers.{n}.engram.wkv" for n in (1, 14)}
+    for held, same in (inside, True), (alone, False):
+        bare = [dataclasses.replace(m, quantized=()) for m in held]
+        bare += [m for m in walked if m not in held]
+        assert (_seconds(bare, step) == pytest.approx(_seconds(walked, step))) == same
+    # One the kernel runs again: its own launch quantizes, the kernel's run does not.
+    own = dataclasses.replace(inside[0], mono=(), mono_dims=())
+    run = dataclasses.replace(own, mono=inside[0].mono, quantized=())
+    twice = dataclasses.replace(own, mono=run.mono, again=own.dims)
+    assert _seconds([twice], step) == _seconds([own], step) | _seconds([run], step)
 
 
 def test_a_step_mono_does_not_serve_prices_its_modules_alone():
