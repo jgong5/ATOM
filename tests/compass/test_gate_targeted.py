@@ -696,6 +696,51 @@ def test_the_gpu_container_runs_the_selection_in_one_process(tree):
     assert len({p[0] for p in pids.values()}) == 1, pids
 
 
+COMPILED = "tests/compile_only/test_c.py"
+CASES = (
+    "import pytest\n\n\n@pytest.mark.parametrize('n', range({cases}))\n"
+    "def test_case(n):\n    assert n != {bad}\n"
+)
+
+
+def _compiled(tree, text):
+    """Write `text` as a compile-only file; returns the changed list naming it
+    and one other file."""
+    (tree / COMPILED).parent.mkdir()
+    (tree / COMPILED).write_text(text)
+    return _changed(tree, COMPILED, "tests/test_ok.py")
+
+
+@pytest.mark.parametrize(
+    "jobs, cases, processes", [(None, 20, 8), ("3", 7, 3), ("1", 5, 1), (None, 3, 8)]
+)
+def test_compile_only_cases_run_once_over_their_processes(tree, jobs, cases, processes):
+    lst = _compiled(tree, CASES.format(cases=cases, bad=-1))
+    env = {"COMPASS_GATE_JOBS": jobs} if jobs else {}
+    out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst, **env)
+    assert out.returncode == 0, out.stdout + out.stderr
+    ran = {
+        path.name: [c.get("name") for c in ET.parse(path).iter("testcase")]
+        for path in tree.glob("own.xml*")
+    }
+    assert ran.pop("own.xml") == ["test_ok"]
+    names = [f"test_case[{n}]" for n in range(cases)]
+    assert ran == {
+        f"own.xml.compile{k + 1}": names[k::processes] for k in range(processes)
+    }
+
+
+@pytest.mark.parametrize("bad", [0, 2])
+def test_a_failure_in_any_compile_only_process_fails_the_gate(tree, bad):
+    lst = _compiled(tree, CASES.format(cases=3, bad=bad))
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 1, out.stdout + out.stderr
+    heading = "== tests/compile_only, process "
+    first, *others = out.stdout.split(heading)
+    assert len(others) == 7, out.stdout
+    assert f"FAILED {COMPILED}::test_case[{bad}]" in [first, *others][bad], out.stdout
+
+
 # Each set holds a file the run keeps its code and name for and a passing one,
 # so default jobs deals them to two processes.
 @pytest.mark.parametrize(
@@ -1131,3 +1176,33 @@ def test_a_sigterm_while_cargo_runs_prints_the_verdict_and_starts_no_test(
     assert out.stdout.splitlines()[-1].startswith("GATE_TARGETED_RC=143 NOT PASSED")
     assert not (tree / "started").exists(), out.stdout
     assert len(pids) == 1, pids
+
+
+#: Of the processes that each run this, the one with case 0 sends the gate's group a
+#: SIGTERM once 8 are up, or after 60 s. No case ends on its own in time.
+WAITS = """import os, signal, time
+from pathlib import Path
+
+import pytest
+
+@pytest.mark.parametrize("n", range(16))
+def test_waits(n):
+    Path(f"up.{n}.{os.getpid()}").touch()
+    for _ in range(600):
+        if len(list(Path().glob("up.*"))) == 8:
+            break
+        time.sleep(0.1)
+    if n == 0:
+        os.killpg(os.getpgrp(), signal.SIGTERM)
+    time.sleep(200)
+"""
+
+
+def test_a_sigterm_during_the_compile_only_processes_leaves_none(tree):
+    (tree / COMPILED).parent.mkdir()
+    lst = _hooked(tree, WAITS, COMPILED)
+    out = _run(tree, session=True, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 143, out.stdout + out.stderr
+    up = list(tree.glob("up.*"))
+    assert len(up) == 8, up
+    assert not [p for p in up if Path("/proc", p.suffix[1:]).exists()], up
