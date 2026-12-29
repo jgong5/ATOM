@@ -191,6 +191,8 @@ def test_the_27b_classifies_every_module_at_its_ranks_shapes(tp, gemma, tmp_path
     assert found[gdn] == linear
     assert found[("conv", (10240 // tp,), "bf16", 1, False)] == linear
     assert found[("act", (inter // tp,), "bf16", 1, False)] == layers
+    # The sigmoid gate on the output of a full attention, and of no linear one.
+    assert found[("act", (24 * 256 // tp,), "bf16", 1, False)] == full
     # The two row-parallel GEMMs of every layer, the only ones whose output is
     # the hidden width, reduce over the group where no norm does it for them; an
     # attention's and a linear attention's output projection share a shape.

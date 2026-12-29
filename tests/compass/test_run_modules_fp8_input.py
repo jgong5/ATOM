@@ -20,7 +20,7 @@ from test_run_modules_refused_modes import MXFP8, _stub
 
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.work import Module, _work
-from compass.engines.atom.run.modules import _classify, _feed
+from compass.engines.atom.run.modules import DESCEND, _classify, _feed
 
 HERE = pathlib.Path(__file__).parent
 #: What each launch writes in each layer, a drafter's as `d0`: a norm's by the norm's
@@ -134,7 +134,7 @@ def _launches(held, tmp_path, env, *run, arch="gfx950"):
         # A Gemma norm without one leaves the quantizing to a launch of its own.
         (NEXT, FULL, TOKEN, (), ["qkv_proj o_proj"] * 2),
         # The gate's product quantizes the output projection's input in groups.
-        (NEXT, FULL, BLOCK, (), ["input_layernorm:fp8"] * 2),
+        (NEXT, FULL, BLOCK, (), ["gate=1024 input_layernorm:fp8"] * 2),
         # The indexer reads the input norm's bf16 output as well.
         (V32, {}, TOKEN, (), [f"{FED} input_layernorm:fp8+bf16"] * 2),
     ],
@@ -289,3 +289,12 @@ def test_a_norm_quantizes_the_merged_gdn_projections_input():
     found = [linear, Module("at.input_layernorm", "norm", (8,), "bf16")]
     _feed(tree, found)
     assert (found[0].quantized, found[1].dims) == ((), (8, 8))
+
+
+@pytest.mark.parametrize("gated", [True, False])
+def test_a_qwen3_next_attention_is_charged_a_gate_where_it_has_one(gated):
+    held = {"attn_output_gate": gated, "q_size": 1024}
+    attn = _stub("Qwen3NextAttention", "atom.models.qwen3_next", **held)
+    attn.o_proj = torch.nn.Module()
+    gate = Module("attn.gate", "act", (1024,)), DESCEND
+    assert _classify(attn, "attn", None) == (gate if gated else DESCEND)
