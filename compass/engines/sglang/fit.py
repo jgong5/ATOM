@@ -8,17 +8,19 @@
 
 It is `compass.engines.vllm.fit` for the records of `compass.engines.sglang.record`
 and the FILE of `compass.engines.sglang.operators`, and writes and prints the same.
-SGLang's differ in this: the step law's key is its `sglang_key`; its one decode vector
-prices a graph's step at the graph's rows, and is fitted on every graph's step too,
-held or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
+SGLang's differ in this: the step law's key is its `sglang_key`; a prompt step's rows are
+taken as scheduled, and one vector prices every step with a prompt; the decode vector
+prices a graph's step at the graph's rows, and is fitted on every graph's step too, held
+or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
 launches nothing, has `E` alone.
 """
 
 from compass.engines.sglang import laws
 from compass.pricing.step import serve_fit, step_linear_fit
 from compass.pricing.step.serve_laws import charge
+from compass.pricing.step.step_linear import SCHEDULED
 
-FORM = {"form": step_linear_fit.MIXED_FORM}
+FORM = {"form": step_linear_fit.MIXED_FORM, "order": SCHEDULED}
 
 
 def _kind(view) -> str:

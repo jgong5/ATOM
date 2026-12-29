@@ -12,7 +12,6 @@ from types import SimpleNamespace as NS
 import pytest
 
 from compass.cost import node
-from compass.cost.shape import RequestShape
 from compass.engines.vllm import operators
 from compass.pricing.step import serve_record
 from compass.pricing.step.step_linear import Operators, attention_s
@@ -79,30 +78,18 @@ def test_the_costs_come_back_from_launches_priced_at_them():
     assert tuple(fitted.values()) == pytest.approx(COSTS, rel=0.01)
 
 
-def test_a_step_is_launched_by_its_query_tokens_and_priced_for_every_layer():
-    held = dict(zip(Operators.COUNTS, (36, 32, 8, *MI308X)))
-    held["attention_s"] = dict(zip(Operators.COSTS, COSTS))
-    held["attention_timed"] = Operators.TIMED
-    held["products_s"] = [1e-6 * rows for rows in range(1, 10001)]
+def test_a_steps_products_are_those_of_every_layer():
+    held = {"layers": 36, "products_s": [1e-6 * rows for rows in range(1, 11)]}
     held["step_products_s"] = [1e-2]
-    # (query, context): a cached prompt, a longer one and three rows of one token.
-    rows = [(700, 5000), (1, 9000), (9000, 9000), (1, 30), (1, 1)]
-    launch = ((1, 8999), (1, 29), (1, 0), (700, 4300), (9000, 0))
-    step = [RequestShape(q, context, decode=q == 1) for q, context in rows]
-    assert Operators(held).seconds(step) == (
-        36 * attention_s(launch, 32, MI308X, COSTS),
-        pytest.approx(36 * 9703e-6),
-    )
-    empty = [{"products_s": []}, {"step_products_s": []}]
-    for change in (*empty, {"units": 0}, {"products_s": [-1.0]}):
+    assert Operators(held).seconds(7) == pytest.approx(36 * 7e-6)
+    assert Operators(held).seconds(1, decode=True) == 1e-2
+    with pytest.raises(ValueError, match="2 rows, .* up to 1"):
+        Operators(held).seconds(2, decode=True)
+    del held["step_products_s"]
+    assert Operators(held).seconds(2, decode=True) == pytest.approx(36 * 2e-6)
+    for change in ({"products_s": []}, {"layers": None}, {"products_s": [-1.0]}):
         with pytest.raises(ValueError, match="the operators"):
             Operators(held | change)
-    held["attention_s"]["held_tiles"] = 8  # not one of the six
-    with pytest.raises(ValueError, match="'held_tiles'.* fits those again"):
-        Operators(held)
-    del held["attention_s"]["past_end_group"]
-    with pytest.raises(ValueError, match=r"attention_s \[.*, not \[.*'past_end_group'"):
-        Operators(held)
 
 
 @pytest.fixture
@@ -295,9 +282,10 @@ def test_a_run_writes_the_costs_a_busy_card_shows_as_a_law_reads_them(
     with NoCard():
         operators.main([*flags, "--model", str(tmp_path), "--out", str(out)])
 
-    law = Operators(json.loads(out.read_text())["operators"])
-    assert (law.layers, law.heads, law.kv_heads, law.card) == (2, 32, 8, MI308X)
-    assert law.costs == pytest.approx(COSTS, rel=0.01)
+    told = json.loads(out.read_text())["operators"]
+    law, counts = Operators(told), ("layers", "heads", "kv_heads", *units)
+    assert [told[name] for name in counts] == [2, 32, 8, *MI308X]
+    assert [*told["attention_s"].values()] == pytest.approx(COSTS, rel=0.01)
     # A layer's four products alone, which start late, and a step's nine, which do not.
     assert law.products == pytest.approx([4 * product_s * n + late for n in (1, 2)])
     assert law.step_products == pytest.approx([9 * product_s * n for n in (1, 2, 3)])

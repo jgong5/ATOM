@@ -191,7 +191,7 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
     draft = {t.name: t.seconds for t in cost.draft_terms}
 
     def fp8(n, k):  # quantizes its input in a launch of its own, read bf16
-        own = Work({}, 6 * k * 3, launches=1)
+        own = Work({}, 6 * k, launches=1)
         return _module(gemm(6, n, k, "fp8", "fp8") + own, spec)
 
     def passes(*widths):

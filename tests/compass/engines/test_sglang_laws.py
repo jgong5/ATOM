@@ -28,7 +28,7 @@ from compass.engines.sglang import fit, laws
 from compass.pricing.step import serve_laws, serve_record
 from compass.pricing.step.serve_record import KINDS
 from compass.pricing.step.step_linear import Operators
-from tests.compass.test_step_linear_sglang import DECODE, OPERATORS, PREFILL
+from tests.compass.test_step_linear_sglang import OPERATORS, PREFILL, _seconds
 
 #: Written out, so that a name the key loses fails here.
 STATED = [
@@ -147,8 +147,8 @@ def _keys():
 def _record(out):
     """A record of the normal schedule, in the directory `out`: a prompt step, a
     decode in the graph of 4 rows, one past it and an idle pass, in turn, whose times
-    are those of `HOST`, `PREFILL` and `DECODE`."""
-    rng, now, operators = np.random.default_rng(1), 100.0, Operators(OPERATORS)
+    are those of `HOST` and `_seconds`."""
+    rng, now = np.random.default_rng(1), 100.0
     head = {"keys": _keys(), "settings": {}, "hold_s": 0.1, "allowed": {}}
     engine, worker = [{}], [head]
     for i in range(320):
@@ -159,13 +159,9 @@ def _record(out):
         chunks = [(1, c) for c in rng.integers(1, 3000, rows).tolist()]
         if name == "prefill":
             chunks = rng.integers(2, 1300, (rng.integers(1, 4), 2)).tolist()
-        tokens, x = sum(q for q, _ in chunks), PREFILL if name == "prefill" else DECODE
+        tokens = sum(q for q, _ in chunks)
         view = _view(name, chunks) if chunks else NS(requests=())
-        if name == "prefill":
-            counts = (1, tokens, *operators.seconds(view.requests))
-        elif chunks:
-            counts = operators.decode_counts(view.requests, view.graph_rows)
-        device = float(np.dot(list(x.values()), counts)) if chunks else 0
+        device = _seconds(view, k=1) if chunks else 0
         host = {
             s: float(np.dot(c, (1, tokens, len(chunks)))) for s, c in HOST[name].items()
         }
@@ -247,12 +243,9 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
 
     assert run["step_linear"]["prefill"]["coefficients"] == pytest.approx(PREFILL)
     backend = build_backend(run, Deployment(machine=SPEC, modules=(), hidden=1))
-    operators = Operators(OPERATORS)
     for name, rows in ("graph_decode", 3), ("eager_decode", 9):
         view = _view(name, [(1, 1000)] * rows)
-        counts = operators.decode_counts(view.requests, view.graph_rows)
-        known = np.dot(list(DECODE.values()), counts)
-        assert backend.price(view).seconds == pytest.approx(known)
+        assert backend.price(view).seconds == pytest.approx(_seconds(view, k=1))
     for name, segments in HOST.items():
         known = {s: np.dot(c, (1, 9, 9)) for s, c in segments.items()}
         given = serve_laws.seconds(run["host"]["laws"], name, 9, 9)
