@@ -148,16 +148,18 @@ def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
         one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
 
 
-def test_a_kernel_reads_the_index_k_rows_of_the_indexer_it_holds_in_fp8():
-    step, flops = _step((4, 1024, True)), {"bf16": 2 * 4 * 160 * 6144}
-    own, fp8 = (r * 6144 + 2 * 4 * (6144 + 160) for r in (2 * 160, 128 + 2 * 32))
+@pytest.mark.parametrize("drafts", [3, 4])
+def test_a_kernel_reads_the_index_k_rows_of_the_indexer_it_holds_in_fp8(drafts):
+    n = drafts + 1
+    step, flops = _step((n, 1024, True)), {"bf16": 2 * n * 160 * 6144}
+    own, fp8 = (r * 6144 + 2 * n * (6144 + 160) for r in (2 * 160, 128 + 2 * 32))
     # The three dense layers select too, and ATOM launches their indexers itself.
-    for walked, read in zip(_glm52()[:2], ({own: 5}, {own: 3, fp8: 2})):
+    for walked, read in zip(_glm52(drafts)[:2], ({own: 5}, {own: 3, fp8: 2})):
         held, backend = collections.Counter(), StepRooflineBackend(_machine(), walked)
-        for m, count in backend._kernels(step, 4)[0].items():
+        for m, count in backend._kernels(step, n)[0].items():
             for part in m.parts or [m]:
                 if part.dims == (160, 6144):
-                    work = _work(part, step, 4, 1)
+                    work = _work(part, step, n, 1)
                     assert work.flops_by_format == flops
                     held[work.bytes] += count
         assert held == read
