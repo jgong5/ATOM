@@ -324,6 +324,7 @@ def batch_view(
             if slot != live
         ),
         replayssm=replayed(batch, runner),
+        samples=bool(np.any(batch.temperatures) or batch.any_logprobs),
     )
 
 

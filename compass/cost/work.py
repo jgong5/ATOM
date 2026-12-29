@@ -397,14 +397,15 @@ class Module:
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
-    none does, "" where they do not import, `steps` the decodes' (requests, tokens a
+    none does, "" where they do not import, a norm's own kind where it launches alone on
+    rows the kernel before it reduced, `steps` the decodes' (requests, tokens a
     request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
     kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
-    `live` whether it runs a decode's own rows alone, not its graph's pad rows, and `steps`
-    counts requests so.
+    `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
+    counting requests so, and no decode that samples (`BatchView.samples`).
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a

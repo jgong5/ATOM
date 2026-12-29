@@ -16,8 +16,13 @@ import pickle
 import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_dsa import GLM53, MTP3, _glm53
-from test_backend_step_roofline_v4 import _module
-from test_roofline_kimi_mono_launches import _bare, _held, _machine, _step
+from test_roofline_kimi_mono_launches import (
+    _bare,
+    _held,
+    _machine,
+    _step,
+    kernel_seconds,
+)
 from test_run_modules_mtp import HERE
 
 from compass.cost.shape import sum_tokens
@@ -72,8 +77,7 @@ def launched(modules, step) -> float:
         rows = len(step.requests) if m.head else tokens
         alone = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
         work += alone or _work(m, step, tokens, rows) or Work()
-    own = dataclasses.replace(work, launches=0, comm=())
-    return max(_module(w, _machine()) for w in (own, Work(comm=work.comm)))
+    return kernel_seconds(work)
 
 
 #: The fields that place a module in a kernel, as one that ATOM launches holds them.

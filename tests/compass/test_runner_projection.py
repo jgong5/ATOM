@@ -198,6 +198,18 @@ class TestTheRun:
             assert len(step.rows) == step.batch.total_seqs_num
 
 
+def test_a_step_samples_where_a_request_has_a_temperature_or_asks_for_logprobs(trace):
+    batch = _decode(trace).batch
+    greedy = np.zeros(len(batch.req_ids))
+    for temperatures, logprobs, samples in (
+        (greedy, False, False),
+        (np.eye(1, len(greedy))[0], False, True),
+        (greedy, True, True),
+    ):
+        batch.temperatures, batch.any_logprobs = temperatures, logprobs
+        assert view(batch, runner()).samples is samples
+
+
 class TestTheAttentionSums:
     """Against `Scheduler.compute_detailed_aggregates`, not a re-derivation.
 

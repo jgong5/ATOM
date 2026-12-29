@@ -126,7 +126,7 @@ DeepSeek-V4's modules, each priced and then gone into:
   previous sub-layer's output into the widened residual and reducing it to the
   next input; the block's two norms run inside them.
 - `DeepseekV4Attention`: sparse attention over the sliding window and the
-  compressed KV, with the indexer's scoring where the layer has one, at fp4
+  compressed KV, with the indexer's scoring where the layer runs one, at fp4
   where the `Indexer` runs its fp4 path, else fp8; under an fp8 KV cache its
   kernels take Q in fp8 as well. It writes its window in a launch a plane on
   a prefill, in its KV norm's on a decode. Its linears and the
@@ -1485,10 +1485,12 @@ def _inside(module, parent) -> bool:
     `Indexer.forward_impl` calls neither (the rope, NoPE and OPUS writers); or
     the norms an attention's rotary embedding runs (`_fused_norms`).
     Or not at all: the indexer norms of a MiniMax-M3 sparse layer that reuses
-    an earlier layer's selection."""
+    an earlier layer's selection, or the indexer of such a DeepSeek-V4 layer."""
     held = ()
     if _is(parent, M3_SPARSE) and parent.skip_index_topk:
         held = ("index_q_norm", "index_k_norm")
+    elif _is(parent, V4 + "DeepseekV4Attention") and parent.skip_topk:
+        held = ("indexer",)
     elif _is(parent, V41_BLOCK):
         held = ("attn_norm", "ffn_norm")
     elif _is(parent, GLM_LAYER):
@@ -1645,6 +1647,8 @@ def _classify(module, name, parent):
         dims = (module.n_local_heads, module.head_dim, module.window_size)
         dims += (module.compress_ratio,)
         dims += (ix.index_topk, ix.n_heads, ix.head_dim) if ix else (0, 0, 0)
+        if module.skip_topk:  # it attends an earlier layer's selection, scoring none
+            dims = (*dims[:5], 0, 0)
         # ponytail: the KV is read at fp8, its narrowest format; the window
         # rows held in bf16 are left out of this lower bound.
         q = "fp8" if module.kv_fp8 else "bf16"
