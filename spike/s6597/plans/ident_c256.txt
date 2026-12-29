@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's c256check mode (ctrix, 12-30 00:30): c256 on
+# the speed-up head under STOP_CHECK, SLICE_S graded seconds (default 300) instead of 900: its 512 warm-up requests
+# and a third of the graded window, where kept stops are densest. Passed only with every P stage at 1000 kept stops
+# checked equal or more and no raise (#6611's reviewer).
+1 slice c256 hpsnp1 HP_c256_i1s 9000 always COMPASS_KV_STOP_CHECK=1

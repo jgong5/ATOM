@@ -1,0 +1,63 @@
+#!/bin/bash
+# id6597.sh MODE LEASE JOB [--release]: on g27, jgong5/ATOM#6597's identity check (node/ident.sh) on the node of an agp
+# lease LEASE (Slurm job JOB) that ctrix holds: no acquire here, one lease a call; a second lease joins by a second call
+# beside the first (its own containers, ctl dir and claims). Untimed: nothing it runs is timed or a real/sim ratio.
+#   MODE  prep       the image, the trees, the ported and clock tests (PREP_OK / PREP_FAIL);
+#         identity   c1 on the old tree twice and the new twice, then c16 under STOP_CHECK, the old c16, the drop order;
+#         c256check  the c256 slice under STOP_CHECK (a second card);
+#         end        only the end step below (a call cut short).
+# It starts ident.sh detached on the node from AAC's ~/agent_team/s6597/VER (default v9i), follows its log every minute,
+# and on the lease's YIELD has it stop at the run's end. At the end, always: ident.sh clean (this job's containers
+# xingjche_6597_I<JOB>, _t<JOB>, _imgbuild_<JOB> removed, no other), `podman ps -a` checked for them, the verdict or
+# prep summary printed from AAC; then the release command, run by id with --release only when none is left.
+set -u
+MODE=${1:?MODE prep, identity, c256check or end} LEASE=${2:?LEASE} JOB=${3:?JOB} REL=${4:-}
+VER=${VER:-v9i} O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team
+UI=/media/NVME/var/tmp/xingjche_qle/s6597/ident
+say() { echo "$(date -u +%FT%TZ) id6597 $MODE $LEASE/$JOB: $*"; }
+case $MODE in prep | identity | c256check | end) ;; *) say "MODE is prep, identity, c256check or end"; exit 2 ;; esac
+[[ $LEASE =~ ^A[0-9a-f]+$ && $JOB =~ ^[0-9]+$ ]] || { say "LEASE is A<hex>, JOB a number"; exit 2; }
+[ -z "$REL" ] || [ "$REL" = --release ] || { say "the fourth argument is --release or nothing"; exit 2; }
+mine=$(timeout 120 $O agp mine 2>&1)
+echo "$mine" | grep -qE "^ *$LEASE " || { say "lease $LEASE is not in agp mine: $(echo "$mine" | tail -2 | tr '\n' ' ')"; exit 2; }
+NODE=$(timeout 60 $O login bash -c "scontrol show job $JOB | grep -oE ' NodeList=mi355-gpu-[0-9]+' | grep -oE '[0-9]+\$'" 2> /dev/null)
+[[ $NODE =~ ^[0-9]+$ ]] || { say "job $JOB's node not read"; exit 2; }
+read -r PRI SIB < <(timeout 60 $O login python3 -B -I $R/s5758/aac/lease_cpus.py $JOB)
+[ -n "${PRI:-}" ] && [ -n "${SIB:-}" ] || { say "job $JOB's CPUs not read"; exit 2; }
+END=$(timeout 60 $O login bash -c "date -d \"\$(scontrol show job $JOB | grep -oE 'EndTime=[^ ]+' | cut -d= -f2)\" +%s" 2> /dev/null)
+[[ ${END:-} =~ ^[0-9]+$ ]] || { say "job $JOB's EndTime not read"; exit 2; }
+STOPAT=$((END - 900))
+on() { timeout "${2:-120}" $O "$NODE" bash -c "$1"; }
+say "gpu-$NODE, CPUs $PRI, siblings $SIB, job ends $(date -u -d @$END +%FT%TZ), runs end by $(date -u -d @$STOPAT +%FT%TZ)"
+if [ "$MODE" != end ]; then
+  timeout 60 $O login test -s "$R/s6597/$VER/MD5SUMS" || { say "~/agent_team/s6597/$VER is not on AAC"; exit 2; }
+  st=$(on "mkdir -p $UI/$JOB && rm -f $UI/$JOB/$MODE.end $UI/$JOB/stop && setsid nohup bash $R/s6597/$VER/node/ident.sh $MODE $JOB $PRI $SIB $VER $STOPAT > $UI/$JOB/$MODE.out 2>&1 < /dev/null & echo started")
+  [ "$st" = started ] || { say "ident.sh not started: $st"; MODE=end; }
+fi
+if [ "$MODE" != end ]; then
+  say "ident.sh $MODE started on gpu-$NODE"
+  n=0 miss=0
+  while :; do
+    sleep 60
+    x=$(on "echo NODE_OK; cat $UI/$JOB/$MODE.end 2> /dev/null; echo ---; tail -n +$((n + 1)) $UI/$JOB/$MODE.log 2> /dev/null")
+    if [ "$(echo "$x" | head -1)" != NODE_OK ]; then miss=$((miss + 1)); [ $miss -lt 10 ] && continue; say "the node did not answer for 10 min"; break; fi
+    miss=0
+    new=$(echo "$x" | sed '1,/^---$/d'); [ -n "$new" ] && { echo "$new"; n=$((n + $(echo "$new" | wc -l))); }
+    e=$(echo "$x" | sed -n '2,/^---$/p' | grep -v '^---$')
+    [ -n "$e" ] && { say "ident.sh ended: $e"; break; }
+    m=$(timeout 120 $O agp mine 2>&1)
+    if ! echo "$m" | grep -qE "^ *$LEASE "; then say "lease $LEASE is gone"; break; fi
+    if echo "$m" | grep -E "^ *$LEASE " | grep -q YIELD; then on "touch $UI/$JOB/stop" > /dev/null && say "YIELD: ident.sh stops at its run's end"; fi
+  done
+fi
+c=$(on "pkill -f 'node/ident.sh [a-z0-9]* $JOB ' > /dev/null 2>&1; bash $R/s6597/$VER/node/ident.sh clean $JOB" 300)
+left=$(on "podman ps -a --format '{{.Names}}'" 120 | grep -E "^xingjche_6597_(I|t|imgbuild_)$JOB\$")
+say "containers: $c; podman ps -a for this job: ${left:-none}"
+case $MODE in
+  prep) timeout 60 $O login cat "$R/s6597/results/ident/prep_$JOB/summary.txt" 2> /dev/null ;;
+  identity | c256check) timeout 60 $O login cat "$R/s6597/results/ident/verdict_${MODE}_$JOB.txt" 2> /dev/null ;;
+esac
+if [ -n "$left" ] || [ "$c" != CLEAN ]; then say "NOT released: containers left ($left)"; exit 9; fi
+cmd="$O agp release $LEASE --note \"#6597 identity $MODE done, podman ps -a clean of its containers\""
+if [ "$REL" = --release ]; then say "release: $($O agp release $LEASE --note "#6597 identity $MODE done, podman ps -a clean of its containers" 2>&1 | head -1)"
+else say "release by hand: $cmd"; fi

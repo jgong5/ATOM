@@ -9,7 +9,10 @@
 #          already names POINT (its warmed.txt, which the prep step's store carries);
 #   timed  counted under rules.py (post6597.py): a VOID run is set aside as TAG.void<try> and run again, MAX_TRIES tries
 #          in all; a COLD one has warmed the store, so its rerun is warm;
-#   trace  untimed: #5855's trace on (COMPASS_TRACE_DIR, COMPASS_TRACE_HZ=20; TREE a traced tree), crit.py after.
+#   trace  untimed: #5855's trace on (COMPASS_TRACE_DIR, COMPASS_TRACE_HZ=20; TREE a traced tree), crit.py after;
+#   ident  untimed, whole (no SMOKE_S): the identity check's run (node/ident.sh), its post and hashes; never counted;
+#   slice  untimed: SLICE_S graded seconds (default 300) a segment instead, as smoke; the identity check's c256 slice.
+#   RUN_ENV (ident.sh's): words NAME=VALUE each run of a kind other than timed gets (COMPASS_KV_STOP_CHECK=1).
 # The store: at the lane's start the node's B/STORE (setup.sh's) is copied, hard-linked, to B/tok_6597_LANE, and every
 # run of the lane reads and grows that copy (ATOM_COMPASS_TOKEN_IDS), so each run's growth is its own (#5824's
 # LANESTORE); a tree without the store (the snapshot) gets no such variable.
@@ -36,7 +39,7 @@ te() {  # TREE KEY: the tree's fact (its tree.env; a tree staged before #6597, s
 }
 est() {  # POINT TREE KIND: minutes
   local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsnp* ]] && echo 3 || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
-  case $3 in smoke) m=15 ;; trace) m=$((m * 3 / 2 + 10)) ;; esac
+  case $3 in smoke) m=15 ;; slice) m=${SLICE_MIN:-100} ;; trace) m=$((m * 3 / 2 + 10)) ;; esac
   echo "${m:-60}"
 }
 hm_of() { (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$1/hppkg.env" ] || . "$B/in_$1/hppkg.env"; echo "$HP_MANIFEST_SHA256"); }
@@ -90,6 +93,8 @@ while read -r -u 3 kind point tree tag to; do
     [ "$kind" = trace ] || [ "$(te "$tree" TRACED)" = 1 ] && env+=(-e "COMPASS_TRACE_DIR=$SR/$tag/frames" -e "COMPASS_TRACE_HZ=${TRACE_HZ:-20}")
     [ "${CELL:-HPP}" = K2P ] && env+=(-e ATOM_GC_THRESHOLD=10000,10,1000000 -e K2_RARE_FULL_GC=1)  # #5824's timing setting, as queue.sh
     [ "$kind" = smoke ] && env+=(-e "SMOKE_S=${SMOKE_S:-120}")
+    [ "$kind" = slice ] && env+=(-e "SMOKE_S=${SLICE_S:-300}")
+    if [ "$kind" != timed ]; then for w in ${RUN_ENV:-}; do env+=(-e "$w"); done; fi
     nb=0; [ "$ts" = 1 ] && nb=$(find "$TOK/cc.token_ids" -type f | wc -l)
     [ "$kind" = timed ] || other_wait "$tag ($kind)" || { log "$tag: HARD reached while waiting: lane stops"; exit 3; }
     if [ "$kind" = timed ] && [ -n "${SOCKCPUS:-}" ]; then  # #5824's chain_lane.sh look, before each timed run

@@ -1,0 +1,17 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode, in this order (ctrix, 12-30
+# 00:25: c1 first, the old tree twice and the new twice, then c16 under STOP_CHECK on the new tree), then the old c16
+# its comparison reads. Then the drop order (#6611's reviewer): the head without #5357 (hpsnpx) if the head differs
+# from the old tree, then without #5841 too (hpsnpy) if that differs; without #5841 alone (hpsnpw) where STOP_CHECK
+# raised. Trees: hpsnp0 5d22db8ea6 (the old snapshot), hpsnp1 the speed-up head, hpsnpx / hpsnpy / hpsnpw its reverts.
+1 ident c1 hpsnp0 HP_c001_i0a 2400 always
+2 ident c1 hpsnp1 HP_c001_i1a 2400 always
+3 ident c1 hpsnp0 HP_c001_i0b 2400 always
+4 ident c1 hpsnp1 HP_c001_i1b 2400 always
+5 ident c16 hpsnp1 HP_c016_i1s 3600 always COMPASS_KV_STOP_CHECK=1
+6 ident c16 hpsnp0 HP_c016_i0a 3600 always
+7 ident c1 hpsnpx HP_c001_ixa 2400 if_H_fail
+8 ident c16 hpsnpx HP_c016_ixa 3600 if_H_fail
+9 ident c1 hpsnpy HP_c001_iya 2400 if_X_fail
+10 ident c16 hpsnpy HP_c016_iya 3600 if_X_fail
+11 ident c1 hpsnpw HP_c001_iwa 2400 if_SC_fail
+12 ident c16 hpsnpw HP_c016_iwa 3600 if_SC_fail
