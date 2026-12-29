@@ -530,7 +530,8 @@ def mono_layers(tree, drafted, found: list) -> list:
     from atom.mono.runtime.consensus import MonoUnsupported
 
     if type(tree).__name__ == "DeepseekV4ForCausalLM":
-        return v4_kernels(tree, drafted, found)
+        laid = any(m.layer >= 0 for m in found)
+        return v4_kernels(tree, drafted, found) if laid else found
     if type(tree).__name__ == "DeepseekV41RuntimeModel":
         return v41_kernels(tree, found)
     if (read := MONO_LAYERS.get(type(tree).__name__)) is None:
