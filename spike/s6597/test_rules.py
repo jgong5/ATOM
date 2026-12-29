@@ -346,6 +346,38 @@ with tempfile.TemporaryDirectory() as t:
     (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "SAME"}, "step_tables": {"c128": st}}))
     tb = subprocess.run([sys.executable, "-B", "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
     check("WARNING" not in tb and "snapshot+speed-ups" in tb, "a SAME one: no warning, labelled snapshot+speed-ups")
+    # a named exception (rules.IDENTITY_EXCEPTIONS) covers its state of its run only; the general rule still warns
+    import contextlib
+    import io
+
+    import table as tbl
+
+    ex = (SPD, "c140")
+    check(rules.IDENTITY_EXCEPTIONS.get(ex, ("",))[0] == "VOID" and "#5407" in rules.IDENTITY_EXCEPTIONS[ex][2]
+          and len(rules.IDENTITY_EXCEPTIONS) == 1, "the one named exception: the speed-up head's c140, VOID, #5407 absent")
+    saved, tbl.SHA = dict(rules.IDENTITY_EXCEPTIONS), None
+
+    def shown(state, exc):
+        rules.IDENTITY_EXCEPTIONS.clear()
+        rules.IDENTITY_EXCEPTIONS.update(exc)
+        (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": state}, "step_tables": {"c128": st}}))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            tbl.table([str(sp)])
+        return buf.getvalue()
+
+    tb = shown("VOID", {(SPD, "c128"): ("VOID", st, "a test reason")})
+    check("WARNING" not in tb and "NOTE: published by named exception (rules.IDENTITY_EXCEPTIONS): c128 VOID" in tb
+          and "by named exception: a test reason" in next(ln for ln in tb.splitlines() if ln.startswith("| c128 ")),
+          "its named state of its named run: flagged with the reason, noted, no warning")
+    tb = shown("UNSETTLED", {(SPD, "c128"): ("VOID", st, "a test reason")})
+    check("WARNING" in tb and "c128 UNSETTLED" in tb and "NOTE" not in tb, "another state of that run: warned as any other")
+    tb = shown("VOID", {(SPD, "c128"): ("VOID", "another run's table", "a test reason")})
+    check("WARNING" in tb and "c128 VOID" in tb and "NOTE" not in tb, "the named state of another run of the point: warned")
+    tb = shown("VOID", {})
+    check("WARNING" in tb and "c128 VOID" in tb, "no exception: a VOID one warned")
+    rules.IDENTITY_EXCEPTIONS.clear()
+    rules.IDENTITY_EXCEPTIONS.update(saved)
     # a traced run that is not causal supplies no shares
     bad = Path(t) / "bad"
     run(bad, "HP_c160_time", "c160", 1800.0, 1500.0)

@@ -155,9 +155,17 @@ def identical(dirs, r, point):
     return "none"
 
 
+def excepted(r, point, same):
+    """rules.IDENTITY_EXCEPTIONS' reason for this run of `point` in retime_cmp state `same`, or None: the named
+    state of the named run (its step table's sha256) only."""
+    e = rules.IDENTITY_EXCEPTIONS.get((r.get("sha"), point)) if r else None
+    st = ((r or {}).get("hashes") or {}).get("step_table") or [None]
+    return e[2] if e and same == e[0] and st[0] == e[1] else None
+
+
 def table(dirs):
     out = rows(dirs)
-    unsettled = []
+    unsettled, noted = [], []
     labels = sorted({x["run"]["label"] for x in out if x["run"]})
     print(
         f"Trees: {', '.join(labels) or 'no counted run'}"
@@ -186,7 +194,11 @@ def table(dirs):
         elif r.get("segment_of"):
             flags.append(f"the first segment of {r['segment_of']}'s server")
         same = identical(dirs, r, x["point"])
-        if same not in (None, "SAME"):
+        why = excepted(r, x["point"], same)
+        if same not in (None, "SAME") and why:
+            flags.append(f"not byte-identical to the snapshot (retime_cmp: {same}), by named exception: {why}")
+            noted.append(f"{x['point']} {same}")
+        elif same not in (None, "SAME"):
             flags.append(f"not shown identical to the snapshot (retime_cmp: {same})")
             unsettled.append(f"{x['point']} {same}")
         sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
@@ -215,6 +227,8 @@ def table(dirs):
             )
     below = [x["point"] for x in out if x["below"]]
     print(f"\nbelow 1: {' '.join(below) or 'none'}")
+    if noted:
+        print(f"NOTE: published by named exception (rules.IDENTITY_EXCEPTIONS): {', '.join(noted)}")
     if unsettled:
         print(f"WARNING: speed-up runs not shown identical to the old snapshot (node/retime_cmp.py --rows, settle44.sh): "
               f"{', '.join(unsettled)}; not to be published until each is SAME")

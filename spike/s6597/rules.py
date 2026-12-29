@@ -177,6 +177,19 @@ SPEEDUP_SHAS = {
     "510eaf44f1539323acee7af82317cbdaef1d40b9": "snapshot+speed-ups without #5357 and #5841",
 }
 
+# A speed-up run published without a byte-identical match to the old snapshot, named one by one (ctrix's ruling,
+# 12-30 05:0x, option 1): (sha, point) -> (the retime_cmp state it is published under, the run's step-table sha256,
+# the reason table.py prints beside it). Only that state of that run: a rerun of the point, or another state, is
+# warned as any other (table.py `excepted`).
+IDENTITY_EXCEPTIONS = {
+    ("7ac2c640b236bd03a0ce310c59c61f51f4c5c674", "c140"): (
+        "VOID",
+        "419352bebd03c76a4eed764257cda40cc380a43cb886625c621f278e4254837d",  # HP_c140_spd1's
+        "byte-identical comparison does not hold at this point: neither tree has #5407 (the fix for #5375's "
+        "turn-order race), so the order is decided by wall time",
+    ),
+}
+
 
 def label(sha):
     return "snapshot" if sha == SNAPSHOT_SHA else SPEEDUP_SHAS.get(sha, "stack")
