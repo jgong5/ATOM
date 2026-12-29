@@ -221,7 +221,8 @@ prompts, each a 221 ms prefill:
   charges part of it: the run file's hops and, by the `host` entry's `tokenizer` term,
   the detokenizer's decodes. No encode is in it, since the prompts were token ids.
 
-The laws below price the scheduler's part. Neither prices the other processes'. With
+The laws below price the scheduler's part, and the `host` entry's `http_intake` the API
+server's part of a chat or completion request. Nothing prices the rest. With
 `--sleep-on-idle` a real idle server also wakes about 15 us later than one that spins, by a
 [ZMQ loopback probe](https://github.com/jgong5/ATOM/pull/6040#issuecomment-8091871559).
 
@@ -250,7 +251,8 @@ carry SGLang's msgpack frames, whatever `SGLANG_USE_PICKLE_IPC` says.
 
     step_linear: {..., sglang_key: {...}, node: {host: ..., cards: [...]}}
     host: {key: {...}, node: {...}, laws: {graph_decode: {E: [...], W_launch: [...], W_post: [...]},
-           eager_decode: {...}, prefill: {...}, idle: {E: [...]}}}
+           eager_decode: {...}, prefill: {...}, idle: {E: [...]}},
+           http_intake: {fixed_s: 0.0010, per_byte_s: 1.0e-8, idle_s: 0.0014, bytes: [1900, 28000]}}
     sglang_image: sha256:...
 
 With both laws a run of one server on one card takes no step roofline, and its scheduler's
@@ -290,6 +292,21 @@ schedule puts it: the step before's under the overlap schedule, the step's own w
 A pass that launches nothing takes one `E` of `idle`: one that only reads, before the read,
 and one that holds a prefill (`--enable-prefill-delayer`) with nothing else to run. A server
 with nothing to do waits on its clock and is charged nothing.
+
+`host.http_intake` gives the API server's seconds to take in a chat or completion request, from
+the call of its app to its send to the scheduler: `idle_s` and `per_byte_s` a byte of its body, or
+`fixed_s` in place of `idle_s` behind another request. The server takes requests in one after
+another, so a run starts the first of a burst alone on an idle server. A real one started two in
+3 of 24 passes (#6046), which no term states. `record` stamps each request, and `fit` states the
+term where `DIR` holds enough of two kinds, else prints why not:
+
+- Lone requests with bodies of several sizes, each sent once the one before has ended.
+- Bursts of requests sent at once, to a server with nothing running.
+
+The term is the CPU time of the server's event loop. It leaves out a chat template's render, which
+SGLang runs in a pool job, the wait for that job, and every encode, which `tokenizer` prices. A
+request whose text prompt the loop encodes is not fitted on. A body outside `bytes` is charged by the
+same line, with a warning. `/generate` requests are not stamped, and are charged as the others.
 
 `sglang_image` is the digest of the image the simulated serve runs in. The server compares
 it, and the rest of the start, with each law's key (`laws.key`, `laws.host_key`), and

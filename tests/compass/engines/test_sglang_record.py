@@ -4,6 +4,7 @@
 """A recorded SGLang serve: the host law's key, and the record a stand-in scheduler
 writes under both schedules, on a clock and a device stepped by hand."""
 
+import asyncio
 import contextlib
 import itertools
 import json
@@ -20,8 +21,9 @@ from compass.core import hooks as clock_hooks
 from compass.core import runfile
 from compass.cost import node
 from compass.cost.artifacts.keys import differ, machine_platform
+from compass.cost.records import INTAKE_RECORD
 from compass.engines.sglang import laws, plugin, record
-from compass.pricing.step import serve_record
+from compass.pricing.step import serve_record, step_linear_fit
 
 
 def resolved(decode="full", prefill="disabled", bs=(1, 2, 4), overlap=True, **moved):
@@ -236,7 +238,7 @@ def test_a_start_or_a_pass_the_recorder_does_not_time_is_refused(serve):
 
 
 def test_a_recording_start_hooks_the_loop_and_refuses_a_hook_dropped(monkeypatch):
-    names = [*record.Recorder().hooks()]
+    names = [*record.Recorder().hooks(), *record.Intake().hooks()]
     registry = Registry(names[:1])
     modules = NS(HookRegistry=registry, HookType=NS(AROUND="around"))
     monkeypatch.setitem(sys.modules, "sglang.srt.plugins.hook_registry", modules)
@@ -247,3 +249,92 @@ def test_a_recording_start_hooks_the_loop_and_refuses_a_hook_dropped(monkeypatch
     assert [name for name, _, _ in registry.registered] == names
     with pytest.raises(SystemExit, match="ingest_requests"):
         registry.apply_hooks()
+
+
+@pytest.fixture
+def api_server(monkeypatch, tmp_path):
+    """An API server under the recorder's hooks: a request takes its loop 100 us of CPU
+    before its app call, 300 to its body, 1 a byte to parse and 400 to send, and a text
+    prompt 5000 to encode. A pool job takes 50 of its own thread's, and the loop gets to
+    the next request while it runs."""
+    now = {"loop": 0, "pool": 0, "host": 10**9}
+    on = ["loop"]
+    clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
+    monkeypatch.setattr(record, "time", clocks)
+    thread = NS(get_ident=lambda: int(on[0] == "pool"))
+    monkeypatch.setattr(record, "threading", thread)
+    monkeypatch.setenv(plugin.RECORD_ENV, json.dumps({"out": str(tmp_path)}))
+    hooks = {path.rpartition(".")[2]: h for path, h in record.Intake().hooks().items()}
+    app, handle, chat, send, encode, output = map(
+        hooks.get,
+        (
+            "__call__",
+            "handle_request",
+            "_convert_to_internal_request",
+            "_send_one_request",
+            "_tokenize_texts",
+            "_handle_batch_output",
+        ),
+    )
+
+    def tick(us):
+        now[on[0]] += us * 1000
+        now["host"] += us * 1000
+
+    async def work(us):
+        tick(us)
+
+    async def serve(size, text=False, route="/v1/completions", behind=False):
+        async def handler(serving, request, raw):
+            on[0] = "pool"
+            chat(lambda: tick(50))
+            on[0] = "loop"
+            await asyncio.sleep(0)
+            if behind:
+                await output(work, 70)
+            if text:
+                await encode(work, 5000)
+            await send(work, 400)
+
+        async def body():
+            return b"x" * size
+
+        async def endpoint(scope, receive, send_):
+            tick(100)
+            await receive()
+            tick(size)
+            if route == "/generate":
+                await send(work, 400)
+            else:
+                await handle(handler, None, None, NS(scope=scope, body=body))
+
+        tick(100)
+        await app(lambda _, *given: endpoint(*given), None, {}, lambda: work(200), None)
+
+    async def load(bursts):
+        for burst in bursts:
+            tick(1000)
+            await asyncio.gather(*(serve(*request) for request in burst))
+            await output(work, 70)
+
+    def run(*bursts):
+        asyncio.run(load(bursts))
+        return tmp_path / INTAKE_RECORD
+
+    return run
+
+
+LONE = [[(size,)] for size in (100, 200, 400, 800) for _ in range(5)]
+
+
+def test_the_api_servers_stamps_give_the_seconds_of_each_requests_intake(api_server):
+    # Neither an encode, which the tokenizer term prices, nor another route's
+    # request is in them, nor an output between two requests or amid one.
+    other = [[(300, True)], [(300, False, "/generate")], [(300, True)] * 3]
+    other.append([(300, False, "/v1/completions", True)])
+    stamps = api_server(*LONE, *other, *LONE, [(300,)] * 8, [(300,)] * 32)
+    term, report = step_linear_fit.fit_intake([stamps], busy=[None])
+    want = {"fixed_s": 8e-4, "per_byte_s": 1e-6, "idle_s": 7e-4}
+    assert {k: term[k] for k in want} == pytest.approx(want)
+    assert term["bytes"] == [100, 800] and report["samples"] == 40
+    assert (report["busy"]["periods"], report["busy"]["requests"]) == (2, 40)
