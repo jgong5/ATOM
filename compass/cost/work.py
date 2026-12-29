@@ -353,7 +353,8 @@ class Module:
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
     cached tokens past which it gathers only those, 0 for none, as an
-    `mla_attention` reads them too; `kv_out` the format that chunked gather
+    `mla_attention` reads them too, or the tokens past which a `rotary` that norms Q and
+    K too runs in three launches, -1 for any; `kv_out` the format that chunked gather
     writes the cached K and V in, for both; `block` the KV cache's block;
     `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
     the rows up to which its replayed decode merges in one kernel;
@@ -622,7 +623,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
         moved += fused * sum_tokens(view.requests)
         join = allgather if m.gathers else allreduce
-        return Work({}, moved) + join(m.ranks, width * act)
+        apart = 2 * (0 != m.chunk < tokens)
+        return Work({}, moved, launches=apart) + join(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
     if m.kind == "gated_norm":
