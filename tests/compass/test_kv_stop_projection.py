@@ -33,6 +33,7 @@ def stopping(cap=16, ps=PS, check=False):
     st._rt.now = 0.0
     st._notice, st._stop_at, st._stop_of, st._stops = True, None, None, [0, 0]
     st._stop_proj, st._stop_new, st._stop_check = None, INF, check
+    st._tasks = None  # the class's default (COMPASS_KV_WRITE_TASKS unset), which the fake Stage lacks
     for name in ("_next_stop", "_at_stop"):
         setattr(st, name, functools.partial(getattr(cls, name), st))
     return cls, st

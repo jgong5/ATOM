@@ -232,7 +232,7 @@ class Stage(SimpleNamespace):
 def stage(cap, law=FLAT, ps=PS):
     cls = connector.SimulatedKVConnectorScheduler
     serve = dataclasses.replace(ONE, writes=4)
-    st = Stage(_jobs=[], _queue=DeviceQueue(), _ended=[], _tasks_ended=[], _done_socks={"A": Sent()},
+    st = Stage(_jobs=[], _queue=DeviceQueue(), _ended=[], _tasks_ended=[], _tasks=None, _done_socks={"A": Sent()},
                _latency_s=0.01, _stage=1, _pp_size=4, _serve=serve, _transfer=[SimpleNamespace(bytes_moved=lambda b: b)] * 4,
                _calls=[], _rt=SimpleNamespace(now=-1.0), _pool_waiting=collections.deque(), _pool_ends=[],
                _pool_floor=-math.inf, _pool_cap=cap, _serial=SendWorkers(cap), _serial_tl=StageTimeline(),
