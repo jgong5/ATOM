@@ -710,7 +710,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
     if not hasattr(drafted, "share_with_target"):
-        # As at load, it embeds through the target's. A shared head prices as its own.
+        # As at load, it embeds through the target's. Its checkpoint settles its heads.
         from atom.spec_decode.drafter import Drafter
 
         load = NS(model=drafted, speculative_config=config.speculative_config)
