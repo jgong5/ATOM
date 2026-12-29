@@ -254,7 +254,7 @@ the hyper-connections, which are priced whole:
   the table's ``tp_size`` its all-reduce), its depthwise dilated `Conv1d`
   (`conv`), its gate, its output's sum, the stream add and the pending
   combine it materializes first (`hc_mix`); its projections and norms as
-  theirs.
+  theirs, and the windows a checkpoint image keeps (`image_copy`).
 - `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
   root's `embed_tokens`, the model's held twice (Qwen3-Next's too):
   nothing.
@@ -1619,14 +1619,15 @@ def _classify(module, name, parent):
             return None
         vh, kh = module.num_v_heads // tp, module.num_k_heads // tp
         dk, dv, size = module.head_k_dim, module.head_v_dim, ELEMENT_BYTES[state]
+        dims = (vh, kh, dk, dv)
         # Qwen4-Exp's state pool alone follows its config, fp32 by default.
-        wide = _is(parent, QWEN + "Qwen4ExpLinearAttention")
-        wide = wide and getattr(parent.config, "mamba_ssm_dtype", "") != "bfloat16"
-        again = (vh * dk * dv * ELEMENT_BYTES["fp32"],) if wide else ()
-        image = sum(again) or vh * dk * dv * size
+        if _is(parent, QWEN + "Qwen4ExpLinearAttention"):
+            dims += (int(_replayssm()),)
+            if getattr(parent.config, "mamba_ssm_dtype", "") != "bfloat16":
+                state = "fp32"
+        image = vh * dk * dv * ELEMENT_BYTES[state]
         image += (parent.conv_kernel_size - 1) * (2 * kh * dk + vh * dv) * size
         images = Module(f"{name}.images", "image_copy", (image,))
-        dims = (vh, kh, dk, dv, *again)
         return Module(name, "linear_attention", dims, state), images, NOTHING
     if _is(module, *ACTS):
         down = [c for c in parent.children() if _is(c, ROW)]
@@ -1755,6 +1756,10 @@ def _qwen(module, name, parent, fmt):
         if parent.layer_idx == 0:  # no layer before it, no combine pending
             del passes["combine"]
         found = [Module(f"{name}.{k}", "hc_mix", d) for k, d in passes.items()]
+        # An image's windows: the convolution's rows and the int64 token ids.
+        image = module.conv_state_len * wide * ELEMENT_BYTES[ACT]
+        image += (module.ple_embedding.ngram_size - 1) * 8
+        found.append(Module(f"{name}.images", "image_copy", (image,)))
         return (*found, DESCEND)
     if _is(module, QWEN_MODEL):
         if module.sp_start_layer < module.end_layer and (why := _token_shards()):
@@ -1939,24 +1944,31 @@ def _csa2(module, name):
     return found
 
 
+def _replayssm() -> bool:
+    """Whether decode rows run ReplaySSM, as the GDN builder decides it: under
+    speculative decoding unless `ATOM_ENABLE_REPLAYSSM` says otherwise."""
+    from atom.config import get_current_atom_config
+    from atom.utils import envs
+
+    replayssm = envs.ATOM_ENABLE_REPLAYSSM
+    if replayssm is None:
+        spec = get_current_atom_config().speculative_config
+        replayssm = bool(spec and spec.num_speculative_tokens)
+    return replayssm
+
+
 def _kda(module, name):
     """A KDA layer's work outside its linears and norm
     (`KimiKDAAttention._forward_impl`): one causal convolution over its q, k
     and v channels, and the recurrence, at the rank's heads and head dim, its
     state at the pool's format (`GDNStateMixin._state_dtypes`: a KDA model's
     is `ATOM_GDN_SSM_DTYPE`, fp32 by default, a 2-byte one at bf16's bytes);
-    then 1 where its decode rows run ReplaySSM, as the GDN builder decides it:
-    under speculative decoding unless `ATOM_ENABLE_REPLAYSSM` says otherwise.
+    then 1 where its decode rows run ReplaySSM (`_replayssm`).
     A prefill also gathers what the recurrence runs again (`_prefill_kda`), and
     writes each checkpoint image, its state and the convolution's window
     (`write_state_checkpoints`)."""
-    from atom.config import get_current_atom_config
     from atom.utils import envs
 
-    spec = get_current_atom_config().speculative_config
-    replayssm = envs.ATOM_ENABLE_REPLAYSSM
-    if replayssm is None:
-        replayssm = bool(spec and spec.num_speculative_tokens)
     state = "fp32" if envs.ATOM_GDN_SSM_DTYPE == "fp32" else "bf16"
     heads, dim = module.num_local_heads, module.head_dim
     qkv = 3 * module.local_proj_size
@@ -1964,7 +1976,7 @@ def _kda(module, name):
     image += (module.conv_kernel_size - 1) * qkv * ELEMENT_BYTES[ACT]
     return (
         Module(f"{name}.conv", "conv", (qkv,)),
-        Module(name, "kda", (heads, dim, int(replayssm)), state),
+        Module(name, "kda", (heads, dim, int(_replayssm())), state),
         # q, k, v, the gate, beta and the states it starts from, a launch each.
         Module(f"{name}.gather", "kda_gather", (heads, dim), state, kernels=6),
         Module(f"{name}.images", "image_copy", (image,)),

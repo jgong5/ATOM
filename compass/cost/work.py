@@ -303,8 +303,8 @@ class Module:
     KV heads, head dim, then where it attends a sliding window, the window and
     1 where a prefill row reads its whole context, 0 where every row reads only
     the keys its queries attend, under unified attention), `linear_attention`
-    (value heads, key heads, key dim, value dim, then the bytes of state it stores
-    again for a checkpoint image inside a row, where it does), `kda` (heads, head dim, 1
+    (value heads, key heads, key dim, value dim, then 1 where its decode rows
+    are priced under ReplaySSM), `kda` (heads, head dim, 1
     where its decode rows run ReplaySSM), `kda_gather` (heads, head dim),
     `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
@@ -634,13 +634,19 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
-    # the row has history; two matrix-vector products a token and head.
-    vh, kh, dk, dv, *again = d
+    # the row has history; two matrix-vector products a token and head. A
+    # ReplaySSM decode writes each token's (k, u, g) record, no state (`_kda`).
+    vh, kh, dk, dv, *records = d
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
     moved = real * (2 * kh * dk + 2 * vh * dv + 2 * vh) * act
-    moved += (len(rows) + held) * vh * dk * dv * ELEMENT_BYTES[m.fmt]
-    moved += len(_rerun(view)) * sum(again)
+    state = vh * dk * dv * ELEMENT_BYTES[m.fmt]
+    written = len(rows) * state
+    if any(records) and not view.prefill:
+        written = real * vh * ((dk + dv) * act + ELEMENT_BYTES["fp32"])
+    moved += held * state + written
+    if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
+        moved += len(_rerun(view)) * state
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
     # fp32 accumulation the spec states no rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
