@@ -18,6 +18,9 @@ the attention's metadata is made, holds the first's kernels until all are launch
 that step gives its device seconds. A step that replays a graph is not held: it launches
 in 1 to 2 ms, and its own events time it. `--stamps` holds no step.
 
+The API server stamps each chat or completion request it takes in (`Intake`) into `D`'s
+`INTAKE_RECORD`, by which `fit` states the host law's ``http_intake`` term.
+
 The host's spans and its wait for a result are the whole pass, from one start to the
 next. `E` runs from the start to the forward's entry; `W_launch` from there to the wait,
 or to the pass's end where it reads no result, since the result's copy is launched after
@@ -28,10 +31,12 @@ idle server makes thousands a second, of which one in `IDLE_EVERY_S` is kept.
 
 import argparse
 import collections
+import contextvars
 import json
 import os
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,8 +45,9 @@ import torch
 
 from compass.cost import node
 from compass.cost.artifacts import Kind, keyed_platform
+from compass.cost.records import INTAKE_RECORD
 from compass.engines.sglang import laws, project
-from compass.engines.sglang.plugin import RECORD_ENV
+from compass.engines.sglang.plugin import MANAGERS, OPENAI, RECORD_ENV, REQUEST_JOBS
 from compass.pricing.step import serve_record
 from compass.pricing.step.serve_record import KINDS, _blocked_s, _event, _evicted_s
 
@@ -223,6 +229,111 @@ class Recorder:
             self.steps.popleft()
             for file, line in zip(self.out, (step.engine, step.row)):
                 file.write(json.dumps(line) + "\n")
+
+
+def _clocks() -> tuple[int, int]:
+    """The host's clock and this thread's CPU clock, in ns."""
+    return time.monotonic_ns(), time.thread_time_ns()
+
+
+class Intake:
+    """The API server's work on each chat and completion request, stamped as
+    `step_linear_fit.fit_intake` reads it, but for the ``wait`` of a burst's marks: this
+    server's loop calls the app for a request only once it has submitted the pool job of
+    the one before, so `fit` takes bursts as the loop's busy periods.
+
+    `fit_intake` pairs each ``body`` with one ``send``. A request that sends nothing, as
+    `/tokenize`'s or one refused, is closed by a ``send`` as it ends, and a request's
+    sends after its first are the loop's `other` work. `/generate` and `/v1/messages` do
+    not go through `handle`, and are not taken for requests."""
+
+    file = None  # until its first request, and nothing is stamped
+
+    def __init__(self):
+        self.taken = contextvars.ContextVar("compass_taken", default=None)
+
+    def hooks(self) -> dict:
+        """What wraps each function of the API server's, by its path."""
+        manager = MANAGERS + "tokenizer_manager.TokenizerManager."
+        return {
+            "starlette.applications.Starlette.__call__": self.app,
+            OPENAI + "serving_base.OpenAIServingBase.handle_request": self.handle,
+            **dict.fromkeys(sorted(REQUEST_JOBS), self.job),
+            manager + "_send_one_request": self.send,
+            manager + "_tokenize_texts": self.other,
+            manager + "_handle_batch_output": self.other,
+        }
+
+    def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
+        if self.file is None:
+            return
+        (start, cpu), (end, end_cpu) = since, until
+        thread = threading.get_ident()
+        line = f"{end} {thread} {kind} {start} {size} {end_cpu} {cpu}\n"
+        os.write(self.file, line.encode())  # whole, from any thread
+
+    def app(self, orig, app, scope, receive, send):
+        called, read, sizes = _clocks(), [], []
+
+        async def received():
+            if not read:
+                read.append(_clocks())
+            message = await receive()
+            sizes.append(len(message.get("body", b"")))
+            return message
+
+        scope["compass_intake"] = called, read, sizes
+        return orig(app, scope, received, send)
+
+    async def handle(self, orig, serving, request, raw_request):
+        """The request is read and parsed, and its pool job comes next."""
+        now, (called, read, sizes) = _clocks(), raw_request.scope["compass_intake"]
+        if self.file is None:
+            path = Path(json.loads(os.environ[RECORD_ENV])["out"], INTAKE_RECORD)
+            self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
+        self._stamp("app", called, called)
+        self._stamp("body", read[0], now, sum(sizes))
+        self.taken.set(taken := SimpleNamespace(sent=False))
+        try:
+            return await orig(serving, request, raw_request)
+        finally:
+            if not taken.sent:
+                ended = _clocks()
+                self._aside(now, ended)
+                self._stamp("send", ended, ended)
+                taken.sent = True  # a stream may send yet
+
+    def job(self, orig, *args, **kwargs):
+        since = _clocks()
+        try:
+            return orig(*args, **kwargs)
+        finally:
+            self._stamp("prep", since, _clocks())
+
+    async def send(self, orig, *args, **kwargs):
+        since = _clocks()
+        await orig(*args, **kwargs)
+        if (taken := self.taken.get()) is None:
+            return
+        if taken.sent:
+            self._aside(since, _clocks())
+        else:
+            self._stamp("send", since, _clocks())
+        taken.sent = True
+
+    async def other(self, orig, *args, **kwargs):
+        """The loop's work on an output, or on a prompt's encode, which the
+        ``tokenizer`` term prices."""
+        since = _clocks()
+        out = await orig(*args, **kwargs)
+        self._aside(since, _clocks())
+        return out
+
+    def _aside(self, since: tuple, until: tuple) -> None:
+        """Stamp work as a streamed event: `fit_intake` leaves out the lone request, or
+        the burst, that it falls in."""
+        for kind in "head", "out":
+            self._stamp(kind, since, until)
 
 
 def report(steps: list[dict]) -> list[str]:

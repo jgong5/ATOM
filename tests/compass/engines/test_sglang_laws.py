@@ -22,6 +22,7 @@ from test_sglang_pd import (  # noqa: F401  # two fixtures among them
 
 from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.deployment import Deployment
+from compass.cost.records import INTAKE_RECORD
 from compass.cost.registry import build_backend
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.sglang import fit, laws
@@ -191,13 +192,41 @@ def _view(name, chunks):
     return BatchView(rows, graph_rows=4 if name == "graph_decode" else None)
 
 
+#: What `_stamps` are made of: a burst's first request takes 0.5 ms more than its next.
+INTAKE = {"fixed_s": 1e-3, "per_byte_s": 2e-9, "idle_s": 1.5e-3, "bytes": [2000, 5000]}
+
+
+def _stamps(bursts):
+    """The API server's stamps of `bursts`, each so many requests sent at once: the loop
+    reads each request's body before it sends the first."""
+    lines, now = [], 0
+
+    def stamp(kind, since, size=0):
+        lines.append(f"{now} 0 {kind} {since} {size} {now} {since}\n")
+
+    for i, requests in enumerate(bursts):
+        size, now = 2000 + i % 4 * 1000, now + 10**9 + 500_000
+        for k in range(requests):
+            called = now - 500_000 * (k == 0)
+            lines.append(f"{called} 0 app {called} 0 {called} {called}\n")
+            since, now = now + 1, now + 500_000 + 2 * size
+            stamp("body", since, size)
+        for _ in range(requests):
+            stamp("prep", now)
+            since, now = now, now + 500_000
+            stamp("send", since)
+    return "".join(lines)
+
+
 @pytest.fixture
 def fitted(sgl, tmp_path):  # noqa: F811
     """The laws fitted on a record and the operators timed at its start but for
-    `moved`, as a run file states them."""
+    `moved`, the record's API server stamped on `bursts`, as a run file states them."""
 
-    def fitted(**moved):
+    def fitted(bursts=(), **moved):
         _record(tmp_path / "record")
+        if bursts:
+            (tmp_path / "record" / INTAKE_RECORD).write_text(_stamps(bursts))
         key = _keys()[Kind.STEP_LINEAR_LAW.value] | moved
         told = {"key": key, "node": NODE, "operators": OPERATORS}
         (tmp_path / "operators.json").write_text(json.dumps(told))
@@ -252,6 +281,30 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
         assert given == pytest.approx(known)
 
 
+def test_an_api_servers_stamps_give_the_http_intake_term_a_run_may_state(
+    fitted, start, capsys
+):
+    run = fitted(bursts=[1] * 24 + [8, 32])
+    assert run["host"]["http_intake"] == pytest.approx(INTAKE)
+    assert 'http_intake: {"' in capsys.readouterr().out
+    start(run, ALONE)
+
+
+@pytest.mark.parametrize(
+    "bursts, why",
+    [
+        ([], "no record holds the API server's stamps"),
+        ([1] * 24, "no busy period of two requests or more"),
+        ([1, 8], "1 forwards for 2 coefficients"),
+    ],
+)
+def test_a_record_without_those_requests_states_no_http_intake_and_says_why(
+    fitted, capsys, bursts, why
+):
+    assert fitted(bursts=bursts)["host"].keys() == {"key", "node", "laws"}
+    assert f"http_intake not stated: {why}" in capsys.readouterr().out
+
+
 def test_a_burst_takes_a_pass_that_launches_nothing_out_of_the_host_law(
     fitted, tmp_path, capsys
 ):
@@ -298,6 +351,20 @@ def test_operators_without_a_layers_products_name_the_command_that_times_them():
         ("host laws idle", HOST["prefill"], ALONE, "host.laws.idle is"),
         ("host laws prefill", HOST["idle"], ALONE, "host.laws.prefill is"),
         ("host laws decode", HOST["idle"], ALONE, "host.laws.decode is"),
+        ("host http_intake", None, ALONE, "http_intake is None: state exactly fixed"),
+        ("host http_intake", INTAKE | {"idle_s": -1}, ALONE, "idle_s': -1.*: state"),
+        (
+            "host http_intake",
+            INTAKE | {"bytes": [2, 1]},
+            ALONE,
+            "http_intake is .*: sta",
+        ),
+        (
+            "host http_intake",
+            INTAKE | {"knot_bytes": 9},
+            ALONE,
+            "http_intake is .*: st",
+        ),
         ("", 0, ALONE | {"tp_size": 2}, "this is TP 2, DP 1: .* step roofline"),
         (
             "data_parallel_size",

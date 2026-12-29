@@ -5626,6 +5626,18 @@
    "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
   },
   {
+   "id": "compass/engines/sglang/record.py::Intake.send::self.taken.get()::queue_get#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Intake.send",
+   "call": "self.taken.get",
+   "expr": "self.taken.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads from a context variable whether the request sent is one the recorder stamps",
+   "mechanism": "K9",
+   "mechanism_why": "a context-variable read, which cannot park"
+  },
+  {
    "id": "compass/engines/sglang/record.py::Recorder._end::step.end.query()::event_poll#0",
    "file": "compass/engines/sglang/record.py",
    "symbol": "Recorder._end",
