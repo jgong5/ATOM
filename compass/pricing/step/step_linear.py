@@ -1169,10 +1169,11 @@ def slot(weights, k: int):
     return g * max(sum(weights[r::g]) for r in range(g))
 
 
-def graph_contexts(contexts, rung: int | None) -> list:
+def graph_contexts(contexts, rung: int | None, padding: int = 0) -> list:
     """The N_KV of each row a decode of `contexts` runs: its own, then its graph of
-    `rung` rows' padding, at 1 each; none on a step that replays no graph."""
-    return [*contexts, *[1] * ((rung or 0) - len(contexts))]
+    `rung` rows' padding, none on a step that replays no graph. Each padding row is at
+    `padding`, the context the engine gives it: ATOM's runner writes 0."""
+    return [*contexts, *[padding] * ((rung or 0) - len(contexts))]
 
 
 def engine_key(view: BatchView, order: str | None) -> str:
@@ -1192,7 +1193,9 @@ def engine_counts(
     ValueError refuses a step of more rows than `operators` time."""
     key, rows = engine_key(view, order), view.requests
     if key == EAGER:
-        contexts = graph_contexts([r.context_tokens for r in rows], view.graph_rows)
+        contexts = [r.context_tokens for r in rows]
+        # SGLang fills a padding row's length with 1.
+        contexts = graph_contexts(contexts, view.graph_rows, padding=1)
         n, total = len(contexts), sum(contexts)
         padding = n * max(contexts) - total
         products = operators.seconds(n, decode=True)

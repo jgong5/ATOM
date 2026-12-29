@@ -1003,9 +1003,11 @@ tokens, N_KV its context with them, cached is N_KV − N_Q, and n is the step's 
 **`slot(k)`.** For n rows of weights w and g = gcd(n, k), it is g times the largest sum of w
 over the rows i ≡ r (mod g). It is Σ w at k = 1, and n·max w where n divides k. It says how
 unevenly the weight falls on every g-th row. The rows are those the step runs. A graph's
-padding rows count, in every decode column, at a context of 1: over the real rows alone,
-`slot(k)` is up to 71% away on a part-filled graph. vLLM's model runner sorts a prompt step's
-requests by N_Q before any kernel sees them, so that order is the batch's.
+padding rows count, in every decode column, at a context of 1, the length SGLang fills them
+with (ATOM's law has 0, `09`): over the real rows alone, `slot(k)` is up to 71% away on a
+part-filled graph. vLLM's laws take an eager serve alone, which pads none. vLLM's model
+runner sorts a prompt step's requests by N_Q before any kernel sees them, so that order is
+the batch's.
 
 **What picks `k`.** The recorded steps alone, never the card or a kernel's source. A load is
 one recorded serve. Candidates are every power of two up to the most rows a step has, as for
