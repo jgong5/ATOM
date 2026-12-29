@@ -89,8 +89,10 @@ LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`, else one, as read off the code Inductor
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
-the pad of V and the cut of its output, each its bytes in the default compile mode and at
-least a launch floor. Where eager they cost 7 floors at least, with the copies of Q and K.
+the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
+Inductor compiles the model as one graph (`mode` 1 or 2), the pad is written twice. Where
+eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
+Q and K.
 Muse Glimmer's costs its output gate's product, and where eager its sigmoid and the
 scaling of Q, each at least a launch floor.
 The additions and scalings a decoder layer runs over its hidden states outside its

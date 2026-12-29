@@ -208,6 +208,7 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
         ("folded", 17, {6400: 1, 6288: 2, 2176: 1}),
         ("folded", 65, {6400: 3, 2176: 1}),
         ("99 blocks", 1, {6400: 1, 6288: 2, 2176: 1}),
+        ("dcp8", 1, {6400: 1, 6288: 2, 2176: 1}),
         ("bf16", 1, {6284: 3, 2112: 1}),
     ],
 )

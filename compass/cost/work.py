@@ -273,6 +273,9 @@ PASSES = ("embedding", "norm", "rotary", "conv")
 UNCLASSIFIED = "unclassified"
 #: The `draft` of a drafter's module that runs on the target's rows.
 CONTEXT = -1
+#: The `steps` of a module whose kernel takes a decode's rows however its requests
+#: hold them.
+ANY = ((0, 0),)
 #: KDA's prefill chunk: aiter's FlashKDA chunk (`flash_kda.FLASH_KDA_CHUNK`),
 #: a lower bound on its default pipeline's 64.
 KDA_CHUNK = 32
@@ -386,8 +389,9 @@ class Module:
     V4.1 one its query, else 0.
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
-    does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
-    decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
+    does so on, the narrowest first (`mono_plan`), None where none does, "" where they do
+    not import, `steps` the decodes' (requests, tokens a request), () for any whose
+    requests run alike, `ANY` for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`.

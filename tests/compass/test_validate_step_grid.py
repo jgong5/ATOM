@@ -49,7 +49,6 @@ from compass.pricing.step import step_grid_load
 from compass.pricing.step.step_grid import coordinates
 from compass.pricing.step.step_grid_fit import VALUE
 from compass.pricing.step.step_grid_residual import Residual
-from compass.tools.validate import __main__ as validate_main
 from compass.tools.validate.__main__ import main
 from compass.tools.validate.cost import cost_accuracy, declined_text
 
@@ -65,14 +64,17 @@ READ = (
     "device.compute.bf16_flops",
     "device.compute.derate.bf16",
 )
-#: Decode step 15, which reads N_KV = 27000.
-STEP_15 = BatchView((RequestShape(1, 27000, True),), graph_rows=1, produces_output=True)
+#: Decode step 15, which reads N_KV = 27000, on a graph no rung of the grid holds.
+STEP_15 = BatchView(
+    (RequestShape(1, 27000, True),), graph_rows=64, produces_output=True
+)
 
 
 def _spec(assumed=()):
     """A spec whose every field is a datasheet's but `assumed`, at a bandwidth
     that prices `PLANTED` on step 15 within `WARM_FACTOR` of its real seconds."""
     document = copy.deepcopy(ROOFLINE)
+    document["device"]["arch"] = "gfx942"
     document["device"]["memory"]["bandwidth_curve"] = [[1, 1e10], [2**40, 1e10]]
     document["provenance"]["origin"] = "mixed" if assumed else "datasheet"
     if assumed:
@@ -84,14 +86,14 @@ def _spec(assumed=()):
 
 def _planted(monkeypatch) -> list:
     """Plant `PLANTED` as the modules of every meta build grading asks for, and
-    return the ATOM arguments each build is asked for."""
+    return the ATOM arguments and the arch each build is asked for."""
     asked = []
 
-    def planted(args, machine):
+    def planted(_walked, *args):
         asked.append(args)
         return PLANTED
 
-    monkeypatch.setattr(validate_main, "_modules", planted, raising=False)
+    monkeypatch.setattr("compass.cost.node._child", planted)
     return asked
 
 
@@ -155,6 +157,7 @@ def _as_grid(
     parallel=None,
     machine=DOCUMENT,
     argv=None,
+    run_file=(),
     **key,
 ):
     """`tmp_path`'s cell with its simulated run moved to `step_grid/` over
@@ -164,9 +167,9 @@ def _as_grid(
     a `compass run --step-grid` directory whose ATOM arguments resolve to the
     deployment, or a `cctraces_sim.sh` one, whose run.json is the run file,
     with `argv` its argv when given. Its run file names the bundle at `key`'s
-    fields over the entry's and `machine` as its spec, and its summary records
-    `digest`, the bundle's when None. The configs a grading resolves are
-    returned."""
+    fields over the entry's and `machine` as its spec, and holds `run_file` too,
+    and its summary records `digest`, the bundle's when None. The configs a
+    grading resolves are returned."""
     r = deployment(tmp_path)
     there = moved(readings(r), Axis.ATOM_SRC)
     entry = publish(tmp_path, r, member=_bundle(_steps(), missing), conditions=there)
@@ -183,6 +186,7 @@ def _as_grid(
     sim = (tmp_path / "c4" / "step_linear").rename(tmp_path / "c4" / "step_grid")
     run = json.loads((sim / "run.json").read_text())
     grid = {"step_grid": {"store": str(tmp_path / "store"), **document["key"], **key}}
+    grid |= dict(run_file)
     if "format_version" in run:
         run["argv"] = ["-c", "run", "--step-grid", "planted", "--", *ATOM_ARGS]
         run["run_file"] = grid | {"host": {"laws": {}}, "machine": machine}
@@ -230,29 +234,37 @@ def _decode_row(real_s, priced_s) -> str:
     )
 
 
-@pytest.mark.parametrize("assumed", [False, True], ids=["analytical", "declared"])
+@pytest.mark.parametrize(
+    "assumed, run_file",
+    [(False, {}), (True, {}), (False, {"padding": "none"})],
+    ids=["analytical", "declared", "unpadded"],
+)
 def test_a_real_step_the_grid_declines_is_priced_by_the_roofline_below_it(
-    capsys, tmp_path, monkeypatch, assumed
+    capsys, tmp_path, monkeypatch, assumed, run_file
 ):
-    """Graded at the roofline's price, or apart when the bandwidth it read is
-    assumed, and counted as a fallback with the grid's reason either way."""
+    """Graded at the roofline's price, of the graph's rows or, with no padding,
+    of the batch's, or apart when the bandwidth it read is assumed, and counted
+    as a fallback with the grid's reason either way."""
+    # Decode step 15 replayed a graph of 64 rows: the grid refuses that step alone.
+    ran = [(r, 64 if i == 15 else rung) for i, (r, rung) in enumerate(_steps())]
+    monkeypatch.setattr("test_validate_main._steps", lambda: ran)
     _rows(capsys, tmp_path)
     _as_recorded(tmp_path / "c4")
-    # Decode step 15's node holds no point: the grid refuses that step alone.
     stated = ("device.memory.bandwidth_curve",) if assumed else ()
-    _as_grid(tmp_path, monkeypatch, missing={15}, machine=_spec(stated))
+    _as_grid(tmp_path, monkeypatch, machine=_spec(stated), run_file=run_file)
     asked = _planted(monkeypatch)
 
     rows = _graded(capsys, tmp_path / "c4")
     decode = [_price(r) for r, rung in _steps() if rung]
-    roofline = StepRooflineBackend(MachineSpec.from_mapping(_spec(stated)), PLANTED)
+    machine = MachineSpec.from_mapping(_spec(stated))
+    roofline = StepRooflineBackend(machine, PLANTED, padded=not run_file)
     roofline = roofline.price(STEP_15).seconds
     for real in ("real0", "real1", "real2"):
-        value = rows[f"cost {real}", "fallback decode rung 1"][0]
+        value = rows[f"cost {real}", "fallback decode rung 64"][0]
         steps, value = value.split(", ", 1)
         assert steps == "1 steps" and value.startswith("real ")
-        assert value.endswith(f'; reasons {{"{NO_POINT.format(26999)}": 1}}')
-        assert (f"cost {real}", "refused decode rung 1") not in rows
+        assert value.endswith('; reasons {"step-grid: no decode rung 64": 1}')
+        assert (f"cost {real}", "refused decode rung 64") not in rows
         graded = rows[f"cost {real}", "decode graded"][0]
         if assumed:
             assert graded.startswith("9 steps")
@@ -263,8 +275,8 @@ def test_a_real_step_the_grid_declines_is_priced_by_the_roofline_below_it(
             priced = decode[:5] + [roofline] + decode[6:]
             assert graded.startswith(_decode_row(decode, priced))
             assert (f"cost {real}", "decode declared") not in rows
-    # Built once for the cell, from the ATOM arguments its run served.
-    assert asked == [ATOM_ARGS]
+    # Built once for the cell, from the ATOM arguments and the arch its run served.
+    assert asked == [(ATOM_ARGS, "gfx942")]
 
 
 def test_a_cctraces_sim_cell_prices_a_declined_step_from_its_run_jsons_argv(
@@ -283,7 +295,7 @@ def test_a_cctraces_sim_cell_prices_a_declined_step_from_its_run_jsons_argv(
     rows = _graded(capsys, tmp_path / "c4")
 
     assert rows["cost real0", "decode graded"][0].startswith("10 steps")
-    assert asked == [argv[1:]]
+    assert asked == [(argv[1:], "gfx942")]
 
 
 def test_a_step_the_grid_declines_in_a_cell_naming_no_atom_arguments_refuses_it(

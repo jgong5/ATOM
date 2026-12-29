@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
+# Copyright (c) 2026 ATOM Project Contributors
+"""A decode DeepSeek-V4.1 Mono serves, priced by the kernels Mono runs it in, and
+every other step as its modules price alone. The build owns its process, the
+driverless declarations being process-global."""
+
+import base64
+import collections
+import dataclasses
+import functools
+import itertools
+import json
+import pickle
+
+import pytest
+import test_backend_step_roofline_mla as mla
+from test_backend_step_roofline_v4 import _module
+from test_backend_step_roofline_v41 import CONFIG
+from test_roofline_glm52_mono import NATIVE
+from test_roofline_kimi_mono_launches import _machine, _step
+
+from compass.cost.work import Work, _work
+from compass.pricing import CostRefused
+from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+
+#: The model walked as ATOM serves it, with mono off, and with no kernel to import.
+WALKS = """
+import base64, json, os, pickle, sys
+(tp, arch, *args), root = json.loads(sys.argv[1]), sys.argv[2]
+from compass.engines.atom.run.modules import _build, drafter, walk
+config, tree = _build(root + "/model", tp, args, arch, root)
+os.environ["ATOM_USE_CUSTOM_ALL_GATHER"] = "1"  # as served; `_build` turns it off
+draft = drafter(config) if "--method" in args else None
+walks = [walk(tree, draft)]
+os.environ["ATOM_MONO_ENABLE"] = "0"
+walks.append(walk(tree, draft))
+del os.environ["ATOM_MONO_ENABLE"]
+sys.modules["atom.models.deepseek_v41.mono.kernels.dims"] = None
+walks.append(walk(tree, draft))
+print(base64.b64encode(pickle.dumps(walks)).decode())
+"""
+DP = 8, "gfx950", "--enable-dp-attention"
+DSPARK = "--method", "dspark", "--num-speculative-tokens", "5"
+DEPLOYED = {
+    "tp8": (8, "gfx950", *DSPARK, "--spec-decode-acceptance-length", "1"),
+    "fp4": (8, "gfx950", "--index-cache-dtype=fp4", "--index-cache-layout=mfma"),
+    "dp8": DP,
+    "ep8": (*DP, "--enable-expert-parallel", "--moe-backend=mega"),
+}
+
+
+@functools.cache
+def _walks(name: str) -> list:
+    config = json.loads(CONFIG.read_text())
+    printed = mla._printed(WALKS, json.dumps(DEPLOYED[name]), config)
+    return pickle.loads(base64.b64decode(printed))
+
+
+def _decode(rows: int, group: int | None = None):
+    """`rows` decodes, over a data-parallel group whose ranks run `group` rows."""
+    step = _step(*[(1, 1024, True)] * rows)
+    return dataclasses.replace(step, moe_routed_rows=group, moe_tokens=group)
+
+
+def _at(m, rows: int):
+    return next((name for most, name in m.mono if rows <= most), None)
+
+
+K1 = {"seam 0", "attn.qk_norm", "attn.rotary_emb"}
+K1 |= {f"attn.{s}" for s in ("window_write", "wqkv_a", "wq_b")}
+SCORER = {"attn.indexer.wq_b", "attn.indexer.weights_proj"}
+MOE = {"gate", "experts", "shared_experts"}
+MOE |= {"shared_experts.gate_up_proj", "shared_experts.w2"}
+K2 = {"attn", "attn.wo_a", "attn.wo_b", "attn.wo_inverse_rope", "seam 1"}
+K2 |= {f"ffn.{s}" for s in MOE}
+PACK, ENGRAM = {"attn.compressor.wkv_gate", "attn.indexer"}, {"engram.wkv"}
+MEGA = {f"ffn.{s}" for s in MOE}  # the whole MoE, apart on MegaMoE's wide steps
+SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
+
+
+@pytest.mark.parametrize(
+    "name,rows,layer,kernels",
+    [
+        ("tp8", 1, 1, {"mono_layer.1": K1 | K2, "mono_engram.1": ENGRAM}),
+        ("tp8", 1, 2, SPLIT | {None: PACK}),
+        ("tp8", 1, 7, {"mono_layer.3": K1 | K2}),
+        ("tp8", 48, 7, {"mono_layer.7": K1 | K2}),
+        ("tp8", 48, 1, {"mono_layer.1": K1 | K2, None: ENGRAM}),
+        ("fp4", 24, 2, {"mono_layer.2": K1 | K2 | SCORER | PACK}),
+        ("fp4", 25, 2, SPLIT | {"mono_compress.2": PACK}),
+        ("dp8", 12, 1, {"mono_k1.1": K1, "mono_k2.1": K2, None: ENGRAM}),
+        ("dp8", 13, 1, {None: K1 | K2 | ENGRAM}),
+        ("ep8", 36, 1, {"mono_layer.1": K1 | K2, None: ENGRAM}),
+        ("ep8", 37, 1, {"mono_layer.1": K1 | K2 - MEGA, None: ENGRAM | MEGA}),
+    ],
+)
+def test_atoms_plan_places_each_module_in_its_kernel(name, rows, layer, kernels):
+    placed, seams = collections.defaultdict(set), itertools.count()
+    for m in _walks(name)[0]:
+        if m.layer == layer and not m.draft:
+            part = m.name.removeprefix(f"layers.{layer}.")
+            part = f"seam {next(seams)}" if m.kind == "mhc" else part
+            placed[_at(m, rows)].add(part)
+    held = set().union(*placed.values())  # of a kernel, what its layer walks
+    assert placed == {at: parts & held for at, parts in kernels.items()}
+
+
+@pytest.mark.parametrize(
+    "name,rows,group",
+    [("tp8", 1, None), ("tp8", 48, None), ("fp4", 1, None), ("dp8", 12, 96)],
+)
+def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
+    step, walked = _decode(rows, group), _walks(name)[0]
+    ran, price = collections.defaultdict(Work), collections.Counter()
+    for m in walked:
+        if kernel := _at(m, rows):
+            m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
+            moe = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
+            ran[kernel] += moe or _work(m, step, rows, rows) or Work()
+    for kernel, work in ran.items():
+        one = dataclasses.replace(work, launches=0)
+        price[f"roofline.{kernel.split('.')[0]}"] += _module(one, _machine())
+    terms = StepRooflineBackend(_machine(), walked).price(step).terms
+    own = {t.name: t.seconds for t in terms if ".mono_" in t.name}
+    assert own == pytest.approx(dict(price))
+
+
+@pytest.mark.parametrize(
+    "name,mhc,ranks,experts,engram",
+    [
+        ("tp8", (4, 5120 // 8), 1, 288, (25600 // 8, 6144)),
+        ("dp8", (), 8, 288, ()),
+        ("ep8", (), 8, None, ()),
+    ],
+)
+def test_a_kernel_reads_what_its_rank_holds(name, mhc, ranks, experts, engram):
+    """The experts' 2304 columns over eight ranks, without those that pad each share's
+    tile; the shared expert's alike, on the rows of every data-parallel rank."""
+    held = [m for m in _walks(name)[0] if m.layer == 1]
+    own = {m.name.removeprefix("layers.1."): m for m in held}
+    moe, shared = own["ffn.experts"], "ffn.shared_experts"
+    assert [m.mono_dims for m in held if m.kind == "mhc"] == [mhc] * 2
+    assert own[f"{shared}.gate_up_proj"].mono_dims == (576, 5120, ranks)
+    assert own[f"{shared}.w2"].mono_dims == (5120, 288, ranks)
+    assert own["engram.wkv"].mono_dims == engram
+    share = moe.mono_dims and (moe.mono_dims[3], moe.mono_dims[8] / moe.dims[8])
+    assert share == (experts and (experts, experts / moe.dims[3]) or ())
+
+
+def _seconds(walked, step) -> dict:
+    cost = StepRooflineBackend(_machine(), walked).price(step)
+    return {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+
+
+def test_a_step_mono_does_not_serve_prices_its_modules_alone():
+    served, off, unread = _walks("fp4")
+    assert off == [dataclasses.replace(m, **NATIVE) for m in served]
+    prefill, decode = (512, 1024, False), (1, 1024, True)
+    uneven = _step(decode, (3, 1024, True))
+    peer = dataclasses.replace(_decode(1), group_prefills=True)
+    for step in _decode(49), _step(prefill), _step(prefill, decode), peer:
+        assert _seconds(served, step) == _seconds(off, step)
+    cost = StepRooflineBackend(_machine(), served)  # one backend, both steps
+    alone, fused = (cost.price(s).terms for s in (peer, _decode(1)))
+    assert not any(".mono_" in t.name for t in alone)
+    assert any(".mono_" in t.name for t in fused)
+    for step in _decode(1), uneven:  # any split it serves
+        assert "roofline.mono_layer" in _seconds(served, step)
+        assert _seconds(unread, step) == _seconds(off, step)
+    for step, said in (_decode(48), True), (uneven, True), (_decode(49), False):
+        terms = StepRooflineBackend(_machine(), unread).price(step).terms
+        assert said == all("do not import" in t.provenance.detail for t in terms)
+
+    served, off, _ = _walks("dp8")
+    assert _seconds(served, _decode(13, 104)) == _seconds(off, _decode(13, 104))
+    with pytest.raises(CostRefused, match="8 data-parallel ranks, and no moe_rows"):
+        _seconds(served, _decode(1))
