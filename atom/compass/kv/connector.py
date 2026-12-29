@@ -454,6 +454,8 @@ def add_store_windows(items) -> None:
         nic = getattr(stage, "_nic", None)
         if nic is not None:
             for kind, start, end in items:
+                if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projected stop reads the fluid
+                    stage._stop_new = -math.inf
                 if nic.played is not None:  # `send_card`: a piece of a copy, played back in full
                     span = nic.played.place(kind, start, end, nic.tl)
                     if span is not None:
@@ -536,6 +538,11 @@ def ps_law_check(law, serve, producer: bool):
 #: COMBO2's stages, taking and deciding only where their own loop stops, sent
 #: it 51 ms late at p90.
 NOTICE_AT_DONE = "COMPASS_KV_NOTICE_AT_DONE"
+
+#: ``COMPASS_KV_STOP_CHECK=1`` (a check, off by default; under `NOTICE_AT_DONE` on the `CALL_NIC_PS` fluid): a stop the
+#: stage keeps across a change of its state (`transfer.Projection.holds`) is projected again all the same, as every change
+#: of state was before #5841, and must be the one kept; the run stops with an error where it is not.
+STOP_CHECK = "COMPASS_KV_STOP_CHECK"
 
 
 def notice_at_done_on() -> bool:
@@ -694,6 +701,7 @@ def run_launch(rt, reply) -> None:
         launches = stage._nic.launches
         launches.append([start, math.inf])
         del launches[:-8]
+        _stop_reread(stage)
     if rt.now < start:
         rt.advance_to(start)
     while rt.now < math.inf:
@@ -712,6 +720,7 @@ def run_launch(rt, reply) -> None:
             end, _ = law.hc.run(t, left, stage.contention_at, cuts, starts, law.tau_s, z=z)
             launches[-1][1] = end
         stage._serial_tl.launching(end)
+        _stop_reread(stage)
         to = end if stage._rest is None else _no_later(t, left, end)
         rt.advance_to(min(to, rt._next_stop(), rt.now + rt.stop_every))
         if rt.now < math.inf:
@@ -721,6 +730,7 @@ def run_launch(rt, reply) -> None:
         return  # the run ended in it
     if launches is not None:
         launches[-1][1] = t
+        _stop_reread(stage)
         # The log's check: the launch once more from its start, on the writes as they are decided now.
         again = law.hc.run(start, reply.launch_run[1], stage.contention_at, stage.contention_cuts(start), seen, law.tau_s, z=z)[0]
         cuts, m, r = sorted({start, t, *(x for x in stage.contention_cuts(start) if start < x < t)}), 0.0, 0.0
@@ -740,6 +750,15 @@ def run_launch(rt, reply) -> None:
         raise RuntimeError(f"COMPASS_HOST_REST: the clock ran {rt.now - t0 - fix['predicted_s']} s past the frame's exit")
     reply.predicted_s = max(0.0, t0 + fix["predicted_s"] - rt.now)
     stage._serial_tl.amend(*window_of(reply))
+    _stop_reread(stage)
+
+
+def _stop_reread(stage) -> None:
+    """`NOTICE_AT_DONE`: something the stage's projected stop reads changed that `transfer.Projection.holds` does not
+    follow (`contention`'s launches, the stage timeline's kernel-launch end or amended window): its next change of state
+    projects again, as every change of state did before #5841."""
+    if getattr(stage, "_notice", False):
+        stage._stop_new = -math.inf
 
 
 #: `host_rest`: the shortest step the clock takes while the main thread works, and so the latest a forward leaves past its price.
@@ -1359,9 +1378,11 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 if self._serial is not None:
                     _hook_price()
                 if notice_at_done_check(self._serial is not None, self._call_law, self._serve, True):
-                    # COMPASS_KV_NOTICE_AT_DONE: the cached next stop and the state it was projected from; stops and
-                    # arrivals handled.
+                    # COMPASS_KV_NOTICE_AT_DONE: the cached next stop, the state it was projected from, what the
+                    # projection read and the earliest input since that could change it; stops and arrivals handled.
                     self._notice, self._stop_at, self._stop_of, self._stops = True, None, None, [0, 0]
+                    self._stop_proj, self._stop_new = None, math.inf
+                    self._stop_check = os.environ.get(STOP_CHECK, "0") not in ("", "0")
                     _hook_stops(self)
                     logger.info("compass: KV notice at done, stage %d: on", self._stage)
 
@@ -2080,6 +2101,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """`SERIAL_SLOTS`: a forward joins the stage's complete-view timeline."""
         self._serial_tl.add(*window)
         self._serial_l0 = window[0]
+        if getattr(self, "_notice", False):  # the earliest launch since the stop was projected (`Projection.holds`)
+            self._stop_new = min(self._stop_new, window[0])
 
     def serial_priced(self, reply) -> None:
         """`SERIAL_SLOTS`: this stage's forward is priced: it joins the stage's
@@ -2126,18 +2149,44 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         """`NOTICE_AT_DONE` (`LPRuntime.stop_fn`): the earliest end past now of
         a transfer this stage has started, were nothing new to come, or with
         write requests waiting for the send pool, of a write (`transfer.
-        first_done`); ``inf`` with none. Projected again only once a decision,
-        a take or a price changed the stage's state, or the clock passed it."""
+        first_done`); ``inf`` with none. Projected again only once the clock
+        passed it, or a decision, a take or a price changed the stage's state
+        and a projection could then give another (`transfer.Projection.holds`:
+        on the fluid, the stage's own decisions since leave it as it was).
+        With `STOP_CHECK`, a kept stop is projected again all the same and
+        must be the one kept."""
         now, state = self._rt.now, SimulatedKVConnectorScheduler._state(self)
-        if self._stop_at is None or self._stop_at <= now or state != self._stop_of:
+        proj = getattr(self, "_stop_proj", None)
+        changed = state != self._stop_of
+        if (
+            self._stop_at is None
+            or self._stop_at <= now
+            or changed
+            and not (proj is not None and proj.holds(now, self._stop_new, bool(self._pool_waiting)))
+        ):
             jobs = [job for job, *_ in self._jobs if job.done is None]
+            seen: list = []
             self._stop_at = (
+                first_done(jobs, now, self._call_law, self._call_gap, self._call_nic, self._wire, self._wspans,
+                           self._pool_cap, writes=bool(self._pool_waiting), ps=getattr(self, "_nic", None), seen=seen)
+                if jobs
+                else math.inf
+            )
+            self._stop_proj, self._stop_new = (seen[0] if seen else None), math.inf
+        elif changed and getattr(self, "_stop_check", False):
+            jobs = [job for job, *_ in self._jobs if job.done is None]
+            again = (
                 first_done(jobs, now, self._call_law, self._call_gap, self._call_nic, self._wire, self._wspans,
                            self._pool_cap, writes=bool(self._pool_waiting), ps=getattr(self, "_nic", None))
                 if jobs
                 else math.inf
             )
-            self._stop_of = state
+            if again != self._stop_at:
+                raise RuntimeError(
+                    f"{STOP_CHECK}: stage {self._stage} kept the stop {self._stop_at!r} at {now!r}, projected again "
+                    f"{again!r} ({proj!r}, earliest new input {self._stop_new!r})"
+                )
+        self._stop_of = state
         if self._tasks is not None:  # COMPASS_KV_WRITE_TASKS: and the next request its listener takes
             return min(self._stop_at, next((w[2] for w in self._pool_waiting if w[2] > now), math.inf))
         return self._stop_at
@@ -2407,6 +2456,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             if getattr(self, "_heads", None) is not None:  # COMPASS_HOST_LAUNCH_HEADS: a transfer's head
                 self._heads.start(t)
             self._jobs.append((job, pair, transfer_id, blocks))
+            if getattr(self, "_notice", False):  # a projected stop never saw it
+                self._stop_new = -math.inf
             logger.info(
                 "compass: KV send pool, stage %d: transfer %s arrived at %r, "
                 "started at %r simulated s, %d of %d tasks",
@@ -2578,4 +2629,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._wire.forget_before(floor)
             self._wspans.forget_before(floor)
             if getattr(self, "_nic", None) is not None:
+                if floor > self._nic.tl and getattr(self, "_notice", False):  # the fluid runs on from tl, through this
+                    self._stop_new = -math.inf
                 self._nic.forget_before(floor)
