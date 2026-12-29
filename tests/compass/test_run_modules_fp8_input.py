@@ -24,7 +24,8 @@ HERE = pathlib.Path(__file__).parent
 #: What each launch writes in each layer, a drafter's as `d0`: a norm's by the norm's
 #: name and the formats, a linear's own by the linear's name, and where it runs on some
 #: of `STEPS` alone, those: decodes of so many rows, in a graph of as many at `g`, and
-#: prefills, one dense (`p`) and two sparse, by the transport they take under DCP.
+#: prefills: dense ones of so many tokens at `p`, and two sparse ones, by the transport
+#: they take under DCP.
 BUILD = """
 import dataclasses, sys
 from compass.cost.shape import BatchView, RequestShape as R
@@ -33,8 +34,8 @@ from compass.engines.atom.run.modules import _build, drafter, walk
 args = ["--kv_cache_dtype", "fp8", *sys.argv[3:]]
 STEPS = {str(n): ([R(1, 1024, True)] * n,) for n in (2, 3, 7, 8, 128, 129, 1024, 1025)}
 STEPS |= {f"g{n}": (*STEPS[str(n)], n) for n in (128, 129)}
-PREFILLS = {"p": 1024, "kv": 4096, "q": 300000}
-STEPS |= {at: ([R(1024, n, False)],) for at, n in PREFILLS.items()}
+STEPS |= {f"p{n}": ([R(n, n, False)],) for n in (2, 100, 1024, 1025)}
+STEPS |= {at: ([R(1024, n, False)],) for at, n in (("kv", 4096), ("q", 300000))}
 def runs(m, rows, *graph):
     step, n = BatchView(tuple(rows), *graph), sum(r.query_tokens for r in rows)
     whole, bare = (_work(x, step, n, n) for x in (m, dataclasses.replace(m, quantized=())))
@@ -64,6 +65,7 @@ REDUCED = "ATOM_ENABLE_ALLREDUCE_RMSNORM_FUSION"
 # Both off by default.
 GEMMA = "ATOM_FUSED_NORM_PER_TOKEN_QUANT"
 GATED = "ATOM_ENABLE_QK_NORM_ROPE_CACHE_QUANT_FUSION"
+DENSE = "p2,p100,p1024,p1025"
 FULL = {"layer_types": ["full_attention"] * 2}
 
 FOUR = "qkv_proj o_proj gate_up_proj down_proj"
@@ -159,7 +161,7 @@ FP4_KV = "--kv_cache_dtype", "nvfp4", "--block-size", "128"
 
 def test_minimax_m31s_sparse_decode_quantizes_its_output_from_8_to_128_rows(tmp_path):
     found = _launches(M31, tmp_path, {}, "4", *FP4_KV)
-    own = "qkv_proj o_proj:2,3,7,129,1024,1025,g129,p,kv,q gate_up_proj"
+    own = f"qkv_proj o_proj:2,3,7,129,1024,1025,g129,{DENSE},kv,q gate_up_proj"
     assert found == dict.fromkeys("01", own)
 
 
@@ -181,7 +183,9 @@ def test_minimax_m3s_fused_layers_quantize_at_tp1_on_a_producer(tmp_path):
 
 # Up to the mailbox's 128 rows a graph's merge leaves it to the linear, as a prefill
 # with none does. MI308X has no mailbox, and merges a prefill's partials in fp32.
-@pytest.mark.parametrize("arch, own", [("gfx950", "g128,p,kv"), ("gfx942", "p,kv,q")])
+@pytest.mark.parametrize(
+    "arch, own", [("gfx950", f"g128,{DENSE},kv"), ("gfx942", f"{DENSE},kv,q")]
+)
 def test_the_merge_of_a_context_parallel_mla_quantizes_its_output(arch, own, tmp_path):
     held = {**GLM53, "num_hidden_layers": 2, "quantization_config": TOKEN}
     run = "4", "--block-size", "16", "--decode-context-parallel-size", "4"
@@ -216,9 +220,9 @@ def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
     run = "1", "--method", "mtp", "--num-speculative-tokens", "1"
     found = _launches(held, tmp_path, {}, *run)
     assert {at: found[at] for at in ("0", "3", "d0")} == {
-        # Its kernel takes 3 to 1024 rows.
-        "0": "in_proj_qkvz:2,1025 norm:fp8",
-        "3": "qkv_proj:2,1025 o_proj index_qk_proj",
+        # Its kernel takes 3 to 1024 rows, a prefill's too.
+        "0": "in_proj_qkvz:2,1025,p2,p1025 norm:fp8",
+        "3": "qkv_proj:2,1025,p2,p1025 o_proj index_qk_proj",
         "d0": "qkv_proj o_proj index_qk_proj gate_up_proj down_proj",
     }
 
