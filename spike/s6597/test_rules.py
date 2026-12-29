@@ -323,6 +323,24 @@ with tempfile.TemporaryDirectory() as t:
     one = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), "--sha", SNAP, str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=True).stdout
     row = next(ln for ln in one.splitlines() if ln.startswith("| c128 "))
     check("| 20.0 |" in row and "snapshot" in row, "--sha picks the snapshot's c128 (20.0 min), not the other tree's nor the .old result")
+    # a speed-up run not shown identical to the snapshot (retime_cmp's RES/retime_cmp_<sfx>.json) is flagged and warned
+    SPD = "7ac2c640b236bd03a0ce310c59c61f51f4c5c674"
+    sp = Path(t) / "sp"
+    run(sp, "HP_c128_spd1", "c128", 1200.0, 1100.0, sha=SPD)
+    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    check("WARNING: speed-up runs not shown identical" in tb and "c128 none" in tb
+          and "not shown identical to the snapshot (retime_cmp: none)" in next(ln for ln in tb.splitlines() if ln.startswith("| c128 ")),
+          "a speed-up run without retime_cmp's verdict: flagged and warned")
+    st = json.loads((sp / "HP_c128_spd1" / "post.json").read_text()).get("hashes", {}).get("step_table", [None])[0]
+    (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "UNSETTLED"}, "step_tables": {"c128": st}}))
+    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    check("c128 UNSETTLED" in tb, "an UNSETTLED one: warned")
+    (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "SAME"}, "step_tables": {"c128": "other"}}))
+    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    check("judged on another run" in tb, "SAME for another run of the point (a rerun since): warned")
+    (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "SAME"}, "step_tables": {"c128": st}}))
+    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(sp)], capture_output=True, text=True, check=True).stdout
+    check("WARNING" not in tb and "snapshot+speed-ups" in tb, "a SAME one: no warning, labelled snapshot+speed-ups")
     # a traced run that is not causal supplies no shares
     bad = Path(t) / "bad"
     run(bad, "HP_c160_time", "c160", 1800.0, 1500.0)

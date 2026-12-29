@@ -125,8 +125,8 @@ fi
 log "per point against the old snapshot:"
 timeout 300 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX 2>&1 | while read -r l; do log "$l"; done
 # an UNSETTLED point (the step tables' hashes differ, the rest equal) is settled from gpu-44's run files once its
-# timing has ended, by hand under a lease there (retime_cmp refuses while a lane or driver is up)
-log "UNSETTLED points, after gpu-44's timing, under a lease there: $O 44 bash -c 'cd /tmp && timeout 3000 nice -n 10 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX --rows /media/NVME/var/tmp/xingjche_qle/spk/4921/runs_6597'"
+# timing has ended, #6596's too, by settle44.sh (a lease of its own; retime_cmp refuses while either times)
+log "UNSETTLED points: once gpu-44's timing is over (#6596's too), VER=$VER VER_MD5=$VER_MD5 bash $SDIR/settle44.sh $SFX"
 [ $rc != 9 ] || die "containers or lease $L left behind, see timed.log: by hand"
 exit 0
 }

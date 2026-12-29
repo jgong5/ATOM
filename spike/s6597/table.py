@@ -52,7 +52,8 @@ def real_of(rows):
     return wall, win, ",".join(r[0] for r in rows)
 
 
-TAG = re.compile(r"^HP_c\d{3}_(time|warm|trac|smk0|smkT)$")
+# the re-time's tags too: HP_cNNN_spd1 (the speed-up head), spdw / spdx / spdy (its reverts), HP_cNNN_trc1 its traces
+TAG = re.compile(r"^HP_c\d{3}_(time|warm|trac|smk0|smkT|spd[1wxy]|trc1)$")
 SHA = None  # --sha: the tree whose runs are read; every other tree's are left out
 PKG = None  # --package: the package (manifest sha256) whose runs are read
 
@@ -131,8 +132,29 @@ def cell(v, fmt="{}"):
     return "-" if v is None else fmt.format(v)
 
 
+def identical(dirs, r, point):
+    """A speed-up tree's run (rules.SPEEDUP_SHAS): its point's state in RES/retime_cmp_*.json of its sha (node/
+    retime_cmp.py's), "none" without one; None for any other tree's run."""
+    if not r or r.get("sha") not in rules.SPEEDUP_SHAS:
+        return None
+    for d in dirs:
+        for f in sorted(Path(d).glob("retime_cmp_*.json")):
+            try:
+                j = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if j.get("sha") == r["sha"]:
+                st = (r.get("hashes") or {}).get("step_table") or [None]
+                seg = "c120" if r.get("segment_of") else point  # c160 is judged with c120's server run
+                if point != "c160" and (j.get("step_tables") or {}).get(seg) != st[0]:
+                    return "judged on another run of the point"
+                return j.get("points", {}).get(point, "none")
+    return "none"
+
+
 def table(dirs):
     out = rows(dirs)
+    unsettled = []
     labels = sorted({x["run"]["label"] for x in out if x["run"]})
     print(
         f"Trees: {', '.join(labels) or 'no counted run'}"
@@ -160,6 +182,10 @@ def table(dirs):
             flags.append(f"no counted run ({len(x['tried'])} tried)")
         elif r.get("segment_of"):
             flags.append(f"the first segment of {r['segment_of']}'s server")
+        same = identical(dirs, r, x["point"])
+        if same not in (None, "SAME"):
+            flags.append(f"not shown identical to the snapshot (retime_cmp: {same})")
+            unsettled.append(f"{x['point']} {same}")
         sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
         print(
             f"| {x['point']} | {r['label'] if r else '-'} | {f'{real[1]} ({real[0]})' if real else '-'} "
@@ -186,6 +212,9 @@ def table(dirs):
             )
     below = [x["point"] for x in out if x["below"]]
     print(f"\nbelow 1: {' '.join(below) or 'none'}")
+    if unsettled:
+        print(f"WARNING: speed-up runs not shown identical to the old snapshot (node/retime_cmp.py --rows, settle44.sh): "
+              f"{', '.join(unsettled)}; not to be published until each is SAME")
     return out
 
 

@@ -9,7 +9,10 @@ that differs is VOID for the table: rerun it on another tree (the 44 starter's T
 (on gpu-44, where the runs' directories are) each differing kind's first differing row is named, and a step table
 that differs only in its first line's law-store tree name (/tmp/xingjche_spk/4921/in_<tree>/hppkg/law_store, the
 staged tree's name, not a result) counts as the same; without it such a point is UNSETTLED. Stdlib only;
-reads RES/<tag>/post.v8.json before post.json (rejudge.sh's). Prints one line a point, then a summary line."""
+reads RES/<tag>/post.v8.json before post.json (rejudge.sh's). Prints one line a point, then a summary line, then
+"SETTLED n/8, UNSETTLED m, VOID k, PENDING p"; with --rows it writes the eight points' states (and each judged run's
+step-table hash) to RES/retime_cmp_<SUFFIX>.json, which table.py reads: a speed-up run not SAME there is flagged. --rows refuses while a #6597 lane or driver, or any
+xingjche_6596_* container, is on the node, or podman does not answer (settle44.sh runs it after the timing)."""
 
 import json
 import os
@@ -48,18 +51,21 @@ def main():
         runs = a[i + 1]
         del a[i : i + 2]
     res, sfx = a[0], a[1]
-    if runs:  # reading the runs' step tables on gpu-44 waits for its timing to end (ctrix, 12-30 00:52)
+    if runs:  # reading the runs' step tables on gpu-44 waits for its timing to end, #6597's and #6596's (ctrix, 12-30)
         busy = []
-        for cmd in (["podman", "ps", "--format", "{{.Names}}"], ["pgrep", "-u", str(os.getuid()), "-f", "[n]ode/(drive|lane).sh"]):
+        for cmd in (["podman", "ps", "-a", "--format", "{{.Names}}"], ["pgrep", "-u", str(os.getuid()), "-f", "[n]ode/(drive|lane).sh"]):
             try:
-                out = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False).stdout
+                r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
             except (OSError, subprocess.TimeoutExpired) as e:
                 sys.exit(f"REFUSED: {cmd[0]} did not answer ({e.__class__.__name__}): is timing running?")
-            busy += [x for x in out.split() if cmd[0] == "pgrep" or re.match(r"xingjche_6597_[AB]$", x)]
+            if cmd[0] == "podman" and r.returncode != 0:
+                sys.exit(f"REFUSED: podman ps failed (rc {r.returncode}: {r.stderr.strip()[:200]}): is timing running?")
+            busy += [x for x in r.stdout.split() if cmd[0] == "pgrep" or re.match(r"xingjche_6597_[AB]$|xingjche_6596_", x)]
         if busy:
             sys.exit(f"REFUSED: --rows reads the runs' files, and this node is timing ({' '.join(busy)}): run it after the timing ends")
     print(f"FIELDS {FIELDS}")
-    same, void, pending = [], [], []
+    same, void, pending, unsettled = [], [], [], []
+    seen = {}  # point: the new run's raw step-table sha256, so table.py can tell a later rerun from the run judged
     for p in POINTS:
         nt = f"HP_c{int(p[1:]):03d}_{sfx}"
         o, n = old_timed(res, p), post(res, nt)  # the old snapshot's counted run, found by its sha, not its tag
@@ -82,11 +88,12 @@ def main():
             void.append(p)
             continue
         ho, hn = o.get("hashes") or {}, n.get("hashes") or {}
+        seen[p] = (hn.get("step_table") or [None])[0]
         state = "counted" if n["verdict"]["counted"] else ("void" if n["verdict"]["void"] else "not counted")
         if [k for k in KINDS if ho.get(k) != hn.get(k)] == ["step_table"] and not runs:
             # the step table's first line names the tree's law store (ident_cmp.LAW_STORE): only the run files tell
             print(f"POINT {names} UNSETTLED: the step tables' hashes differ, the rest equal; run on gpu-44 with --rows")
-            pending.append(p)
+            unsettled.append(p)
             continue
         n0 = len(NOTES)
         d = compare(runs, {**o, "tag": o["tag"]}, {**n, "tag": nt})
@@ -97,8 +104,20 @@ def main():
             note = f" ({NOTES[-1].split(': ', 1)[1]})" if len(NOTES) > n0 else ""
             print(f"POINT {names} SAME as {ot} (the new run {state}){note}")
             same.append(p)
-    print(f"SUMMARY {sfx}: same {' '.join(same) or '-'}; void {' '.join(void) or '-'}; pending {' '.join(pending) or '-'}"
-          f"{'; rerun: TIMED_POINTS=' + repr(' '.join(void)) if void else ''}")
+    print(f"SUMMARY {sfx}: same {' '.join(same) or '-'}; void {' '.join(void) or '-'}; unsettled {' '.join(unsettled) or '-'}; "
+          f"pending {' '.join(pending) or '-'}{'; rerun: TIMED_POINTS=' + repr(' '.join(void)) if void else ''}")
+    # the eight points (c160 shares c120's run), for table.py: RES/retime_cmp_<sfx>.json
+    state = {p: k for k, ps in (("SAME", same), ("VOID", void), ("UNSETTLED", unsettled), ("PENDING", pending)) for p in ps}
+    state["c160"] = state.get("c120", "PENDING")
+    n8 = {k: sum(v == k for v in state.values()) for k in ("SAME", "VOID", "UNSETTLED", "PENDING")}
+    out = Path(res) / f"retime_cmp_{sfx}.json"
+    if runs:  # only a --rows pass settles: the login node's leaves the file as it was
+        tmp = out.with_suffix(".json.part")
+        tmp.write_text(json.dumps({"sfx": sfx, "sha": SHAS.get(sfx), "points": state, "step_tables": seen}, sort_keys=True) + "\n")
+        os.replace(tmp, out)
+    print(f"SETTLED {n8['SAME']}/8 (identical to the old snapshot), UNSETTLED {n8['UNSETTLED']}, VOID {n8['VOID']}, "
+          f"PENDING {n8['PENDING']}{'' if n8['SAME'] == 8 else ': not to be published until SETTLED 8/8'}"
+          f"{f' (written to {out})' if runs else ' (no --rows: nothing written)'}")
 
 
 if __name__ == "__main__":
