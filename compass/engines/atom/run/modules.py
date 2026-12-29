@@ -19,7 +19,7 @@ module's own per-rank parameter shapes and attributes:
   that shards its vocabulary on a decode (`_dp_head`) carries that group's
   width and the logits a row its exchange holds.
 - `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`, `LayerNorm`: one pass over the
-  weight's width; an `RMSNorm` built with `fused_allreduce` joins its all-reduce
+  weight's width; one built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
   sub-layer before them in: a decoder layer's two, but the first layer's
   input norm, and the model's final norm.
@@ -1570,8 +1570,8 @@ def _classify(module, name, parent):
         mixed = (getattr(parent, "attn_norm", None), getattr(parent, "ffn_norm", None))
         if _is(parent, V4 + "Block") and any(module is n for n in mixed):
             return NOTHING  # it runs in its block's mixes
-        tp = module.tp_size if getattr(module, "fused_allreduce", False) else 1
-        tp = _tp_width() if _m3_reduces(module, name, parent) else tp
+        fused = getattr(module, "fused_allreduce", False)
+        tp = _tp_width() if fused or _m3_reduces(module, name, parent) else 1
         logits = _is(parent, *NORMED_IN_LOGITS) and module is parent.norm
         dims = (weight.shape[0],)
         write = 0

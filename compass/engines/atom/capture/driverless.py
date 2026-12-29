@@ -629,6 +629,7 @@ def group(tp: int, dp: int, pp: int = 1, stage: int = 0, pcp: int = 1) -> dict:
     coordinator = parallel_state.GroupCoordinator
     per_group = coordinator.fused_allreduce_rmsnorm_quant_per_group
 
+    @functools.wraps(per_group)  # ATOM reads `gemma_norm` off its signature
     def fused_allreduce_rmsnorm_quant_per_group(self, *args, **kwargs):
         # aiter asks for a communicator before it dispatches its registered op,
         # whose fake answers; the op itself never reaches this stand-in.
