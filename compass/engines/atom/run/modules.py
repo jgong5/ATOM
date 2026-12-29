@@ -1126,7 +1126,9 @@ def walked(atom_args, arch: str, stage: int = 0) -> list:
     arguments `atom_args` build, `arch` declared, and off its block drafter
     (`drafter`), as a simulated run walks them; above one pipeline
     stage, stage `stage`'s, built at its own stage rank (`_build`). It declares
-    a device process-wide, so it runs in a process of its own."""
+    a device process-wide, so it runs in a process of its own. No KV pool is known
+    here, so a kernel ATOM refuses for the pool's size (`mono_plan.under_pool`) stays.
+    """
     from compass.engines.atom.drive import runfile
 
     engine, kept = runfile._engine_args(atom_args), runfile.engine_only(atom_args)

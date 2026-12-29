@@ -401,6 +401,7 @@ class Module:
     request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
     kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
+    `apart` what ATOM launches before that kernel in place of its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, and `steps`
@@ -457,6 +458,7 @@ class Module:
     steps: tuple[tuple[int, int], ...] = ()
     parts: tuple[Module, ...] = ()
     again: tuple[int, ...] = ()
+    apart: tuple[Module, ...] = ()
     mono_dims: tuple[int, ...] = ()
     mono_fp8: int = 0
     live: bool = False
@@ -467,6 +469,11 @@ class Module:
     quantized: tuple[float, ...] = ()
     saves: float = 0
     eager: bool = False
+
+
+#: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
+UNPLACED = {"mono": (), "steps": (), "again": (), "apart": ()}
+UNPLACED |= {"mono_dims": (), "mono_fp8": 0, "live": False}
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
