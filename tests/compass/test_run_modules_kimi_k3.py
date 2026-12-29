@@ -17,6 +17,7 @@ import pathlib
 import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v4 import _module
+from test_backend_step_roofline_v4 import machine as bound_by_memory
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, allreduce, gemm
@@ -120,6 +121,26 @@ def test_a_decode_step_prices_the_kda_recurrence_by_hand():
     assert moved == 101_654_064
     assert by_name["roofline.kda"] == pytest.approx(_module(recurrence, machine))
     assert {"roofline.conv", "roofline.gated_norm", "roofline.act"} <= set(by_name)
+
+
+def test_a_replaying_decode_moves_the_records_it_holds_and_the_states_it_stores(
+    monkeypatch,
+):
+    monkeypatch.setenv("ATOM_ENABLE_REPLAYSSM", "1")
+    (kda,) = [m for m in _k3.__wrapped__() if m.kind == "kda"]
+    spec, rows = bound_by_memory(1e18), (RequestShape(4, 4096, True),) * 64
+    # The tokens' q, k, gate, v, beta and o, the gate's weights and each row's
+    # state read; each token's record, k and u in bf16 and g in fp32, written.
+    state, record = 12 * 128 * 128 * 4, 12 * 128 * (2 * 2 + 4)
+    moved = 256 * 12 * (5 * 128 + 1) * 2 + 12 * 129 * 4 + 64 * state + 256 * record
+    for totals, more in (
+        (None, 0),
+        ((64 * 8, 0), 512 * record),
+        ((64 * 12, 64), 768 * record + 64 * state),
+    ):
+        step = BatchView(rows, graph_rows=64, replayssm=totals)
+        (term,) = StepRooflineBackend(spec, [kda]).price(step).terms
+        assert term.seconds == pytest.approx(_module(Work({}, moved + more), spec))
 
 
 #: The linears whose partial sums the layers reduce, by layer and name.

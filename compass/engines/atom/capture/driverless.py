@@ -143,6 +143,14 @@ def _props(arch, read=None):
     )
 
 
+def properties(arch: str) -> dict:
+    """Each property a capture declares for `arch`, by name: what `torch.cuda`
+    answers and the stepping; none for an arch no datasheet declares."""
+    if arch not in _declared():
+        return {}
+    return vars(_props(arch)) | {"revision": declared(arch).get("device.revision", 0)}
+
+
 def on_wait(waiter, waited, at=None):
     """Told of each wait one stream makes on another, on its event recorded at
     tick `at` (`ticks`), or on all its work so far; the recorder replaces it."""
@@ -305,10 +313,11 @@ def install(tmpdir: str, arch: str, read: dict | None = None) -> dict:
         "ROCR_VISIBLE_DEVICES": "",
     }
     os.environ.update(flags)
-    revision = read["revision"] if read else declared(arch).get("device.revision", 0)
+    device = read or properties(arch)
+    revision = device["revision"]
     _declare_arch(tmpdir, arch, props.multi_processor_count, revision, props.warp_size)
     return {"cuda": sorted(cuda), "arch": arch, "flags": flags} | (
-        {"card": read} if read else {}
+        {"card" if read else "device": device}
     )
 
 
