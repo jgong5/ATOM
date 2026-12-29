@@ -386,7 +386,6 @@ class StepRooflineBackend(CostBackend):
             for m in classified
             if m.draft or m.passes
         )
-        #: And where it serves a block drafter's pass, the drafter's modules.
         blocks = [m for m in classified if m.draft]
         self.blocks = [(m, dataclasses.replace(m, **plain)) for m in blocks]
         self.blocks = self.blocks if any(m.mono for m in blocks) else []
@@ -668,8 +667,7 @@ class StepRooflineBackend(CostBackend):
         return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
 
     def _draft_bs(self, view: BatchView) -> int:
-        """The requests ATOM runs a block drafter's pass at: its own padded batch,
-        the target's replay aside."""
+        """The requests of a block drafter's pass, its own pad rows too."""
         bs = view.graph_rows or view.draft_group_bs or view.target_bs
         return (self.padded and bs) or len(view.requests)
 

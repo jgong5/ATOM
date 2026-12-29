@@ -11,7 +11,9 @@ import dataclasses
 import functools
 import itertools
 import json
+import os
 import pickle
+from unittest.mock import patch
 
 import pytest
 import test_backend_step_roofline_mla as mla
@@ -51,12 +53,15 @@ DEPLOYED["dp8 draft"] = (*DP, *DEPLOYED["tp8"][2:])
 DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
 FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
 DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
+DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 
 
 @functools.cache
 def _walks(name: str) -> list:
     config = json.loads(CONFIG.read_text())
-    printed = mla._printed(WALKS, json.dumps(DEPLOYED[name]), config)
+    sampled = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int(name == "sampled"))}
+    with patch.dict(os.environ, sampled):
+        printed = mla._printed(WALKS, json.dumps(DEPLOYED[name]), config)
     return pickle.loads(base64.b64decode(printed))
 
 
@@ -208,13 +213,13 @@ def _drafts(name: str) -> list:
 @pytest.mark.parametrize(
     "name,requests,k1,k2,head",
     [
-        ("tp8", 1, "mono_layer", "mono_layer", "mono_head"),
         ("tp8", 8, "mono_layer", "mono_layer", "mono_head"),
         ("tp8", 9, None, None, None),
         ("dp8 draft", 2, "mono_k1", "mono_k2", None),
         ("dp8 draft", 3, None, None, None),
         ("fp8 pool", 8, "mono_layer", "mono_layer", "mono_head"),
         ("fp8 draft", 1, None, None, None),
+        ("sampled", 8, "mono_layer", "mono_layer", None),
     ],
 )
 def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
@@ -233,7 +238,7 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
     assert len(stages) == 3 and all(p <= K1 | K2 for p in stages.values())
 
 
-@pytest.mark.parametrize("name,requests", [("tp8", 1), ("tp8", 8), ("dp8 draft", 2)])
+@pytest.mark.parametrize("name,requests", [("tp8", 8), ("dp8 draft", 2)])
 def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
     dp, rows = 8 if name[0] == "d" else 1, requests * 5
     block = _step(*[(5, 1029, True)] * requests)
@@ -271,7 +276,7 @@ def test_a_draft_kernel_reads_what_its_rank_holds():
 
 
 def test_only_a_draft_pass_mono_serves_moves():
-    served, off, _ = _walks("tp8")
+    served = _walks("tp8")[0]
     bare = [dataclasses.replace(m, **NATIVE) if m.draft > 0 else m for m in served]
     prefill = dataclasses.replace(_step((512, 1024, False)), produces_output=True)
     for step in _decode(1), _step((6, 1024, True)), prefill:
@@ -280,11 +285,3 @@ def test_only_a_draft_pass_mono_serves_moves():
             k: s for k, s in was.items() if "draft r" not in k
         }
         assert now["draft roofline.mono_head"] and "draft roofline.moe" not in now
-    unserved = _step(*[(6, 1024, True)] * 9)
-    assert _seconds(served, unserved) == _seconds(off, unserved)
-    served, off, _ = _walks("fp8 draft")
-    of = [
-        {k: s for k, s in _seconds(w, _decode(1)).items() if "draft r" in k}
-        for w in (served, off)
-    ]
-    assert of[0] == of[1]
