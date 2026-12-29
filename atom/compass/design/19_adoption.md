@@ -521,8 +521,8 @@ The values are the requirement's rules on the prototype's inputs for this pair: 
 ([the computation, every deployment to 28 GPUs](https://github.com/jgong5/ATOM/issues/4882#issuecomment-7723183271)). The prototype's own
 admission values, at the 5.8 GB/s m31_V41_c256 measured, are 1.41, 1.22 and 0.41:
 there 4P1D binds on admission and N* is 24 GPUs, 4P2D (*Low confidence*). The Store
-counts at no P count: half its entry's 9.85M usable tokens is far below the working set
-of the 256 sessions it would serve, about 38M tokens. The inputs task prices mu_P and the
+counts at no P count: its entry's 9.85M usable tokens are far below the working set of the
+256 sessions it would serve, about 38M tokens. The inputs task prices mu_P and the
 ITL at the start and states them beside these.
 
 ### 16. The backtest: the estimate against the grid points
@@ -875,8 +875,8 @@ By ratio alone the three at 1.03 would come first and the 8-GPU point fourth.
    size     the tier (size_inputs): ATOM_KV_OFFLOAD=lmcache selects lmcache_offload;
             a rank's pool 224 GiB less the state tier's 128 GiB, over the entry's
             2,138,112 B a chunk: 48,210 chunks x 1024, 49,367,040 tokens;
-            counted where a cache's sessions x mean ISL is at most half of it
-            (24,683,520): at 2P, 64 sessions x 157K, 10.0M; at 1P, 20.1M
+            counted where a cache's sessions x mean ISL fits in it: at 2P, 64
+            sessions x 157K, 10.0M; at 1P, 20.1M
    simulate, results   as scenario 15
    |
    v
@@ -901,9 +901,10 @@ rest of a rank's pool once they reach their cap: in the grid, rank 0's tier held
 chunks beside 4,351 images at K1 c64 and K2 c64, the cap's whole images, aligned, leaving
 room for exactly that many, and at every point from c64 up 47,651 to 74,651 chunks, at
 most 66% of the whole pool's 112,490 (`results/kimi_*/summary.json`, `offload`). At c = 256 each grid cache's working
-set, 39.3M, passes the half, the grid's 2P spreading sessions at random, so the tier
-counts at none of the three c256 points: each missed the SLO (TTFT p90 115 to 156 s), as
-HBM alone calls it.
+set, 39.3M, is 0.80 of the tier, the grid's 2P spreading sessions at random, so the tier
+counts at all three c256 points: their estimated hit is 82 to 88%, where the grid simulated
+84 to 91% and the half share left 4 to 18%. Each is still called unstable, its prefill load
+6 to 10 times its bound, and each missed the SLO (TTFT p90 115 to 156 s).
 
 ### 26. The bounds on the case: MiniMax-M3.1-Flash, 12 GPUs on 2 nodes, c = 64
 
@@ -3057,7 +3058,13 @@ SLO mark.
   | Decode admission, when enabled | lam / y x hold / credits | 0.8 |
 
   A P cache's capacity is its KV tokens plus each tier that counts: a tier counts only where
-  the working set it serves is at most half its capacity. Credits are the
+  the working set it serves fits in it. The requirement's half share dropped the whole Store of
+  a deployment that a real run held stable ([#6383](https://github.com/jgong5/ATOM/issues/6383)),
+  and Kimi-K3's CPU tier at c = 256 (scenario 25). The replay at KV plus the tier prices what
+  leaves a nearly full one: 88.1% hit where the working set is 91% of the Store. An over-full
+  tier is left out as a caution, not on evidence that it serves nothing: MiniMax-M3.1's Stores
+  served at most 4.4% of the prefill tokens, over-full or not, and counting every tier always
+  calls the backtest's points alike. Credits are the
   `max_pending_kv_fraction` of the D KV over ISL plus `num_reserved_decode_tokens`; a
   request holds them for the transfer of the context the D does not hold, plus its prefill
   at mu_P; what the D holds is its hit in the replay at a cache of 0.9 less that fraction of

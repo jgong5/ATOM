@@ -257,9 +257,10 @@ SLO alone marks the rows again in seconds.
 ### Candidates from the bottleneck
 
 A search can miss the best layout: it lacks its memory readings or a law, or the estimate calls
-it unstable when it is not ([#6383](https://github.com/jgong5/ATOM/issues/6383)). So once the
-search's last round has ended, ask what limits two of its simulated points, the recipe's own configuration and the best
-found so far, each under step linear laws at the concurrency asked:
+it unstable when it is not, as it may where the sessions' contexts do not all fit in the Store,
+which it then leaves out. So once the search's last round has ended, ask what limits two of its
+simulated points, the recipe's own configuration and the best found so far, each under step linear
+laws at the concurrency asked:
 
 ```bash
 PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \

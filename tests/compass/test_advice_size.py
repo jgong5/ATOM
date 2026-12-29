@@ -245,13 +245,14 @@ def test_the_rate_is_the_fixed_point_with_itl_linear_between_rows(tmp_path):
     assert decoding == pytest.approx(row.rate * lanes.osl * itl, rel=1e-6)
 
 
-def test_a_tier_counts_where_its_working_set_is_at_most_half_of_it(tmp_path, asked):
+def test_a_tier_counts_where_its_working_set_fits_in_it(tmp_path, asked):
+    # Not only up to half of it (#6383): the replay prices a nearly full tier.
     lanes = _lanes(tmp_path, 4)
     (one,) = replay.caches(lanes, [KV], "cache_aware", 0.3)
     served = one.sessions * one.isl
     for tier, capacities in (
-        (2 * served, [[KV], [KV + 2 * served]]),
-        (1.99 * served, [[KV]]),
+        (served, [[KV], [KV + served]]),
+        (0.99 * served, [[KV]]),
     ):
         asked.clear()
         size.Search(_inputs(lanes, tier=tier)).row(1, 1)
@@ -261,14 +262,15 @@ def test_a_tier_counts_where_its_working_set_is_at_most_half_of_it(tmp_path, ask
 @pytest.mark.parametrize(
     "policy, share, capacities, kept",
     [
-        ("cache_aware", 2, lambda store: [KV + store / 2] * 2, True),
-        ("random", 2, lambda store: [2 * KV + store], True),
-        ("random", 1.98, lambda store: [KV, KV], False),
+        ("cache_aware", 1, lambda store: [KV + store / 2] * 2, True),
+        ("random", 1, lambda store: [2 * KV + store], True),
+        ("random", 0.99, lambda store: [KV, KV], False),
     ],
 )
 def test_a_store_counts_as_an_even_share_or_one_cache_with_the_side_s_kv(
     tmp_path, asked, policy, share, capacities, kept
 ):
+    # A Store too counts up to a full one, not up to half (#6383).
     lanes = _lanes(tmp_path, 4)
     store = share * lanes.concurrency * lanes.isl
     row = size.Search(_inputs(lanes, prefill_policy=policy, store=store)).row(2, 1)
