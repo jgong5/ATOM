@@ -106,6 +106,7 @@ INSIDE = {
 
 #: (N_Q, N_KV) as scheduled; less N_Q, their cached tokens are 8, 4, 4, 0, 3 and 5.
 UNEVEN = [(1, 9), (1, 5), (6, 10), (2, 2), (4, 7), (3, 8)]
+LASTS = [(1, 9, False), (1, 5, False), *UNEVEN[2:]]
 
 
 @pytest.mark.parametrize(
@@ -115,6 +116,8 @@ UNEVEN = [(1, 9), (1, 5), (6, 10), (2, 2), (4, 7), (3, 8)]
         (SCHEDULED, UNEVEN, None, 4, "prefill", (17, 6, 106, 88, 30, 34)),
         # By N_Q: 1, 1, 2, 3, 4, 6, the ones weighing nothing: 9 + 36 over 4 + 16.
         (BY_TOKENS, UNEVEN, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 12, 34)),
+        # The same with two prompts' last tokens for the decode rows.
+        (BY_TOKENS, LASTS, None, 4, "prefill_ones", (17, 6, 90, 78, 18, 12, 34)),
         (BY_TOKENS, UNEVEN[2:], None, 2, "prefill", (15, 4, 90, 78, 18, 30)),
         # Four contexts, 9, 5, 10 and 2, in a graph of six rows: 9 + 10 + 1 a side.
         (SCHEDULED, [9, 5, 10, 2], 6, 4, "eager", (6, 28, 32, 40, 600)),
@@ -126,7 +129,7 @@ def test_a_vectors_columns_are_those_worked_by_hand(order, rows, graph, k, key, 
     operators = Operators(given | {"step_products_s": [*range(100, 700, 100)]})
     decode = isinstance(rows[0], int)
     rows = [(1, c) for c in rows] if decode else rows
-    shapes = [RequestShape(q, c, decode=q == 1) for q, c in rows]
+    shapes = [RequestShape(q, c, *(told or [q == 1])) for q, c, *told in rows]
     view = BatchView(tuple(shapes), graph_rows=graph)
     assert engine_key(view, order) == key
     assert engine_counts(view, operators, k, order) == (1, *counts)
@@ -159,6 +162,10 @@ def test_a_k_no_two_loads_tell_or_that_gains_under_a_point_is_1():
     short = fit(_run(1) + _run(2, n=297), FORM)[0]["slots"]  # 99 decodes, 198 prompts
     assert short["decode"]["k"] == 1 and short["prefill"]["k"] == K
     assert short["decode"]["why"].endswith("120 of serve1, 99 of serve2")
+    # Each load's prompt steps are of a vector the other has no step of.
+    apart = _run(1, ("prefill",), n=120) + _run(2, ("mixed",), n=120)
+    told = fit(apart, FORM)[0]["slots"]["prefill"]
+    assert told["k"] == 1 and told["why"].endswith("120 of serve1, 120 of serve2")
     weak = fit(_run(1, slot=0.01) + _run(2, slot=0.01), FORM)[0]["slots"]
     for told in weak.values():
         p90 = told["held_out_p90"]
