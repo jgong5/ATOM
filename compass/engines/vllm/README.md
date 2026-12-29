@@ -96,14 +96,24 @@ Inductor gets the attention and the cache write in one graph, the pad is written
 `cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
-Muse Glimmer's costs its output gate's product, and where eager its sigmoid, the
-scaling of Q and a copy each of Q and K, each at least a launch floor.
-InternLM2's costs a copy of V, written twice where MiniCPM3's pad is, and where eager a
-copy each of Q and K. Mistral's with a `llama_4_scaling` whose `beta` is not 0 costs 8
-launch floors at least where eager. In `mode` 1 or 2 Inductor leaves kernels of these
-copies of Q and K and of both scalings too, which the price leaves out.
-The additions and scalings a decoder layer runs over its hidden states outside its
-modules, as Muse Glimmer's two and Granite's four, are launches where eager.
+Muse Glimmer's costs its output gate's product, and where eager its sigmoid.
+In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
+into them. There and where eager these cost at least a launch floor each:
+
+- Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither,
+  except in `mode` 2, where the code compiled for more rows serves it too.
+- InternLM2's copies of Q and K.
+- Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors where
+  eager.
+- The additions a decoder layer runs over its hidden states outside its modules, as Muse
+  Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
+
+InternLM2's costs a copy of V in every mode, written twice where MiniCPM3's pad is. Over
+several TP ranks it also costs an all-gather of Q, K and V and the copy that joins them
+by rank. With one KV head it costs none of these copies.
+Each norm of K2 Horizon over several groups costs three launch floors more: the addition
+of the residual, which the first norm has not, the fill of a weight of ones, and the
+scaling. The norms of Q and K its `query_key_norm` turns on are priced as plain ones.
 Any other launch a model's own `forward` adds is not priced unless `walk.py` lists its class.
 
 The step roofline charges a kernel its launch and its bytes once, not the loads and

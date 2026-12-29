@@ -46,16 +46,29 @@ MISTRAL = "vllm.model_executor.models.mistral.MistralAttention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
-def walk(tree, whole=False) -> list[Module]:
+def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, each
     attention followed by the launches beside it that no module makes. `whole`: Inductor
     compiles the model as one graph, which vLLM's default mode cuts at each attention.
+    `calls`: that graph calls vLLM's norm and rotary ops, so Inductor fuses nothing
+    into them, where the default mode lowers them first. `once`: one such graph serves
+    every step, where stock mode compiles a step of one row anew.
     """
     found = []
     for m in engines.walk(tree, TYPES, _attention):
         if (m.kind, m.fmt) == ("attention", "fp8"):
             m = replace(m, act="fp8", backends=_fp8_products(tree, m))
-        found += [m, *_beside(tree, m, whole)] if m.kind == "attention" else [m]
+        if calls and m.kind == "launch" and m.name.endswith(".add"):
+            m = replace(m, eager=False)
+        if m.kind == "gemm" and m.name.endswith(".wqkv"):
+            layer = tree.get_submodule(m.name.rpartition(".")[0])
+            if engines._is(layer, INTERNLM2) and layer.tp_size > 1:
+                m = replace(m, ranks=layer.tp_size, gathers=True)
+        found.append(m)
+        if m.kind == "attention":
+            found += _beside(tree, m, whole, calls, once)
+        if m.kind == "norm":
+            found += _in_norm(tree.get_submodule(m.name), m)
     return found
 
 
@@ -70,13 +83,27 @@ def _fp8_products(tree, m) -> tuple[str, str]:
     return "bf16", "fp8" if paged else "bf16"
 
 
-def _beside(tree, m, whole):
+def _in_norm(norm, m):
+    # K2 Horizon norms each of several groups of a row by one call of vLLM's kernel. It adds
+    # the residual, fills a weight of ones for the kernel and scales the kernel's output, in
+    # every mode: what they pass stays in the norm, so each is its floor alone. The first
+    # norm takes no residual. No published config norms Q and K.
+    if getattr(norm, "n_groups", 1) == 1:
+        return
+    if (last := m.name.rpartition(".")[2]) in ("q_norm", "k_norm"):
+        return
+    first = m.layer == 0 and last == "input_layernorm"
+    for name in ["fill", "scale"] + ["add"] * (not first):
+        yield Module(f"{m.name}.{name}", "launch", layer=m.layer)
+
+
+def _beside(tree, m, whole, calls, once):
     # `Attention.forward` writes K and V, unless the layer reads another one's cache.
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
     owner = m.name.rpartition(".")[0]
     qk, kv = (heads * m.dims[2] for heads in m.dims[:2])
-    copied = []
+    copied, kind, fused = [], "launch", not calls
     if engines._is(layer := tree.get_submodule(owner), MINICPM3):
         v, rope = (m.dims[0] * d for d in (layer.v_head_dim, layer.qk_rope_head_dim))
         # One graph writes the pad of V for the cache and again for the attention.
@@ -89,28 +116,35 @@ def _beside(tree, m, whole):
         yield Module(
             f"{owner}.copies", "launch", copies, layer=m.layer, kernels=5, eager=True
         )
-    if engines._is(layer, INTERNLM2):
+    if engines._is(layer, INTERNLM2) and layer.total_num_kv_heads > 1:
+        tp = layer.tp_size
+        if tp > 1:
+            # It gathers every rank's QKV, then joins the ranks' Q, K and V anew.
+            n = (qk + 2 * kv) * tp
+            yield Module(f"{owner}.join", "launch", (n, n), layer=m.layer)
         # Its QKV interleaves the heads, so its reshapes copy Q, K and V, each of every
         # rank. Inductor keeps V's alone, which an op it cannot fuse into reads. One graph
-        # copies this rank's V, for the cache and again for the attention.
-        v = kv if whole else kv * layer.tp_size
+        # copies this rank's V, for the cache and again for the attention, and this rank's
+        # Q and K for a rope it calls.
+        v = kv if whole else kv * tp
         yield Module(f"{owner}.v_copy", "launch", (v, v * (1 + whole)), layer=m.layer)
-        copied = [("q", qk * layer.tp_size), ("k", kv * layer.tp_size)]
+        ranks = 1 if calls else tp
+        copied = [("q", qk * ranks), ("k", kv * ranks)]
     if engines._is(layer, GLIMMER):
         # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
-        yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=True)
+        yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=fused)
         # Its norm takes one head a row, which copies Q and K; one head of K is a view.
+        # So are both on a step of one row, but not in the graph of a longer one.
         copied = [("q", qk)] + [("k", kv)] * (m.dims[1] > 1)
+        kind = "launch" if once else "copy"
     for name, n in copied:
         # In the default mode Inductor fuses these into the norm's or the rope's kernel.
-        yield Module(
-            f"{owner}.{name}_copy", "launch", (n, n), layer=m.layer, eager=True
-        )
+        yield Module(f"{owner}.{name}_copy", kind, (n, n), layer=m.layer, eager=fused)
     if engines._is(layer, MISTRAL) and getattr(layer, "llama_4_scaling_beta", 0):
-        # Six launches make a factor a token, then Q is scaled and cast back. In the
-        # default mode Inductor fuses them into the rope's kernel.
+        # Six launches make a factor a token, then Q is scaled and cast back. Inductor
+        # fuses them into one, in the default mode into the rope's kernel.
         yield Module(
-            f"{owner}.scale", "launch", (qk, qk), layer=m.layer, kernels=8, eager=True
+            f"{owner}.scale", "launch", (qk, qk), layer=m.layer, kernels=8, eager=fused
         )
 
 
