@@ -13,7 +13,15 @@
       "phi3_small.Phi3SmallSelfAttention": "phi3_small.py:223 phi3_small.py:224 phi3_small.py:225",
       "iquest_q1.IQuestQ1Attention": "iquest_q1.py:145",
       "iquest_q1.IQuestQ1DecoderLayer": "iquest_q1.py:524 iquest_q1.py:528 iquest_q1.py:529",
-      "grok.Grok1DecoderLayer": "grok.py:624"
+      "grok.Grok1DecoderLayer": "grok.py:624",
+      "granitemoehybrid.GraniteMoeHybridAttentionDecoderLayer": "granitemoehybrid.py:57 granitemoehybrid.py:61 granitemoehybrid.py:324",
+      "glm_image_vl.GlmImageTextDecoderLayer": "glm_image_vl.py:914 glm_image_vl.py:923",
+      "falcon_h1.FalconH1HybridAttentionDecoderLayer": "falcon_h1.py:103",
+      "zaya.ZayaDecoderATTLayer": "zaya.py:153",
+      "glm5_next.Glm5NextDecoderLayer": "glm5_next.py:913 glm5_next.py:914 glm5_next.py:925 glm5_next.py:926",
+      "xing4_0.Xing4_0DecoderLayer": "xing4_0.py:478 xing4_0.py:479 xing4_0.py:484 xing4_0.py:485",
+      "hunyuan_v4.HYV4DecoderLayer": "hunyuan_v4.py:588 hunyuan_v4.py:598 hunyuan_v4.py:599",
+      "kimi_k3.KimiK3DecoderLayer": "kimi_k3.py:3002 kimi_k3.py:3003 kimi_k3.py:3017 kimi_k3.py:3018"
     },
     "unread": "deepseek_v2.DeepseekV2AttentionMLA bailing_moe_linear.DsV3MLA bailing_moe_v3.DsV3MLA dflash.DFlashMLAAttention gigachat35.GigaChat35AttentionMLA hunyuan_v4.HYV4Attention kimi_k3.KimiK3MLAAttention ernie55.Ernie5_5HcaAttention ernie55.Ernie5_5MlaAttention ernie55.Ernie5_5DecoderLayer ernie55_dspark.Ernie5_5DSparkAttention deepseek_v4.MQALayer deepseek_v4.DeepseekV4PlatformDecoderLayer deepseek_v4_dspark.DSparkAttention modeling.Dots3AttentionMLA sarvam_moe.SarvamMoEMLAAttention minicpm3.MiniCPM3AttentionMLA minimax_m3.MiniMaxM3Attention dspark_minimax.DSparkMiniMaxAttention attn.InklingAttention"
   }

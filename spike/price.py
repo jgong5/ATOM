@@ -157,6 +157,34 @@ MODELS = {
         "pad_token_id": 2,
         "vocab_size": 73448,
     },
+    # All its layers are attention, and it has no experts.
+    "ibm-granite/granite-4.0-micro": {
+        "architectures": ["GraniteMoeHybridForCausalLM"],
+        "model_type": "granitemoehybrid",
+        "dtype": "bfloat16",
+        "attention_multiplier": 0.015625,
+        "embedding_multiplier": 12,
+        "hidden_size": 2560,
+        "intermediate_size": 8192,
+        "layer_types": ["attention"] * 40,
+        "logits_scaling": 10,
+        "mamba_d_head": 40,  # the config class checks these two, mamba layer or not
+        "mamba_n_heads": 128,
+        "max_position_embeddings": 131072,
+        "normalization_function": "rmsnorm",
+        "num_attention_heads": 40,
+        "num_experts_per_tok": 0,
+        "num_hidden_layers": 40,
+        "num_key_value_heads": 8,
+        "num_local_experts": 0,
+        "position_embedding_type": "rope",
+        "residual_multiplier": 0.22,
+        "rms_norm_eps": 1e-05,
+        "rope_theta": 10000000,
+        "shared_intermediate_size": 8192,
+        "tie_word_embeddings": True,
+        "vocab_size": 100352,
+    },
 }
 
 DEVSTRAL, _, MINISTRAL, *_ = MODELS.values()
@@ -175,6 +203,8 @@ def missed(name, q, k) -> list[tuple[int, ...]]:
     reads and writes, `q` and `k` wide; () for a launch over one value a token."""
     if "stral" in name:  # div, floor, 1 +, log, beta *, 1 +, to; then q * scale
         return [()] * 7 + [(q, q)]
+    if "granite" in name:  # each half's output scaled, then added to the residual
+        return [(q, q), (2 * q, q)] * 2  # its heads are as wide as the hidden state
     if "EXAONE" in name or "Qwen3" in name:  # `_reshape_for_qk_norm` of each
         return [(q, q), (k, k)]
     return [(q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k)]  # to fp32 and back
