@@ -26,7 +26,8 @@ module's own per-rank parameter shapes and attributes:
 - `aiter`'s `RotaryEmbedding`: one pass over `rotary_dim`, once for every
   module that holds it.
 - `Attention` (not MLA), `LinearAttention`: attention over the step's rows,
-  at their own heads and dims; neither is gone into. An `Attention` with a
+  at their own heads and dims, the second with the checkpoint images a prefill
+  writes; neither is gone into. An `Attention` with a
   sliding window carries it, and whether a prefill reads its whole context,
   as it does but under unified attention; one whose model plugs in an impl
   other than ATOM's dense `PagedAttentionImpl` is unclassified, but
@@ -1507,9 +1508,19 @@ def _classify(module, name, parent):
         return kv and (Module(name, "attention", dims, kv, **fp8), write, NOTHING)
     if _is(module, OPS + "base_attention.LinearAttention"):
         tp, state = module.impl.tp_size, FORMATS.get(module.A_log.dtype)
-        dims = (module.num_v_heads // tp, module.num_k_heads // tp)
-        dims += (module.head_k_dim, module.head_v_dim)
-        return state and Module(name, "linear_attention", dims, state)
+        if not state:
+            return None
+        vh, kh = module.num_v_heads // tp, module.num_k_heads // tp
+        dk, dv, size = module.head_k_dim, module.head_v_dim, ELEMENT_BYTES[state]
+        # Qwen4-Exp's state pool alone follows its config, fp32 by default.
+        wide = _is(parent, QWEN + "Qwen4ExpLinearAttention")
+        wide = wide and getattr(parent.config, "mamba_ssm_dtype", "") != "bfloat16"
+        again = (vh * dk * dv * ELEMENT_BYTES["fp32"],) if wide else ()
+        image = sum(again) or vh * dk * dv * size
+        image += (parent.conv_kernel_size - 1) * (2 * kh * dk + vh * dv) * size
+        images = Module(f"{name}.images", "image_copy", (image,))
+        dims = (vh, kh, dk, dv, *again)
+        return Module(name, "linear_attention", dims, state), images, NOTHING
     if _is(module, *ACTS):
         down = [c for c in parent.children() if _is(c, ROW)]
         return len(down) == 1 and Module(name, "act", (_in_width(down[0]),)) or None
