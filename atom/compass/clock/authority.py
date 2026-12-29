@@ -393,6 +393,9 @@ class ClockAuthority:
         # i -> {j: (D over j's covered first hop, D over its others)}, for each
         # j whose covered first hop is the shorter: the terms a floor can raise.
         self._floored = {}
+        # Per LP, the term of its LBTS (`(j, lookahead)`) that last held it at
+        # or below its N (`_due`).
+        self._held_by = {}
         for i in self._ids:
             pairs = ((j, first_hop(j, i, True), first_hop(j, i, False)) for j, _ in self._from[i])
             self._floored[i] = {j: (dc, du) for j, dc, du in pairs if dc < du}
@@ -873,6 +876,34 @@ class ClockAuthority:
     def _lbts(self, i: LpId) -> float:
         return min((term for _, term in self._row(i)), default=math.inf)
 
+    def _term(self, i: LpId, j: LpId, d: float) -> float:
+        """`_row(i)`'s term of `j` (lookahead `d`), as `_row` sums it."""
+        n = term = self._nv[j]
+        term += d
+        refined = self._floored[i]
+        if refined and j in refined and (h := self._floor.get(j)) is not None and h > n:
+            reacts = min(h, self._trigger_pending(j))
+            if reacts > n:
+                dc, du = refined[j]
+                term = min(reacts + dc, n + du)
+        return term
+
+    def _due(self, i: LpId, n: float) -> bool:
+        """``n < _lbts(i)``, decided as soon as one term of `_row(i)` is at or
+        below `n`; the term that last held `i` there is tried first, as it
+        mostly still does (#4414's grant scan, ported). A subclass that
+        redefines `_row` or `_lbts` is asked `_lbts`."""
+        if type(self)._row is not ClockAuthority._row or type(self)._lbts is not ClockAuthority._lbts:
+            return n < self._lbts(i)
+        held = self._held_by.get(i)
+        if held is not None and self._term(i, *held) <= n:
+            return False
+        for j, d in self._from[i]:
+            if self._term(i, j, d) <= n:
+                self._held_by[i] = (j, d)
+                return False
+        return True
+
     def _lbts_granted(self, i: LpId) -> float:
         """LBTS(i) for the grant being made: the refined one it was made on."""
         lbts = self._lbts(i)
@@ -961,7 +992,7 @@ class ClockAuthority:
                 key=lambda waiter: waiter[0],
             )
             grantable = [(n, i) for n, i in waiting if n <= self._horizon]
-            due = next(((i, n) for n, i in grantable if n < self._lbts(i)), None)
+            due = next(((i, n) for n, i in grantable if self._due(i, n)), None)
             if due is None and self._cut and grantable:
                 eit = self._refined_eit()
                 due = next(
