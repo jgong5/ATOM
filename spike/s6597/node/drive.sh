@@ -152,7 +152,7 @@ for p in "${pids[@]}"; do
     if [ "$(date +%s)" -ge "$HARD" ]; then
       log "HARD stop: lanes stopped"; touch "$L/stop"
       for q in "${pids[@]}"; do grep -q lane.sh /proc/$q/cmdline 2> /dev/null && kill -TERM -- -"$q" 2> /dev/null; done
-      for c in $(podman ps -a --format '{{.Names}}' | grep '^xingjche_6597_'); do podman rm -f -t 10 "$c" > /dev/null 2>&1; done
+      for c in $(timeout 60 podman ps -a --format '{{.Names}}' | grep '^xingjche_6597_'); do podman rm -f -t 10 "$c" > /dev/null 2>&1; done
       fail=1; break 2
     fi
     sleep 20
@@ -179,6 +179,6 @@ print(f"STORE_N={len(rows)} STORE_DIGEST={hashlib.sha256(''.join(rows).encode())
 PY
   log "store saved: $H/prep/tok6597.tar, $(cat "$H/prep/tok6597.txt")"
 fi
-o=$(podman ps -a --format '{{.Names}}' 2>&1) && left=$(echo "$o" | grep '^xingjche_6597_' | tr '\n' ' ') || left="not read: podman ps failed"
+o=$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1) && left=$(echo "$o" | grep '^xingjche_6597_' | tr '\n' ' ') || left="not read: podman ps failed"
 [ -z "$left" ] || log "containers left: $left"
 finish $fail "step $STEP: lanes $([ $fail = 0 ] && echo ended || echo failed); $(grep -c . "$RES/table.txt" 2> /dev/null) table lines; containers left: ${left:-none}"

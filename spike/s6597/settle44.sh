@@ -54,9 +54,10 @@ log() { echo "$(date -u +%FT%TZ) s: $*" | tee -a $LOG; }
 die() { echo "$(date -u +%FT%TZ) FAIL s: $*" | tee -a $LOG; exit 5; }
 PH= L= CHILD= BASE=
 stop44() {  # stops this uid's retime_cmp of this mode on gpu-44, if any; prints NONE once none is left, else LEFT and what
-  timeout 200 $O 44 bash -c 'p=$(pgrep -u "$(id -u)" -f "$1"); [ -z "$p" ] || kill $p 2> /dev/null
-    for i in $(seq 30); do pgrep -u "$(id -u)" -f "$1" > /dev/null || { echo NONE; exit 0; }; [ $i != 10 ] || pkill -9 -u "$(id -u)" -f "$1"; sleep 3; done
-    echo "LEFT $(pgrep -u "$(id -u)" -af "$1" | cut -c1-160 | tr "\n" " ")"' stop "$RCP" 2>&1 | tail -1
+  # NONE only on pgrep's own "no match" (1), never on its error or timeout
+  timeout 200 $O 44 bash -c 'p=$(timeout 20 pgrep -u "$(id -u)" -f "$1"); [ -z "$p" ] || kill $p 2> /dev/null
+    for i in $(seq 30); do timeout 20 pgrep -u "$(id -u)" -f "$1" > /dev/null; [ $? != 1 ] || { echo NONE; exit 0; }; [ $i != 10 ] || timeout 20 pkill -9 -u "$(id -u)" -f "$1"; sleep 3; done
+    echo "LEFT $(timeout 20 pgrep -u "$(id -u)" -af "$1" | cut -c1-160 | tr "\n" " ")"' stop "$RCP" 2>&1 | tail -1
 }
 finish() {  # NOTE: the lease back by id once nothing of this script's runs on gpu-44; kept, and said, otherwise
   [ -n "$L" ] || return 0
@@ -130,8 +131,8 @@ if [ -n "$OWN" ]; then  # the re-time is over: no #6597 timed lease or request, 
   [ -z "$t" ] || die "agp mine still shows #6597 timing ($t): nothing asked"
 fi
 c=$(timeout 150 $O 44 bash -c 'echo NODE_OK; timeout 60 podman ps -a --format "{{.Names}}" || echo PODMAN_ERROR
-  timeout 30 pgrep -u "$(id -u)" -af "$1"; [ $? -le 1 ] || echo PGREP_ERROR' look "$DRV" 2>&1)
-[ "$(echo "$c" | head -1)" = NODE_OK ] || die "gpu-44 did not answer: nothing asked"
+  timeout 30 pgrep -u "$(id -u)" -af "$1"; [ $? -le 1 ] || echo PGREP_ERROR; echo LOOK_END' look "$DRV" 2>&1)
+[ "$(echo "$c" | head -1)" = NODE_OK ] && [ "$(echo "$c" | tail -1)" = LOOK_END ] || die "gpu-44 did not answer whole: nothing asked"
 t=$(echo "$c" | tail -n +2 | grep -E "$CTRS|^PODMAN_ERROR|^PGREP_ERROR|^[0-9]+ " | cut -c1-160 | tr '\n' ' ')
 [ -z "$t" ] || die "gpu-44 still has $t: timing is not over, nothing asked"
 q=$(timeout 90 $O login squeue --me -h -o %i 2> /dev/null) && BASE=" $(echo $q) " || BASE=unread  # the jobs before the request

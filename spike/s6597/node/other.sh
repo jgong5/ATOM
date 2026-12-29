@@ -7,8 +7,12 @@
 # With neither set there is nothing to wait for (ctrix, 12-29 11:28: on socket 0, laws.sh, smokes and traced runs may
 # run beside #6596's timed runs, so the steps run with neither set: a safety valve). Checked every 30 s, logged each
 # 10 min; it returns 1 once HARD (the job's end less 10 min) is reached, and 0 on the stop file. Needs log().
-other_busy() {
-  if [ -n "${OTHER_CTR:-}" ] && podman ps --format '{{.Names}}' 2> /dev/null | grep -qE "$OTHER_CTR"; then return 0; fi
+other_busy() {  # a podman ps that fails or hangs (30 s) counts as the other's run up: wait
+  local o
+  if [ -n "${OTHER_CTR:-}" ]; then
+    o=$(timeout 30 podman ps --format '{{.Names}}' 2> /dev/null) || return 0
+    echo "$o" | grep -qE "$OTHER_CTR" && return 0
+  fi
   if [ -n "${OTHER_STATE:-}" ] && compgen -G "$OTHER_STATE" > /dev/null; then return 0; fi
   return 1
 }

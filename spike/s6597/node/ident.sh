@@ -38,10 +38,10 @@ finish() { echo "$1 $2" > "$I/$MODE.end"; log "end rc=$1: $2"; exit "$1"; }
 if [ "$MODE" = clean ]; then
   for c in "$CTR" "$TCTR" "xingjche_6597_imgbuild_$JOB"; do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
   if [ -e "$I/setup.running" ]; then
-    for c in $(podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_setup_'); do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
+    for c in $(timeout 60 podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_setup_'); do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
     rm -f "$I/setup.running"
   fi
-  if o=$(podman ps -a --format '{{.Names}}' 2>&1); then  # a podman ps that failed is never read as clean
+  if o=$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1); then  # one that failed or hung is never read as clean
     left=$(echo "$o" | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ')
   else
     left="PODMAN_ERROR $(echo "$o" | head -1 | cut -c1-120)"
