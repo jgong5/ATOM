@@ -102,7 +102,7 @@ quiet() {
   for i in $(seq 1 25); do
     b=$(timeout 100 $O 44 python3 -B -I $R/s6597/$VER/node/quiet.py 0-63,128-191 "255" 20 2>&1 | tail -1)
     log "socket 0 busy cores, whole socket outside the lanes' look: $b"
-    [[ $b =~ ^-?[0-9.]+$ ]] && python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.45)' "$b" && return 0
+    [[ $b =~ ^-?[0-9.]+$ ]] && python3 -B -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.45)' "$b" && return 0
     sleep 30
   done
   return 1
@@ -118,7 +118,7 @@ cd "$SDIR" || die "scripts missing"
 TIMED_TREE=$TREE TIMED_POINTS=${TIMED_POINTS:-} SETTLE=$SFX IMG=localhost/xingjche_6597:aiter_c2f06e016 bash ./watch.sh timed 44 $L $J $VER $BUD > $Q/w6597_retime_$TREE.out 2>&1; rc=$?
 log "timed ended rc=$rc: $(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -E 'driver ended|refused|YIELD|gone' | tail -2 | tr '\n' ' ')"
 if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (an exit before the launch): release once no container is up
-  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'; pgrep -u \$USER -f '[n]ode/drive.sh timed' | sed 's/^/driver pid /'" 2>&1)
+  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; if o=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$o\" | grep -E '^xingjche_6597_'; else echo PODMAN_ERROR; fi; pgrep -u \$USER -f '[n]ode/drive.sh timed' | sed 's/^/driver pid /'" 2>&1)
   if [ "$(echo "$c" | head -1)" = NODE_OK ] && [ -z "$(echo "$c" | tail -n +2)" ]; then
     log "release $L (watch.sh left it): $($O agp release $L --note "#6597 re-time: watch.sh ended rc $rc before or without releasing; no container" 2>&1 | head -1)"
   else

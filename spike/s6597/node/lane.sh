@@ -49,7 +49,7 @@ hm_of() { (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$1/hppkg.env" ] || . "$B/in_$1
 done_before() {  # TAG TREE KIND: RES/TAG's post (post.v8.json, a re-judged one, before post.json) holds it done on the
   # tree's commit and the package now laid out
   local p=$RES/$1/post.json; [ -s "$RES/$1/post.v8.json" ] && p=$RES/$1/post.v8.json
-  [ -s "$p" ] && python3 -I -c 'import json, sys
+  [ -s "$p" ] && python3 -B -I -c 'import json, sys
 d = json.load(open(sys.argv[1])); v = d["verdict"]
 sys.exit(not (d.get("sha") == sys.argv[2] and d.get("hp_manifest_sha256") == sys.argv[4]
              and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
@@ -87,7 +87,7 @@ while read -r -u 3 kind point tree tag to; do
   elif done_before "$tag" "$tree" "$kind"; then
     log "$tag done before on $sha: skipped"; continue
   fi
-  for try in $(seq 1 "$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.MAX_TRIES)' "$V")"); do
+  for try in $(seq 1 "$(python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.MAX_TRIES)' "$V")"); do
     [ $try -gt 1 ] && [ -e "$L/stop" ] && { log "stop file: $tag's rerun not started"; break 2; }
     need=$(est "$point" "$tree" "$kind") left=$((STOPAT - $(date +%s)))
     [ $left -gt $((need * 60)) ] || { log "STOPAT: $((left / 60)) min left, $tag needs ~$need: lane stops"; exit 3; }
@@ -103,8 +103,8 @@ while read -r -u 3 kind point tree tag to; do
     [ "$kind" = timed ] || other_wait "$tag ($kind)" || { log "$tag: HARD reached while waiting: lane stops"; exit 3; }
     if [ "$kind" = timed ] && [ -n "${SOCKCPUS:-}" ]; then  # #5824's chain_lane.sh look, before each timed run
       for i in $(seq 1 30); do
-        q=$(python3 -I "$V/node/quiet.py" "$SOCKCPUS" "$MINE" 30)
-        python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.5)' "$q" && break
+        q=$(python3 -B -I "$V/node/quiet.py" "$SOCKCPUS" "$MINE" 30)
+        python3 -B -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.5)' "$q" && break
         log "$tag waits: socket outside our lanes $q busy cores over 30 s ($i of 30)"; sleep 30
       done
       log "$tag: socket outside our lanes $q busy cores at its start"
@@ -112,10 +112,10 @@ while read -r -u 3 kind point tree tag to; do
     clean_ctr
     IMG=$IMG CTR_MEM=${CTR_MEM:-} taskset -c "$CPUS,$SIBS" bash "$V/node/ctr.sh" $CTR 4921 >> "$L/lane_$LANE.log" 2>&1 || { log "container $CTR failed"; exit 90; }
     rm -f "$RUNS/$tag.done" "$RUNS/$tag.contend.jsonl" "$RUNS/$tag.schedmon.jsonl"
-    taskset -c "$OURS" nice -n 10 python3 -I "$V/node/contend_bst.py" "$RUNS/$tag.contend.jsonl" $CTR "$CPUS,$SIBS" "$OTHER" "$OURS" \
+    taskset -c "$OURS" nice -n 10 python3 -B -I "$V/node/contend_bst.py" "$RUNS/$tag.contend.jsonl" $CTR "$CPUS,$SIBS" "$OTHER" "$OURS" \
       "$RUNS/$tag.done" $((to + 1800)) 2>> "$L/lane_$LANE.log" &
     mon=$!
-    taskset -c "$OURS" nice -n 10 python3 -I "$V/node/schedmon.py" "$RUNS/$tag.schedmon.jsonl" $CTR 1 2>> "$L/lane_$LANE.log" &
+    taskset -c "$OURS" nice -n 10 python3 -B -I "$V/node/schedmon.py" "$RUNS/$tag.schedmon.jsonl" $CTR 1 2>> "$L/lane_$LANE.log" &
     smon=$!
     echo "$tag $(date +%s)" > "$L/cur_$LANE"
     log "start $kind $point $tree $tag (try $try), store $nb files, load $(cut -d' ' -f1-3 /proc/loadavg)"
@@ -134,18 +134,18 @@ while read -r -u 3 kind point tree tag to; do
     na=0; [ "$ts" = 1 ] && na=$(find "$TOK/cc.token_ids" -type f | wc -l)
     T=$B/tree/$tree/ATOM
     if [ -d "$RUNS/$tag" ]; then
-      taskset -c "$OURS" python3 -I $T/spike/send_floor/result.py "$RUNS/$tag" >> "$L/lane_$LANE.log" 2>&1
-      taskset -c "$OURS" python3 -I "$V/node/bst_post.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
+      taskset -c "$OURS" python3 -B -I $T/spike/send_floor/result.py "$RUNS/$tag" >> "$L/lane_$LANE.log" 2>&1
+      taskset -c "$OURS" python3 -B -I "$V/node/bst_post.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
         try=$try store_before=$nb store_after=$na timed_rc=$rc cpus=$CPUS sibs=$SIBS host="$(hostname -s)" tree_dir=$T \
         atom_digest="$(cat $B/in_$tree/atom_digest.txt 2> /dev/null)" mem_limit="${memlim:-none}" >> "$L/lane_$LANE.log" 2>&1
-      taskset -c "$OURS" python3 -I "$V/node/causality.py" "$RUNS/$tag" >> "$L/lane_$LANE.log" 2>&1
-      [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -I "$V/schedpost_fixed.py" "$RUNS/$tag" \
+      taskset -c "$OURS" python3 -B -I "$V/node/causality.py" "$RUNS/$tag" >> "$L/lane_$LANE.log" 2>&1
+      [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -B -I "$V/schedpost_fixed.py" "$RUNS/$tag" \
         "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
       if [ -d "$RUNS/$tag/frames" ]; then
         taskset -c "${CPUS%%[-,]*}" python3 -B -I $T/spike/crit_k2/crit.py "$RUNS/$tag" --json "$RUNS/$tag/crit.json" > "$RUNS/$tag/crit.txt" 2>&1
         log "$tag crit.py rc=$?"
       fi
-      taskset -c "$OURS" python3 -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
+      taskset -c "$OURS" python3 -B -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
         sha=$sha try=$try store_before=$nb store_after=$na has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm image="$IMG" image_id="${imgid:-unknown}" >> "$L/lane_$LANE.log" 2>&1
       for sd in "$RUNS/$tag"/sim/seg_*; do  # an earlier client segment of the same server (HPP.sh): posted as its own point
         [ -d "$sd" ] || continue
@@ -156,8 +156,8 @@ while read -r -u 3 kind point tree tag to; do
           taskset -c "${CPUS%%[-,]*}" python3 -B -I $T/spike/crit_k2/crit.py "$sh" --json "$sh/crit.json" > "$sh/crit.txt" 2>&1
           log "$segtag stand-in crit.py rc=$?: $(head -1 "$sh/crit.txt" | cut -c1-200)"
         fi
-        [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -I "$V/schedpost_fixed.py" "$sh" "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
-        taskset -c "$OURS" python3 -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
+        [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -B -I "$V/schedpost_fixed.py" "$sh" "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
+        taskset -c "$OURS" python3 -B -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
           sha=$sha try=$try store_before=$nb has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm image="$IMG" image_id="${imgid:-unknown}" segment="$sd" point=$sc \
           out="$RUNS/$tag/post_$sc.json" sched="$sh/sched.json" tree_dir=$T tag=$segtag >> "$L/lane_$LANE.log" 2>&1
         [ -e "$RES/$segtag" ] && mv "$RES/$segtag" "$RES/$segtag.old$(date -u +%Y%m%dT%H%M%S)"
@@ -175,14 +175,14 @@ while read -r -u 3 kind point tree tag to; do
       [ "$kind" = smoke ] && { log "smoke failed: lane stops"; exit 6; }
       break
     fi
-    if [ "$kind" = smoke ] && ! python3 -I -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["causality_ok"])' "$RUNS/$tag/post.json" 2> /dev/null; then
+    if [ "$kind" = smoke ] && ! python3 -B -I -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["causality_ok"])' "$RUNS/$tag/post.json" 2> /dev/null; then
       log "smoke $tag: causality not OK: lane stops"; exit 6
     fi
     if [ "$kind" = warm ]; then echo "$point" >> "$TOK/warmed.txt"; break; fi
-    if [ "$kind" = timed ] && python3 -I -c 'import json, sys; sys.exit(not any(json.load(open(p))["verdict"]["void"] for p in sys.argv[1:]))' \
+    if [ "$kind" = timed ] && python3 -B -I -c 'import json, sys; sys.exit(not any(json.load(open(p))["verdict"]["void"] for p in sys.argv[1:]))' \
       "$RUNS/$tag/post.json" "$RUNS/$tag"/post_c*.json 2> /dev/null; then  # a void segment voids its server's run
-      log "void $tag (try $try): $(python3 -I -c 'import json, sys; print([json.load(open(p))["verdict"]["void_why"] for p in sys.argv[1:]])' "$RUNS/$tag/post.json" "$RUNS/$tag"/post_c*.json 2> /dev/null)"
-      mkdir -p "$RES/void"; for x in "$RUNS/$tag"/post_c*.json; do [ -s "$x" ] || continue; y=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"])' "$x"); [ -e "$RES/$y" ] && mv "$RES/$y" "$RES/void/$y.void$try" 2> /dev/null; done
+      log "void $tag (try $try): $(python3 -B -I -c 'import json, sys; print([json.load(open(p))["verdict"]["void_why"] for p in sys.argv[1:]])' "$RUNS/$tag/post.json" "$RUNS/$tag"/post_c*.json 2> /dev/null)"
+      mkdir -p "$RES/void"; for x in "$RUNS/$tag"/post_c*.json; do [ -s "$x" ] || continue; y=$(python3 -B -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["tag"])' "$x"); [ -e "$RES/$y" ] && mv "$RES/$y" "$RES/void/$y.void$try" 2> /dev/null; done
       mkdir -p "$RES/void"; rm -rf "$RES/void/$tag.void$try"; mv "$RES/$tag" "$RES/void/$tag.void$try"
       mv "$RUNS/$tag" "$RUNS/$tag.void$try"; mv "$RUNS/$tag.out" "$RUNS/$tag.void$try.out"
       mv "$RUNS/$tag.contend.jsonl" "$RUNS/$tag.void$try.contend.jsonl"

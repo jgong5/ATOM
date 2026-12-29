@@ -41,7 +41,11 @@ if [ "$MODE" = clean ]; then
     for c in $(podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_setup_'); do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
     rm -f "$I/setup.running"
   fi
-  left=$(podman ps -a --format '{{.Names}}' 2>&1 | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ')
+  if o=$(podman ps -a --format '{{.Names}}' 2>&1); then  # a podman ps that failed is never read as clean
+    left=$(echo "$o" | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ')
+  else
+    left="PODMAN_ERROR $(echo "$o" | head -1 | cut -c1-120)"
+  fi
   [ -z "$left" ] && echo CLEAN || echo "LEFT $left"
   exit 0
 fi
@@ -134,7 +138,7 @@ PY
       > "$P/setup.txt" 2>&1 || finish 21 "setup: $(tail -1 "$P/setup.txt")"
     rm -f "$I/setup.running"
     log "image and trees $TREES ready: $(tail -1 "$P/setup.txt")"
-    judge() { python3 -I "$V/node/ident_cmp.py" "$RUNS" "$RES" "$PLAN" "$TIMED" > "$I/verdict.new" 2>> "$LOG" || return 1
+    judge() { python3 -B -I "$V/node/ident_cmp.py" "$RUNS" "$RES" "$PLAN" "$TIMED" > "$I/verdict.new" 2>> "$LOG" || return 1
       grep -vxF -f "$I/verdict.seen" "$I/verdict.new" 2> /dev/null | grep -v '^COND ' | while read -r l; do log "verdict: $l"; done
       cp "$I/verdict.new" "$I/verdict.seen"; cp "$I/verdict.new" "$RES/verdict_${MODE}_$JOB.txt"
       grep -h '^OLD_REPEAT_DIFF' "$I/verdict.new" > "$RES/OLD_REPEAT_DIFF_${MODE}_$JOB.txt" 2> /dev/null || rm -f "$RES/OLD_REPEAT_DIFF_${MODE}_$JOB.txt"; }

@@ -10,11 +10,12 @@
 # Without "check", an absent IMG is first built as ctrix's mkimg6597.sh (md5 584e8eb18e8f) builds it: the base with
 # /app/aiter-test checked out at c2f06e016 and the submodule at the commit c2f06e016 records (offline, else a
 # depth-1 fetch), committed as IMG with the base's ENTRYPOINT and CMD; one build a node (the lock U/.img6597.lock),
-# its container xingjche_6597_imgbuild_JOB. Prints "image IMG id <12> ok: ..." and exits 0, or "image: <why>", 1.
+# its container xingjche_6597_imgbuild_JOB; the check's container is xingjche_6597_imgchk_JOB (--rm; named, so one
+# that a timeout leaves is seen). Prints "image IMG id <12> ok: ..." and exits 0, or "image: <why>", 1.
 set -u
 CPUS=${1:?cpus} JOB=${2:?job} MODE=${3:-ensure}
 U=/media/NVME/var/tmp/$USER IMG=${IMG:-localhost/xingjche_6597:aiter_c2f06e016}
-BASE=docker.io/rocm/atom-dev:nightly_202612201550 BUILD=xingjche_6597_imgbuild_$JOB
+BASE=docker.io/rocm/atom-dev:nightly_202612201550 BUILD=xingjche_6597_imgbuild_$JOB CHK=xingjche_6597_imgchk_$JOB
 # the base's whole digest, as `podman image inspect -f '{{.Digest}}'` printed it on gpu-43 (ctrix, 12-30 00:38)
 BASE_DIGEST=sha256:e10b02308d1c108d33e9a5c701bc7ec73182469d8deab08c4e2c25f877ac0f44
 log() { echo "$(date -u +%FT%TZ) image: $*"; }
@@ -47,11 +48,12 @@ podman image exists "$IMG" || { log "$IMG absent"; exit 1; }
 id=$(podman image inspect -f '{{.Id}}' "$IMG" | cut -c1-12)
 bd=$(podman image inspect -f '{{.Digest}}' "$BASE" 2> /dev/null)
 [ "$bd" = "$BASE_DIGEST" ] || { log "$IMG id $id: base $BASE has digest '${bd:-absent}', not $BASE_DIGEST"; exit 1; }
-python3 -I -c 'import json, sys
+python3 -B -I -c 'import json, sys
 a, b = (json.loads(x)["Layers"] for x in sys.argv[1:3])
 sys.exit(not (b and len(a) == len(b) + 1 and a[:len(b)] == b))' "$(podman image inspect -f '{{json .RootFS}}' "$IMG")" "$(podman image inspect -f '{{json .RootFS}}' "$BASE")" ||
   { log "$IMG id $id: its layers are not $BASE's plus one"; exit 1; }
-out=$(taskset -c "$CPUS" timeout 300 podman run --rm --memory 32g --entrypoint bash "$IMG" -c 'cd /app/aiter-test
+podman rm -f "$CHK" > /dev/null 2>&1
+out=$(taskset -c "$CPUS" timeout 300 podman run --rm --name "$CHK" --memory 32g --entrypoint bash "$IMG" -c 'cd /app/aiter-test
 G="git -c safe.directory=*"
 d=$($G describe --tags --always --dirty); c=$($G -C 3rdparty/composable_kernel rev-parse HEAD)
 f=$(python3 -c "import os, aiter; print(os.path.realpath(aiter.__file__))" 2> /dev/null | tail -1)

@@ -23,6 +23,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # no __pycache__ beside the scripts (a VER copy is checked by its MD5SUMS) or in a tree
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rules
 
@@ -95,7 +96,7 @@ def segment(kv, res, contend):
         cp = Path(kv["out"]).with_suffix(".sample.json")
         shutil.copyfile(sj, cp)
         w = subprocess.run(
-            [sys.executable, "-I", str(Path(kv["tree_dir"]) / "spike" / "sample.py"), "--window", str(cp),
+            [sys.executable, "-B", "-I", str(Path(kv["tree_dir"]) / "spike" / "sample.py"), "--window", str(cp),
              f"{a:%FT%T}Z", f"{b:%FT%T}Z"],
             capture_output=True, text=True, check=False,
         )

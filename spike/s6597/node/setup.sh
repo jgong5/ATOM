@@ -28,7 +28,7 @@ H=$HOME/agent_team/s6597 ST=$HOME/agent_team/s6597/stage PREP=$HOME/agent_team/s
 V=$(cd "$(dirname "$0")" && pwd)
 case $V in "$B"/*) VC=$S/4921/${V#"$B"/} ;; *) echo "setup.sh runs from a copy under $B"; exit 1 ;; esac
 . "$V/treekey.sh"
-IMG=${IMG:-localhost/xingjche_6597:aiter_c2f06e016} AIPERF=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.AIPERF)' "$V/..")
+IMG=${IMG:-localhost/xingjche_6597:aiter_c2f06e016} AIPERF=$(python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.AIPERF)' "$V/..")
 log() { echo "$(date -u +%FT%TZ) setup: $*"; }
 pin() { taskset -c "$CPUS" "$@"; }
 mkdir -p "$U" "$PREP"
@@ -57,7 +57,7 @@ if [ $need_store = 1 ]; then
       { log "store $ST0: extracting $STORE_TAR failed"; exit 1; }
     log "store $ST0 extracted from $STORE_TAR"
   fi
-  read -r SN SD < <(pin python3 -I - $B/$ST0/cc.token_ids <<'PY'
+  read -r SN SD < <(pin python3 -B -I - $B/$ST0/cc.token_ids <<'PY'
 import hashlib, os, sys
 root, rows = sys.argv[1], []
 for d, _, fs in os.walk(root):

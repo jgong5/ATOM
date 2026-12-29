@@ -19,7 +19,7 @@ O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=agent_team/s6597
 P=${PKG#aac:} n=$(basename "${PKG#aac:}")
 declare -A A; for a in "$@"; do A[${a%%=*}]=${a#*=}; done
 q=; for a in "$@"; do q="$q $(printf '%q' "$a")"; done
-$O login bash -c "mkdir -p $R/intake && python3 -I $R/$VER/intake.py $P $q > $R/intake/$n.check.txt 2>&1; rc=\$?; cat $R/intake/$n.check.txt; exit \$rc"
+$O login bash -c "mkdir -p $R/intake && python3 -B -I $R/$VER/intake.py $P $q > $R/intake/$n.check.txt 2>&1; rc=\$?; cat $R/intake/$n.check.txt; exit \$rc"
 rc=$?
 [ $rc = 0 ] || { echo "intake: refused, nothing imported (report ~/$R/intake/$n.check.txt on AAC)"; exit 1; }
 M=${A[MANIFEST]:-MANIFEST.sha256}

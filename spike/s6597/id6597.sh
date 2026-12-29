@@ -32,7 +32,7 @@ jn=$(timeout 60 $O login squeue -h -j "$JOB" -o %j 2> /dev/null)
 if [ "$jn" != "agp-$LEASE" ]; then  # an adopted lease keeps its salloc's name: its node and GPU indices must be the job's
   idx=$(timeout 60 $O login bash -c "scontrol show job -d $JOB | grep -oE 'IDX:[0-9,-]+' | head -1 | cut -d: -f2" 2> /dev/null)
   held=$(echo "$mine" | grep -E "^ *$LEASE " | grep -oE "\b[0-9]+\[[0-9,]+\]" | head -1)
-  python3 -I -c 'import sys
+  python3 -B -I -c 'import sys
 def s(x):
     out = set()
     for p in filter(None, x.split(",")):
@@ -74,7 +74,9 @@ if [ "$MODE" != end ]; then
   done
 fi
 c=$(on "for p in \$(pgrep -f 'node/ident.sh (prep|identity|c256check) $JOB '); do kill -- -\$p 2> /dev/null; done; sleep 5; bash $R/s6597/$VER/node/ident.sh clean $JOB" 300)
-left=$(on "podman ps -a --format '{{.Names}}'" 120 | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ')
+left=$(on "if o=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo PS_OK; echo \"\$o\"; fi" 120)  # no PS_OK: not read
+[ "$(echo "$left" | head -1)" = PS_OK ] && left=$(echo "$left" | tail -n +2 | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ') ||
+  left="not read (podman ps or the node gave no answer)"
 say "containers: $c; podman ps -a for this job: ${left:-none}"
 case $MODE in
   prep) timeout 60 $O login cat "$R/s6597/results/ident/prep_$JOB/summary.txt" 2> /dev/null ;;

@@ -22,10 +22,14 @@
 # Both: one request, no retry loop, waiting at most 60 min. An acquire whose answer is lost (an ssh drop, or this script
 # stopped while it waits) has its waiter on the login node stopped by pid (args checked), then agp mine is read for up
 # to 6.5 min (a request is dropped 5 min after its waiter's last poll) and any grant of this request, found by its tag
-# [settle44-...-<time>], released; then squeue --me (read before agp mine: agp records a lease in the lock of its salloc)
-# against agp mine: an agp-A* job on gpu-44 that agp never recorded, new since this request and with its time limit, is
-# this acquire's salloc left by the kill, and is cancelled; any other unbooked job is logged, never touched. The lease is released by id once gpu-44 shows no retime_cmp.py of this mode and uid
-# (one left is stopped first; this step starts no container); on any exit after the grant, a signal included (HUP,
+# [settle44-...-<time>], released. Then, at least 150 s after the waiter's stop (a salloc it began takes up to 120 s),
+# its unbooked jobs: squeue --me, read before agp mine (agp records a lease in the lock of its salloc) and the pool's
+# state.json: an agp-A* job no lease holds (the lease its name carries is not in agp mine, and no lease in state.json
+# lists the job among its parts: an adopted job keeps its old name). One such job that is running on gpu-44, absent
+# from squeue before the request and with this request's Slurm limit (LIM) is this acquire's salloc left by the stop:
+# adopted and released with --cancel-jobs, so the pool records it (owner rule 175). Two or more such, or any other
+# unbooked job: logged, none touched. The lease is released by id once gpu-44 shows no retime_cmp.py of this mode and
+# uid (one left is stopped first; this step starts no container); on any exit after the grant, a signal included (HUP,
 # INT, TERM), the same: a trap. Prints retime_cmp's lines and its last, "SETTLED n/8, UNSETTLED m, VOID k, PENDING p";
 # RES/retime_cmp_SUFFIX.json carries the states to table.py. Logs "s:" lines to /var/tmp/xingjche_queue/t6597.log.
 set -u
@@ -34,6 +38,7 @@ SFX=${1:?[own] spd1, spdw, spdx or spdy} VER=${VER:?VER} VER_MD5=${VER_MD5:?VER_
 case $SFX in spd1 | spdw | spdx | spdy) ;; *) echo "SUFFIX spd1, spdw, spdx or spdy"; exit 2 ;; esac
 Q=/var/tmp/xingjche_queue LOG=/var/tmp/xingjche_queue/t6597.log O=/share_nfs/xingjche/agent_team/setup/onaac.sh
 R=/shared/amdgpu/home/xingjche_qle/agent_team RUNS=/media/NVME/var/tmp/xingjche_qle/spk/4921/runs_6597
+POOL=/shared/amdgpu/home/perzhang_qle/aac-pool  # agp's state.json
 # gpu-44's timing drivers of this uid (node/retime_cmp.py's DRIVERS) and containers this mode waits for, and this mode's
 # retime_cmp; the brackets keep pgrep off the remote shell's own line, which carries the pattern
 if [ -n "$OWN" ]; then
@@ -61,33 +66,52 @@ finish() {  # NOTE: the lease back by id once nothing of this script's runs on g
   echo "$r" | grep -q "^released $L" && L=
 }
 drop_req() {  # the acquire's answer was lost: its waiter stopped, any grant of TAG released; 0 once TAG is out of agp mine
-  local i m a
+  local i m a t0
   log "acquire $TAG gave no answer: its waiter on the login node: $(timeout 60 $O login bash -c 'for p in $(pgrep -u "$(id -u)" -f "[b]in/agp acquire .*$1"); do a=$(ps -o args= -p $p); case $a in *"bin/agp acquire"*"$1"*) kill $p && echo "pid $p stopped";; esac; done' drop "$TAG" 2>&1 | tr '\n' ' ')"
+  t0=$(date +%s)  # the waiter's stop
   for i in $(seq 13); do
-    m=$(timeout 90 $O agp mine 2>&1 | grep -F "$TAG")
+    m=$(timeout 90 $O agp mine 2>&1) || { log "agp mine did not answer (look $i of 13)"; sleep 30; continue; }
+    m=$(echo "$m" | grep -F "$TAG")
     for a in $(echo "$m" | grep -oE '^A[0-9a-f]+'); do
       log "late grant $a of $TAG released: $($O agp release $a --note "#6597 settle $M $SFX: granted after its acquire's answer was lost, unused" 2>&1 | head -1)"
     done
-    [ -n "$m" ] || { log "request $TAG gone from agp mine"; unbooked; return 0; }
+    [ -n "$m" ] || { log "request $TAG gone from agp mine"; unbooked $t0; return 0; }
     sleep 30
   done
-  log "FAIL request $TAG still in agp mine after 6.5 min: $(echo "$m" | cut -c1-200 | tr '\n' ' ')"; unbooked; return 1
+  log "FAIL request $TAG still in agp mine (or agp mine unanswered) after 6.5 min: $(echo "$m" | cut -c1-200 | tr '\n' ' ')"; unbooked $t0; return 1
 }
-unbooked() {  # squeue --me, then agp mine: an agp-A* job whose lease agp does not hold; this request's (on gpu-44, not in
-  # BASE, limit LIM) cancelled, any other logged
-  local q m j n nd lim lid
-  q=$(timeout 90 $O login squeue --me -h -o '%i %j %N %l' 2>&1) || { log "squeue --me did not answer: unbooked jobs not checked, by hand"; return 1; }
+unbooked() {  # T0, the waiter's stop: this request's unbooked salloc adopted and released with --cancel-jobs; 1 when
+  # one may be left (by hand)
+  local q m p j n lim st nd lid a r w c=()
+  w=$(($1 + 150 - $(date +%s)))
+  [ $w -le 0 ] || { log "unbooked jobs looked for in $w s (a salloc the stopped waiter began takes up to 120 s)"; sleep $w; }
+  q=$(timeout 90 $O login squeue --me -h -o '%i %j %l %T %N' 2> /dev/null) || { log "squeue --me did not answer: unbooked jobs not checked, by hand"; return 1; }
   m=$(timeout 90 $O agp mine 2>&1) || { log "agp mine did not answer: unbooked jobs not checked, by hand"; return 1; }
-  while read -r j n nd lim; do
+  p=$(timeout 90 $O login python3 -B -I -c 'import json, sys
+s = json.load(open(sys.argv[1]))
+print("STATE_OK", " ".join(str(p.get("job")) for l in s["leases"].values() for p in l.get("parts", [])))' "$POOL/state.json" 2> /dev/null)
+  [[ $p == STATE_OK* ]] || { log "the pool's state.json not read: unbooked jobs not checked, by hand"; return 1; }
+  p=" ${p#STATE_OK} "
+  while read -r j n lim st nd; do
     [[ $n == agp-A* ]] || continue
     lid=${n#agp-}; lid=${lid%%-*}
-    echo "$m" | grep -qE "^$lid " && continue
-    if [ "$BASE" != unread ] && [[ " $BASE " != *" $j "* && $nd == mi355-gpu-44 && $lim == "$LIM" ]]; then
-      log "unbooked job $j ($n on $nd, limit $lim), this acquire's salloc agp never recorded: scancel $j $(timeout 60 $O login scancel $j 2>&1 | head -1)"
+    echo "$m" | grep -qE "^ *$lid " && continue  # its lease, by name
+    [[ $p == *" $j "* ]] && continue  # a lease's job (an adopted one keeps its old name)
+    if [ "$BASE" != unread ] && [[ $BASE != *" $j "* && $st == RUNNING && ${nd:-} == mi355-gpu-44 && $lim == "$LIM" ]]; then
+      c+=("$j $n")
     else
-      log "unbooked job $j ($n on $nd, limit $lim) not shown to be this request's: left, by hand"
+      log "unbooked job $j ($n, $st on ${nd:-no node}, limit $lim) not shown to be this request's: left, by hand"
     fi
   done <<< "$q"
+  [ ${#c[@]} -gt 0 ] || { log "no unbooked job of this request"; return 0; }
+  [ ${#c[@]} = 1 ] || { log "unbooked jobs that could each be this request's: $(printf '%s; ' "${c[@]}")none touched, by hand"; return 1; }
+  read -r j n <<< "${c[0]}"
+  a=$($O agp adopt --job $j -t 10m -p "[CPU] CPU only, GPU unused: jgong5/ATOM#6597 settle $M $SFX, job $j ($n): its acquire's salloc that agp never recorded, adopted only to be released with --cancel-jobs [$TAG]" 2>&1)
+  lid=$(echo "$a" | grep -oE '^ADOPTED A[0-9a-f]+' | awk '{print $2}')
+  [ -n "$lid" ] || { log "unbooked job $j ($n): agp adopt gave no lease ($(echo "$a" | tail -1 | cut -c1-160)): left, by hand"; return 1; }
+  r=$($O agp release $lid --cancel-jobs --note "#6597 settle $M $SFX: job $j, its acquire's salloc that agp never recorded, unused: cancelled" 2>&1)
+  log "unbooked job $j ($n), this acquire's salloc agp never recorded: adopted as $lid, released with --cancel-jobs: $(echo "$r" | head -1)"
+  echo "$r" | grep -q "^released $lid" || { log "lease $lid (job $j): its release not confirmed, by hand"; return 1; }
 }
 on_exit() {
   local rc=$?
@@ -110,7 +134,7 @@ c=$(timeout 150 $O 44 bash -c 'echo NODE_OK; timeout 60 podman ps -a --format "{
 [ "$(echo "$c" | head -1)" = NODE_OK ] || die "gpu-44 did not answer: nothing asked"
 t=$(echo "$c" | tail -n +2 | grep -E "$CTRS|^PODMAN_ERROR|^PGREP_ERROR|^[0-9]+ " | cut -c1-160 | tr '\n' ' ')
 [ -z "$t" ] || die "gpu-44 still has $t: timing is not over, nothing asked"
-BASE=$(timeout 90 $O login squeue --me -h -o %i 2> /dev/null | tr '\n' ' ') || BASE=unread
+q=$(timeout 90 $O login squeue --me -h -o %i 2> /dev/null) && BASE=" $(echo $q) " || BASE=unread  # the jobs before the request
 PH=acquire
 $O agp acquire -g $G --node 44 --strict --cpu -t $T -p "$P" --wait --timeout 60m > $Q/settle44_${M}_$SFX.acq 2>&1 &
 CHILD=$!; wait $CHILD; CHILD=

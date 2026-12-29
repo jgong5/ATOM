@@ -13,7 +13,8 @@
 # end file, whether the node answers (a look without NODE_OK is never read as clean), `agp mine` (YIELD: the stop
 # file, the lanes end at their run's end). "launched (已起跑)" is logged only once every lane's container is up. At the
 # end: every xingjche_6597_* container removed and `podman ps -a` checked clean of them (no other container is
-# touched), results fetched to scratch/6597/results/STEP, then the lease released by id (own lease) or reported (shared).
+# touched; after a driver refused by the node's driver lock, none: they are the running step's), results fetched to
+# scratch/6597/results/STEP, then the lease released by id (own lease) or reported (shared).
 # OTHER_CTR / OTHER_STATE name the other socket's task's run state (node/other.sh): while it has a run up, this step
 # compiles, smoke-runs and copies nothing (ctrix, 12-29); our own state is xingjche_6597_A/B running and L/cur_<LANE>.
 # Lines that need a person go to the owner inbox. Every remote command carries its own timeout. Node 43 is refused.
@@ -33,9 +34,9 @@ log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG"; }
 on() { $O "$NODE" timeout "${2:-120}" bash -c "$1"; }
 inbox() { echo "$(TZ=Asia/Shanghai date '+%m-%d %H:%M') 北京时间 | #6597 | $1 | gpu-$NODE $LEASE/$JOB: $2 | 0 h" >> "$INBOX"; }
 [ "$NODE" != 43 ] || { log "node 43 stalls (owner 12-25): refused"; exit 2; }
-read -r PRI SIB < <($O login python3 -I "$R/../s5758/aac/lease_cpus.py" "$JOB")
+read -r PRI SIB < <($O login python3 -B -I "$R/../s5758/aac/lease_cpus.py" "$JOB")
 log "$STEP on mi355-gpu-$NODE, lease $LEASE job $JOB: CPUs $PRI, siblings $SIB"
-lanes=$(python3 -I "$H/lanes.py" "$PRI" "$SIB" "$STEP" "$SOCK"); rc=$?
+lanes=$(python3 -B -I "$H/lanes.py" "$PRI" "$SIB" "$STEP" "$SOCK"); rc=$?
 [ $rc = 0 ] || { log "lanes: ${lanes#REFUSE: }"; exit 2; }
 eval "$lanes"
 log "lanes: A $A_CPUS ($A_SIBS idle)${B_CPUS:+, B $B_CPUS ($B_SIBS idle)}, ours $OURS, memory node $MEMNODE, shared lease $SHARED"
@@ -52,20 +53,25 @@ ours() {  # this spike's containers, or PODMAN_ERROR and our lane processes; NOD
   local x; x=$(on "echo NODE_OK; if out=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; ps -u \$USER -o pid=,args= | grep -E '[x]ingjche_6597_|[s]6597_.*/node/(lane|drive)\.sh' || true; fi")
   if [ "$(echo "$x" | head -1)" = NODE_OK ]; then echo "$x" | tail -n +2; else echo NODE_UNREACHABLE; fi
 }
-finish() {  # NOTE
+finish() {  # NOTE; KEEP=1 (the driver refused: another #6597 step holds the node's driver lock, so every
+  # xingjche_6597_* container there is that step's): none removed, no results fetched
   local left i out rc
-  left=$(ours)
-  for i in 1 2 3; do [ "$left" = NODE_UNREACHABLE ] || break; sleep 20; left=$(ours); done
-  if [ "$left" = NODE_UNREACHABLE ]; then
-    log "the node does not answer: our containers NOT verified; lease $LEASE NOT released"; inbox "$STEP 结束但节点不回应" "xingjche_6597_* 容器未能核实，租约未还"; exit 9
+  if [ -n "${KEEP:-}" ]; then
+    log "driver refused: the node's xingjche_6597_* containers are the running step's, none removed"
+  else
+    left=$(ours)
+    for i in 1 2 3; do [ "$left" = NODE_UNREACHABLE ] || break; sleep 20; left=$(ours); done
+    if [ "$left" = NODE_UNREACHABLE ]; then
+      log "the node does not answer: our containers NOT verified; lease $LEASE NOT released"; inbox "$STEP 结束但节点不回应" "xingjche_6597_* 容器未能核实，租约未还"; exit 9
+    fi
+    if [ "$(echo "$left" | head -1)" = PODMAN_ERROR ]; then
+      log "podman errors on the node; ps shows: $(echo "$left" | tail -n +2 | tr '\n' '|'); lease $LEASE NOT released"; inbox "$STEP 结束时 podman 出错" "未核实容器，租约未还"; exit 9
+    fi
+    [ -z "$left" ] || { on "for x in $(echo $left); do podman rm -f -t 20 \$x; done > /dev/null 2>&1" 300; left=$(ours); }
+    [ -z "$left" ] || { log "containers still there: $left; lease $LEASE NOT released"; inbox "$STEP 结束后容器未清" "$left"; exit 9; }
+    log "podman ps -a: no xingjche_6597_ container left"
+    $O get "$R/results/$STEP" "$D/results/$STEP" && log "results fetched to $D/results/$STEP"
   fi
-  if [ "$(echo "$left" | head -1)" = PODMAN_ERROR ]; then
-    log "podman errors on the node; ps shows: $(echo "$left" | tail -n +2 | tr '\n' '|'); lease $LEASE NOT released"; inbox "$STEP 结束时 podman 出错" "未核实容器，租约未还"; exit 9
-  fi
-  [ -z "$left" ] || { on "for x in $(echo $left); do podman rm -f -t 20 \$x; done > /dev/null 2>&1" 300; left=$(ours); }
-  [ -z "$left" ] || { log "containers still there: $left; lease $LEASE NOT released"; inbox "$STEP 结束后容器未清" "$left"; exit 9; }
-  log "podman ps -a: no xingjche_6597_ container left"
-  $O get "$R/results/$STEP" "$D/results/$STEP" && log "results fetched to $D/results/$STEP"
   if [ $SHARED = 1 ]; then
     log "shared lease $LEASE not released (its other socket's task may run): $1"
     inbox "#6597 $STEP 已结束，容器已清" "共享租约 $LEASE 未还（另一 socket 的任务可能仍在跑）：$1"; return
@@ -88,7 +94,7 @@ settle() {
   on "p=\$(pgrep -u \$(id -u) -f '[r]etime_cmp\.py .* --own '); [ -z \"\$p\" ] || { kill \$p; echo \"stopped \$p\"; }" 60 |
     while read -r l; do log "settle: left over, $l"; done
 }
-pins=$(on "python3 -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS'")
+pins=$(on "python3 -B -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS'")
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || { finish "#6597 $STEP: other users' processes pinned into our CPUs; not run"; exit 3; }
 env="A_CPUS=$A_CPUS A_SIBS=$A_SIBS B_CPUS=$B_CPUS B_SIBS=$B_SIBS OURS=$OURS MEMNODE=$MEMNODE SOCKCPUS=$SOCKCPUS"
@@ -102,7 +108,7 @@ nl=1; [ -n "$B_CPUS" ] && nl=2
 launched= yielded= miss=0
 while :; do
   sleep 60
-  st=$(on "echo NODE_OK; for f in done fail refused; do [ -s $L/drive.\$f ] && echo END \$f \$(cat $L/drive.\$f); done; kill -0 $pid 2> /dev/null && echo ALIVE
+  st=$(on "echo NODE_OK; for f in done fail refused.$pid; do [ -s $L/drive.\$f ] && echo END \${f%.*} \$(cat $L/drive.\$f); done; kill -0 $pid 2> /dev/null && echo ALIVE
     echo UP \$(podman ps --format '{{.Names}}' 2> /dev/null | grep -c '^xingjche_6597_[AB]\$') \$(for f in $L/plan_A.txt $L/plan_B.txt; do [ -s \$f ] && echo x; done | wc -l); tail -1 $L/drive.log 2> /dev/null | cut -c1-200")
   if [ "$(echo "$st" | head -1)" != NODE_OK ]; then
     [ "$(lease_state)" = gone ] && { log "lease $LEASE gone: ended from outside; containers NOT verified"; inbox "$STEP 的租约已被外部结束" "容器未能核实"; exit 8; }
@@ -118,6 +124,7 @@ while :; do
   if echo "$st" | grep -q '^END '; then
     r=$(echo "$st" | grep -m1 '^END ' | cut -c5-); log "driver ended: $r"
     [ -z "${SETTLE:-}" ] || [ "${r%% *}" != done ] || settle
+    [ "${r%% *}" != refused ] || KEEP=1
     finish "#6597 $STEP: $(echo "$r" | cut -c1-150)"; break
   fi
   if ! echo "$st" | grep -q '^ALIVE$'; then log "driver $pid gone without an end file: $(echo "$st" | tail -1)"; finish "#6597 $STEP: driver ended without a result"; break; fi

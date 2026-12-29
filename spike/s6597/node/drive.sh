@@ -20,7 +20,9 @@
 # untimed run); CELL (default HPP; K2P smokes the flow on #5824's s5758a with K2's inputs, SKIP_SETUP=1); IMG; CTR_MEM (default 200g);
 # MINMEM_GB (default 450 for timed, 220 else); STORE_TAR, STORE_N, STORE_DIGEST (setup.sh). Writes L (the node's
 # /media/NVME/var/tmp/xingjche_qle/s6597/STEP): drive.log, plan_<LANE>.txt, lane logs, and drive.done ("rc summary")
-# or drive.fail / drive.refused at its end; results in ~/agent_team/s6597/results/STEP (RES), with table.txt.
+# or drive.fail at its end, or drive.refused.<its pid> when another step holds the node's driver lock (a file of its
+# own: a refused driver of the same step never ends the running one's watch); results in
+# ~/agent_team/s6597/results/STEP (RES), with table.txt.
 set -u
 STEP=${1:?step} VER=${2:?version} STOPAT=${3:?stopat} HARD=${4:?hard}
 U=/media/NVME/var/tmp/$USER B=/media/NVME/var/tmp/$USER/spk/4921 H=$HOME/agent_team/s6597
@@ -29,7 +31,7 @@ mkdir -p "$L" "$RES"
 log() { echo "$(date -u +%FT%TZ) drive: $*" >> "$L/drive.log"; }
 finish() { echo "$1 $2" > "$L/drive.$([ "$1" = 0 ] && echo done || echo fail)"; log "end rc=$1: $2"; exit "$1"; }
 exec 9> "$U/s6597/.lock_drive"
-flock -n 9 || { echo "another #6597 step holds the node's driver lock" > "$L/drive.refused"; exit 11; }
+flock -n 9 || { echo "another #6597 step holds the node's driver lock" > "$L/drive.refused.$$"; exit 11; }
 rm -f "$L/drive.done" "$L/drive.fail" "$L/drive.refused" "$L/stop"
 if [ ! -d "$V" ]; then
   cp -a "$H/$VER" "$V.part" && (cd "$V.part" && md5sum --quiet -c MD5SUMS) && mv "$V.part" "$V" || finish 12 "copying $H/$VER failed its MD5SUMS"
@@ -38,7 +40,7 @@ fi
 log "step $STEP, scripts $V ($(cat "$V/spike_head")), stop $(date -u -d @"$STOPAT" +%FT%TZ), hard $(date -u -d @"$HARD" +%FT%TZ)"
 export L V RES STOPAT HARD IMG="${IMG:-localhost/xingjche_6597:aiter_c2f06e016}" CTR_MEM="${CTR_MEM:-200g}" CELL="${CELL:-HPP}"
 export CTR_MEM_STRICT=1
-want=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.IMAGE_ID)' "$V")
+want=$(python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.IMAGE_ID)' "$V")
 have=$(podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)
 if [ "$have" != "$want" ]; then  # ctrix, 12-30 00:42: another node builds its own image, accepted by content, untimed only
   [ "$STEP" != timed ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused (a timed step runs in gpu-44's image alone)"
@@ -52,7 +54,7 @@ min=${MINMEM_GB:-$([ "$STEP" = timed ] && echo 450 || echo 220)}
 mem=$(awk '/MemAvailable/ {printf "%d", $2 / 1048576}' /proc/meminfo)
 log "memory: MemAvailable $mem GB (refused under $min), each container --memory $CTR_MEM"
 [ "$mem" -ge "$min" ] || finish 13 "MemAvailable $mem GB, under $min"
-tag() { python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from table import tag; print(tag(sys.argv[2], sys.argv[3]))' "$V" "$1" "$2"; }
+tag() { python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from table import tag; print(tag(sys.argv[2], sys.argv[3]))' "$V" "$1" "$2"; }
 : > "$L/plan_A.txt"; : > "$L/plan_B.txt"
 case $STEP in
   setup)
@@ -70,7 +72,7 @@ case $STEP in
   timed)  # the committed plan for the tree (plans/timed_<tree>.txt), else split.py's; TIMED_POINTS ("c256 c64"): those
     # points' lines alone, in the plan's lanes and order (a rerun of points another tree's runs left void)
     TREES=${TIMED_TREE:-hpsnp0}
-    { if [ -s "$V/plans/timed_$TREES.txt" ]; then grep -v '^#' "$V/plans/timed_$TREES.txt"; else python3 -I "$V/split.py" "$TREES" 2>> "$L/drive.log"; fi; } |
+    { if [ -s "$V/plans/timed_$TREES.txt" ]; then grep -v '^#' "$V/plans/timed_$TREES.txt"; else python3 -B -I "$V/split.py" "$TREES" 2>> "$L/drive.log"; fi; } |
       while read -r ln kind point rest; do
         [ -n "$ln" ] || continue
         [ -z "${TIMED_POINTS:-}" ] || [[ " $TIMED_POINTS " == *" $point "* ]] || continue
@@ -102,15 +104,15 @@ for t in $TREES; do  # a node tree whose in-container files differ from these sc
   log "tree $t: staged at spike head $(cat "$B/tree/$t/spike_head"), its in-container files are the scripts' ($(cat "$V/spike_head"))"
 done
 MINE=$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS
-pins=$(python3 -I "$V/node/pins.py" "$MINE")
+pins=$(python3 -B -I "$V/node/pins.py" "$MINE")
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || finish 14 "other users' processes pinned into our CPUs: $pins"
 if [ "$STEP" = timed ]; then
   t0=$(date +%s)
   while :; do
-    q=$(python3 -I "$V/node/quiet.py" "${SOCKCPUS:?}" "$MINE" 30)
+    q=$(python3 -B -I "$V/node/quiet.py" "${SOCKCPUS:?}" "$MINE" 30)
     log "socket $SOCKCPUS outside our lanes: $q busy cores over 30 s"
-    python3 -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.5)' "$q" && break
+    python3 -B -I -c 'import sys; sys.exit(float(sys.argv[1]) > 0.5)' "$q" && break
     [ $(($(date +%s) - t0)) -lt 600 ] || finish 14 "the socket outside our lanes stayed over 0.5 busy cores for 10 min (last $q)"
     sleep 30
   done
@@ -133,7 +135,7 @@ if [ -n "${B_CPUS:-}" ] && [[ $first == HP_c001_* ]] && [ -s "$L/plan_A.txt" ]; 
   until [ -s "$RES/$first/post.json" ] || ! kill -0 "${pids[0]}" 2> /dev/null; do
     [ "$(date +%s)" -lt "$HARD" ] || break; sleep 20
   done
-  if python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["rc"] != [0, 0])' "$RES/$first/post.json" 2> /dev/null; then
+  if python3 -B -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["rc"] != [0, 0])' "$RES/$first/post.json" 2> /dev/null; then
     log "c1 ran with rc 0: lane A starts"
     start A "$A_CPUS" "$A_SIBS" "$B_CPUS,$B_SIBS"
   else
@@ -158,13 +160,13 @@ for p in "${pids[@]}"; do
   wait "$p" || fail=1
 done
 sha=$(git -C "$B/tree/${TREES%% *}/ATOM" rev-parse HEAD 2> /dev/null)
-python3 -I "$V/table.py" --sha "$sha" "$RES" > "$RES/table.txt" 2>&1
-[ "$STEP" = trace ] && python3 -I "$V/table.py" --sha "$sha" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
+python3 -B -I "$V/table.py" --sha "$sha" "$RES" > "$RES/table.txt" 2>&1
+[ "$STEP" = trace ] && python3 -B -I "$V/table.py" --sha "$sha" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
 if [ "$STEP" = prep ] && [ $fail = 0 ] && [ -d "$B/tok_6597_A/cc.token_ids" ]; then
   mkdir -p "$H/prep"
   other_wait "the store's copy to AAC home" || finish 17 "the store's copy not started: HARD reached"
   tar -C "$B/tok_6597_A" -cf "$H/prep/tok6597.tar.part" cc.token_ids warmed.txt && mv "$H/prep/tok6597.tar.part" "$H/prep/tok6597.tar"
-  python3 -I - "$B/tok_6597_A/cc.token_ids" > "$H/prep/tok6597.txt" <<'PY'
+  python3 -B -I - "$B/tok_6597_A/cc.token_ids" > "$H/prep/tok6597.txt" <<'PY'
 import hashlib, os, sys
 root, rows = sys.argv[1], []
 for d, _, fs in os.walk(root):
@@ -177,6 +179,6 @@ print(f"STORE_N={len(rows)} STORE_DIGEST={hashlib.sha256(''.join(rows).encode())
 PY
   log "store saved: $H/prep/tok6597.tar, $(cat "$H/prep/tok6597.txt")"
 fi
-left=$(podman ps -a --format '{{.Names}}' | grep '^xingjche_6597_' | tr '\n' ' ')
+o=$(podman ps -a --format '{{.Names}}' 2>&1) && left=$(echo "$o" | grep '^xingjche_6597_' | tr '\n' ' ') || left="not read: podman ps failed"
 [ -z "$left" ] || log "containers left: $left"
 finish $fail "step $STEP: lanes $([ $fail = 0 ] && echo ended || echo failed); $(grep -c . "$RES/table.txt" 2> /dev/null) table lines; containers left: ${left:-none}"
