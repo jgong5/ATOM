@@ -1489,7 +1489,8 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 | A result read before the launch (`should_process_last_batch_early`) | Refused, as today: it takes `SGLANG_DISABLE_OVERLAP_AFTER_PREFILL`, or a grammar under a drafter |
 | Bursts | Slow passes on a shared node, 0.23 to 0.27 ms a decode on average, cause not traced. The host fit's outlier rule drops them, and no run prices them |
 
-**What neither law covers.** The frontend, as for vLLM, and these, until each issue closes:
+**What neither law covers.** The frontend, as for vLLM, less the API server's
+intake of a request (the `host` entry's `http_intake`), and these, until each issue closes:
 
 | Left out | A run is off by |
 |---|---|

@@ -12,7 +12,8 @@ SGLang's differ in this: the step law's key is its `sglang_key`; a prompt step's
 taken as scheduled, and one vector prices every step with a prompt; the decode vector
 prices a graph's step at the graph's rows, and is fitted on every graph's step too, held
 or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
-launches nothing, has `E` alone.
+launches nothing, has `E` alone; and `host.json` gets the API server's
+``http_intake`` term beside its laws, where the records' stamps give one.
 """
 
 from compass.engines.sglang import laws
