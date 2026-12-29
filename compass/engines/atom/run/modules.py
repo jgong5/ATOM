@@ -1403,21 +1403,18 @@ def _replay_launches(tree) -> list[Module]:
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
-    zeros, pads = (False, False, True), (False, True, True)
+    zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
     found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
     for n, layer in enumerate(tree.layers):
-        attn = layer.attn
+        attn, at = layer.attn, f"layers.{n}"
+        own = [Module(f"{at}.attn.zeros", kind, (0, width), runs=zeros)]
         if attn.fused_attn and get_current_atom_config().kv_cache_dtype == "fp8":
             # Q's fp8 plane and O's, and the scales of each, in elements of bf16.
             planes = (0, attn.heads * attn.head_dim * 33 // 32)
-            name, held = f"layers.{n}.attn.planes", (False, True, False)
-            m = Module(name, kind, planes, runs=held, kernels=4)
-            found.append(dataclasses.replace(m, replay=_replayed(replay, n, m)))
-        m = Module(f"layers.{n}.attn.zeros", kind, (0, width), runs=zeros)
-        found.append(dataclasses.replace(m, replay=_replayed(replay, n, m)))
+            own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if layer.engram is not None:
-            m = Module(f"layers.{n}.engram.clone", kind, (copies, copies), runs=pads)
-            found.append(dataclasses.replace(m, replay=_replayed(replay, n, m)))
+            own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
+        found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found
     start, _, window = replay

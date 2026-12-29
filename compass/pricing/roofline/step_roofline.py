@@ -70,10 +70,8 @@ a lower bound. Under data-parallel attention a rank replays so too
 gather carries. A rank that finishes none, a dummy or not, runs them on a tail
 of padding, as many rows, which routes to no expert, beside a peer that finishes
 one (`BatchView.group_tail`) or decodes (`group_decodes`). A step with decode rows
-or a split replays nothing. On padding, that tail or a dummy's own row, a module
-runs or not as its `Module.runs` says: whether or not a token graph replays the
-row, which it does where the group's rows (`group_rows`) are more than the
-dummy's, and never the tail.
+or a split replays nothing. `Module.runs` says what runs on padding: that tail, or a
+dummy's own row, which a token graph replays where the group's (`group_rows`) are more.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
@@ -629,10 +627,10 @@ class StepRooflineBackend(CostBackend):
     def _at(self, m: Module, view: BatchView, tokens: int):
         """The batch `m` runs on in this step and its tokens, or None if it
         runs on none: a drafter's block, this rank's share of a split
-        prefill's tokens, a replayed prefill's finishing rows or its tail of
-        padding, or the step's own, all where `m.runs` on them, or with an
-        `m.most` the last of each request's and of those before each checkpoint
-        it writes, which `pick_rows` alone skips where that is all."""
+        prefill's tokens, a replayed prefill's finishing rows or padding, or the
+        step's own, where `m.runs` on them, or with an `m.most` the last of each
+        request's and of those before each checkpoint it writes, which
+        `pick_rows` alone skips where that is all."""
         if m.most:
             saves = view.checkpoint_offsets
             ends = [r.query_tokens for r in view.requests] + [n for _, n in saves]
