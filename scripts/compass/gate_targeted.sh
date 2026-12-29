@@ -241,7 +241,7 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         elif [ "$1" = --compile ]; then
             shift
             scope=(-p scripts.compass.gate_share "$@")
-            envs=("${COMPASS_COMPILE_ENV[@]}" COMPASS_GATE_SHARE="$SHARE")
+            envs=("${COMPASS_COMPILE_ENV[@]}" COMPASS_GATE_SHARE="$SHARE" COMPASS_GATE_CASES="$LOGS/cases" PYTHONHASHSEED=0)
         else
             mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "${@%%::*}"))
             scope+=("${desel[@]/#/--deselect=}" "${OTHERS[@]}")
@@ -348,6 +348,8 @@ print(os.path.expanduser(os.path.expandvars(path)))
     fi
     if [ "${#COMPILE_RUN[@]}" -gt 0 ] && [ -z "$STOP" ]; then
         run_jobs "$COMPILE_JOBS" deal_compile "$COMPASS_COMPILE_SUITE, "
+        [ "$RC" -ne 0 ] || [ "$(sort -u "$LOGS/cases" | wc -l)" -eq 1 ] ||
+            finish 94 "the $COMPASS_COMPILE_SUITE processes did not collect the same cases in one order, so some may not have run"
     fi
     if [ -n "$ALONE" ]; then
         compass_own .alone1 "$LOGS/ta1"

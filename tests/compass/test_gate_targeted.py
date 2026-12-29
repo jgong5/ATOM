@@ -698,8 +698,10 @@ def test_the_gpu_container_runs_the_selection_in_one_process(tree):
 
 COMPILED = "tests/compile_only/test_c.py"
 CASES = (
-    "import pytest\n\n\n@pytest.mark.parametrize('n', range({cases}))\n"
-    "def test_case(n):\n    assert n != {bad}\n"
+    "import os\nimport pathlib\n\nimport pytest\n\n\n"
+    "@pytest.mark.parametrize('n', {params})\ndef test_case(n, tmp_path):\n"
+    "    pathlib.Path(f'temp.{{os.getpid()}}').write_text(str(tmp_path.parent))\n"
+    "    assert os.environ['CU_NUM'] == '256'\n    assert n != {bad}\n"
 )
 
 
@@ -715,7 +717,7 @@ def _compiled(tree, text):
     "jobs, cases, processes", [(None, 20, 8), ("3", 7, 3), ("1", 5, 1), (None, 3, 8)]
 )
 def test_compile_only_cases_run_once_over_their_processes(tree, jobs, cases, processes):
-    lst = _compiled(tree, CASES.format(cases=cases, bad=-1))
+    lst = _compiled(tree, CASES.format(params=range(cases), bad=-1))
     env = {"COMPASS_GATE_JOBS": jobs} if jobs else {}
     out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst, **env)
     assert out.returncode == 0, out.stdout + out.stderr
@@ -728,11 +730,31 @@ def test_compile_only_cases_run_once_over_their_processes(tree, jobs, cases, pro
     assert ran == {
         f"own.xml.compile{k + 1}": names[k::processes] for k in range(processes)
     }
+    temps = [path.read_text() for path in tree.glob("temp.*")]
+    assert len(temps) == len(set(temps)) == min(cases, processes), temps
+
+
+def test_compile_only_cases_from_a_set_run_once_each(tree):
+    """Without one hash seed, each process collects them in another order."""
+    lst = _compiled(tree, CASES.format(params=set("abcdefghijkl"), bad=-1))
+    out = _run(tree, "--junitxml=own.xml", COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 0, out.stdout + out.stderr
+    reports = tree.glob("own.xml.compile*")
+    ran = [c.get("name") for r in reports for c in ET.parse(r).iter("testcase")]
+    assert sorted(ran) == [f"test_case[{c}]" for c in "abcdefghijkl"]
+
+
+def test_compile_only_processes_that_collect_in_another_order_fail_the_gate(tree):
+    params = "__import__('random').sample(range(12), 12)"
+    lst = _compiled(tree, CASES.format(params=params, bad=-1))
+    out = _run(tree, COMPASS_CHANGED_FILES=lst)
+    assert out.returncode == 94, out.stdout + out.stderr
+    assert "did not collect the same cases in one order" in out.stdout.splitlines()[-1]
 
 
 @pytest.mark.parametrize("bad", [0, 2])
 def test_a_failure_in_any_compile_only_process_fails_the_gate(tree, bad):
-    lst = _compiled(tree, CASES.format(cases=3, bad=bad))
+    lst = _compiled(tree, CASES.format(params=range(3), bad=bad))
     out = _run(tree, COMPASS_CHANGED_FILES=lst)
     assert out.returncode == 1, out.stdout + out.stderr
     heading = "== tests/compile_only, process "
