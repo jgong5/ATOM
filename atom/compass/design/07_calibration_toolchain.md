@@ -2098,7 +2098,7 @@ names one.
 | `graph_padding` (r.max N_KV - Sum N_KV) | TP, DP, EP | the one-long group, and the gap batch's groups |
 | `moe_tokens`, `moe_experts` | one rank: TP, or EP at DP 1 | the gap batch's groups; at a rung with no gap the tokens are fixed under any load |
 | `moe_tokens`, `moe_experts` | DP, or EP above DP 1 | the middle level's group with its other ranks at half, one row and empty: the group's tokens move at the full rank's own rows, and each empty rank's dummy moves `moe_experts` apart from `moe_tokens` |
-| `slot(k)` | TP, DP, EP | the half-long pair, one multiset in two orders, which moves slot(k) at fixed Sum N_KV and max N_KV for every power of two k from 2 to r/2, the k `step_linear_fit.py::_rowmod` tries; T127 |
+| `slot(k)` | TP, DP, EP | the half-long pair, one multiset in two orders, which moves slot(k) at fixed Sum N_KV and max N_KV for every power of two k from 2 to r/2. `step_linear_fit.py::_rowmod` also tries k = r, where no order moves it; T127 |
 | the draft's decode vectors | MTP, DSpark | the target's groups; the draft law adopts no MoE column (`step_linear_fit.py::_draft_options`) |
 | `draft_kv`: `step`, `seqs` | MTP, DSpark | the rungs and the gap batches |
 | `forward` per pass: `step`, `tokens`, `query_square`, `query_cached`; `propose`: `step`, `seqs` | EAGLE3 | the target's groups: rows and levels per pass, and the first pass's K+1-token rows against the later passes' one-token rows, which tell `tokens` from `query_square` (`step_linear.py::serial_passes`) |

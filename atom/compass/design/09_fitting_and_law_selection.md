@@ -828,8 +828,8 @@ Before concluding "we need more samples", check the design matrix:
 ## D57. Outliers, and what a fit must report
 
 - **MAD rejection on relative residuals, then refit.** The number dropped is reported in
-  the fit's description, never silently. A host law drops none, and the JIT cut keeps
-  the test (D54).
+  the fit's description, never silently. A host law drops none, nor does
+  an SGLang or vLLM step law (`20`), and the JIT cut keeps the test (D54).
 - **A fit's description names its provenance** (`07` terminology), its sample count, the
   dropped count, the condition number, and the hull it is valid over.
 - **Report an interval or report nothing.** A difference smaller than ~5% needs repeats
@@ -1232,10 +1232,10 @@ since one vector serves all their row counts and this rule picks none there. A r
 3. no calibration cell, held out of a fit on the others, gets a p50 error further from zero;
 4. every cell holds at least 100 steps at the rung, and there are two cells or more.
 
-Candidates are the powers of two that divide the rung, since another repeats a smaller one;
-the qualifying `k` with the smallest MAD wins, and the law records `k` with the MADs and
-held-out errors that chose it. A rung that adopts none keeps its three columns and prices
-exactly as before. Pricing reads the rows in the order the scheduler built the batch, the
+Candidates are every power of two from 2 up to and including the rung, though one that does not
+divide it repeats a smaller one; the qualifying `k` with the smallest MAD wins, and the law
+records `k` with the MADs and held-out errors that chose it. A rung that adopts none keeps its
+three columns and prices exactly as before. Pricing reads the rows in the order the scheduler built the batch, the
 order the real engine's attention metadata takes them in; a simulated run prices the batch
 ATOM's own scheduler built.
 
