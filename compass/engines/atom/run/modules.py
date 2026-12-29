@@ -333,8 +333,8 @@ and where it carries its hidden state unnormed (`norm_output` off), its final
 norm runs in `compute_draft_ids`, on the rows its LM head samples alone. The
 target's aux capture, the concatenation `fc` reads and, with `norm_output`
 off, the plain residual add that ends its forward are left out of this lower
-bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's and
-GLM-5.3's target and MTP embeddings (`use_replicated_vocab_embed`).
+bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
+MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3's.
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
 draft (#4190).
 
@@ -710,7 +710,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
     if not hasattr(drafted, "share_with_target"):
-        # As at load, it embeds through the target's; its heads price the same shared.
+        # As at load, it embeds through the target's. A shared head prices as its own.
         from atom.spec_decode.drafter import Drafter
 
         load = NS(model=drafted, speculative_config=config.speculative_config)
