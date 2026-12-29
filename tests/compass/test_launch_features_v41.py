@@ -233,8 +233,8 @@ def test_beside_a_decoding_rank_a_group_s_prefills_run_their_tails_eagerly(
 
 def test_a_record_with_a_prefill_beside_a_decode_fits(tmp_path):
     """Rank 0 prefills 192 tokens at every step, a middle chunk at each fourth,
-    and rank 2 runs a dummy at three of four; rank 1 decodes at the even steps, where both tails
-    launched eagerly, and prefills at the odd ones, where they replayed."""
+    and rank 2 runs a dummy at three of four. Rank 1 decodes at the even steps,
+    where both tails launched eagerly, and prefills at the odd ones."""
     prompt, token = ([(192, 192, False)], None, 0.02), ([(1, 900, True)], None, 0.01)
     key = {"engine": {GRAPHS: _graphs()}}
     records = [tmp_path / f"dp{r}.jsonl" for r in range(3)]
