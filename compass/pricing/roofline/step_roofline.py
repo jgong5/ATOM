@@ -471,6 +471,8 @@ class StepRooflineBackend(CostBackend):
                 if not at or placed.again:
                     alone[m] += 1
                     said = UNREAD if at == "" else said
+                if at and (m.saves or m.act == "fp4"):  # the kernel hands these over
+                    m = dataclasses.replace(m, quantized=())
                 if at and placed.again:  # on the input its own launch reduced
                     dims = placed.again + tuple(map(abs, m.dims[len(placed.again) :]))
                     m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)

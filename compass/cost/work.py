@@ -36,7 +36,7 @@ import functools
 import re
 from collections.abc import Mapping, Sequence
 from itertools import cycle
-from math import comb
+from math import comb, inf
 
 import numpy as np
 
@@ -404,9 +404,10 @@ class Module:
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
     request it runs on at most, 0 for all.
     A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
-    the most rows whose input to an fp8 linear another kernel quantizes, then the fewest,
-    0 where not given; such a linear reads `mailbox` and `sparse` as the `mla_attention`
-    whose merge quantizes for it.
+    the most rows whose input to an fp8 or fp4 linear another kernel quantizes, then the
+    fewest, 0 where not given; such a linear reads `mailbox` and `sparse` as the
+    `mla_attention` whose merge quantizes for it. That kernel holds the same, and `saves`,
+    the bytes a token its output there is under a bf16 one, negative where it writes both.
     """
 
     name: str
@@ -453,6 +454,7 @@ class Module:
     most: int = 0
     captured: int = 0
     quantized: tuple[float, ...] = ()
+    saves: float = 0
     eager: bool = False
 
 
@@ -469,11 +471,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             flops = 2 * tokens * (m.dims[0] - m.captured) * m.dims[1]
             past += Work({act: -flops, m.fmt: flops})
         if m.quantized:
-            # A launch of its own reads two bytes a value of its input and writes one.
+            # A launch of its own reads its input in bf16 and writes it at `act`.
             most, least, *_ = (*m.quantized, 0, 0, 0)[step::3]
             own = tokens > most or tokens < least
             own |= view.graph_rows is not None and tokens <= m.mailbox
-            if m.sparse and _sparse_prefill(view.prefill, m.sparse[0]):
+            if m.sparse and least < inf and _sparse_prefill(view.prefill, m.sparse[0]):
                 own = _kv_transport(m, view.prefill)
             launches = int(own)
             rows = launches * tokens
@@ -481,7 +483,13 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             if m.whole and view.prefill:
                 launches += _prefix_chunks(view.requests, m.chunk)
                 rows += sum_context(view.requests) - sum_tokens(view.requests)
-            past += Work({}, 3 * rows * m.dims[1], launches=launches)
+            if m.saves:
+                # An attention is priced on its real rows alone.
+                real = sum_tokens(view.requests) if "attention" in m.kind else tokens
+                launches, moved = 0, (own - 1) * real * m.saves
+            else:
+                moved = rows * m.dims[1] * (ELEMENT_BYTES[ACT] + ELEMENT_BYTES[m.act])
+            past += Work({}, moved, launches=launches)
         m = dataclasses.replace(m, launches=(), quantized=(), act=act)
         work = _work(m, view, tokens, sampled)
         return work and past + work

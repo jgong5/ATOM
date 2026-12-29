@@ -117,6 +117,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
         if kernel := _at(m, rows):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
             moe = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
+            m = dataclasses.replace(m, quantized=() if m.saves else m.quantized)
             ran[kernel] += moe or _work(m, step, rows, rows) or Work()
     for kernel, work in ran.items():
         one = dataclasses.replace(work, launches=0)
