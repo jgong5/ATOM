@@ -2807,11 +2807,26 @@ class Stub:
                 "forked": timed,
                 "twin": twin,
                 "slept": sleeps,
+                # SPIKE #6614: the same pass with each region's branches in turn
+                # on the launch stream (one stream, nothing forked or joined)
+                "inline": [
+                    v
+                    for u in timed
+                    for v in (
+                        [u] if isinstance(u, tuple) else [x for b in u for x in b]
+                    )
+                ],
             }
             extra = {}
-            if stand is not None:
+            # SPIKE #6614: COMPASS_FORK_JOIN_STAND_INS names the stand-in kinds
+            # to build (default all; empty: none)
+            kinds = os.environ.get("COMPASS_FORK_JOIN_STAND_INS", "sleepn,spin,stream")
+            kinds = {k for k in kinds.split(",") if k}
+            if stand is not None and kinds:
                 extra = self._stand_ins(run, snap, capture, pars, ns, count, stand)
                 for kind, make in extra.pop("make").items():
+                    if kind not in kinds:
+                        continue
                     graphs[kind] = [
                         u if isinstance(u, tuple) else make(u, max(u, key=ns))
                         for u in timed
@@ -2831,7 +2846,7 @@ class Stub:
             longest, base = max(pars[0], key=ns), total([])
             side_alone = {}
             for k, g in graphs.items():
-                if k != "twin":
+                if k != "twin" and any(not isinstance(u, tuple) for u in g):
                     u = next(u for u in g if not isinstance(u, tuple))
                     side_alone[k] = (
                         total([x for b in u if b is not longest for x in b]) - base
