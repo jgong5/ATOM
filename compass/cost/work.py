@@ -360,7 +360,8 @@ class Module:
     cached tokens past which it gathers only those, 0 for none, as an
     `mla_attention` reads them too, or the tokens past which a `rotary` that norms Q and
     K too runs in three launches, -1 for any; `kv_out` the format that chunked gather
-    writes the cached K and V in, for both; `block` the KV cache's block;
+    writes the cached K and V in, for both; `rope` the width of K's rope, which an
+    `mla_up`'s gather copies out of the cache; `block` the KV cache's block;
     `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
     the rows up to which its replayed decode merges in one kernel;
     `splits_rows` that a reduce joins its "q" prefill's partials; `passes` a
@@ -437,6 +438,7 @@ class Module:
     kv: str = "fp8"
     chunk: int = 0
     kv_out: str = ACT
+    rope: int = 0
     block: int = 1
     zero_rope: bool = False
     mailbox: int = 0
@@ -904,15 +906,15 @@ def _latent(m: Module, rows, heads: int, share: int = 1) -> Work:
     most that many entries (`_sparse_reads`). Over a decode context-parallel
     group of `share` ranks, a rank runs its share of the pairs and entries,
     its interleaved one in `share` of each context, the mean a lower bound on
-    the busiest, and writes each head's fp32 LSE too."""
+    the busiest; each head's LSE goes to the merge inside the module."""
     latent, rope = m.dims[2:4]
     if m.sparse:
         pairs, read = _sparse_reads(rows, 0, 1, m.sparse[0])[:2]
     else:
         pairs, read = _pairs(rows), sum_context(rows)
     q, entry = sum_tokens(rows), (latent + rope) * ELEMENT_BYTES[m.fmt]
-    out = latent * ELEMENT_BYTES[ACT] + (ELEMENT_BYTES["fp32"] if share > 1 else 0)
-    moved = (q * heads + read / share) * entry + q * heads * out
+    moved = (q * heads + read / share) * entry
+    moved += q * heads * latent * ELEMENT_BYTES[ACT]
     return Work({m.fmt: 2 * heads * (2 * latent + rope) * pairs / share}, moved)
 
 
@@ -1057,10 +1059,11 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     inside; each new token's key read in bf16 and written to the cache at
     `fmt` by the rank that owns it, by the fused RoPE writer or, for a NoPE
     indexer's (Kimi-K3.1's), `indexer_nope_quant_and_cache`, both norming the
-    key on the way. A decode row scores every key before it, one product of the
-    head dim a head at `fmt`, each request's keys read once: under DCP each
-    rank its own share of them, then the group all-gathers each row's top-k
-    scores in fp32 (`dcp_decode_candidate_exchange_fused`). A prefill scores
+    key on the way; the scoring's read of a key this rank wrote stays inside.
+    A decode row scores every key before it, one product of the head dim a head
+    at `fmt`, each request's keys read once: under DCP each rank its own share
+    of them, then the group all-gathers each row's top-k scores in fp32
+    (`dcp_decode_candidate_exchange_fused`). A prefill scores
     only where it runs sparse (`_sparse_prefill`): each row against every key
     before it, each request's keys read once, and each row's logits over its
     keys written in fp32 (`fp8_mqa_logits`), which its top k then reads
@@ -1082,15 +1085,16 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     work = Work({}, q * query + q / dcp * (dim * ELEMENT_BYTES[ACT] + key))
     if rows := view.decode:
         n = sum_tokens(rows)
-        moved = sum_context(rows) / dcp * key
+        moved = (sum_context(rows) - n) / dcp * key
         work += Work({m.fmt: 2 * heads * dim * _pairs(rows) / dcp}, moved)
         work += allgather(dcp, dcp * n * top * ELEMENT_BYTES["fp32"])
     if _sparse_prefill(rows := view.prefill, top):
         n, held, pairs = sum_tokens(rows), sum_context(rows), _pairs(rows) / dcp
-        moved = held * key + pairs * ELEMENT_BYTES["fp32"]
+        # The other ranks' new keys come in from outside.
+        moved = (held - n / dcp) * key + pairs * ELEMENT_BYTES["fp32"]
         work += Work({m.fmt: 2 * heads * dim * pairs}, moved)
         if dcp > 1:
-            work += Work({}, held / dcp * key) + allgather(dcp, held * key)
+            work += Work({}, (held - n) / dcp * key) + allgather(dcp, held * key)
             work += allgather(dcp, n * top * ELEMENT_BYTES["fp32"])
     return work
 
@@ -1119,12 +1123,12 @@ def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Wor
     exchanged, then read, as inputs from the other ranks, and combined into the
     rank's own heads. `packed` (`cp_lse_a2a`, a decode's and, by default, a "q"
     sparse prefill's), they are first read into a send buffer, which stays
-    inside; else (a "q" prefill's on the bf16 absorb's route past its tail,
-    `cp_lse_a2a_head_major`) they go as the projection wrote them, the LSE in
-    fp32, as many bytes."""
+    inside, as the attention's fp32 LSE it reads does; else (a "q" prefill's on
+    the bf16 absorb's route past its tail, `cp_lse_a2a_head_major`) they go as
+    the projection wrote them, the LSE in fp32, as many bytes."""
     sent = q * heads * dcp * (v + 2) * ELEMENT_BYTES[ACT]
     combined = Work({}, sent + q * heads * v * ELEMENT_BYTES[ACT])
-    pack = Work({}, sent) if packed else Work()
+    pack = Work({}, q * heads * dcp * v * ELEMENT_BYTES[ACT]) if packed else Work()
     return pack + all_to_all(dcp, sent) + combined
 
 
@@ -1141,7 +1145,9 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     weight's, bf16 for an fp4 weight: every request's whole context, or past
     `chunk` cached tokens those alone, the new rows running the linear
     (`_chunked`). The one-pass gather writes bf16, the chunked one `kv_out`:
-    fp8 where it feeds an fp8 prefill attention through FlyDSL's gather.
+    fp8 where it feeds an fp8 prefill attention through FlyDSL's gather. Either
+    also reads each row's rope once and writes it into every head's K, but for the
+    zero lanes the attention slices off (`zero_rope`).
 
     Under a decode context-parallel group (`dims[4]`), with the query
     replicated and the output projected before the merge, a decode absorbs
@@ -1176,6 +1182,8 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
         out = m.kv_out if chunked else ACT
         moved = gemm(gathered, width, latent, m.kv, m.fmt, out).bytes
+        rope = gathered * m.rope * (not m.zero_rope)
+        moved += rope * (ELEMENT_BYTES[m.kv] + heads * ELEMENT_BYTES[out])
         work += Work({rate: 2 * gathered * width * latent}, moved, launches=chunked)
     return work
 
