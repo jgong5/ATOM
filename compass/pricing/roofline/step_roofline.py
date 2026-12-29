@@ -14,7 +14,7 @@ recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `BatchView.graph_rows` rows of the decode rows' query length or
-`BatchView.graph_tokens` where the step prefills, or at the real rows when
+`BatchView.graph_tokens` where it replays a prefill's, or at the real rows when
 built with `padded=False` (the run file's ``padding: none``), or on a decode
 DeepSeek-V4's Mono serves, whose graph's pad rows run the head's modules alone.
 Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
@@ -72,17 +72,17 @@ gather carries. A rank that finishes none, a dummy or not, runs them on a tail
 of padding, as many rows, which routes to no expert, beside a peer that finishes
 one (`BatchView.group_tail`) or decodes (`group_decodes`). A step with decode rows
 or a split replays nothing. `Module.runs` says what runs on padding: that tail, or a
-dummy's own row, which a token graph replays where the group's (`group_rows`) are more.
+dummy's own row, which a token graph replays where the view states its `graph_tokens`.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
 every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
-KV, and replays as the target's modules do, or on the last `most` rows of each
-request, and of its rows before each checkpoint the forward writes, where it has
-a `most`. On a step that samples, a decode
-step or a prefill that produces output, that pass runs before
+KV, but on no pad of a prefill's graph, and replays as the target's modules do,
+or on the last `most` rows of each request, and of its rows before each
+checkpoint the forward writes, where it has a `most`. On a step that samples, a
+decode step or a prefill that produces output, that pass runs before
 `forward_done_event`, inside the target's time.
 
 A module with `passes` is a serial drafter's (MTP or Eagle3), which runs once
@@ -314,8 +314,10 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
             out = allreduce(m.pcp, tokens * hidden * act) + out
         return Work(), work, out
     if local == experts:
-        gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
-        return gather, work, reduce_scatter(dp, rows * hidden * act)
+        # Every rank of a replayed prefill sends its graph's rows, pads too.
+        sent = dp * tokens if tokens == view.graph_tokens else rows
+        gather = allgather(dp, sent * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
+        return gather, work, reduce_scatter(dp, sent * hidden * act)
     padding = m.replay and view.dp_dummy and view.prefill
     own = 0 if padding else sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
@@ -598,7 +600,9 @@ class StepRooflineBackend(CostBackend):
                     else:
                         self._add(own, count * alike, at, heads, refuse, sums)
                 continue
-            at = self._at(m, batch_view, tokens)
+            # A prefill graph's pad rows are cut before the drafter's KV pass.
+            fed = sum_tokens(rows) if batch_view.graph_tokens else tokens
+            at = self._at(m, batch_view, fed)
             # Every row of a block samples: a standalone draft's LM head runs
             # on each.
             block = at[1] if at and m.draft > 0 else 0
@@ -671,8 +675,7 @@ class StepRooflineBackend(CostBackend):
             return (view, tokens) if m.runs[0] else None
         rows = () if view.dp_dummy else _finishing(view)
         if not m.replay:
-            graph = min(view.group_rows or (0,)) > tokens
-            runs = m.runs[(1 if graph else 2) if view.dp_dummy else 0]
+            runs = m.runs[(1 if view.graph_tokens else 2) if view.dp_dummy else 0]
             return (view, tokens) if runs else None
         if not rows:
             if m.draft or not m.runs[2] or not (view.group_tail or view.group_decodes):

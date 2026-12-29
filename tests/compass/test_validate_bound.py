@@ -232,6 +232,23 @@ def test_a_dp_step_states_whether_a_rank_of_its_group_prefills(tmp_path):
     assert priced[1] == pytest.approx(_module(sharded), rel=1e-12)
 
 
+def test_a_step_some_rank_prefills_states_the_token_graph_it_replays(tmp_path):
+    decode, chunk = _line([[1, 50, True]]), _line([[100, 100, False]])
+    record(tmp_path, [chunk, decode, decode, chunk], rank=0)
+    wide, refused = _line([[300, 300, False]]), chunk | {"group_needs_eager": True}
+    record(tmp_path, [chunk, wide, decode, refused], rank=1)
+
+    def stated():
+        return {n.split(" ", 1)[1]: v.graph_tokens for n, v, _ in bound.steps(tmp_path)}
+
+    assert set(stated().values()) == {None}
+    engine = tmp_path / "steps" / "dp0.engine.json"
+    engine.write_text(json.dumps({"prefill_buckets": [128, 256, 512]}))
+    got = stated()
+    assert [got[f"dp0 step {i}"] for i in range(3)] == [128, 512, None]
+    assert got["dp1 step 3"] is None
+
+
 def test_an_mtp_record_is_measured_by_its_target(tmp_path):
     lines = [
         {**LINES[0], "d_target_ns": 4 * 10**8},

@@ -235,6 +235,9 @@ def batch_view(
     A target that replays no graph pads to it too (`target_bs`): an eager
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
 
+    A step that replays a prefill token graph states its bucket, on every rank of
+    the group, a decoding one and a dummy too (`BatchView.graph_tokens`).
+
     A model with KDA layers states its step's state work (`BatchView.recurrent_state`, `kda_counts`),
     and one under ReplaySSM its decode's (`BatchView.replayssm`, `replayed`).
     """
@@ -294,6 +297,7 @@ def batch_view(
     return BatchView(
         shapes or (_dummy_row(batch, mode),),
         graph_rows=_rung(mode),
+        graph_tokens=mode.running_tokens if mode.prefill_token_graph else None,
         moe_routed_rows=moe_rows,
         draft_moe_routed_rows=draft_moe_rows,
         draft_group_bs=draft_group_bs,

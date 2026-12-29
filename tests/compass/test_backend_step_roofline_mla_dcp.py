@@ -16,6 +16,7 @@ floor, once memory-bound and once compute-bound. The builds own their
 processes because the driverless declarations are process-global.
 """
 
+import dataclasses
 import functools
 import json
 import os
@@ -111,6 +112,26 @@ def test_the_replicated_query_projection_runs_the_groups_heads_on_a_decode(spec)
     assert _price([q], view(*PREFILL), spec)["roofline.gemm"] == pytest.approx(
         _module(gemm(4, 8, 4, "fp8", "fp8"), spec)
     )
+
+
+@BOUND
+def test_a_prefills_token_graph_projects_its_pads_and_gathers_none(spec):
+    # 4 new rows over 6 cached in an 8-row graph, which holds both projections: the
+    # query's at this rank's heads and the KV linear run on 8, off DCP too, where the
+    # eager gather of the 10 entries stands in for the linear.
+    q = Module("q", "gemm", (16, 4), "fp8", act="fp8", qrep=2)
+    graph = dataclasses.replace(view(*PREFILL), graph_tokens=8)
+    assert _price([q], graph, spec)["roofline.gemm"] == pytest.approx(
+        _module(gemm(8, 8, 4, "fp8", "fp8"), spec)
+    )
+    linear = gemm(8, 22, 8, "fp8", "fp8")
+    for dims, gathered in (UP, 6), (UP[:4], 10):
+        up = Module("up", "mla_up", dims, "fp8", act="fp8")
+        moved = gemm(gathered, 22, 8, "fp8", "fp8").bytes
+        work = linear + Work({"fp8": 2 * gathered * 22 * 8}, moved)
+        assert _price([up], graph, spec)["roofline.mla_up"] == pytest.approx(
+            _module(work, spec)
+        )
 
 
 #: Kimi-K3's MLA impl at TP8 DCP8 as its meta build reads it: 12 of the 96
