@@ -10,27 +10,42 @@ import pathlib
 
 import pytest
 import torch
+from test_backend_step_roofline_dsa import GLM53
 from test_backend_step_roofline_v41 import CONFIG as V41
 from test_run_modules import _ran
 from test_run_modules_dspark_draft import DRAFT, M3
+from test_run_modules_minimax_m3 import MXFP4
 from test_run_modules_refused_modes import MXFP8
 
 from compass.cost.work import Module
 from compass.engines.atom.run.modules import _feed
 
 HERE = pathlib.Path(__file__).parent
-#: What each launch writes in each layer, a drafter's as `d0`: a linear's own by the
-#: linear's name, a norm's by the norm's name and the formats.
+#: What each launch writes in each layer, a drafter's as `d0`: a norm's by the norm's
+#: name and the formats, a linear's own by the linear's name, and where it runs on some
+#: of `STEPS` alone, those: decodes of so many rows, in a graph of as many at `g`, and
+#: prefills, one dense (`p`) and two sparse, by the transport they take under DCP.
 BUILD = """
-import sys
+import dataclasses, sys
+from compass.cost.shape import BatchView, RequestShape as R
+from compass.cost.work import _work
 from compass.engines.atom.run.modules import _build, drafter, walk
 args = ["--kv_cache_dtype", "fp8", *sys.argv[3:]]
+STEPS = {str(n): ([R(1, 1024, True)] * n,) for n in (2, 3, 7, 8, 128, 129, 1024, 1025)}
+STEPS |= {f"g{n}": (*STEPS[str(n)], n) for n in (128, 129)}
+PREFILLS = {"p": 1024, "kv": 4096, "q": 300000}
+STEPS |= {at: ([R(1024, n, False)],) for at, n in PREFILLS.items()}
+def runs(m, rows, *graph):
+    step, n = BatchView(tuple(rows), *graph), sum(r.query_tokens for r in rows)
+    whole, bare = (_work(x, step, n, n) for x in (m, dataclasses.replace(m, quantized=())))
+    return whole.launches > bare.launches
 config, model = _build(sys.argv[1] + "/model", int(sys.argv[2]), args, "gfx950", sys.argv[1])
 for m in walk(model, drafter(config)):
     layer = "d" * m.name.startswith("drafter") + str(m.layer)
     name = m.name.rpartition(".")[2]
     if m.kind == "gemm" and m.act == "fp8" and m.quantized:
-        print("@", layer, name)
+        on = [at for at, step in STEPS.items() if runs(m, *step)]
+        print("@", layer, name + (":" + ",".join(on)) * (len(on) < len(STEPS)))
     elif m.kind == "norm" and [abs(w) for w in m.dims[1:]] == [m.dims[0]]:
         both = ":fp8+bf16" if m.dims[1] < 0 else ":fp8"
         print("@", layer, name + both)
@@ -136,13 +151,40 @@ def test_minimax_m3s_norms_quantize_no_per_token_input_at_tp1(tmp_path):
     assert _launches(held, tmp_path, {}, "1") == dict.fromkeys("01", FOUR)
 
 
-def test_minimax_m3s_sparse_attention_quantizes_its_output_over_an_fp4_cache(tmp_path):
-    sparse = {"use_sparse_attention": True, "sparse_attention_freq": [1, 1]}
-    sparse = {**M3["sparse_attention_config"], **sparse}
-    held = {**M3, "sparse_attention_config": sparse, "quantization_config": MXFP8}
-    run = "4", "--kv_cache_dtype", "nvfp4", "--block-size", "128"
+SPARSE = {"use_sparse_attention": True, "sparse_attention_freq": [1, 1]}
+M31 = {**M3, "sparse_attention_config": {**M3["sparse_attention_config"], **SPARSE}}
+M31["quantization_config"] = MXFP8
+FP4_KV = "--kv_cache_dtype", "nvfp4", "--block-size", "128"
+
+
+def test_minimax_m31s_sparse_decode_quantizes_its_output_from_8_to_128_rows(tmp_path):
+    found = _launches(M31, tmp_path, {}, "4", *FP4_KV)
+    own = "qkv_proj o_proj:2,3,7,129,1024,1025,g129,p,kv,q gate_up_proj"
+    assert found == dict.fromkeys("01", own)
+
+
+def test_minimax_m3s_fused_layers_quantize_at_tp1_on_a_producer(tmp_path):
+    # On every step of such an engine, its decodes too. The second layer is an MoE
+    # one, whose routed experts read the bf16 its shared one's norm writes as well.
+    held = {**M31, "moe_layer_freq": [0, 1], "n_shared_experts": 1}
+    held["routed_scaling_factor"] = 2.0
+    experts = {"*.experts*": MXFP4["global_quant_config"]}
+    held["quantization_config"] = {**MXFP8, "layer_quant_config": experts}
+    producer = json.dumps({"kv_role": "kv_producer", "kv_connector": "compass"})
+    fused = "1", *FP4_KV, "--kv-transfer-config", producer
+    norm = "post_attention_layernorm:fp8"
+    assert _launches(held, tmp_path, {}, *fused) == {
+        "0": f"qkv_proj o_proj {norm}",
+        "1": f"o_proj input_layernorm:fp8 {norm}+bf16",
+    }
+
+
+def test_the_merge_of_a_context_parallel_mla_quantizes_its_output(tmp_path):
+    held = {**GLM53, "num_hidden_layers": 2, "quantization_config": TOKEN}
+    run = "4", "--block-size", "16", "--decode-context-parallel-size", "4"
     found = _launches(held, tmp_path, {}, *run)
-    assert found == dict.fromkeys("01", "qkv_proj gate_up_proj")
+    # Up to the mailbox's 128 rows a graph's merge leaves it, as a prefill with none.
+    assert "o_proj:g128,p,kv" in found["1"].split()
 
 
 def test_a_minimax_m3_drafts_products_quantize_the_context_on_gfx942(tmp_path):
@@ -172,8 +214,9 @@ def test_qwen38s_hyper_connection_quantizes_for_its_target_alone(tmp_path):
     run = "1", "--method", "mtp", "--num-speculative-tokens", "1"
     found = _launches(held, tmp_path, {}, *run)
     assert {at: found[at] for at in ("0", "3", "d0")} == {
-        "0": "norm:fp8",
-        "3": "o_proj index_qk_proj",
+        # Its kernel takes 3 to 1024 rows.
+        "0": "in_proj_qkvz:2,1025 norm:fp8",
+        "3": "qkv_proj:2,1025 o_proj index_qk_proj",
         "d0": "qkv_proj o_proj index_qk_proj gate_up_proj down_proj",
     }
 

@@ -399,7 +399,9 @@ class Module:
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
     request it runs on at most, 0 for all.
     A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
-    the most rows whose input to an fp8 linear another kernel quantizes.
+    the most rows whose input to an fp8 linear another kernel quantizes, then the fewest,
+    0 where not given; such a linear reads `mailbox` and `sparse` as the `mla_attention`
+    whose merge quantizes for it.
     """
 
     name: str
@@ -463,7 +465,12 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             past += Work({act: -flops, m.fmt: flops})
         if m.quantized:
             # A launch of its own reads two bytes a value of its input and writes one.
-            launches = int(tokens > m.quantized[step])
+            most, least, *_ = (*m.quantized, 0, 0, 0)[step::3]
+            own = tokens > most or tokens < least
+            own |= view.graph_rows is not None and tokens <= m.mailbox
+            if m.sparse and _sparse_prefill(view.prefill, m.sparse[0]):
+                own = _kv_transport(m, view.prefill)
+            launches = int(own)
             rows = launches * tokens
             rows *= m.dims[2] if len(m.dims) > 2 else 1  # each copy of each token
             if m.whole and view.prefill:
