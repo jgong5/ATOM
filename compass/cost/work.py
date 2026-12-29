@@ -5,8 +5,9 @@
 
 A `Work` is what one pricing unit does, counted from its shapes alone: flops
 per operand format, the compulsory bytes it moves (each input read once, each
-output written once, nothing in between), and the collectives it joins. Works
-add, so a unit's work is the sum of its primitives'. The price is
+output written once, and between them only the state a chunk that a GDN
+prefill's two kernels pass), and the collectives it joins. Works add, so a
+unit's work is the sum of its primitives'. The price is
 
     max((1 + launches) t0, sum over formats of F / peak, M / BW(M), t_comm)
 
@@ -279,6 +280,8 @@ ANY = ((0, 0),)
 #: KDA's prefill chunk: aiter's FlashKDA chunk (`flash_kda.FLASH_KDA_CHUNK`),
 #: a lower bound on its default pipeline's 64.
 KDA_CHUNK = 32
+#: GDN's prefill chunk: `CHUNK_SIZE` of `atom/model_ops/fla_ops/chunk.py`.
+GDN_CHUNK = 64
 #: The cached tokens a batch past which SGLang's Triton prefill attends them in chunks
 #: (`SGLANG_MAX_KV_CHUNK_CAPACITY`'s default; a run refuses another).
 TRITON_PREFIX_TOKENS = 128 * 1024
@@ -658,6 +661,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     moved += held * state + written
     if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
         moved += len(_rerun(view)) * state
+    # A prefill's first kernel stores a bf16 state a chunk and its second reads it.
+    chunks = sum(-(-r.query_tokens // GDN_CHUNK) for r in view.prefill)
+    moved += 2 * chunks * vh * dk * dv * act
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
     # fp32 accumulation the spec states no rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)

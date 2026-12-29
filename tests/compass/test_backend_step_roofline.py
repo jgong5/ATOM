@@ -309,8 +309,9 @@ def test_linear_attention_and_act_on_a_padded_two_token_decode_step_by_hand(bf16
     by_name = {t.name: t.seconds for t in backend.price(step).terms}
     # 9 real tokens read q and k (2 heads of 8), v (4 heads of 16), gate and
     # beta (4 heads) and write o (4 heads of 16); the 3 rows write their 4x8x16
-    # state and the 2 with history read it; two products a token and head.
-    moved = 9 * (2 * 2 * 8 + 2 * 4 * 16 + 2 * 4) * 2 + (3 + 2) * 4 * 8 * 16 * 2
+    # state and the 2 with history read it; the prefill row passes its one
+    # chunk's state between two kernels; two products a token and head.
+    moved = 9 * (2 * 2 * 8 + 2 * 4 * 16 + 2 * 4) * 2 + (3 + 2 + 2) * 4 * 8 * 16 * 2
     flops = 9 * 4 * 2 * (2 * 8 * 16)
     # 9 real tokens and 2 pad rows of 2: two 64-wide inputs read, one written.
     act = (9 + 2 * 2) * 64 * 3 * 2

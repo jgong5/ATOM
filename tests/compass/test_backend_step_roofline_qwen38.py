@@ -327,9 +327,10 @@ def test_a_row_moves_its_state_at_its_pool_s_format(built, monkeypatch, dtype, r
     token = (2 * 16 * 128 + 2 * 48 * 128 + 2 * 48) * 2
     q = 4 if replays else 1  # a verify of three drafts, or a plain decode
     decode = 64 * (q * token + state + (q * record if replays else state))
+    passed = 8192 // 64 * 2 * 48 * 128 * 128 * 2  # a bf16 state a chunk, out and in
     for rows, moved in (
         (((q, 9000, True),) * 64, decode),
-        (((8192, 108192, False),), 8192 * token + 2 * state),
+        (((8192, 108192, False),), 8192 * token + 2 * state + passed),
     ):
         found = _cost([gdn], view(*rows), machine(1e18))["roofline.linear_attention"]
         assert found == pytest.approx(_module(Work({}, moved), machine(1e18)))

@@ -289,6 +289,35 @@ def test_a_qwen3_next_prefill_is_charged_each_checkpoint_image_it_writes(built):
         assert priced(*saves) == pytest.approx(found, rel=1e-12)
 
 
+@pytest.mark.parametrize(
+    "rows, chunks",
+    [
+        ([(8192, 108_192, False)], 128),
+        # A row's last chunk is its own, however short.
+        ([(8192, 108_192, False), (100, 100, False), (28, 28, False)], 131),
+        ([(1, 1001, True)] * 64, 0),
+        ([(3, 1003, True)] * 64, 0),
+    ],
+    ids=["prefill", "partial-chunks", "decode", "verify"],
+)
+def test_a_qwen3_next_prefill_is_charged_the_state_it_passes_a_chunk(
+    built, rows, chunks
+):
+    """The named result: Qwen3-Next-80B-A3B at TP 4 on MI355X, 8192 tokens over
+    100k. The prefill's recurrence stores a bf16 state every 64 tokens of a row,
+    and its output kernel reads each back; a decode or a verify passes none."""
+    layers = json.loads(QWEN3_NEXT.read_text())["num_hidden_layers"] * 3 // 4
+    rows = tuple(RequestShape(*r) for r in rows)
+    cost = built["qwen3-next-mtp2"]["installed"].price(BatchView(rows))
+    found = {t.name: t.seconds for t in cost.terms}["roofline.linear_attention"]
+
+    tokens, state = sum_tokens(rows), 8 * 128 * 128 * 2
+    states = len(rows) + sum(1 for r in rows if r.cached_tokens) + 2 * chunks
+    moved = tokens * (2 * 4 * 128 + 2 * 8 * 128 + 2 * 8) * 2 + states * state
+    recurrence = Work({"bf16": 4 * tokens * 8 * 128 * 128}, moved)
+    assert found == pytest.approx(layers * serial(recurrence, MACHINE), rel=1e-12)
+
+
 def test_a_middle_chunk_runs_the_first_qwen3_next_pass_alone_and_no_head(built):
     chunk = BatchView((RequestShape(512, 512, False),), produces_output=False)
     cost = built["qwen3-next-mtp2"]["installed"].price(chunk)
