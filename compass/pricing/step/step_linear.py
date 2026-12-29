@@ -239,10 +239,9 @@ tokens its data-parallel peers bring to the gather, `moe_tokens` less its own
 decode rows' tokens, 0 on one rank: at a rung whose `moe_experts` reaches
 nearly every expert, the column no longer grows with the group's tokens while
 the gather and the experts' rows still do.
-After it a decode vector may add `rowmod`, `rowmod(k)` over its rows in scheduled
-order: the largest summed N_KV over the rows `i = r (mod k)`, with `k` the
-vector's `"rowmod"` entry. It prices an order the same multiset of rows can
-take at a different cost; `rowmod(1)` is Sum N_KV.
+After it a decode vector may add `slot`, `slot(k)` (`slot`) of the N_KV of its
+graph's rows in scheduled order (`graph_contexts`), with `k` the vector's `"slot"`
+entry. It prices an order the same multiset of rows can take at a different cost.
 
 A decode step that replays no graph (an eager runner, or a batch wider than
 the widest captured size) is the rung named `eager`, whose padding is zero.
@@ -350,7 +349,7 @@ The law is a mapping, as a run file holds it, `prefill` and `draft` optional:
 
     VECTOR = {"coefficients": {<feature>: seconds, ...},
               "hull": HULL,
-              "rowmod": k,    # a decode vector with a `rowmod` coefficient only
+              "slot": k,    # a decode vector with a `slot` coefficient only
               "duty_tau": s,  # a prefill vector with a `cold_peer_rows` coefficient only
               "kda_chunk": c, # a prefill vector with `KDA` coefficients only
               "short_tokens": k,  # a prefill vector with a `short` coefficient only
@@ -379,6 +378,7 @@ import copy
 import functools
 import heapq
 import itertools
+import math
 from collections.abc import Mapping, Sequence
 
 from compass.cost import features as step_features
@@ -488,7 +488,7 @@ DECODE = ("step", "context", "graph_padding")
 #: The MoE columns a decode vector may add, over its step's real MoE tokens.
 MOE_COLUMNS = ("moe_tokens", "moe_experts")
 #: The decode vector's optional features, in the order they follow `DECODE`.
-DECODE_EXTRA = ("row_padding", "padded") + MOE_COLUMNS + ("peer_tokens", "rowmod")
+DECODE_EXTRA = ("row_padding", "padded") + MOE_COLUMNS + ("peer_tokens", "slot")
 #: The prefill vector's columns over its data-parallel group's MoE gather that
 #: state the group's width, `ranks`.
 GATHER_COLUMNS = (
@@ -795,9 +795,9 @@ class _Vector:
         self.held_out = held and Hull(f"the {name} held-out hull", axes, held["hull"])
         self.features = features
         self.declared = str(spec.get("declared", "")).strip()
-        self.rowmod = int(spec["rowmod"]) if "rowmod" in features else None
-        if self.rowmod is not None and self.rowmod < 1:
-            raise ValueError(f"the {name} vector's rowmod modulus is {self.rowmod}")
+        self.slot = int(spec["slot"]) if "slot" in features else None
+        if self.slot is not None and self.slot < 1:
+            raise ValueError(f"the {name} vector's slot modulus is {self.slot}")
         self.duty_tau = None
         if "cold_peer_rows" in features:
             self.duty_tau = spec.get("duty_tau")
@@ -1260,9 +1260,18 @@ def cached_seqs(rows) -> int:
     return sum(1 for r in rows if r.cached_tokens)
 
 
-def rowmod(context, k: int) -> int:
-    """The largest summed context over rows `i = r (mod k)`, in `context`'s order."""
-    return max(sum(context[r::k]) for r in range(min(k, len(context))))
+def slot(weights, k: int):
+    """How unevenly `weights`, one per row in the rows' order, fall on every g-th
+    row, g = gcd(rows, k): g times the largest sum over the rows `i = r (mod g)`. Their
+    sum at `k` 1, and rows times the largest where the rows divide `k`."""
+    g = math.gcd(len(weights), k)
+    return g * max(sum(weights[r::g]) for r in range(g))
+
+
+def graph_contexts(contexts, rung: int | None) -> list:
+    """The N_KV of each row a decode of `contexts` runs: its own, then its graph of
+    `rung` rows' padding, at 1 each; none on a step that replays no graph."""
+    return [*contexts, *[1] * ((rung or 0) - len(contexts))]
 
 
 def serial_passes(view: BatchView, passes: int) -> list[tuple]:
@@ -1727,8 +1736,10 @@ class StepLinearBackend(CostBackend):
                 if (peers := peer_tokens(batch_view)) is None:
                     raise self._refuse(batch_view, "no MoE group tokens on this step")
                 counts += (peers,)
-            if vector.rowmod:
-                counts += (rowmod([r.context_tokens for r in decode], vector.rowmod),)
+            if vector.slot:
+                contexts = [r.context_tokens for r in decode]
+                contexts = graph_contexts(contexts, batch_view.graph_rows)
+                counts += (slot(contexts, vector.slot),)
         side = vector.long_context
         across = side is not None and side != long_context(batch_view, law.kernels)
         terms, kv = self._priced(law, vector, kind, counts, what, across), []
