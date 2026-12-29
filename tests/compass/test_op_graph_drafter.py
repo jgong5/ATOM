@@ -562,7 +562,11 @@ def verify_view(width, rung):
     r = runner(None)
     r.drafter = SimpleNamespace(is_block_drafter=False)
     mode = SimpleNamespace(
-        sync=None, running_bs=rung, running_tokens=2 * rung, use_cudagraph=True
+        sync=None,
+        running_bs=rung,
+        running_tokens=2 * rung,
+        prefill_token_graph=False,
+        use_cudagraph=True,
     )
     return projection.batch_view(batch, mode, r)
 
