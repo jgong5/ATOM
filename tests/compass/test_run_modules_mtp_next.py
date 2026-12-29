@@ -168,7 +168,7 @@ def mimo_window(rows) -> Work:
 def mimo_pass(rows, sampled: int) -> float:
     """One pass of MiMo-V2-Flash's MTP layer over `rows` at TP 4, module by
     module from its config, its LM head on `sampled` rows: each module's
-    kernel bound, then its collective. Its fp8 linears read fp8 activations;
+    kernel bound, then its collective. Its fp8 linears quantize their own input;
     `eh_proj` and `o_proj`, which the checkpoint holds unscaled, run bf16."""
     hf = json.loads(MIMO.read_text())
     h, d = hf["hidden_size"], hf["swa_head_dim"]
@@ -176,18 +176,22 @@ def mimo_pass(rows, sampled: int) -> float:
     inter, v = hf["intermediate_size"] // TP, hf["swa_v_head_dim"]
     rotary = int(d * hf["partial_rotary_factor"])
     t = sum_tokens(rows)
+
+    def fp8(n, k):  # the input read in bf16 and written in fp8 by its own launch
+        return gemm(t, n, k, "fp8", "fp8") + Work({}, t * k * 3, launches=1)
+
     works = [
         elementwise(t * h) + allreduce(TP, t * h * 2),  # embed_tokens
         *[elementwise(t * h)] * 5,  # enorm, hnorm, the block's two, final
         gemm(t, h, 2 * h),  # eh_proj over the embedding and the hidden state
-        gemm(t, (q + kv) * d + kv * v, h, "fp8", "fp8"),  # qkv_proj
+        fp8((q + kv) * d + kv * v, h),  # qkv_proj
         elementwise(t * rotary),  # rotary_emb, a third of the head
         mimo_window(rows),
         Work({}, t * 2 * kv * d * 4),  # K and V, written in bf16
         gemm(t, h, q * v) + allreduce(TP, t * h * 2),  # o_proj
-        gemm(t, 2 * inter, h, "fp8", "fp8"),  # gate_up_proj
+        fp8(2 * inter, h),  # gate_up_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
-        gemm(t, h, inter, "fp8", "fp8") + allreduce(TP, t * h * 2),  # down_proj
+        fp8(h, inter) + allreduce(TP, t * h * 2),  # down_proj
     ]
     if sampled:
         vocab = hf["vocab_size"] // TP
