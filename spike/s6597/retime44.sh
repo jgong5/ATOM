@@ -4,19 +4,21 @@
 # (without #5841: the rerun-without-#5841 option), hpsnpx (without #5357), hpsnpy (without both). NOT_BEFORE and
 # STOP_BY are UTC instants (date -d forms). Without "go" it prints the plan and the gates, and asks nothing.
 # Environment: VER and VER_MD5 (AAC ~/agent_team/s6597/VER and its MD5SUMS md5: both required), TIMED_POINTS (a rerun:
-# those points alone, e.g. "c256 c64"; c120 runs c160 too).
+# those points alone, e.g. "c256 c64"; c160 is a segment of c120's server run, so "c160" means c120's line).
 # Gates, read from AAC's results/ident before anything is asked (none skipped without --force-gates, which is logged):
 #   - the newest identity verdict with a VERDICT line (verdict_identity_*.txt) is "VERDICT PASS"; with "#5841 not passed" (c16 did not
 #     reach the keep path) a TREE holding #5841 (hpsnp1, hpsnpx) needs --accept-5841-unreached;
 #   - no c256check verdict holds STOP_CHECK_FAIL for a TREE holding #5841 (ctrix 00:30: a raise before timing starts
 #     means timing without #5841); one not finished does not hold it back.
-# Then one request, no retry loop: 4 cards of gpu-44 (--node 44 --strict, CPU only), every lease ending by STOP_BY. A
+# Then one request, no retry loop: 4 cards of gpu-44 (--node 44 --strict, CPU only); the runs end by STOP_BY (the lease
+# may outlive it by watch.sh's 50-min HARD margin when the grant comes late). A
 # grant that is not socket 0 whole (CPUs 0-63 and 128-191) is given back and the script ends. The socket's quiet look
 # as before (whole socket at most 0.45 busy cores, 25 tries), then watch.sh timed 44 with TIMED_TREE=TREE (setup lays
 # the tree, its laws and router out first: the old trees' prep left them off gpu-44), the plan plans/timed_TREE.txt
 # (lane A c120's server, c140, c16; lane B c1 first, c64, c128, c256 last), the old snapshot's lanes, quiet line, void
 # and provisional rules (rules.py); watch.sh releases the lease by id at its end, YIELD stops the lanes at their
-# run's end. At the end: node/retime_cmp.py on AAC, each point against the old snapshot's by sha (SAME / DIFF: VOID /
+# run's end; a lease watch.sh left (an exit before the launch) is released here once gpu-44 shows no xingjche_6597_*
+# container. At the end: node/retime_cmp.py on AAC, each point against the old snapshot's by sha (SAME / DIFF: VOID /
 # PENDING). Logs "r:" lines to /var/tmp/xingjche_queue/t6597.log.
 {
 set -u
@@ -24,6 +26,10 @@ GO=${1:?go or plan} TREE=${2:?TREE} NB=$(date -u -d "${3:?NOT_BEFORE (UTC)}" +%s
 shift 4; FORCE= ACC=
 for a in "$@"; do case $a in --force-gates) FORCE=1 ;; --accept-5841-unreached) ACC=1 ;; *) echo "unknown option $a"; exit 2 ;; esac; done
 VER=${VER:?VER} VER_MD5=${VER_MD5:?VER_MD5}
+if [[ " ${TIMED_POINTS:-} " == *" c160 "* ]]; then  # c160 is c120's server run's first segment: its line is c120's
+  TIMED_POINTS=$(echo " $TIMED_POINTS " | sed 's/ c160 / c120 /g; s/^ *//; s/ *$//' | tr ' ' '\n' | sort -u | tr '\n' ' ')
+  echo "TIMED_POINTS: c160 runs as c120's server run (both segments): ${TIMED_POINTS% }"
+fi
 Q=/var/tmp/xingjche_queue LOG=$Q/t6597.log O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team
 SDIR=$(cd "$(dirname "$0")" && pwd) TL=/share_nfs/xingjche/agent_team/scratch/6597/logs/timed.log
 case $TREE in hpsnp1) SFX=spd1 W5841=1 ;; hpsnpx) SFX=spdx W5841=1 ;; hpsnpw) SFX=spdw W5841= ;; hpsnpy) SFX=spdy W5841= ;;
@@ -46,6 +52,9 @@ if not idv:
 v = [l for l in open(idv[-1]) if l.startswith("VERDICT ")]
 v = v[-1].strip() if v else "VERDICT none"
 print(f"GATE identity ({os.path.basename(idv[-1])}): {v}")
+for l in open(idv[-1]):
+    if l.startswith("VS_44"):
+        print(f"INFO {l.strip()[:300]}")  # informational, never a gate
 if not v.startswith("VERDICT PASS"):
     ok = False
 elif "#5841 not passed" in v and w5841 and not acc:
@@ -102,6 +111,14 @@ log "timed starts on $TREE, budget $BUD min"
 cd "$SDIR" || die "scripts missing"
 TIMED_TREE=$TREE TIMED_POINTS=${TIMED_POINTS:-} IMG=localhost/xingjche_6597:aiter_c2f06e016 bash ./watch.sh timed 44 $L $J $VER $BUD > $Q/w6597_retime_$TREE.out 2>&1; rc=$?
 log "timed ended rc=$rc: $(tail -n +$((n0 + 1)) $TL 2> /dev/null | grep -E 'driver ended|refused|YIELD|gone' | tail -2 | tr '\n' ' ')"
+if timeout 120 $O agp mine 2>&1 | grep -qE "^ *$L "; then  # watch.sh left it (an exit before the launch): release once no container is up
+  c=$(timeout 120 $O 44 bash -c "echo NODE_OK; podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_'" 2>&1)
+  if [ "$(echo "$c" | head -1)" = NODE_OK ] && [ -z "$(echo "$c" | tail -n +2)" ]; then
+    log "release $L (watch.sh left it): $($O agp release $L --note "#6597 re-time: watch.sh ended rc $rc before or without releasing; no container" 2>&1 | head -1)"
+  else
+    log "lease $L still held and gpu-44 shows: $(echo "$c" | tr '\n' ' '): NOT released, by hand"
+  fi
+fi
 log "per point against the old snapshot:"
 timeout 300 $O login env PYTHONDONTWRITEBYTECODE=1 python3 -B -I $R/s6597/$VER/node/retime_cmp.py $R/s6597/results/timed $SFX 2>&1 | while read -r l; do log "$l"; done
 [ $rc != 9 ] || die "containers or lease $L left behind, see timed.log: by hand"
