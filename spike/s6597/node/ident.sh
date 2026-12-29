@@ -21,7 +21,10 @@
 #         each run ident_cmp.py judges all done runs into RES/verdict.txt; OLD_REPEAT_DIFF, NEW_VS_OLD_DIFF,
 #         STOP_CHECK lines are logged as they appear. The stop file U/s6597/ident/<JOB>/stop (a YIELD) ends it at the
 #         run's end; no run starts unless its estimate ends before STOPAT (the job's end less 15 min).
-#   clean this job's containers removed; prints those left (none: "CLEAN").
+#   clean this job's containers removed, and where this job's setup.sh was cut short (U/s6597/ident/<JOB>/setup.running:
+#         the node's setup lock was this job's) the setup's xingjche_6597_setup_* containers too; prints those left
+#         of this job's and every xingjche_6597_setup_* there (none: "CLEAN"); id6597.sh kills ident.sh's process
+#         group (a setsid leader: setup.sh, lane.sh, podman exec) first.
 # Log U/s6597/ident/<JOB>/MODE.log; MODE.end holds "rc summary" at the end.
 set -u
 MODE=${1:?mode} JOB=${2:?job} CPUS=${3:-} SIBS=${4:-} VER=${5:-} STOPAT=${6:-}
@@ -34,7 +37,11 @@ log() { echo "$(date -u +%FT%TZ) ident: $*" >> "$LOG"; }
 finish() { echo "$1 $2" > "$I/$MODE.end"; log "end rc=$1: $2"; exit "$1"; }
 if [ "$MODE" = clean ]; then
   for c in "$CTR" "$TCTR" "xingjche_6597_imgbuild_$JOB"; do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
-  left=$(podman ps -a --format '{{.Names}}' 2>&1 | grep -E "^xingjche_6597_(I|t|imgbuild_)$JOB\$")
+  if [ -e "$I/setup.running" ]; then
+    for c in $(podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_setup_'); do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
+    rm -f "$I/setup.running"
+  fi
+  left=$(podman ps -a --format '{{.Names}}' 2>&1 | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ')
   [ -z "$left" ] && echo CLEAN || echo "LEFT $left"
   exit 0
 fi
@@ -61,8 +68,10 @@ case $MODE in
       echo "PREP_FAIL image: $(tail -1 "$P/image.txt")" >> "$P/summary.txt"; finish 20 "image: $(tail -1 "$P/image.txt")"; }
     log "$(tail -1 "$P/image.txt")"
     TREES=${TREES:-hpsnp0 hpsnp1 hpsnpx hpsnpy hpsnpw}
+    touch "$I/setup.running"
     IMG=$IMG timeout 7200 taskset -c "$CPUS,$SIBS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$CPUS,$SIBS" > "$P/setup.txt" 2>&1 || {
       echo "PREP_FAIL setup: $(tail -1 "$P/setup.txt")" >> "$P/summary.txt"; finish 21 "setup: $(tail -1 "$P/setup.txt")"; }
+    rm -f "$I/setup.running"
     log "setup: $(tail -1 "$P/setup.txt")"
     T=$S/4921/tree/hpsnp1/ATOM PL=$B/ident6597_plug_$JOB
     mkdir -p "$PL" && cat > "$PL/ident_due_check.py" << 'PY'
@@ -106,20 +115,11 @@ PY
       echo "threadpoolctl: rc $TP $(tail -1 "$P/threadpoolctl.txt")"
       echo "ported tests: rc $R1 $(tail -1 "$P/pytest_ported.txt")"
       echo "clock tests, _due checked: rc $R2 $(grep -E "ident_due_check" "$P/pytest_clock_due.txt" | tail -1) $(tail -1 "$P/pytest_clock_due.txt")"
-      if [ $TP = 0 ] && [ $R1 = 0 ] && [ $R2 = 0 ]; then echo PREP_OK; else echo "PREP_FAIL tests (threadpoolctl $TP, ported $R1, clock $R2)"; fi
+      NDUE=$(sed -n 's/.*ident_due_check: \([0-9]*\) _due calls.*/\1/p' "$P/pytest_clock_due.txt" | tail -1)
+      if [ $TP = 0 ] && [ $R1 = 0 ] && [ $R2 = 0 ] && [ "${NDUE:-0}" -gt 0 ]; then echo PREP_OK
+      else echo "PREP_FAIL tests (threadpoolctl $TP, ported $R1, clock $R2, _due calls checked ${NDUE:-0})"; fi
     } > "$P/summary.txt"
     v=$(tail -1 "$P/summary.txt"); echo "$v" > "$I/prep.verdict"; log "$v (tests done; the image save, if any, follows)"
-    # after the tests: gpu-44's own image (bc18206e899c) found here: saved once to AAC home for the nodes whose drive.sh refuses another id
-    # (podman load keeps the id), as .part then moved, pinned to this lease's CPUs, nice 10; a built one is not saved
-    IT=$H/image/xingjche_6597_aiter_c2f06e016.tar id=$(podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)
-    if [ "$id" = bc18206e899c ] && [ ! -s "$IT" ] && mkdir -p "$H/image" && mkdir "$IT.claim" 2> /dev/null; then
-      log "saving $IMG ($id) to $IT"
-      if taskset -c "$CPUS,$SIBS" nice -n 10 podman save -o "$IT.part" "$IMG" 2>> "$LOG" && mv "$IT.part" "$IT"; then
-        echo "$id $(stat -c %s "$IT") $(date -u +%FT%TZ) $(hostname -s)" > "$IT.id"; log "saved: $(cat "$IT.id")"
-      else rm -f "$IT.part"; log "save failed"; fi
-      rmdir "$IT.claim"
-    fi
-    echo "image id $id$([ -s "$IT" ] && echo ", saved as $IT ($(cat "$IT.id" 2> /dev/null))")" >> "$P/summary.txt"
     echo "$v" >> "$P/summary.txt"
     finish 0 "$v" ;;
   identity | c256check)
@@ -129,8 +129,10 @@ PY
     P=$RES/${MODE}_$JOB; mkdir -p "$P"
     taskset -c "$CPUS,$SIBS" bash "$V/node/img6597.sh" "$CPUS,$SIBS" "$JOB" > "$P/image.txt" 2>&1 || finish 20 "image: $(tail -1 "$P/image.txt")"
     TREES=$(awk '!/^#/ && NF {print $4}' "$PLAN" | sort -u | tr '\n' ' ')
+    touch "$I/setup.running"
     IMG=$IMG timeout $((STOPAT - $(date +%s))) taskset -c "$CPUS,$SIBS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$CPUS,$SIBS" \
       > "$P/setup.txt" 2>&1 || finish 21 "setup: $(tail -1 "$P/setup.txt")"
+    rm -f "$I/setup.running"
     log "image and trees $TREES ready: $(tail -1 "$P/setup.txt")"
     judge() { python3 -I "$V/node/ident_cmp.py" "$RUNS" "$RES" "$PLAN" "$TIMED" > "$I/verdict.new" 2>> "$LOG" || return 1
       grep -vxF -f "$I/verdict.seen" "$I/verdict.new" 2> /dev/null | grep -v '^COND ' | while read -r l; do log "verdict: $l"; done

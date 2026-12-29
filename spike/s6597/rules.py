@@ -168,5 +168,15 @@ def below_one(by_wall, by_window):
     return low < 1.0, low < 1.0 and low >= 1.0 - NEAR_ONE
 
 
+# the snapshot with the speed-ups merged into the integration branch after its base (owner, 12-29 23:35), on branch
+# task-6597-hpspeed, and its drop-order reverts: each figure names which
+SPEEDUP_SHAS = {
+    "7ac2c640b236bd03a0ce310c59c61f51f4c5c674": "snapshot+speed-ups",
+    "470fc48361d06c032026a695cb8d172b0c40bce5": "snapshot+speed-ups without #5357",
+    "29f9334e76efaf1a69a7c55930a20241d8e1031c": "snapshot+speed-ups without #5841",
+    "510eaf44f1539323acee7af82317cbdaef1d40b9": "snapshot+speed-ups without #5357 and #5841",
+}
+
+
 def label(sha):
-    return "snapshot" if sha == SNAPSHOT_SHA else "stack"
+    return "snapshot" if sha == SNAPSHOT_SHA else SPEEDUP_SHAS.get(sha, "stack")

@@ -2,4 +2,4 @@
 # the speed-up head under STOP_CHECK, SLICE_S graded seconds (default 300) instead of 900: its 512 warm-up requests
 # and a third of the graded window, where kept stops are densest. Passed only with every P stage at 1000 kept stops
 # checked equal or more and no raise (#6611's reviewer).
-1 slice c256 hpsnp1 HP_c256_i1s 9000 always COMPASS_KV_STOP_CHECK=1
+1 slice c256 hpsnp1 HP_c256_id1s 9000 always COMPASS_KV_STOP_CHECK=1

@@ -1,0 +1,11 @@
+# LANE KIND POINT TREE TAG TIMEOUT_S: the re-time of the eight points on hpsnp1 (7ac2c640b2 snapshot+speed-ups), the
+# old snapshot's lanes and rules (ctrix, 12-30 00:33): lane B runs c1 first (lane A starts once it ran with rc 0), then
+# the shorter points, c256 last; lane A runs c120's server (c160, then c120; its c160 segment posted as point c160),
+# then c140 and c16. Minutes from est.tsv (the snapshot's): lane A ~211, lane B ~224. The timeout is twice the estimate; tags of the old ones' length (HP_c016_time, #5693).
+A timed c120 hpsnp1 HP_c120_spd1 16200
+A timed c140 hpsnp1 HP_c140_spd1 7440
+A timed c16 hpsnp1 HP_c016_spd1 1680
+B timed c1 hpsnp1 HP_c001_spd1 1080
+B timed c64 hpsnp1 HP_c064_spd1 3720
+B timed c128 hpsnp1 HP_c128_spd1 6240
+B timed c256 hpsnp1 HP_c256_spd1 15840

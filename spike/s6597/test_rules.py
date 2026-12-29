@@ -185,6 +185,11 @@ with tempfile.TemporaryDirectory() as t:
     check(not r["verdict"]["counted"], "aiperf 0.16.0: not counted")
     r, _ = run(Path(t) / "x8", "q", "c128", 1200.0, 1100.0, sha=SNAP)
     check(r["label"] == "snapshot", "a run of wip/p2/hp is labelled snapshot")
+    import rules
+
+    check(rules.label("7ac2c640b236bd03a0ce310c59c61f51f4c5c674") == "snapshot+speed-ups"
+          and rules.label("29f9334e76efaf1a69a7c55930a20241d8e1031c") == "snapshot+speed-ups without #5841"
+          and rules.label("0" * 40) == "stack", "a run of the speed-up tree names it, and of its reverts which")
     # the table: c128 real 24.3 min = 1458 s over 1200 s -> 1.22; c160 1566 s over 1800 s -> 0.87 (window 1417.8/1500)
     run(res, "HP_c160_time", "c160", 1800.0, 1500.0)
     tb = subprocess.run(

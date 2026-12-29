@@ -40,7 +40,12 @@ export L V RES STOPAT HARD IMG="${IMG:-localhost/xingjche_6597:aiter_c2f06e016}"
 export CTR_MEM_STRICT=1
 want=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.IMAGE_ID)' "$V")
 have=$(podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)
-[ "$have" = "$want" ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused"
+if [ "$have" != "$want" ]; then  # ctrix, 12-30 00:42: another node builds its own image, accepted by content, untimed only
+  [ "$STEP" != timed ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused (a timed step runs in gpu-44's image alone)"
+  chk=$(bash "$V/node/img6597.sh" "${OURS:?}" "drive$$" check 2>&1 | tail -1)
+  [[ $chk == "image "*" ok:"* ]] || finish 16 "image $IMG has id '${have:-none}', not $want, and fails the content check: $chk"
+  log "image $IMG, id $have, not $want: accepted by content for the untimed step $STEP ($chk)"
+fi
 log "image $IMG, id $have"  # ctr.sh refuses a container whose --memory cannot be set (owner, 12-28: every container a limit)
 : "${A_CPUS:?}" "${A_SIBS:?}" "${OURS:?}" "${MEMNODE:?}"
 min=${MINMEM_GB:-$([ "$STEP" = timed ] && echo 450 || echo 220)}
@@ -62,10 +67,15 @@ case $STEP in
       [[ $t == *T ]] || [ -n "${NO_WARM:-}" ] && continue
       for p in c1 c16 c64; do echo "warm $p $t $(tag $p warm) $((2 * $(awk -v p=$p '$1 == p {print $2}' "$V/est.tsv") * 60))" >> "$L/plan_A.txt"; done
     done ;;
-  timed)  # the committed plan for the tree (plans/timed_<tree>.txt), else split.py's
+  timed)  # the committed plan for the tree (plans/timed_<tree>.txt), else split.py's; TIMED_POINTS ("c256 c64"): those
+    # points' lines alone, in the plan's lanes and order (a rerun of points another tree's runs left void)
     TREES=${TIMED_TREE:-hpsnp0}
     { if [ -s "$V/plans/timed_$TREES.txt" ]; then grep -v '^#' "$V/plans/timed_$TREES.txt"; else python3 -I "$V/split.py" "$TREES" 2>> "$L/drive.log"; fi; } |
-      while read -r ln rest; do [ -n "$ln" ] && echo "$rest" >> "$L/plan_$ln.txt"; done ;;
+      while read -r ln kind point rest; do
+        [ -n "$ln" ] || continue
+        [ -z "${TIMED_POINTS:-}" ] || [[ " $TIMED_POINTS " == *" $point "* ]] || continue
+        echo "$kind $point $rest" >> "$L/plan_$ln.txt"
+      done ;;
   trace)
     i=0; while read -r line; do [[ -z $line || $line == \#* ]] && continue
       ln=A; [ -n "${B_CPUS:-}" ] && [ $((i % 2)) = 1 ] && ln=B; echo "$line" >> "$L/plan_$ln.txt"; i=$((i + 1)); done < "$H/plans/trace.txt"
@@ -117,18 +127,18 @@ start() {  # LANE CPUS SIBS OTHER
   pids+=($!); echo $! > "$L/lane_$1.pid"; log "lane $1 pid $!: CPUs $2, siblings $3"
 }
 first=$(grep -v '^#' "$L/plan_B.txt" 2> /dev/null | head -1 | awk '{print $4}')
-if [ -n "${B_CPUS:-}" ] && [ "$first" = HP_c001_time ] && [ -s "$L/plan_A.txt" ]; then
+if [ -n "${B_CPUS:-}" ] && [[ $first == HP_c001_* ]] && [ -s "$L/plan_A.txt" ]; then  # HP_c001_time, or a re-time's HP_c001_spd1
   # c1 first, the launcher's smoke (ctrix, 12-29): lane A starts once lane B's c1 has posted with rc 0
   start B "$B_CPUS" "$B_SIBS" "$A_CPUS,$A_SIBS"
-  until [ -s "$RES/HP_c001_time/post.json" ] || ! kill -0 "${pids[0]}" 2> /dev/null; do
+  until [ -s "$RES/$first/post.json" ] || ! kill -0 "${pids[0]}" 2> /dev/null; do
     [ "$(date +%s)" -lt "$HARD" ] || break; sleep 20
   done
-  if python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["rc"] != [0, 0])' "$RES/HP_c001_time/post.json" 2> /dev/null; then
+  if python3 -I -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["rc"] != [0, 0])' "$RES/$first/post.json" 2> /dev/null; then
     log "c1 ran with rc 0: lane A starts"
     start A "$A_CPUS" "$A_SIBS" "$B_CPUS,$B_SIBS"
   else
     touch "$L/stop"
-    log "c1 did not run (no post, or rc not 0): lane A not started, the stop file set; serve.log's tail: $(tail -5 "$B/runs_6597/HP_c001_time/serve.log" 2> /dev/null | tr '\n' '|' | cut -c1-600)"
+    log "c1 did not run (no post, or rc not 0): lane A not started, the stop file set; serve.log's tail: $(tail -5 "$B/runs_6597/$first/serve.log" 2> /dev/null | tr '\n' '|' | cut -c1-600)"
   fi
 else
   start A "$A_CPUS" "$A_SIBS" "${B_CPUS:+$B_CPUS,$B_SIBS}"
