@@ -1,0 +1,6 @@
+# drive.sh idt (ctrix, 12-30 04:50): c140 once on the old snapshot (lane A, CPUs 0-15) and once on the speed-up head
+# (lane B, 16-31), side by side, untimed (kind ident: whole runs, never counted). Each against its own tree's timed run
+# on gpu-44 (HP_c140_time, HP_c140_spd1) tells (a), a tree that does not repeat itself, from (b), a commit that
+# changes the result. KIND POINT TREE TAG TIMEOUT_S.
+ident c140 hpsnp0 HP_c140_id0a 7200
+ident c140 hpsnp1 HP_c140_id1a 7200

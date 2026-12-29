@@ -1,0 +1,5 @@
+# drive.sh idt with IDT_PLAN=idt_wx.txt, only if idt.txt shows both trees repeating themselves and differing (b): the
+# head without #5841 (hpsnpw, lane A) and without #5357 (hpsnpx, lane B), side by side, untimed. KIND POINT TREE TAG
+# TIMEOUT_S.
+ident c140 hpsnpw HP_c140_idwa 7200
+ident c140 hpsnpx HP_c140_idxa 7200

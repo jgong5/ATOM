@@ -14,6 +14,8 @@
 #          (#5824's chain_lane.sh look), retried every 30 s for 10 min, and no other user's process may be pinned into
 #          them (pins.py); every timed run looks again before it starts (lane.sh);
 #   trace  one lane a plan line, untimed: the traced runs table.py --trace-plan wrote to ~/agent_team/s6597/plans/trace.txt.
+#   idt    the same dealing (lanes A, B, A, ...), untimed, of a plan of this VER, plans/IDT_PLAN (default idt.txt; a name
+#          idt*.txt): c140's identity reruns, the old tree and the new side by side (ctrix, 12-30 04:50).
 # Environment (watch.sh): A_CPUS A_SIBS [B_CPUS B_SIBS] OURS MEMNODE SOCKCPUS; TREES (prep, default "hpsnp0 hpsnpT";
 # NO_WARM=1: smokes only);
 # OTHER_CTR / OTHER_STATE (node/other.sh: the other socket's task's run state, waited on before setup and every
@@ -79,11 +81,16 @@ case $STEP in
         [ -z "${TIMED_POINTS:-}" ] || [[ " $TIMED_POINTS " == *" $point "* ]] || continue
         echo "$kind $point $rest" >> "$L/plan_$ln.txt"
       done ;;
-  trace)
+  trace | idt)
+    P=$H/plans/trace.txt
+    if [ "$STEP" = idt ]; then
+      P=$V/plans/${IDT_PLAN:-idt.txt}
+      [[ ${IDT_PLAN:-idt.txt} =~ ^idt[a-z0-9_]*\.txt$ && -s $P ]] || finish 2 "IDT_PLAN '${IDT_PLAN:-}' is not an idt*.txt plan of $V/plans"
+    fi
     i=0; while read -r line; do [[ -z $line || $line == \#* ]] && continue
-      ln=A; [ -n "${B_CPUS:-}" ] && [ $((i % 2)) = 1 ] && ln=B; echo "$line" >> "$L/plan_$ln.txt"; i=$((i + 1)); done < "$H/plans/trace.txt"
+      ln=A; [ -n "${B_CPUS:-}" ] && [ $((i % 2)) = 1 ] && ln=B; echo "$line" >> "$L/plan_$ln.txt"; i=$((i + 1)); done < "$P"
     TREES=$(awk '{print $3}' "$L"/plan_*.txt | sort -u | tr '\n' ' ') ;;
-  *) finish 2 "step setup, prep, timed or trace" ;;
+  *) finish 2 "step setup, prep, timed, trace or idt" ;;
 esac
 log "plans: A $(grep -c . "$L/plan_A.txt") runs, B $(grep -c . "$L/plan_B.txt") runs; trees $TREES"
 [ -n "${B_CPUS:-}" ] || [ ! -s "$L/plan_B.txt" ] || finish 2 "plan B without lane B's CPUs"
