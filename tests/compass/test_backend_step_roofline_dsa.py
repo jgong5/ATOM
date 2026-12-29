@@ -161,10 +161,10 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
     # new token, at most 6, "q".
     bound = (2, 2 if transport == "kv" else 1, 100)
     if transport == "kv":
-        # This rank's 2.5 of the 10 entries read and copied out, the 10
-        # all-gathered; the kernel then at the rank's 4 padded heads, as at
-        # DCP 1, and the output projected at its 2 heads.
-        attn = Work({}, 2 * 10 / 4 * 12) + allgather(4, 10 * 12)
+        # This rank's 2.5 of the 10 entries read, the 10 all-gathered; the
+        # kernel then at the rank's 4 padded heads, as at DCP 1, and the output
+        # projected at its 2 heads.
+        attn = Work({}, 10 / 4 * 12) + allgather(4, 10 * 12)
         attn += Work({"fp8": 16 * 4 * 40}, 4 * 4 * 12 + 4 * 12 + 4 * 4 * 16)
         out = 2
     else:
@@ -183,11 +183,11 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
             attn += Work({}, sent)
         out = 8
     # The indexer scores its quarter of the 34 pairs against all 10 keys, its
-    # own 2.5 read, copied out and gathered, writing their logits in fp32,
+    # own 2.5 read and gathered, writing their logits in fp32,
     # and the 4 rows' selections of 4 int32 all-gathered; its top k reads its
     # quarter's logits and writes its quarter of the selections.
     index = Work({"fp8": 2 * 2 * 8 * 34 / 4}, 4 * 16 * 2 + 4 / 4 * (16 + 8))
-    index += Work({}, 10 * 8 + 2 * 10 / 4 * 8 + 34 / 4 * 4)
+    index += Work({}, 10 * 8 + 10 / 4 * 8 + 34 / 4 * 4)
     index += allgather(4, 10 * 8) + allgather(4, 4 * 4 * 4)
     topk = Work({}, (34 + 4 * 4) / 4 * 4)
     priced = _price(_modules(4, bound, past), view(*PREFILL), spec)

@@ -84,9 +84,9 @@ def test_a_dcp_prefill_gathers_the_cached_entries_over_the_group_by_hand(spec):
     up = Module("up", "mla_up", UP, "fp8", act="fp8", chunk=16384)
     # Two heads, QK at 6 + 4 and PV at 5, in bf16, over the whole context.
     kernel = Work({"bf16": 34 * 2 * (2 * 10 + 2 * 5)}, (4 + 10) * 2 * 15 * 2)
-    # This rank's 3 of the 6 cached entries read and copied out, then the 6
-    # all-gathered over the group, an entry 12 bytes.
-    gather = Work({}, 2 * 3 * 12) + allgather(2, 6 * 12)
+    # This rank's 3 of the 6 cached entries read, then the 6 all-gathered over
+    # the group, an entry 12 bytes.
+    gather = Work({}, 3 * 12) + allgather(2, 6 * 12)
     # Under DCP the chunked path even below the chunk: the 4 new rows run the
     # linear, the 6 cached ones the gathered product.
     linear = gemm(4, 22, 8, "fp8", "fp8")
@@ -276,9 +276,9 @@ def test_an_fp8_prefill_reads_what_reaches_its_module_once_by_hand(spec, path):
     # tokens at 10 and O at 5, both in bf16. The fp8 copies stay inside.
     kernel = Work({"fp8": 34 * 2 * (2 * 10 + 2 * 5)}, 4 * 2 * (10 + 5) * 2 + kv)
     if group > 1:
-        # This rank's 3 of the 6 cached entries read and copied out, the 6
-        # all-gathered over the group, as at bf16.
-        kernel += Work({}, 2 * 3 * 12) + allgather(2, 6 * 12)
+        # This rank's 3 of the 6 cached entries read, the 6 all-gathered over
+        # the group, as at bf16.
+        kernel += Work({}, 3 * 12) + allgather(2, 6 * 12)
     moved = gemm(gathered, 22, 8, "fp8", "fp8", wrote).bytes
     product = Work({"fp8": 2 * gathered * 22 * 8}, moved)
     if linear:

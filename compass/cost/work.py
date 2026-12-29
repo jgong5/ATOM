@@ -788,9 +788,9 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
     kernel runs its `dims[6]` heads over the rank's entries; once projected to
     the value width (`mla_up`), the partials merge (`_dcp_merge`). A prefill
     row gathers the cached entries the group holds
-    (`_dcp_compute_prefill_context`): its rank's share read and copied out of
-    the cache, all-gathered over the group, the attention then running at the
-    rank's heads over the whole context as above.
+    (`_dcp_compute_prefill_context`): its rank's share read from the cache,
+    all-gathered over the group, the attention then running at the rank's heads
+    over the whole context as above.
 
     A sparse MLA's query (DeepSeek-V3.2's, GLM-5.3's, GLM-5-Next's and
     Kimi-K3.1's) attends at most its top k (`sparse`). A prefill whose keys
@@ -820,7 +820,7 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
             return work + _latent(m, rows, padded)
         if _kv_transport(m, rows):
             held = sum_context(rows)
-            work += Work({}, 2 * held / dcp * entry) + allgather(dcp, held * entry)
+            work += Work({}, held / dcp * entry) + allgather(dcp, held * entry)
             return work + _latent(m, rows, padded)
         q, past = sum_tokens(rows), m.dims[8]
         work += allgather(dcp, q * heads * dcp * entry)
@@ -839,9 +839,9 @@ def _mla_attention(m: Module, view: BatchView) -> Work:
                 moved -= (held - new) * heads * width * saved
         work += Work({m.act: 2 * heads * width * _pairs(rows)}, moved)
         if dcp > 1 and (cached := held - new):
-            # This rank's share of the cached entries read and copied out
+            # This rank's share of the cached entries read
             # (`dcp_gather_compressed_kv`), then gathered over the group.
-            work += Work({}, 2 * cached / dcp * entry)
+            work += Work({}, cached / dcp * entry)
             work += allgather(dcp, cached * entry)
     return work
 
@@ -1056,8 +1056,7 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     before it, each request's keys read once, and each row's logits over its
     keys written in fp32 (`fp8_mqa_logits`), which its top k then reads
     (`_dsa_topk`); under DCP each rank its share of the rows, against every
-    key, its own read and copied out of the cache and all-gathered over the
-    group, and the group all-gathers the selections, an int32 an entry. A
+    key, its own read from the cache and all-gathered over the group, and the group all-gathers the selections, an int32 an entry. A
     decode's logits and top k and the head weights are left out of this
     lower bound.
 
@@ -1082,7 +1081,7 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
         moved = held * key + pairs * ELEMENT_BYTES["fp32"]
         work += Work({m.fmt: 2 * heads * dim * pairs}, moved)
         if dcp > 1:
-            work += Work({}, 2 * held / dcp * key) + allgather(dcp, held * key)
+            work += Work({}, held / dcp * key) + allgather(dcp, held * key)
             work += allgather(dcp, n * top * ELEMENT_BYTES["fp32"])
     return work
 
