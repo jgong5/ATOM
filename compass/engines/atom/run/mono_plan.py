@@ -16,18 +16,22 @@ inputs ATOM's plans read beyond the keyed engine config, so a key imports none
 of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 (`arch_of`).
 
-`k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline.
+`k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline, and
+`v41_kernels` DeepSeek-V4.1's.
 `mono_layers` names those GLM-5.2's and Qwen3.8's runs, one a layer.
 """
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import logging
 import os
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from compass.cost.work import ANY, UNCLASSIFIED
 
 logger = logging.getLogger("atom")
 
@@ -83,19 +87,14 @@ def refusal(config, arch: str) -> str | None:
         return mono_config.atom_refusal(folded)
 
 
-def plan_of(config, arch: str) -> dict | None:
-    """The plan summary (`features.routing_of`) of `config`'s deployment on a device
-    of `arch`, None where mono does not serve it, no build refused: ATOM's
-    build plans of its HF text config, with `Deploy` filled as
-    `runner.target_plan` and `draft_runner.draft_plan` fill it from the loaded
-    model."""
-    if refusal(config, arch) is not None:
-        return None
+def _target(config):
+    """ATOM's build plan of `config`'s target, and the `Deploy` it is of, filled as
+    `runner.target_plan` fills it from the loaded model."""
     from atom.model_ops import moe
     from atom.models.deepseek_v41.mono import build_plan
     from atom.utils import envs
 
-    folded, dspark = _Folded(config), _dspark(config)
+    folded = _Folded(config)
     tp = folded.tensor_parallel_size
     dp = folded.parallel_config.data_parallel_size if tp == 1 else 1
     hf = config.hf_config
@@ -108,7 +107,7 @@ def plan_of(config, arch: str) -> dict | None:
     with patch.object(moe, "get_current_atom_config", lambda: config):
         mega = moe._mxfp4_moe_method_cls() is moe.MegaMxfp4MoEMethod
     aux = ()
-    if dspark:
+    if _dspark(config):
         draft_config = getattr(spec, "draft_model_hf_config", None) or hf
         aux = tuple(
             int(i) for i in getattr(draft_config, "dspark_target_layer_ids", ())
@@ -132,12 +131,24 @@ def plan_of(config, arch: str) -> dict | None:
     # aiter's custom all-gather (`custom_gather_fits`), which its switch keeps
     if dp <= 1 and not envs.ATOM_USE_CUSTOM_ALL_GATHER:
         deploy = replace(deploy, custom_gather=False)
-    target = build_plan.of_target_config(hf, deploy)
+    return build_plan.of_target_config(hf, deploy), deploy
+
+
+def plan_of(config, arch: str) -> dict | None:
+    """The plan summary (`features.routing_of`) of `config`'s deployment on a device
+    of `arch`, None where mono does not serve it, no build refused: ATOM's
+    build plans of its HF text config, with `Deploy` filled as `_target` and
+    `draft_runner.draft_plan` fill it from the loaded model."""
+    if refusal(config, arch) is not None:
+        return None
+    from atom.models.deepseek_v41.mono import build_plan
+
+    target, deploy = _target(config)
     widths = range(1, target.max_rows + 1)
     summary = {
         "target": {
             "max_rows": target.max_rows,
-            "verify_rows": drafts + 1,
+            "verify_rows": deploy.num_speculative_tokens + 1,
             "mega_from": next((s for s in widths if target.experts_mega(s)), None),
             "tok_par_from": next((s for s in widths if target.tok_par(s)), None),
             "refused": [],
@@ -145,18 +156,18 @@ def plan_of(config, arch: str) -> dict | None:
         "draft": None,
         "poll_sleep_units": poll_sleep_units(config),
     }
-    if dspark:
+    if _dspark(config):
         # `draft_runner.draft_plan`; a draft caching its KV in fp8 is never
         # routed (`MonoDraftModel.block_backbone`)
         draft = build_plan.of_draft_config(
-            hf,
+            config.hf_config,
             build_plan.Deploy(
-                tp=tp,
-                dp=dp,
-                ep_on=ep,
-                mega=mega,
-                kv_fp8=config.kv_cache_dtype == "fp8",
-                debug=bool(envs.ATOM_MONO_DEBUG),
+                tp=deploy.tp,
+                dp=deploy.dp,
+                ep_on=deploy.ep_on,
+                mega=deploy.mega,
+                kv_fp8=deploy.kv_fp8,
+                debug=deploy.debug,
             ),
         )
         summary["draft"] = {
@@ -217,12 +228,7 @@ def k3_kernels(tree, found: list) -> list:
         from atom.models.kimi_k3.mono import build_plan, weights
         from atom.models.kimi_k3.mono.folds import MlaFolds
     except ImportError as error:
-        logger.warning(
-            "Kimi-K3 mono decodes are priced module by module: its kernels do not "
-            "import here (%s)",
-            error,
-        )
-        return [m if m.layer < 0 else replace(m, mono=((most, ""),)) for m in found]
+        return _unread("Kimi-K3", most, found, error)
     # The runner's own order (`K3MonoDecodeRunner`), its buffers on meta.
     folds = MlaFolds()
     folds.inner = getattr(tree, "language_model", tree).model
@@ -276,12 +282,135 @@ def k3_kernels(tree, found: list) -> list:
     return [placed(m) for m in found]
 
 
+def _unread(model: str, most: int, found: list, error, **steps) -> list:
+    """`found` with its layers' kernels unnamed, which do not import."""
+    logger.warning(
+        "%s mono decodes are priced module by module: its kernels do not "
+        "import here (%s)",
+        model,
+        error,
+    )
+    mark = {"mono": ((most, ""),), **steps}
+    return [m if m.layer < 0 else replace(m, **mark) for m in found]
+
+
+#: What runs each module of a V4.1 layer, by the start of its name, the first that
+#: fits: K1, K2 or a launch apart (`v41_kernels`).
+V41_PARTS = (
+    ("engram.", "engram"),
+    ("attn.compressor.", "compress"),
+    ("attn.indexer.", "k1"),
+    ("attn.indexer", "compress"),  # the index rows of the compressed entries
+    ("attn.wo_", "k2"),
+    ("attn.", "k1"),
+    ("ffn.", "moe"),
+    ("", "k2"),  # its attention and its seam
+)
+
+
+def v41_kernels(tree, found: list) -> list:
+    """`found`, the walk of DeepSeek-V4.1's `tree`, with the kernel its mono decode
+    runs each module in at each row count, as ATOM's plan and runner place them, and
+    the `dims` it runs it at; `found` itself where ATOM's own modules serve it.
+
+    A layer runs as one kernel, or as K1 and K2 where its compressor or its scorer is
+    launched apart, and consecutive layers of one build as one run kernel. A rank's
+    kernels read no pad column of the MoE, compute its share of the shared expert on
+    every row of a DP group, and fold the streams' columns it owns: where the rows are
+    split instead, that is its rows' share, and the step's price a lower bound. The
+    Engram's projection, launched apart or in an earlier layer's kernel, is a kernel of
+    its own on the rank's columns."""
+    from atom.config import get_current_atom_config
+    from atom.models.deepseek_v41.mono.config import MAX_ROWS
+    from atom.mono.runtime.consensus import MonoUnsupported
+
+    config = get_current_atom_config()
+    if refusal(config, arch_of(config)) is not None:
+        return found
+    if any(m.kind == UNCLASSIFIED for m in found):  # no step of it is priced
+        return found
+    try:
+        from atom.model_ops.deepseek_v41.index_plane import FP4_MFMA
+        from atom.models.deepseek_v41.mono import dispatch, runner, weights
+        from atom.models.deepseek_v41.mono.kernels.dims import Dims
+    except ImportError as error:
+        return _unread("DeepSeek-V4.1", MAX_ROWS, found, error, steps=ANY)
+    plan, deploy = _target(config)
+    try:  # as `V41MonoDecodeRunner._bind`
+        runner.refuse_mixed_moe(tree.layers)
+        weights.refuse_unsorted_experts(tree.config.n_routed_experts)
+        weights.bind_model(tree, Dims(plan.tp, plan.ep), plan.moe_tp)
+    except MonoUnsupported:  # ATOM runs its own modules
+        return found
+    # `compress_launch` writes this index alone; the model's compressor any other.
+    launched = deploy.index_layout == FP4_MFMA
+    standalone = dispatch._standalone_indexer(config, plan.dp)
+    model = SimpleNamespace(_plan=plan, _standalone_indexer=standalone)
+    spans = SimpleNamespace(plan=plan, _run_spans={})
+    kernels = collections.defaultdict(list)
+    with patch.object(runner, "logger"):  # it logs each width's runs
+        for s in range(1, plan.max_rows + 1):
+            if not dispatch.MonoDecodeModel.layer_rows_supported(model, s):
+                break
+            keys, posts = plan.layer_keys(s), plan.stage_post_keys(s)
+            layers = tree.topology, tree.layers, plan.layers, tree.layers, keys, posts
+            runs = runner.V41MonoDecodeRunner._runs(spans, s, list(zip(*layers)))
+            first = {n: at for at, k in runs.items() for n in range(at, at + k)}
+            for n, (shape, key) in enumerate(zip(plan.layers, keys)):
+                k1, k2, pack = f"mono_k1.{n}", f"mono_k2.{n}", None
+                if shape.compress_ratio and launched:
+                    pack = f"mono_compress.{n}"
+                if plan.fuses(s, shape, key) and (pack or not shape.compresses):
+                    k1 = k2 = pack = f"mono_layer.{first.get(n, n)}"
+                kernels[n, "k1"].append(k1)
+                kernels[n, "k2"].append(k2)
+                kernels[n, "compress"].append(pack)
+                kernels[n, "moe"].append(None if plan.experts_mega(s) else k2)
+                kernels[n, "engram"].append(
+                    f"mono_engram.{n}" if plan.shard(s) else None
+                )
+
+    dims, dp = plan.moe_dims, plan.dp
+    share, sharded = dims.sh_inter, any(map(plan.shard, range(1, plan.max_rows + 1)))
+    seams = set()  # layers whose first `mhc`, the attention's, is placed
+
+    def placed(m):
+        if m.layer < 0 or m.draft:
+            return m
+        name, d = m.name.partition(f"layers.{m.layer}.")[2], m.dims
+        part = next(part for start, part in V41_PARTS if name.startswith(start))
+        own = {
+            "ffn.shared_experts": (share * dp,),
+            "ffn.shared_experts.gate_up_proj": (2 * share, *d[1:2], dp),
+            "ffn.shared_experts.w2": (*d[:1], share, dp),
+        }.get(name, ())
+        if m.kind == "mhc":
+            part = "k2" if m.layer in seams else "k1"
+            seams.add(m.layer)
+            own = (d[0], d[1] // plan.tp) if sharded else ()
+        elif part == "engram":
+            own = d[0] // plan.tp, d[1]
+        elif name == "ffn.experts":
+            held = d[8] * dims.inter_real // d[3]
+            own = (*d[:3], dims.inter_real, *d[4:8], held, *d[9:])
+        at = kernels[m.layer, part]
+        ends = [s for s in range(1, len(at) + 1) if at[s - 1 : s] != at[s : s + 1]]
+        if not any(at):
+            return m
+        mono = tuple((s, at[s - 1]) for s in ends)
+        return replace(m, mono=mono, steps=ANY, mono_dims=() if own == d else own)
+
+    return [placed(m) for m in found]
+
+
 def mono_layers(tree, drafted, found: list) -> list:
     """`found`, the walk of `tree` and its drafter, with the kernel each module of
     a layer mono runs as one runs in, and on which decodes (`MONO_LAYERS`)."""
     from atom.config import get_current_atom_config
     from atom.mono.runtime.consensus import MonoUnsupported
 
+    if type(tree).__name__ == "DeepseekV41RuntimeModel":
+        return v41_kernels(tree, found)
     if (read := MONO_LAYERS.get(type(tree).__name__)) is None:
         return found
     with _deployed(get_current_atom_config()) as config:

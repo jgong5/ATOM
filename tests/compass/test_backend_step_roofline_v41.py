@@ -752,6 +752,7 @@ if served:
 args = ["--kv_cache_dtype", "fp8", "--method", "dspark", "--num-speculative-tokens", "5",
         "--spec-decode-acceptance-length", "1"]
 config, tree = _build(str(root / "model"), 4, args, "gfx950", str(root))
+os.environ["ATOM_USE_CUSTOM_ALL_GATHER"] = "1"  # as served; `_build` turns it off
 stated, walks = json.loads(pathlib.Path(machine).read_text()), {}
 (root / "run.json").write_text(json.dumps({"machine": stated, "step_roofline": True,
                                            "bound_s": 60.0}))
