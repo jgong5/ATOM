@@ -303,8 +303,8 @@ class Module:
     KV heads, head dim, then where it attends a sliding window, the window and
     1 where a prefill row reads its whole context, 0 where every row reads only
     the keys its queries attend, under unified attention), `linear_attention`
-    (value heads, key heads, key dim, value dim, then the bytes of state it stores
-    again for a checkpoint image inside a row, where it does), `kda` (heads, head dim, 1
+    (value heads, key heads, key dim, value dim, then 1 where its decode rows
+    are priced under ReplaySSM), `kda` (heads, head dim, 1
     where its decode rows run ReplaySSM), `kda_gather` (heads, head dim),
     `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
@@ -335,8 +335,9 @@ class Module:
     token reads, elements a token writes, and the rows a request it runs on where
     not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pick_rows` (as
-    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
+    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `replay_launch` (as
+    `launch`, on a prefill that finishes a prompt alone), `pick_rows` (as `hc_mix`, only
+    where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -403,7 +404,9 @@ class Module:
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
     request it runs on at most, 0 for all.
     A captured decode keeps `captured` outputs in it. `quantized` holds, for those steps,
-    the most rows whose input to an fp8 linear another kernel quantizes.
+    the most rows whose input to an fp8 linear another kernel quantizes, then the fewest,
+    0 where not given; such a linear reads `mailbox` and `sparse` as the `mla_attention`
+    whose merge quantizes for it.
     """
 
     name: str
@@ -467,7 +470,12 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             past += Work({act: -flops, m.fmt: flops})
         if m.quantized:
             # A launch of its own reads two bytes a value of its input and writes one.
-            launches = int(tokens > m.quantized[step])
+            most, least, *_ = (*m.quantized, 0, 0, 0)[step::3]
+            own = tokens > most or tokens < least
+            own |= view.graph_rows is not None and tokens <= m.mailbox
+            if m.sparse and _sparse_prefill(view.prefill, m.sparse[0]):
+                own = _kv_transport(m, view.prefill)
+            launches = int(own)
             rows = launches * tokens
             rows *= m.dims[2] if len(m.dims) > 2 else 1  # each copy of each token
             if m.whole and view.prefill:
@@ -533,7 +541,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "window_write":
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
-    if m.kind in ("launch", "pick_rows"):
+    split = view.micro_batch_tokens is not None
+    if m.kind == "replay_launch" and (view.decode or view.dp_dummy or split):
+        return None  # steps ATOM replays no decoder on
+    if m.kind in ("launch", "pick_rows", "replay_launch"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
@@ -634,13 +645,19 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _upcast(m, view, _attention(m, view))
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
-    # the row has history; two matrix-vector products a token and head.
-    vh, kh, dk, dv, *again = d
+    # the row has history; two matrix-vector products a token and head. A
+    # ReplaySSM decode writes each token's (k, u, g) record, no state (`_kda`).
+    vh, kh, dk, dv, *records = d
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
     moved = real * (2 * kh * dk + 2 * vh * dv + 2 * vh) * act
-    moved += (len(rows) + held) * vh * dk * dv * ELEMENT_BYTES[m.fmt]
-    moved += len(_rerun(view)) * sum(again)
+    state = vh * dk * dv * ELEMENT_BYTES[m.fmt]
+    written = len(rows) * state
+    if any(records) and not view.prefill:
+        written = real * vh * ((dk + dv) * act + ELEMENT_BYTES["fp32"])
+    moved += held * state + written
+    if m.fmt == "fp32":  # an image inside a row stores its fp32 state once more
+        moved += len(_rerun(view)) * state
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
     # fp32 accumulation the spec states no rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)

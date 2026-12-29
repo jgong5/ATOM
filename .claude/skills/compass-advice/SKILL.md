@@ -128,11 +128,11 @@ limit of your own. Compass's own: scenarios 2 and 3, like the sized search, run 
 workload only (`"select": "agentx"`), so on another workload only listed configurations are
 searched; in scenarios 2 and 3, the layouts' widths and the points a cell simulates, as *The
 layouts* and *The ceiling* in
-[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them, so a
-width the search does not generate, such as PP 3, 5, 6 or 7, is simulated only once it is listed
-([Candidates from the bottleneck](#candidates-from-the-bottleneck)); and a layout without memory
-readings, or under step linear laws without a law, is not simulated until the user agrees to
-measure it.
+[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them; and a
+layout without memory readings, or under step linear laws without a law, is not simulated until
+the user agrees to measure it. Every PP width from 1 to 8 is listed, and most models have readings
+at few of them: name the widths that lack theirs. A decode side runs one stage only: ATOM refuses
+more.
 
 ## Step 0. Read
 
@@ -256,11 +256,11 @@ SLO alone marks the rows again in seconds.
 
 ### Candidates from the bottleneck
 
-A search can miss the best layout: its width is one the search does not generate
-([#6384](https://github.com/jgong5/ATOM/issues/6384)), or the estimate calls it unstable when it
-is not ([#6383](https://github.com/jgong5/ATOM/issues/6383)). So once the search's last round has
-ended, ask what limits two of its simulated points, the recipe's own configuration and the best
-found so far, each under step linear laws at the concurrency asked:
+A search can miss the best layout: it lacks its memory readings or a law, or the estimate calls
+it unstable when it is not, as it may where the sessions' contexts do not all fit in the Store,
+which it then leaves out. So once the search's last round has ended, ask what limits two of its
+simulated points, the recipe's own configuration and the best found so far, each under step linear
+laws at the concurrency asked:
 
 ```bash
 PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \

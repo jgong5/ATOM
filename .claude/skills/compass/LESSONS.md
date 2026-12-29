@@ -19,11 +19,11 @@ file before each task and adds to it after
 - **When:** the prefill is a pipeline, even its busiest stage is idle much of the time, and the
   bottleneck report does not rule one stage fewer out on a limit of the user's.
 - **Do:** once the [candidates](../compass-advice/SKILL.md#candidates-from-the-bottleneck) that change
-  only an instance count are simulated, take one stage fewer before one more, also at a width the
-  search does not list. Check that it still holds the longest prompt's KV. On MiniMax-M3 a pipeline of
-  4 sends between stages over HIP IPC and any other width does not (`pp_ipc_enabled` in
-  `atom/distributed/pp_ipc.py`): say so when one of the two layouts has 4.
-- **Why:** seen once. The best prefill width was 3, which the search could not propose. Two stages held
+  only an instance count are simulated, take one stage fewer before one more, also at a width that
+  still lacks its memory readings. Check that it still holds the longest prompt's KV. On MiniMax-M3
+  a pipeline of 4 sends between stages over HIP IPC and any other width does not (`pp_ipc_enabled`
+  in `atom/distributed/pp_ipc.py`): say so when one of the two layouts has 4.
+- **Why:** seen once. The best prefill width was 3, which the search did not list then. Two stages held
   too little KV and four left the prefill idle much of the time; an hour-long real run confirmed it.
   Evidence: [#6384](https://github.com/jgong5/ATOM/issues/6384).
 

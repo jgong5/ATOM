@@ -1130,7 +1130,7 @@ only, and an `op_graph` is keyed by its shape.
 | `probe_record` | `measure device`, one per node (`05` D26) | (device, software stack, PTL state, torch, host name) |
 | `platform_readings` | `fit device`, from probe records, or `--assume-from` another device's entry for a device never run (`05` D26) | (device, software stack, PTL state, torch) |
 | `shape_population` | Phase 0, `trace steps` | (model, workload, engine config, the pricing backend's digest) |
-| `op_graph` | Phase 1a, `trace ops`; a run's lazy trace | (**structure**, shape, source-root digest, torch): the structure's discrete key; a decode width or a prefill (T, B), with its gathered rows G when they are not `dp x T`, or `G=G` for a DP prefill's graph that holds G as a symbol (`04` D18); the torch it was traced under; and the digest of its files, each file under ATOM's and aiter's roots its process had run or read when it traced the graph, less FlyDSL's cache, with its own digest (D43). A graph traced under another torch, or a file of which reads otherwise, is a miss, which a run's lazy trace publishes its own beside ([ruling on #3124](https://github.com/jgong5/ATOM/pull/3124#issuecomment-6768936508), #3156) |
+| `op_graph` | Phase 1a, `trace ops`; a run's lazy trace | (**structure**, shape, source-root digest, torch): the structure's discrete key; a decode width or a prefill (T, B), with its gathered rows G when they are not `dp x T`, or `G=G` for a DP prefill's graph that holds G as a symbol (`04` D18); the torch it was traced under; and the digest of its files, each file under ATOM's and aiter's roots and Compass's two capture packages its process had run or read when it traced the graph, less FlyDSL's cache, with its own digest (D43). A graph traced under another torch, a file of which reads otherwise, or that states no file of one of these roots, is a miss, which a run's lazy trace publishes its own beside ([ruling on #3124](https://github.com/jgong5/ATOM/pull/3124#issuecomment-6768936508), #3156) |
 | `op_measurement` | Phase 1b, `measure ops` | (model, platform, source-root digest, the point's digest): of its shape, context and leaf signature, and of the parallel layout for a collective leaf alone |
 | `price_list` | Phase 1b, `fit ops` | **(model, parallel layout, platform, source-root digest)** — a tuple, never a path |
 | `memory_readings` | Phase 2, `measure memory`; published with every reading assumed for a device never measured; or carried by a law file, assumed (below) | (model, platform, parallel layout, engine config) |
@@ -1444,11 +1444,15 @@ Consequences worth noting:
   other Python file under `atom/` does, as does the real-run code of the LP runtime and the clock shims in
   `compass/core/{runtime,time_shim,zmq_shim}.py`.
 - An `op_graph`'s ATOM src cell reads **its files**, not the whole source (#3156): each
-  file under ATOM's and aiter's roots its trace's process had imported, whose body ran,
-  or opened to read by the time it traced the graph, each with its own digest, ATOM's
-  read as the host key reads it. A lookup reads a graph while each of them reads as it
-  did, checked once a process, so an edit to a file no trace ran, another model or the
-  server, misses no graph. A module imported counts whether or not a function of it ran:
+  file under ATOM's and aiter's roots, and under the two Compass packages that trace a
+  step, `compass/engines/atom/capture` and `compass/pricing/op/capture`, that its trace's
+  process had imported, whose body ran, or opened to read by the time it traced the graph,
+  each with its own digest, ATOM's read as the host key reads it. A lookup reads a graph
+  while each of them reads as it did, checked once a process, so an edit to a file no
+  trace ran, another model, the server or any other Compass code, misses no graph. A graph
+  that states no file of one of these roots, as one traced after the capture left `atom/`
+  and before it stated the two packages, misses, and is traced again.
+  A module imported counts whether or not a function of it ran:
   its body defines what code elsewhere reads, an aiter op's schema among them. A file in
   FlyDSL's cache, which aiter points into its own tree, is not one of them: a trace fills
   that cache as it compiles kernels from files the graph states, so another container of

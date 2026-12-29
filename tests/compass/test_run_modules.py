@@ -20,11 +20,16 @@ TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 
 BUILD = """
-import json, pathlib, sys, torch
+import inspect, json, pathlib, sys, torch
 tp, root = int(sys.argv[1]), pathlib.Path(sys.argv[2])
 gfx, kv, drafts = sys.argv[3], sys.argv[4], int(sys.argv[5])
 from compass.engines.atom.capture import driverless
 driverless.install(str(root), gfx)
+from aiter.dist.parallel_state import GroupCoordinator
+# ATOM fuses a Gemma norm with its all-reduce where aiter's method names this.
+gemma = [inspect.Parameter(n, inspect.Parameter.KEYWORD_ONLY) for n in sys.argv[6:]]
+per_group = GroupCoordinator.fused_allreduce_rmsnorm_quant_per_group
+per_group.__signature__ = inspect.Signature(gemma)
 driverless.group(tp, 1)
 from atom.config import Config, SpeculativeConfig, set_current_atom_config
 config = Config(
@@ -94,8 +99,8 @@ def _ran(argv, env):
     return done.stdout.splitlines()
 
 
-def _walked(tp, tmp_path):
-    formats, walked = _printed(tmp_path, str(tp), "gfx942", "bf16", "0")
+def _walked(tp, tmp_path, *gemma):
+    formats, walked = _printed(tmp_path, str(tp), "gfx942", "bf16", "0", *gemma)
     assert {act for act, *_ in formats} == {"bf16"}
     return collections.Counter(
         (kind, tuple(dims), fmt, ranks, fused)
@@ -141,13 +146,13 @@ def test_a_serial_drafters_first_pass_decodes_in_the_format_of_the_targets_query
     assert passes == [{first: flops * keys}, {"fp8": flops * 4096}]
 
 
-@pytest.mark.parametrize("tp", [1, 2])
-def test_the_27b_classifies_every_module_at_its_ranks_shapes(tp, tmp_path):
+@pytest.mark.parametrize("tp, gemma", [(1, []), (2, []), (2, ["gemma_norm"])])
+def test_the_27b_classifies_every_module_at_its_ranks_shapes(tp, gemma, tmp_path):
     text = json.loads(CONFIG.read_text())["text_config"]
     full = text["layer_types"].count("full_attention")
     linear = text["layer_types"].count("linear_attention")
     hidden, inter, layers = 5120, 17408, text["num_hidden_layers"]
-    found = _walked(tp, tmp_path)
+    found = _walked(tp, tmp_path, *gemma)
 
     assert not [m for m in found if m[0] == "unclassified"]
     assert found[("attention", (24 // tp, 4 // tp, 256), "bf16", 1, False)] == full
@@ -157,20 +162,26 @@ def test_the_27b_classifies_every_module_at_its_ranks_shapes(tp, tmp_path):
     assert found[("conv", (10240 // tp,), "bf16", 1, False)] == linear
     assert found[("act", (inter // tp,), "bf16", 1, False)] == layers
     # The two row-parallel GEMMs of every layer, the only ones whose output is
-    # the hidden width, reduce over the group; an attention's and a linear
-    # attention's output projection share a shape.
+    # the hidden width, reduce over the group where no norm does it for them; an
+    # attention's and a linear attention's output projection share a shape.
+    reduces = 1 if gemma else tp
     rows = {
         d: (n, r)
         for (k, d, _, r, _), n in found.items()
         if k == "gemm" and d[0] == hidden
     }
     assert rows == {
-        (hidden, inter // tp): (layers, tp),
-        (hidden, 24 * 256 // tp): (full + linear, tp),
+        (hidden, inter // tp): (layers, reduces),
+        (hidden, 24 * 256 // tp): (full + linear, reduces),
     }
     assert found[("embedding", (hidden,), "bf16", tp, False)] == 1
     assert found[("lm_head", (248320 // tp, hidden), "bf16", tp, False)] == 1
     # Two norms a layer, the final norm, a q and k norm per attention, and
-    # one gated norm per linear attention; none fuses the all-reduce.
-    norms = sum(n for (k, _, _, r, f), n in found.items() if k == "norm" and r == 1)
-    assert norms == 2 * layers + 1 + 2 * full + linear
+    # one gated norm per linear attention; where they fuse, each of those of
+    # the hidden width but the first reduces its sub-layer's output.
+    norms = collections.Counter()
+    for (kind, _, _, ranks, fused), n in found.items():
+        norms[ranks, fused] += n if kind == "norm" else 0
+    fuse = 2 * layers if gemma else 0
+    kept = 2 * layers + 1 + 2 * full + linear - fuse
+    assert norms == collections.Counter({(1, False): kept, (tp, True): fuse})

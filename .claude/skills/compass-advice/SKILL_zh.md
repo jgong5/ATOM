@@ -96,8 +96,8 @@
 不要自己加限制。Compass 自身的限制有：场景 2 和 3 和定规模搜索一样，只能用 AgentX 负载（`"select": "agentx"`），
 所以别的负载只能搜指定配置；场景 2 和 3 里，布局的宽度和每个 cell 仿真的点数，按
 [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 的 *The layouts* 和 *The ceiling* 所写，
-搜索不生成的宽度（例如 PP 3、5、6、7）要列出来才会仿真（见[从瓶颈提出候选](#从瓶颈提出候选)）；没有显存读数的布局，
-或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。
+没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。PP 从 1 到 8 的每个宽度都会列出，
+但多数模型只有其中几个宽度的读数：要说明哪些宽度缺读数。decode 侧只能是一段：超过一段 ATOM 会拒绝。
 
 ## 第 0 步：先读
 
@@ -195,8 +195,8 @@ SPACE 重跑，再放宽 margin。
 
 ### 从瓶颈提出候选
 
-搜索会在两种情况下漏掉最佳布局：这个宽度搜索不生成（[#6384](https://github.com/jgong5/ATOM/issues/6384)），或者估算把本来
-稳定的布局判成不稳定（[#6383](https://github.com/jgong5/ATOM/issues/6383)）。所以搜索的最后一轮结束后，再看是什么限制了
+搜索会在两种情况下漏掉最佳布局：这个布局缺显存读数或 law，或者估算把本来稳定的布局判成不稳定。
+后一种可能出现在 Store 装不下所有会话的上下文时，那时估算完全不计 Store。所以搜索的最后一轮结束后，再看是什么限制了
 两个仿真点：recipe 的原配置，和目前找到的最佳点。两者都用 step linear law、在所问的并发下仿真：
 
 ```bash

@@ -43,9 +43,10 @@ output and whether it is a two-batch-overlap micro-batch), by shape, which
 names the rows a DP group's MoE gathers only off its default, every rank at
 this one's tokens (`Shape`), and by the torch it was traced under and
 the digest of its files (`graph_key`): each file under ATOM's and aiter's roots
-its process had run or read when its step was traced, less FlyDSL's cache,
-with its own digest (`files_of`). A lookup reads a graph while each of its
-files reads here as it did then (`lookup`), so an edit to a file no trace ran
+and Compass's capture packages (`ROOTS`) its process had run or read when its
+step was traced, less FlyDSL's cache, with its own digest (`files_of`). A
+lookup reads a graph while each of its files reads here as it did then
+(`lookup`), so an edit to a file no trace ran, or to other Compass code,
 misses no graph, and a trace whose files read otherwise publishes its graph
 beside the old one.
 A prefill shape is published twice, as a middle chunk, which samples nothing,
@@ -80,8 +81,14 @@ from types import ModuleType
 from typing import NamedTuple
 
 #: The roots whose files an `op_graph` states (`files_of`), by the name it
-#: states each under, to the module that locates it.
-ROOTS = {"atom": "atom", "aiter": "aiter"}
+#: states each under, to the module that locates it: the engine, its kernels,
+#: and of Compass the code that traces a step alone.
+ROOTS = {
+    "atom": "atom",
+    "aiter": "aiter",
+    "compass/engines/atom/capture": "compass.engines.atom.capture",
+    "compass/pricing/op/capture": "compass.pricing.op.capture",
+}
 #: The kind of the ATOM-source reading of an `op_graph` keyed by its files.
 FILES = "files"
 
@@ -425,7 +432,8 @@ def lookup_by_files(store, structure: str, shape: str, source: Source):
 
 def changed(store, key, source: Source) -> tuple[str, ...]:
     """Each file the `op_graph` at `key` in `store` states whose reading here
-    (`file_reading`) is not its trace's, as ``<root>/<path>``."""
+    (`file_reading`) is not its trace's, as ``<root>/<path>``, and each of
+    `ROOTS` it states no file of."""
     return _here(str(store.root), key, source)[1]
 
 
@@ -442,16 +450,18 @@ def source_of(store, key, source: Source):
 def _here(root: str, key, source: Source):
     """The reading of the files the `op_graph` at `key` in the store at `root`
     states, as they read here (`files_reading`), and each that reads
-    otherwise than in its trace; read once a process."""
+    otherwise than in its trace (`changed`); read once a process."""
     from compass.cost.artifacts import ArtifactStore, Topology
 
     entry = ArtifactStore(root).read(key)
     rank = next(iter(Topology().ranks()))
-    files = json.loads(entry.read_member("files", rank, "json"))
+    files = {root: {} for root in ROOTS}
+    files |= json.loads(entry.read_member("files", rank, "json"))
     here = {
         r: {p: file_reading(r, p, source) for p in held} for r, held in files.items()
     }
-    moved = [
+    moved = [r for r, held in files.items() if not held]
+    moved += [
         f"{r}/{p}" for r, held in files.items() for p in held if here[r][p] != held[p]
     ]
     return files_reading(here), tuple(moved)

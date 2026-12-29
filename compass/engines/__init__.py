@@ -183,8 +183,9 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     """The modules of `tree`, a model built on the meta device, that the step
     roofline prices, in visiting order.
 
-    It matches `types` by the qualified names of the classes and their bases,
-    a model's own only in `QK_NORMS`, `GATES` and `POST_NORM_ADD`, importing no engine:
+    It matches `types` by the qualified names of the classes and their bases, and a
+    model's own attention or decoder layer only where its `forward` changes what its
+    layers launch (`QK_NORMS`, `GATES`, an engine's own lists), importing no engine:
     a dense decoder's embedding, linears, norms, rotary embedding, attention, gated
     activation, LM head and its layers' own `_arithmetic`. ``attention(layer)`` reads
     an attention layer's head counts and head size, its KV cache's torch dtype and,

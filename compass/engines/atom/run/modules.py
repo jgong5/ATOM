@@ -19,7 +19,7 @@ module's own per-rank parameter shapes and attributes:
   that shards its vocabulary on a decode (`_dp_head`) carries that group's
   width and the logits a row its exchange holds.
 - `RMSNorm`, `GemmaRMSNorm`, `RMSNormGated`, `LayerNorm`: one pass over the
-  weight's width; an `RMSNorm` built with `fused_allreduce` joins its all-reduce
+  weight's width; one built with `fused_allreduce` joins its all-reduce
   inside the norm, and so do the norms MiniMax-M3's decoder reduces the
   sub-layer before them in: a decoder layer's two, but the first layer's
   input norm, and the model's final norm.
@@ -162,12 +162,13 @@ bf16, fp8 or fp4 is unclassified:
   them.
 - `Attention`: its Q and KV norms in one launch, Q in fp8; the rotation of both,
   in that launch where ATOM fuses it (`fused_attn`, an fp8 pool alone), else in
-  one of its own, as then its output's rotation back is (`_unrotated`); its window's write, a decode's in the last of those; sparse
-  attention over the window and, where its layer compresses, the top k of
-  the compressed KV, which its indexer scores where it has one, at most its
-  candidates where an earlier layer chose them; and where it compresses,
-  the index keys it writes. Its compressor's norm runs inside the pooling,
-  its indexer's key projection and norm in those index keys.
+  one of its own, as then its output's rotation back is (`_unrotated`); its
+  window's write, a decode's in the last of those; sparse attention over the
+  window and, where its layer compresses, the top k of the compressed KV, which
+  its indexer scores where it has one, at most its candidates where an earlier
+  layer chose them; and where it compresses, the index keys it writes. Its
+  compressor's norm runs inside the pooling, its indexer's key projection and norm
+  in those index keys.
 - the rotary tables, the vision tower and the runtime's compiled stages,
   which hold the model outside the tree: nothing.
 - the final norm, as V4's: in `compute_logits` alone
@@ -228,6 +229,8 @@ On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row past what stores that window's KV and its first mix, and the
 first decoder layer on that window but for its first mix and its compression.
+The launches that gather those rows, and write the output on every row, run on
+such a prefill alone (`_replay_launches`).
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -254,7 +257,7 @@ the hyper-connections, which are priced whole:
   the table's ``tp_size`` its all-reduce), its depthwise dilated `Conv1d`
   (`conv`), its gate, its output's sum, the stream add and the pending
   combine it materializes first (`hc_mix`); its projections and norms as
-  theirs.
+  theirs, and the windows a checkpoint image keeps (`image_copy`).
 - `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
   root's `embed_tokens`, the model's held twice (Qwen3-Next's too):
   nothing.
@@ -314,7 +317,10 @@ window, priced over it as the target's windowed layers are. GLM-5-Next's
 MTP layer, a plain residual block with no hyper-connection, runs its indexer
 in the first pass alone where its config shares the selection with the later
 passes (`index_share_for_mtp_iteration`, `EagleProposer.share_mtp_indices`),
-which attend that selection. Where a
+which attend that selection. DeepSeek-V3's and GLM's norm the embedding and the
+carried hidden state in one launch, which also embeds and quantizes `eh_proj`'s
+input where the embedding is whole on every rank and `eh_proj` is fp8 per token
+(`_mtp_prologue`). Where a
 data-parallel group shards a draft's argmax (`ATOM_DP_DRAFT_ARGMAX`, a head
 at TP 1, its vocabulary split evenly), its LM head carries the group's width
 and the most rows it shards (`ParallelLMHead._can_use_dp_sharded_argmax`).
@@ -332,8 +338,7 @@ norm runs in `compute_draft_ids`, on the rows its LM head samples alone. The
 target's aux capture, the concatenation `fc` reads and, with `norm_output`
 off, the plain residual add that ends its forward are left out of this lower
 bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
-MTP embeddings (`use_replicated_vocab_embed`), GLM-5.3's, and GLM-5.3-Flash's
-MTP one.
+MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3's.
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
 draft (#4190).
 
@@ -397,6 +402,7 @@ import dataclasses
 import functools
 import inspect
 import tempfile
+from math import inf
 from types import SimpleNamespace as NS
 
 import torch
@@ -488,6 +494,8 @@ SERIAL = (
     "atom.models.glm5_next_mtp.Glm5NextMTP",
     "atom.models.qwen4_exp_mtp.Qwen4ExpMTP",
 )
+#: The predictor of DeepSeek-V3's and GLM's MTP drafters.
+MTP_PREDICTOR = "atom.models.deepseek_mtp.DeepSeekMultiTokenPredictor"
 #: The Eagle3 drafter whose passes it lays out, serially, and its layer.
 EAGLE3 = "atom.models.eagle3_llama.Eagle3LlamaModel"
 EAGLE3_LAYER = "atom.models.eagle3_llama.Eagle3LlamaDecoderLayer"
@@ -612,6 +620,7 @@ FEEDS = {
         "_attn_qout",
         "fuse_sigmoid_mul_quant",
         "o_norm.quant_type",
+        "mla_attn.impl._dcp_fused_quant_dtype",
     ),
     "out_proj": ("norm",),
 }
@@ -628,7 +637,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     ring = getattr(getattr(drafted, "window_ring", None), "ring_tokens", 0)
 
     def visit(module, name, parent, draft, passes=0):
-        m = _eagle3(module, name, parent) or _classify(module, name, parent)
+        m = _eagle3(module, name, parent) or _mtp_prologue(module, name, parent)
+        m = m or _classify(module, name, parent)
         *priced, then = m if isinstance(m, tuple) else (m,)
         if isinstance(then, Module):
             priced, then = [then], NOTHING
@@ -672,6 +682,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
 
     visit(tree, "", None, 0)
     _feed(tree, found)
+    if replay:
+        found += _replay_launches(tree)
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
@@ -705,6 +717,13 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     config = get_current_atom_config()
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
+    if not hasattr(drafted, "share_with_target"):
+        # As at load, it embeds through the target's. Its checkpoint settles its heads.
+        from atom.spec_decode.drafter import Drafter
+
+        load = NS(model=drafted, speculative_config=config.speculative_config)
+        load._share_if_not_loaded = lambda *_: None
+        Drafter.attach_to_target(load, tree, set())
     visit(drafted, "drafter", None, 0, passes)
     _feed(drafted, found, "drafter")
     if not any(m.passes and m.kind == "lm_head" for m in found):
@@ -745,7 +764,8 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             continue
         linear, leaf = mods.get(m.name), m.name.rpartition(".")[2]
         paths = [m.name.rsplit(".", n)[0] for n in (1, 2, 3)]
-        _, layer, _ = above = [mods.get(path) for path in paths]
+        holds, layer, _ = above = [mods.get(path) for path in paths]
+        tp1 = next((a for a in above if getattr(a, "tp1", False)), None)
         norm, *switches = FEEDS.get(leaf, ("",))
         where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
         n, quant = mods.get(where), getattr(linear, "quant_type", None)
@@ -754,11 +774,14 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
         # A Gemma norm quantizes per token in one launch only with its all-reduce.
         apart = _on(n, "per_token_quant") and not _on(n, "fused_allreduce")
         fed |= _on(n, "use_fused_fp8_quant") or _on(n, "use_fused_quant") and not apart
+        fed |= leaf == "eh_proj" and _fuses_prologue(above[2])
         if m.draft == CONTEXT:  # the copies whose K and V one GEMM writes
             fed = leaf == "qkv_proj" and _on(tree, "_context_kv_weight")
             where = f"{root}.hidden_norm"
         elif leaf == "w2" or _is(n, QWEN_GATED_NORM):
             fed = per_token if n else fed and not per_token
+        elif tp1:  # its fused kernels run on every step, a decode's too
+            fed = leaf == "down_proj" or _m3_reduces(n, where, tp1)
         elif n and _is(layer, M3 + "MiniMaxM3DecoderLayer"):
             first = leaf == "qkv_proj"
             mxfp8 = layer.input_ar_mxfp8 if first else layer.post_attention_ar_mxfp8
@@ -766,13 +789,37 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             fed = (per_token or mxfp8) and not apart and _m3_reduces(n, where, layer)
         if not fed and not _on(linear, "runs_bf16"):
             found[i] = dataclasses.replace(m, quantized=(0, 0, 0))
+        elif fed and (some := _fed_on(holds, layer, m.name, found)):
+            found[i] = dataclasses.replace(m, **some)
         elif fed and where in norms:
             at, holder = norms[where], mods[where.rpartition(".")[0]]
             both = _on(holder, "fuse_input_norm_quant", "emit_bf16_for_indexer")
             both |= found[at].fused and _on(mods[where], "fused_quant_emit_bf16")
             both |= _on(mods[where], "write_bf16")
+            both |= leaf == "gate_up_proj" and _on(tp1, "is_moe_layer")
             w = found[at].dims[0]
             found[at] = dataclasses.replace(found[at], dims=(w, -w if both else w))
+
+
+def _fed_on(holds, layer, name: str, found: list[Module]) -> dict:
+    """The fields that say on which steps the kernel ahead of the linear `name` quantizes
+    its input, none where on every one."""
+    path, _, leaf = name.rpartition(".")
+    if leaf in ("qkv_proj", "in_proj_qkvz") and _on(layer, "fused_hc"):
+        from atom.model_ops.qwen4_exp.hyperconnection import HC_QUANT_ROWS_MAX
+
+        least = layer.attn_hyper_connection.rows_max + 1
+        return {"quantized": (HC_QUANT_ROWS_MAX,) * 3 + (least,) * 3}
+    if leaf == "o_proj" and _on(holds, "_attn_qout"):
+        from atom.model_ops.minimax_m3.attn_qout import ROWS
+
+        return {"quantized": (ROWS[1], 0, 0, ROWS[0], 0, 0)}
+    if leaf == "o_proj" and _on(holds, "mla_attn.impl._dcp_fused_quant_dtype"):
+        # The merge of the partials, which a dense and a "kv" prefill run none of.
+        mla = next((m for m in found if m.name == f"{path}.mla_attn"), Module("", ""))
+        sparse = mla.sparse if holds.mla_attn.impl.dcp_prefill_merge_bf16_ok else ()
+        return {"quantized": (inf, 0, 0), "mailbox": mla.mailbox, "sparse": sparse}
+    return {}
 
 
 def _draft_rows(width: int) -> int:
@@ -1252,6 +1299,31 @@ def _replayed(replay, layer: int, m: Module) -> int:
     return window if layer > start or layer == start and not before else 0
 
 
+def _replay_launches(tree) -> list[Module]:
+    """The launches a V4.1 `tree` that replays its decoder adds to a prefill that
+    finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`): the gather of
+    the window's rows, the normed ones, in fp8 and its scales too where the first
+    mix quantizes them, and the residual copies; at the last row, those of the last layer's Q in
+    fp8 and of its residual, then of its position and its index pointers, a few
+    words each; and the zeroed output on every row, the last row written into it."""
+    config, (start, _, window) = tree.config, _replay(tree)
+    width, copies = config.hidden_size, config.hc_mult * config.hidden_size
+    fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
+    gathers = {
+        "tail": (width + fp8 + copies, window),
+        "query": (config.q_lora_rank // 2, 1),
+        "residual": (copies, 1),
+        "positions": (0, 1),
+        "pointers": (0, 1),
+        "output": (width, 1),
+    }
+    kind = "replay_launch"
+    return [Module("replay.zeros", kind, (0, width), logits=True)] + [
+        Module(f"replay.{name}", kind, (n, n), replay=rows)
+        for name, (n, rows) in gathers.items()
+    ]
+
+
 def _reduced_after(tree) -> dict[int, int]:
     """The linears of `tree` built not to reduce their result whose Kimi-K3
     layer all-reduces their partial sum right after them, by `id`, each to
@@ -1570,8 +1642,8 @@ def _classify(module, name, parent):
         mixed = (getattr(parent, "attn_norm", None), getattr(parent, "ffn_norm", None))
         if _is(parent, V4 + "Block") and any(module is n for n in mixed):
             return NOTHING  # it runs in its block's mixes
-        tp = module.tp_size if getattr(module, "fused_allreduce", False) else 1
-        tp = _tp_width() if _m3_reduces(module, name, parent) else tp
+        fused = getattr(module, "fused_allreduce", False)
+        tp = _tp_width() if fused or _m3_reduces(module, name, parent) else 1
         logits = _is(parent, *NORMED_IN_LOGITS) and module is parent.norm
         dims = (weight.shape[0],)
         write = 0
@@ -1619,14 +1691,15 @@ def _classify(module, name, parent):
             return None
         vh, kh = module.num_v_heads // tp, module.num_k_heads // tp
         dk, dv, size = module.head_k_dim, module.head_v_dim, ELEMENT_BYTES[state]
+        dims = (vh, kh, dk, dv)
         # Qwen4-Exp's state pool alone follows its config, fp32 by default.
-        wide = _is(parent, QWEN + "Qwen4ExpLinearAttention")
-        wide = wide and getattr(parent.config, "mamba_ssm_dtype", "") != "bfloat16"
-        again = (vh * dk * dv * ELEMENT_BYTES["fp32"],) if wide else ()
-        image = sum(again) or vh * dk * dv * size
+        if _is(parent, QWEN + "Qwen4ExpLinearAttention"):
+            dims += (int(_replayssm()),)
+            if getattr(parent.config, "mamba_ssm_dtype", "") != "bfloat16":
+                state = "fp32"
+        image = vh * dk * dv * ELEMENT_BYTES[state]
         image += (parent.conv_kernel_size - 1) * (2 * kh * dk + vh * dv) * size
         images = Module(f"{name}.images", "image_copy", (image,))
-        dims = (vh, kh, dk, dv, *again)
         return Module(name, "linear_attention", dims, state), images, NOTHING
     if _is(module, *ACTS):
         down = [c for c in parent.children() if _is(c, ROW)]
@@ -1679,6 +1752,33 @@ def _eagle3(module, name, parent):
     if module is parent.norm and not parent.norm_output:
         return Module(name, "norm", (module.weight.shape[0],), head=True)
     return None
+
+
+def _fuses_prologue(model) -> bool:
+    """Whether `model` is a DeepSeek MTP predictor that embeds, norms and
+    quantizes `eh_proj`'s input in one launch (its `forward`'s `can_fuse_prologue`)."""
+    if not _is(model, MTP_PREDICTOR):
+        return False
+    proj = next(iter(model.layers.values())).eh_proj
+    fp8 = FORMATS.get(proj.weight.dtype) == "fp8"
+    per_token = fp8 and proj.quant_type.name == "per_Token"
+    whole = _is(model.embed_tokens, OPS + "embed_head.ReplicatedEmbedding")
+    return whole and per_token
+
+
+def _mtp_prologue(module, name, parent):
+    """A DeepSeek MTP predictor's `enorm` and `hnorm` as the launch they share
+    (`fused_dual_rmsnorm_cat`), which embeds and writes fp8 too where
+    `_fuses_prologue`; None for any other module."""
+    if _is(module, MTP_PREDICTOR):
+        layer = next(iter(module.layers.values()))
+        width = _widths((layer.enorm, layer.hnorm))
+        dims = (width, width) if _fuses_prologue(module) else (width,)
+        return Module(f"{name}.prologue", "norm", dims), DESCEND
+    if _is(parent, MTP_PREDICTOR + "Layer") and module in (parent.enorm, parent.hnorm):
+        return NOTHING
+    held = _fuses_prologue(parent) and module is parent.embed_tokens
+    return NOTHING if held else None
 
 
 def _widths(norms) -> int:
@@ -1755,6 +1855,10 @@ def _qwen(module, name, parent, fmt):
         if parent.layer_idx == 0:  # no layer before it, no combine pending
             del passes["combine"]
         found = [Module(f"{name}.{k}", "hc_mix", d) for k, d in passes.items()]
+        # An image's windows: the convolution's rows and the int64 token ids.
+        image = module.conv_state_len * wide * ELEMENT_BYTES[ACT]
+        image += (module.ple_embedding.ngram_size - 1) * 8
+        found.append(Module(f"{name}.images", "image_copy", (image,)))
         return (*found, DESCEND)
     if _is(module, QWEN_MODEL):
         if module.sp_start_layer < module.end_layer and (why := _token_shards()):
@@ -1939,24 +2043,31 @@ def _csa2(module, name):
     return found
 
 
+def _replayssm() -> bool:
+    """Whether decode rows run ReplaySSM, as the GDN builder decides it: under
+    speculative decoding unless `ATOM_ENABLE_REPLAYSSM` says otherwise."""
+    from atom.config import get_current_atom_config
+    from atom.utils import envs
+
+    replayssm = envs.ATOM_ENABLE_REPLAYSSM
+    if replayssm is None:
+        spec = get_current_atom_config().speculative_config
+        replayssm = bool(spec and spec.num_speculative_tokens)
+    return replayssm
+
+
 def _kda(module, name):
     """A KDA layer's work outside its linears and norm
     (`KimiKDAAttention._forward_impl`): one causal convolution over its q, k
     and v channels, and the recurrence, at the rank's heads and head dim, its
     state at the pool's format (`GDNStateMixin._state_dtypes`: a KDA model's
     is `ATOM_GDN_SSM_DTYPE`, fp32 by default, a 2-byte one at bf16's bytes);
-    then 1 where its decode rows run ReplaySSM, as the GDN builder decides it:
-    under speculative decoding unless `ATOM_ENABLE_REPLAYSSM` says otherwise.
+    then 1 where its decode rows run ReplaySSM (`_replayssm`).
     A prefill also gathers what the recurrence runs again (`_prefill_kda`), and
     writes each checkpoint image, its state and the convolution's window
     (`write_state_checkpoints`)."""
-    from atom.config import get_current_atom_config
     from atom.utils import envs
 
-    spec = get_current_atom_config().speculative_config
-    replayssm = envs.ATOM_ENABLE_REPLAYSSM
-    if replayssm is None:
-        replayssm = bool(spec and spec.num_speculative_tokens)
     state = "fp32" if envs.ATOM_GDN_SSM_DTYPE == "fp32" else "bf16"
     heads, dim = module.num_local_heads, module.head_dim
     qkv = 3 * module.local_proj_size
@@ -1964,7 +2075,7 @@ def _kda(module, name):
     image += (module.conv_kernel_size - 1) * qkv * ELEMENT_BYTES[ACT]
     return (
         Module(f"{name}.conv", "conv", (qkv,)),
-        Module(name, "kda", (heads, dim, int(replayssm)), state),
+        Module(name, "kda", (heads, dim, int(_replayssm())), state),
         # q, k, v, the gate, beta and the states it starts from, a launch each.
         Module(f"{name}.gather", "kda_gather", (heads, dim), state, kernels=6),
         Module(f"{name}.images", "image_copy", (image,)),

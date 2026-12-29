@@ -664,6 +664,9 @@ def test_the_v4_pro_triton_experts_read_the_activations_their_kernel_runs(
     # The Triton prep holds the fp4 weights and their scales unpadded.
     held = 3 * moe[3] * 7168 // 2 + 2 * moe[3] * 224 + 7168 * moe[3] // 32
     assert found[("moe", moe + (7168, 8, 8, 0, held), "fp4", act)] == 61
+    # gfx942 runs `wo_a` in bf16, so it rotates back the rope lanes alone.
+    back = (128 * 512, 64 * 512) if arch == "gfx950" else (128 * 64,) * 2
+    assert found[("hc_mix", back, "bf16", "bf16")] == 61
 
 
 class FusedMoE(torch.nn.Module):
