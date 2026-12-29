@@ -83,6 +83,7 @@ def _layer() -> nn.Module:
         num_heads=HEADS,
         num_kv_heads=KV_HEADS,
         head_size=HEAD_DIM,
+        kv_cache_dtype="auto",
         kv_cache_torch_dtype=torch.bfloat16,
         sliding_window=None,
         kv_sharing_target_layer_name=None,
@@ -208,6 +209,7 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(
     assert want > 2 * (kernels + 1) * floor
 
 
+@pytest.mark.parametrize("cache", ["fp8", "fp8_e4m3"])
 @pytest.mark.parametrize(
     "backend, attrs, formats",
     [
@@ -220,12 +222,15 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(
         ("TRITON_ATTN", {}, ("fp8", "fp8")),
     ],
 )
-def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, formats):
+def test_an_fp8_cache_is_multiplied_in_its_backends_format(
+    backend, attrs, formats, cache
+):
     layer = _layer()
     attn = layer.self_attn.attn
     attn.__dict__.update(
         {"has_sink": False, **attrs},
-        kv_cache_torch_dtype=torch.float8_e4m3fn,
+        kv_cache_dtype=cache,
+        kv_cache_torch_dtype=torch.uint8,
         get_attn_backend=lambda: NS(get_name=lambda: backend),
     )
     [m] = [m for m in walk.walk(layer) if m.kind == "attention"]
@@ -234,6 +239,20 @@ def test_an_fp8_cache_is_multiplied_in_its_backends_format(backend, attrs, forma
     ran = [*_work(m, prefill, 0, 0).flops_by_format]
     ran += _work(m, decode, 0, 0).flops_by_format
     assert tuple(ran) == formats
+
+
+@pytest.mark.parametrize(
+    "cache", ["fp8_e5m2", "fp8_per_token_head", "int4_per_token_head", "nvfp4"]
+)
+def test_no_other_cache_vllm_holds_as_uint8_is_priced(cache):
+    layer = _layer()
+    layer.self_attn.attn.__dict__.update(
+        kv_cache_dtype=cache,
+        kv_cache_torch_dtype=torch.uint8,
+        get_attn_backend=lambda: NS(get_name=lambda: "TRITON_ATTN"),
+    )
+    odd = [m.name for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
+    assert odd == ["Attention at self_attn.attn"]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
