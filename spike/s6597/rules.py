@@ -190,6 +190,15 @@ IDENTITY_EXCEPTIONS = {
     ),
 }
 
+# A named alternate old-side reference for a speed-up run (ctrix, 12-30): where the old snapshot has two outcomes at a
+# point (#5375's turn-order race, which #5407 fixes and neither tree has), its untimed rerun that the speed-up run
+# matches byte for byte stands as the reference. (sha, point) -> (the rerun's tag, the rerun's tree sha, the rerun's
+# step-table sha256, the speed-up run's step-table sha256, the note table.py prints). The two sha256s pin the full
+# compare (node/c140_cmp.py tables: equal once line 1's tree name is written TREE); table.py checks the rerun's post
+# against them and its engine steps, client summary and client records hashes against the run's (table.py
+# `alt_reference`). The real/sim figures stay the timed run's.
+ALT_REFERENCES = {}
+
 
 def label(sha):
     return "snapshot" if sha == SNAPSHOT_SHA else SPEEDUP_SHAS.get(sha, "stack")

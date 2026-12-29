@@ -376,6 +376,45 @@ with tempfile.TemporaryDirectory() as t:
     check("WARNING" in tb and "c128 VOID" in tb and "NOTE" not in tb, "the named state of another run of the point: warned")
     tb = shown("VOID", {})
     check("WARNING" in tb and "c128 VOID" in tb, "no exception: a VOID one warned")
+    # a named alternate reference (rules.ALT_REFERENCES): the old tree's rerun the speed-up run matches stands as SAME
+    check(rules.ALT_REFERENCES == {}, "no alternate reference named yet")
+    sp_post = json.loads((sp / "HP_c128_spd1" / "post.json").read_text())
+    sp_post["hashes"] = {"step_table": ["newtree", 4321], "steps": "st1", "summary": "su1", "records": {"n": 4000, "sha256": "re1"}}
+    (sp / "HP_c128_spd1" / "post.json").write_text(json.dumps(sp_post))
+    st = "newtree"
+
+    def rerun(tag, **kw):
+        d = sp / "ident" / tag
+        d.mkdir(parents=True, exist_ok=True)
+        p = {**sp_post, "tag": tag, "sha": SNAP, "hashes": {**sp_post["hashes"], "step_table": ["oldtree", sp_post["hashes"]["step_table"][1]]}}
+        for k, v in kw.items():
+            p["hashes"][k] = v
+        (d / "post.json").write_text(json.dumps(p))
+
+    def alt(tag, exc=None, ref_st="oldtree"):
+        rules.ALT_REFERENCES.clear()
+        rules.ALT_REFERENCES.update({(SPD, "c128"): (tag, SNAP, ref_st, st, "two outcomes here; matches the named rerun")})
+        rules.IDENTITY_EXCEPTIONS.clear()
+        rules.IDENTITY_EXCEPTIONS.update(exc or {})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            tbl.table([str(sp), str(sp / "ident")])
+        return buf.getvalue()
+
+    (sp / "retime_cmp_spd1.json").write_text(json.dumps({"sha": SPD, "points": {"c128": "VOID"}, "step_tables": {"c128": st}}))
+    rerun("HP_c128_id0a")
+    tb = alt("HP_c128_id0a")
+    row = next(ln for ln in tb.splitlines() if ln.startswith("| c128 "))
+    check("WARNING" not in tb and "byte-identical to HP_c128_id0a: two outcomes here" in row and "NOTE: identical to a named alternate reference (rules.ALT_REFERENCES): c128 against HP_c128_id0a" in tb
+          and "| 20.0 |" in row, "the named rerun matching: SAME against it, noted, figures still the timed run's")
+    rerun("HP_c128_id0b", summary="another")
+    tb = alt("HP_c128_id0b")
+    check("WARNING" in tb and "c128 VOID" in tb and "HP_c128_id0b does not match" in tb, "a rerun with another client summary: warned")
+    tb = alt("HP_c128_id0a", ref_st="another table")
+    check("WARNING" in tb and "does not match" in tb, "the named rerun's step table not the one named: warned")
+    tb = alt("HP_c128_id9z")
+    check("WARNING" in tb and "HP_c128_id9z not found" in tb, "the named rerun not in the results read: warned")
+    rules.ALT_REFERENCES.clear()
     rules.IDENTITY_EXCEPTIONS.clear()
     rules.IDENTITY_EXCEPTIONS.update(saved)
     # a traced run that is not causal supplies no shares

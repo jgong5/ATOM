@@ -155,6 +155,26 @@ def identical(dirs, r, point):
     return "none"
 
 
+def alt_reference(dirs, r, point):
+    """rules.ALT_REFERENCES' named rerun for this run of `point`: (True, note) when its post (RES/<tag>/post.json in
+    `dirs`) is the named rerun (tree sha, rc 0/0, causality OK, step-table sha256), the run's step table is the named
+    one with as many rows, and their engine steps, client summary and client records hashes are equal; (False, why)
+    when it is named and not matched; None when none is named."""
+    e = rules.ALT_REFERENCES.get((r.get("sha"), point)) if r else None
+    if not e:
+        return None
+    tag, sha, ref_st, run_st, note = e
+    p = next((Path(d) / tag / "post.json" for d in dirs if (Path(d) / tag / "post.json").is_file()), None)
+    if p is None:
+        return False, f"its named reference {tag} not found"
+    ref = json.loads(p.read_text())
+    a, b = ref.get("hashes") or {}, r.get("hashes") or {}
+    sa, sb = a.get("step_table") or [None, None], b.get("step_table") or [None, None]
+    ok = (ref.get("sha") == sha and ref.get("rc") == [0, 0] and ref.get("causality_ok") and sa[0] == ref_st
+          and sb[0] == run_st and sa[1] == sb[1] and all(a.get(k) == b.get(k) for k in ("steps", "summary", "records")))
+    return (True, note) if ok else (False, f"its named reference {tag} does not match")
+
+
 def excepted(r, point, same):
     """rules.IDENTITY_EXCEPTIONS' reason for this run of `point` in retime_cmp state `same`, or None: the named
     state of the named run (its step table's sha256) only."""
@@ -165,7 +185,7 @@ def excepted(r, point, same):
 
 def table(dirs):
     out = rows(dirs)
-    unsettled, noted = [], []
+    unsettled, noted, alts = [], [], []
     labels = sorted({x["run"]["label"] for x in out if x["run"]})
     print(
         f"Trees: {', '.join(labels) or 'no counted run'}"
@@ -194,6 +214,13 @@ def table(dirs):
         elif r.get("segment_of"):
             flags.append(f"the first segment of {r['segment_of']}'s server")
         same = identical(dirs, r, x["point"])
+        alt = alt_reference(dirs, r, x["point"]) if same not in (None, "SAME") else None
+        if alt and alt[0]:
+            flags.append(f"byte-identical to {rules.ALT_REFERENCES[r['sha'], x['point']][0]}: {alt[1]}")
+            alts.append(f"{x['point']} against {rules.ALT_REFERENCES[r['sha'], x['point']][0]}")
+            same = "SAME"
+        elif alt:
+            flags.append(alt[1])
         why = excepted(r, x["point"], same)
         if same not in (None, "SAME") and why:
             flags.append(f"not byte-identical to the snapshot (retime_cmp: {same}), by named exception: {why}")
@@ -229,6 +256,8 @@ def table(dirs):
     print(f"\nbelow 1: {' '.join(below) or 'none'}")
     if noted:
         print(f"NOTE: published by named exception (rules.IDENTITY_EXCEPTIONS): {', '.join(noted)}")
+    if alts:
+        print(f"NOTE: identical to a named alternate reference (rules.ALT_REFERENCES): {', '.join(alts)}")
     if unsettled:
         print(f"WARNING: speed-up runs not shown identical to the old snapshot (node/retime_cmp.py --rows, settle44.sh): "
               f"{', '.join(unsettled)}; not to be published until each is SAME")
