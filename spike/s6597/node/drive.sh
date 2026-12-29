@@ -41,6 +41,7 @@ log "step $STEP, scripts $V ($(cat "$V/spike_head")), stop $(date -u -d @"$STOPA
 export L V RES STOPAT HARD IMG="${IMG:-localhost/xingjche_6597:aiter_c2f06e016}" CTR_MEM="${CTR_MEM:-200g}" CELL="${CELL:-HPP}"
 export CTR_MEM_STRICT=1
 want=$(python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.IMAGE_ID)' "$V")
+[ -n "$want" ] || finish 16 "rules.IMAGE_ID not read"  # an empty want would equal an empty have (no answer)
 have=$(timeout 60 podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)  # no answer in 60 s reads as another id, refused below
 if [ "$have" != "$want" ]; then  # ctrix, 12-30 00:42: another node builds its own image, accepted by content, untimed only
   [ "$STEP" != timed ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused (a timed step runs in gpu-44's image alone)"
