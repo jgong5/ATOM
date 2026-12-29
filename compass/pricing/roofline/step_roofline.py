@@ -15,7 +15,8 @@ recurrence, which composes it with this price. Nothing is fitted.
 Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `BatchView.graph_rows` rows of the decode rows' query length or
 `BatchView.graph_tokens` where the step prefills, or at the real rows when
-built with `padded=False` (the run file's ``padding: none``).
+built with `padded=False` (the run file's ``padding: none``), or on a decode
+DeepSeek-V4's Mono serves, whose graph's pad rows run the head's modules alone.
 Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
@@ -121,6 +122,7 @@ term. Modules outside the layers run once over the whole step.
 
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
 kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
+DeepSeek-V4's those or `roofline.mono_layer`,
 GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
 `roofline.mono_compress` and `roofline.mono_engram`; its DSpark draft's passes the
 first three and `roofline.mono_head`; MiniMax-M3's `roofline.mono_layer`,
@@ -375,12 +377,13 @@ class StepRooflineBackend(CostBackend):
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
         plain = {"name": "", "layer": -1, "mono": (), "steps": (), "again": ()}
-        plain |= {"mono_dims": (), "mono_fp8": 0}
+        plain |= {"mono_dims": (), "mono_fp8": 0, "live": False}
         self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
         #: Where Mono serves a decode, the target's modules, and by `_step` the
         #: kernels it runs them in (`_kernels`).
         self.mono = [(m, dataclasses.replace(m, **plain)) for m in target]
         self.mono = self.mono if any(m.mono for m in target) else []
+        self.live = any(m.live for m in target)
         self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
@@ -559,10 +562,13 @@ class StepRooflineBackend(CostBackend):
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        step, peer = _step(batch_view, tokens), batch_view.group_prefills
+        # The step's own tokens, where Mono serves it on those alone (`live`).
+        ran = sum_tokens(rows) if self.live else tokens
+        step, peer = _step(batch_view, ran), batch_view.group_prefills
         whole, said = self._kernels(self.mono, self.shapes, step, peer)
+        ran = ran if any(m.parts for m in whole) else tokens
         for m, count in (self.outside if split else whole).items():
-            at = self._at(m, batch_view, tokens)
+            at = self._at(m, batch_view, tokens if m.logits else ran)
             self._add(m, count, at, sampled, refuse, target)
         logprobs = batch_view.logprobs
         head = next((m for m in self.shapes if m.kind == "lm_head"), None)
@@ -609,7 +615,7 @@ class StepRooflineBackend(CostBackend):
             "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
             "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
         }
-        terms = self._terms(target, "", f"at {tokens} tokens{said}", details)
+        terms = self._terms(target, "", f"at {ran} tokens{said}", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)

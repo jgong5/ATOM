@@ -9,6 +9,8 @@ from pathlib import Path
 
 from test_step_linear_mixed import KNOWN, OPERATORS
 
+from compass.pricing.step.step_linear import KDA, KDA_CHUNK
+
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "compass" / "cal_coverage.py"
 ROOT = SCRIPT.parents[2]
 VECTOR = {"step": 0.001, "tokens": 1e-6, "query_square": 0.0, "query_cached": 0.0}
@@ -45,7 +47,7 @@ def _law(path: Path) -> Path:
     return path
 
 
-def _record(path: Path, contexts, rung=1) -> Path:
+def _record(path: Path, contexts, rung=1, **prefill) -> Path:
     lines = [
         {
             "step": i,
@@ -67,6 +69,7 @@ def _record(path: Path, contexts, rung=1) -> Path:
             "rows": [[2048, 2048, False]],
             "rung": None,
             "d_busy_ns": 30_000_000,
+            **prefill,
         }
     )
     (path / "steps").mkdir(parents=True)
@@ -198,3 +201,17 @@ def test_a_prefill_its_group_ran_eagerly_is_counted_under_its_eager_vector(tmp_p
     dry = _group_record(tmp_path / "dry", [8000, 9000, 9500, 12_000, 14_000, 16_000])
     rows = _rows(file, real, "--population", dry)
     assert rows["prefill eager"][:2] == ["3", "100.0%"]
+
+
+def test_a_kda_law_holds_a_step_at_the_counts_its_line_states(tmp_path):
+    file = _law(tmp_path / "law.json")
+    law = json.loads(file.read_text())
+    prefill = law["params"]["prefill"]
+    prefill["coefficients"] = {**VECTOR, **dict.fromkeys(KDA, 1e-4)}
+    prefill["kda_chunk"] = KDA_CHUNK
+    prefill["hull"]["equal"] |= dict(zip(KDA, (1, 2, 3, 4, 0)))
+    file.write_text(json.dumps(law))
+    plain = _record(tmp_path / "plain", [500])
+    assert _rows(file, plain)["refused"][0] == "1"
+    real = _record(tmp_path / "real", [500], kda=[1, 2, 3, 4])
+    assert _rows(file, real)["prefill"][:2] == ["1", "100.0%"]
