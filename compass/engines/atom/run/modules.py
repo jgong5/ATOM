@@ -166,7 +166,8 @@ bf16, fp8 or fp4 is unclassified:
   window's write, a decode's in the last of those; sparse attention over the
   window and, where its layer compresses, the top k of the compressed KV, which
   its indexer scores where it has one, at most its candidates where an earlier
-  layer chose them; and where it compresses, the index keys it writes. Its
+  layer chose them; the lists of the entries it reads, built once a group of
+  layers; and where it compresses, the index keys it writes. Its
   compressor's norm runs inside the pooling, its indexer's key projection and norm
   in those index keys.
 - the rotary tables, the vision tower and the runtime's compiled stages,
@@ -229,8 +230,8 @@ On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row past what stores that window's KV and its first mix, and the
 first decoder layer on that window but for its first mix and its compression.
-The launches that gather those rows, and write the output on every row, run on
-such a prefill alone (`_replay_launches`).
+The launches that gather those rows run on such a prefill alone; the one that
+zeroes the output, on every prefill (`_replay_launches`).
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -1314,12 +1315,15 @@ def _replayed(replay, layer: int, m: Module) -> int:
 
 
 def _replay_launches(tree) -> list[Module]:
-    """The launches a V4.1 `tree` that replays its decoder adds to a prefill that
-    finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`): the gather of
-    the window's rows, the normed ones, in fp8 and its scales too where the first
-    mix quantizes them, and the residual copies; at the last row, those of the last layer's Q in
-    fp8 and of its residual, then of its position and its index pointers, a few
-    words each; and the zeroed output on every row, the last row written into it."""
+    """The launches a V4.1 `tree` that replays its decoder adds to a prefill: its
+    output zeroed, on every row; and where it finishes a prompt (`DecoderGraph.run`,
+    `QueryRows`, `_replayed`) the gather of the window's rows, the normed ones, in fp8
+    and its scales too where the first mix quantizes them, and the residual copies; at
+    the last row, those of the last layer's Q in fp8 and of its residual, then of its
+    position and its index pointers, a few words each; the window's and the last
+    row's own index pointers and the latter's lists, a few KiB; and the last row
+    written into the output. A data-parallel dummy beside a rank that finishes one
+    replays a tail of padding, which is left out of this lower bound."""
     config, (start, _, window) = tree.config, _replay(tree)
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
@@ -1329,10 +1333,13 @@ def _replay_launches(tree) -> list[Module]:
         "residual": (copies, 1),
         "positions": (0, 1),
         "pointers": (0, 1),
+        "tail_indptrs": (0, window),
+        "query_indptrs": (0, 1),
+        "query_lists": (0, 1),
         "output": (width, 1),
     }
     kind = "replay_launch"
-    return [Module("replay.zeros", kind, (0, width), logits=True)] + [
+    return [Module("replay.zeros", kind, (0, width))] + [
         Module(f"replay.{name}", kind, (n, n), replay=rows)
         for name, (n, rows) in gathers.items()
     ]
@@ -2011,7 +2018,9 @@ def _csa2(module, name):
     ATOM's config states: the KV pool bf16, fp8 or fp4, a draft's window
     bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
     the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
-    out of this lower bound. Over an fp8 pool the attention's Q is MXFP8
+    out of this lower bound. The first layer of an index group builds the group's
+    lists: one a layer in a bf16 pool, one in all beside an fp8 window. Over an fp8
+    pool the attention's Q is MXFP8
     (`cache.query_fp8`), at fp4 too where ATOM runs A8W4, else bf16; a draft's Q
     and KV are at `draft_kv_dtype`. None under a KV cache of another
     format."""
@@ -2046,6 +2055,14 @@ def _csa2(module, name):
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
+    if spec.index_group_size == 1 or spec.layer_id == spec.index_group_start:
+        # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
+        size = 4 * spec.index_group_size if window == "bf16" else 4
+        size *= 1 + (pool == "fp4" and act == "bf16")
+        # The step's pointers are a launch of their own, before the first lists.
+        n = 1 + (spec.layer_id == 0)
+        lists = (*dims[3:], dims[2], size)
+        found.append(Module(f"{name}.index_lists", "launch", lists, kernels=n))
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:
         dims += (ix.topk_blocks * ix.block_size,)

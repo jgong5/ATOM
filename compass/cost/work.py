@@ -335,8 +335,9 @@ class Module:
     token reads, elements a token writes, and the rows a request it runs on where
     not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `replay_launch` (as
-    `launch`, on a prefill that finishes a prompt alone), `pick_rows` (as `hc_mix`, only
+    writes at most), `launch` (as `hc_mix`, or none: its floor alone, or V4.1's
+    index lists: compression ratio, top k, window, bytes an entry), `replay_launch` (as
+    `launch`, on a prefill that replays its decoder), `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -542,8 +543,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
-    if m.kind == "replay_launch" and (view.decode or view.dp_dummy or split):
+    if m.kind == "replay_launch" and (view.decode or split):
         return None  # steps ATOM replays no decoder on
+    if m.kind == "launch" and len(d) == 4:
+        return _index_lists(m, view)
     if m.kind in ("launch", "pick_rows", "replay_launch"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
@@ -1215,6 +1218,23 @@ def _sparse_reads(rows, window: int, ratio: int, top: int | None = None):
     keys += span(ratio=ratio, cap=top)
     read += int((entries if top is None else np.minimum(entries, top)).sum())
     return keys, read, span(ratio=ratio), int(entries.sum())
+
+
+def _index_lists(m: Module, view: BatchView) -> Work | None:
+    """V4.1's index lists for a group of layers: a prefill row's compressed entries and
+    its window's cached rows, at the group's bytes an entry, and the window's new
+    rows, four bytes each. A dummy, which attends nothing, builds none.
+    shortcut: a decode costs its launch's floor alone, at most 0.5 us short on MI355X at
+    384 rows; count its entries too where wider ones are priced."""
+    if view.dp_dummy:
+        return None
+    if not view.prefill:
+        return Work()
+    ratio, top, window, size = m.dims
+    new = [RequestShape(r.query_tokens, r.query_tokens, False) for r in view.requests]
+    picked = _sparse_reads(view.requests, 0, ratio, top)[0]
+    held, own = (_sparse_reads(rows, window, 0)[0] for rows in (view.requests, new))
+    return Work({}, size * (picked + held - own) + 4 * own)
 
 
 def _sparse_products(rows, heads, dim, q, kv, window, ratio, top=None) -> Work:
