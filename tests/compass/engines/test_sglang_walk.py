@@ -673,9 +673,12 @@ def test_a_lora_adapter_no_linear_holds_is_unclassified(layer):
     )
     wrapped.base_layer = getattr(owner, name)
     setattr(owner, name, wrapped)
-    odd = [m.name for m in walk.walk(tree, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    walked = walk.walk(tree, torch.bfloat16)
+    odd = [m.name for m in walked if m.kind == UNCLASSIFIED]
     at = name if owner is tree else f"model.{name}"
     assert odd == [f"{layer}WithLoRA at {at}"]
+    # Nor is the embedding taken for a head the model does hold.
+    assert [m.kind for m in walked].count("lm_head") == (owner is not tree)
 
 
 def test_a_lightning_layer_of_minicpm_is_unclassified():

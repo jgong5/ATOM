@@ -218,7 +218,8 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
             found.append(Module(f"{cls} at {name or 'the root'}{why}", UNCLASSIFIED))
 
     visit(tree, "", None)
-    if hasattr(tree, "logits_processor") and all(m.kind != "lm_head" for m in found):
+    headless = hasattr(tree, "logits_processor") and not hasattr(tree, "lm_head")
+    if headless and all(m.kind != "lm_head" for m in found):
         # A tied MiniCPM or Gemma 2 multiplies by its embedding and names no head.
         for embedding in [m for m in tree.modules() if _is(m, types.embedding)][:1]:
             visit(embedding, "lm_head", tree)
