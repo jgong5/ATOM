@@ -206,6 +206,7 @@ from compass.cost.work import (
     binding,
     bounds,
     grouped_gemm,
+    held_bytes,
     max_rank_load,
     micro_batches,
     overlap,
@@ -262,7 +263,7 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
     return BatchView(block, moe_routed_rows=gathered, moe_tokens=real)
 
 
-def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
+def _moe(m: Module, view: BatchView, tokens: int, inside=False) -> tuple[Work, ...]:
     """The exchange before the routed experts, the experts, and the exchange
     after, routing uniform and independent.
 
@@ -270,7 +271,8 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     parallelism on the busiest rank's expected share, in one kernel: it reads
     each expert a row reaches once, weights and scales, and its routes' share
     of the rows' input, output, top-k ids and weights; the gate-up output
-    never leaves it.
+    never leaves it. `inside` a kernel that also routes them and sums their
+    output, it reads the weights and scales alone.
     On one data-parallel rank the output is all-reduced over the module's
     `ranks`, 1 where its block leaves that to the next norm. Over a group,
     each row, routed on the rank that holds it, is gathered in `wire`'s first
@@ -303,7 +305,7 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     flops = grouped_gemm(picks, 2 * inter, hidden, groups, m.act, m.fmt)
     flops += grouped_gemm(picks, hidden, inter, groups, m.act, m.fmt)
     ids = 2 * (k + shared) * ELEMENT_BYTES["fp32"]
-    row = hidden * (ELEMENT_BYTES[m.wire[0]] + act) + ids
+    row = 0 if inside else hidden * (ELEMENT_BYTES[m.wire[0]] + act) + ids
     work = Work(flops.flops_by_format, groups * held + routed / k * row)
     if dp == 1:
         out = allreduce(m.ranks, tokens * hidden * act)
@@ -321,6 +323,33 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
     dispatch = all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])
     return dispatch, work, all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])
+
+
+def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
+    """The bytes `m`, a Mono kernel of several modules, moves on `tokens` rows: what each
+    module holds, and the hidden state read once and written once. A row of it is a
+    hyper-connection's streams, or the widest a linear of the kernel reads, each kernel
+    projecting the state itself. V4.1's last MoE output, which its next kernel adds, and
+    the blocks Kimi-K3's residual attention reads are left out, a lower bound."""
+    moved = 0
+    for p in m.parts:
+        if p.kind == "moe":
+            rows = sampled if p.head else tokens
+            moved += sum(_moe(p, view, rows, inside=True), Work()).bytes
+        else:
+            moved += held_bytes(p, view, sampled)
+    streams = [p.dims[0] * p.dims[1] for p in m.parts if p.kind == "mhc"]
+    width = max(streams or [p.dims[1] for p in m.parts if p.kind == "gemm"])
+    ends = 2
+    if m.kind in ("mono_compress", "mono_head"):  # it writes KV alone, or ids
+        ends = 1
+    # MiniMax-M3 and Kimi-K3 hand a layer's output on beside the residual, not added:
+    # a row more for the kernel that opens a layer, and for the one that closes it.
+    elif any(p.kind == "block_sparse_attention" for p in m.parts):
+        ends = 4
+    elif not streams and m.kind != "mono_layer":
+        ends = 3
+    return moved + tokens * ends * width * ELEMENT_BYTES[ACT]
 
 
 def _finishing(view: BatchView) -> tuple[RequestShape, ...]:
@@ -431,6 +460,9 @@ class StepRooflineBackend(CostBackend):
                 for p in m.parts
             ]
             one = dataclasses.replace(sum(works, Work()), launches=0)
+            if len(works) > 1:
+                moved = _traffic(m, view, tokens, sampled)
+                one = dataclasses.replace(one, bytes=moved)
             pieces = (Work(), one, Work())
         elif m.kind == "moe":
             pieces = _moe(m, view, sampled if m.head else tokens)
@@ -470,9 +502,9 @@ class StepRooflineBackend(CostBackend):
     def _kernels(self, held, shapes: Counter, step, peer=False) -> tuple[Counter, str]:
         """`shapes`, the target's modules or the drafter's; on a `step` Mono serves
         some of `held`, the same modules, on, those one of its kernels runs are one
-        module of its name, priced on their summed work: a bandwidth curve's
-        times hold a launch each, so dropping their floors alone would keep them.
-        And what the price says where Mono's kernels do not import."""
+        module of its name, priced on their summed work but its own `_traffic`: a
+        bandwidth curve's times hold a launch each, so dropping their floors alone would
+        keep them. And what the price says where Mono's kernels do not import."""
         if not held or step is None:
             return shapes, ""
         key = held is self.blocks, step, peer

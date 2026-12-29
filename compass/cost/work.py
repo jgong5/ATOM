@@ -702,6 +702,54 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
+def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
+    """The bytes `m` moves on a decode in a kernel whose other modules write the rows it
+    reads and read those it writes: its weights, and the KV, index keys and recurrent
+    state it reads and stores. A pooled KV entry stored, and a KV row whose attention
+    another kernel runs and no write here states, are left out, a lower bound."""
+    if (m.head or m.logits) and not sampled:
+        return 0
+    d, act, new = m.dims, ELEMENT_BYTES[ACT], sum_tokens(view.requests)
+    fmt, rows = ELEMENT_BYTES[m.fmt], 0
+    # On no token, what counts its rows by the step's reads its weights alone; the
+    # kinds below count the requests' instead.
+    alone = dataclasses.replace(m, head=False, logits=False, write=(0, 0))
+    kept = getattr(_work(alone, view, 0, 0), "bytes", 0)
+    if m.kind == "kv_write":
+        rows = 2 * d[1] * d[2] * act
+    elif m.kind == "window_write":
+        kept /= 2  # read as stored
+    elif m.kind == "sparse_attention":
+        rows = d[0] * d[1] * (ELEMENT_BYTES[m.act] + act)
+    elif m.kind == "block_attention":
+        rows = (2 * d[0] + 1) * d[1] * act
+    elif m.kind == "qsa_attention":
+        scale = ELEMENT_BYTES["fp32"] if m.fmt == "fp8" else 0
+        rows = 2 * d[0] * d[2] * act - 2 * d[1] * (d[2] * fmt + scale)
+    elif m.kind == "block_sparse_attention":
+        q = act if m.fmt == "fp8" else ELEMENT_BYTES[m.act]
+        rows = d[0] * d[2] * (q + act) - 2 * d[1] * d[2] * fmt
+        if d[5]:
+            q = ELEMENT_BYTES["fp8"] if m.index == "fp4" else act
+            for ranks, own in _mono_scored(m, view.requests):
+                kept -= ranks * sum_tokens(own) * d[5] * d[6] * q
+            rows -= d[6] * ELEMENT_BYTES[m.index]
+    elif m.kind == "mla_attention":
+        entry = (d[2] + d[3]) * fmt
+        rows = d[1] * (entry + d[2] * act) - entry
+    elif m.kind == "dsa_index":
+        rows = (d[0] + 1 / m.ranks) * d[1] * act
+    elif m.kind == "kda":
+        rows = d[0] * (5 * d[1] + 1) * act
+    elif m.kind == "linear_attention":
+        rows = 2 * (d[1] * d[2] + d[0] * d[3] + d[0]) * act
+    elif m.kind == "index_keys":
+        for r in view.requests:
+            made = r.context_tokens // d[2] - r.cached_tokens // d[2]
+            kept -= made * (d[0] + d[1]) * act
+    return kept - new * rows
+
+
 def _rerun(view: BatchView) -> tuple[RequestShape, ...]:
     """The sequences a prefill's KDA recurrence runs again (`midstep_rerun_rows`):
     the tokens before each checkpoint image that ends short of its request's."""

@@ -18,7 +18,7 @@ import test_runner_size_record as size
 from installed_run import _installed
 from test_backend_step_roofline_mla import MI355X
 from test_backend_step_roofline_v4 import view
-from test_roofline_kimi_mono_launches import _machine, _step
+from test_roofline_kimi_mono_launches import _machine, _step, expert, moves, reached
 from test_run_modules_minimax_m3 import M3, VISION
 
 from compass.cost.work import Work, _work, all_to_all
@@ -119,6 +119,23 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, context):
             price[term] += glm52.launched(held, step)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if ".mono_" in k}
     assert own == pytest.approx(dict(price))
+
+
+@pytest.mark.parametrize("rows", [1, 12])
+def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(rows):
+    """No row one of its modules writes for the next. A layer reads the last one's output
+    and the residual, and writes both. A sparse layer's 1024 tokens of
+    context are all attended, so it scores no index key, and stores one a row."""
+    walked, step, hidden = _walks("m3")[0], _step(*[(1, 1024, True)] * rows), 6144
+    qkv, o_proj, router = 18 * 128 * hidden, hidden * 2048, 128 * hidden * 2
+    new, row = rows * 2 * 128, rows * hidden * 2
+    experts = (reached(128, 4, rows) + 1) * expert(768, hidden)
+    index = 2 * 128 * hidden + rows * 128  # its query's and key's columns, its key
+    moved = qkv + index + o_proj + router + experts + 1024 * new + new + 4 * row
+    moves(walked, "mono_layer.3", step, moved)
+    moves(walked, "mono_layer.4", step, moved - index)  # another's selection
+    moves(walked, "mono_pre.1", step, qkv + new + 3 * row)
+    moves(walked, "mono_post.1", step, o_proj + 3 * 3072 * hidden + 3 * row)
 
 
 def test_a_kernel_reads_its_ranks_rows_and_the_index_keys_it_scores():

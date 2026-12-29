@@ -22,10 +22,16 @@ import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v4 import _module
 from test_run_modules_kimi_k3 import CONFIG, CONFIGURED, VISION
 
+from compass.cost.shape import sum_tokens
 from compass.cost.spec import MachineSpec
-from compass.cost.work import Work, _work
+from compass.cost.work import Work, _work, bounds
 from compass.pricing import BatchView, RequestShape
-from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.pricing.roofline.step_roofline import (
+    StepRooflineBackend,
+    _launch,
+    _moe,
+    _traffic,
+)
 from compass.pricing.roofline.step_roofline import _step as _split
 
 #: The online fp8 quantization the MLA folds need, over the experts' own format.
@@ -182,26 +188,77 @@ def _step(*rows) -> BatchView:
     return BatchView(tuple(RequestShape(*r) for r in rows), produces_output=True)
 
 
+def one_kernel(kernel: str, held: list, step) -> Work:
+    """The summed work of `held` on `step`, a `head` one on a row a request, as the one
+    `kernel` that runs them does it: without a floor, over its own traffic."""
+    tokens, sampled, work = sum_tokens(step.requests), len(step.requests), Work()
+    for m in held:
+        moe = m.kind == "moe" and _moe(m, step, sampled if m.head else tokens)
+        work += sum(moe, Work()) if moe else _work(m, step, tokens, sampled) or Work()
+    own = _traffic(_launch(kernel, held), step, tokens, sampled) if held[1:] else 0
+    return dataclasses.replace(work, launches=0, bytes=own or work.bytes)
+
+
+def moves(walked, kernel: str, step, moved: float) -> None:
+    """Of `walked`, what runs in `kernel` on `step` is priced to move `moved` bytes."""
+    rows, held = sum_tokens(step.requests), []
+    for m in walked:
+        rows_of = rows * max(m.draft, 1)  # a drafted block for each request
+        if kernel == next((name for most, name in m.mono if rows_of <= most), None):
+            held.append(m)
+    cost = StepRooflineBackend(_machine(), held).price(step)
+    (term,) = [t for t in (*cost.terms, *cost.draft_terms) if "mono_" in t.name]
+    memory = bounds(Work({}, moved), _machine())["memory"]
+    assert term.by_bound["memory"] == pytest.approx(memory, rel=1e-9)
+
+
+def reached(experts: int, top: int, rows: int) -> float:
+    """The experts that `rows` tokens, each routed to `top`, reach."""
+    return experts * (1 - (1 - top / experts) ** rows)
+
+
+def expert(inter: int, hidden: int, pad: int = 0) -> float:
+    """The bytes of an fp4 expert's three matrices and of a scale for each 32 values,
+    the last matrix's `pad` longer a row."""
+    return 3 * inter * hidden * (1 / 2 + 1 / 32) + pad * hidden
+
+
+@pytest.mark.parametrize("rows", [1, 16])
+def test_a_kernel_moves_its_weights_its_state_and_the_row_it_takes_and_hands_on(rows):
+    """No row one of its modules writes for the next. K1 reads the last layer's output
+    beside the residual, and K2 writes its own beside it. K2 runs the next layer's query
+    fold too, and its attention another launch, which reads the KV."""
+    walked, step, hidden = _walk("folded"), _step(*[(1, 1024, True)] * rows), 7168
+    row = rows * hidden * 2
+    in_proj, f_b, res, gates = 6288 * hidden, 1536 * 128, hidden * 2, 12 * 129 * 4
+    state = rows * 12 * 128 * 128 * 4
+    k1 = in_proj + f_b + res + gates + 2 * state + 3 * row
+    o_proj, router, latent = hidden * 1536, 896 * hidden * 2, 2 * 3584 * hidden / 2
+    k2 = o_proj + router + latent + 3 * 768 * hidden + res
+    k2 += reached(896, 16, rows) * expert(384, 3584, pad=4)
+    prep = 2112 * hidden + 2304 * 1536 + res
+    moves(walked, "mono_k1.1", step, k1)
+    moves(walked, "mono_k2.1", step, k2 + prep + 3 * row)
+    moves(walked, "mono_k2.3", step, k2 + 3 * row)
+
+
 @pytest.mark.parametrize("walk", ["folded", "dcp8"])
 def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     walked, step = _walk(walk), _step((1, 1024, True))
     backend = StepRooflineBackend(_machine(), walked)
     cost = backend.price(step)
     by_name = {t.name: t.seconds for t in cost.terms}
-    ran, runs = collections.defaultdict(Work), []
+    ran, runs = collections.defaultdict(list), []
     for m in walked:
         # A refused fold's width is 0.
         if kernel := next((name for most, name in m.mono if most), None):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
-            moe = m.kind == "moe"
-            work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
-            ran[kernel] += work or Work()
+            ran[kernel].append(m)
         runs.append(m)
 
     for kernel in ("mono_k1", "mono_k2"):
-        works = [w for name, w in ran.items() if name.startswith(kernel)]
-        alone = [dataclasses.replace(w, launches=0) for w in works]
-        price = sum(_module(w, _machine()) for w in alone)
+        works = [one_kernel(k, own, step) for k, own in ran.items() if kernel in k]
+        price = sum(_module(w, _machine()) for w in works)
         assert by_name[f"roofline.{kernel}"] == pytest.approx(price)
     held = collections.Counter()
     for m, count in _held(backend, step, 1):

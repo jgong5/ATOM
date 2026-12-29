@@ -17,10 +17,17 @@ import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v4 import CONFIG
 from test_roofline_glm52_mono import NATIVE
-from test_roofline_kimi_mono_launches import _machine, _step
+from test_roofline_kimi_mono_launches import (
+    _machine,
+    _step,
+    expert,
+    moves,
+    one_kernel,
+    reached,
+)
 
-from compass.cost.work import Work, _work, bounds
-from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.cost.work import bounds
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The model walked as ATOM's recipe serves it, then after each change named, undone
 #: before the next: to the environment, the engine's config, or the model.
@@ -139,7 +146,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
     """On its modules' summed work, with one floor. The experts' all-reduce is one
     more bound of the kernel that runs them, the attention's its own time."""
     step, rows = _decode(requests, query), requests * query
-    walks, held = _walks(name), collections.defaultdict(Work)
+    walks, held = _walks(name), collections.defaultdict(list)
     for m in walks["off"]:
         if m.layer < 0:
             continue
@@ -148,13 +155,12 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
         if m.kind == "mhc" and (m.layer, "k1") in held:
             half = "k2"
         kernel = "layer" if rows == 1 else half
-        work = sum(_moe(m, step, rows), Work()) if moe else _work(m, step, rows, rows)
-        held[m.layer, "k1"] += Work()
-        held[m.layer, kernel] += work or Work()
+        held[m.layer, "k1"] += []
+        held[m.layer, kernel].append(m)
     price, count = collections.Counter(), collections.Counter()
-    for (_, kernel), work in held.items():
-        if work.bytes:
-            bound = bounds(dataclasses.replace(work, launches=0), _machine())
+    for (_, kernel), own in held.items():
+        if own:
+            bound = bounds(one_kernel(f"mono_{kernel}", own, step), _machine())
             comm = bound.pop("comm")
             own = max(bound.values())
             price[f"roofline.mono_{kernel}"] += (
@@ -166,6 +172,25 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
     own = {term: s for term, s in served.items() if ".mono_" in term}
     assert own == pytest.approx(dict(price))
     assert sum(served.values()) < sum(off.values())
+
+
+@pytest.mark.parametrize("rows", [1, 4])
+def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on(rows):
+    """No row one of its modules writes for the next."""
+    walked, step, hidden = _walks()["served"], _decode(rows), 7168
+    seam, streams = 24 * 4 * hidden * 4, 2 * rows * 4 * hidden * 2
+    k1 = seam + (2048 + 2048) * hidden + 8192 * 1536 + 2048 * 4096
+    k1 += 2 * 2048 * hidden  # the compressor's
+    k1 += 8192 * 1536 + 2 * (64 + 512) * hidden  # the indexer's
+    # A window of 128, every fourth token's pooled entry and its fp4 index key read, the
+    # new row of each window stored.
+    k1 += rows * ((128 + 256) * 512 + 256 * 128 / 2 + 512 + 128)
+    k2 = seam + 2 * 384 * hidden + 3 * 384 * hidden
+    k2 += reached(384, 6, rows) * expert(384, hidden, pad=4)
+    if rows == 1:
+        return moves(walked, "mono_layer.2", step, k1 + k2 + streams)
+    moves(walked, "mono_k1.2", step, k1 + streams)
+    moves(walked, "mono_k2.2", step, k2 + streams)
 
 
 @pytest.mark.parametrize(
