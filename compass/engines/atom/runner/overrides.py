@@ -1324,13 +1324,17 @@ def simulated_arch():
     binds the swapped one. On the way out every module holding the swapped one
     gets its own probe back, and one imported inside the block the probes'
     module's: a test process
-    builds many runners and runs other tests on the host's arch after. Without
-    a run file nothing is swapped, nor without aiter loaded.
+    builds many runners and runs other tests on the host's arch after.
+    `torch.cuda` answers for that arch's declared device too, as V4.1's attention
+    asks it for a GPU and its properties to pick its kernels, on a host with none
+    or with another. Without a run file nothing is swapped, nor without aiter
+    loaded, and an arch no datasheet declares leaves `torch.cuda` as it is.
     """
     arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name
     own, real = {}, {}
     chip_info = "aiter.jit.utils.chip_info"
+    cuda = torch.cuda.is_available, torch.cuda.get_device_properties
 
     def simulated():
         return arch
@@ -1345,8 +1349,16 @@ def simulated_arch():
                         real[n] = probe
                     setattr(module, n, simulated)
     try:
+        if real:
+            from compass.engines.atom.capture import driverless
+
+            if arch in driverless._declared():
+                props = driverless._props(arch)
+                torch.cuda.is_available = lambda: True
+                torch.cuda.get_device_properties = lambda device=None: props
         yield
     finally:
+        torch.cuda.is_available, torch.cuda.get_device_properties = cuda
         for module in list(sys.modules.values()):
             for n, probe in real.items():
                 if getattr(module, "__dict__", {}).get(n) is simulated:

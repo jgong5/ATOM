@@ -80,8 +80,8 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     return rt
 
 
-#: What starts the names of the HIP and HSA variables a start is checked for; one that
-#: looks ahead is a whole name.
+#: What starts the names of the HIP and HSA variables a start is checked for; an
+#: alternative with a lookahead is a whole name.
 FAMILIES = (
     "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
     "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)|OPENCL_USE_NC_MEMORY(?=_POLICY$)"
@@ -318,9 +318,9 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             if parent is not None
             else []
         )
-        return (
-            Module(name, "act", (down[0].weight.shape[1],)) if len(down) == 1 else None
-        )
+        # A packed linear holds no `weight`.
+        weight = getattr(down[0], "weight", None) if len(down) == 1 else None
+        return None if weight is None else Module(name, "act", (weight.shape[1],))
     if _is(module, *types.silent):
         return NOTHING
     # A weight beside its own linears is a product no branch reads; one a wrapper or an

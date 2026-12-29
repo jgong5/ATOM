@@ -44,26 +44,26 @@ MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
-def walk(tree, gfx1250=False) -> list[Module]:
+def walk(tree) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, each
     attention followed by the launches beside it that no module makes."""
     found = []
     for m in engines.walk(tree, TYPES, _attention):
         if (m.kind, m.fmt) == ("attention", "fp8"):
-            m = replace(m, act="fp8", backends=_fp8_products(tree, m, gfx1250))
+            m = replace(m, act="fp8", backends=_fp8_products(tree, m))
         found += [m, *_beside(tree, m)] if m.kind == "attention" else [m]
     return found
 
 
-def _fp8_products(tree, m, gfx1250) -> tuple[str, str]:
+def _fp8_products(tree, m) -> tuple[str, str]:
     # For a batch with a prefill, then others. FLASH_ATTN's paged decode leaves sinks
-    # and heads under 64 to unified, in bf16, and has no gfx1250 kernel: bf16 there.
+    # and heads under 64 to unified, in bf16.
     layer = tree.get_submodule(m.name)
     name = layer.get_attn_backend().get_name()
     if name in ("ROCM_AITER_UNIFIED_ATTN", "TRITON_ATTN"):
         return "fp8", "fp8"
     paged = name == "FLASH_ATTN" and not layer.has_sink and layer.head_size >= 64
-    return "bf16", "fp8" if paged and not gfx1250 else "bf16"
+    return "bf16", "fp8" if paged else "bf16"
 
 
 def _beside(tree, m):
@@ -71,16 +71,19 @@ def _beside(tree, m):
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
     owner = m.name.rpartition(".")[0]
+    qk = m.dims[0] * m.dims[2]
     if engines._is(tree.get_submodule(owner), MINICPM3):
         # Run eagerly, the pad of V is a fill and a copy, and Q and K take 4 copies
         # more, which Inductor fuses into the rotary embedding's kernel.
-        # shortcut: a long prompt's bytes cost more; charge them once one is measured.
-        yield Module(f"{owner}.pad", "launch", layer=m.layer, kernels=6)
-        yield Module(f"{owner}.slice", "launch", layer=m.layer)
+        # shortcut: the bytes are the default compile mode's. Stock mode writes the
+        # padded V twice, and the eager fill and 4 copies move more; charge a mode its
+        # own bytes when a long prompt is served in it.
+        v = m.dims[0] * tree.get_submodule(owner).v_head_dim
+        yield Module(f"{owner}.pad", "launch", (v, qk), layer=m.layer, kernels=6)
+        yield Module(f"{owner}.slice", "launch", (v, v), layer=m.layer)
     if engines._is(tree.get_submodule(owner), GLIMMER):
         # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
-        q = (m.dims[0] * m.dims[2],) * 2
-        yield Module(f"{owner}.scale", "launch", q, layer=m.layer, eager=True)
+        yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=True)
 
 
 def _attention(layer):

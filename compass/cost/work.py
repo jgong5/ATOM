@@ -300,7 +300,8 @@ class Module:
     KV heads, head dim, then where it attends a sliding window, the window and
     1 where a prefill row reads its whole context, 0 where every row reads only
     the keys its queries attend, under unified attention), `linear_attention`
-    (value heads, key heads, key dim, value dim), `kda` (heads, head dim, 1
+    (value heads, key heads, key dim, value dim, then the bytes of state it stores
+    again for a checkpoint image inside a row, where it does), `kda` (heads, head dim, 1
     where its decode rows run ReplaySSM), `kda_gather` (heads, head dim),
     `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
@@ -380,16 +381,18 @@ class Module:
     gfx1250 (`_upcast`), and `lean` its `--enable-lean-attention`, None for auto. An
     unclassified module's `name` says what it is.
     `write` holds the K, V and index key bytes a token a `rotary` that runs its layer's
-    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, else 0.
+    `kv_write` (a `norm`, `window_write`) too moves on a decode and on a prefill, or a
+    V4.1 one its query, else 0.
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
     does so on, the narrowest first (`mono_plan`), "" where they do not import, `steps` the
     decodes' (requests, tokens a request), () for any; `parts` the modules a kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
-    alike.
+    alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`.
     `eager` is one a compiled step fuses into another module's kernel.
-    `launches` adds an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
+    `launches` adds V4.1's rotation of its replayed last layer's query, and
+    an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
@@ -436,6 +439,7 @@ class Module:
     parts: tuple[Module, ...] = ()
     again: tuple[int, ...] = ()
     mono_dims: tuple[int, ...] = ()
+    mono_fp8: int = 0
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
@@ -498,7 +502,9 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             # router gate), as `linear_attention` prices its fp32 state.
             work = gemm(rows, d[0], d[1], m.act, m.fmt, out=m.fmt)
             return Work({ACT: 2 * rows * d[0] * d[1]}, work.bytes) + comm
-        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + Work(launches=launches)
+        saved = m.mono_fp8 * d[1] * (_size(m.fmt) - _size("fp8"))
+        past = Work(bytes=-saved, launches=launches)
+        return gemm(rows, d[0], d[1], m.act, m.fmt) + comm + past
     if m.kind == "hc_head":
         # Reduce the widened residual to one row by gates its fp32 projection
         # of the row computes: read the copies, write the row.
@@ -623,11 +629,12 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     # linear_attention: the recurrence reads q, k, v, gate and beta and writes
     # its output once a token, and writes each row's state, reading it where
     # the row has history; two matrix-vector products a token and head.
-    vh, kh, dk, dv = d
+    vh, kh, dk, dv, *again = d
     real = sum_tokens(rows)
     held = sum(1 for r in rows if r.cached_tokens)
     moved = real * (2 * kh * dk + 2 * vh * dv + 2 * vh) * act
     moved += (len(rows) + held) * vh * dk * dv * ELEMENT_BYTES[m.fmt]
+    moved += len(_rerun(view)) * sum(again)
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
     # fp32 accumulation the spec states no rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)

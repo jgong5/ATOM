@@ -236,3 +236,35 @@ def test_a_v4_verify_step_prices_the_kv_pass_and_the_blocks_attention_by_hand(
         "\nDeepSeek-V4-Pro TP8 DSpark 5, one 6-row verify at 4096: draft "
         + "; ".join(f"{n} {s * 1e6:.2f} us" for n, s in draft.items())
     )
+
+
+def test_a_bf16_stage_passes_its_kv_through_fp8_once_a_pass(built):
+    """`_fake_fp8_e4m3_inplace`, eager: a launch an operator, on the 448 values of a
+    KV row that do not rotate, and a scale a block of 64 of them."""
+    # A compiled step runs them eagerly too, none fused into another kernel.
+    faked = [m for m in built["bf16"] if ".fake_fp8." in m.name]
+    assert len(faked) == 2 * 3 * 13 and not any(m.eager for m in faked)
+    kv, scale = 448 * 2, 7 * 2  # bytes in bf16; fp8 takes half
+    copies = [kv + kv] * 3 + [kv + scale]  # abs, clamp, copy_; amax
+    scales = [scale + scale] * 5  # clamp_min, div, log2, ceil, exp2
+    casts = [kv + kv // 2] * 2 + [kv + scale + kv] * 2  # to fp8, back; div, mul
+    spec = MachineSpec.from_mapping(json.loads(MI355X.read_text()))
+    # One request verifying 5 drafts: its 6 rows, then a block of 5.
+    verify = BatchView((RequestShape(6, 4096, True),), produces_output=True)
+    # A prompt past the window's 128 rows passes every row through.
+    prefill = BatchView((RequestShape(4096, 4096, False),), produces_output=True)
+
+    def trips(build, step=verify):
+        cost = StepRooflineBackend(spec, built[build]).price(step)
+        terms = {t.name: t.seconds for t in (*cost.terms, *cost.draft_terms)}
+        return [terms.get(f"{n} roofline.hc_mix", 0) for n in ("draft_kv", "draft")]
+
+    def stages(rows):
+        launches = (Work({}, rows * b) for b in copies + scales + casts)
+        return 3 * sum(_module(w, spec) for w in launches)
+
+    assert trips("bf16") == pytest.approx([stages(6), stages(5)])
+    assert trips("bf16", prefill) == pytest.approx([stages(4096), stages(5)])
+    # Beside an fp8 window, the pack into its two planes alone.
+    pack = 3 * _module(Work({}, 6 * (512 * 2 + 512 + 64 * 2)), spec)
+    assert trips("tp8") == pytest.approx([pack, 0])

@@ -77,13 +77,13 @@ def launched(modules, step) -> float:
 
 
 #: The fields that place a module in a kernel, as one that ATOM launches holds them.
-NATIVE = {"mono": (), "steps": (), "again": (), "mono_dims": ()}
+NATIVE = {"mono": (), "steps": (), "again": (), "mono_dims": (), "mono_fp8": 0}
 
 
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
-    modules' summed work, and holds each module once, at its `mono_dims` where it has
-    them, and those run `again` twice."""
+    modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
+    where it has them, and those run `again` twice."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
     layers, moved = collections.defaultdict(list), collections.Counter()
     plain = {"name": "", "layer": -1, **NATIVE}
@@ -93,10 +93,11 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
                 m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
                 moved[dataclasses.replace(m, **plain)] += 1
-            elif m.mono_dims:
+            elif m.mono_dims or m.mono_fp8:
                 moved[dataclasses.replace(m, **plain)] -= 1
-                m = dataclasses.replace(m, dims=m.mono_dims)
-                moved[dataclasses.replace(m, **plain)] += 1
+                m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
+                kept = {**plain, "mono_fp8": m.mono_fp8}
+                moved[dataclasses.replace(m, **kept)] += 1
             layers[m.layer].append(m)
     terms = {t.name: t.seconds for t in backend.price(step).terms}
     assert len(layers) == kernels
@@ -145,6 +146,21 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
 def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
     for walked in _glm52(drafts)[:2]:
         one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
+
+
+def test_a_kernel_reads_the_index_k_rows_of_the_indexer_it_holds_in_fp8():
+    step, flops = _step((4, 1024, True)), {"bf16": 2 * 4 * 160 * 6144}
+    own, fp8 = (r * 6144 + 2 * 4 * (6144 + 160) for r in (2 * 160, 128 + 2 * 32))
+    # The three dense layers select too, and ATOM launches their indexers itself.
+    for walked, read in zip(_glm52()[:2], ({own: 5}, {own: 3, fp8: 2})):
+        held, backend = collections.Counter(), StepRooflineBackend(_machine(), walked)
+        for m, count in backend._kernels(step, 4)[0].items():
+            for part in m.parts or [m]:
+                if part.dims == (160, 6144):
+                    work = _work(part, step, 4, 1)
+                    assert work.flops_by_format == flops
+                    held[work.bytes] += count
+        assert held == read
 
 
 @pytest.mark.parametrize(

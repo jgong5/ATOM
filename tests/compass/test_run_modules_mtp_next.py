@@ -255,6 +255,28 @@ def test_a_qwen3_next_mtp2_decode_is_priced_with_its_draft_by_hand(built):
     assert cost.draft_seconds == pytest.approx(hand, rel=1e-12)
 
 
+def test_a_qwen3_next_prefill_is_charged_each_checkpoint_image_it_writes(built):
+    """The named result: Qwen3-Next-80B-A3B at TP 4 on MI355X, 8192 tokens over
+    100k. Each GDN layer copies an image, wherever in the row it ends, in one
+    launch: its state and the convolution's window of three tokens, in bf16.
+    Before, no image was charged."""
+    layers = json.loads(QWEN3_NEXT.read_text())["num_hidden_layers"] * 3 // 4
+
+    def priced(*saves):
+        rows = (RequestShape(8192, 108_192, False),)
+        view = BatchView(rows, produces_output=True, checkpoint_offsets=saves)
+        cost = built["qwen3-next-mtp2"]["installed"].price(view)
+        return {t.name: t.seconds for t in cost.terms}
+
+    plain = priced()
+    image = (8 * 128 * 128 + 3 * (2 * 4 * 128 + 8 * 128)) * 2
+    assert "roofline.image_copy" not in plain
+    for saves in ((0, 4096),), ((0, 8192),), ((0, 4096), (0, 8192)):
+        copied = layers * serial(Work({}, 2 * len(saves) * image), MACHINE)
+        found = {**plain, "roofline.image_copy": copied}
+        assert priced(*saves) == pytest.approx(found, rel=1e-12)
+
+
 def test_a_middle_chunk_runs_the_first_qwen3_next_pass_alone_and_no_head(built):
     chunk = BatchView((RequestShape(512, 512, False),), produces_output=False)
     cost = built["qwen3-next-mtp2"]["installed"].price(chunk)

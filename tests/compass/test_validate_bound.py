@@ -535,6 +535,15 @@ def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
     return bound.backends("m", 1, [], MACHINE, str(tmp_path), [])[2]
 
 
+def test_the_step_backend_charges_the_launches_a_module_counts(monkeypatch, tmp_path):
+    counted = Module("clamp", "launch", (), kernels=2)
+    step = _backends(monkeypatch, tmp_path, _config(), [counted])["step"]
+
+    floor = ROOFLINE["device"]["kernel_floor_s"]
+    priced = step.price(BatchView((RequestShape(1, 512, True),)))
+    assert priced.seconds == pytest.approx(2 * floor)
+
+
 def drafted(*shape, draft=False):
     """A target's graph, and a drafter's that costs far more."""
     return {"seq": [g(shape[1], 8192, 8192)]} if draft else graph(*shape)
