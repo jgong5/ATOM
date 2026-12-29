@@ -377,7 +377,7 @@ class StepRooflineBackend(CostBackend):
         self.mono = [(m, dataclasses.replace(m, **plain)) for m in target]
         self.mono = self.mono if any(m.mono for m in target) else []
         self.live = any(m.live for m in target)
-        self.served: dict[tuple, tuple[Counter, str, bool]] = {}
+        self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -457,17 +457,15 @@ class StepRooflineBackend(CostBackend):
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
-    def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str, int]:
+    def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str]:
         """The target's modules by shape; on a decode Mono serves, whose
         requests all run as many tokens, those one of its kernels runs are one
         module of its name, priced on their summed work: a bandwidth curve's
         times hold a launch each, so dropping their floors alone would keep them.
-        And what the price says where Mono's kernels do not import, and the tokens
-        the modules run: the step's own where Mono serves it on those (`live`)."""
-        rows = sum_tokens(view.requests) if self.live else tokens
-        step = _step(view, rows)
+        And what the price says where Mono's kernels do not import."""
+        step = _step(view, tokens)
         if not self.mono or step is None:
-            return self.shapes, "", tokens
+            return self.shapes, ""
         key = step, view.group_prefills
         if key not in self.served:
             kernels, alone, said = {}, Counter(), ""
@@ -487,9 +485,8 @@ class StepRooflineBackend(CostBackend):
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
                 alone[_launch(at, held)] += 1
-            self.served[key] = alone, said, bool(kernels)
-        whole, said, serves = self.served[key]
-        return whole, said, rows if serves else tokens
+            self.served[key] = alone, said
+        return self.served[key]
 
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
@@ -556,9 +553,12 @@ class StepRooflineBackend(CostBackend):
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        whole, said, own = self._kernels(batch_view, tokens)
+        # The step's own tokens, where Mono serves it on those alone (`live`).
+        ran = sum_tokens(rows) if self.live else tokens
+        whole, said = self._kernels(batch_view, ran)
+        ran = ran if any(m.parts for m in whole) else tokens
         for m, count in (self.outside if split else whole).items():
-            at = self._at(m, batch_view, tokens if m.logits else own)
+            at = self._at(m, batch_view, tokens if m.logits else ran)
             self._add(m, count, at, sampled, refuse, target)
         logprobs = batch_view.logprobs
         head = next((m for m in self.shapes if m.kind == "lm_head"), None)
@@ -601,7 +601,7 @@ class StepRooflineBackend(CostBackend):
             "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
             "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
         }
-        terms = self._terms(target, "", f"at {own} tokens{said}", details)
+        terms = self._terms(target, "", f"at {ran} tokens{said}", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)
