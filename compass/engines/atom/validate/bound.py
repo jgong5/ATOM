@@ -36,7 +36,7 @@ ATOM's, an empty dummy counting none, or where it states none the group's
 scheduled tokens, a dummy rank's one; a stated count below those tokens
 leaves the dummies' rows out, so its dummies are empty (`empty_dummies`), as
 a simulated run's view states. Its `group_prefills`, `group_tail`,
-`group_dummies`, `group_max_tokens` and, under a DSpark drafter,
+`group_decodes`, `group_dummies`, `group_max_tokens` and, under a DSpark drafter,
 `draft_group_bs` are read off its ranks' lines there,
 and its `prefill_duty` off its rank's lines before it
 (`step_labels.prefill_duties`), None where one lacks its entry or exit stamp.
@@ -155,6 +155,10 @@ def steps(record, tbo=False, mtp=False):
         # Every rank's scheduled tokens, a dummy's one: an older line's count.
         group = group_tokens(lines)
         split = tbo_split(lines) if tbo and whole else None
+        decodes = any(
+            s and not s["is_dummy_run"] and all(d for _, _, d in s["rows"])
+            for s in lines
+        )
         for rank, (path, s) in enumerate(zip(paths, lines)):
             if s is None or s["is_dummy_run"]:
                 continue
@@ -187,6 +191,7 @@ def steps(record, tbo=False, mtp=False):
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=dp and step in tails,
                 group_prefills=dp and step in prefills,
+                group_decodes=dp and step in prefills and decodes,
                 prefill_duty=duties[rank][step] if dp else None,
                 replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,
             )

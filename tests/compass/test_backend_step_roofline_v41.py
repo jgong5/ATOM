@@ -272,11 +272,40 @@ def test_a_replayed_tail_reads_the_compressed_entries_of_its_whole_context(spec)
 
 
 @BOUND
+@pytest.mark.parametrize(
+    "replay, step, queries, keys, read, lists",
+    [
+        # Each of the last 10 of 30 tokens attends 4 window rows and 2 entries: 60, of
+        # which the 1 + 2 + 3 + 7 * 4 window rows the step brings are of 4 bytes.
+        (0, prefill((10, 30)), 10, 60, 4 + 2, 8 * 26 + 4 * 34),
+        # The last layer's one row, over the 4 window rows the layer before it ran on.
+        (1, prefill((10, 30)), 1, 4 + 2, 4 + 2, 8 * 2 + 4 * 4),
+        # A chunk of 3 tokens replays no more than those.
+        (1, prefill((3, 30)), 1, 3 + 2, 3 + 2, 8 * 2 + 4 * 3),
+        # A decode's lists are all of 8.
+        (1, view((1, 30, True)), 1, 4 + 2, 4 + 2, 8 * 6),
+    ],
+)
+def test_an_attention_reads_its_index_lists_and_the_last_layer_its_whole_window(
+    spec, replay, step, queries, keys, read, lists
+):
+    # Window 4, every 3 tokens compressed, the top 2 read, 2 heads of 8 in bf16.
+    dims = (2, 8, 4, 3, 2, 0, 0, 0)
+    attn = Module("attn", "sparse_attention", dims, "bf16", replay=replay)
+    held = dataclasses.replace(attn, dims=(*dims, 8))
+    q = queries * 2 * 8
+    whole = Work({"bf16": 4 * 2 * 8 * keys}, q * 4 + read * 8 * 2)
+    for m, more in (attn, 0), (held, lists):
+        priced = _cost([m], step, spec)["roofline.sparse_attention"]
+        assert priced == pytest.approx(_module(whole + Work({}, more), spec))
+
+
+@BOUND
 def test_a_dummy_replays_a_tail_of_padding_beside_a_peer_that_finishes_a_prompt(spec):
     # 4 rows of padding, then 1, but for what sees no request; the experts take the
     # peer's one row at least, and the exchange none of the padding.
     moe = Module("experts", "moe", EP2, "fp4", ranks=2, act="fp8", replay=4)
-    skips = Module("window", "gemm", (8, 64), replay=4, unpadded=True)
+    skips = Module("window", "gemm", (8, 64), replay=4, runs=(True, False, False))
     modules = [*REPLAYED[:3], skips, moe]
     alone = BatchView(
         (RequestShape(1, 1, False),),
@@ -288,6 +317,9 @@ def test_a_dummy_replays_a_tail_of_padding_beside_a_peer_that_finishes_a_prompt(
     first = _module(gemm(1, 8, 8), spec)
     assert _cost(modules, alone, spec) == {"roofline.gemm": first}
     priced = _cost(modules, dataclasses.replace(alone, group_tail=True), spec)
+    assert (
+        _cost(modules, dataclasses.replace(alone, group_decodes=True), spec) == priced
+    )
     tail = _module(gemm(4, 8, 16), spec) + _module(gemm(1, 8, 32), spec)
     assert priced["roofline.gemm"] == pytest.approx(first + tail)
     # That row's 2 of 8 experts, one a rank, and the busier rank's share of its two
@@ -297,6 +329,48 @@ def test_a_dummy_replays_a_tail_of_padding_beside_a_peer_that_finishes_a_prompt(
     experts = _module(Work({"fp8": 2 * load * (64 + 32) * 32}, moved), spec)
     hop = _module(Work(comm=(Collective(2, 0),)), spec)
     assert priced["roofline.moe"] == pytest.approx(hop + experts + hop)
+
+
+@BOUND
+@pytest.mark.parametrize("peer", ["group_tail", "group_decodes"])
+def test_a_rank_that_finishes_no_prompt_replays_padding_beside_such_a_peer(spec, peer):
+    # Its own 10 rows, then the padding tail a dummy runs; on neither beside no such
+    # peer. A zero fill for the attention runs on that tail alone.
+    fill = Module("fill", "replay_launch", (0, 8), replay=4, runs=(False, False, True))
+    modules = [
+        *REPLAYED[:3],
+        dataclasses.replace(REPLAYED[3], runs=(True, False, False)),
+    ]
+    chunk = prefill((10, 10), output=False)
+    first = _module(gemm(10, 8, 8), spec)
+    assert _cost([*modules, fill], chunk, spec) == {"roofline.gemm": first}
+    priced = _cost([*modules, fill], dataclasses.replace(chunk, **{peer: True}), spec)
+    tail = _module(gemm(4, 8, 16), spec) + _module(gemm(1, 8, 32), spec)
+    filled = _module(Work({}, 4 * 8 * 2), spec)
+    assert priced == pytest.approx(
+        {"roofline.gemm": first + tail, "roofline.replay_launch": filled}
+    )
+    # One that finishes a prompt replays its own tail, whatever its peers run.
+    own = prefill((10, 10))
+    peers = dataclasses.replace(own, **{peer: True})
+    assert _cost([*modules, fill], peers, spec) == _cost(modules, own, spec)
+
+
+@BOUND
+def test_a_dummy_runs_what_its_own_row_runs_with_and_without_a_token_graph(spec):
+    # On one row of a dummy: the attention's kernel on neither, its projection where a
+    # token graph replays it, the zero fill where none does. All of a decode.
+    modules = [
+        Module("kernel", "gemm", (8, 8), runs=(True, False, False)),
+        Module("proj", "mhc", (4, 8), runs=(True, True, False)),
+        Module("fill", "replay_launch", (0, 8), runs=(False, False, True)),
+    ]
+    dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 1))
+    graph = dataclasses.replace(dummy, group_rows=(4096, 4096))
+    assert set(_cost(modules, dummy, spec)) == {"roofline.replay_launch"}
+    assert set(_cost(modules, graph, spec)) == {"roofline.mhc"}
+    for step in prefill((10, 10)), view((1, 30, True)):
+        assert set(_cost(modules, step, spec)) == {"roofline.gemm", "roofline.mhc"}
 
 
 def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
@@ -480,7 +554,7 @@ for case, pool, fused, draft_kv in [
                        for m in mods if m.kind == "rotary"]
     backs[case] = [[m.draft, m.replay, m.dims] for m in mods if m.kind == "hc_mix"]
     padded[case] = [m.name for m in mods
-                    if m.replay and not m.unpadded and not m.draft]
+                    if m.replay and m.runs[2] and not m.draft]
     lists[case] = [[m.layer, m.replay, m.kernels, *m.dims] for m in mods
                    if m.kind == "launch"]
     rotary[case] = {}
@@ -577,13 +651,13 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     # choosing the top 512 for the rest; layer 20 choosing for the decoder,
     # which chooses again at 24, 28, 32 and 36 among 2048 blocks of 8.
     assert attention == {
-        (0, "sparse_attention", (16, 512, 128, 0, 0, 0, 0)): 2,
-        (0, "sparse_attention", (16, 512, 128, 2, 512, 0, 0)): 15,
-        (0, "sparse_attention", (16, 512, 128, 2, *owner)): 3,
-        (128, "sparse_attention", (16, 512, 128, 1, *owner)): 1,
-        (128, "sparse_attention", (16, 512, 128, 1, *owner, 16384)): 4,
-        (128, "sparse_attention", (16, 512, 128, 1, 512, 0, 0)): 14,
-        (1, "sparse_attention", (16, 512, 128, 1, 512, 0, 0)): 1,
+        (0, "sparse_attention", (16, 512, 128, 0, 0, 0, 0, 0, 4)): 2,
+        (0, "sparse_attention", (16, 512, 128, 2, 512, 0, 0, 0, 4)): 15,
+        (0, "sparse_attention", (16, 512, 128, 2, *owner, 0, 4)): 3,
+        (128, "sparse_attention", (16, 512, 128, 1, *owner, 0, 4)): 1,
+        (128, "sparse_attention", (16, 512, 128, 1, *owner, 16384, 4)): 4,
+        (128, "sparse_attention", (16, 512, 128, 1, 512, 0, 0, 0, 4)): 14,
+        (1, "sparse_attention", (16, 512, 128, 1, 512, 0, 0, 0, 4)): 1,
     }
     # Each layer writes its ring of 128 + 5 rows, of 512 bf16 values, or fp8
     # bytes and a scale a 32, in its rotation's launch on a decode; the drafter its
@@ -730,11 +804,12 @@ def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
 @pytest.mark.parametrize("case", ["bf16", "fp4", "fp8-fused"])
 def test_a_dummys_tail_runs_all_of_its_layers_but_the_attention(built, case):
     """ATOM's `v41_attention` returns before the attention's first launch on a step of
-    no request. The mixes around it and the FFN run on the padding, and the gathers of
-    its rows, residual and position. Layer 20's first mix runs on the full rows."""
+    no request, its output zeroed. The mixes around it and the FFN run on the padding,
+    and the gathers of its rows, residual and position. Layer 20's first mix runs on the full rows.
+    """
     ffn = ("gate", "experts", "shared_experts")
     ffn += ("shared_experts.gate_up_proj", "shared_experts.w2")
-    parts = ("", ".attn_hc", *(f".ffn.{n}" for n in ffn))
+    parts = ("", ".attn_hc", ".attn.zeros", *(f".ffn.{n}" for n in ffn))
     runs = {f"layers.{i}{part}" for i in range(20, 40) for part in parts}
     runs |= {"replay.tail", "replay.residual", "replay.positions"}
     assert set(built[1]["padded"][case]) == runs - {"layers.20.attn_hc"}
@@ -840,7 +915,11 @@ def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built)
     moves = [(128, tail, tail), (1, 640, 640), (1, 4 * 5120, 4 * 5120)]
     moves += [(1, 0, 0)] * 4 + [(128, 0, 0), (1, 5120, 5120)]
     found = [(n, *dims) for _, n, kind, dims, *_ in built[1]["modules"] if kind == KIND]
-    assert sorted(found) == sorted([*moves, (0, 0, 5120)])
+    # On padding alone, each attention's zeros, an Engram's copy of the residual in
+    # layers 1 and 14, and the forward's output zeroed again, its bytes counted above.
+    idle = [(0, 0, 5120)] * 20 + [(128, 0, 5120)] * 19 + [(1, 0, 5120), (0, 0, 0)]
+    idle += [(0, 4 * 5120, 4 * 5120)] * 2
+    assert sorted(found) == sorted([*moves, (0, 0, 5120), *idle])
     # A chunk that finishes no prompt zeroes its output alone.
     zeros = _module(Work({}, 4096 * 2 * 5120), spec)
     gathers = sum(_module(Work({}, n * 2 * (r + w)), spec) for n, r, w in moves)

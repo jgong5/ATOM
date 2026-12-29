@@ -309,7 +309,8 @@ class Module:
     `image_copy` (bytes a checkpoint image holds), `mhc`
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
-    most compressed entries the indexer scores), `block_sparse_attention`
+    most compressed entries the indexer scores, 0 for all, and the bytes an entry of
+    the index lists it reads), `block_sparse_attention`
     (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
@@ -338,7 +339,7 @@ class Module:
     `window_write` (bytes a row, copied as stored, and the last rows a request
     writes at most), `launch` (as `hc_mix`, or none: its floor alone, or V4.1's
     index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
-    decode), `replay_launch` (as `launch`, on a prefill that replays its decoder),
+    decode), `replay_launch` (as `launch`, on an unsplit prefill),
     `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
@@ -351,7 +352,8 @@ class Module:
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
-    every row, and `unpadded` that a data-parallel dummy's, all padding, skip it;
+    every row, and `runs` whether it runs on a request's rows, on the pad rows of a
+    rank without one where a token graph replays them, and on other pad rows;
     `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
@@ -427,7 +429,7 @@ class Module:
     wire: tuple[str, str] = (ACT, ACT)
     index: str = "fp8"
     replay: int = 0
-    unpadded: bool = False
+    runs: tuple[bool, bool, bool] = (True, True, True)
     draft: int = 0
     kv: str = "fp8"
     chunk: int = 0
@@ -571,7 +573,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "qsa_attention":
         return _qsa_attention(m, view.requests)
     if m.kind == "sparse_attention":
-        return _sparse_attention(m, view.requests, m.pcp if view.prefill else 1)
+        share = m.pcp if view.prefill else 1
+        return _sparse_attention(m, view.requests, tokens, share)
     if m.kind == "pcp_gather":
         if not view.prefill:
             return None  # a step ATOM does not split gathers nothing
@@ -1317,12 +1320,13 @@ def _windowed_attention(m: Module, rows) -> Work:
     return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved * dim)
 
 
-def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
+def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     """V4's attention (`_sparse_products`) at Q's format `act` and the KV's
     `fmt`, at most the top `k` compressed entries where it has a top k, which
     an indexer scores where it has one, every compressed entry, or at most its
     `cap`, at `index`. Q is read at `act`, O written in bf16. A replayed tail's window
-    is its own rows (`_windowed`), its compressed entries its request's whole context's.
+    is the last of its request's `tokens` new rows, its compressed entries its whole
+    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1330,12 +1334,20 @@ def _sparse_attention(m: Module, rows, share: int = 1) -> Work:
     traffic. Each request's KV entries, read once on each rank its queries
     reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
-    cap = m.dims[7] if len(m.dims) > 7 else None
-    near = _windowed(m, rows)
+    cap, size = (*m.dims[7:], 0, 0)[:2]
+    near, decode = rows, any(r.decode for r in rows)
+    if m.replay and not decode:
+        near = [RequestShape(rows[0].query_tokens, min(tokens, window), False)]
     work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
         work += _index_scores(rows, ratio, index_heads, index_dim, m.index, cap)
+    if size:
+        inside = _sparse_reads(near, window, 0)[0]
+        new = near if m.replay else _alone(rows)
+        new = 0 if decode else _sparse_reads(new, window, 0)[0]
+        picked = _sparse_reads(rows, 0, ratio, top)[0]
+        work += Work({}, size * (picked + inside - new) + 4 * new)
     q = sum_tokens(rows) * heads * dim
     work += Work({}, q * (ELEMENT_BYTES[m.act] + ELEMENT_BYTES[ACT]))
     if share == 1:

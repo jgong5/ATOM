@@ -208,6 +208,17 @@ def test_a_dp_step_states_the_group_fields_a_fit_s_sample_of_it_does(tmp_path):
         assert group(v) | {"group_needs_eager": False} == group(BatchView(v.requests))
 
 
+def test_a_dp_prefill_beside_a_decoding_rank_states_that_it_does(tmp_path, monkeypatch):
+    idle, prompt, token = None, [[300, 300, False]], [[1, 301, True]]
+    steps = [(0.0, 0.1, prompt, token), (0.2, 0.3, prompt, prompt)]
+    steps += [(0.4, 0.5, token, token), (0.6, 0.7, prompt, idle)]
+    monkeypatch.setattr(f"{__name__}.DP_STEPS", steps)
+
+    views = {n.split()[-1]: v for n, v, _ in bound.steps(dp_record(tmp_path))}
+
+    assert [at for at, v in views.items() if v.group_decodes] == ["0"]
+
+
 def dp_law(columns):
     """A law whose prefill vector adds `columns` to its base four:
     `cold_peer_rows` reads a data-parallel step's `prefill_duty`, `padding`
