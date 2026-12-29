@@ -90,7 +90,10 @@ eagerly or its compile backend is `eager`, else one, as read off the code Induct
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
-Inductor compiles the model as one graph (`mode` 1 or 2), the pad is written twice. Where
+Inductor gets the attention and the cache write in one graph, the pad is written twice:
+`mode` 1 or 2, or the default mode with `use_inductor_graph_partition` or with
+`splitting_ops` that name neither op. Empty `splitting_ops` turn the default
+`cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
 Muse Glimmer's costs its output gate's product, and where eager its sigmoid and the
