@@ -17,7 +17,7 @@ of ATOM's kernel modules. It is keyed on the arch the config was resolved for
 (`arch_of`).
 
 `k3_kernels` names the kernels Kimi-K3's mono decode runs, for the roofline, and
-`v41_kernels` DeepSeek-V4.1's, `m3_kernels` MiniMax-M3's.
+`v41_kernels` DeepSeek-V4.1's, `m3_kernels` MiniMax-M3's, where `under_pool` serves it.
 `mono_layers` names those GLM-5.2's and Qwen3.8's runs, one a layer.
 """
 
@@ -32,7 +32,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from compass.cost.work import ANY, UNCLASSIFIED
+from compass.cost.work import ANY, UNCLASSIFIED, UNPLACED
 
 logger = logging.getLogger("atom")
 
@@ -512,10 +512,33 @@ def m3_kernels(tree, found: list) -> list:
         elif name == "self_attn.attn" and layer.index_topk:
             kept = impl.local_blocks, sizes.LONG_FROM_BLOCKS
             own = (*m.dims[:7], heads.count, *kept)
+        elif name == "input_layernorm" and m.layer == first and not split:
+            # `MonoDecodeRunner.run_dense` sums the layer before's output, then copies it.
+            summed = replace(m, dims=m.dims[:1])
+            apart = summed, replace(summed, ranks=1, fused=False)
+            m = replace(m, again=m.dims, apart=apart)
         own = () if own == m.dims else own
         return replace(m, mono=((most, f"mono_layer.{m.layer}"),), mono_dims=own)
 
     return [placed(m) for m in found]
+
+
+def under_pool(config, found: list, blocks: int) -> list:
+    """`found`, a placed walk, as ATOM runs it on a KV pool of `blocks`: every module
+    alone where MiniMax-M3's `MonoDecodeRunner._bind` refuses the pool, else itself."""
+    from compass.engines.atom.features import architecture
+
+    if not (architecture(config) or "").startswith("MiniMaxM3Sparse"):
+        return found
+    from atom.model_ops.minimax_m3.nvfp4_pages import kv_page_bytes
+    from atom.models.minimax_m3.mono import config as sizes
+
+    # In nvfp4 K and V share a page, in fp8 each has a pool of its own.
+    nvfp4 = config.kv_cache_dtype == "nvfp4"
+    page = kv_page_bytes(1) if nvfp4 else sizes.HEAD_DIM * sizes.SPARSE_BLOCK
+    if blocks * page <= 1 << 32:
+        return found
+    return [replace(m, **UNPLACED) for m in found]
 
 
 def _m3_caches(impl):
