@@ -937,14 +937,16 @@ def _latent_attention(m: Module, view: BatchView) -> Work:
     if up and view.prefill and (backend == "aiter" or whole or m.act != ACT):
         # A row that decodes in the batch runs as a prefill of its one token.
         rows = tuple(dataclasses.replace(r, decode=False) for r in rows)
-        if len(up) > 2:  # aiter's fp8 kernel runs Q, K and V tiled to these heads
-            m = dataclasses.replace(m, dims=(up[2], *m.dims[1:]))
         # Triton's cast (`mla_kv_pack_quantize_fp8`) reads a cached key's rope once.
         spared = (sum_context(rows) - q) * (heads - 1) * rope * (backend == "triton")
         moved = -spared * _size(ACT)
         chunks = backend == "triton" and _prefix_chunks(rows, TRITON_PREFIX_TOKENS)
         launches = chunks * (4 if chunks > 1 else 2)  # fetch and cast, attend and merge
-        return _mla_attention(m, BatchView(rows)) + Work({}, moved, launches=launches)
+        work = _mla_attention(m, BatchView(rows))
+        if len(up) > 2:  # aiter's fp8 kernel tiles Q, K and V to these heads, inside
+            flops = {f: n // heads * up[2] for f, n in work.flops_by_format.items()}
+            work = dataclasses.replace(work, flops_by_format=flops)
+        return work + Work({}, moved, launches=launches)
     own, wide = 0, pairs * rope  # new keys read, and products taken, in bf16
     tiled = backend == "aiter" and m.upcast and not view.prefill
     if backend == "aiter":
@@ -1056,9 +1058,9 @@ def _dsa_index(m: Module, view: BatchView) -> Work:
     before it, each request's keys read once, and each row's logits over its
     keys written in fp32 (`fp8_mqa_logits`), which its top k then reads
     (`_dsa_topk`); under DCP each rank its share of the rows, against every
-    key, its own read from the cache and all-gathered over the group, and the group all-gathers the selections, an int32 an entry. A
-    decode's logits and top k and the head weights are left out of this
-    lower bound.
+    key, its own read from the cache and all-gathered over the group, and the
+    group all-gathers the selections, an int32 an entry. A decode's logits and
+    top k and the head weights are left out of this lower bound.
 
     Kimi-K3 Mono (`ATOM_MONO_ENABLE=1`, its default) runs a Kimi-K3.1 decode
     of at most 64 rows at TP8 as one launch a DSA layer
