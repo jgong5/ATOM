@@ -162,7 +162,9 @@ A second projection, independent of capture, as hedge and cross-check.
 - Module extractors walk the meta build by ATOM module class, read per-rank parameter
   shapes and the batch view, and emit work primitives. An unclassified module is refused
   by name.
-- One `max` per module, summed. Its floor is one `t0` for each kernel launched: `Module.kernels`, one where vLLM compiles, plus the `Work.launches` a batch adds. Communication inside a module
+- One `max` per module, summed. Its floor is one `t0` for each kernel launched: `Module.kernels`, one where vLLM compiles, plus the `Work.launches` a batch adds.
+  What its kernels hand each other inside it, an fp8 or fp4 linear's own quantized input
+  among them, is charged no bytes. Communication inside a module
   adds to its compute, unless a module attribute states fusion (`fused_allreduce`).
 - The same probed peaks as op level; nothing is fitted.
 
