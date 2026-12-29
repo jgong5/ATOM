@@ -349,5 +349,14 @@ with tempfile.TemporaryDirectory() as t:
     import rules
 
     check(not rules.verdict(r9)["counted"], "a run in another image is not counted")
+    # a re-judged post (node/rejudge.sh: post.v8.json) is read in place of the run's post.json
+    rj = Path(t) / "rj"
+    run(rj, "HP_c128_time", "c128", 1200.0, 1100.0, causal=False)
+    pj = json.loads((rj / "HP_c128_time" / "post.json").read_text())
+    pj["causality_ok"], pj["verdict"] = True, rules.verdict({**pj, "causality_ok": True})
+    (rj / "HP_c128_time" / "post.v8.json").write_text(json.dumps(pj))
+    tb = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(rj)], capture_output=True, text=True, check=True).stdout
+    row = next(ln for ln in tb.splitlines() if ln.startswith("| c128 "))
+    check("| 1.22 |" in row, "the table reads the re-judged post.v8.json in place of post.json")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

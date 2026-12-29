@@ -62,7 +62,8 @@ def runs(dirs, kind, void=False):
     directories named as a tag (a result set aside as TAG.old<stamp> is not one); with void, those in RES/void too."""
     by = {}
     for d in dirs:
-        ps = sorted(p for p in Path(d).glob("*/post.json") if TAG.match(p.parent.name))
+        # a run's re-judged post (node/rejudge.sh: post.v8.json, beside the original) is read in its place
+        ps = sorted(best(x) for x in Path(d).iterdir() if x.is_dir() and TAG.match(x.name) and best(x).is_file())
         if void:
             ps += sorted(Path(d).glob("void/*/post.json"))
         for p in ps:
@@ -73,6 +74,12 @@ def runs(dirs, kind, void=False):
                 r["_dir"] = str(p.parent)
                 by.setdefault(r.get("point"), []).append(r)
     return by
+
+
+def best(run_dir):
+    """The post.json a run is read by: its re-judged post.v8.json when there is one."""
+    v8 = Path(run_dir) / "post.v8.json"
+    return v8 if v8.is_file() else Path(run_dir) / "post.json"
 
 
 def check_one_tree(dirs):

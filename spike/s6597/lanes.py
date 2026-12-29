@@ -68,7 +68,7 @@ def main():
         if missing:
             refuse(f"the siblings {spec(missing)} of our cores are not the lease's ({spec(sib)})")
     s = a[0] // 64
-    sib_of = lambda xs: [c + 128 for c in xs if c + 128 not in ours]  # noqa: E731
+    sib_of = lambda xs: [c + 128 for c in xs if c + 128 not in ours]
     out = {
         "SHARED": shared,
         "A_CPUS": spec(a),

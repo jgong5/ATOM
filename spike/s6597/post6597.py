@@ -4,7 +4,8 @@
 Runs on the node after spike/send_floor/result.py (RUN/result.json), the batch S vs T0's bst_post.py (RUN/bst.json)
 and causality.py (RUN/causality.json). Writes RUN/post.json and prints one line. KEY=VALUE from the lane: kind, lane,
 tree, sha, try, store_before, store_after, has_tokstore (0/1), other_same_socket (0/1: the other lane shares this
-lane's socket, so its busy cores leave the socket's outside load).
+lane's socket, so its busy cores leave the socket's outside load); causality=FILE, the causality JSON to read (default
+RUN/causality.json: node/rejudge.sh reads a re-judged one).
 CONTEND is contend_bst.py's 30 s rows; their socket outside load less the other lane's, over the aiperf window, is the
 QUIET figure (mean and max); a run with no rows in its window is void.
 segment=DIR point=P out=FILE [sched=FILE] tree_dir=T: an earlier client segment of the run's server (HPP.sh's
@@ -122,7 +123,7 @@ def main():
     res, bst, cau = (
         load(run / "result.json"),
         load(run / "bst.json"),
-        load(run / "causality.json"),
+        load(kv.get("causality") or run / "causality.json"),
     )
     exp = load(run / "sim" / "artifacts" / "profile_export_aiperf.json")
     win = (bst.get("contention") or {}).get("window") or {}

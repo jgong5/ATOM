@@ -40,12 +40,14 @@ est() {  # POINT TREE KIND: minutes
   echo "${m:-60}"
 }
 hm_of() { (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$1/hppkg.env" ] || . "$B/in_$1/hppkg.env"; echo "$HP_MANIFEST_SHA256"); }
-done_before() {  # TAG TREE KIND: RES/TAG/post.json holds it done on the tree's commit and the package now laid out
-  [ -s "$RES/$1/post.json" ] && python3 -I -c 'import json, sys
+done_before() {  # TAG TREE KIND: RES/TAG's post (post.v8.json, a re-judged one, before post.json) holds it done on the
+  # tree's commit and the package now laid out
+  local p=$RES/$1/post.json; [ -s "$RES/$1/post.v8.json" ] && p=$RES/$1/post.v8.json
+  [ -s "$p" ] && python3 -I -c 'import json, sys
 d = json.load(open(sys.argv[1])); v = d["verdict"]
 sys.exit(not (d.get("sha") == sys.argv[2] and d.get("hp_manifest_sha256") == sys.argv[4]
              and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
-    "$RES/$1/post.json" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" 2> /dev/null
+    "$p" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" 2> /dev/null
 }
 clean_ctr() { podman stop -t 20 $CTR > /dev/null 2>&1; podman rm -f $CTR > /dev/null 2>&1; }
 small() {  # TAG DEST
