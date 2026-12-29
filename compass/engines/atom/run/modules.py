@@ -94,6 +94,9 @@ module's own per-rank parameter shapes and attributes:
 - Kimi-K3's `KimiFullAttention`, priced and then gone into: the sigmoid gate on
   its attention's output (`act`), one launch, which quantizes for an fp8 `o_proj`.
   Qwen3-Next's `Qwen3NextAttention` (Qwen3.5's too) likewise, where it has a gate.
+- Qwen3-Next's `Qwen3NextSparseMoeBlock` (Qwen3.5's too), where its shared
+  expert runs apart from the routed ones: its output gated and added to theirs
+  (`act`), one launch, then gone into.
 - Kimi-K3's `MergedBF16Linears`, a latent MoE block's `front_proj`: nothing.
   It runs the shared experts' gate-up projection, the router gate and the
   routed down-projection as one BF16 GEMM over their weights stacked by rows
@@ -591,6 +594,7 @@ DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 #: and run their sparse MLA in it.
 K3_MLA = K3 + "model.KimiFullAttention"
 NEXT_ATTENTION = "atom.models.qwen3_next.Qwen3NextAttention"
+NEXT_MOE = "atom.models.qwen3_next.Qwen3NextSparseMoeBlock"
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's, GLM-5-Next's
 #: and Kimi-K3.1's.
 DSA = (DSA_ATTENTION, GLM_MLA, K3_MLA)
@@ -1629,6 +1633,9 @@ def _classify(module, name, parent):
         return Module(f"{name}.gate", "act", (width,)), DESCEND
     if _is(module, NEXT_ATTENTION) and module.attn_output_gate:
         return Module(f"{name}.gate", "act", (module.q_size,)), DESCEND
+    if _is(module, NEXT_MOE) and module.shared_expert is not None:
+        hidden = module.experts.hidden_size
+        return Module(f"{name}.shared_gate", "act", (hidden,)), DESCEND
     if _is(module, GLM_LAYER):
         width = module.input_layernorm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc.hc_mult, width))
