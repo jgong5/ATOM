@@ -119,6 +119,9 @@ def test_atoms_binders_place_each_module_in_its_kernel(
             kernel = next((name for most, name in m.mono if rows <= most), None)
             name = m.name.split("layers.")[1]
             placed[kernel].add(re.sub("(moe)\\..*", r"\1", name))
+    # The sigmoid runs where `g_proj` folds into K2, else in a launch of its own.
+    placed["mono_k2.2" if post else "mla_gate.2"].remove("2.self_attn.gate")
+    placed = {kernel: names for kernel, names in placed.items() if names}
     assert placed == {
         "mono_k1.1": _of(1, K1),
         "mono_k2.1": _of(1, K2) | _of(2, prep),
@@ -180,11 +183,12 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     by_name = {t.name: t.seconds for t in cost.terms}
     ran, runs = collections.defaultdict(Work), []
     for m in walked:
-        if m.mono and m.mono[0][0]:  # a refused fold's width is 0
+        # A refused fold's width is 0.
+        if kernel := next((name for most, name in m.mono if most), None):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             moe = m.kind == "moe"
             work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
-            ran[m.mono[0][1]] += work or Work()
+            ran[kernel] += work or Work()
         runs.append(m)
 
     for kernel in ("mono_k1", "mono_k2"):
@@ -199,6 +203,24 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     assert held == StepRooflineBackend(_machine(), runs).shapes
     bare = StepRooflineBackend(_machine(), _bare(walked)).price(step)
     assert cost.seconds < bare.seconds
+
+
+@pytest.mark.parametrize(
+    "walk,step,out",
+    [
+        ("folded", _step((32, 32, False)), 1),
+        ("bf16", _step((32, 32, False)), 2),
+        ("folded", _step(*[(1, 1024, True)] * 65), 1),
+        ("folded", _step(*[(1, 1024, True)] * 17), 2),  # Mono's, past the fold
+        ("dcp8", _step((1, 1024, True)), 2),
+    ],
+)
+def test_the_mla_gate_is_a_launch_that_writes_what_o_proj_reads(walk, step, out):
+    gate = [m for m in _walk(walk) if m.name.endswith(".self_attn.gate")]
+    price = StepRooflineBackend(_machine(), gate).price(step).seconds
+    # The output of 12 heads of 128 and its gate read in bf16, `out` bytes written.
+    moved = sum(r.query_tokens for r in step.requests) * 1536 * (2 * 2 + out)
+    assert price == pytest.approx(_module(Work({}, moved), _machine()))
 
 
 @pytest.mark.parametrize(
