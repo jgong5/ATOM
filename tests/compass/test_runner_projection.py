@@ -203,7 +203,7 @@ def test_a_step_samples_where_a_request_has_a_temperature_or_asks_for_logprobs(t
     greedy = np.zeros(len(batch.req_ids))
     for temperatures, logprobs, samples in (
         (greedy, False, False),
-        (np.eye(1, len(greedy))[0], False, True),
+        *((row, False, True) for row in np.eye(len(greedy))),  # on each row alone
         (greedy, True, True),
     ):
         batch.temperatures, batch.any_logprobs = temperatures, logprobs
