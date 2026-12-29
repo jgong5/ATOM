@@ -72,7 +72,8 @@ K1 |= {f"attn.{s}" for s in ("window_write", "wqkv_a", "wq_b")}
 SCORER = {"attn.indexer.wq_b", "attn.indexer.weights_proj"}
 MOE = {"gate", "experts", "shared_experts"}
 MOE |= {"shared_experts.gate_up_proj", "shared_experts.w2"}
-K2 = {"attn", "attn.wo_a", "attn.wo_b", "seam 1"} | {f"ffn.{s}" for s in MOE}
+K2 = {"attn", "attn.wo_a", "attn.wo_b", "attn.wo_inverse_rope", "seam 1"}
+K2 |= {f"ffn.{s}" for s in MOE}
 PACK, ENGRAM = {"attn.compressor.wkv_gate", "attn.indexer"}, {"engram.wkv"}
 MEGA = {f"ffn.{s}" for s in MOE}  # the whole MoE, apart on MegaMoE's wide steps
 SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
@@ -91,7 +92,7 @@ SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
         ("dp8", 12, 1, {"mono_k1.1": K1, "mono_k2.1": K2, None: ENGRAM}),
         ("dp8", 13, 1, {None: K1 | K2 | ENGRAM}),
         ("ep8", 36, 1, {"mono_layer.1": K1 | K2, None: ENGRAM}),
-        ("ep8", 48, 1, {"mono_layer.1": K1 | K2 - MEGA, None: ENGRAM | MEGA}),
+        ("ep8", 37, 1, {"mono_layer.1": K1 | K2 - MEGA, None: ENGRAM | MEGA}),
     ],
 )
 def test_atoms_plan_places_each_module_in_its_kernel(name, rows, layer, kernels):
