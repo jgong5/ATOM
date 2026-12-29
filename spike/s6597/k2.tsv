@@ -1,0 +1,11 @@
+# POINT K2_WALL K2_WINDOW SOURCE: the K2 column the named result sits beside: real over simulated on K2's laws.
+# PR #5824 (K2's laws at c4d0c03241 with its timing setting, warm store, aiperf 0.12.0, AAC); for c1, c16 and c64 #5824
+# has no run, so #823's K2 at a9d2c1ab4 on MI308 hosts (client wall only, cold, another CPU: not comparable).
+c1	1.43	-	#823-MI308
+c16	1.04	-	#823-MI308
+c64	0.41	-	#823-MI308
+c120	0.74	0.78	#5824-cold
+c128	0.97	0.96	#5824
+c140	0.80	0.78	#5824
+c160	0.77	0.75	#5824
+c256	1.34	1.37	#5824

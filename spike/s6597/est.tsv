@@ -1,0 +1,16 @@
+# POINT STACK_MIN SNAPSHOT_MIN BASIS: the minutes one run takes, launch to the deployment's exit, untraced; split.py
+# balances the two lanes by them and lane.sh lets a run start only when its estimate fits before the stop time. Not
+# measured on either tree yet; each lane's first runs replace them (a commit before the next step).
+# STACK: #5824's warm K2 runs at c4d0c03241 (c128 25.2, c140 31.4, c160 33.8, c256 29.2; c120 25.6 cold) with 1 min of
+# start-up and 1 min of post each, rounded up; c1, c16 and c64 have no AAC run on K2's laws at the tip: the batch
+# S vs T0 put c64 at about 15 min, and c1 and c16 are guessed from their real minutes and #823's K2 ratios.
+# SNAPSHOT: #823's K2 sims at a9d2c1ab4 on MI308 hosts (c1 12.1 ... c256 226.1 min, a cold store, Xeon 8480C) over
+# 1.5 for AAC's faster cores, plus 2 min: the snapshot is K2's tree and one commit, and has no token-ids store.
+c1	12	10
+c16	15	14
+c64	19	33
+c120	28	62
+c128	27	64
+c140	34	78
+c160	36	85
+c256	32	153

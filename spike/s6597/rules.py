@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: MIT
+"""jgong5/ATOM#6597's decision rules, fixed before any run (stdlib only).
+
+post6597.py applies `verdict` to every finished run; table.py applies `ratio`, `below_one` and `task_of` to the
+counted ones. Nothing here is tuned after a run: a change is a new commit, reviewed before the runs it governs.
+
+A timed run COUNTS when all hold:
+  - client and deployment rc 0 and 0; result.py's errors 0 and aborts 0;
+  - causality OK (batch S vs T0's causality.py: not vacuous, no BackdatedEvent, Straggler or other ClockAbort in any
+    process log, no sender refusal, the authority's step table monotone);
+  - the client is aiperf AIPERF (profile_export_aiperf.json's aiperf_version);
+  - it is not VOID.
+VOID (set aside, run again; at most MAX_TRIES tries a run), over the aiperf window:
+  - QUIET: the busy cores on the lanes' socket outside both lanes and our housekeeping CPUs average over
+    QUIET_SOCKET_MEAN (#5824: #5692's quiet range, "outside-socket mean at most 0.44"); the other lane is a known
+    neighbour, recorded and never voiding (the batch S vs T0's reading), and the other socket is recorded;
+  - SET: sample.py's own-set outside load over SET_OUTSIDE_CORES (#4921's rule);
+  - COLD, on a tree with the token-ids store: the store grew by more than max(COLD_FLOOR_FILES, COLD_PER_REQUEST x
+    graded requests) files over the run (#5824: warm runs grew 0.003 to 0.015 files a request, cold ones 2.66 to
+    2.84). A cold run has warmed the lane's store, so its rerun is warm.
+PROVISIONAL (counted, flagged, the figure kept):
+  - CLOCK: the lane's mean clock over the window outside MHZ_BAND (#5692's band, which #5824 counted within);
+  - RUN_DELAY: the run's threads waited runnable for more than RUN_DELAY_SHARE of the window's wall (owner, 12-28).
+    Quiet 16-core K2P lanes waited 7% to 12% (batch S vs T0's 1a), so most runs may carry this flag: the share is
+    printed for every run.
+RATIO (table.py), per point: the real's figure over the counted run's, each two ways:
+  - client wall: the real client's whole run (warmup in, the deployment's startup out; #823's minutes) over the
+    simulated client_wall.json (launch to return), as #5824's table;
+  - window: the real's aiperf window (warmup start to profiling complete, spike/window.py) over the run's.
+  A point with several graded recordings takes their mean, each figure from its own recording.
+BELOW ONE: a point is below 1 when either ratio is under 1.00. One within NEAR_ONE of 1 (#5824's reproduction band, 5%
+  of a client wall) is marked so, and traced all the same.
+CRITICAL PATH (table.py --shares), each point below 1: one traced, untimed run of the point at the same tree and
+  setting (#5855's crit.py); the window's critical path split by role and segment (lp_work, msg_wait, transport,
+  ca_queue, ca_serve) and the on-path LP work by bucket, each as a share of the window's wall; the TOP_SHARES largest
+  shown, each with the open task that addresses it by TASKS (first match wins), or "none of the three".
+LABEL: every figure names its tree. A run on the snapshot wip/p2/hp is labelled snapshot.
+"""
+
+AIPERF = "0.12.0"
+MAX_TRIES = 3
+QUIET_SOCKET_MEAN = 0.44
+SET_OUTSIDE_CORES = 2.0
+COLD_FLOOR_FILES = 10
+COLD_PER_REQUEST = 0.05
+MHZ_BAND = (4559, 5019)
+RUN_DELAY_SHARE = 0.02
+NEAR_ONE = 0.05
+TOP_SHARES = 6
+SNAPSHOT_SHA = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
+
+# (task, roles, segments, buckets): a path cell (role, segment) or an on-path LP-work bucket (role, bucket) matches
+# when its role is in roles (None: any) and its segment or bucket in the set given. Roles are crit.py's.
+P_STAGES = {"P stage 1", "P stage 2", "P stage 3"}
+D_SIDE = {"D engine", "D frontend", "client", "router"}
+TASKS = (
+    ("#5814", None, set(), {"store_model"}),
+    (
+        "#5814",
+        {"Store"},
+        {"lp_work", "msg_wait", "transport", "ca_queue", "ca_serve"},
+        set(),
+    ),
+    ("#6212", None, set(), {"pp_handoff", "pp_forward"}),
+    ("#6212", P_STAGES, {"transport", "ca_queue", "ca_serve", "msg_wait"}, set()),
+    (
+        "#6216",
+        D_SIDE,
+        {"lp_work", "msg_wait", "transport", "ca_queue", "ca_serve"},
+        set(),
+    ),
+)
+TASK_NOTES = {
+    "#5814": "the P head's Store master (open)",
+    "#6212": "the prefill pipeline's stage hand-offs (closed unbuilt by its Ruling (c) of 12-28; the hand-off move it weighed has no issue)",
+    "#6216": "the decode side run beside the prefill side (open design)",
+}
+
+
+def task_of(role, segment=None, bucket=None):
+    """The task a critical-path cell or on-path bucket maps to, or None."""
+    for task, roles, segs, buckets in TASKS:
+        if roles is not None and role not in roles:
+            continue
+        if bucket is not None and bucket in buckets:
+            return task
+        if segment is not None and segment in segs:
+            return task
+    return None
+
+
+def cold(growth, requests):
+    """The token-ids store grew like a cold run's."""
+    return growth > max(COLD_FLOOR_FILES, COLD_PER_REQUEST * (requests or 0))
+
+
+def verdict(r):
+    """r: a run's facts (post6597.py). Returns counted, void and provisional with their reasons."""
+    void, prov, bad = [], [], []
+    if r.get("rc") != [0, 0]:
+        bad.append(f"rc {r.get('rc')}")
+    if r.get("errors") or r.get("aborts"):
+        bad.append(f"errors {r.get('errors')}, aborts {r.get('aborts')}")
+    if not r.get("causality_ok"):
+        bad.append("causality not OK")
+    if r.get("aiperf_version") != AIPERF:
+        bad.append(f"aiperf {r.get('aiperf_version')}, not {AIPERF}")
+    q = r.get("socket_foreign_mean")
+    if q is None:
+        void.append("no contention rows over the window")
+    elif q > QUIET_SOCKET_MEAN:
+        void.append(
+            f"socket outside the lanes {q:.2f} busy cores > {QUIET_SOCKET_MEAN}"
+        )
+    s = r.get("set_outside_cores")
+    if s is not None and s > SET_OUTSIDE_CORES:
+        void.append(f"own set's outside load {s:.2f} > {SET_OUTSIDE_CORES}")
+    if (
+        r.get("has_tokstore")
+        and r.get("store_growth") is not None
+        and cold(r["store_growth"], r.get("requests"))
+    ):
+        void.append(
+            f"cold: store grew {r['store_growth']} files over {r.get('requests')} requests"
+        )
+    m = r.get("lane_mhz")
+    if m is None or not MHZ_BAND[0] <= m <= MHZ_BAND[1]:
+        prov.append(f"lane clock {m} MHz outside {MHZ_BAND[0]}-{MHZ_BAND[1]}")
+    d = r.get("run_delay_per_wall")
+    if d is None or d > RUN_DELAY_SHARE:
+        prov.append(
+            f"run_delay {d if d is None else f'{d:.1%}'} of wall > {RUN_DELAY_SHARE:.0%}"
+        )
+    return {
+        "counted": not bad and not void,
+        "bad": bad,
+        "void": bool(void) and not bad,
+        "void_why": void,
+        "provisional": prov,
+    }
+
+
+def ratio(real, sim):
+    return round(real / sim, 2) if real and sim else None
+
+
+def below_one(by_wall, by_window):
+    """(below, near): below 1 by either ratio; near when the lower one is within NEAR_ONE of 1."""
+    xs = [x for x in (by_wall, by_window) if x is not None]
+    if not xs:
+        return None, None
+    low = min(xs)
+    return low < 1.0, low < 1.0 and low >= 1.0 - NEAR_ONE
+
+
+def label(sha):
+    return "snapshot" if sha == SNAPSHOT_SHA else "stack"

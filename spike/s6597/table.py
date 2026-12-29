@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: MIT
+"""table.py: jgong5/ATOM#6597's eight-point table and its critical-path shares, under rules.py (stdlib only).
+
+table.py RES...                      the table: per point, the counted timed run (RES/<TAG>/post.json, kind timed),
+                                     real over simulated by client wall and by window, K2's figures beside, the flags;
+                                     then one line a run, and the points below 1.
+table.py --shares RES...             per point below 1, its traced run's (kind trace) crit.json: the window's critical
+                                     path cut into role x segment cells, each lp_work cell into its on-path buckets,
+                                     the rules.TOP_SHARES largest with the task each maps to.
+table.py --trace-plan TREE RES...    a plan line (lane.sh) for one traced run of each point below 1, on TREE.
+Reals from reals.tsv and K2's figures from k2.tsv, beside this script (REALS, K2 override them). Every row names the
+tree its run measured: a snapshot run's figures say "snapshot".
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import rules
+
+POINTS = ("c1", "c16", "c64", "c120", "c128", "c140", "c160", "c256")
+SEGS = ("lp_work", "msg_wait", "transport", "ca_queue", "ca_serve")
+
+
+def tsv(path):
+    out = {}
+    with open(path) as f:
+        for line in f:
+            if line.strip() and not line.startswith("#"):
+                x = line.rstrip("\n").split("\t")
+                out[x[0]] = x[1:]
+    return out
+
+
+def runs(dirs, kind):
+    """{point: [post.json, ...]} of the runs of `kind`, in the order their tags sort."""
+    by = {}
+    for d in dirs:
+        for p in sorted(Path(d).glob("*/post.json")):
+            r = json.loads(p.read_text())
+            if r.get("kind") == kind:
+                r["_dir"] = str(p.parent)
+                by.setdefault(r.get("point"), []).append(r)
+    return by
+
+
+def chosen(rs):
+    """The point's counted run: the last counted one (a void or cold run's rerun comes after it)."""
+    c = [r for r in rs if r["verdict"]["counted"]]
+    return c[-1] if c else None
+
+
+def rows(dirs):
+    reals, k2 = tsv(os.environ.get("REALS", HERE / "reals.tsv")), tsv(
+        os.environ.get("K2", HERE / "k2.tsv")
+    )
+    by = runs(dirs, "timed")
+    out = []
+    for p in POINTS:
+        r = chosen(by.get(p, []))
+        real = reals.get(p)
+        rw, rwin = (float(real[1]) * 60, float(real[2])) if real else (None, None)
+        sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
+        a, b = rules.ratio(rw, sw), rules.ratio(rwin, swin)
+        below, near = rules.below_one(a, b)
+        out.append(
+            {
+                "point": p,
+                "run": r,
+                "tried": by.get(p, []),
+                "real": real,
+                "k2": k2.get(p),
+                "by_wall": a,
+                "by_window": b,
+                "below": below,
+                "near": near,
+            }
+        )
+    return out
+
+
+def cell(v, fmt="{}"):
+    return "-" if v is None else fmt.format(v)
+
+
+def table(dirs):
+    out = rows(dirs)
+    labels = sorted({x["run"]["label"] for x in out if x["run"]})
+    print(
+        f"Trees: {', '.join(labels) or 'no counted run'}"
+        + (
+            "; every figure of a snapshot run is labelled snapshot"
+            if "snapshot" in labels
+            else ""
+        )
+    )
+    print(
+        "| point | tree | real client wall, min (recordings) | simulated client wall, min | real / simulated, client wall "
+        "| real window, s | simulated window, s | real / simulated, window | K2: client wall / window | flags |"
+    )
+    print("|" + "---|" * 10)
+    for x in out:
+        r, real, k2 = x["run"], x["real"], x["k2"]
+        flags = []
+        if r:
+            flags += r["verdict"]["provisional"]
+        if x["below"]:
+            flags.append(
+                "below 1" + (f" (within {rules.NEAR_ONE:.0%})" if x["near"] else "")
+            )
+        if not r:
+            flags.append(f"no counted run ({len(x['tried'])} tried)")
+        sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
+        print(
+            f"| {x['point']} | {r['label'] if r else '-'} | {f'{real[1]} ({real[0]})' if real else '-'} "
+            f"| {cell(sw and sw / 60, '{:.1f}')} | {cell(x['by_wall'])} | {real[2] if real else '-'} "
+            f"| {cell(swin, '{:.0f}')} | {cell(x['by_window'])} "
+            f"| {f'{k2[0]} / {k2[1]} ({k2[2]})' if k2 else '-'} | {'; '.join(flags) or '-'} |"
+        )
+    print()
+    for x in out:
+        for r in x["tried"]:
+            v = r["verdict"]
+            state = (
+                "counted" if v["counted"] else ("void" if v["void"] else "not counted")
+            )
+            print(
+                f"{r['tag']} {r['label']} {r['sha'][:10] if r.get('sha') else '-'} {r.get('host')} cpus={r.get('cpus')} "
+                f"try={r.get('try')} {state} wall={r.get('client_wall_s')} window={r.get('window_s')} "
+                f"rc={r.get('rc')} causality={'OK' if r.get('causality_ok') else 'FAIL'} aiperf={r.get('aiperf_version')} "
+                f"requests={r.get('requests')} store+={r.get('store_growth')} socket_outside={r.get('socket_foreign_mean')}/"
+                f"{r.get('socket_foreign_max')} other_lane={r.get('other_lane_mean')} foreign={r.get('foreign_mean')} "
+                f"MHz={r.get('lane_mhz')} run_delay={r.get('run_delay_per_wall')}"
+                + (f" void: {'; '.join(v['void_why'])}" if v["void"] else "")
+                + (f" bad: {'; '.join(v['bad'])}" if v["bad"] else "")
+            )
+    below = [x["point"] for x in out if x["below"]]
+    print(f"\nbelow 1: {' '.join(below) or 'none'}")
+    return out
+
+
+def leaves(crit):
+    """The window's critical path as (role, segment, bucket, seconds) leaves: each role x segment cell, and each
+    lp_work cell cut into its on-path buckets (the clock owner's samples, crit.py's stacks of both phases) where they
+    were sampled; seconds the buckets leave unsampled stay as the cell's rest."""
+    path, stacks = crit["path"]["window"], crit.get("stacks", {})
+    out = []
+    for role, v in path.items():
+        for s in SEGS:
+            sec = v.get(s, 0.0)
+            if sec <= 0:
+                continue
+            if s != "lp_work":
+                out.append((role, s, None, sec))
+                continue
+            b = {}
+            for ph in ("warmup", "profiling"):
+                for k, x in (
+                    stacks.get(f"{role}|{ph}", {}).get("buckets_s") or {}
+                ).items():
+                    b[k] = b.get(k, 0.0) + x
+            tot = sum(b.values())
+            if tot <= 0:
+                out.append((role, s, None, sec))
+                continue
+            for (
+                k,
+                x,
+            ) in (
+                b.items()
+            ):  # scaled to the cell: the stacks cover the on-path LP work the path counts
+                out.append((role, s, k, sec * x / tot))
+    return out
+
+
+def shares(dirs):
+    out = rows(dirs)
+    traced = runs(dirs, "trace")
+    for x in out:
+        if not x["below"]:
+            continue
+        r = (traced.get(x["point"]) or [None])[-1]
+        crit = Path(r["_dir"]) / "crit.json" if r else None
+        if not (crit and crit.is_file()):
+            print(f"\n{x['point']}: below 1, no traced run with crit.json yet")
+            continue
+        c = json.loads(crit.read_text())
+        wall = c["wall"]["window"]
+        lv = sorted(leaves(c), key=lambda y: -y[3])
+        ident = ""
+        if x["run"] and r.get("hashes") and x["run"].get("hashes"):
+            same = [
+                k
+                for k in ("steps", "summary", "records")
+                if r["hashes"].get(k) == x["run"]["hashes"].get(k)
+            ]
+            ident = f"; the traced run equals the timed one in {', '.join(same) or 'none'} of engine steps, client summary, records"
+        print(
+            f"\n{x['point']} ({r['label']}, traced run {r['tag']}): the window's critical path, {wall:.1f} wall s{ident}"
+        )
+        print("| share | seconds | role | segment | bucket | task |")
+        print("|---|---|---|---|---|---|")
+        for role, s, b, sec in lv[: rules.TOP_SHARES]:
+            t = rules.task_of(role, s, b)
+            print(
+                f"| {sec / wall:.1%} | {sec:.1f} | {role} | {s} | {b or '-'} | "
+                f"{t + ': ' + rules.TASK_NOTES[t] if t else 'none of #6216, #6212, #5814'} |"
+            )
+        print(
+            f"(the {rules.TOP_SHARES} largest of {len(lv)} cells: {sum(y[3] for y in lv[: rules.TOP_SHARES]) / wall:.1%} of the window)"
+        )
+
+
+def trace_plan(tree, dirs):
+    est = tsv(HERE / "est.tsv")
+    for x in rows(dirs):
+        if x["below"]:
+            p = x["point"]
+            m = int(est[p][1 if tree.startswith("hpsnp") else 0])  # minutes, untraced
+            print(f"trace {p} {tree} {tag(p, 'trac')} {int(m * 1.5 * 60 + 3600)}")
+
+
+def tag(point, kind):
+    """Run tags of one length: HP_c016_time, HP_c016_warm, HP_c016_trac (#5693)."""
+    return f"HP_c{int(point.lstrip('c')):03d}_{kind}"
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a and a[0] == "--shares":
+        shares(a[1:])
+    elif a and a[0] == "--trace-plan":
+        trace_plan(a[1], a[2:])
+    else:
+        table(a)

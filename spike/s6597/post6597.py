@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: MIT
+"""post6597.py RUN CONTEND KEY=VALUE...: one finished run's facts and its verdict under rules.py (stdlib only).
+
+Runs on the node after spike/send_floor/result.py (RUN/result.json), the batch S vs T0's bst_post.py (RUN/bst.json)
+and causality.py (RUN/causality.json). Writes RUN/post.json and prints one line. KEY=VALUE from the lane: kind, lane,
+tree, sha, try, store_before, store_after, has_tokstore (0/1), other_same_socket (0/1: the other lane shares this
+lane's socket, so its busy cores leave the socket's outside load).
+CONTEND is contend_bst.py's 30 s rows; their socket outside load less the other lane's, over the aiperf window, is the
+QUIET figure (mean and max); a run with no rows in its window is void.
+"""
+
+import json
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rules
+
+
+def load(p):
+    p = Path(p)
+    return json.loads(p.read_text()) if p.is_file() else {}
+
+
+def utc(stamp):
+    return (
+        datetime.fromisoformat(stamp.rstrip("Z"))
+        .replace(tzinfo=timezone.utc)
+        .timestamp()
+    )
+
+
+def socket_foreign(contend, start, end, same):
+    if not (start and end and Path(contend).is_file()):
+        return None, None
+    a, b = utc(start), utc(end)
+    with open(contend) as f:
+        rows = [r for r in map(json.loads, f) if "t" in r and a < r["t"] <= b + 30]
+    xs = [max(0.0, r["sock_out"] - (r["other"] if same else 0.0)) for r in rows]
+    return (round(sum(xs) / len(xs), 2), round(max(xs), 2)) if xs else (None, None)
+
+
+def main():
+    run, contend = Path(sys.argv[1]), sys.argv[2]
+    kv = dict(a.split("=", 1) for a in sys.argv[3:])
+    res, bst, cau = (
+        load(run / "result.json"),
+        load(run / "bst.json"),
+        load(run / "causality.json"),
+    )
+    exp = load(run / "sim" / "artifacts" / "profile_export_aiperf.json")
+    win = (bst.get("contention") or {}).get("window") or {}
+    mean, peak = socket_foreign(
+        contend, res.get("start"), res.get("end"), kv.get("other_same_socket") == "1"
+    )
+    try:
+        growth = int(kv["store_after"]) - int(kv["store_before"])
+    except (KeyError, ValueError):
+        growth = None
+    r = {
+        "tag": run.name,
+        "kind": kv.get("kind"),
+        "lane": kv.get("lane"),
+        "tree": kv.get("tree"),
+        "sha": kv.get("sha"),
+        "label": rules.label(kv.get("sha")),
+        "try": kv.get("try"),
+        "point": res.get("point"),
+        "host": res.get("host"),
+        "cpus": res.get("cpus"),
+        "client_wall_s": res.get("client_wall_s"),
+        "window_s": res.get("window_s"),
+        "warmup_s": res.get("warmup_s"),
+        "profiling_s": res.get("profiling_s"),
+        "start": res.get("start"),
+        "end": res.get("end"),
+        "rc": [res.get("client_rc"), res.get("deploy_rc")],
+        "errors": res.get("errors"),
+        "aborts": len(res.get("aborts") or []),
+        "causality_ok": bool(cau.get("ok")),
+        "aiperf_version": exp.get("aiperf_version"),
+        "requests": ((bst.get("hashes") or {}).get("records") or {}).get("n"),
+        "has_tokstore": kv.get("has_tokstore") == "1",
+        "store_growth": growth,
+        "socket_foreign_mean": mean,
+        "socket_foreign_max": peak,
+        "other_lane_mean": win.get("other_lane_mean"),
+        "foreign_mean": win.get("foreign_mean"),
+        "set_outside_cores": res.get("outside_cores"),
+        "lane_mhz": win.get("lane_mhz_mean"),
+        "run_delay_per_wall": win.get("run_delay_per_wall"),
+        "memory": bst.get("memory"),
+        "hashes": bst.get("hashes"),
+    }
+    r["verdict"] = rules.verdict(r)
+    (run / "post.json").write_text(json.dumps(r, indent=1))
+    v = r["verdict"]
+    state = "counted" if v["counted"] else ("void" if v["void"] else "not counted")
+    print(
+        f"{r['tag']}: {state}; client wall {r['client_wall_s']} s, window {r['window_s']} s, socket outside "
+        f"{mean}/{peak}, MHz {r['lane_mhz']}, run_delay {r['run_delay_per_wall']}, store +{growth}"
+        + (f"; void: {'; '.join(v['void_why'])}" if v["void"] else "")
+        + (f"; not counted: {'; '.join(v['bad'])}" if v["bad"] else "")
+        + (f"; provisional: {'; '.join(v['provisional'])}" if v["provisional"] else "")
+    )
+
+
+if __name__ == "__main__":
+    main()
