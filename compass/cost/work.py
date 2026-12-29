@@ -329,7 +329,8 @@ class Module:
     indexer's decode context-parallel width), `kpool_index` (heads, head
     dim, pool width, the top k its attention runs sparse past),
     `block_attention` (heads, head dim, window, 0 for the whole context, then
-    a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width),
+    a GQA draft's KV heads), `markov` (vocabulary shard, rank, block width,
+    then 1 where one launch runs it with the LM head),
     `qsa_attention` (heads, KV heads, head dim, the indexer's token budget,
     compression ratio, indexer heads and head dim), `hc_mix` (elements a
     token reads, elements a token writes, and the rows a request it runs on where
@@ -394,9 +395,10 @@ class Module:
     V4.1 one its query, else 0.
     `kernels` counts those launched in turn where no compiler fuses them, each a launch floor.
     `mono` names the kernel ATOM's Mono runs it in, after the most rows of a decode it
-    does so on, the narrowest first (`mono_plan`), None where none does, "" where they do
-    not import, `steps` the decodes' (requests, tokens a request), () for any whose
-    requests run alike, `ANY` for any; `parts` the modules a kernel runs;
+    does so on, or of a block drafter's pass, the narrowest first (`mono_plan`), None where
+    none does, "" where they do not import, `steps` the decodes' (requests, tokens a
+    request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
+    kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`.
@@ -1518,10 +1520,14 @@ def _markov(m: Module, tokens: int) -> Work:
     the block's positions: each request's Markov bias, the shard of a
     (vocabulary, rank) table times its previous token's row, added to the LM
     head's logits there and reduced to one (max, id) pair the TP group
-    gathers, in fp32."""
-    vocab, rank, width = m.dims
+    gathers, in fp32. A fourth dim: the LM head and every position run in one
+    launch, which reads the table once and keeps the logits, so the write that
+    the head's own product counts is taken back here."""
+    vocab, rank, width, *fused = m.dims
     rows, act = tokens // width, ELEMENT_BYTES[ACT]
     moved = (vocab * rank + rows * vocab + rows * rank) * act
+    if fused:
+        moved = (vocab * rank / width - rows * vocab + rows * rank) * act
     pick = rows * 2 * ELEMENT_BYTES["fp32"] * m.ranks
     position = Work({ACT: 2 * rows * vocab * rank}, moved) + allgather(m.ranks, pick)
     return sum([position] * width, Work())

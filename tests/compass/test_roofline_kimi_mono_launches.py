@@ -26,6 +26,7 @@ from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, _work
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.pricing.roofline.step_roofline import _step as _split
 
 #: The online fp8 quantization the MLA folds need, over the experts' own format.
 SKIP = "lm_head model.embed_tokens *conv1d* *.experts* *routed_expert_* *vision* *mm_*"
@@ -168,6 +169,12 @@ def _machine():
     return MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
 
 
+def _held(backend, step, tokens: int):
+    """The target's modules on `step`, by the kernel that runs them, and how often."""
+    split = _split(step, tokens)
+    return backend._kernels(backend.mono, backend.shapes, split)[0].items()
+
+
 def _step(*rows) -> BatchView:
     return BatchView(tuple(RequestShape(*r) for r in rows), produces_output=True)
 
@@ -193,7 +200,7 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
         price = sum(_module(w, _machine()) for w in alone)
         assert by_name[f"roofline.{kernel}"] == pytest.approx(price)
     held = collections.Counter()
-    for m, count in backend._kernels(step, 1)[0].items():
+    for m, count in _held(backend, step, 1):
         for part in m.parts or [m]:
             held[part] += count
     assert held == StepRooflineBackend(_machine(), runs).shapes
@@ -216,7 +223,7 @@ def test_a_kernel_reads_a_projection_without_what_pads_its_own_launch(walk, rows
     # The first layer, whose MLP is dense, runs no kernel.
     backend, held = StepRooflineBackend(_machine(), _walk(walk)), collections.Counter()
     step = _step(*[(1, 1024, True)] * rows)
-    for m, count in backend._kernels(step, rows)[0].items():
+    for m, count in _held(backend, step, rows):
         for part in m.parts or [m]:
             if part.dims and part.dims[0] in (6400, 6288, 6284, 2176, 2112):
                 held[part.dims[0]] += count
