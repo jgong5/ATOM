@@ -272,7 +272,8 @@ Above TP 1, where ATOM shards a large forward's tokens over the ranks
 (#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
 program a layer (`atom/models/qwen38/mono/`), the drafter's too, and so the
 roofline prices them (`mono_plan.mono_layers`). DeepSeek-V4.1 Mono runs a served
-decode's in the kernels `mono_plan.v41_kernels` names.
+decode's in the kernels `mono_plan.v41_kernels` names, and MiniMax-M3
+Mono in those `mono_plan.m3_kernels` names.
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
