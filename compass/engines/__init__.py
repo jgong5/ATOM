@@ -3,14 +3,20 @@
 # Copyright (c) 2026 ATOM Project Contributors
 """Each engine's adapter: `compass.engines.<engine>`, whose `ADAPTER` is an
 `EngineAdapter`; the start of an LP's runtime, which every adapter calls; and
-the walk the vLLM and SGLang walkers share."""
+the walk and the check of the environment that vLLM's and SGLang's share."""
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import importlib
+import inspect
+import os
+import re
+import textwrap
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -74,6 +80,60 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     return rt
 
 
+#: What starts the names of the HIP and HSA variables a start is checked for; an
+#: alternative with a lookahead is a whole name.
+FAMILIES = (
+    "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
+    "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)|OPENCL_USE_NC_MEMORY(?=_POLICY$)"
+    "|LOADER_ENABLE(?=_TRAMPOLINE$)|LOADER_OPTIONS(?=_APPEND$)"
+)
+#: What both engines' own starts set of them.
+HELD = {"GPU_PINNED_MIN_XFER_SIZE": "4194304"}
+#: Those that move no kernel and no memory, by why; a `*` ends the name of a whole family.
+IDLE_ENV = """
+    # The chips AITER builds for, and the cards a process takes.
+    GPU_ARCH* HIP_VISIBLE_DEVICES AMD_VISIBLE_DEVICES GPU_DEVICE_ORDINAL
+    # Where ROCm is installed.
+    HIP_PATH
+    # Logs and dumps.
+    AMD_LOG_* GPU_DUMP_* GPU_PRINT_CHILD_KERNEL DEBUG_HIP_GRAPH_DOT_PRINT HSA_COREDUMP_*
+    HSA_DISABLE_COREDUMP_ON_EXCEPTION HSA_ENABLE_VM_FAULT_MESSAGE HSA_IMAGE_PRINT_SRD
+    HSA_ENABLE_QUEUE_FAULT_MESSAGE HSA_TOOLS_REPORT_*
+"""
+
+
+def environment(
+    image: Mapping, idle=IDLE_ENV, families=FAMILIES, registry=()
+) -> dict[str, str | None]:
+    """The variables that may move a step's kernels, or the memory held before the
+    pool is sized, off what an engine's ROCm `image` sets -> the value to start with,
+    None for unset; `idle` lists those that move neither, `registry` holds SGLang's."""
+    moved = {}
+    idle = re.sub("#.*", "", idle).split()
+    for name in sorted(image.keys() | os.environ):
+        if name in registry:
+            field = registry[name]
+            off = field.get() != (name in image or field._resolve_default())
+        elif name in image:
+            off = os.environ.get(name) != image[name]
+        else:
+            family = re.match(f"({families})_", name)
+            off = family and os.environ[name] != HELD.get(name)
+        if off and not any(fnmatchcase(name, pattern) for pattern in idle):
+            moved[name] = (HELD | image).get(name)
+    return moved
+
+
+def refuse_environment(engine: str, moved: Mapping[str, str | None]) -> None:
+    """Raise if any variable is `moved`, with what to start `engine` with."""
+    if moved:
+        start = (f"{n} unset" if v is None else f"{n}={v}" for n, v in moved.items())
+        raise ValueError(
+            f"{', '.join(moved)}: not as {engine}'s ROCm image has it, and a run's "
+            f"kernels and memory are the image's: start {engine} with {', '.join(start)}"
+        )
+
+
 #: Weight and KV formats a module is priced at, by the torch dtype's name.
 FORMATS = {
     "torch.bfloat16": "bf16",
@@ -89,6 +149,15 @@ QK_NORMS = {
     "vllm.model_executor.models.llama4.Llama4Attention": 2,
     "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": 2,
 }
+#: Each attention that multiplies its output by the sigmoid of a linear's, both as wide.
+GATES = {
+    "sglang.srt.models.minicpm.MiniCPMAttention": "o_gate",
+    "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+    "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+}
+
+#: The update of an SGLang stage that adds the residual after the norm.
+POST_NORM_ADD = "sglang.srt.layers.layer_boundary.residual.post_norm.PostNormAdd"
 
 
 @dataclass(frozen=True)
@@ -106,19 +175,23 @@ class LayerTypes:
     acts: tuple[str, ...]
     silent: tuple[str, ...]
     row_ranks: Callable[[object], int]
+    refused: tuple[str, ...] = ()  # containers whose work no kind prices
+    fuses: bool = False  # a compiled step fuses `_arithmetic` into its norms
 
 
 def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
     """The modules of `tree`, a model built on the meta device, that the step
     roofline prices, in visiting order.
 
-    It matches `types` by the qualified names of the classes and their bases,
-    a model's own only in `QK_NORMS`, so it imports no engine module: a dense decoder's
-    embedding, linears, norms, rotary embedding, attention, gated activation
-    and LM head. ``attention(layer)`` reads an attention layer's head counts
-    and head size, its KV cache's torch dtype and, where it is not `attention`,
-    its `Module` kind, or None where it runs what no kind prices. A container
-    descends; a leaf of a class it does not match is one ``unclassified``
+    It matches `types` by the qualified names of the classes and their bases, and a
+    model's own attention or decoder layer only where its `forward` changes what its
+    layers launch (`QK_NORMS`, `GATES`, an engine's own lists), importing no engine:
+    a dense decoder's embedding, linears, norms, rotary embedding, attention, gated
+    activation, LM head and its layers' own `_arithmetic`. ``attention(layer)`` reads
+    an attention layer's head counts and head size, its KV cache's torch dtype and,
+    where it is not `attention`, its `Module` kind, or None where it runs what no kind
+    prices. A container descends; a leaf of a class it does not match, or a container that holds beside a
+    linear a parameter of its own or a list of attentions, is one ``unclassified``
     `Module` a class name, which the runner refuses the run by."""
     # Imported here: it loads numpy, which `compass.engines.atom.kv` must not.
     from compass.cost.work import LAYER, UNCLASSIFIED, Module
@@ -128,20 +201,48 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
 
     def visit(module, name, parent):
         m = _classify(module, name, parent, types, attention)
+        if m is DESCEND:
+            for child, sub in module.named_children():
+                visit(sub, f"{name}.{child}" if name else child, module)
+            m = _arithmetic(module, name, types)
         if isinstance(m, (Module, list)):
             layer = LAYER.search(name)
             layer = int(layer.group(1)) if layer else -1
             launches = m if isinstance(m, list) else [m]
             found.extend(dataclasses.replace(n, layer=layer) for n in launches)
-        elif m is DESCEND:
-            for child, sub in module.named_children():
-                visit(sub, f"{name}.{child}" if name else child, module)
-        elif m is None and (cls := type(module).__name__) not in seen:
+        elif m is not NOTHING and (cls := type(module).__name__) not in seen:
             seen.add(cls)
-            found.append(Module(f"{cls} at {name or 'the root'}", UNCLASSIFIED))
+            why = m or ""
+            found.append(Module(f"{cls} at {name or 'the root'}{why}", UNCLASSIFIED))
 
     visit(tree, "", None)
     return found
+
+
+def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
+    """The `launch`es of the additions and scalings a decoder layer runs over its hidden
+    states outside its modules: those its own `forward` writes outside an `if`, and SGLang's
+    stages declare. A norm that takes the residual adds it in its own kernel."""
+    from compass.cost.work import Module
+
+    grandchildren = (a for c in layer.children() for a in c.children())
+    if not any(_is(a, types.attention) for a in grandchildren):
+        return []
+    forward = ast.parse(textwrap.dedent(inspect.getsource(type(layer).forward)))
+    always = [s for s in forward.body[0].body if not isinstance(s, ast.If)]
+    ops = [type(getattr(n, "op", None)) for s in always for n in ast.walk(s)]
+    stages = (getattr(s, "declaration", None) for s in vars(layer).values())
+    updates = [_is(getattr(s, "update", None), POST_NORM_ADD) for s in stages]
+    adds, scales = ops.count(ast.Add) + sum(updates), ops.count(ast.Mult)
+    # The whole model's at any TP, as the hidden states are.
+    wide = next(
+        (c.weight.shape[0] for c in layer.children() if _is(c, *types.norms)), 0
+    )
+    add = Module(f"{name}.add", "launch", (2 * wide, wide), eager=types.fuses)
+    # Inductor fuses a scaling into the addition it feeds.
+    fused = types.fuses or adds > 0
+    scale = Module(f"{name}.scale", "launch", (wide, wide), eager=fused)
+    return [scale] * scales + [add] * adds
 
 
 def _is(module, *names: str) -> bool:
@@ -156,7 +257,8 @@ def _fmt(dtype) -> str | None:
 
 
 def _classify(module, name, parent, types: LayerTypes, attention: Callable):
-    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified."""
+    """`module`'s `Module` or `Module`s, `NOTHING`, `DESCEND`, or None if unclassified,
+    or why it is, as its `Module`'s name ends."""
     from compass.cost.work import Module
 
     weight = getattr(module, "weight", None)
@@ -193,6 +295,10 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)
         full = heads and heads * head
+        # One as wide as the TP group's projection runs over it, all-gathered first.
+        ranks = getattr(parent, "tp_size", 1)
+        if full and ranks > 1 and width == full * ranks:
+            return Module(name, "norm", (width,), ranks=ranks, gathers=True)
         return Module(name, "norm", (full,)) if full and width in (head, full) else None
     for cls, kernels in types.rotary.items():
         if _is(module, cls):
@@ -200,16 +306,33 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     if _is(module, types.attention):
         dims, dtype, *kind = attention(module) or ((), None)
         kv = _fmt(dtype)
-        return Module(name, *kind or ["attention"], dims, kv) if kv else None
+        found = [Module(name, *kind or ["attention"], dims, kv)]
+        gate = next((g for c, g in GATES.items() if _is(parent, c)), "")
+        if kv and getattr(parent, gate, None) is not None:
+            at, wide = name.rpartition(".")[0], dims[0] * dims[2]
+            found.append(Module(f"{at}.sigmoid", "launch", (wide, wide), eager=True))
+            found.append(Module(f"{at}.gated", "launch", (2 * wide, wide)))
+        return found if kv else None
     if _is(module, *types.acts):
         down = (
             [c for c in parent.children() if _is(c, types.row)]
             if parent is not None
             else []
         )
-        return (
-            Module(name, "act", (down[0].weight.shape[1],)) if len(down) == 1 else None
-        )
+        # A packed linear holds no `weight`.
+        weight = getattr(down[0], "weight", None) if len(down) == 1 else None
+        return None if weight is None else Module(name, "act", (weight.shape[1],))
     if _is(module, *types.silent):
         return NOTHING
+    # A weight beside its own linears is a product no branch reads; one a wrapper or an
+    # embedding holds can be one no text forward reads.
+    linear = any(_is(c, types.linear) for c in module.children())
+    if linear and next(module.parameters(recurse=False), None) is not None:
+        return None
+    # An attention for each time a forward runs the layer (HRM's): its linears run as often.
+    lists = ([_is(a, types.attention) for a in c.children()] for c in module.children())
+    if linear and (runs := max(map(sum, lists))) > 1:
+        return f", which a forward runs {runs} times"
+    if _is(module, *types.refused):
+        return None
     return DESCEND if next(module.children(), None) is not None else None

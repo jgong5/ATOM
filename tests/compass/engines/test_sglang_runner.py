@@ -38,6 +38,7 @@ from torch import nn
 
 from compass.core import hooks, runfile
 from compass.core import runtime as clock
+from compass.core.clock.authority import ClockAbort
 from compass.cost.artifacts import Kind, keyed_platform, machine_platform
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec.machine import MachineSpec
@@ -61,6 +62,11 @@ REGISTERED = [
     ("sglang.srt.utils.device.get_device_capability", "replace"),
     (
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
+        "around",
+    ),
+    (
+        "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
+        + ".CompressedTensorsConfig._check_scheme_supported",
         "around",
     ),
     ("sglang.srt.arg_groups.pipeline.run_resolution_pipeline", "around"),
@@ -487,17 +493,19 @@ def test_the_mi455_b0_readings_are_at_that_machines_platform_alone():
     assert capacity == {"mi455-b0": member["capacity_bytes"]}
 
 
-def test_a_server_on_mi455_b0_serves_a_request_from_its_assumed_readings(tmp_path):
+def test_a_server_on_mi455_b0_starts_from_its_assumed_readings(tmp_path):
     pytest.importorskip("sglang")
     held = json.loads(TP1.with_name("tp1_mi455-b0.json").read_text())
     stated = {"on_refusal": "abort", "memory_readings": [held]}
     _run_file(tmp_path, "mi455-b0", **stated)
     body = {"model": os.environ["COMPASS_TEST_QWEN3_8B"], "prompt": "Hello"}
     body |= {"max_tokens": 2, "ignore_eos": True, "stream": True}
-    [(reason, _)] = answers("sglang", tmp_path, [(0, "/v1/completions", body)], [])
+    flags = ["--attention-backend", "triton"]
+    # Triton multiplies in fp32 there, at a rate no machine file can state.
+    with pytest.raises(ClockAbort, match="device.compute.fp32_flops"):
+        answers("sglang", tmp_path, [(0, "/v1/completions", body)], flags)
     log = (tmp_path / "log").read_text()
-    assert reason == "length"
-    assert "max_total_num_tokens=2400094," in log
+    assert "max_total_num_tokens=2843526," in log
     assert re.search(r"load residue +95\.3 +declared", log)
     note = r"\* load residue: [^*]*; a measuring start of this engine on this platform "
     assert re.search(note + "replaces it", " ".join(log.split()))
@@ -514,6 +522,7 @@ from sglang.srt.plugins import load_plugins
 load_plugins()
 from sglang.srt.configs.model_config import ModelConfig
 from sglang.srt.layers.linear import ReplicatedLinear
+from sglang.srt.layers.quantization import fp8_utils
 from sglang.srt.server_args import prepare_server_args
 from compass.engines.sglang import runner
 def build(config, load, quant):
@@ -524,15 +533,18 @@ for flags in sys.argv[2:]:
     try:
         args.resolve_once()
         config = ModelConfig.from_server_args(args)
+        gemm = fp8_utils.Fp8GemmRunnerBackend(args.fp8_gemm_runner_backend)
+        fp8_utils.FP8_GEMM_RUNNER_BACKEND = gemm
         runner.Runner.load_model(mock.Mock(model_config=config))
-    except (NotImplementedError, ValueError) as e:
+    except (RuntimeError, ValueError) as e:
         print("start", e)
 """
 ON_ROCM = " quantization is currently not supported in ROCm."
+NO_W8A8 = "Current platform does not support w8a8"
 
 
 @pytest.mark.parametrize(
-    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4"),
+    ("machine", "modelopt_fp8", "mxfp4", "quark_mxfp4", "compressed_mxfp8", "aiter"),
     [
         (
             "mi355x-node1",
@@ -540,26 +552,54 @@ ON_ROCM = " quantization is currently not supported in ROCm."
             "Cannot find the config file for modelopt_fp8",
             "UnquantizedLinearMethod",
             "QuarkLinearMethod",
+            NO_W8A8,
+            "Fp8LinearMethod",
         ),
         (
             "mi308x-node1",
             "modelopt_fp8" + ON_ROCM,
             "Unknown quantization method: mxfp4.",
             "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            NO_W8A8,
+            "Fp8LinearMethod",
+        ),
+        (
+            "mi455-b0",
+            "modelopt_fp8" + ON_ROCM,
+            "Unknown quantization method: mxfp4.",
+            "Online MXFP4 quantization requires an AMD ROCm device with FP4 hardware",
+            "CompressedTensorsLinearMethod",
+            "AITER backend requested via --fp8-gemm-backend=aiter, but AITER is not",
         ),
     ],
 )
 def test_a_quantization_starts_or_is_refused_by_name(
-    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4
+    tmp_path, machine, modelopt_fp8, mxfp4, quark_mxfp4, compressed_mxfp8, aiter
 ):
     pytest.importorskip("sglang")
     config = json.loads(
         Path(os.environ["COMPASS_TEST_QWEN3_8B"], "config.json").read_text()
     )
-    for method in ("fp8", "mxfp8"):
-        quant = {"quant_method": method, "activation_scheme": "dynamic"}
-        (tmp_path / method).mkdir()
-        (tmp_path / method / "config.json").write_text(
+    quants = {
+        method: {"quant_method": method, "activation_scheme": "dynamic"}
+        for method in ("fp8", "mxfp8")
+    }
+    quants["blocks"] = quants["fp8"] | {"weight_block_size": [128, 128]}
+    fp8 = {"num_bits": 8, "type": "float", "symmetric": True}
+    for scheme, weights, inputs in (
+        ("float", {"strategy": "tensor"}, {"strategy": "token"}),
+        ("mxfp8", *({"strategy": "group", "group_size": 32},) * 2),
+    ):
+        group = {"targets": ["Linear"], "weights": fp8 | weights}
+        group["input_activations"] = fp8 | inputs | {"dynamic": True}
+        quants[f"compressed_{scheme}"] = {
+            "quant_method": "compressed-tensors",
+            "format": f"{scheme}-quantized",
+            "config_groups": {"group_0": group},
+        }
+    for name, quant in quants.items():
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "config.json").write_text(
             json.dumps(config | {"quantization_config": quant})
         )
     starts = {
@@ -570,6 +610,9 @@ def test_a_quantization_starts_or_is_refused_by_name(
         "--quantization mxfp8": "--quantization mxfp8: SGLang converts the weights to fp8",
         f"--model-path {tmp_path}/fp8": "Fp8LinearMethod",
         f"--model-path {tmp_path}/mxfp8": "Fp8LinearMethod",
+        f"--model-path {tmp_path}/compressed_float": "CompressedTensorsLinearMethod",
+        f"--model-path {tmp_path}/compressed_mxfp8": compressed_mxfp8,
+        f"--model-path {tmp_path}/blocks --fp8-gemm-backend aiter": aiter,
         "--quantization mxfp4": mxfp4,
         "--quantization quark_mxfp4": quark_mxfp4,
     }
@@ -804,6 +847,7 @@ def _initialize(
     backends=("triton", "triton"),
     deterministic=False,
     lean=None,
+    gemm="auto",
     machine=MACHINE,
     side="null",
 ):
@@ -812,7 +856,7 @@ def _initialize(
     on the P/D `side`."""
     flags = NS(
         deterministic=NS(enable_deterministic_inference=deterministic),
-        kernel=NS(enable_lean_attention=lean),
+        kernel=NS(enable_lean_attention=lean, fp8_gemm_runner_backend=gemm),
         graph=NS(
             cuda_graph_config=NS(decode=NS(backend="full")),
             disable_cuda_graph_padding=False,
@@ -879,6 +923,14 @@ def test_the_runner_reads_enable_lean_attention(runner, monkeypatch):
         assert [m.lean for m in built.call_args.args[1].modules] == [lean]
 
 
+def test_the_runner_reads_the_fp8_gemm_backend(runner, monkeypatch):
+    walked = mock.Mock(return_value=[])
+    monkeypatch.setattr(runner.walk, "walk", walked)
+    monkeypatch.setattr(runner, "build_backend", mock.Mock())
+    _initialize(runner, monkeypatch, gemm="triton")
+    assert walked.call_args.args[-1] == "triton"
+
+
 def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compiles(
     runner, monkeypatch
 ):
@@ -887,7 +939,7 @@ def test_a_longrope_is_priced_at_its_compiled_kernels_in_a_decode_sglang_compile
     rope.rotary_dim = 128
 
     def build(run, d):
-        kernels = d.modules[0].kernels if d.eager else 1
+        kernels = 1 if d.fuses else d.modules[0].kernels
         return NS(price=lambda view: NS(seconds=kernels))
 
     monkeypatch.setattr(runner, "build_backend", build)
@@ -1024,6 +1076,9 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
     )
     monkeypatch.setattr(runner, "_initialize_model", build)
     monkeypatch.setattr(runner, "reserve_rope_cache_for_long_sequences", reserve)
+    monkeypatch.setattr(runner, "get_model", lambda: NS(kv_cache_dtype="fp8_e4m3"))
+    scales = mock.Mock()
+    monkeypatch.setattr(runner, "load_kv_cache_scales", scales)
     for name in ("_get_quantization_config", "resolve_sliding_window_size"):
         monkeypatch.setattr(runner, name, lambda *_: None)
     r = runner.Runner()
@@ -1032,6 +1087,10 @@ def test_the_meta_build_keeps_the_rotary_table_an_amd_gpu_rank_holds(
     table = r.model.table
     assert (table.dtype, len(table), table.device.type) == (torch.float32, 10, "meta")
     assert fp32 == [False]
+    # `--quantization-param-path`'s.
+    scales.assert_called_once_with(
+        model=r.model, kv_cache_dtype="fp8_e4m3", device="meta"
+    )
 
 
 @pytest.mark.parametrize("tp", [1, 2])
@@ -1225,6 +1284,129 @@ def test_an_overlapped_step_ends_its_price_after_its_launch_or_the_last_end(
     worker.model_runner.rt = None  # past TP rank 0: SGLang's own event stays
     _launch(worker).synchronize()
     assert rt.now == 6.0
+
+
+#: Host seconds per step, token and row of a pass's segments, by its kind.
+HOST = {
+    "graph_decode": {
+        "E": [0.25, 0, 0],
+        "W_launch": [0.125, 0, 0],
+        "W_post": [0, 0, 1 / 32],
+    },
+    "prefill": {
+        "E": [0.125, 0, 0.0625],
+        "W_launch": [0, 1 / 256, 0],
+        "W_post": [0.125, 0, 0],
+    },
+    "idle": {"E": [1 / 32, 0, 0]},
+}
+
+
+def _priced_by_laws(runner, now, overlap, *device_s):
+    """A worker on an LP at `now` that prices its host's time by `HOST` and its
+    device's by `device_s`, a step each."""
+    worker = runner.Worker(enable_overlap=overlap, tokenizer=None)
+    seconds = iter(device_s)
+    told = NS(source="step_linear-extrapolated", extrapolated=True)
+    terms = [NS(provenance=told)]
+    backend = NS(price=lambda view: NS(seconds=next(seconds), terms=terms))
+    worker.model_runner = NS(
+        rt=_lp(now), backend=backend, graphs=[4], compiled={}, pads=True
+    )
+    worker.host = HOST
+    return worker
+
+
+def _decode(rows):
+    batch = NS(forward_mode=NS(is_decode=lambda: True), return_logprob=False)
+    batch.seq_lens_cpu, batch.reqs = [5] * rows, [_req() for _ in range(rows)]
+    return batch
+
+
+def _passes(worker, batches):
+    """The clock after each pass of SGLang's loop on `batches`, None one that launches
+    nothing: the overlap loop reads the step before once it launched, the other its
+    own."""
+    last, clocks = None, []
+    for batch in batches:
+        ran = worker.forward_batch_generation(batch) if batch else None
+        if worker.enable_overlap:
+            if last:
+                last.end.synchronize()
+            last = ran
+        clocks.append(worker.model_runner.rt.now)
+    return clocks
+
+
+def test_the_overlap_schedule_charges_a_pass_up_to_the_read_of_the_step_before(runner):
+    worker = _priced_by_laws(runner, 0.0, True, 1.0, 0.5, 0.0625, 1.0, 0.0625, 0.0625)
+    decode = _decode(2)  # its W_post 0.0625
+    batches = [decode, decode, None, decode, None, decode, None, decode, decode]
+    assert _passes(worker, batches) == [
+        0.375,  # launched at 0.25, to end at 1.25
+        1.3125,  # queued behind the first, which it waits for, to end at 1.75
+        1.8125,  # read at its end, past the idle pass's own time
+        2.1875,  # launched at 2.0625, on an idle device, whose 0.0625 end first
+        2.28125,  # so read as its launch returned, and the idle pass's time after
+        2.65625,
+        3.59375,
+        3.96875,
+        4.40625,  # that step ended: read as this launch returned, no idle pass
+    ]
+
+
+def test_the_normal_schedule_charges_a_pass_up_to_the_read_of_its_own_step(
+    runner, caplog
+):
+    caplog.set_level("INFO", "compass")
+    worker = _priced_by_laws(runner, 0.0, False, 1.0, 0.0625)
+    # Launched at 0.25 and at 1.5625, whose 0.0625 on the device its launch outlasts.
+    assert _passes(worker, [_decode(2), _decode(2)]) == [1.3125, 1.75]
+    assert (
+        caplog.messages == ["compass step extrapolated: step_linear-extrapolated"] * 2
+    )
+
+
+@pytest.mark.parametrize("overlap", [True, False])
+def test_a_decode_in_a_prompts_batch_is_a_request_of_one_token(runner, overlap):
+    worker = _priced_by_laws(runner, 1.0, overlap, 0.5)
+    prompt, decode = _req(), _req()
+    batch = NS(
+        forward_mode=NS(is_decode=lambda: False),
+        reqs=[prompt, decode],
+        decoding_reqs=[decode],
+        prefix_lens=[0, 5],
+        extend_lens=[31, 1],
+        extend_logprob_start_lens=[31, 1],
+        return_logprob=False,
+    )
+    end = worker.forward_batch_generation(batch).end
+    launched = 1.0 + 0.125 + 2 * 0.0625
+    if overlap:
+        assert worker.model_runner.rt.now == launched + 32 / 256
+    end.synchronize()
+    assert worker.model_runner.rt.now == launched + 0.5 + 0.125
+
+
+def test_a_kind_of_step_the_host_law_leaves_out_is_refused(runner):
+    worker = _priced_by_laws(runner, 0.0, True, 1.0)
+    with pytest.raises(ValueError, match="host laws price no eager_decode step"):
+        worker.forward_batch_generation(_decode(5))
+
+
+def test_a_pass_that_holds_a_prefill_takes_an_idle_ones_time(runner, monkeypatch):
+    waits = []
+    monkeypatch.setattr(clock, "idle", lambda deadline: waits.append(deadline()))
+    worker = _priced_by_laws(runner, 1.0, True)
+    held = NS(prefill_delayer=NS(_curr_state="delaying"), tp_worker=worker)
+    plugin._on_idle(lambda self: None, held)
+    assert (worker.model_runner.rt.now, waits) == (1.03125, [])
+    worker.host = None  # a run by the step roofline
+    plugin._on_idle(lambda self: None, held)
+    # And one with nothing to run waits, at no charge.
+    worker.host, held.prefill_delayer = HOST, None
+    plugin._on_idle(lambda self: None, held)
+    assert (worker.model_runner.rt.now, waits) == (1.03125, [math.inf])
 
 
 @pytest.mark.parametrize("top", [0, 5])

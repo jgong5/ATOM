@@ -22,7 +22,9 @@
 #   the processes      COMPASS_GATE_JOBS, the most pytest processes the
 #                      selection runs in, in the CPU container (default as many
 #                      as gate_cpu.sh runs its suites but tests/compile_only in),
-#                      one per unit of gate_units.py when there are fewer
+#                      one per unit of gate_units.py when there are fewer; its
+#                      tests/compile_only files run after the rest, in 8 or in
+#                      COMPASS_GATE_JOBS if lower
 #
 # A changed atom/mesh/tests/<name>.rs runs as `cargo test --test <name>`, any
 # other path under atom/mesh as `cargo test --tests`, offline, in either
@@ -31,10 +33,11 @@
 # atomesh's crates, is 96 with nothing run. The ext-proc code and tests, behind a
 # feature cargo leaves off, exit 98 by name after everything else ran.
 #
-# A selected file under tests/compile_only/ runs in the CPU container, in a
-# process of its own under _lib.sh's COMPASS_COMPILE_ENV; one under tests/gpu/
-# runs in the GPU container. Either in the other container exits 98. The GPU
-# container leaves out the multi_gpu(n) tests, as gate_gpu.sh does.
+# The selected files under tests/compile_only/ run in the CPU container, apart,
+# under _lib.sh's COMPASS_COMPILE_ENV, their cases dealt to processes by
+# gate_share.py; one under tests/gpu/ runs in the GPU container. Either in the
+# other container exits 98. The GPU container leaves out the multi_gpu(n) tests,
+# as gate_gpu.sh does.
 #
 # In the CPU container a selected file runs unless it is under tests/plugin/, in
 # cpu_gate_exclude.txt, or has a test that skipped for want of a driver or of
@@ -94,6 +97,7 @@ done
 ARGS=("$@")
 JOBS=${COMPASS_GATE_JOBS:-$((DEFAULT_SHARDS + DEFAULT_REST_SHARDS))}
 [[ $JOBS =~ ^[1-9][0-9]*$ ]] || finish 95 "COMPASS_GATE_JOBS=$JOBS is not a count of 1 or more; nothing was run"
+COMPILE_JOBS=$((JOBS < 8 ? JOBS : 8))
 
 ROOT=$(compass_tree_root) || finish $? "the tree to measure could not be resolved; nothing was run"
 cd "$ROOT" || finish 90 "cannot cd into the tree; nothing was run"
@@ -226,7 +230,8 @@ if [ "${#RUN[@]}" -gt 0 ]; then
     # runs a file cpu_gate_alone.txt lists.
     # RC keeps the first failing status; 5, no test collected, is not one.
     # run_tests --compile FILE...: one process that collects FILE... alone under
-    # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only.
+    # COMPASS_COMPILE_ENV, as gate_cpu.sh runs tests/compile_only, and runs the
+    # SHARE of their cases gate_share.py keeps.
     run_tests() {
         [ -z "$STOP" ] || return
         local rc desel xml a own= scope=(tests/ "${IGN[@]}") envs=()
@@ -235,8 +240,8 @@ if [ "${#RUN[@]}" -gt 0 ]; then
             scope=("$@")
         elif [ "$1" = --compile ]; then
             shift
-            scope=("$@")
-            envs=("${COMPASS_COMPILE_ENV[@]}")
+            scope=(-p scripts.compass.gate_share "$@")
+            envs=("${COMPASS_COMPILE_ENV[@]}" COMPASS_GATE_SHARE="$SHARE" COMPASS_GATE_CASES="$LOGS/cases" PYTHONHASHSEED=0)
         else
             mapfile -t desel < <(printf '%s\n' "${ALL[@]}" | grep -vxF -f <(printf '%s\n' "${@%%::*}"))
             scope+=("${desel[@]/#/--deselect=}" "${OTHERS[@]}")
@@ -259,6 +264,41 @@ if [ "${#RUN[@]}" -gt 0 ]; then
         elif [ "$RC" -eq 0 ]; then
             RC=$rc
         fi
+    }
+    # run_jobs N DEAL WHAT: N processes at once, process k as run_tests UNITS...
+    # with what `DEAL k` sets; WHAT starts the header of its output.
+    run_jobs() {
+        local n=$1 out=$LOGS/$2 k c pids=()
+        for ((k = n; k > 0; k--)); do
+            "$2" "$k"
+            if [ "$k" -eq 1 ]; then
+                run_tests "${UNITS[@]}"
+            else
+                # Its trap keeps this shell until its pytest has ended.
+                (trap STOP=1 TERM; LOG=$out$k.log; run_tests "${UNITS[@]}"; exit "$RC") >"$out$k" 2>&1 &
+                pids[k]=$!
+            fi
+        done
+        for ((k = 2; k <= n; k++)); do
+            [ -n "$STOP" ] || wait "${pids[k]}"
+            c=$?
+            # A signal cuts either wait short, so wait again until none does.
+            [ -z "$STOP" ] || until wait; do :; done
+            [ "$RC" -ne 0 ] || RC=$c
+            printf '\n== %sprocess %s of %s\n' "$3" "$k" "$n"
+            cat "$out$k"
+            cat "$out$k.log" >>"$LOG"
+        done
+    }
+    deal_main() {
+        mapfile -t UNITS < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$(($1 - 1)) //p")
+        mapfile -t OTHERS < <(printf '%s\n' "${PACK[@]}" | grep -v "^$(($1 - 1)) " | sed -n 's/^[0-9]* \(.*::.*\)/--deselect=\1/p')
+        compass_own "$([ "$1" -eq 1 ] || printf .shard%s "$1")" "$LOGS/t$1"
+    }
+    deal_compile() {
+        UNITS=(--compile "${COMPILE_RUN[@]}")
+        SHARE=$1/$COMPILE_JOBS
+        compass_own ".compile$1" "$LOGS/tc$1"
     }
     # The report path pytest would take from PYTEST_ADDOPTS and the caller's
     # arguments, expanded as pytest expands it, goes last in ARGS, where it wins.
@@ -293,8 +333,8 @@ print(os.path.expanduser(os.path.expandvars(path)))
     # gate_cpu.sh deals its own (_lib.sh, compass_pack). Process 1 prints as it
     # runs, the others' output follows. A caller's --junitxml or --basetemp path
     # is process 1's; process k writes <path>.shard<k>, the k-th file run alone,
-    # the smoke included, <path>.alone<k>, and the tests/compile_only process
-    # <path>.compile. More than one of the JOBS processes can run cargo in
+    # the smoke included, <path>.alone<k>, and tests/compile_only process k
+    # <path>.compile<k>. More than one of the JOBS processes can run cargo in
     # atom/mesh (_lib.sh, compass_cargo_serial).
     if [ "${#MAIN[@]}" -gt 0 ]; then
         PACKED=$(compass_pack "$ROOT/scripts/compass/cpu_gate_durations.txt" "$JOBS" "${MAIN[@]}") ||
@@ -304,35 +344,12 @@ print(os.path.expanduser(os.path.expandvars(path)))
         JOBS=$(cut -d' ' -f1 <<<"$PACKED" | sort -u | wc -l)
         [ "$JOBS" -eq 1 ] || [ ! -r "$ROOT/atom/mesh/Cargo.toml" ] ||
             compass_cargo_serial "$LOGS" "$ROOT/atom/mesh" || finish $? "$WHY; the files outside cpu_gate_alone.txt were not run"
-        PIDS=()
-        for ((j = JOBS - 1; j >= 0; j--)); do
-            mapfile -t DEALT < <(printf '%s\n' "${PACK[@]}" | sed -n "s/^$j //p")
-            mapfile -t OTHERS < <(printf '%s\n' "${PACK[@]}" | grep -v "^$j " | sed -n 's/^[0-9]* \(.*::.*\)/--deselect=\1/p')
-            compass_own "$([ "$j" -eq 0 ] || printf .shard%s $((j + 1)))" "$LOGS/t$j"
-            if [ "$j" -eq 0 ]; then
-                run_tests "${DEALT[@]}"
-            else
-                # Its trap keeps this shell until its pytest has ended.
-                (trap STOP=1 TERM; LOG=$LOGS/$j; run_tests "${DEALT[@]}"; exit "$RC") >"$LOGS/out$j" 2>&1 &
-                PIDS[j]=$!
-            fi
-        done
-        for ((j = 1; j < JOBS; j++)); do
-            [ -n "$STOP" ] || wait "${PIDS[j]}"
-            c=$?
-            # A signal cuts either wait short, so wait again until none does.
-            [ -z "$STOP" ] || until wait; do :; done
-            [ "$RC" -ne 0 ] || RC=$c
-            printf '\n== process %s of %s\n' $((j + 1)) "$JOBS"
-            cat "$LOGS/out$j"
-            cat "$LOGS/$j" >>"$LOG"
-        done
+        run_jobs "$JOBS" deal_main ""
     fi
-    # A selected file under tests/compile_only runs after them, in a process of
-    # its own (run_tests --compile).
-    if [ "${#COMPILE_RUN[@]}" -gt 0 ]; then
-        compass_own ".compile" "$LOGS/tc"
-        run_tests --compile "${COMPILE_RUN[@]}"
+    if [ "${#COMPILE_RUN[@]}" -gt 0 ] && [ -z "$STOP" ]; then
+        run_jobs "$COMPILE_JOBS" deal_compile "$COMPASS_COMPILE_SUITE, "
+        [ "$RC" -ne 0 ] || [ "$(sort -u "$LOGS/cases" | wc -l)" -eq 1 ] ||
+            finish 94 "the $COMPASS_COMPILE_SUITE processes did not collect the same cases in one order, so some may not have run"
     fi
     if [ -n "$ALONE" ]; then
         compass_own .alone1 "$LOGS/ta1"

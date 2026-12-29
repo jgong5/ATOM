@@ -53,10 +53,10 @@ returns are detokenized on the event loop itself, each charged the term's
 `decode_stream` ([Output detokenization](#output-detokenization)). An engine core
 with prefix caching on hashes each prompt's blocks on its input thread, one prompt
 after another and beside its steps, and finds a request once that has taken the
-term's `block_hash` price, which holds for the block size of the entry's `key`; the
-hash's wait for the interpreter lock (GIL) the steps hold is not modelled, nor its delay
-of an abort vLLM hands a running step through `aborts_queue`. An empty input queue is an
-engine LP's idle point.
+term's `block_hash` price, which holds for the block size of the entry's `key`; an abort
+or a refusal behind that prompt waits for it too. The hash's wait for the interpreter
+lock (GIL) the steps hold is not modelled. An empty input queue is an engine LP's idle
+point.
 
 A TP worker's process holds no runtime. Every rank's worker
 (`runner.Worker`) builds the model on the meta device and reads no weight. It
@@ -88,8 +88,15 @@ on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`, else one, as read off the code Inductor
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
-Each attention also costs the write of its KV cache. MiniCPM3's costs two launch floors
-more, for its pad of V and its output's cut: 7, with its copies of Q and K, where eager.
+Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
+the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
+Inductor compiles the model as one graph (`mode` 1 or 2), the pad is written twice. Where
+eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
+Q and K.
+Muse Glimmer's costs its output gate's product, and where eager its sigmoid and the
+scaling of Q, each at least a launch floor.
+The additions and scalings a decoder layer runs over its hidden states outside its
+modules, as Muse Glimmer's two and Granite's four, are launches where eager.
 
 The worker serves one pipeline stage with no drafter, priced by the step roofline
 or by [two fitted laws](#step-law-and-host-law), one instance or a prefill and a
@@ -99,12 +106,16 @@ measured on another deployment, named by the fields that differ, a run file pric
 by any other backend, a run file that marks refused steps
 (`on_refusal` other than `abort`), a model vLLM raises a `RuntimeError` building, as
 where it asks for a GPU, named by its architectures with vLLM's message, and a model
-with a layer the step roofline does not match, named by its class. It also refuses
+with a layer the step roofline does not match, named by its class. On a gfx1250 it refuses
+`ROCM_ATTN`, vLLM's default, and `FLASH_ATTN` (`ROCM_AITER_FA`), where a layer would decode
+by the kernel each lacks there. It also refuses
 each setting the memory readings' key does and, on a run priced by the step roofline, by
 name, each environment variable of
 vLLM's `envs.compile_factors()` that is off its default or that vLLM cannot parse, as
 `VLLM_ROCM_USE_AITER=1`, `VLLM_DISABLED_KERNELS` and `VLLM_BATCH_INVARIANT=1`, which
-switch kernels.
+switch kernels, and each HIP or HSA variable that is not as vLLM's ROCm image has it, as
+`HIP_LAUNCH_BLOCKING=1`: only the names `FAMILIES` of `compass/engines/__init__.py` covers
+are checked, but for those its `IDLE_ENV` lists.
 `STEP_IDLE_ENV` of `memory.py` lists those that leave a step's time alone and pass, each
 with its reason, `VLLM_PLUGINS` among them; a real start keeps every variable. The
 API server refuses `VLLM_USE_RUST_FRONTEND` on and `--grpc` (each replaces the Python
@@ -123,11 +134,12 @@ or `echo` with `logprobs`, stops the run at its first step, and every other requ
 it: no LM head over a prompt's rows is priced. A chat request with `echo: true` alone is
 refused too: vLLM then sets `prompt_logprobs` to `top_logprobs`, which defaults to 0.
 
-An engine core or a DP coordinator that refuses midway tells the clock why before vLLM
-stops the server, and the traffic client ends on `ClockAbort: <LP> ended the run: <error>`,
-such as `engine ended the run: ValueError: prompt_logprobs: ...`. The authority's last error
-holds the same text, and the server's log the traceback. A server that ends without an
-error leaves `<LP> closed its connection`.
+An API server, an engine core or a DP coordinator that refuses midway tells the clock why
+before vLLM stops the server, and the traffic client ends on `ClockAbort: <LP> ended the
+run: <error>`, such as `engine ended the run: ValueError: prompt_logprobs: ...`. A TP
+rank's own error reads `engine member TP rank 1 ended the run: ...`, and the first error
+stands. The authority's last error holds the same text, and the server's log the
+traceback. A server that ends without an error leaves `<LP> closed its connection`.
 
 The logprobs of an output are stand-ins, as its tokens are: each token has logprob 0.0 and
 rank 1, and a list of top tokens holds no other, however many the request asks for.
@@ -169,6 +181,13 @@ less. Each is launched behind another kernel, as in a step: on an idle card it t
 is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` states the
 cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
 have to be timed again.
+
+A cached tile has one cost, whether or not a die's cache holds it. Fitted on one MI308X's
+launches, nine in ten are priced within 4%. Farthest are 16 prompts of 128 tokens with
+1,024 cached each, 5% dear. Requests that share cached blocks were timed in one launch,
+16 prompts of 128 tokens with 1,536 cached each, every fourth reading the same ones: 7%
+dear. One row of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes
+that price: a step without a prompt takes its seconds from the decode vector.
 
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
@@ -310,17 +329,20 @@ A setting a later vLLM adds is refused until it is listed. With
 loader for, `gguf` for example, refused either way.
 
 The key also states each environment variable of vLLM's `envs.compile_factors()` that is
-off its default, so readings taken with one, `VLLM_ROCM_USE_AITER=1` for example, are
-refused by that name for a start without it.
-`IDLE_ENV` of `memory.py` lists those that leave the profile alone, each with its reason.
-A variable it does not list is stated, `VLLM_PLUGINS` too: measure with the value the
+off its default, and each HIP or HSA one off the image's value whose name `FAMILIES` of
+`compass/engines/__init__.py` covers, so readings taken with one, `VLLM_ROCM_USE_AITER=1`
+for example, are refused by that name for a start without it. `IDLE_ENV` of `memory.py`
+lists vLLM's that leave the profile alone, each with its reason, and `IDLE_ENV` of
+`compass/engines/__init__.py` lists HIP's and HSA's.
+A variable neither lists is stated, `VLLM_PLUGINS` too: measure with the value the
 run serves with. So is one off its default that sizes what torch's allocator or RCCL
 holds on the device, or chooses RCCL's connections, set in the environment or in a
 configuration file of RCCL's: `SIZING` of `compass/cost/measure.py`. No other variable
 is checked. RCCL's are stated only of an engine that connects ranks: not at TP1, `-dp 2`
 of a dense model included. Take again any readings taken with one of `SIZING` set that
 their key does not name, as keys did not at first, and those of one rank whose key names
-one of RCCL's.
+one of RCCL's. Take again, too, any readings taken with a variable of HIP or HSA off the
+image's value that a key states and theirs does not name, as keys did not at first.
 
 The key holds the digest of the model's `config.json`, the widths, vLLM's dtype, length,
 batch and block settings and attention backend, the device, its PTL state and the ROCm,
@@ -337,12 +359,19 @@ The command reads the cards through `rocm-smi`, which the pinned image does not 
 a start's container mounts the host's ROCm and links its `rocm-smi` on `PATH`.
 
 `scripts/compass/acceptance/mvp_vllm/` holds the readings `mvp.sh vllm` serves with, of
-Qwen3-8B at 262144 tokens on one MI308X a rank, `default*.json` of starts
-with no flag but the width's. Their `config.json`, sha256
+Qwen3-8B on one MI308X a rank. They stand for a server with `--max-model-len 262144`,
+and `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1` in its environment, beside the width's flags. All but
+`default*.json` also take `--enforce-eager --no-enable-extensible-kv-cache`, and `*_pd.json`
+the `--kv-transfer-config` of [a prefill or decode server](#prefill-decode). Their
+`config.json`, sha256
 `98b38f5b68a5eb93a310c1b3685e96839c427ee56f748e39ec06a96eb9a80803`, is the published one
 through
 
     jq '.rope_scaling = {"rope_type":"yarn","factor":8.0,"original_max_position_embeddings":32768}'
+
+Its `tp1_mi455-b0.json` is for a run file on the machine of
+`tests/compass/machines/mi455-b0.json`, where no vLLM has started: MI308X's readings, `assumed`,
+for a server with `--attention-backend ROCM_AITER_UNIFIED_ATTN`.
 
 ## Prefill-decode
 

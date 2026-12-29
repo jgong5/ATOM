@@ -115,7 +115,7 @@ import torch
 from torch.overrides import TorchFunctionMode
 from torch.utils._device import _device_constructors
 
-from compass.cost.base import CostBackend
+from compass.cost.base import CostBackend, Granularity
 from compass.cost.memory import EAGER_SOURCE, DeviceReadings, SizedKVPool
 from compass.cost.memory.readings import PAGE_BOUND
 from compass.engines.atom.runner import shm_collectives
@@ -1324,13 +1324,17 @@ def simulated_arch():
     binds the swapped one. On the way out every module holding the swapped one
     gets its own probe back, and one imported inside the block the probes'
     module's: a test process
-    builds many runners and runs other tests on the host's arch after. Without
-    a run file nothing is swapped, nor without aiter loaded.
+    builds many runners and runs other tests on the host's arch after.
+    `torch.cuda` answers for that arch's declared device too, as V4.1's attention
+    asks it for a GPU and its properties to pick its kernels, on a host with none
+    or with another. Without a run file nothing is swapped, nor without aiter
+    loaded, and an arch no datasheet declares leaves `torch.cuda` as it is.
     """
     arch = _build_arch()
     # each swapped module's own probe, and the probe module's, by name
     own, real = {}, {}
     chip_info = "aiter.jit.utils.chip_info"
+    cuda = torch.cuda.is_available, torch.cuda.get_device_properties
 
     def simulated():
         return arch
@@ -1345,8 +1349,16 @@ def simulated_arch():
                         real[n] = probe
                     setattr(module, n, simulated)
     try:
+        if real:
+            from compass.engines.atom.capture import driverless
+
+            if arch in driverless._declared():
+                props = driverless._props(arch)
+                torch.cuda.is_available = lambda: True
+                torch.cuda.get_device_properties = lambda device=None: props
         yield
     finally:
+        torch.cuda.is_available, torch.cuda.get_device_properties = cuda
         for module in list(sys.modules.values()):
             for n, probe in real.items():
                 if getattr(module, "__dict__", {}).get(n) is simulated:
@@ -2836,8 +2848,8 @@ class NonAllocatingRunner(
         configured with. A reading built for a capturing deployment, installed
         on a runner told not to capture, holds back bytes ATOM would not and
         moves the block count with nothing to show for it. The eager branch
-        names the config field as the source of its only term, so the reading
-        says which deployment it was built for and a disagreement declines.
+        names the argument of `reserves()` as the source of its only term, so
+        the reading says which deployment it was built for and a disagreement declines.
         """
         reading = _installed_readings(self).cudagraph_overhead
         built_eager = any(term.source == EAGER_SOURCE for term in reading.terms)
@@ -3462,6 +3474,44 @@ def phase_wait(terms: Any, group: Any, backend: Any) -> float:
     return sum(k * (most - s) for (k, _), most, s in zip(phases, longest, own))
 
 
+def exchange_wait(segments: Any, group: Any, view: Any) -> tuple[float, str | None]:
+    """The seconds this rank's op-level prefill step waits, beyond its own
+    price, where its DP group meets at each of its exchanges
+    (`cost.exchange_waits`, the lockstep Ruling); or 0 and why the group
+    refuses the step, every rank alike.
+
+    `segments` are the rank's (`StepCost.segments`, none for a refused step),
+    `group` the DP group of a step some rank prefills, or None, which waits on
+    nothing; `view` says whether the rank is a dummy and whether some rank of
+    the group finishes a prompt (`BatchView.group_tail`).
+    Every rank's segments reach every rank in one `all_gather` on `group`, so
+    each prices the group as `run_accuracy` does. Every rank of the group
+    calls it at the same steps."""
+    from compass.cost.cost import SEGMENTS, GroupRefused, exchange_waits
+
+    if group is None:
+        return 0.0, None
+    row = np.zeros(SEGMENTS + 2)
+    stated = len(segments) if len(segments) <= SEGMENTS else 0
+    # one row of `shm_collectives.ROW` bytes: its count, then its flags
+    dummy, tail = (bool(getattr(view, k, False)) for k in ("dp_dummy", "group_tail"))
+    row[:2] = stated, dummy + 2 * tail
+    row[2 : 2 + stated] = segments[:stated]
+    rows = shm_collectives.gathered(group, row, np.float64)
+    if rows is None:  # on gloo
+        t = torch.tensor(row, dtype=torch.float64)
+        got = [torch.empty_like(t) for _ in range(group.size())]
+        torch.distributed.all_gather(got, t, group)
+        rows = torch.stack(got).numpy()
+    each = {r: tuple(x[2 : 2 + int(x[0])]) for r, x in enumerate(rows)}
+    idle = {r for r, x in enumerate(rows) if int(x[1]) & 1}
+    try:
+        waits = exchange_waits(each, idle, any(int(x[1]) & 2 for x in rows))
+    except GroupRefused as why:
+        return 0.0, f"exchange waits: {why}"
+    return waits[group.rank()], None
+
+
 def _engine_queue(runner: Any, batch: Any, mode: Any, host: Any) -> int | None:
     """The engine's queue before `batch` (`step_labels.queue_depths`), which a
     `HostDeviceRecurrence` law's queue column prices; None when no law names
@@ -3643,7 +3693,7 @@ def _step_cost(runner: Any, backend: CostBackend, batch: Any, view: Any) -> Any:
     # ATOM builds the drafter on the last pipeline stage alone.
     drafts = pp == 1 or runner.config.parallel_config.pipeline_parallel_rank == pp - 1
     if not drafts:
-        cost = StepCost(cost.terms, cost.treatments)
+        cost = StepCost(cost.terms, cost.treatments, segments=cost.segments)
     spec = getattr(runner.config, "speculative_config", None)
     draftless = {EAGER_DP_DUMMY, IDLE_DP_GROUP, DP_DUMMY_NO_DRAFT}
     dummy = draftless & set(cost.treatments)
@@ -3893,9 +3943,17 @@ def _group_step_seconds(
     many = mode.sync is not None and len(mode.sync.scheduled_tokens_per_dp_rank) > 1
     group = dp_group() if many else None
     # A prefilling group's history attention, output tail and rest wait at
-    # different collectives (`phase_wait`).
+    # different collectives (`phase_wait`); an op-level one at each of its
+    # exchanges (`exchange_wait`).
     prefilling = many and not mode.running_tokens_are_unified
-    phase_s = phase_wait(terms[:target_terms], group if prefilling else None, backend)
+    if getattr(backend, "granularity", None) is Granularity.OP:
+        segments = () if refused else cost.segments
+        phase_s, why = exchange_wait(segments, group if prefilling else None, view)
+        if why:
+            refused = (f"{refused}; " if refused else "cost:") + why
+    else:
+        target = terms[:target_terms]
+        phase_s = phase_wait(target, group if prefilling else None, backend)
     device_s += phase_s
     copy_s, copy_bytes = 0.0, None
     if not refused:

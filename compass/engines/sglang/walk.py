@@ -6,6 +6,8 @@ off SGLang's model built on the meta device by `compass.engines.walk` over
 SGLang's layer types, so it imports no SGLang module."""
 
 import dataclasses
+import sys
+from math import inf
 
 from compass import engines
 from compass.cost.work import ELEMENT_BYTES, TRITON_PREFIX_TOKENS, Module
@@ -38,6 +40,11 @@ TYPES = engines.LayerTypes(
     ),
     # A linear's group is None where it is not sharded.
     row_ranks=lambda linear: getattr(linear.tp_group, "world_size", 1),
+    # A lightning layer runs a linear attention over a state, under the plain one's class.
+    refused=(
+        "sglang.srt.lora.layers.BaseLayerWithLoRA",
+        "sglang.srt.models.minicpm.MiniCPMLightningMixer",
+    ),
 )
 # The head counts SGLang's aiter backend pads a prefill to at a value width: its own
 # table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
@@ -46,11 +53,19 @@ REDUCE_HEADS = {
     128: (1, 2, 4, 8, 10, 16, 32, 40, 64, 128),
     512: (8, 16, 32, 48, 64, 80, 96, 112, 128),
 }
+# The layers whose SiLU-and-mul, and the first's norms, quantize a linear's input on a decode.
+DECODERS = tuple(
+    f"sglang.srt.models.{n}DecoderLayer"
+    for n in ("qwen3.Qwen3", "qwen2.Qwen2", "llama.Llama")
+)
+FP8 = "sglang.srt.layers.quantization.fp8.Fp8LinearMethod"
+# (Output, input) widths of `smallm_fp8_blockscale_gfx950`: it quantizes up to 32 rows.
+SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
 
 
 def _fused_write(layer, kv_dtype) -> tuple[float, float]:
-    """A `layer`'s `Module.write`: a Qwen3 decode's, by its `use_fused_qk_norm_rope`, which
-    is off on a host with no card."""
+    """A `layer`'s `Module.write`: a Qwen3 decode's, whose attention norms, rotates and
+    writes K and V in one kernel by its `use_fused_qk_norm_rope`, off without a card."""
     if not engines._is(layer, "sglang.srt.models.qwen3.Qwen3Attention"):
         return 0, 0
     rope, size = type(layer.rotary_emb).__name__, layer.attn.head_dim
@@ -63,9 +78,69 @@ def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
-    it generates at 1 to 5, 7, 8, 32 and 64 rows)."""
+    it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast."""
     most = 3 if rows > 2 else 2
-    return [dataclasses.replace(m, kernels=min(m.kernels, most)) for m in modules]
+
+    def fused(m):
+        past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
+        # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
+        if not m.launches and inf not in m.quantized[1:]:
+            m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
+        return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
+
+    return [fused(m) for m in modules if not m.eager]
+
+
+def _launches(m, joined) -> tuple[int, int, int]:
+    """`Module.launches`; `joined`: the rotary embedding's kernel joins and writes too."""
+    fp8, dense = m.fmt == "fp8", m.act == "fp8"
+    # The joins, the write and its cast; the casts of the new latents' parts and the write.
+    latent, write = 3 + fp8, 1 + 2 * fp8
+    decode = (0 if joined else latent) + (m.backends[1] == "aiter")  # its reduction
+    if len(m.dims) == 4 or m.backends[0] == "unified":
+        return decode, latent, latent
+    if m.backends[0] == "aiter":  # K's join, three casts, a reduction, a prefix's fetch
+        return decode, write + 1 + 4 * dense, 2 * write + 1 + 4 * dense
+    fresh = write + 2 + 3 * dense  # K's two parts are copied one by one
+    return decode, fresh, fresh if dense else latent
+
+
+def _quantized(
+    m, tree, backends, gfx95, mha, dense, fp8_gemm
+) -> tuple[float, float, float]:
+    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense`, `fp8_gemm` as in `walk`."""
+    up, (path, _, name) = tree.get_submodule(m.name), m.name.rpartition(".")
+    scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
+    block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
+    if name == "kv_b_proj":  # its products in latent space quantize theirs
+        fresh = inf if m.launches[1] or block else 0
+        return inf, fresh, inf if m.launches[2] or dense and block else 0
+    # DeepSeek's norms do for its attention but `o_proj` (they miss `weight_scale_inv`).
+    if block and mha and name not in ("o_proj", "gate_up_proj", "down_proj"):
+        return inf, inf, inf
+    # Any other's input is quantized by a kernel ahead of it, on a decode, or by its own
+    # product up to 32 rows, both only for the weights of SGLang's own fp8 method.
+    # `--enable-deterministic-inference`, which alone sets "unified", stops the first.
+    # `--fp8-gemm-backend triton` stops both for weights in blocks, not at one scale.
+    method = getattr(up, "quant_method", None)
+    blocks = getattr(method, "weight_block_size", None)
+    fused = (None,) if fp8_gemm == "triton" else (None, [128, 128])
+    if not (gfx95 and engines._is(method, FP8) and blocks in fused):
+        return 0, 0, 0
+    names = {"down_proj": DECODERS, "o_proj": ()}.get(name, DECODERS[:1])
+    layer = tree.get_submodule(path.rpartition(".")[0])
+    ahead = backends[0] != "unified" and engines._is(layer, *names)
+    bare = getattr(up, "bias" if block else "input_scale", None) is None
+    if block:
+        small = 32 * (bare and m.dims in SMALL_M)
+        # No kernel ahead quantizes for a shape in SGLang's table, loaded with the model.
+        fp8 = sys.modules[LAYERS + "quantization.fp8_utils"]
+        if ahead and not fp8.use_aiter_triton_gemm_w8a8_tuned_gfx950(*m.dims):
+            return inf, small, small
+        return small, small, small
+    # SiLU-and-mul also does at one scale a tensor, on one rank.
+    one = bare and scale is not None and scale.numel() == 1 and TYPES.row_ranks(up) == 1
+    return 128 * (one and ahead and name == "down_proj"), 0, 0
 
 
 def walk(
@@ -76,16 +151,18 @@ def walk(
     gfx95=False,
     gfx1250=False,
     lean=None,
+    fp8_gemm="auto",
 ) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order; its
     attention is priced at `kv_dtype`, the KV cache's torch dtype, which SGLang
     keeps on the runner, not the layer (None: the attention is unclassified).
     Under SGLang's MLA backend (`mla`) a layer's `head_dim` is its KV latent, the
     `v_head_dim`, and its rope; without it, no kind prices two widths. `backends`
-    and `lean` are `Module`'s. A model that builds two attentions a layer runs one of
-    them a step, `attn_mqa` over the latent or `attn_mha` over up-projected keys:
-    they are one module. A layer without `dispatch_attn_forward_method`, which alone
-    picks `attn_mha` on these backends, runs `attn_mqa` every step (Sarvam's)."""
+    and `lean` are `Module`'s, `fp8_gemm` is `--fp8-gemm-backend`. A model that builds
+    two attentions a layer runs one of them a step, `attn_mqa` over the latent or
+    `attn_mha` over up-projected keys: they are one module. A layer without
+    `dispatch_attn_forward_method`, which alone picks `attn_mha` on these backends,
+    runs `attn_mqa` every step (Sarvam's)."""
     two = "attn_mha", "dispatch_attn_forward_method"
     layers = [m for m in tree.modules() if all(hasattr(m, n) for n in two)]
     mha = {m.attn_mqa: m.attn_mha for m in layers}
@@ -114,8 +191,15 @@ def walk(
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
-            write = f"{m.name}.kv_write"
-            found.append(dataclasses.replace(m, name=write, kind="kv_write"))
+            write = dataclasses.replace(m, name=f"{m.name}.kv_write", kind="kv_write")
+            if m.fmt == "fp8":
+                # aiter's write casts K and V itself. Triton casts each ahead of it, divides
+                # each by the checkpoint's scale, if any, and on a prefill copies it first.
+                fresh, decode = (2 * (b != "aiter") for b in backends)
+                if getattr(tree.get_submodule(m.name), "k_scale", None) is not None:
+                    fresh, decode = 3 * fresh, 2 * decode
+                write = dataclasses.replace(write, launches=(decode, fresh, fresh))
+            found.append(write)
             m = dataclasses.replace(m, act=m.fmt)
         if m.kind == "latent_attention":
             # On a gfx95 aiter prefills in fp8, at the next head count in SGLang's
@@ -126,11 +210,29 @@ def walk(
                 m = dataclasses.replace(m, act="fp8")
             elif gfx95 and backends[0] == "aiter" and padded:
                 m = dataclasses.replace(m, act="fp8", dims=(*m.dims, *padded))
+            joined = mha and (gfx1250 or gfx95 and backends[1] == "aiter")
+            m = dataclasses.replace(m, launches=_launches(m, joined))
         elif mha and (dense or backends[0] == "aiter") and m.name.endswith("kv_b_proj"):
             # Either projects the context it reads from the cache. The model's own product
             # over the new tokens, which aiter then drops, is not priced.
             chunk = TRITON_PREFIX_TOKENS if dense else 0
             m = dataclasses.replace(m, whole=True, chunk=chunk)
+        fp8 = m.kind == "gemm" and m.fmt == "fp8"
+        m = dataclasses.replace(m, act="fp8" if fp8 else m.act)
+        if m.name.endswith("kv_b_proj"):
+            # Two products in latent space, in bf16 but on a gfx95.
+            latent = not mha or backends[0] == "unified"
+            late = m.act if gfx95 else "bf16"
+            launches = 1, latent, not m.whole
+            act = late if latent else m.act
+            m = dataclasses.replace(m, launches=launches, act=act, latent_act=late)
+            if mha and fp8 and not gfx95 and not gfx1250:
+                # An MI308X's captured decode takes aiter's fp8 kernel for the queries.
+                up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
+                m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
+        if fp8:
+            quantized = _quantized(m, tree, backends, gfx95, mha, dense, fp8_gemm)
+            m = dataclasses.replace(m, quantized=quantized)
         if not m.name.endswith("attn_mha"):
             found.append(m)
     return found

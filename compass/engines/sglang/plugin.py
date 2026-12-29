@@ -37,6 +37,7 @@ import os
 import threading
 import traceback
 from socket import setdefaulttimeout
+from unittest import mock
 
 import compass.engines
 from compass.core import hooks, runfile, time_shim
@@ -71,6 +72,8 @@ DAEMON_TIMERS = frozenset({"TokenizerManager.sigterm_watchdog"})
 #: What `compass.engines.sglang.measure` tells each rank of the start it makes, as
 #: `compass.cost.measure.run` says.
 MEASURE_ENV = "COMPASS_SGLANG_MEASURE"
+#: What `compass.engines.sglang.record` tells the scheduler of the serve it records.
+RECORD_ENV = "COMPASS_SGLANG_RECORD"
 LOADS = MANAGERS + "load_snapshot."
 CONTROLLER_INIT = (
     "sglang.srt.managers.data_parallel_controller.DataParallelController.__init__"
@@ -96,6 +99,8 @@ def _install() -> None:
     if run is None:
         if MEASURE_ENV in os.environ:
             _measure()
+        if RECORD_ENV in os.environ:
+            _record()
         return
     from sglang.srt.environ import envs
     from sglang.srt.managers import io_struct
@@ -131,6 +136,11 @@ def _install() -> None:
     around(
         "sglang.srt.configs.model_config.ModelConfig._verify_quantization",
         _verify_quantization,
+    )
+    around(
+        "sglang.srt.layers.quantization.compressed_tensors.compressed_tensors"
+        ".CompressedTensorsConfig._check_scheme_supported",
+        _check_scheme,
     )
     around("sglang.srt.runtime_context.publish", _publish(run))
     replace(MANAGERS + "io_struct.sock_recv", _sock_recv)
@@ -221,6 +231,18 @@ def _measure() -> None:
     HookRegistry.register(target, record, hook_type=HookType.AROUND)
 
 
+def _record() -> None:
+    """A recorded serve's hooks, around the scheduler's passes and its forward."""
+    from sglang.srt.plugins.hook_registry import HookRegistry, HookType
+
+    from compass.engines.sglang.record import Recorder
+
+    around = Recorder().hooks()
+    HookRegistry.apply_hooks = _apply_hooks(HookRegistry, {*around})
+    for target, hook in around.items():
+        HookRegistry.register(target, hook, hook_type=HookType.AROUND)
+
+
 def _apply_hooks(registry, targets: set[str]):
     """SGLang's `apply_hooks`, which only logs a target it cannot resolve, then
     the refusal of each of `targets` it did not patch."""
@@ -271,11 +293,12 @@ def _resolve(orig, server_args) -> None:
 def _verify_quantization(orig, config) -> None:
     """SGLang's check of a model's quantization, with what the quantization
     modules asked of the card as they loaded, before this plugin, answered by the
-    run's machine: whether `mxfp4` is a method, and what `mxfp4` and `mxfp8` run
-    on. Every process that loads a model makes the check before the load."""
+    run's machine: whether `mxfp4` is a method, what `mxfp4` and `mxfp8` run
+    on, and whether AITER multiplies fp8 weights. Every process that loads a model
+    makes the check before the load."""
     from sglang.srt.layers import quantization
-    from sglang.srt.layers.quantization import fp8, mxfp4
-    from sglang.srt.utils.device import is_gfx95_supported
+    from sglang.srt.layers.quantization import fp8, fp8_utils, mxfp4
+    from sglang.srt.utils.device import is_gfx95_supported, is_gfx1250_supported
 
     gfx95 = is_gfx95_supported()
     mxfp4._is_hip = fp8._is_hip = True
@@ -283,9 +306,19 @@ def _verify_quantization(orig, config) -> None:
     fp8._mxfp8_to_block_fp8_required = not gfx95 or fp8.get_bool_env_var(
         "SGLANG_FORCE_MXFP8_BLOCK_CONVERT"
     )
+    aiter = fp8.get_bool_env_var("SGLANG_USE_AITER")
+    fp8_utils._use_aiter = aiter and not is_gfx1250_supported()
     if gfx95:
         quantization.QUANTIZATION_METHODS["mxfp4"] = mxfp4.Mxfp4Config
     orig(config)
+
+
+def _check_scheme(orig, config, *args, **kwargs) -> bool:
+    """SGLang's check of a compressed-tensors scheme, which asks torch itself for the
+    card's capability, answered by the run's machine."""
+    capability = _machine().value("device.capability")
+    with mock.patch("torch.cuda.get_device_capability", lambda: capability):
+        return orig(config, *args, **kwargs)
 
 
 def _publish(run: dict):
@@ -316,11 +349,13 @@ def check_server(run: dict, server_args) -> None:
     Every such refusal that needs no model is here: later, the first LP to
     connect fails on the clock with an error that names no setting.
     """
+    from sglang.srt.arg_groups.model_override_base import use_mla_backend
     from sglang.srt.environ import envs
     from sglang.srt.runtime_context import (
         attention_backends,
         get_disagg,
         get_exec,
+        get_lora,
         get_memory,
         get_parallel,
         get_schedule,
@@ -330,8 +365,9 @@ def check_server(run: dict, server_args) -> None:
 
     import compass.pricing  # noqa: F401  (registers the backends priced_key reads)
     from compass.core import loop
-    from compass.cost.registry import priced_key
+    from compass.engines import refuse_environment
     from compass.engines.sglang.memory import environment, rank_readings
+    from compass.pricing.step.serve_laws import without_laws
     from compass.pricing.step.tokenizer import stated_term
 
     p, mode = get_parallel(), get_disagg().disaggregation_mode
@@ -375,11 +411,7 @@ def check_server(run: dict, server_args) -> None:
                 "scheduler that receives and polls on every pass, and one tokenizer and "
                 "one detokenizer process"
             )
-    if moved := environment(envs):
-        raise ValueError(
-            f"{', '.join(moved)}: not as SGLang's ROCm image has it, and a run's kernels "
-            "and memory are the image's: start SGLang with it as the image has it"
-        )
+    refuse_environment("SGLang", environment(envs))
     if envs.SGLANG_RUST_SERVER.get():
         raise ValueError(
             "SGLANG_RUST_SERVER is on: its server takes requests inside the "
@@ -404,6 +436,8 @@ def check_server(run: dict, server_args) -> None:
             "--enable-two-batch-overlap: SGLang runs a batch it can split as two "
             "overlapping halves, which the SGLang runner does not price"
         )
+    if get_lora().enable_lora:
+        raise ValueError("--enable-lora: the SGLang runner prices no LoRA adapter")
     memory, disagg = get_memory(), get_disagg()
     backup = disagg.disaggregation_decode_retraction_backup
     offload = disagg.disaggregation_decode_enable_offload_kvcache
@@ -429,6 +463,16 @@ def check_server(run: dict, server_args) -> None:
             "a real server fails to start on it; --enable-deterministic-inference "
             "picks it where none is named: add --attention-backend triton"
         )
+    prefill, decode = attention_backends()
+    # A P/D decode server prefills nothing, and a prefill one decodes nothing.
+    runs = {"prefill": [prefill], "decode": [decode]}.get(mode, [prefill, decode])
+    gfx1250 = "gfx1250" in _machine().value("device.arch")
+    if gfx1250 and "aiter" in runs and not use_mla_backend(server_args):
+        raise ValueError(
+            "attention backend aiter: neither its prefill nor its decode has a kernel "
+            "on a gfx1250 but for an MLA model; set --attention-backend triton, with "
+            "aiter in neither --prefill-attention-backend nor --decode-attention-backend"
+        )
     side = _side(run)
     dp = topology.dp_width(run, side)
     if p.dp_size != dp:
@@ -445,7 +489,7 @@ def check_server(run: dict, server_args) -> None:
             "so its send has no trigger to take its time from: start SGLang "
             "with --skip-server-warmup"
         )
-    if stated_term(run, TOKENIZER_KINDS, "SGLang") is not None:
+    if stated_term(without_laws(run), TOKENIZER_KINDS, "SGLang") is not None:
         _check_tokenizer(run, get_serving())
     if loop.send_floor_on():
         _no_send_floor()
@@ -454,17 +498,53 @@ def check_server(run: dict, server_args) -> None:
             "the run file marks refused steps; the SGLang runner writes no run "
             "summary to mark them in, so it runs only with on_refusal abort"
         )
-    if priced_key(run) is not None:
-        raise ValueError(
-            f"the run file prices its steps from {priced_key(run)}; the "
-            "SGLang runner prices them by the step roofline alone"
-        )
+    _check_laws(run, server_args)
     for r in range(dp * p.tp_size):
         rank_readings(run, server_args, dp_rank=r // p.tp_size, tp_rank=r % p.tp_size)
     if side:
         from compass.engines.sglang import kv
 
         kv.check(run)
+
+
+def _check_laws(run: dict, server_args) -> None:
+    """Refuse the run file's step law and host law, if it states either, where they were
+    not fitted on the engine `server_args` describe, on one node. The host
+    CPU is the laws' own: they predict the host they timed, from any."""
+    from sglang.srt.runtime_context import get_disagg, get_parallel
+
+    from compass.cost.artifacts import Kind, keyed_platform, machine_platform
+    from compass.engines.sglang import laws
+    from compass.pricing.step import serve_laws
+
+    host, p = run.get("host") or {}, get_parallel()
+    mode = get_disagg().disaggregation_mode
+    wide = mode in SIDES or p.tp_size > 1 or p.dp_size > 1
+    if wide and (serve_laws.STEP_LAW in run or host.get("laws")):
+        width = f"TP {p.tp_size}, DP {p.dp_size}"
+        where = f"a {mode} server" if mode in SIDES else width
+        raise ValueError(
+            "the run file prices its steps by fitted laws, which are of one card's "
+            f"serve, and this is {where}: the SGLang runner prices them by the step "
+            "roofline alone"
+        )
+    if not serve_laws.priced_by_laws(run, "SGLang runner", "sglang_image"):
+        return
+    from sglang.srt.arg_groups.overrides import resolved_view
+    from sglang.srt.environ import envs
+
+    step, platform = run["step_linear"], machine_platform(_machine())
+    stated = server_args, resolved_view(server_args), envs, run["sglang_image"]
+    for name, kind, key, theirs in (
+        ("step_linear.sglang_key", Kind.STEP_LINEAR_LAW, laws.key, step),
+        ("host.key", Kind.HOST_LAWS, laws.host_key, host),
+    ):
+        theirs = theirs.get(name.rpartition(".")[2]) or {}
+        ours = key(*stated) | keyed_platform(kind, platform)
+        if "host_cpu" in ours:
+            ours["host_cpu"] = theirs.get("host_cpu")
+        serve_laws.refuse_key(name, theirs, ours)
+    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS, ("idle",))
 
 
 def _tokenizer_term(run: dict) -> dict | None:
@@ -850,15 +930,16 @@ async def _pause(orig, self, obj) -> None:
     await orig(self, obj)
 
 
-def _on_idle(orig, self, deadline=lambda: math.inf) -> None:
+def _on_idle(orig, self, deadline=None) -> None:
     orig(self)
     # The delayer counts the passes it holds a prefill for, so none of them waits.
     delayer = self.prefill_delayer
     if delayer is not None and delayer._curr_state is not None:
+        self.tp_worker.hold()
         return
     # The scheduler's loop never blocks: an idle pass waits on its LP's clock,
     # and after the run it waits for the harness to stop it.
-    if clock.idle(deadline):
+    if clock.idle(deadline or (lambda: math.inf)):
         threading.Event().wait()
 
 

@@ -9,6 +9,7 @@ The build owns its process because the driverless declarations are
 process-global.
 """
 
+import collections
 import functools
 import json
 import pathlib
@@ -71,6 +72,9 @@ def test_every_module_is_classified_and_the_kda_layer_is_priced_as_atom_runs_it(
     assert layer == {
         ("", "kda", (12, 128, 0), "fp32", 1),
         (".conv", "conv", (3 * 1536,), "bf16", 1),
+        # A prefill's gather for the tokens run again, and an image: state and window.
+        (".gather", "kda_gather", (12, 128), "fp32", 1),
+        (".images", "image_copy", (12 * 128 * 128 * 4 + 3 * 4608 * 2,), "bf16", 1),
         (".in_proj", "gemm", (4 * 1536 + 12 + 128, 7168), "bf16", 1),
         (".f_b_proj", "gemm", (1536, 128), "bf16", 1),
         (".o_norm", "gated_norm", (1536,), "bf16", 1),
@@ -80,6 +84,23 @@ def test_every_module_is_classified_and_the_kda_layer_is_priced_as_atom_runs_it(
     assert sorted(m.dims for m in walked if m.kind == "act") == [(768,), (4224,)]
     tower = ("vision_tower", "mm_projector")
     assert not [m for m in walked if m.name.startswith(tower)]
+
+
+def test_each_attention_residual_seam_is_priced_once():
+    # A layer mixes before its attention and before its MLP, and the model
+    # once at its output: a norm and a score of the mixed rows, and the norm
+    # of the mix. The layer and its `AttnRes` both hold each of them.
+    width = CONFIG["text_config"]["hidden_size"]
+    seam = {("norm", (width,)): 2, ("gemm", (1, width)): 1}
+    counted = collections.Counter(
+        (m.layer, m.kind, m.dims) for m in _k3() if (m.kind, m.dims) in seam
+    )
+
+    assert counted == {
+        (layer, *part): seams * n
+        for layer, seams in ((0, 2), (1, 2), (-1, 1))
+        for part, n in seam.items()
+    }
 
 
 def test_a_decode_step_prices_the_kda_recurrence_by_hand():

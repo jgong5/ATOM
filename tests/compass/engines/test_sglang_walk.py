@@ -23,7 +23,7 @@ from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.spec.rules import SpecRefusal
-from compass.cost.work import UNCLASSIFIED, Module, Work, _work, price
+from compass.cost.work import UNCLASSIFIED, Collective, Module, Work, _work, price
 from compass.engines.sglang import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -72,6 +72,21 @@ def _with(cls: type, *shape: int, **attrs) -> nn.Module:
 
 def _group(n: int):
     return NS(world_size=n)
+
+
+def _method(blocks=None, name="fp8.Fp8LinearMethod"):
+    method = _cls("sglang.srt.layers.quantization." + name, object)()
+    method.weight_block_size = blocks
+    return method
+
+
+@pytest.fixture(autouse=True)
+def _tuned(monkeypatch):
+    """SGLang's table of tuned shapes: Llama-3-8B's `down_proj` at TP2, and the shape of
+    the DeepSeek linears here, whose norms quantize for a tuned one too."""
+    tuned = {(4096, 7168), (512, 512)}
+    fp8 = NS(use_aiter_triton_gemm_w8a8_tuned_gfx950=lambda n, k: (n, k) in tuned)
+    monkeypatch.setitem(sys.modules, L + "quantization.fp8_utils", fp8)
 
 
 def _layer() -> nn.Module:
@@ -166,10 +181,12 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
     assert after == before
 
 
-@pytest.mark.parametrize(("cache", "stored"), [("bfloat16", 2), ("float8_e4m3fn", 1)])
-def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored):
+@pytest.mark.parametrize(
+    ("cache", "stored", "casts"), [("bfloat16", 2, 0), ("float8_e4m3fn", 1, 2)]
+)
+def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
     """A Qwen3 decode's write is in its rotary embedding's kernel, a prefill's and any
-    other model's a launch of its own."""
+    other model's a launch of its own, which Triton casts K and V to fp8 ahead of."""
     llama = _qwen3_8b()
     for layer in llama.model.layers:
         layer.self_attn.__class__ = _cls("sglang.srt.models.llama.LlamaAttention")
@@ -177,18 +194,42 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored):
     prefill = project.batch_view(_extend([_req("a")], [508], [4]))
     rope, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
 
-    def kernels(*moved):  # one of each a layer
-        return 2 * sum(price(Work({}, b), MACHINE) for b in moved)
+    def kernels(moved, past=0):  # one a layer
+        return 2 * price(Work({}, moved, launches=past), MACHINE)
 
     for tree, view, want in (
         (_qwen3_8b(), decode, (kernels(rope + write), None)),
-        (_qwen3_8b(), prefill, (kernels(rope), kernels(write))),
-        (llama, decode, (kernels(rope), kernels(write))),
+        (_qwen3_8b(), prefill, (kernels(rope), kernels(write, casts))),
+        (llama, decode, (kernels(rope), kernels(write, casts))),
     ):
         modules = walk.walk(tree, getattr(torch, cache))
         terms = _terms(StepRooflineBackend(MACHINE, modules), view)
         found = (terms["roofline.rotary"], terms.get("roofline.kv_write"))
         assert found == pytest.approx(want)
+
+
+SCALE = torch.ones((), device="meta")
+
+
+@pytest.mark.parametrize(
+    ("backends", "scale", "launches", "compiled"),
+    [
+        # A prefill copies K and V to scale them.
+        (("unified", "triton"), SCALE, (4, 6, 6), 1),
+        (("triton", "aiter"), None, (0, 2, 2), 0),
+        (("aiter", "aiter"), SCALE, (0, 0, 0), 0),
+    ],
+)
+def test_an_fp8_write_is_charged_the_kernels_ahead_of_it(
+    backends, scale, launches, compiled
+):
+    layer = _layer()
+    layer.self_attn.attn.k_scale = layer.self_attn.attn.v_scale = scale
+    modules = walk.walk(layer, torch.float8_e4m3fn, backends=backends)
+    assert [m.launches for m in modules if m.kind == "kv_write"] == [launches]
+    mla = Module("mla", "latent_attention", launches=(3, 3, 3))
+    decode = walk.compiled([*modules, mla], 1)
+    assert [m.launches[0] for m in decode if m.launches] == [compiled, 3]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():
@@ -265,8 +306,135 @@ def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(
     assert walk.walk(tree) == (norms or refused)
 
 
-def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize(
+    "model, gate",
+    [
+        ("muse_glimmer.MuseGlimmer", "output_gate_proj"),
+        ("minicpm.MiniCPM", "o_gate"),
+    ],
+)
+def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, ranks):
+    layer, wide = _layer(), HEADS * HEAD_DIM // ranks
+    attn = layer.self_attn
+    attn.__class__ = _cls(f"sglang.srt.models.{model}Attention")
+    attn.attn.tp_q_head_num = HEADS // ranks
+    setattr(attn, gate, None)  # as MiniCPM's is with no gate
+    bare = walk.walk(layer, torch.bfloat16)
+    setattr(attn, gate, _with(Merged, wide, HIDDEN, tp_group=None))
+    walked = walk.walk(layer, torch.bfloat16)
+    launched = [m for m in walked if m not in bare and m.kind != "gemm"]
+    view = project.batch_view(_extend([_req("a")], [0], [512]))
+    # The sigmoid reads and writes a bf16 element, the product reads two and writes one.
+    assert [_work(m, view, 512, 0) for m in launched] == [
+        Work({}, 512 * wide * 4),
+        Work({}, 512 * wide * 6),
+    ]
+    fused = [m for m in walk.compiled(walked, 32) if m in launched]
+    assert fused == launched[1:]
+
+
+def _sandwich(self, h):  # Muse Glimmer's
+    h = h + self.post_norm(self.self_attn(self.input_layernorm(h)))
+    return h + self.post_norm(self.mlp(self.input_layernorm(h)))
+
+
+def _scaled(self, h):  # MiniCPM's
+    h = h + self.self_attn(self.input_layernorm(h)) * 0.5
+    h += self.mlp(self.input_layernorm(h)) * 0.5
+    return h
+
+
+def _multiplied(self, h, residual):  # Granite's: its norms add the residual
+    h, residual = self.input_layernorm(h, residual)
+    h = self.self_attn(h) * 0.5
+    h, residual = self.input_layernorm(h, residual)
+    return self.mlp(h) * 0.5, residual
+
+
+def _halved(self, h):  # as DeepSeek's scales fp16 alone
+    if h.dtype == torch.float16:
+        h = h * 0.5 + h
+    return self.mlp(self.self_attn(h))
+
+
+@pytest.mark.parametrize(
+    ("forward", "stages", "moved", "compiled"),
+    [
+        pytest.param(_sandwich, 0, (6, 6), (6, 6), id="sums"),
+        pytest.param(_scaled, 0, (4, 4, 6, 6), (6, 6), id="scaled-sums"),
+        pytest.param(_multiplied, 0, (4, 4), (4, 4), id="scalings"),
+        pytest.param(_halved, 0, (), (), id="branch"),
+        pytest.param(_halved, 2, (6, 6), (6, 6), id="stages"),  # EXAONE 4's
+    ],
+)
+def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
+    forward, stages, moved, compiled
+):
+    tree = _qwen3_8b(layers=2)
+    layer = tree.model.layers[1]
+    layer.self_attn.attn.tp_q_head_num = HEADS // 2  # a rank of two
+    bare = walk.walk(tree, torch.bfloat16)
+    layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    tree.model.__class__ = layer.__class__  # adds and scales too, but is no layer
+    post = _cls(L + "layer_boundary.residual.post_norm.PostNormAdd", object)()
+    for i in range(stages):
+        setattr(layer, f"stage{i}", NS(declaration=NS(update=post)))
+    walked = walk.walk(tree, torch.bfloat16)
+    view = project.batch_view(_extend([_req("a")], [0], [512]))
+    for modules, each in (walked, moved), (walk.compiled(walked, 32), compiled):
+        own = [m for m in modules if m.kind == "launch"]
+        # Bytes an element: a sum reads two bf16 and writes one, a scaling reads one.
+        assert [_work(m, view, 512, 0) for m in own] == [
+            Work({}, 512 * HIDDEN * n) for n in each
+        ]
+        assert {m.layer for m in own} <= {1}
+    assert [m for m in walked if m.kind != "launch"] == bare
+
+
+@pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])
+def test_a_lora_adapter_no_linear_holds_is_unclassified(layer):
+    Wrapper = _cls("sglang.srt.lora.layers.BaseLayerWithLoRA")
+    wrapped = _cls(f"sglang.srt.lora.layers.{layer}WithLoRA", Wrapper)()
+    tree = _qwen3_8b(layers=1)
+    owner, name = (
+        (tree, "lm_head") if "LMHead" in layer else (tree.model, "embed_tokens")
+    )
+    wrapped.base_layer = getattr(owner, name)
+    setattr(owner, name, wrapped)
+    odd = [m.name for m in walk.walk(tree, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    at = name if owner is tree else f"model.{name}"
+    assert odd == [f"{layer}WithLoRA at {at}"]
+
+
+def test_a_lightning_layer_of_minicpm_is_unclassified():
+    layer = _layer()
+    for name, refused in ("MiniCPMAttention", 0), ("MiniCPMLightningMixer", 1):
+        layer.self_attn.__class__ = _cls(f"sglang.srt.models.minicpm.{name}")
+        walked = walk.walk(layer, torch.bfloat16)
+        odd = [m.name for m in walked if m.kind == UNCLASSIFIED]
+        assert odd == [f"{name} at self_attn"] * refused
+
+
+def test_a_norm_as_wide_as_the_groups_projection_gathers_it_first():
     # OLMo2's at TP2: the rank holds half the heads.
+    layer = _layer()
+    attn, q, k = layer.self_attn, 2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM
+    attn.head_dim, attn.tp_size = HEAD_DIM, 2
+    attn.q_norm, attn.k_norm = _with(RMSNorm, q), _with(RMSNorm, k)
+    view = project.batch_view(_extend([_req("a")], [0], [512]))
+    for m, width in zip(walk.walk(layer, torch.bfloat16)[:2], (q, k), strict=True):
+        assert (m.kind, m.dims, m.ranks) == ("norm", (width,), 2)
+        # bf16 rows read and written; half of them sent.
+        gather = Collective(2, 512 * width * 2 / 2)
+        assert _work(m, view, 512, 0) == Work({}, 512 * width * 4, (gather,))
+    attn.q_norm = _with(RMSNorm, 2 * q)
+    refused = Module("RMSNorm at self_attn.q_norm", UNCLASSIFIED)
+    assert walk.walk(layer, torch.bfloat16)[0] == refused
+
+
+def test_a_norm_wider_than_the_ranks_projection_is_unclassified():
+    # One of an attention that states no TP group.
     walked = _normed(2 * HEADS * HEAD_DIM, 2 * KV_HEADS * HEAD_DIM)
     odd = [m for m in walked if m.name.endswith("q_norm") or m.name.endswith("k_norm")]
     assert odd == [Module("RMSNorm at self_attn.q_norm", UNCLASSIFIED)]
@@ -290,6 +458,17 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     ]
 
 
+@pytest.mark.parametrize("weight", ["weight_packed", "qweight"])
+def test_a_layer_of_packed_weights_is_unclassified(weight):
+    tree = _qwen3_8b(layers=1)
+    for m in tree.modules():
+        if isinstance(m, LinearBase):  # as SGLang's 4-bit compressed-tensors, or AWQ
+            setattr(m, weight, m._parameters.pop("weight"))
+    odd = [m.name for m in walk.walk(tree, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    linears = ["QKVParallelLinear", "RowParallelLinear", "MergedColumnParallelLinear"]
+    assert [name.split()[0] for name in odd] == [*linears, "SiluAndMul"]
+
+
 @pytest.mark.parametrize(
     "norm, count", [("q_norm", "num_heads"), ("k_norm", "num_kv_heads")]
 )
@@ -298,6 +477,35 @@ def test_a_per_head_norm_with_no_head_count_is_unclassified(norm, count):
     delattr(layer.self_attn, count)
     odd = [m for m in walk.walk(layer, torch.bfloat16) if m.kind == UNCLASSIFIED]
     assert odd == [Module(f"RMSNorm at self_attn.{norm}", UNCLASSIFIED)]
+
+
+def test_a_container_with_a_weight_beside_its_linear_is_unclassified():
+    # LFM2's convolution, whose weight no child holds.
+    conv = _with(_cls("sglang.srt.models.lfm2.Lfm2ShortConv"))
+    conv.in_proj = _with(Merged, 3 * HIDDEN, HIDDEN, tp_group=None)
+    tree = nn.ModuleDict({"conv": conv})
+    assert [m.kind for m in walk.walk(tree)] == ["gemm"]
+    conv.conv_weight = nn.Parameter(torch.empty(HIDDEN, 3, device="meta"))
+    assert walk.walk(tree) == [Module("Lfm2ShortConv at conv", UNCLASSIFIED)]
+    # A wrapper's own weight can be one no text forward reads.
+    top = nn.ModuleDict({"model": nn.ModuleDict({"q": conv.in_proj})})
+    top.separator = conv.conv_weight
+    assert [m.kind for m in walk.walk(top)] == ["gemm"]
+
+
+def test_a_layer_run_several_times_a_forward_is_unclassified():
+    # HRM's, which holds an attention for each run beside the linears all of them share.
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls("sglang.srt.models.hrm_text.HrmTextAttention")
+    attn.attn = nn.ModuleDict({"0": attn.attn})
+    attn.o_proj = nn.ModuleList([attn.o_proj, _layer().self_attn.o_proj])
+    plain = walk.walk(layer, torch.bfloat16)
+    assert UNCLASSIFIED not in [m.kind for m in plain]  # a single run
+    attn.attn["1"] = _layer().self_attn.attn
+    odd = [m for m in walk.walk(layer, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    why = "HrmTextAttention at self_attn, which a forward runs 2 times"
+    assert odd == [Module(why, UNCLASSIFIED)]
 
 
 def test_unmatched_leaves_of_equally_named_classes_are_one_module():
@@ -396,7 +604,10 @@ def test_sglangs_mla_attention_is_the_latent_kernel_on_prefill_and_decode_rows()
         Attention, head_dim=288, v_head_dim=256, sliding_window_size=-1, **heads
     )
     [m] = walk.walk(attn, torch.bfloat16, mla=True)
-    assert m == Module("", "latent_attention", (40, 1, 256, 32), "bf16")
+    launches = (3, 3, 3)
+    assert m == Module(
+        "", "latent_attention", (40, 1, 256, 32), "bf16", launches=launches
+    )
     steps = {
         # Heads multiplied, causal pairs, query tokens and KV entries read, of each batch.
         (40, 2048 * 6144 + 2048 * 2049 // 2, 2048, 8192): _extend(
@@ -446,10 +657,12 @@ def test_deterministic_inference_reads_a_prefills_new_keys_from_the_cache():
         work = _work(unified, batch, 2048, 0)
         assert work.flops_by_format[fmt] == 80 * 544 * pairs
         assert work.bytes == 2 * 2048 * 40 * (288 + 256) + entry * 8192 * 288
-        # A bf16 cache holds what the model wrote, and a decode batch is as it was.
+        # A bf16 cache holds what the model wrote, and a decode batch differs only in
+        # never running Triton's Lean kernel, whose one launch does two's work.
         assert (work == _work(m, batch, 2048, 0)) == (fmt == "bf16")
         decode = project.batch_view(_decode(*[8192] * 32))
-        assert _work(unified, decode, 32, 0) == _work(m, decode, 32, 0)
+        two = dataclasses.replace(_work(m, decode, 32, 0), launches=1)
+        assert _work(unified, decode, 32, 0) == two
 
 
 @pytest.mark.parametrize("cache", [torch.float8_e4m3fn, torch.bfloat16])
@@ -491,7 +704,8 @@ def test_on_a_gfx1250_a_latent_batch_multiplies_keys_in_bf16_and_values_in_fp32(
             keys, values = (2 * 128 * width * pairs for width in widths)
             assert work.flops_by_format == {"bf16": keys, "fp32": values}
             work = dataclasses.replace(work, flops_by_format=other.flops_by_format)
-        assert work == other
+        # There a decode's rotary kernel also joins Q and K and writes the cache.
+        assert dataclasses.replace(work, launches=other.launches) == other
 
 
 @pytest.mark.parametrize("backend", ["triton", "unified", "aiter"])
@@ -698,15 +912,16 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
     if not dense:
         return
     fresh = 2048 * 2049 // 2
-    # Q, K, V and the output; a cached key's rope is read in bf16 once, not once a head.
-    cast = 12 * 4 * (2048 * 192 + 8192 * UP + 1024 * 128) - 2 * 6144 * 11 * 64
-    for cached, fmt, pairs, size in (
-        (6144, "fp8", 2048 * 6144 + fresh, cast),
-        (0, "bf16", fresh, 12 * 4 * 2048 * UP),
+    # Q, K, V and the output; a cached key's rope is read in bf16 once, not once a head,
+    # and with nothing cached a new one's.
+    head, spared = 2048 * 192 + 1024 * 128, 2 * 11 * 64
+    for cached, pairs, size in (
+        (6144, 2048 * 6144 + fresh, 48 * (head + 8192 * UP) - 6144 * spared),
+        (0, fresh, 48 * (head + 2048 * UP) - 2048 * spared),
     ):
         view = project.batch_view(_extend([_req("a")], [cached], [2048]))
         work = _work(kernel, view, 2048, 0)
-        assert work.flops_by_format == {fmt: 2 * 12 * UP * pairs}
+        assert work.flops_by_format == {"fp8": 2 * 12 * UP * pairs}
         assert work.bytes == size
         flops = _work(up, view, 2048, 0).flops_by_format
         assert flops == {"bf16": 2 * (cached + 2048) * 12 * 256 * 512}
@@ -736,10 +951,24 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         assert _work(triton, view, 10, 0).bytes == size
 
 
-@pytest.mark.parametrize(("weight", "up"), [("bfloat16", 1), ("float8_e4m3fn", 2)])
-def test_a_triton_prefill_of_a_prefix_costs_a_launch_floor_for_each_kernel(weight, up):
+@pytest.mark.parametrize(
+    ("weight", "name", "scale", "up", "own"),
+    [
+        ("bfloat16", None, None, 1, 0),
+        ("float8_e4m3fn", "weight_scale", (3072, 1), 2, 1),
+        # The norm's kernel can quantize the new tokens for a scale a block. DeepSeek's
+        # checkpoint has the second name, which SGLang's check misses.
+        ("float8_e4m3fn", "weight_scale", (24, 4), 2, 0),
+        ("float8_e4m3fn", "weight_scale_inv", (24, 4), 2, 0),
+    ],
+)
+def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
+    weight, name, scale, up, own
+):
     layer = _up_projected(12, 128, "fp8_e4m3")
     layer.kv_b_proj.to(getattr(torch, weight))
+    if scale:
+        setattr(layer.kv_b_proj, name, torch.empty(scale))
     floor = MACHINE.value("device.kernel_floor_s")
     # 256 requests take 512 tokens a chunk each, so 131000 cached ones take 256 chunks.
     reqs = [_req(str(n)) for n in range(256)]
@@ -755,21 +984,227 @@ def test_a_triton_prefill_of_a_prefix_costs_a_launch_floor_for_each_kernel(weigh
     )
     # Past the first, the attention launches eight kernels a layer and four a chunk,
     # or two where one launch attends the prefix and the new tokens; the projection
-    # launches `up` a chunk.
-    for batch, tokens, past in (
-        (view, 271, [8 + 4 * 256, up * 256]),
-        (most, 128, [10, up]),
-        (small, 128, [10, up]),
-        (fresh, 128, [0, 0]),
+    # launches `own` for the new tokens' input and `up` a chunk. aiter's quantizes the
+    # context it reads back whatever the scale.
+    for batch, tokens, past, past_aiter in (
+        (view, 271, [8 + 4 * 256, own + up * 256], [11, up - 1]),
+        (most, 128, [10, own + up], [11, up - 1]),
+        (small, 128, [10, own + up], [11, up - 1]),
+        (fresh, 128, [8, own], [8, own]),
     ):
         assert [_work(m, batch, tokens, 0).launches for m in triton] == past
-        assert [_work(m, batch, tokens, 0).launches for m in aiter] == [0, 0]
+        assert [_work(m, batch, tokens, 0).launches for m in aiter] == past_aiter
+        # An input quantized apart is read in bf16 and written in fp8.
+        context = sum(r.context_tokens for r in batch.requests)
+        cached = context - tokens
+        for (_, m), rows in (
+            (triton, own * tokens + cached * (up - 1)),
+            (aiter, context * past_aiter[1]),
+        ):
+            bare = _work(dataclasses.replace(m, quantized=()), batch, tokens, 0)
+            assert _work(m, batch, tokens, 0).bytes - bare.bytes == 3 * 512 * rows
     roofline = StepRooflineBackend(MACHINE, triton)
-    floors = [(1 + 8 + 4 * 256) * floor, (1 + up * 256) * floor]
+    floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
     assert list(_terms(roofline, view).values()) == pytest.approx(floors)
-    # The short prefill's floors exceed the time of the bytes its attention moves.
-    attended = next(iter(_terms(roofline, small).values()))
-    assert attended == pytest.approx(11 * floor)
+    # The short prefills' floors exceed the time of the bytes their attention moves.
+    for batch, kernels in ((small, 11), (fresh, 9)):
+        attended = next(iter(_terms(roofline, batch).values()))
+        assert attended == pytest.approx(kernels * floor)
+
+
+@pytest.mark.parametrize("columns", [1, 4])
+@pytest.mark.parametrize("gfx95", [True, False])
+def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, columns):
+    deepseek, qwen = _up_projected(12, 128, "fp8_e4m3"), _layer()
+    deepseek.q_b_proj, deepseek.o_proj, deepseek.down_proj = (
+        _with(LinearBase, 512, 512) for _ in range(3)
+    )
+    block, one = gfx95 and columns > 1, (1, 1, 1)
+    fused, decode = ((0, 0, 0), (0, 1, 1)) if block else (one, one)
+    # Triton projects a prefix on a gfx95 in a launch of its own, and quantizes it in one.
+    again = 2 + fused[2] if gfx95 else 1
+    for layer, prefill, launches in (
+        (deepseek, "triton", ((1, fused[1], again), fused, one, one)),
+        (deepseek, "aiter", ((1, fused[1], 1), fused, one, one)),
+        (deepseek, "unified", (one, fused, one, one)),
+        (qwen, "triton", (decode, one, decode, decode)),
+    ):
+        for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
+            linear.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(24, columns)
+            linear.quant_method = _method([128, 128] if columns > 1 else None)
+        flags = torch.float8_e4m3fn, True, (prefill, "triton"), gfx95
+        found = walk.walk(layer, *flags)
+        # The kernels ahead of DeepSeek's layers quantize whatever `--fp8-gemm-backend`.
+        assert layer is qwen or walk.walk(layer, *flags, fp8_gemm="triton") == found
+        # So they do in a decode SGLang compiles.
+        assert layer is qwen or walk.compiled(found, 8) == found
+        linears = [m for m in found if m.kind == "gemm"]
+        for m, kernels in zip(linears, launches, strict=True):
+            # SGLang multiplies by `kv_b_proj` in latent space in bf16 on an MI308X. Over
+            # a prefix only aiter projects through the linear there.
+            latent = m.name == "kv_b_proj" and not gfx95
+            steps = (
+                (_decode(*[8192] * 8), latent),
+                (_extend([_req("a")], [0], [8]), latent and prefill == "unified"),
+                (_extend([_req("a")], [8], [8]), latent and prefill != "aiter"),
+            )
+            for (step, bf16), launched in zip(steps, kernels, strict=True):
+                view = project.batch_view(step)
+                work = _work(m, view, 8, 0)
+                assert list(work.flops_by_format) == ["bf16" if bf16 else "fp8"]
+                assert work.launches == launched
+                if m.name != "kv_b_proj":
+                    # Its own launch reads the input in bf16 and writes it in fp8.
+                    bare = _work(dataclasses.replace(m, quantized=()), view, 8, 0)
+                    assert work.bytes - bare.bytes == 3 * m.dims[1] * 8 * launched
+
+
+@pytest.mark.parametrize(
+    ("model", "scale", "widths", "ranks", "rows", "launches"),
+    [
+        # `o_proj`, by its output and input, of Qwen3-4B at TP1 and Qwen3-8B at TP2 and TP4.
+        ("qwen3.Qwen3", (20, 32), (2560, 4096), 1, 32, (0, 0, 0, 0)),
+        ("qwen3.Qwen3", (32, 16), (4096, 2048), 2, 32, (0, 0, 0, 0)),
+        ("qwen3.Qwen3", (32, 16), (4096, 2048), 2, 33, (0, 1, 0, 0)),
+        ("qwen3.Qwen3", (32, 8), (4096, 1024), 4, 32, (0, 0, 0, 0)),
+        ("qwen2.Qwen2", (32, 32), (4096, 4096), 1, 8, (1, 1, 1, 0)),
+        ("gemma3_causal.Gemma3", (32, 32), (4096, 4096), 1, 8, (1, 1, 1, 1)),
+        ("qwen3.Qwen3", (1,), (4096, 4096), 1, 128, (1, 1, 1, 0)),
+        ("llama.Llama", (1,), (4096, 4096), 1, 128, (1, 1, 1, 0)),
+        ("llama.Llama", (1,), (4096, 4096), 1, 129, (1, 1, 1, 1)),
+        ("llama.Llama", (1,), (4096, 2048), 2, 128, (1, 1, 1, 1)),
+    ],
+)
+def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
+    model, scale, widths, ranks, rows, launches
+):
+    layer = _layer()
+    layer.__class__ = _cls(f"sglang.srt.models.{model}DecoderLayer")
+    layer.self_attn.o_proj = _with(Row, *widths, reduce_results=True)
+    for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
+        linear.to(torch.float8_e4m3fn).weight_scale = torch.empty(scale)
+        linear.tp_group = _group(ranks)
+        linear.quant_method = _method([128, 128] if len(scale) > 1 else None)
+    step = project.batch_view(_decode(*[1024] * rows))
+
+    def launched(gfx95, view=step, compiled=False, prefill="triton", gemm="auto"):
+        flags = {"backends": (prefill, "triton"), "fp8_gemm": gemm}
+        found = walk.walk(layer, torch.bfloat16, gfx95=gfx95, **flags)
+        found = walk.compiled(found, rows) if compiled else found
+        linears = [m for m in found if m.kind == "gemm"]
+        return tuple(_work(m, view, rows, 0).launches for m in linears)
+
+    assert launched(True) == launches
+    # A decode SGLang compiles launches none of the kernels that quantize for a linear.
+    assert launched(True, compiled=True) == (1, 1, 1, 1)
+    # Nor does one under `--fp8-gemm-backend triton`, for weights in blocks.
+    assert launched(True, gemm="aiter") == launches
+    triton = (1, 1, 1, 1) if len(scale) > 1 else launches
+    assert launched(True, gemm="triton") == triton
+    # An MI308X's decode quantizes each input in a launch of its own.
+    assert launched(False) == (1, 1, 1, 1)
+    # So does a prefill, but of `o_proj`'s where its product quantizes as it multiplies.
+    # `--enable-deterministic-inference`, "unified" here, leaves a decode that one alone.
+    for cached in (0, 1024):
+        prefill = project.batch_view(_extend([_req("a")], [cached], [rows]))
+        assert launched(True, prefill) == (1, launches[1], 1, 1)
+    assert launched(True, prefill="unified") == (1, launches[1], 1, 1)
+    # Nor does another kernel for a product with a bias, or at a scale of the checkpoint's.
+    layer.self_attn.o_proj.bias = torch.empty(HIDDEN)
+    layer.mlp.down_proj.input_scale = torch.empty(1)
+    assert launched(True)[1::2] == (1, launches[3] if len(scale) > 1 else 1)
+    # Nor for weights of another quantization method, or in other blocks.
+    layer.self_attn.o_proj.bias = layer.mlp.down_proj.input_scale = None
+    other = "compressed_tensors.compressed_tensors.CompressedTensorsLinearMethod"
+    for method in _method([128, 128], other), _method([1, 32]), _method([32, 32]):
+        for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
+            linear.quant_method = method
+        assert launched(True) == (1, 1, 1, 1)
+
+
+@pytest.mark.parametrize(("ranks", "width", "launches"), [(1, 14336, 0), (2, 7168, 1)])
+def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
+    ranks, width, launches
+):
+    layer = _layer()
+    layer.__class__ = _cls("sglang.srt.models.llama.LlamaDecoderLayer")
+    down = layer.mlp.down_proj = _with(Row, HIDDEN, width, reduce_results=False)
+    down.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(32, width // 128)
+    down.tp_group, down.quant_method = _group(ranks), _method([128, 128])
+    found = walk.walk(layer, torch.bfloat16, gfx95=True)
+    [m] = [m for m in found if m.name == "mlp.down_proj"]
+    steps = [(_decode(*[600] * rows), rows, launches) for rows in (32, 512)]
+    # A prefill's product quantizes its own input up to 32 rows, but not these shapes'.
+    steps += [(_extend([_req("a")], [n], [32]), 32, 1) for n in (0, 1024)]
+    for batch, rows, n in steps:
+        assert _work(m, project.batch_view(batch), rows, 0).launches == n
+
+
+def test_sglang_has_its_table_of_tuned_shapes_on_a_host_with_no_card(monkeypatch):
+    monkeypatch.undo()  # `_tuned`
+    fp8 = pytest.importorskip(L + "quantization.fp8_utils")
+    tuned = fp8.use_aiter_triton_gemm_w8a8_tuned_gfx950
+    assert (tuned(4096, 7168), tuned(4096, 14336)) == (True, False)
+
+
+@pytest.mark.parametrize(
+    ("weight", "device", "sarvam", "fp8"),
+    [
+        ("float8_e4m3fn", None, False, "query"),
+        ("float8_e4m3fn", None, True, ""),
+        ("float8_e4m3fn", "gfx1250", False, ""),
+        ("float8_e4m3fn", "gfx95", False, "both"),
+        ("bfloat16", None, False, ""),
+    ],
+)
+def test_an_mi308xs_captured_decode_multiplies_the_latent_queries_in_fp8(
+    weight, device, sarvam, fp8
+):
+    layer = _up_projected(12, 64, "fp8_e4m3", sarvam).to(getattr(torch, weight))
+    flags = {device: True} if device else {}
+    up = walk.walk(layer, torch.float8_e4m3fn, True, **flags)[-1]
+    query, value = (2 * 4 * 12 * width * 512 for width in (128, 64))
+    # A graph of 4 rows, a batch past the largest graph, and graphs off.
+    for requests, graphs in ((3, [2, 4]), (4, [2]), (4, ())):
+        view = project.batch_view(_decode(*[600] * requests), graphs)
+        work = _work(up, view, 4, 0)
+        want = {"fp8": query + value} if fp8 == "both" else {"bf16": query + value}
+        if fp8 == "query" and view.graph_rows:
+            want = {"fp8": query, "bf16": value}
+        assert work.flops_by_format == want
+        assert work.launches == 1
+
+
+@pytest.mark.parametrize(
+    ("heads", "cache", "backends", "device", "sarvam", "launches", "projected"),
+    [
+        (12, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 8, 10), (0, 1)),
+        (16, "fp8", ("triton", "triton"), "gfx95", False, (5, 4, 5, 4), (0, 1)),
+        (12, "bf16", ("triton", "triton"), "gfx95", False, (4, 3, 3, 3), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx95", True, (5, 4, 4, 4), (1, 1)),
+        (12, "fp8", ("unified", "triton"), "gfx95", False, (5, 5, 4, 4), (1, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", False, (1, 0, 5, 4), (0, 1)),
+        (12, "fp8", ("triton", "triton"), "gfx1250", True, (5, 4, 4, 4), (1, 1)),
+        (12, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 8, 11), (0, 0)),
+        (12, "bf16", ("aiter", "aiter"), "gfx95", False, (1, 1, 6, 7), (0, 0)),
+        (129, "fp8", ("aiter", "aiter"), "gfx95", False, (1, 1, 4, 7), (0, 0)),
+        (12, "fp8", ("aiter", "aiter"), None, False, (5, 5, 4, 7), (0, 0)),
+    ],
+)
+def test_a_latent_attention_launches_the_kernels_of_its_step(
+    heads, cache, backends, device, sarvam, launches, projected
+):
+    layer = _up_projected(heads, 128, cache + "_e4m3" * (cache == "fp8"), sarvam)
+    dtype = torch.float8_e4m3fn if cache == "fp8" else torch.bfloat16
+    flags = {device: True} if device else {}
+    kernel, up = walk.walk(layer, dtype, True, backends, **flags)
+    # A decode of one row, one on Triton's Lean kernel, and a prefill of a prefix or none.
+    steps = _decode(1024), _decode(*[4096] * 8)
+    steps += tuple(_extend([_req("a")], [cached], [128]) for cached in (0, 1024))
+    views = [project.batch_view(s) for s in steps]
+    assert tuple(_work(kernel, v, 0, 0).launches for v in views) == launches
+    # The latent query's product and the output's, of a prefill in latent space too.
+    assert tuple(_work(up, v, 0, 0).launches for v in views) == (1, 1, *projected)
 
 
 @pytest.mark.parametrize("cached", [0, 6144])

@@ -12,8 +12,10 @@ replaced, by signature.
 """
 
 import importlib.util
+import math
 import queue
 import sys
+import threading
 from types import SimpleNamespace as NS
 from unittest import mock
 
@@ -47,6 +49,10 @@ class DPCoordinatorProc:
 
 
 class EngineCoreProc:
+    @staticmethod
+    def run_engine_core(*args, dp_rank=0, local_dp_rank=0, **kwargs):
+        pass
+
     def process_input_sockets(
         self, input_addresses, coord_input_address, identity, ready_event
     ):
@@ -64,7 +70,10 @@ def vllm(monkeypatch):
     """`vllm.v1.engine`, in a DP2 run whose clock is not connected."""
     if importlib.util.find_spec("vllm") is None:
         coordinator = NS(DPCoordinatorProc=DPCoordinatorProc, zmq=zmq)
-        core = NS(EngineCoreProc=EngineCoreProc, EngineZmqAddresses=NS)
+        core = NS(
+            EngineCoreProc=EngineCoreProc,
+            EngineZmqAddresses=NS,
+        )
         stand_ins = {
             "vllm.v1.engine": NS(coordinator=coordinator, core=core),
             "vllm.v1.executor.uniproc_executor": NS(UniProcExecutor=object),
@@ -136,12 +145,13 @@ def test_the_api_server_refuses_what_it_cannot_price(monkeypatch):
     verify = SamplingParams._verify_args
     monkeypatch.setattr(SamplingParams, "_verify_args", verify)
     coordinator = NS(DPCoordinator=type("C", (), {}), DPCoordinatorProc=NS())
+    core = NS(EngineCoreProc=type("E", (), {}))
     # `_frontend` sets its other hooks on these.
     modules = {
         "vllm.entrypoints.launchers": mock.MagicMock(),
         "vllm.entrypoints.launchers.api_server": mock.MagicMock(),
         "vllm.renderers": mock.MagicMock(),
-        "vllm.v1.engine": mock.MagicMock(coordinator=coordinator),
+        "vllm.v1.engine": mock.MagicMock(coordinator=coordinator, core=core),
         "vllm.sampling_params": NS(SamplingParams=SamplingParams),
         "vllm": mock.MagicMock(),
         "vllm.entrypoints.generate": NS(label_reads=labels),
@@ -155,6 +165,7 @@ def test_the_api_server_refuses_what_it_cannot_price(monkeypatch):
     monkeypatch.setenv("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
     run = {"engine": "vllm", "clock_endpoint": "tcp://127.0.0.1:1"}
     plugin._frontend(run)
+    assert core.EngineCoreProc.run_engine_core is plugin._engine_core
     asks()  # the roofline prices it
     plugin._frontend(run | {"step_linear": {}})
     # As vLLM's handlers do both: before a request is sent or a stream begins.
@@ -211,6 +222,37 @@ def _as_engine_core(monkeypatch, r: int) -> None:
     plugin.general()
 
 
+def test_an_error_as_an_engine_core_is_built_is_told_to_the_clock(vllm, monkeypatch):
+    def build(**kwargs):
+        _as_engine_core(monkeypatch, kwargs["dp_rank"])
+        raise ValueError("no price")
+
+    cls, conn = vllm.core.EngineCoreProc, NS(send=mock.Mock())
+    target = mock.create_autospec(cls.run_engine_core, side_effect=build)
+    monkeypatch.setattr(cls, "run_engine_core", target)
+    monkeypatch.setattr(clock_transport, "connect", lambda *_: conn)
+    with pytest.raises(ValueError, match="no price"):
+        plugin._engine_core(dp_rank=1)
+    assert clock.installed().me == LpId("engine-dp1")
+    assert conn.send.call_args.args == (("FAILED", "ValueError: no price"),)
+
+
+def _engine_core(vllm, r: int):
+    """DP rank `r`'s engine core, its input thread's sockets opened."""
+    core = object.__new__(vllm.core.EngineCoreProc)
+    core.engine_index = r
+    core.vllm_config = NS(parallel_config=NS(data_parallel_rank=r))
+    core.input_queue, core.output_queue = queue.Queue(), queue.Queue()
+    core.addresses = vllm.core.EngineZmqAddresses(
+        inputs=["ipc://in"],
+        outputs=["ipc://out"],
+        coordinator_input="ipc://publish",
+        coordinator_output="ipc://back",
+    )
+    core.process_input_sockets(core.addresses.inputs, "ipc://publish", b"", None)
+    return core
+
+
 @pytest.mark.parametrize("r", [0, 1])
 def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatch, r):
     cls = vllm.core.EngineCoreProc
@@ -221,17 +263,7 @@ def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatc
         lambda self, *_: ("ipc://in", "ipc://out", self.addresses.coordinator_output),
     )
     _as_engine_core(monkeypatch, r)
-    core = object.__new__(cls)
-    core.engine_index = r
-    core.vllm_config = NS(parallel_config=NS(data_parallel_rank=r))
-    core.output_queue = queue.Queue()
-    core.addresses = vllm.core.EngineZmqAddresses(
-        inputs=["ipc://in"],
-        outputs=["ipc://out"],
-        coordinator_input="ipc://publish",
-        coordinator_output="ipc://back",
-    )
-    core.process_input_sockets(core.addresses.inputs, "ipc://publish", b"", None)
+    _engine_core(vllm, r)
     lp = f"engine-dp{r}"
     channels = {
         "ipc://in": (f"frontend->{lp}:request#dp{r}",),
@@ -239,6 +271,32 @@ def test_an_engine_core_opens_its_sockets_on_its_ranks_channels(vllm, monkeypatc
         "ipc://back": (f"{lp}->coordinator:stats#dp{r}",),
     }
     assert calls == [(LpId(lp), channels)]
+
+
+@pytest.mark.parametrize("hashed, leaves", [(-math.inf, 2.0), (5.0, 5.0)])
+def test_a_refusal_during_a_step_leaves_as_it_arrives(
+    vllm, monkeypatch, hashed, leaves
+):
+    """One trip after it arrives, or after the hash of the prompt before it. The
+    clock's owner alone stamps a send, so it makes the input thread's."""
+    cls = vllm.core.EngineCoreProc
+    _opened(monkeypatch, cls, "process_input_sockets", lambda *_: ())
+    _as_engine_core(monkeypatch, 1)
+    core, rt = _engine_core(vllm, 1), clock.installed()
+    request, out = "frontend->engine-dp1:request#dp1", "engine-dp1->frontend:output#dp1"
+    assert rt.table.offering(request)  # a step's grant ends as a request arrives
+    core.input_queue.hashed = hashed
+    rt.in_run, rt.now = True, 2.0
+    rt.stamp_send = lambda ch, at: (threading.current_thread(), at)
+    refusal = (0, "vLLM's error reply")
+    refusing = threading.Thread(target=core.output_queue.put_nowait, args=(refusal,))
+    refusing.start()
+    refusing.join()
+    assert core.output_queue.q.empty()
+    (send,) = rt.offers
+    send()
+    stamp = (rt.owner, leaves + rt.table.lookahead(out))
+    assert core.output_queue.q.get_nowait() == (out, stamp, refusal)
 
 
 @pytest.mark.parametrize("fitted", [{}, {"step_linear": {}, "host": {"laws": "its"}}])
@@ -257,7 +315,7 @@ def test_an_engine_core_charges_the_run_files_host_laws(vllm, monkeypatch, fitte
 @pytest.mark.parametrize(
     "priced, caching", [(True, True), (True, False), (False, True)]
 )
-def test_an_engine_core_finds_a_request_once_its_prompt_is_hashed(
+def test_an_engine_core_finds_an_input_once_the_prompts_before_it_are_hashed(
     vllm, monkeypatch, priced, caching
 ):
     cls, rt = vllm.core.EngineCoreProc, _Rt()
@@ -270,19 +328,29 @@ def test_an_engine_core_finds_a_request_once_its_prompt_is_hashed(
     core = object.__new__(cls)
     core.input_queue, core.model_executor = queue.Queue(), None
     core.request_block_hasher = mock.Mock() if caching else None
+    core.aborts_queue = queue.Queue()
     core.run_busy_loop()
     monkeypatch.setattr(clock, "_installed", rt)
     rt.calls = rt.idle_calls = 0
     rt.next_event, rt.notify = lambda t, _: rt.advance_to(t), mock.Mock()
-    rt.in_run, waiting = True, core.input_queue
+    rt.in_run, waiting, aborts = True, core.input_queue, core.aborts_queue
+    aborts.put_nowait("no prompt before it")
+    assert not aborts.empty() and aborts.get_nowait() == "no prompt before it"
     add, abort = NS(name="ADD"), (NS(name="ABORT"), ["a"])
     for tokens in (200, 100):  # hashed at 3 s, then at 5 s
         waiting.put_nowait((add, (NS(num_prompt_tokens=tokens), 0)))
     waiting.put_nowait(abort)
+    aborts.put_nowait(["a"])
     rt.now = 2.0  # a step ends, which the hashes ran beside
-    assert waiting.empty() is (priced and caching)
+    assert waiting.empty() is aborts.empty() is (priced and caching)
+    if priced and caching:
+        rt.now = 3.0  # the first prompt is hashed; the second, before the abort, is not
+        assert aborts.empty()
+        rt.now = 2.0
+        aborts.queue.clear()  # as vLLM's idle loop does
     found = []
     for _ in range(3):
         waiting.get()
         found.append(rt.now)
     assert found == ([3.0, 5.0, 5.0] if priced and caching else [2.0] * 3)
+    assert not aborts.empty() and aborts.get_nowait() == ["a"]

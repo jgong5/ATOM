@@ -15,10 +15,13 @@ from compass.cost.refusal import refusing
 
 #: Each command, to its module and what it does.
 COMMANDS = {
-    "record": ("compass.engines.atom.drive.record", "a real run's step record [GPU]"),
+    "record": (
+        "compass.engines.atom.drive.record",
+        "a real ATOM run's step record [GPU]",
+    ),
     "trace steps": (
         "compass.tools.drive.trace_steps",
-        "the steps a simulated run schedules, published as a shape_population",
+        "the steps a simulated ATOM run schedules, published as a shape_population",
     ),
     "trace ops": (
         "compass.engines.atom.capture",
@@ -38,7 +41,7 @@ COMMANDS = {
     ),
     "measure memory": (
         "compass.engines.atom.drive.measure_memory",
-        "an engine start's memory readings [GPU]",
+        "an ATOM engine start's memory readings [GPU]",
     ),
     "measure device": (
         "compass.tools.drive.measure_device",
@@ -62,7 +65,7 @@ COMMANDS = {
         "compass.engines.atom.run.memory",
         "a measure memory entry's readings, written into a law file",
     ),
-    "run": ("compass.engines.atom.drive.run", "a simulated serve"),
+    "run": ("compass.engines.atom.drive.run", "a simulated ATOM serve"),
     "project": (
         "compass.tools.validate.project",
         "real runs' steps priced analytically on another device, published as a projection",

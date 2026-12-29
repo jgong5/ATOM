@@ -18,9 +18,9 @@
 # GPUS, the one card, as HIP_VISIBLE_DEVICES, which no other process may use from the
 # first stage to the last; and OUT, which a later stage reads the earlier ones' results
 # from: record, operators.json, laws (mvp_compare.sh's LAWS), compare (its OUT), card.json,
-# host.jsonl, tokenizer_host.jsonl and each stage's log. The recorded serve, the operators and the fit run in
-# <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted; mvp_compare.sh
-# takes compass out of the container of its real serve.
+# host.jsonl, tokenizer_host.jsonl and each stage's log. The recorded serve, the operators
+# and the fit run in <MVP_CONTAINER>_rec, made by mvp_env.sh when absent, with OUT mounted;
+# mvp_compare.sh takes compass out of the container of its real serve, which mounts OUT too.
 # Prints VLLM_LAWS_RC=<rc> and exits with <rc>, mvp_compare.sh's 3 past its bar.
 set -euo pipefail
 
@@ -85,7 +85,8 @@ compare() {
     # The card's and the host's state beside the real serve, whose container alone shows
     # its engine core; the recorder writes the recorded one's.
     local real=${MVP_GPU_CONTAINER:-${MVP_CONTAINER}_gpu}
-    mvp_gpu vllm "$real" "$model" -v "$rocm:$rocm:ro" -v "$out:$out"
+    mvp_gpu vllm "$real" "$model" -v "$rocm:$rocm:ro" -v "$out:$out" && docker exec "$real" test -d "$out" ||
+        { echo "vllm_laws: $real was not made, or does not mount $out" >&2; return 2; }
     mvp_smi "$real" python3 "$here/vllm_laws.py" card "$gpu" "$out/card.json" &
     local rc=0
     LAWS=$out/laws OUT=$out/compare MVP_SERVER_ARGS=--enable-logging-iteration-details "$here/mvp_compare.sh" vllm tp1 || rc=$?

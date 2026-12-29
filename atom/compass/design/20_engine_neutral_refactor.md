@@ -452,19 +452,20 @@ because it dispatches every command. `artifacts/` sits in L1, not L4 as #4810's 
 it: a run reads the store from L2 and L3, and imports only go down
 ([Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180), Q2).
 
-`scripts/compass/move_compass.py` derives the table from these rules and the tree,
-performs the move with `git mv`, and rewrites:
+The move's script, `scripts/compass/move_compass.py`, derived the table from these rules
+and the tree, performed the move (#4876) with `git mv`, and was deleted with the alias (#5219).
+It rewrote:
 
 - every import of a moved module inside the moved package to its new name, the only
-  import rewrite #4810's second Ruling allows;
+  import rewrite #4810's second Ruling allowed;
 - every repository path naming a moved file in a file outside `atom/compass/` (scanners,
   gate selection, gate trigger lists, tests reading data files, scripts and skills), by
-  the same table. No alias serves a path, and without this the gate goes red at the move.
+  the same table. No alias served a path, so without this the gate would have failed.
   The [Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180)
-  (Q1) settles it: these rewrites are script-generated like the import rewrites, so they
-  count no code line, and the reviewer reruns the script for them too.
+  (Q1) settled it: these rewrites were script-generated like the import rewrites, so they
+  counted no code line, and the reviewer reran the script for them too.
 
-The reviewer reruns the script on the PR's base and compares the result with the PR byte
+The reviewer reran the script on the PR's base and compared the result with the PR byte
 for byte.
 
 **The alias served the migration and is gone.** From the move until every caller used a
@@ -911,8 +912,13 @@ The contract each part keeps, so an adapter is held to it rather than to ATOM's 
 - **project** reads the integers off the engine's scheduled batch into a `BatchView`
   (D131), one row a request.
 - **walk** matches the engine's layer types (linear, fused MoE, attention, embedding,
-  norm), never its model classes, to L1 `Module`s; a layer with parameters it does not
-  match refuses the run by its class name.
+  norm) to L1 `Module`s; a layer with parameters it does not match refuses the run by its
+  class name. *Revised (2026-12-29, #6382,
+  [Ruling](https://github.com/jgong5/ATOM/issues/6382#issuecomment-8173240800)):* a model's own
+  attention or decoder layer may be a layer type of the walk too. It is listed by its full
+  class name where its `forward` changes what its layers launch and the layers do not show
+  it, with a comment that says what. No other model class is matched. Finding the ones not
+  listed is a spike, #6617.
 - **topology** declares the engine's processes as LPs over L0's constructs; DP2 needing
   an L0 change means the seam is wrong, and is escalated (#4810). *Revised (2026-12-21, #5220,
   [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)):* a socket several of those LPs share, a ROUTER, a PULL
@@ -1252,8 +1258,7 @@ key, so each keeps the step roofline until it has its own serve.
 *Revised (2026-12-27, #6130, [owner's decision](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8107301170)):*
 SGLang gets both laws too, in the form of ATOM's, each departure below naming the SGLang
 behaviour that needs it. What is not said here is as [vLLM's](#vllms-step-law-and-host-law).
-Until they land, SGLang keeps the step roofline and its README's statement of what a run
-leaves out, which S4 rewrites. SGLang's files are v1.0.0's, under `sglang/srt`.
+A run without them keeps the step roofline. SGLang's files are v1.0.0's, under `sglang/srt`.
 
 **What they close.** [#6046](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8098131490)
 at one stream, Qwen3-8B TP1 on one MI308X card. The step law's part runs from the simulated
@@ -1287,27 +1292,35 @@ SGLang's, to one kind of load.
 **The step law's form.** Both vectors are `MIXED`, vLLM's vector for a step with a prompt:
 1, rows, and the given attention and products. A prompt step's rows are its tokens; a
 decode's are its graph's padded rows, or its own past the largest graph. ATOM has a vector a
-graph size. Here attention and products carry the size, and one vector priced sizes 1 to 40.
-ATOM fits attention on Σ N_Q² and Σ context; here one row of 30,000 tokens takes 105 us a
-launch in a graph of 1, 1,238 in 16 and 637 in 24, which no sum of contexts gives.
+graph size. Here attention and products carry the size, so one vector, one line in rows,
+serves graph decodes of every size and eager ones. ATOM fits attention on Σ N_Q² and
+Σ context; here one row of 30,000 tokens takes 105 us a launch in a graph of 1, 1,238 in 16
+and 637 in 24, which no sum of contexts gives.
 
 The queue needs no layer of its own. `Operators` already states the card's dies, engines and
-units and gives a step's seconds. It gains the name of the kernel its costs are for, and one
-function a kernel beside `attention_s`, which walks the launch's groups in SGLang's order:
+units and gives a step's seconds. It gains the names of the kernels its costs are for. One walk
+places either kernel's groups on the card, `attention_walk.c`, built by `cc` when the law
+loads, since Python walks a decode for longer than the card runs it. Each kernel has a function that
+makes its groups and their costs.
+
+Groups go to the engines in turn, and a die starts its own in order. A group takes its engine's
+next unit in turn that has a place, though it be the fuller, and with none the die waits.
 
 - **Prompt.** Heads first, then requests, then query tiles from the last. A group costs
-  its start, its query rows and its key tiles of 128. Two on one unit each run at one share
-  of their speed. #6149 read 0.66 to 0.74 over five shapes, up to 12% of the attention: 0.3%
-  of a step of 1,000 tokens, 3% of 10,137, and 9.5 ms for six requests of one token behind
-  16,000 cached. S2 reads those shapes on the card S5 records on, and prints the spread.
-- **Decode.** Rows first, then partitions of 256 keys, then KV heads. A die starts its groups
-  in that order, one a unit, and waits when the next group's engine is full. A group lasts
-  its start plus its tokens, and the dearest chain ends the launch.
+  its start, its query rows and its key tiles of 128, more for each it checks pixel by pixel.
+  Two on one unit run at two speeds, the older the faster. An engine's groups each take one of
+  the normal quantiles of the engines' spread, in turn, so that one walk stands for the mean of
+  random ones. #6272 reads both speeds at five shapes, on the card S5 records on.
+- **Decode.** Rows first, then partitions of 256 keys, then KV heads. A unit holds as many
+  groups as the kernel's vector registers leave place for. It loads their keys one group at a
+  time, more slowly the more units of the card load, and a loaded group rests by its tokens and
+  by the groups beside it. A partition past its row's end returns at once, and holds its die and
+  its place for a moment. The reduce kernel after it takes the longest row's time alone, or
+  the rows' together if that is more.
 
-The decode's two chain costs are fitted as one column, starts times `q` plus tokens, at the
-`q` of least weighted residual: `q` is their ratio, not a free number. Fitted from the
-recording serve instead they could not be told apart, since there a start and its tokens
-rise together (weighted variance inflation 556 and 371, against 9 and 6 from the kernel alone).
+Each cost is read from launches timed alone or from recorded groups. Only the launch's own is
+fitted, on lone launches, and its cause is not shown. The reduce kernel's is a rule read from
+builds that skip it, which no reading supports past 32 rows. A row past its longest is refused.
 
 **What records a step.** Hooks on a real serve of the pinned image, through SGLang's own hook
 registry and without a profiler. They write each batch as `project.batch_view` reads it, and:
@@ -1318,8 +1331,8 @@ registry and without a profiler. They write each batch as `project.batch_view` r
   would hold a prompt's launch, which waits there (below). A step that replays a graph is not
   held: it launches in about 1 ms, and a hold moves its reading by at most 0.06.
 - **Host time.** `E` runs from the pass's start, intake included, to the forward's entry;
-  `W_launch` from there to its return, less blocking HIP calls; `W_post` from the result's
-  arrival to the pass's end, at the kind of the step it reads. An idle pass is timed whole.
+  `W_launch` from there to the wait for a result, or the pass's end, less blocking HIP calls; `W_post` from the result's
+  arrival to the pass's end, at the kind of the step it reads. An idle pass is timed to its read, or whole.
   `E` keeps the passes that admit requests, which ATOM's law leaves out: here that work is
   most of an idle server's 2.7 ms.
 
@@ -1369,7 +1382,7 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 |---|---|
 | Mixed batch (`--enable-mixed-chunk`) | One prompt step, whose decode rows are requests of one token, as `ScheduleBatch.mix_with_running` runs them |
 | Decode past the largest graph | By its own rows; a row count with no timed products is refused |
-| Short prompt behind a cached prefix | Its attention over the whole context. Its launch, about 40 ms, is the floor if the step before ends `D` or more before the launch returns. Behind a longer one `D` alone sets the end, too early by the launch's wait below |
+| Short prompt behind a cached prefix | Its attention over the whole context. Its launch, about 40 ms, is the floor if the step before ends `D` or more before the launch returns; behind a longer one `D` alone sets the end. Either way it is too early by the launch's wait below |
 | A pass that holds a prefill (`PrefillDelayer`) | With decodes, an ordinary pass. With nothing to run, one idle pass, 0.17 ms where it is 0 today. The delayer's gather over TP ranks is not priced |
 | `--disable-overlap-schedule` | As above, by a host law of its own serve; refused without one |
 | A pass that reads a result and launches nothing | One idle pass, then the read and its `W_post` as above |
@@ -1381,19 +1394,23 @@ Each wait is one `max`, so it counts once: host time behind a running step delay
 | Left out | A run is off by |
 |---|---|
 | A prompt's launch waits for the step before, in SGLang's `masked_fill_` ([#6144](https://github.com/jgong5/ATOM/issues/6144)): an inefficiency, which Compass does not price | The earlier result is early, by a median of 11 to 12 ms after a decode and 39 to 40 after a prompt step. A prompt step shorter than its launch also ends early, by the difference or by what the step before had left, the smaller: at one token about 29 ms behind a long prompt step and 11 to 12 behind a decode, at 200 none. Each such step adds its own, so over a queue the loss adds up and delays every running decode |
-| Page order ([#6148](https://github.com/jgong5/ATOM/issues/6148)) | Cheap once pages scatter: 46 ms of a 10,137-token prompt's 1,276, 4 ms of a decode's 55 with one row of 30,000. How far a long serve scatters them is not read |
-| Long rows in turns on one die ([#6162](https://github.com/jgong5/ATOM/issues/6162)) | Dear by up to 60 us a launch, 2 ms of a 40 ms decode |
+| Page order ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap once pages scatter: 46 ms of a 10,137-token prompt's 1,276, 4 ms of a decode's 55 with one row of 30,000. How far a long serve scatters them is not read |
+| Short decodes and long launches ([#6275](https://github.com/jgong5/ATOM/issues/6275)) | Steps of 3 or 4 short rows are cheap by up to 3.2%. Launches of over 32,768 tokens are dear by 13 to 48 us at 16 to 40 rows |
+| Some prompt launches ([#6334](https://github.com/jgong5/ATOM/issues/6334)) | 11 to 28% of the attention, which is a small part of the step. Its cause is open |
+| One pair of speeds for two prompt groups on one unit, read on groups of 128 rows ([Ruling](https://github.com/jgong5/ATOM/pull/6363#issuecomment-8135498660)) | One-row groups read faster, so a batch full of them is dear, by up to 7.15% of a step |
+| A prompt step whose requests all have one new token ([#6364](https://github.com/jgong5/ATOM/issues/6364)) | It runs another kernel, priced by this one's costs: a group of 577 to 581 us is priced 717 |
+| A graph decode that starts on an idle card ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | It ends about 1 ms later than its launch and `D`: some 7% of them under the overlap schedule, all without it |
 | Another card ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone reads 3 to 5% apart between two cards for even rows, so a law may be that far off; served steps agreed |
 | An idle server's prompt step | Cheap by 1.6 to 2.7 ms from 200 tokens: about 1 before the attention metadata ends, the rest not isolated. S5's free steps read it again; no constant is added |
 
 **Shared code.** An engine may not import another (`compass-engines-independent`), so what
-both call moves to `compass/pricing/step`: from vLLM's `laws.py` the kinds and launch rule;
-`fit.py`; the recorder's hold, files, guards and server run; and the timing loop of
+both call moves to `compass/pricing/step`: from vLLM's `laws.py` the kinds, the launch rule,
+`charge` and what a run refuses of the two laws; `fit.py`; the recorder's hold, files, guards and server run; and the timing loop of
 `operators.py`, with #6099's rule that each launch follows another kernel. The KV cache it
 reads is the engine's argument, since only vLLM's kernel needs one over 2 GiB. They stay
-functions, which an engine calls with its key and its kinds. Hooks, key fields, kernel
-launches and vLLM's `charge`, whose read precedes the launch, stay with their engine.
-*Rejected:* a copy in SGLang's adapter, which each later correction would have to reach twice.
+functions, which an engine calls with its key and its kinds. Hooks, key fields and
+kernel launches stay with their engine. SGLang's step reads no KV, so its `charge` starts at
+the launch. *Rejected:* a copy in SGLang's adapter, which each later correction would have to reach twice.
 
 **Code tasks.** Estimated as vLLM's, and past the 700 / 500 lines in three tasks that #6046
 expected, which did not see the kernels' costs and their timing.
@@ -1401,10 +1418,11 @@ expected, which did not see the kernels' costs and their timing.
 | # | Task | File set | Code / test | Depends on |
 |---|---|---|---|---|
 | S1 | The shared code moves, vLLM's prices unchanged to the digit | `compass/pricing/step/{serve_laws,serve_fit,serve_record}.py`, `compass/engines/vllm/{laws,fit,record,operators,runner}.py`, their tests | 230 / 40, about 600 lines moved | #6190, #6099 |
-| S2 | The two attention costs, a decode vector over `MIXED`, and SGLang's kernels timed alone, the share of two groups with its spread | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `compass/engines/sglang/operators.py`, `tests/compass/test_step_linear_sglang.py` | 350 / 175 | S1 |
-| S3 | First the check of a held step on a mixed batch and behind a cached prefix. Then the recorder's hooks and both keys | `compass/engines/sglang/{record,laws}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_record.py` | 290 / 150 | S1 |
-| S4 | The adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{runner,plugin}.py`, `README.md`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 190 / 175 | S2, S3 |
-| S5 | The recording serve, eager decodes included, and a real serve on S2's card, both laws fitted, the comparison and the gap split again | `scripts/compass/acceptance/{sglang_laws.sh,sglang_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 250 / 0 | S4, #5988 |
+| S2 | The walk, each attention kernel's groups and costs, and a decode vector over `MIXED` | `compass/pricing/step/{attention_walk.c,attention_walk.py,step_linear.py,step_linear_fit.py,serve_fit.py}`, both `pyproject.toml`, `tests/compass/test_step_linear_sglang.py` | 510 / 200 | S1 |
+| #6272 | SGLang's kernels and products timed alone, the two speeds with their spread, and the step law's key | `compass/engines/sglang/{operators,laws,memory}.py`, `compass/pricing/step/serve_record.py`, `tests/compass/engines/{test_sglang_laws,test_sglang_operators}.py` | 570 / 145 | S2 |
+| S3 | First the check of a held step on a mixed batch and behind a cached prefix. Then the recorder's hooks and the host law's key | `compass/engines/sglang/{record,laws}.py`, `HOOKS.md`, `tests/compass/engines/test_sglang_record.py` | 290 / 150 | #6272 |
+| S4 | SGLang's fit; the adapter prices by both laws under either schedule, with the idle pass and the pass that only reads; `check_server` takes them; the README's statement | `compass/engines/sglang/{fit,runner,plugin}.py`, `HOOKS.md`, `README.md`, `compass/pricing/step/{serve_fit,serve_laws,step_linear}.py`, `tests/compass/engines/{test_sglang_laws,test_sglang_runner}.py` | 300 / 215 | S2, S3 |
+| S5 | The recording serve, eager decodes included, and a real serve on #6272's card, both laws fitted, the comparison and the gap split again | `scripts/compass/acceptance/{sglang_laws.sh,sglang_laws.py,mvp.sh,mvp_compare.sh,README.md}` | 250 / 0 | S4, #5988 |
 
 S3's check has V1's bounds. A batch that cannot be held is refused, not priced on trust. S5
 does V5's work at TP1; the other layouts keep the roofline until
@@ -1415,7 +1433,8 @@ real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issu
 on `mvp_compare.sh`'s conversation, and on #6046's load at 1, 8 and 32 streams, which fills
 the first table again. No constant is fitted to meet it. On a miss S5 reports the gap by the
 left-out table's causes, late results and lost device time apart. The launch's wait would go
-to the owner, since a rule keeps it unpriced. Page order and #6162 are ours to fix first.
+to the owner, since a rule keeps it unpriced. #6228, #6275 and #6334 are ours to fix
+first.
 
 ## D135. The acceptance scripts
 
@@ -1912,7 +1931,8 @@ SGLang's `fake` ends every transfer at once and carries no metadata.
   opening check settles the first and can stop the task.
 - **D134: SGLang's held steps and its kernels' costs.** #6149 and #6164 held prompt steps
   and graph replays. A mixed batch and a prompt behind a cached prefix are not tried, and S3
-  opens with them. The share two groups on one unit run at moves with the shape; S2 reads it.
+  opens with them. Two groups on one unit are priced at two speeds, whatever their shape; #6272
+  reads them at five.
   Every cost is one model's, on one card model with PTL disabled.
 - **D132: `build_arch` for ATOM on H100.** A8 checks `roofline_nogpu.sh --device h100`,
   and A4 defines that script as ATOM's. Pricing ATOM's module list on a device ATOM does
@@ -1929,8 +1949,8 @@ D134, SGLang's laws: two spikes, both closed. #6142 (PR #6149 at
 products, not its attention, hold the time the roofline lacks. #6143 (PR #6164 at
 43809e7fe5e4c53364f371cd7a084c975a4a0397) found the decode attention's queue and one vector
 for the graph sizes. S1 waits on #6099, and on #6190, which may change the code it moves.
-#6144, #6148, #6162 and #6171 block no task; the section states what each leaves a run off
-by.
+#6144, #6171, #6228, #6275, #6334, #6364 and #6428 block no task; the section states what
+each leaves a run off by.
 
 D182: SGLang's P/D task waits on W37, #5408's Dual half, which the planner files as an
 M4 task under #4814; #5408 stays in the backlog with its push half and #5224. P/D past
@@ -2034,7 +2054,7 @@ take an MI308X node.
 | D130 | Step feature providers: an L1 interface keyed by engine and architecture with `LaunchFeatures`' four methods, ATOM's implementations and its two-batch-overlap split in its adapter, `BatchView.mono` removed. Revised: the interface adds `floored`, a trace run's drafter busy time less the profiler's floor, which ATOM's provider answers from `parity/busy.py` and the default refuses. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)) |
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
-| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) |
+| D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. Revised: the walk may list a model's own attention or decoder layer, by its full class name, where its `forward` changes what its layers launch and the layers do not show it, and matches no other model class. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) and 2026-12-29 ([#6382](https://github.com/jgong5/ATOM/issues/6382), [Ruling](https://github.com/jgong5/ATOM/issues/6382#issuecomment-8173240800)) |
 | D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. Revised: vLLM's steps are priced by a step law and a host law measured on one serve of vLLM, a mixed step by one vector, and by the step roofline until they land. Revised: SGLang's steps are priced by two laws of the same form, measured on one serve of SGLang and on its attention kernels timed alone, and by the step roofline until they land. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling); revised 2026-12-25 ([#5465](https://github.com/jgong5/ATOM/issues/5465), [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)); revised 2026-12-27 ([#6130](https://github.com/jgong5/ATOM/issues/6130), [Ruling](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8107301170)) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |

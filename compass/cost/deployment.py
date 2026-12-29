@@ -30,8 +30,9 @@ class Deployment:
       data-parallel, under which a rank runs at TP 1 in a group of `dp`.
     - `ep`: the expert-parallel width the MoE resolves.
     - `modules`: the walked `Module` list, or a callable that walks it when
-      the roofline prices its first step; `hidden`, the hidden size a stage
-      all-gathers; `stack_layers` and `stage_share`, the stage's span of the
+      the roofline prices its first step; `fuses`, whether a compiler fuses
+      the kernels a module counts into one launch; `hidden`, the hidden size a
+      stage all-gathers; `stack_layers` and `stage_share`, the stage's span of the
       stack and its share of the stack's layers, then of its paged layers.
     - `drafts` and `block_drafter`: the drafter's draft width and whether it
       is a block drafter.
@@ -59,6 +60,7 @@ class Deployment:
     dp_attention: bool = False
     ep: int = 1
     modules: Sequence | Callable[[], Sequence] = ()
+    fuses: bool = False
     hidden: int = 0
     stack_layers: int = 0
     stage_share: tuple[float, float] | None = None

@@ -226,6 +226,8 @@ def compile_factors(monkeypatch):
         return {n: os.environ.get(n, v) == "1" for n, v in defaults.items()}
 
     monkeypatch.setitem(sys.modules, "vllm.envs", NS(compile_factors=factors))
+    for name, value in memory.IMAGE_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 @pytest.fixture
@@ -335,6 +337,11 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(
         ),
         (
             None,
+            {"env": {"HIP_LAUNCH_BLOCKING": "1"}},
+            "engine_config.HIP_LAUNCH_BLOCKING",
+        ),
+        (
+            None,
             {"env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}},
             "engine_config.PYTORCH_CUDA_ALLOC_CONF",
         ),
@@ -386,7 +393,7 @@ def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     entry = measured(measuring, tmp_path, tp=2)
     engine = json.loads(entry["key"]["engine_config"])
-    prefixes = ("comp", "cudagraph", "VLLM_")
+    prefixes = ("comp", "cudagraph", "VLLM_", "HIP_", "HSA_", "DEBUG_")
     stated = {n: v for n, v in engine.items() if n.startswith(prefixes)}
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")

@@ -284,6 +284,12 @@ def batch_view(
         # An empty dummy reports no token to the DP sync, where the fabricated
         # one counted its row: the group's peak holds that row, as it did.
         group_max_tokens = max(group_max_tokens, _dummy_row(batch, mode).query_tokens)
+    # The scheduler states a checkpoint's position in its prompt.
+    saves = zip(
+        getattr(batch, "state_rows", ()),
+        getattr(batch, "state_slots_committed", ()),
+        getattr(batch, "state_save_all", ()),
+    )
     return BatchView(
         shapes or (_dummy_row(batch, mode),),
         graph_rows=_rung(mode),
@@ -310,6 +316,12 @@ def batch_view(
             and mode.sync.max_final_requests_across_dp > 0
         ),
         recurrent_state=kda_counts(batch, runner),
+        checkpoint_offsets=tuple(
+            (int(row), int(position) - shapes[row].cached_tokens)
+            for row, live, saved in saves
+            for slot, position in saved
+            if slot != live
+        ),
     )
 
 

@@ -2,6 +2,9 @@
 
 # compass-advice：用 compass advice 做配置寻优
 
+寻优由入口 skill [`compass`](../compass/SKILL_zh.md) 转到这里。不是从它过来的，先加载它：它会读以前的寻优留下的经验，
+并记下这次学到的。
+
 [`scripts/compass/ADVICE.md`](../../../scripts/compass/ADVICE.md) 是指南：每一步的命令和它的输出。
 本 skill 讲 agent 按什么顺序走指南、问用户什么、报告前检查什么。本 skill 和指南或代码不一致时，以指南和代码为准，
 并告诉用户。
@@ -32,8 +35,8 @@
    选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
    场景 2 和 3 的推荐就是用 step linear law 搜索时 cell 的最后一行，它写明找到的最佳配置
    （[A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget)）：给出它，说明其他部署是都被界排除了，
-   还是有的仍 open，不另外加自己的选择。没有仿真点满足 SLO 时，这一行写的是 TTFT p90 最低的点：这时没有推荐，要说明
-   没有点满足。
+   还是有的仍 open。除了[从瓶颈提出候选](#从瓶颈提出候选)里仿真过的点（要注明来源），不另外加自己的选择。没有仿真点满足
+   SLO 时，这一行写的是 TTFT p90 最低的点：这时没有推荐，要说明没有点满足。
 5. **推荐以 step linear 的结果为准。** law 由真实录制拟合，它的点和真跑的误差比 step roofline 的小；step roofline 是不含
    host 时间的理想情况。roofline 的结果不能作为推荐，只作为理想值参考，和 step linear 的结果并列给出
    （见[两种后端](#两种后端)）。
@@ -82,7 +85,8 @@
 2. 用 step linear law 搜同一个空间，加 `--roofline ROOF_OUT`。有 law 的布局直接仿真；缺 law 的布局会标为
    `bounded out`、`past 1 + s`、`no bound` 或 `open`。
 3. 用户同意后，按界从高到低校准 `open` 的布局（第 3 步），再搜一次。
-4. 把 step linear 那次搜索的最后一行作为推荐。
+4. 看最佳点被什么限制，仿真没有被排除的相邻配置（见[从瓶颈提出候选](#从瓶颈提出候选)）。
+5. 把 step linear 那次搜索的最后一行和这些点里最好的那个作为推荐。
 
 排除一个布局只能依据它的界，不能依据它在 roofline 里的名次：roofline 可能把布局的先后排错。还有布局 `open` 时，推荐只是
 已有 law 的布局里最好的，要同时列出仍 `open` 的布局。一个 law 都没有时，不给推荐：只把 roofline 的排序作为参考报告，并
@@ -92,7 +96,8 @@
 不要自己加限制。Compass 自身的限制有：场景 2 和 3 和定规模搜索一样，只能用 AgentX 负载（`"select": "agentx"`），
 所以别的负载只能搜指定配置；场景 2 和 3 里，布局的宽度和每个 cell 仿真的点数，按
 [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 的 *The layouts* 和 *The ceiling* 所写，
-搜索不生成的宽度要用场景 1；没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。
+没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。PP 从 1 到 8 的每个宽度都会列出，
+但多数模型只有其中几个宽度的读数：要说明哪些宽度缺读数。decode 侧只能是一段：超过一段 ATOM 会拒绝。
 
 ## 第 0 步：先读
 
@@ -188,6 +193,40 @@ SPACE 重跑，再放宽 margin。
 一对的两侧都在各自的 key 上之后，这一对上的所有形状都可搜索：重新运行 `compass advice SPACE OUT`，让它仿真。重跑会
 跳过已完成的点；只改 SLO 的话，几秒钟就重新给每行标记。
 
+### 从瓶颈提出候选
+
+搜索会在两种情况下漏掉最佳布局：这个布局缺显存读数或 law，或者估算把本来稳定的布局判成不稳定。
+后一种可能出现在 Store 装不下所有会话的上下文时，那时估算完全不计 Store。所以搜索的最后一轮结束后，再看是什么限制了
+两个仿真点：recipe 的原配置，和目前找到的最佳点。两者都用 step linear law、在所问的并发下仿真：
+
+```bash
+PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
+    --slo max_ttft_p90_s=<上限> min_interactivity_p90=<下限>
+```
+
+`--slo` 照抄空间文件的 `slo`，文件里写了哪几条就给哪几条。每一行的含义见它的帮助。它读的是仿真点，**这里任何一步都不启动真跑**。场景 1 里只把结果建议给用户，用户同意后才加进列表。
+
+1. **按打印的报告**：一轮的各个部分、每张卡的忙碌占比、每个相邻配置的上限和结论。上限是这个配置最多能提升多少，不是会提升多少。
+   如果等 prefill 的主要是要加载已存 KV 的请求，等的可能是加载，而不是卡：先用 `--device-time-factor prefill=0.8` 仿真这个点，
+   再考虑为此增加 prefill 的卡。
+2. **列出候选**：没有被判为 `ruled out` 的每个相邻配置。相邻配置只改一个实例或一个 pipeline stage；如果它缓解的是某一侧的
+   卡，再加上这一侧同样卡数的其他布局（TP、DP 或 EP）。PP 取机器放得下的 1 到 8 的每个宽度，包括 3、5、6、7。场景 2 里不要
+   超过 G 张 GPU。
+3. **检查每个候选的 KV 显存**，这个命令不读它。引擎的容量是 `blocks` × `block_size` × `dcp`，取各 rank 里最小的，从该点启动时
+   写的 `OUT/starts/<point>/now-engine-*.size.json` 读；最长的 prompt 是该点 `artifacts/profile_export_aiperf.json` 里
+   `input_sequence_length` 的 `max`。有过一个点，容量只比最长的 prompt 大一点，热身一直没有跑完，所以要给同时服务的其他请求
+   留出空间。显存占比用 recipe 的值，用户同意才改。
+4. **安排仿真。** 告诉用户打算仿真哪些候选、为什么、每个还缺什么。把它们完整地写进一个单独空间文件的 `dimensions`，用新的
+   OUT，其余都和搜索一致。然后按[两种后端](#两种后端)的顺序做。每个 PP 宽度、每种分层都是另一个 key，它的显存读数和校准要用
+   GPU，用户同意后才启动（第 3 步）。只改实例数的候选不用，所以先仿真它们。
+5. **对比，再从新的最佳点重复**：看实际用到的每 GPU 吞吐，旁边列出按整机算的吞吐，因为空出一张卡的布局按整机算可能没有提升。
+   某个 stage 明显比其他的忙时，用 `VLLM_PP_LAYER_PARTITION` 把层挪走。每个相邻配置都被排除或仿真过后，停止。
+   如果这个点不满足 SLO，而且每个相邻配置都被排除，说明只走一步不够：在用卡更多的相邻配置里，先挑 `at best` 仍不满足的
+   条数最少的，条数相同再挑最接近要求的那个，仿真它，再从它继续，不超过用户给的 GPU 数。
+
+这时的推荐，是搜索的最后一行和这些点里最好的那个：都用 step linear law，满足 SLO，没有拒绝。写明每个配置的来源：由搜索
+生成，还是根据瓶颈列出的。报告之后，用户可以要求对最终选定的配置做一次真跑来核对。
+
 ## 第 5 步：相信排序之前
 
 - **外推占比**：看每个点由 law 外推的 step 占比，以及每个实例的负载份额和它的已覆盖负载。超出校准覆盖范围的点，指标
@@ -202,7 +241,8 @@ SPACE 重跑，再放宽 margin。
 
 按打印的结果表（每个点带它的 SLO 标记）、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
 下面列的限制。预算空间还要报告每个 cell 的输出行：每个跳过及其界、注明 `unproven` 的地方、在点数上限处仍 open 的每个
-部署及其界、该处每个 level 已仿真、达标和仍 open 的个数，以及最后一行。
+部署及其界、该处每个 level 已仿真、达标和仍 open 的个数，以及最后一行。从瓶颈提出的候选要报告：依据的那份瓶颈报告、
+仿真过的每一个，以及没有仿真的每一个和它的上限或 KV 显存。
 
 ## 限制
 

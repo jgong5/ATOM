@@ -10,11 +10,12 @@ publishes its graph beside the old one. A reader that traces nothing names
 each file that reads otherwise. A file of FlyDSL's cache, which a trace
 fills as it compiles, is none of them: a container without it reads the
 graph. A real capture states the files it ran and read under ATOM's and
-aiter's roots, Compass's own left out.
+aiter's roots and, of Compass's own, those of its two capture packages alone:
+an edit to one misses, as does a graph that states none.
 
-No device: but for the real capture, the one root is a package this test
-writes, and a run's lazy traces take a stand-in tracer, in a thread of this
-process, which imports its module and reads its data file.
+No device: but for the real capture and the edits to Compass, the one root is a
+package this test writes, and a run's lazy traces take a stand-in tracer, in a
+thread of this process, which imports its module and reads its data file.
 """
 
 import functools
@@ -51,6 +52,10 @@ from compass.pricing.op.ir import Graph, Op
 
 ARCH = "gfx942"
 RANK = next(iter(Topology().ranks()))
+#: The roots a trace states files of, but aiter's, which no test here loads, and
+#: those of Compass's own.
+ROOTS = {name: at for name, at in capture.ROOTS.items() if name != "aiter"}
+CAPTURES = ("compass/engines/atom/capture", "compass/pricing/op/capture")
 #: Each file of the root, as the test writes it and as an edit leaves it.
 FILES = {
     "ran.py": ("LEAF = 1\n", "LEAF = 2\n"),
@@ -191,6 +196,63 @@ def test_a_reader_that_traces_nothing_names_each_file_that_reads_otherwise(
     assert named in lookup("decode", 2, 2)
 
 
+def with_roots(monkeypatch, *names):
+    """A new process whose `capture.ROOTS` are `names` beside `watched`."""
+    held = {"watched": "watched"} | {name: ROOTS[name] for name in names}
+    monkeypatch.setattr(capture, "ROOTS", held)
+    forget()
+
+
+@pytest.mark.parametrize(
+    "edited, answers",
+    [
+        ("engines/atom/capture/driverless.py", False),
+        ("pricing/op/capture/graph.py", False),
+        ("pricing/op/op_graph.py", True),
+        ("engines/atom/run/__init__.py", True),
+    ],
+)
+def test_an_edit_to_the_capture_and_to_no_other_compass_file_traces_again(
+    monkeypatch, tmp_path, config, root, edited, answers  # noqa: F811
+):
+    with_roots(monkeypatch, *ROOTS)
+    store = ArtifactStore(tmp_path / "store")
+    held, _ = published(store, config, root)
+    real = capture.file_reading
+
+    def reading_here(name, path, source):
+        if capture._roots()[name] / path == TREE / "compass" / edited:
+            return "0" * 64
+        return real(name, path, source)
+
+    monkeypatch.setattr(capture, "file_reading", functools.cache(reading_here))
+    forget()
+    run, lazy = lookup(monkeypatch, store, config, root)
+
+    assert run("decode", 2, 2)["op"] == ("aiter.held" if answers else "aiter.here")
+    assert lazy["lazy_traces"] == (not answers)
+    at = held.values["structure"]
+    here = capture.lookup(store, at, "decode B=2", traced_source())
+    assert (here == held) == answers
+    assert store.read(held).key == held and store.read(here).key == here
+
+
+def test_a_graph_that_states_no_capture_file_is_traced_again(
+    monkeypatch, tmp_path, config, root  # noqa: F811
+):
+    """As one traced before a trace stated them. A reader that traces nothing
+    names the packages."""
+    with_roots(monkeypatch, *(name for name in ROOTS if name not in CAPTURES))
+    store = ArtifactStore(tmp_path / "store")
+    published(store, config, root)
+    with_roots(monkeypatch, *ROOTS)
+
+    refused = compass_run._op_graphs(str(store.root), config, ARCH)("decode", 2, 2)
+    assert f"differs in files {', '.join(CAPTURES)}" in refused
+    run, lazy = lookup(monkeypatch, store, config, root)
+    assert run("decode", 2, 2)["op"] == "aiter.here" and lazy["lazy_traces"] == 1
+
+
 def test_a_graph_whose_trace_built_flydsl_cache_files_answers_without_them(
     monkeypatch, tmp_path, config, root  # noqa: F811
 ):
@@ -237,8 +299,9 @@ def test_a_capture_states_the_files_it_ran_and_read_and_answers_while_they_do(
 ):
     """The 27B traced at two widths in a process of its own, as
     `test_capture_ir` traces it: its second graph, traced after the first was
-    published, states ATOM's model runner and a data file of aiter's it read,
-    and no Compass file nor ATOM's server, and answers here until one of its
+    published, states ATOM's model runner, a data file of aiter's it read and
+    every module of Compass's capture packages, and no other Compass file nor
+    ATOM's server, and answers here until one of its
     files reads otherwise."""
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_bytes(CONFIG.read_bytes())
@@ -265,6 +328,11 @@ def test_a_capture_states_the_files_it_ran_and_read_and_answers_while_they_do(
     assert entry.key.values["source_root"] == f"{reading.kind}-{reading.value}"
     assert "model_engine/model_runner.py" in files["atom"] and data
     assert not [p for p in files["atom"] if p.startswith(("compass/", "entrypoints/"))]
+    ran = {root: sorted(files[root]) for root in files.keys() - {"atom", "aiter"}}
+    assert ran == {
+        root: sorted(path.name for path in (TREE / root).glob("*.py"))
+        for root in CAPTURES
+    }
     assert capture.lookup(store, at, shape, traced_source()) == entry.key
     real = capture.file_reading
     for edited, answers in (

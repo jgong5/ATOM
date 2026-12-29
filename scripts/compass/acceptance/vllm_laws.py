@@ -209,8 +209,13 @@ def simulated(run: Path, laws: Path) -> list[dict]:
     host = json.loads((laws / "host.json").read_text())["laws"]
     price = StepLinearBackend(law).price
     rows = [line.split() for line in (run / "step_table.txt").open()]
-    rows = [r for r in rows if r[0] == "engine" and r[3] == "TAR"]
-    moves = [(float(r[1]), float(r[2])) for r in rows]
+    moves, since = [], None
+    for lp, now, to, event, *_ in rows:
+        if lp == "engine" and event in ("ARRIVAL", "TAR"):
+            since = since or now  # an arrival cuts an advance into two rows
+            if event == "TAR":
+                moves.append((float(since), float(to)))
+                since = None
     logged = re.findall(r"compass step batch: (.*)", (run / "server.log").read_text())
     found, at, post = defaultdict(dict), 0, 0.0
     launched = ended = handed = float("-inf")
@@ -295,8 +300,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     # As vLLM's renderer calls it: copies of the tokenizer, on a pool of threads.
     hf.maybe_make_thread_pool(tok, DEFAULT_RENDERER_NUM_WORKERS + 1)
     pool = ThreadPoolExecutor(DEFAULT_RENDERER_NUM_WORKERS)
-    rows = path.parent.with_name("tokenizer_host.jsonl")
-    serve_record.watch_host(rows, pool.submit(get_native_id).result())
+    beside = path.parent.with_name("tokenizer_host.jsonl")
+    serve_record.watch_host(beside, pool.submit(get_native_id).result())
 
     def timed(call, given):
         began = time.perf_counter()
@@ -341,7 +346,8 @@ def tokenizer(model: str, laws: str, at: str) -> None:
     term["decode_stream"] = {"fixed_s": median(streamed)}
     json_file.write_json(entry | {"tokenizer": term}, path)
     print(json.dumps(term))
-    print(f"the host beside them: {json.dumps(serve_record.host_state(rows))}")
+    state = serve_record.host_state(serve_record._lines(beside))
+    print(f"the host beside them: {json.dumps(state)}")
 
 
 def split(sim: str, serve: str, laws: str, card: str) -> None:
@@ -401,7 +407,7 @@ def split(sim: str, serve: str, laws: str, card: str) -> None:
     ends = max(t["from"] + t["ttft"] + t["decode"] for t in theirs.values())
     stops = [(at, ms) for at, ms in state.pop("stops") if began <= at <= ends + 1]
     print(f"the real serve's card: {json.dumps(state)}")
-    rows = Path(card).with_name("host.jsonl")
+    rows = serve_record._lines(Path(card).with_name("host.jsonl"))
     state = serve_record.host_state(rows, began, ends, "time")
     print(f"the real serve's host: {json.dumps(state)}")
     for at, ms in stops:

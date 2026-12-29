@@ -693,9 +693,15 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   `--layouts` lists, a relative path, an entry whose `world` is not its
   key's, and the object anywhere but a budget space's `common`.
 - **The layouts.** Each side's widths in ATOM's words: TP 1, 2, 4 or 8,
-  attention TP or DP, MoE TP or EP, PP 1, 2, 4 or 8, on the prefill side PCP
+  attention TP or DP, MoE TP or EP, PP 1 to 8, on the prefill side PCP
   1, 2, 4 or 8, DCP over TP's divisors, and `ATOM_M3_INDEXER_CP=1`, an
-  instance within one node and the budget less one. A layout is named
+  instance within one node and the budget less one. Each PP width takes
+  ATOM's default layer split, which is uneven where it does not divide the
+  layers, unless a rule sets another, such as `{"when": {"side": "prefill",
+  "pp": 3}, "env": {"VLLM_PP_LAYER_PARTITION": "20,21,19"}}` for 60 layers.
+  Set one where the bottleneck report shows one stage much busier than the
+  others. ATOM runs a decode side of one stage only, so a longer one reads
+  `refused`. A layout is named
   `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`, then `.PP<p>`, `.PCP<k>`, `.DCP<d>`
   and `.ICP`; a pair `<prefill>-<decode>`, then `-mtp` where the recipe
   states speculative words.
@@ -843,8 +849,9 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 
 ## With an agent
 
-An agent loads the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md),
-which takes it through these steps in order, and keeps these rules:
+An agent loads the [compass skill](../../.claude/skills/compass/SKILL.md), which sends a
+search to the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md). That one
+takes it through these steps in order, and keeps these rules:
 
 1. Ask which search the user wants, unless their words settle it: listed
    configurations (`dimensions`), the best within a GPU count, or the best with
@@ -866,6 +873,13 @@ which takes it through these steps in order, and keeps these rules:
    meets the SLO, that line names the lowest TTFT p90, which is no
    recommendation. A step roofline result is an ideal-case reference, never the
    recommendation.
+6. After a budget search, ask what limits its best point
+   (`python -m compass.tools.report.bottleneck OUT/runs/<point>`) and simulate, as
+   listed configurations, the neighbours it does not rule out, a pipeline width
+   that lacked its memory readings among them (the skill's *Candidates from the bottleneck*).
+   One that does better under step linear laws, meeting the SLO with no
+   refusal, is the recommendation instead, named as listed. No real run is part
+   of this.
 
 ## Traps
 

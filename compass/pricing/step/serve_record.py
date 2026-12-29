@@ -41,10 +41,15 @@ BUSY = 50
 PROC, CGROUP = Path("/proc/self"), Path("/sys/fs/cgroup")
 CPUS = Path("/sys/devices/system/cpu")
 #: How often the host's state is read; the busy CPUs over which a reading is a burst;
-#: and the share of the time in bursts past which `serve` names a busy host.
+#: and the share of the time in bursts past which `host_state` names a busy host.
 HOST_S, BURST, BUSY_SHARE = 0.05, 30, 0.03
+#: In Linux's name of the process an engine's scheduler runs in: vLLM's or SGLang's.
+SCHEDULER = "EngineCor|sglang::schedul"
 #: How often each launch is timed.
 ATTENTION_PASSES, PRODUCT_PASSES, DECODE_PASSES = 15, 9, 5
+#: How often in a row a launch is taken before it is refused. Of the runs that ended,
+#: none took one more than 272 times.
+TAKES = 1000
 
 
 def _event():
@@ -156,7 +161,7 @@ def _watch(file: Path, thread: Path | None) -> None:
             row |= {"busy": sum(share.values()), "load": os.getloadavg()[0]}
             try:
                 names = PROC.parent.glob("[0-9]*/comm")
-                core = (n.parent for n in names if "EngineCor" in n.read_text())
+                core = (n.parent for n in names if re.search(SCHEDULER, n.read_text()))
                 thread = thread or next(core)
                 stat = (thread / "stat").read_text().rpartition(")")[2].split()
                 cpu = f"cpu{stat[36]}"
@@ -173,20 +178,27 @@ def _watch(file: Path, thread: Path | None) -> None:
 
 def watch_host(file: Path, tid: int | None = None) -> None:
     """Has the host's state written to `file` every `HOST_S` until this process ends,
-    beside the first engine core's thread, or the thread `tid`: by another process, as
-    a thread would take the interpreter from what this one times."""
+    beside the first `SCHEDULER`'s thread, or the thread `tid`: by another process, as a
+    thread would take the interpreter from what this one times."""
     of, thread = multiprocessing.get_context("fork"), tid and PROC.parent / str(tid)
     of.Process(target=_watch, args=(file, thread), daemon=True).start()
 
 
-def host_state(file: Path, began=-math.inf, ends=math.inf, by="at") -> dict:
-    """What the `file` of `watch_host` says from `began` to `ends` on the clock `by`,
-    while its thread ran: the share of the time in bursts, the medians and nodes of the
-    thread's CPU."""
-    rows = [r for r in _lines(file) if "node" in r and began <= r[by] <= ends]
+def host_state(rows: list[dict], began=-math.inf, ends=math.inf, by="at") -> dict:
+    """What the `rows` of `watch_host` say from `began` to `ends` on the clock `by`,
+    while its thread ran: the share of the time in bursts and whether that is a busy
+    host, the medians and nodes of the thread's CPU; or why it is `unread`: the rows
+    stop before `ends`, or none reads that CPU."""
+    if rows and rows[-1][by] < ends < math.inf:
+        return {"unread": "the readings stop before the steps do"}
+    rows = [r for r in rows if "node" in r and began <= r[by] <= ends]
+    if not rows:
+        return {"unread": "no reading of the timed thread's CPU"}
     seconds, load = sum(r["s"] for r in rows), [r["load"] for r in rows]
+    share = sum(r["s"] for r in rows if r["busy"] > BURST) / seconds
     return {
-        "burst_share": sum(r["s"] for r in rows if r["busy"] > BURST) / seconds,
+        "busy_host": share > BUSY_SHARE,
+        "burst_share": share,
         "busy_cpus": statistics.median(r["busy"] for r in rows),
         "load": [min(load), max(load)],
         "core_cpu_mhz": statistics.median(r["mhz"] for r in rows),
@@ -219,11 +231,16 @@ def _step(
     step |= {n: engine[n] for n in ("now", "arrived")}
     step |= {n: worker[n] for n in ("kind", "launch_end", "read_s", "elapsed_s")}
     step["evicted_s"] = max(rank["evicted_s"] for rank in ranks)
+    if "graph_rows" in engine:
+        step["graph_rows"] = engine["graph_rows"]
+    if worker["kind"] == "idle":
+        return step | {"E": engine["handed"] - engine["now"]}
     # A rank whose kernels waited for its launch kept the others' waiting too.
     exposed = any(rank["exposed"] for rank in ranks)
-    if worker["kind"] == "held" and not (exposed or step["evicted_s"]):
+    timed = worker["kind"] == "held" or engine.get("graph_rows")
+    if timed and not (exposed or step["evicted_s"]):
         step["device_s"] = worker["elapsed_s"]
-    elif worker["kind"] == "free" and engine["now"] >= free_at:
+    if worker["kind"] == "free" and engine["now"] >= free_at:
         launched = worker["launched"]
         step["E"] = launched - engine["now"]
         launch = worker["launch_end"] - launched
@@ -237,15 +254,17 @@ def _step(
 def read(out) -> dict:
     """The record in the directory `out`: the two ``keys`` by law, the ``node``
     (``host``, ``cards`` and, of the engine core and each worker, by its file's name,
-    what it is `_allowed`, ``processes``), the stated ``settings``, and the ``steps``,
-    each DP rank's in the order it ran them. Every step has its ``kind``, its
-    ``requests``, whether it computed output ``logprobs``, ``now``, ``launch_end``,
-    ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and ``evicted_s``, the most
-    KFD stopped a rank's queues for in or near it; a held one has ``device_s``, and a
-    free one that did not wait for the launch before it ``E``, ``W_launch`` and
-    ``W_post``, and ``W_loop`` where its engine core timed both its parts. A record with
-    the host's state has the steps' `host_state` in ``node``, and a step's ``burst`` says
-    whether it met one."""
+    what it is `_allowed`, ``processes``), the stated ``settings``, the steps'
+    `host_state`, and the ``steps``, each DP rank's in the order it ran them. Every step
+    has its ``kind``, its ``requests``, whether it computed output ``logprobs``, whether
+    it met a ``burst`` of the host's CPUs, None where nothing read them, ``now``,
+    ``launch_end``, ``arrived``, ``read_s`` and ``elapsed_s``, on one clock, and
+    ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held one
+    has ``device_s``, and a free one that did not wait for the launch before it ``E``,
+    ``W_launch`` and ``W_post``, and ``W_loop`` where its engine core timed both its
+    parts. An engine that replays graphs gives each step its ``graph_rows``, None where it is eager: a
+    replayed one has ``device_s`` whatever its kind. A pass that launched nothing is of
+    the kind "idle", has no request, and its time is ``E``."""
     out = Path(out)
     ended = json.loads((out / "node.json").read_text())
     heads, steps, processes = [], [], {}
@@ -271,7 +290,7 @@ def read(out) -> dict:
             steps.append(_step(dp, engine, lines, free_at, after))
             near = bisect.bisect_left(bursts, engine["now"], key=lambda b: b[1])
             met = any(began <= engine["handed"] for began, _ in bursts[near : near + 1])
-            steps[-1]["burst"] = met
+            steps[-1]["burst"] = met if rows else None
             free_at = lines[0]["launch_end"]
     first = heads[0]
     for head in heads:
@@ -282,10 +301,10 @@ def read(out) -> dict:
         raise ValueError(f"{out} holds {len(heads)} DP ranks' files, not every one's")
     settings = first["settings"] | {"hold_s": first["hold_s"], "serve": ended["serve"]}
     at = {"host": ended["host"], "cards": ended["cards"], "processes": processes}
-    if rows:
-        ran = min(s["now"] for s in steps), max(s["arrived"] for s in steps)
-        at["host_state"] = host_state(host, *ran)
-    return {"keys": first["keys"], "node": at, "settings": settings, "steps": steps}
+    ran = [s[t] for s in steps for t in ("now", "arrived")]
+    state = host_state(rows, min(ran, default=0), max(ran, default=0))
+    told = {"keys": first["keys"], "node": at, "settings": settings}
+    return told | {"host_state": state, "steps": steps}
 
 
 def _card(gpu: dict) -> dict:
@@ -319,7 +338,7 @@ def serve(args, command: Sequence[str], variable: str) -> None:
     args.out.mkdir(parents=True)
     out = args.out.absolute()
     told = {"out": str(out), "cards": len(cards), "platform": platform}
-    told["image"] = args.image
+    told["image"], told["hold"] = args.image, not getattr(args, "stamps", False)
     env = {
         variable: json.dumps(told),
         "HIP_VISIBLE_DEVICES": node.hip_visible(args.gpu),
@@ -357,8 +376,8 @@ def serve(args, command: Sequence[str], variable: str) -> None:
         gpu["core_mhz"] = statistics.median(loaded) if loaded else None
     ended = {"host": args.host, "cards": cards, "serve": args.serve}
     write_whole(out / "node.json", json.dumps(ended, indent=1) + "\n")
-    state = host_state(out / "host.jsonl")
-    busy = "warning: a busy host" if state["burst_share"] > BUSY_SHARE else "the host"
+    state = host_state(_lines(out / "host.jsonl"))
+    busy = "warning: a busy host" if state.get("busy_host") else "the host"
     print(f"{busy}: {json.dumps(state)}")
     print(out)
 
@@ -378,30 +397,29 @@ def timed(
     calls: Mapping[object, Callable], passes: int, ahead: Callable | None = None
 ) -> dict[object, list[float]]:
     """Each of `calls`' seconds in every pass, by its key; where `ahead` is given, of
-    its kernels back to back, launched while the card still runs `ahead`."""
+    its kernels back to back, launched while the card still runs `ahead`. A launch
+    that `TAKES` takes in a row do not time is refused."""
     stops = node.KFD / "proc" / node.kfd_pid()
 
     def stopped():
         return [int(ms.read_text()) for ms in stops.glob("stats_*/evicted_ms")]
 
-    def seconds(call):
-        while True:
+    def seconds(key):
+        for _ in range(TAKES):
             before = stopped()
             start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
             if ahead:
                 ahead()
             start.record()
-            call()
+            calls[key]()
             end.record()
             late = ahead and start.query()
             end.synchronize()
             if not late and stopped() == before:
                 return start.elapsed_time(end) / 1e3
-            print(
-                "a launch KFD stopped the queues of, or one that outlasted the kernel "
-                "ahead of it, is dropped",
-                flush=True,
-            )
+            why = "it outlasted the kernel ahead" if late else "KFD stopped its queues"
+            print(f"a launch of {key} is dropped: {why}", flush=True)
+        raise ValueError(f"{TAKES} launches of {key} in a row dropped, the last: {why}")
 
     out, order = collections.defaultdict(list), list(calls)
     for key in order[:3]:  # the kernels' first launches, which compile them
@@ -409,7 +427,7 @@ def timed(
     for i in range(passes):
         random.Random(i).shuffle(order)
         for key in order:
-            out[key].append(seconds(calls[key]))
+            out[key].append(seconds(key))
     return out
 
 
@@ -419,11 +437,15 @@ def median(*timing) -> dict[object, float]:
 
 
 def products(
-    config: Mapping, rows: int, step: Callable | None = None
+    config: Mapping,
+    rows: int,
+    step: Callable | None = None,
+    layer: Callable | None = None,
 ) -> Callable[[int], None]:
     """What launches the four matrix products of a layer of `config` over a number
-    of rows, to `rows`; with `step`, every layer's and the head's, by it: the function
-    the engine's layers call, which picks the kernel by the rows and the weight."""
+    of rows, to `rows`, by `layer` if given; with `step`, every layer's and the head's,
+    by it. Either is the function the engine's layers call, which picks the kernel by
+    the rows and the weight."""
     hidden, inner = config["hidden_size"], config["intermediate_size"]
     size, kv = config["head_dim"], config["num_key_value_heads"]
     out = config["num_attention_heads"] * size
@@ -437,7 +459,7 @@ def products(
             (hidden, inner),
         )
     ]
-    product = step or torch.nn.functional.linear
+    product = step or layer or torch.nn.functional.linear
     if step:
         weights *= config["num_hidden_layers"]
         weights.append(torch.randn(config["vocab_size"], hidden, **half))
@@ -457,12 +479,20 @@ def time_operators(
     attention: Callable,
     product: Callable,
     step_rows: int,
+    ahead: Callable | None = None,
+    stated: Mapping | None = None,
+    passes: Mapping | int = ATTENTION_PASSES,
 ) -> None:
     """Time the operators of the model of `config` alone on the one GPU `args.gpu`,
     and write them to `args.out` for the start `key` describes but for its platform.
     `attention`, given what times launches, behind a kernel that outlasts each, and the
     card's counts, gives its launches' seconds and its `Operators.COSTS`; `product` is
-    `products`' `step`, for a step of up to `step_rows` rows."""
+    `products`' `step`, for a step of up to `step_rows` rows. With 0 of them none is
+    timed and `product` launches the layer's.
+
+    `ahead` launches that kernel, a matrix product unless given; the layer's products
+    run behind a given one too, and else on an idle card. `stated` is laid over the
+    file's operators, and `passes` is what it states of the attention's."""
     (gpu,) = args.gpu
     platform, (card,) = measure._platform(args.gpu), node._device(args.gpu)
     measure._quiet(args.gpu, "before the launches")
@@ -470,33 +500,36 @@ def time_operators(
     layers, heads = config["num_hidden_layers"], config["num_attention_heads"]
     began = time.monotonic()
     with torch.inference_mode():
-        long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
-        ahead = partial(torch.mm, long, long)
+        idle = ahead
+        if ahead is None:
+            long = torch.randn(12000, 12000, device="cuda", dtype=torch.bfloat16)
+            ahead = partial(torch.mm, long, long)
         took, costs = attention(
             lambda calls: median(calls, ATTENTION_PASSES, ahead), units
         )
         print(f"attention costs {json.dumps(costs)}", flush=True)
-        layer = products(config, args.rows)
+        layer = products(config, args.rows, layer=None if step_rows else product)
         calls = {n: partial(layer, n) for n in range(1, args.rows + 1)}
-        by_rows = median(calls, PRODUCT_PASSES)
-        step = products(config, step_rows, product)
-        steps = {n: partial(step, n) for n in range(1, step_rows + 1)}
-        decoding = median(steps, DECODE_PASSES, ahead)
+        by_rows = median(calls, PRODUCT_PASSES, idle)
+        if step_rows:
+            step = products(config, step_rows, product)
+            steps = {n: partial(step, n) for n in range(1, step_rows + 1)}
+            decoding = median(steps, DECODE_PASSES, ahead)
     measure._quiet(args.gpu, "after the launches")
     operators = {"layers": layers, "heads": heads, **units, "attention_s": costs}
     operators["kv_heads"] = config["num_key_value_heads"]
     operators["attention_timed"] = Operators.TIMED
     operators["products_s"] = [by_rows[n] for n in calls]
-    operators["step_products_s"] = [decoding[n] for n in steps]
+    timed_passes = {"attention": passes, "products": PRODUCT_PASSES}
+    if step_rows:
+        operators["step_products_s"] = [decoding[n] for n in steps]
+        timed_passes["step_products"] = DECODE_PASSES
+    operators |= stated or {}
     Operators(operators)  # refuses what no law could hold
     held = {
         "key": {**key, **keyed_platform(Kind.STEP_LINEAR_LAW, platform)},
         "node": {"host": args.host, "cards": [card]},
-        "passes": {
-            "attention": ATTENTION_PASSES,
-            "products": PRODUCT_PASSES,
-            "step_products": DECODE_PASSES,
-        },
+        "passes": timed_passes,
         "seconds": time.monotonic() - began,
         "launches": [[*at, s] for at, s in took.items()],
         "operators": operators,

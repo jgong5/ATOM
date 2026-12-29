@@ -457,7 +457,8 @@ def test_a_pass_that_schedules_nothing_times_no_part_of_the_loop(recording, star
     assert loop == pytest.approx(dict.fromkeys((1, 4, 5, 6), 3e-4))
 
 
-def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
+@pytest.mark.parametrize("comm", ["VLLM::EngineCor", "sglang::schedul"])
+def test_the_hosts_state_is_read_beside_the_scheduler(comm, monkeypatch, tmp_path):
     monkeypatch.setattr(serve_record, "PROC", tmp_path / "proc/self")
     monkeypatch.setattr(serve_record, "CPUS", tmp_path / "cpus")
 
@@ -467,8 +468,9 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
             (tmp_path / "new").write_text(text)
             (tmp_path / "new").replace(tmp_path / name)
 
-    def ran(*ticks):  # the last number of each is idle's
-        cpus = (f"cpu{c} {n} 0 0 {900 * n} 0 0 0 0\n" for c, n in enumerate(ticks))
+    def ran(*ticks):  # each CPU's busy ticks, over every field but idle and iowait
+        line = "cpu{0} {1} {2} {2} {3} {3} {2} {2} {2}\n".format  # as the kernel's
+        cpus = (line(c, n // 2, n // 10, 9 * n) for c, n in enumerate(ticks))
         write({"proc/stat": "cpu  9 9 9 9\n" + "".join(cpus) + "intr 7 7\n"})
 
     def rows(enough):
@@ -487,7 +489,7 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
         write({f"{at}/cpufreq/scaling_cur_freq": "2900000\n", f"{at}/node1/x": ""})
         write({f"{at}/topology/thread_siblings_list": "1-2\n"})
         write({"proc/7/stat": f"7 (a) b) S {'0 ' * 35}1 0\n"})
-        write({"proc/7/comm": "VLLM::EngineCor\n"})
+        write({"proc/7/comm": f"{comm}\n"})
         rows(lambda told: "cpu" in told[-1])
         ran(50, 100, 200)
         told = rows(lambda told: told[-1]["busy"] == 0 < max(r["busy"] for r in told))
@@ -495,9 +497,18 @@ def test_the_hosts_state_is_read_beside_the_engine_core(monkeypatch, tmp_path):
         [child.kill() for child in multiprocessing.active_children()]
     seconds = {k: sum(r.get(k, 0) * r["s"] for r in told) for k in ("busy", "sibling")}
     assert seconds == pytest.approx({"busy": 3.5, "sibling": 2.0})
-    state = serve_record.host_state(file)
+    state = serve_record.host_state(told)
     assert (state["core_cpu_mhz"], state["numa_nodes"]) == (2900.0, ["node1"])
-    assert 0 < state["burst_share"] < 1
+    assert 0 < state["burst_share"] < 1 and state["busy_host"]
+    # A burst in one of `n` readings of a length, the first of them before the core's.
+    row = {"at": 0, "s": 0.05, "busy": 0, "load": 1.0, "mhz": 1.0, "sibling": 0}
+    burst = {**row, "node": "node0", "busy": 31}
+    for n, busy in ((33, True), (34, False)):
+        rows = [row | {"busy": 99}, burst, *[burst | {"busy": 30}] * (n - 1)]
+        state = serve_record.host_state(rows)
+        assert (state["burst_share"], state["busy_host"]) == (1 / n, busy)
+    assert "unread" in serve_record.host_state(rows[:1])
+    assert "stop" in serve_record.host_state(rows, ends=1)["unread"]
 
 
 V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")

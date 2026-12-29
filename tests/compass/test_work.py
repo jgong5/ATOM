@@ -9,16 +9,20 @@ a missing curve, and a collective wider than the scale-up domain.
 The named result prices one TP2 decode layer by hand and by `price`.
 """
 
+import dataclasses
 import random
 
 import pytest
 from test_spec_schema import document
 
+from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec import MachineSpec
 from compass.cost.spec.rules import SpecRefusal
 from compass.cost.work import (
     Collective,
+    Module,
     Work,
+    _work,
     activated_experts,
     all_to_all,
     allgather,
@@ -175,6 +179,38 @@ def test_a_format_the_spec_lacks_is_refused_by_name():
         gemm(8, 8, 8, "int4", "bf16")
     fp4 = machine(fp4_flops=1e15)
     assert bounds(gemm(8, 8, 8, "fp4", "fp4"), fp4)["compute"] == 1024 / (1e15 * 0.6)
+
+
+@pytest.mark.parametrize("window, keys", [((), 4096), ((128, 1), 128)])
+@pytest.mark.parametrize("formats", [("bf16", "fp8"), ("fp8", "bf16")])
+def test_an_fp8_cache_is_multiplied_in_its_batchs_format(window, keys, formats):
+    today = Module("", "attention", (64, 8, 64, *window), "fp8")
+    m = dataclasses.replace(today, act="fp8", backends=formats)
+    decode = BatchView((RequestShape(1, 4096, decode=True),) * 4)
+    # Its prefill's queries attend the whole of a window, or the prefix and half of
+    # themselves; one with a decode beside it runs the prefill's kernel.
+    prefill = BatchView((RequestShape(2048, 4096, False), *decode.requests[:1]))
+    pairs = 2048 * (128 if window else 2048) + (0 if window else 2048 * 2049 // 2)
+    for step, fmt, n in (
+        (prefill, formats[0], pairs + keys),
+        (decode, formats[1], 4 * keys),
+    ):
+        work = _work(m, step, 0, 0)
+        assert work.flops_by_format == {fmt: 4 * 64 * 64 * n}
+        assert work.bytes == _work(today, step, 0, 0).bytes
+
+
+def test_sglangs_aiter_backend_on_a_gfx1250_multiplies_a_decode_alone_in_fp8():
+    m = Module("", "attention", (64, 8, 64), "fp8", act="fp8", upcast=True)
+    m = dataclasses.replace(m, backends=("aiter", "aiter"))
+    prefill = RequestShape(2048, 4096, False)
+    decode = RequestShape(1, 4096, decode=True)
+    for batch, fmt in (
+        ((prefill,), "bf16"),
+        ((prefill, decode), "bf16"),
+        ((decode,), "fp8"),
+    ):
+        assert list(_work(m, BatchView(batch), 0, 0).flops_by_format) == [fmt]
 
 
 def test_one_tp2_decode_layer_priced_by_hand():

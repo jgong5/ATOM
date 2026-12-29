@@ -24,7 +24,7 @@ from compass.cost.registry import build_backend
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, Logprobs, RequestShape
 from compass.cost.spec.machine import MachineSpec
-from compass.cost.work import UNCLASSIFIED, Module
+from compass.cost.work import UNCLASSIFIED, Module, _work
 from compass.engines.vllm import project, walk
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -83,6 +83,7 @@ def _layer() -> nn.Module:
         num_heads=HEADS,
         num_kv_heads=KV_HEADS,
         head_size=HEAD_DIM,
+        kv_cache_dtype="auto",
         kv_cache_torch_dtype=torch.bfloat16,
         sliding_window=None,
         kv_sharing_target_layer_name=None,
@@ -166,7 +167,7 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     before = _terms(StepRooflineBackend(MACHINE, walk.walk(_qwen3_8b())), decode)
 
     def built(eager):
-        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
+        d = Deployment(machine=MACHINE, modules=walk.walk(tree), fuses=not eager)
         return _terms(build_backend({"step_roofline": True}, d), decode)
 
     after = built(eager=True)
@@ -177,24 +178,139 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     assert after == before
 
 
-@pytest.mark.parametrize("eager, launches", [(False, 2), (True, 7)])
-def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(eager, launches):
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("wide", [64, 48])
+@pytest.mark.parametrize(
+    "graph, moved",
+    [
+        # The launches of each price and the values a head they move beside V: the
+        # padded V written once or twice, or its fill, then its copy and those of Q's
+        # rope part, out and back, and of K's two parts.
+        ("cut", [(1, HEAD_DIM)]),
+        ("whole", [(1, 2 * HEAD_DIM)]),
+        (
+            "eager",
+            [(1, HEAD_DIM), (5, 2 * 32 + 2 * 32 + 2 * (HEAD_DIM - 32) + 32)],
+        ),
+    ],
+)
+def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(
+    graph, moved, wide, rows
+):
     MiniCPM3Attention = _cls("vllm.model_executor.models.minicpm3.MiniCPM3Attention")
-    tree = _qwen3_8b()
+    tree, eager = _qwen3_8b(), graph == "eager"
 
     def terms():
-        d = Deployment(machine=MACHINE, modules=walk.walk(tree), eager=eager)
-        decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
-        return _terms(build_backend({"step_roofline": True}, d), decode)
+        modules = walk.walk(tree, graph == "whole")
+        d = Deployment(machine=MACHINE, modules=modules, fuses=not eager)
+        return _terms(build_backend({"step_roofline": True}, d), step)
 
+    step = BatchView((RequestShape(rows, 8192, rows == 1),), produces_output=True)
     before = terms()
     floor = MACHINE.value("device.kernel_floor_s")
     assert before["roofline.kv_write"] >= 2 * floor
     for layer in tree.model.layers:
         layer.self_attn.__class__ = MiniCPM3Attention
+        layer.self_attn.__dict__.update(v_head_dim=wide, qk_rope_head_dim=32)
     after = terms()
-    assert after.pop("roofline.launch") == pytest.approx(2 * launches * floor)
+    # The pad reads V, and where eager writes it over the fill. The cut moves it.
+    each = [
+        Module("x", "hc_mix", (HEADS * (n + wide), 0), kernels=kernels)
+        for kernels, n in [*moved, (1, wide)]
+    ]
+    want = 2 * _terms(StepRooflineBackend(MACHINE, each), step)["roofline.hc_mix"]
+    assert after.pop("roofline.launch") == pytest.approx(want)
     assert after == before
+    assert want > 2 * (1 + sum(kernels for kernels, _ in moved)) * floor
+
+
+@pytest.mark.parametrize("cache", ["fp8", "fp8_e4m3"])
+@pytest.mark.parametrize(
+    "backend, attrs, formats",
+    [
+        ("ROCM_ATTN", {}, ("bf16", "bf16")),
+        ("FLASH_ATTN", {}, ("bf16", "fp8")),
+        ("FLASH_ATTN", {"has_sink": True}, ("bf16", "bf16")),
+        ("FLASH_ATTN", {"head_size": 32}, ("bf16", "bf16")),
+        ("ROCM_AITER_UNIFIED_ATTN", {}, ("fp8", "fp8")),
+        ("ROCM_AITER_UNIFIED_ATTN", {"has_sink": True}, ("fp8", "fp8")),
+        ("TRITON_ATTN", {}, ("fp8", "fp8")),
+    ],
+)
+def test_an_fp8_cache_is_multiplied_in_its_backends_format(
+    backend, attrs, formats, cache
+):
+    layer = _layer()
+    attn = layer.self_attn.attn
+    attn.__dict__.update(
+        {"has_sink": False, **attrs},
+        kv_cache_dtype=cache,
+        kv_cache_torch_dtype=torch.uint8,
+        get_attn_backend=lambda: NS(get_name=lambda: backend),
+    )
+    [m] = [m for m in walk.walk(layer) if m.kind == "attention"]
+    decode = BatchView((RequestShape(1, 512, decode=True),) * 8)
+    prefill = BatchView((RequestShape(512, 512, False),))
+    ran = [*_work(m, prefill, 0, 0).flops_by_format]
+    ran += _work(m, decode, 0, 0).flops_by_format
+    assert tuple(ran) == formats
+
+
+@pytest.mark.parametrize(
+    "cache", ["fp8_e5m2", "fp8_per_token_head", "int4_per_token_head", "nvfp4"]
+)
+def test_no_other_cache_vllm_holds_as_uint8_is_priced(cache):
+    layer = _layer()
+    layer.self_attn.attn.__dict__.update(
+        kv_cache_dtype=cache,
+        kv_cache_torch_dtype=torch.uint8,
+        get_attn_backend=lambda: NS(get_name=lambda: "TRITON_ATTN"),
+    )
+    odd = [m.name for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
+    assert odd == ["Attention at self_attn.attn"]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("eager, moved", [(False, [6]), (True, [4, 6, 4])])
+def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
+    eager, moved, ranks
+):
+    layer, wide = _layer(), HEADS * HEAD_DIM // ranks
+    attn = layer.self_attn
+    muse = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
+    attn.__class__, attn.scale_query_by = _cls(muse), 2.0
+    attn.attn.num_heads = HEADS // ranks
+    attn.output_gate_proj = _with(QKV, wide, HIDDEN, tp_size=ranks)
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+    d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
+    terms = _terms(build_backend({"step_roofline": True}, d), prefill)
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * wide // 2, 0)) for n in moved]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms["roofline.launch"] == pytest.approx(want)
+    assert want > len(moved) * MACHINE.value("device.kernel_floor_s")
+
+
+def _scaled_sums(self, h):  # Granite's and MiniCPM's
+    h = h + self.self_attn(self.input_layernorm(h)) * 0.5
+    return h + self.mlp(self.post_attention_layernorm(h)) * 0.5
+
+
+def test_a_layers_own_sums_and_scalings_are_launches_an_eager_serve_alone_makes():
+    prefill = BatchView((RequestShape(2048, 2048, decode=False),), produces_output=True)
+
+    def terms(layer, eager):
+        d = Deployment(machine=MACHINE, modules=walk.walk(layer), fuses=not eager)
+        return _terms(build_backend({"step_roofline": True}, d), prefill)
+
+    layer = _layer()
+    bare = terms(layer, False)
+    layer.__class__ = type("Layer", (nn.Module,), {"forward": _scaled_sums})
+    # Bytes an element, over the machine's own bandwidth for them.
+    each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in (4, 4, 6, 6)]
+    want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
+    assert terms(layer, True)["roofline.launch"] == pytest.approx(want)
+    assert terms(layer, False) == bare
 
 
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
@@ -204,7 +320,7 @@ def test_a_norm_shared_by_query_and_key_costs_what_one_for_each_does(model, eage
         attn = _with(attention, head_dim=128, num_heads=16, num_kv_heads=4)
         for name in norms:
             setattr(attn, name, _with(RMSNorm, 128))
-        d = Deployment(machine=MACHINE, modules=walk.walk(attn), eager=eager)
+        d = Deployment(machine=MACHINE, modules=walk.walk(attn), fuses=not eager)
         decode = BatchView((RequestShape(1, 512, decode=True),), produces_output=True)
         return _terms(build_backend({"step_roofline": True}, d), decode)
 
@@ -240,6 +356,20 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
         Module("Attention at model.layers.0.self_attn.attn", UNCLASSIFIED),
         Module("Mystery at model.extra", UNCLASSIFIED),
     ]
+
+
+def test_a_layer_run_several_times_a_forward_is_unclassified():
+    # HRM's, which holds an attention for each run beside the linears all of them share.
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls("vllm.model_executor.models.hrm_text.HrmTextAttention")
+    attn.attn_per_step = nn.ModuleDict({"0": attn.attn})
+    del attn.attn
+    assert UNCLASSIFIED not in [m.kind for m in walk.walk(layer)]  # a single run
+    attn.attn_per_step["1"] = _layer().self_attn.attn
+    odd = [m for m in walk.walk(layer) if m.kind == UNCLASSIFIED]
+    why = "HrmTextAttention at self_attn, which a forward runs 2 times"
+    assert odd == [Module(why, UNCLASSIFIED)]
 
 
 def _new(req_id, prompt, computed=0, **asked):
