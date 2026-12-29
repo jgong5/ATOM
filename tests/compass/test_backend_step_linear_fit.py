@@ -27,7 +27,12 @@ from compass.pricing import (
     StepLinearLaw,
 )
 from compass.pricing.step.step_labels import BUILDS, label
-from compass.pricing.step.step_linear import EAGER_DUMMY, EXTRAPOLATED
+from compass.pricing.step.step_linear import (
+    EAGER_DUMMY,
+    EXTRAPOLATED,
+    graph_contexts,
+    slot,
+)
 from compass.pricing.step.step_linear_fit import (
     WARM_FACTOR,
     _fit_form,
@@ -1079,16 +1084,17 @@ def test_a_run_refuses_host_laws_fitted_under_another_key(tmp_path, monkeypatch)
                 compass_run.runner(r, META_8B)
 
 
-ROWMOD = {"step": 0.02, "context": 1e-8, "graph_padding": 5e-9, "rowmod": 3e-7}
+SLOT = {"step": 0.02, "context": 1e-8, "graph_padding": 5e-9, "slot": 7.5e-8}
 
 
-def _rowmod_steps(seed, n, k=4, uniform=False, faint=False):
-    """Rung-8 decode steps whose cost reads `rowmod(k)` of their rows in order.
+def _slot_steps(seed, n, k=4, uniform=False, faint=False):
+    """Rung-8 decode steps whose cost reads their rows in order: the largest summed
+    context of the rows `i = r (mod k)`, padding left out, at four times `SLOT`'s.
 
-    Every step is wider than 4 rows, so its order moves `rowmod(k)`. With
+    Every step is wider than 4 rows, so its order moves `slot(k)`. With
     `uniform`, every row of a step holds one context and a step is 1 to 8 rows
-    wide: no order moves `rowmod(k)`, and the rung's three features cannot
-    express it. With `faint`, the `rowmod` term carries 12% of its weight and
+    wide: no order moves `slot(k)`, and the rung's three features cannot
+    express it. With `faint`, the `slot` term carries 12% of its weight and
     each step's seconds a 3% scatter: the column cuts the MAD by under a tenth.
     """
     rng = np.random.default_rng(seed)
@@ -1102,10 +1108,10 @@ def _rowmod_steps(seed, n, k=4, uniform=False, faint=False):
         view = _view(rows, 8)
         modded = max(int(context[r::k].sum()) for r in range(min(k, width)))
         seconds = (
-            ROWMOD["step"]
-            + ROWMOD["context"] * int(context.sum())
-            + ROWMOD["graph_padding"] * view.graph_padding
-            + ROWMOD["rowmod"] * (0.12 if faint else 1.0) * modded
+            SLOT["step"]
+            + SLOT["context"] * int(context.sum())
+            + SLOT["graph_padding"] * view.graph_padding
+            + 4 * SLOT["slot"] * (0.12 if faint else 1.0) * modded
         )
         if faint:
             seconds *= rng.normal(1.0, 0.03)
@@ -1113,32 +1119,83 @@ def _rowmod_steps(seed, n, k=4, uniform=False, faint=False):
     return out
 
 
-def test_a_rung_whose_cost_follows_row_order_adopts_rowmod_and_prices_the_order(
+def test_a_rung_whose_cost_follows_row_order_adopts_slot_and_prices_the_order(
     tmp_path,
 ):
     records = [
-        _record(tmp_path / f"dp0-{s}.jsonl", _rowmod_steps(s, 150)) for s in (20, 21)
+        _record(tmp_path / f"dp0-{s}.jsonl", _slot_steps(s, 150)) for s in (20, 21)
     ]
     law = _fit(records)
 
     vector = law["decode"]["8"]
-    assert vector["rowmod"] == 4
-    assert vector["coefficients"] == pytest.approx(ROWMOD, rel=1e-4, abs=1e-12)
-    evidence = vector["fit"]["rowmod"]
+    assert vector["slot"] == 4
+    assert vector["coefficients"] == pytest.approx(SLOT, rel=1e-4, abs=1e-12)
+    evidence = vector["fit"]["slot"]
     assert (
         evidence["shuffled_mad"] > 0.9 * evidence["mad_without"] > vector["fit"]["mad"]
     )
     assert set(evidence["held_out_p50"]) == {"0", "1"}
 
-    # One multiset of rows in two orders: rows 0 and 4 share a residue mod 4.
+    # The records' own cost leaves the padding out; the law counts it at a context of 1.
     backend = StepLinearBackend(StepLinearLaw(law))
+    recorded = [step for s in (20, 21) for step in _slot_steps(s, 150)]
+    assert {len(rows) for rows, _, _ in recorded} == {5, 6, 7, 8}
+    for rows, rung, seconds in recorded:
+        price = backend.price(_view(rows, rung)).seconds
+        assert price == pytest.approx(seconds, rel=7e-5)
+    # The cost's own coefficients, not refitted, on the graphs their rows fill.
+    stated = {**vector, "coefficients": SLOT}
+    own = StepLinearBackend(StepLinearLaw({**law, "decode": {"8": stated}}))
+    for rows, rung, seconds in recorded:
+        if len(rows) == rung:
+            price = own.price(_view(rows, rung)).seconds
+            assert price == pytest.approx(seconds, rel=1e-9)
+
+    # One multiset of rows in two orders: rows 0 and 4 share a residue mod 4.
     rows = [(1, c, True) for c in (50000, 1000, 1000, 1000, 50000, 1000)]
     apart = rows[:3] + rows[4:5] + rows[3:4] + rows[5:]
     together = backend.price(_view(rows, 8))
-    assert together.terms[-1].name == "decode.rowmod"
+    assert together.terms[-1].name == "decode.slot"
     assert together.seconds - backend.price(_view(apart, 8)).seconds == (
-        pytest.approx(ROWMOD["rowmod"] * 49000, rel=1e-3)
+        pytest.approx(SLOT["slot"] * 4 * 49000, rel=1e-3)
     )
+
+
+@pytest.mark.parametrize(
+    "weights, k, by_hand",
+    [
+        ([3, 1, 4, 1, 5, 9, 2, 6], 1, 31),
+        ([3, 1, 4, 1, 5, 9, 2, 6], 2, 2 * 17),
+        ([3, 1, 4, 1, 5, 9, 2, 6], 4, 4 * 10),
+        ([3, 1, 4, 1, 5, 9, 2, 6], 6, 2 * 17),  # g = 2
+        ([3, 1, 4, 1, 5, 9], 4, 2 * 12),  # g = 2
+        ([3, 1, 4, 1, 5, 9, 2, 6], 16, 8 * 9),  # past the rows, which divide it
+        ([3, 1, 4, 1, 5, 9], 16, 2 * 12),  # past the rows, g = 2
+    ],
+)
+def test_slot_is_g_times_the_largest_sum_over_every_gth_row(weights, k, by_hand):
+    assert slot(weights, k) == by_hand
+
+
+def test_a_graph_s_padding_rows_count_last_at_a_context_of_one(tmp_path):
+    law = _fit(
+        [_record(tmp_path / f"dp0-{s}.jsonl", _slot_steps(s, 150)) for s in (20, 21)]
+    )
+    rows = [(1, c, True) for c in (10, 60, 10, 10, 10)]
+
+    term = StepLinearBackend(StepLinearLaw(law)).price(_view(rows, 8)).terms[-1]
+
+    # Rows 1 and 5, a context of 60 and a padding row, times 4.
+    assert term.seconds == law["decode"]["8"]["coefficients"]["slot"] * 244
+    assert graph_contexts([50, 10, 60], 5) == [50, 10, 60, 1, 1]
+    assert graph_contexts([50, 10, 60], None) == [50, 10, 60]
+
+
+def test_a_law_holding_rowmod_is_refused_by_name():
+    columns = ("step", "context", "graph_padding", "rowmod")
+    spec = {"coefficients": dict.fromkeys(columns, 1.0), "rowmod": 4, "hull": {}}
+    with pytest.raises(ValueError, match="decode rung 8 vector .*'rowmod'"):
+        StepLinearLaw({"provenance": "an old fit", "decode": {"8": spec}})
 
 
 @pytest.mark.parametrize(
@@ -1156,21 +1213,21 @@ def test_a_rung_whose_cost_follows_row_order_adopts_rowmod_and_prices_the_order(
         "a column cutting the MAD by under a tenth",
     ],
 )
-def test_a_rung_keeps_its_law_unless_every_cell_and_the_order_support_rowmod(
+def test_a_rung_keeps_its_law_unless_every_cell_and_the_order_support_slot(
     tmp_path, steps, k, uniform, faint
 ):
-    # The second record's cost follows `rowmod(k)`, the first's `rowmod(4)`.
+    # The second record's cost follows rows mod `k`, the first's mod 4.
     records = [
         _record(
-            tmp_path / "dp0-20.jsonl", _rowmod_steps(20, steps[0], 4, uniform, faint)
+            tmp_path / "dp0-20.jsonl", _slot_steps(20, steps[0], 4, uniform, faint)
         ),
         _record(
-            tmp_path / "dp0-21.jsonl", _rowmod_steps(21, steps[1], k, uniform, faint)
+            tmp_path / "dp0-21.jsonl", _slot_steps(21, steps[1], k, uniform, faint)
         ),
     ]
     law = _fit(records)
 
-    assert "rowmod" not in law["decode"]["8"]
+    assert "slot" not in law["decode"]["8"]
     assert set(law["decode"]["8"]["coefficients"]) == {
         "step",
         "context",
@@ -1255,21 +1312,21 @@ def test_a_law_without_held_out_errors_prices_every_term_unvalidated(tmp_path):
     assert not any(_validated(backend, rows, rung) for rows, rung, _ in _steps(6))
 
 
-def test_a_rowmod_rung_is_validated_on_its_rowmod_coordinate_too(tmp_path):
+def test_a_slot_rung_is_validated_on_its_slot_coordinate_too(tmp_path):
     records = [
-        _record(tmp_path / f"dp0-{s}.jsonl", _rowmod_steps(s, 150)) for s in (20, 21)
+        _record(tmp_path / f"dp0-{s}.jsonl", _slot_steps(s, 150)) for s in (20, 21)
     ]
     samples = label_records(records)[0]
     law, report = fit(samples)
     mark_held_out(law, report, samples)
     backend = StepLinearBackend(StepLinearLaw(law))
 
-    assert law["decode"]["8"]["rowmod"] == 4
-    assert all(_validated(backend, rows, 8) for rows, _, _ in _rowmod_steps(20, 150))
-    # Five rows the records' contexts span, ordered so rowmod(4) holds 98% of
-    # their context, which no recorded order came near.
+    assert law["decode"]["8"]["slot"] == 4
+    assert all(_validated(backend, rows, 8) for rows, _, _ in _slot_steps(20, 150))
+    # Five rows the records' contexts span, ordered so one class mod 4 holds 98%
+    # of their context, which no recorded order came near.
     lopsided = [(1, c, True) for c in (60000, 1000, 1000, 1000, 60000)]
-    assert backend.price(_view(lopsided, 8)).terms[-1].name == "decode.rowmod"
+    assert backend.price(_view(lopsided, 8)).terms[-1].name == "decode.slot"
     assert not _validated(backend, lopsided, 8)
 
 
