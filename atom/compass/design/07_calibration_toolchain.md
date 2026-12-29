@@ -1467,7 +1467,7 @@ Consequences worth noting:
   among them, which ATOM sizes grids by. A lookup compares each with what a trace would
   declare here, so an edit to one misses the graph, and an edit to a value only pricing
   reads, a bandwidth, does not. A graph traced on a card (`--gpu`) declares none: its key
-  digests the properties and stepping the card reported, not its index (#6656), and no edit
+  digests the properties and stepping the card reported, not its index, and no edit
   to a datasheet misses it. `measure ops` on a card reads it only where that card reads the
   same. A run is on no card, so it refuses where graphs of two that differ answer. Where a
   graph that declared its device answers at the shape too, it does, whichever was published

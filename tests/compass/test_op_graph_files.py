@@ -123,10 +123,11 @@ def datasheet(tmp_path, monkeypatch, root):
     return state
 
 
-def a_card(units, index=0):
-    """Card `index` of `ARCH` as `driverless.card` reads one of `units` CUs."""
+def a_card(units, revision=0, index=0):
+    """Card `index` of `ARCH` as `driverless.card` reads one of `units` CUs and
+    stepping `revision`."""
     props = vars(driverless._props(ARCH)) | {"multi_processor_count": units}
-    return {"index": index, "arch": ARCH, "revision": 0, "props": props}
+    return {"index": index, "arch": ARCH, "revision": revision, "props": props}
 
 
 def tracer(config, leaf, package, card=None):  # noqa: F811
@@ -297,22 +298,23 @@ def test_a_graph_of_the_declared_device_answers_before_a_cards(
 def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_the_two(
     monkeypatch, tmp_path, config, root, listing  # noqa: F811
 ):
+    """The last two of the three cards differ in their stepping alone."""
     store = ArtifactStore(tmp_path / "store")
     keys = {
-        units: published(store, config, root, f"aiter.cu{units}", a_card(units))[0]
-        for units in (80, 304)
+        card: published(store, config, root, "aiter.cu%d.r%d" % card, a_card(*card))[0]
+        for card in ((80, 0), (304, 0), (304, 1))
     }
 
     monkeypatch.setattr(forward, "device_arch", lambda: ARCH)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "3,4")
 
-    def bench(units):
-        monkeypatch.setattr(driverless, "card", {3: a_card(units, 3)}.get)
+    def bench(units, revision=0):
+        monkeypatch.setattr(driverless, "card", {3: a_card(units, revision, 3)}.get)
         ops._card.cache_clear()
         forget()
         return ops.graph(store, config, decode(2))["region"]["op"]
 
-    assert [bench(units) for units in keys] == ["aiter.cu80", "aiter.cu304"]
+    assert [bench(*card) for card in keys] == ["aiter.cu%d.r%d" % card for card in keys]
     with pytest.raises(
         ArtifactRefusal, match="device/card/multi_processor_count"
     ) as other:
