@@ -91,6 +91,8 @@ module's own per-rank parameter shapes and attributes:
   Its in-projection is one GEMM, its beta and forget-gate projections folded
   into it after load; its q, k and v convolutions run as the one. Its
   `KimiRMSNormGated` normalizes each head of a token by its gate.
+- Kimi-K3's `KimiFullAttention`, priced and then gone into: the sigmoid gate on
+  its attention's output (`act`), one launch, which quantizes for an fp8 `o_proj`.
 - Kimi-K3's `MergedBF16Linears`, a latent MoE block's `front_proj`: nothing.
   It runs the shared experts' gate-up projection, the router gate and the
   routed down-projection as one BF16 GEMM over their weights stacked by rows
@@ -645,7 +647,11 @@ KERNELS = {
     "gate_up_proj": (("mhc", ""),),
     "w2": (("act", ""),),
     "down_proj": (("act", ".act_fn"), ("act", "")),
-    "o_proj": (("mla_attention", ".mla_attn"), ("block_sparse_attention", ".attn")),
+    "o_proj": (
+        ("act", ".gate"),
+        ("mla_attention", ".mla_attn"),
+        ("block_sparse_attention", ".attn"),
+    ),
 }
 
 
@@ -1573,6 +1579,9 @@ def _classify(module, name, parent):
         return NOTHING
     if _is(module, KDA):
         return (*_kda(module, name), DESCEND)
+    if _is(module, K3_MLA):
+        width = module.num_local_heads * module.v_head_dim
+        return Module(f"{name}.gate", "act", (width,)), DESCEND
     if _is(module, GLM_LAYER):
         width = module.input_layernorm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc.hc_mult, width))

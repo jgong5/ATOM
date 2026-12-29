@@ -253,6 +253,8 @@ def k3_kernels(tree, found: list) -> list:
             kernels[n] = {
                 K3_K2: ((most, k2),),
                 "self_attn.g_proj": ((up, k2),),
+                # Its own launch writes bf16, which K2 reads.
+                "self_attn.gate": ((up, k2), (most, f"mla_gate.{n}")),
                 K3_PREP: ((seam, f"mono_k2.{n - 1}"),),
                 # Past one fold's width alone, the other's half is one launch.
                 "self_attn.kv_b_proj": (
