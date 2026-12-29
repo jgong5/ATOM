@@ -324,8 +324,8 @@ def shares(dirs):
         print(
             f"\n{x['point']} ({r['label']}, traced run {r['tag']}): the window's critical path, {wall:.1f} wall s{ident}"
         )
-        if r.get("label") == "snapshot":
-            print("(snapshot: its trace has no settle timing, so msg_wait stays inside lp_work; P-stage waits #6212 addresses can sit in lp_work buckets)")
+        if str(r.get("label")).startswith("snapshot"):  # the snapshot's layout, the speed-up head's too: no WrappedSocket
+            print(f"({r['label']}: its trace has no settle timing, so msg_wait stays inside lp_work; P-stage waits #6212 addresses can sit in lp_work buckets)")
         print("| share | seconds | role | segment | bucket | task |")
         print("|---|---|---|---|---|---|")
         for role, s, b, sec in lv[: rules.TOP_SHARES]:
