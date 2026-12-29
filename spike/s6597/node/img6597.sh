@@ -19,12 +19,17 @@ BASE=docker.io/rocm/atom-dev:nightly_202612201550 BUILD=xingjche_6597_imgbuild_$
 # the base's whole digest, as `podman image inspect -f '{{.Digest}}'` printed it on gpu-43 (ctrix, 12-30 00:38)
 BASE_DIGEST=sha256:e10b02308d1c108d33e9a5c701bc7ec73182469d8deab08c4e2c25f877ac0f44
 log() { echo "$(date -u +%FT%TZ) image: $*"; }
+exists() {  # IMAGE: 0 present, 1 absent; no answer in 60 s (or another podman error) stops here, nothing built
+  timeout 60 podman image exists "$1"; local r=$?
+  [ $r -le 1 ] && return $r
+  log "podman image exists $1 gave no answer (rc $r): stopped, nothing built"; exit 1
+}
 mkdir -p "$U"
-if [ "$MODE" != check ] && ! podman image exists "$IMG"; then
+if [ "$MODE" != check ] && ! exists "$IMG"; then
   exec 7> "$U/.img6597.lock"
   flock -w 3600 7 || { log "another build held the node's image lock for 60 min"; exit 1; }
-  if ! podman image exists "$IMG"; then
-    podman image exists "$BASE" || { log "$IMG and its base $BASE are both absent"; exit 1; }
+  if ! exists "$IMG"; then
+    exists "$BASE" || { log "$IMG and its base $BASE are both absent"; exit 1; }
     log "$IMG absent: building it from $BASE as mkimg6597.sh does"
     podman rm -f "$BUILD" > /dev/null 2>&1
     taskset -c "$CPUS" timeout 600 podman run --name "$BUILD" --memory 32g --entrypoint bash "$BASE" -c 'cd /app/aiter-test
@@ -35,7 +40,9 @@ if $G -C $S cat-file -e $want 2> /dev/null; then $G -C $S checkout -q $want
 else timeout 40 $G -C $S fetch -q --depth 1 origin $want; $G -C $S checkout -q $want; fi
 echo "describe $($G describe --tags --always --dirty), submodule $($G -C $S rev-parse HEAD)"' || {
       log "checkout in $BUILD failed"; podman rm -f "$BUILD" > /dev/null 2>&1; exit 1; }
-    EP=$(podman inspect --format '{{json .Config.Entrypoint}}' "$BASE") CM=$(podman inspect --format '{{json .Config.Cmd}}' "$BASE")
+    EP=$(timeout 60 podman inspect --format '{{json .Config.Entrypoint}}' "$BASE") &&
+      CM=$(timeout 60 podman inspect --format '{{json .Config.Cmd}}' "$BASE") ||
+      { log "$BASE's ENTRYPOINT and CMD not read: nothing committed"; podman rm -f "$BUILD" > /dev/null 2>&1; exit 1; }
     args=(); if [ "$EP" != null ]; then args+=(--change "ENTRYPOINT $EP"); else args+=(--change 'ENTRYPOINT []'); fi
     [ "$CM" != null ] && args+=(--change "CMD $CM")
     timeout 600 podman commit -q "${args[@]}" "$BUILD" "$IMG" > /dev/null || { log "commit of $BUILD failed"; podman rm -f "$BUILD" > /dev/null 2>&1; exit 1; }
@@ -44,13 +51,14 @@ echo "describe $($G describe --tags --always --dirty), submodule $($G -C $S rev-
   fi
   flock -u 7
 fi
-podman image exists "$IMG" || { log "$IMG absent"; exit 1; }
-id=$(podman image inspect -f '{{.Id}}' "$IMG" | cut -c1-12)
-bd=$(podman image inspect -f '{{.Digest}}' "$BASE" 2> /dev/null)
+exists "$IMG" || { log "$IMG absent"; exit 1; }
+id=$(timeout 60 podman image inspect -f '{{.Id}}' "$IMG" | cut -c1-12)
+[ -n "$id" ] || { log "$IMG: its id not read"; exit 1; }
+bd=$(timeout 60 podman image inspect -f '{{.Digest}}' "$BASE" 2> /dev/null)
 [ "$bd" = "$BASE_DIGEST" ] || { log "$IMG id $id: base $BASE has digest '${bd:-absent}', not $BASE_DIGEST"; exit 1; }
 python3 -B -I -c 'import json, sys
 a, b = (json.loads(x)["Layers"] for x in sys.argv[1:3])
-sys.exit(not (b and len(a) == len(b) + 1 and a[:len(b)] == b))' "$(podman image inspect -f '{{json .RootFS}}' "$IMG")" "$(podman image inspect -f '{{json .RootFS}}' "$BASE")" ||
+sys.exit(not (b and len(a) == len(b) + 1 and a[:len(b)] == b))' "$(timeout 60 podman image inspect -f '{{json .RootFS}}' "$IMG")" "$(timeout 60 podman image inspect -f '{{json .RootFS}}' "$BASE")" ||
   { log "$IMG id $id: its layers are not $BASE's plus one"; exit 1; }
 podman rm -f "$CHK" > /dev/null 2>&1
 out=$(taskset -c "$CPUS" timeout 300 podman run --rm --name "$CHK" --memory 32g --entrypoint bash "$IMG" -c 'cd /app/aiter-test

@@ -124,8 +124,8 @@ while read -r -u 3 kind point tree tag to; do
       bash $S/4921/tree/$tree/ATOM/spike/timed.sh "${CELL:-HPP}" "$point" "$tag" > "$RUNS/$tag.out" 2>&1
     rc=$?
     rm -f "$L/cur_$LANE"; touch "$RUNS/$tag.done"
-    memlim=$(podman inspect -f '{{.HostConfig.Memory}}' $CTR 2> /dev/null)
-    imgid=$(podman inspect -f '{{.Image}}' $CTR 2> /dev/null)  # the image the run's container actually ran
+    memlim=$(timeout 60 podman inspect -f '{{.HostConfig.Memory}}' $CTR 2> /dev/null)
+    imgid=$(timeout 60 podman inspect -f '{{.Image}}' $CTR 2> /dev/null)  # the image the run's container actually ran
     clean_ctr
     for p in $mon $smon; do
       for _ in $(seq 1 40); do kill -0 $p 2> /dev/null || break; sleep 2; done

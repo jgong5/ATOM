@@ -15,7 +15,7 @@
 # end: every xingjche_6597_* container removed and `podman ps -a` checked clean of them (no other container is
 # touched; after a driver refused by the node's driver lock, none: they are the running step's), results fetched to
 # scratch/6597/results/STEP, then the lease released by id (own lease) or reported (shared). After a refusal the lease
-# is released only when no other live watch.sh here names it; else it is kept and watch.sh exits 10 (by hand).
+# is kept and watch.sh exits 10 (by hand): the step holding the lock may run under it.
 # OTHER_CTR / OTHER_STATE name the other socket's task's run state (node/other.sh): while it has a run up, this step
 # compiles, smoke-runs and copies nothing (ctrix, 12-29); our own state is xingjche_6597_A/B running and L/cur_<LANE>.
 # Lines that need a person go to the owner inbox. Every remote command carries its own timeout. Node 43 is refused.
@@ -57,23 +57,13 @@ ours() {  # this spike's containers, or PODMAN_ERROR and our lane processes; NOD
   local x; x=$(on "echo NODE_OK; if out=\$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; timeout 20 ps -u \$USER -o pid=,args= | grep -E '[x]ingjche_6597_|[s]6597_.*/node/(lane|drive)\.sh' || true; fi; echo LOOK_END")
   if [ "$(echo "$x" | head -1)" = NODE_OK ] && [ "$(echo "$x" | tail -1)" = LOOK_END ]; then echo "$x" | sed '1d;$d'; else echo NODE_UNREACHABLE; fi
 }
-others() {  # live watch.sh processes here that name this NODE and LEASE, but this one, its descendants (subshells)
-  # and its ancestors (a wrapper's command line carries the same words): "none", or what was found, or that ps failed
-  local o anc=" " p=$$
-  while [ -n "$p" ] && [ "$p" -gt 1 ]; do anc="$anc$p "; p=$(awk '/^PPid:/ {print $2}' /proc/$p/status 2> /dev/null); done
-  o=$(ps -e -o pid=,ppid=,args=) || { echo "ps failed"; return; }
-  o=$(echo "$o" | awk -v a="$anc" -v me=$$ -v re="watch[.]sh [a-z]+ $NODE $LEASE( |\$)" '{pp[$1] = $2; l[$1] = $0}
-    END {for (p in l) if (l[p] ~ re && !index(a, " " p " ")) {q = p; d = 0; while (!d && (q in pp) && q > 1) {q = pp[q]; d = q == me}; if (!d) print l[p]}}')
-  [ -z "$o" ] && echo none || echo "another watch.sh names it: $(echo "$o" | awk '{$2 = ""; print}' | cut -c1-160 | tr '\n' ';')"
-}
-finish() {  # NOTE; KEEP=1 (the driver refused: another #6597 step holds the node's driver lock, so every
-  # xingjche_6597_* container there is that step's): none removed, no results fetched, and the lease released only
-  # when no other live watch.sh here names it (others), else kept and exit 10 (by hand)
-  local left i out rc o
+finish() {  # NOTE; KEEP=1 (the driver refused: another #6597 step holds the node's driver lock): no container removed
+  # (they are that step's), no results fetched, and the lease kept, exit 10 (by hand): the step holding the lock may
+  # run under this very lease (a second watch.sh for it, or a driver whose watch.sh died)
+  local left i out rc
   if [ -n "$KEEP" ]; then
-    log "driver refused: the node's xingjche_6597_* containers are the running step's, none removed"
-    o=$(others)  # the step that holds the lock may run under this very lease (a second watch.sh for it)
-    [ "$o" = none ] || { log "lease $LEASE NOT released ($o): by hand"; inbox "$STEP 的驱动被拒" "租约 $LEASE 未还：$o"; exit 10; }
+    log "driver refused: the node's xingjche_6597_* containers are the running step's, none removed; lease $LEASE NOT released (the lock's holder may run under it): by hand"
+    inbox "$STEP 的驱动被拒（节点驱动锁被另一步占用）" "未删容器；租约 $LEASE 未还（持锁的一步可能正用它），请人工判断"; exit 10
   else
     left=$(ours)
     for i in 1 2 3; do [ "$left" = NODE_UNREACHABLE ] || break; sleep 20; left=$(ours); done
