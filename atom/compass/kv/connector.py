@@ -120,7 +120,6 @@ The worker half reports nothing. The engine still builds and polls it.
 
 from __future__ import annotations
 
-import atexit
 import collections
 import dataclasses
 import logging
@@ -1386,10 +1385,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     self._stop_check = os.environ.get(STOP_CHECK, "0") not in ("", "0")
                     _hook_stops(self)
                     logger.info("compass: KV notice at done, stage %d: on", self._stage)
-                    if self._stop_check:  # STOP_CHECK: the kept stops checked and the projections made, told as they go
-                        self._stop_counts = [0, 0]
-                        atexit.register(self._stop_check_told, "at exit")
-                        logger.info("compass: KV stop check, stage %d: on", self._stage)
 
     def _bind_write_done(self, kv_config: dict, table, me) -> None:
         """Each rank pair's write-done notice socket, where the run declares
@@ -2178,8 +2173,6 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 else math.inf
             )
             self._stop_proj, self._stop_new = (seen[0] if seen else None), math.inf
-            if getattr(self, "_stop_check", False):
-                self._stop_counts[1] += 1
         elif changed and getattr(self, "_stop_check", False):
             jobs = [job for job, *_ in self._jobs if job.done is None]
             again = (
@@ -2193,20 +2186,10 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     f"{STOP_CHECK}: stage {self._stage} kept the stop {self._stop_at!r} at {now!r}, projected again "
                     f"{again!r} ({proj!r}, earliest new input {self._stop_new!r})"
                 )
-            self._stop_counts[0] += 1
-            n = self._stop_counts[0]
-            if n in (1, 10, 100) or n % 1000 == 0:
-                self._stop_check_told(f"at {now!r} simulated s")
         self._stop_of = state
         if self._tasks is not None:  # COMPASS_KV_WRITE_TASKS: and the next request its listener takes
             return min(self._stop_at, next((w[2] for w in self._pool_waiting if w[2] > now), math.inf))
         return self._stop_at
-
-    def _stop_check_told(self, when: str) -> None:
-        """`STOP_CHECK`: log the kept stops checked equal and the projections made so far."""
-        kept, made = self._stop_counts
-        logger.info("compass: KV stop check, stage %d, %s: %d kept stops checked equal, %d projections made", self._stage,
-                    when, kept, made)
 
     def _at_stop(self, now: float) -> None:
         """`NOTICE_AT_DONE` (`LPRuntime.on_stop`): take the write requests
