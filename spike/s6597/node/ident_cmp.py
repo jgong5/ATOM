@@ -232,6 +232,10 @@ def main():
         if timed:
             ref = old_timed(timed, pt)
             for t in (old + new)[:4] if ref else ():
+                rt = ref["tag"].split(".old")[0]
+                if len(rt) != len(t):  # #5693: a run's tag length reaches what is priced; a run of another length compares to none
+                    lines.append(f"VS_44_NA {pt} {t} not comparable with {ref['tag']} (tag length {len(t)} vs {len(rt)})")
+                    continue
                 d = compare(None, ref, done[t])
                 lines.append(f"VS_44_DIFF {pt} {t} {d}" if d else
                              f"VS_44 {pt} {t} same as {ref['tag']} (gpu-44, timed, sha {ref['sha'][:10]})")
