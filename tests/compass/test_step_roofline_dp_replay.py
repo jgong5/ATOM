@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 """The step roofline's decoder replay under data-parallel attention: a rank
 that finishes a prompt runs the decoder on its tail, its MoE gathering those
-rows; one that finishes none runs none of it, but for a dummy forward beside
-a peer that finishes one, which runs it on a tail of padding.
+rows; one that finishes none, a dummy forward or not, runs it on a tail of
+padding beside a peer that finishes one or decodes, and else none of it.
 Checked by hand on a two-rank group at EP2 over MoRI, and on
 DeepSeek-V4.1-Flash at DEP2 over MoRI on MI355X, priced at the committed
 readings, below a step its real record measured.
@@ -87,7 +87,7 @@ def _dp_dummy(finishing: bool) -> BatchView:
         (RequestShape(1, 1, False),),
         moe_routed_rows=10,
         moe_tokens=10,
-        produces_output=finishing,
+        produces_output=True,  # as ATOM's worker states a dummy's
         dp_dummy=True,
         empty_dummies=True,
         group_prefills=True,

@@ -68,10 +68,11 @@ context; on none when the step samples nothing. A view
 does not say which rows finish, so one is counted, the least of every row's:
 a lower bound. Under data-parallel attention a rank replays so too
 (`bounded_replay.decoder_stages`), its MoE gathering those rows, the least a
-gather carries. A dummy beside a peer that finishes one
-(`BatchView.group_tail`) runs them on a tail of padding, as many rows,
-which routes to no expert, but for those that skip padding
-(`Module.unpadded`). A step with decode rows or a split replays nothing.
+gather carries. A rank that finishes none, a dummy or not, runs them on a tail
+of padding, as many rows, which routes to no expert, beside a peer that finishes
+one (`BatchView.group_tail`) or decodes (`group_decodes`). A step with decode rows
+or a split replays nothing. `Module.runs` says what runs on padding: that tail, or a
+dummy's own row, which a token graph replays where the group's (`group_rows`) are more.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
@@ -634,9 +635,10 @@ class StepRooflineBackend(CostBackend):
     def _at(self, m: Module, view: BatchView, tokens: int):
         """The batch `m` runs on in this step and its tokens, or None if it
         runs on none: a drafter's block, this rank's share of a split
-        prefill's tokens, a replayed prefill's finishing rows, or the step's
-        own, or with an `m.most` the last of each request's and of those before
-        each checkpoint it writes, which `pick_rows` alone skips where that is all."""
+        prefill's tokens, a replayed prefill's finishing rows or padding, or the
+        step's own, where `m.runs` on them, or with an `m.most` the last of each
+        request's and of those before each checkpoint it writes, which
+        `pick_rows` alone skips where that is all."""
         if m.most:
             saves = view.checkpoint_offsets
             ends = [r.query_tokens for r in view.requests] + [n for _, n in saves]
@@ -665,23 +667,31 @@ class StepRooflineBackend(CostBackend):
             fits = self._draft_bs(view) * width <= m.mailbox
             graph = len(rows) if fits else None
             return BatchView(block, graph_rows=graph), width * len(rows)
-        if not m.replay or view.decode or view.micro_batch_tokens is not None:
-            return view, tokens
-        if view.dp_dummy:
-            if m.unpadded or m.draft or not view.group_tail:
+        if view.decode or view.micro_batch_tokens is not None:
+            return (view, tokens) if m.runs[0] else None
+        rows = () if view.dp_dummy else _finishing(view)
+        if not m.replay:
+            graph = min(view.group_rows or (0,)) > tokens
+            runs = m.runs[(1 if graph else 2) if view.dp_dummy else 0]
+            return (view, tokens) if runs else None
+        if not rows:
+            if m.draft or not m.runs[2] or not (view.group_tail or view.group_decodes):
                 return None
-            # Its peer's tail holds one real row at least.
+            # Its peer runs one real row at least.
             moe = view.moe_routed_rows is not None
             gather = {"moe_routed_rows": m.replay, "moe_tokens": 1} if moe else {}
-            return BatchView(view.requests, dp_dummy=True, **gather), m.replay
-        rows = _finishing(view)
-        if not rows:
+            pad = (RequestShape(1, 1, False),)
+            return BatchView(pad, dp_dummy=True, **gather), m.replay
+        if not m.runs[0]:
             return None
         tail = min(rows[0].query_tokens, m.replay)
         # A data-parallel group's MoE gathers at least this rank's tail rows.
         gathered = tail if view.moe_routed_rows is not None else None
         shape = (RequestShape(tail, rows[0].context_tokens, False),)
-        return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
+        at = BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered)
+        # The attention's window reaches past the rows it runs (`_sparse_attention`).
+        whole = m.kind == "sparse_attention"
+        return at, rows[0].query_tokens if whole else tail
 
     def _draft_bs(self, view: BatchView) -> int:
         """The requests of a block drafter's pass, its own pad rows too."""

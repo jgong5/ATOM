@@ -504,7 +504,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
         sharded = any(map(built.shard, range(1, built.max_rows + 1)))
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         own = {
-            "attn.index_lists": (0,),  # K1 writes none
+            "attn.index_lists": (0,),  # K1 writes none, and K2 reads none
+            "attn": d[:8] if d[8:] else (),
             "ffn.shared_experts": (share * dp,),
             "ffn.shared_experts.gate_up_proj": (2 * share, *d[1:2], dp),
             "ffn.shared_experts.w2": (*d[:1], share, dp),
