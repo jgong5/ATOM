@@ -14,7 +14,8 @@
 #   - B/in_N: links to B/in's entries but laws/ and the K2 package, and the second landing's package
 #     ~/agent_team/s6597/hppkg copied as hppkg (checked by its MANIFEST.sha256 when it has one);
 #   - the laws: laws.sh in an untimed container xingjche_6597_setup_N a tree, or ~/agent_team/s6597/prep/N.tgz when it
-#     names the same commit and spike head;
+#     names the same commit, spike head and package (hppkg.env's HP_MANIFEST_SHA256); an in_N holding another
+#     package's copy and laws has them set aside first;
 #   - the router: one a mesh (tree.env MESH), from ~/agent_team/s6597/prep or ~/agent_team/bst/prep, else built
 #     (cargo, offline first) and saved to ~/agent_team/s6597/prep; copied to every tree with that mesh.
 # Prints a line a step; exit 0 only when every tree has its router and, once the package is there, its laws and digest.
@@ -71,7 +72,7 @@ PY
   [ -z "${STORE_DIGEST:-}" ] || [ "$SD" = "$STORE_DIGEST" ] || { log "store $ST0: digest $SD, expected $STORE_DIGEST: refused"; exit 1; }
 fi
 podman image exists "$IMG" || pin podman pull -q "$IMG" > /dev/null || { log "no image $IMG"; exit 1; }
-HPPKG=0; [ -d "$H/hppkg/cmds" ] && HPPKG=1
+HPPKG=0 HM=none; [ -d "$H/hppkg/cmds" ] && HPPKG=1 HM=$( (HP_MANIFEST_SHA256=unknown; . "$H/hppkg.env" 2> /dev/null; echo "$HP_MANIFEST_SHA256") )
 [ $HPPKG = 1 ] || log "no second-landing package $H/hppkg yet (the PR's input list): trees and routers only, no laws"
 if [ $HPPKG = 1 ] && [ -s "$H/hppkg/MANIFEST.sha256" ]; then
   (cd "$H/hppkg" && pin sha256sum --quiet -c MANIFEST.sha256) || { log "$H/hppkg fails its MANIFEST.sha256"; exit 1; }
@@ -91,6 +92,12 @@ for N in $TREES; do
     for x in $B/in/*; do case ${x##*/} in laws|k2pkg|hppkg) ;; *) ln -s $S/4921/in/${x##*/} $B/in_$N.part/ ;; esac; done
     mv $B/in_$N.part $B/in_$N || { log "in_$N: layout failed"; exit 1; }
   fi
+  have=$( (HP_MANIFEST_SHA256=none; [ ! -s $B/in_$N/hppkg.env ] || . $B/in_$N/hppkg.env; echo "$HP_MANIFEST_SHA256") )
+  if [ $HPPKG = 1 ] && [ -d $B/in_$N/hppkg ] && [ "$have" != "$HM" ]; then  # another package's copy and laws: set aside
+    x=$(date -u +%Y%m%dT%H%M%S)
+    for y in hppkg hppkg.env laws; do [ -e $B/in_$N/$y ] && mv $B/in_$N/$y $B/in_$N/$y.old$x; done; mkdir -p $B/in_$N/laws
+    log "in_$N held package $have, not $HM: its copy and laws set aside (.old$x)"
+  fi
   if [ $HPPKG = 1 ] && [ ! -d $B/in_$N/hppkg ]; then
     cp -a "$H/hppkg" $B/in_$N/hppkg.part && mv $B/in_$N/hppkg.part $B/in_$N/hppkg || { log "in_$N: hppkg copy failed"; exit 1; }
     [ ! -s "$H/hppkg.env" ] || cp "$H/hppkg.env" $B/in_$N/hppkg.env
@@ -98,7 +105,7 @@ for N in $TREES; do
       { log "in_$N/hppkg fails its manifest"; exit 1; }
   fi
   p=$PREP/$N.tgz
-  if [ ! -e $B/in_$N/laws/HP.done ] && [ -s "$p" ] && [ "$(tar -xOzf "$p" ./prep.txt 2> /dev/null)" = "$(cat "$ST/st_$N/commit" "$ST/st_$N/spike_head")" ]; then
+  if [ ! -e $B/in_$N/laws/HP.done ] && [ -s "$p" ] && [ "$(tar -xOzf "$p" ./prep.txt 2> /dev/null)" = "$(cat "$ST/st_$N/commit" "$ST/st_$N/spike_head"; echo "$HM")" ]; then
     tar -C $B/in_$N -xzf "$p" && log "laws of $N from $p"
   fi
 done
@@ -145,7 +152,7 @@ for N in $TREES; do
   [ $ok = 1 ] || fail=1
   log "tree $N: $(git -C $B/tree/$N/ATOM rev-parse --short=10 HEAD), digest $(cut -c1-12 $B/in_$N/atom_digest.txt 2> /dev/null), HP tokens $(cat $B/in_$N/laws/HP.tokens 2> /dev/null), ok=$ok"
   if [ $ok = 1 ] && [ $B/in_$N/laws.out -nt "$PREP/$N.tgz" ]; then
-    cat "$ST/st_$N/commit" "$ST/st_$N/spike_head" > $B/in_$N/prep.txt
+    { cat "$ST/st_$N/commit" "$ST/st_$N/spike_head"; echo "$HM"; } > $B/in_$N/prep.txt
     tar -C $B/in_$N -czf "$PREP/$N.tgz.tmp" ./prep.txt ./laws ./atom_digest.txt && mv "$PREP/$N.tgz.tmp" "$PREP/$N.tgz" && log "laws of $N saved as $PREP/$N.tgz"
   fi
 done

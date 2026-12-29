@@ -37,6 +37,7 @@ fi
 (cd "$V" && md5sum --quiet -c MD5SUMS) || finish 12 "$V fails its MD5SUMS"
 log "step $STEP, scripts $V ($(cat "$V/spike_head")), stop $(date -u -d @"$STOPAT" +%FT%TZ), hard $(date -u -d @"$HARD" +%FT%TZ)"
 export L V RES STOPAT IMG="${IMG:-docker.io/rocm/atom-dev:nightly_202612201550}" CTR_MEM="${CTR_MEM:-200g}" CELL="${CELL:-HPP}"
+export CTR_MEM_STRICT=1  # ctr.sh refuses a container whose --memory cannot be set (owner, 12-28: every container a limit)
 : "${A_CPUS:?}" "${A_SIBS:?}" "${OURS:?}" "${MEMNODE:?}"
 min=${MINMEM_GB:-$([ "$STEP" = timed ] && echo 450 || echo 220)}
 mem=$(awk '/MemAvailable/ {printf "%d", $2 / 1048576}' /proc/meminfo)
@@ -76,6 +77,10 @@ if [ -z "${SKIP_SETUP:-}" ]; then
   taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 || finish 20 "setup failed (drive.log)"
 fi
 [ "$STEP" != setup ] || finish 0 "step setup: trees $TREES laid out, routers built$([ -d "$H/hppkg" ] && echo ", laws keyed" || echo "; laws wait for the package")"
+for t in $TREES; do  # a node tree staged at another spike head than these scripts' refuses
+  [ ! -s "$B/tree/$t/tree.env" ] || cmp -s "$B/tree/$t/spike_head" "$V/spike_head" ||
+    finish 15 "tree $t was staged at spike head $(cat "$B/tree/$t/spike_head"), the scripts are $(cat "$V/spike_head")"
+done
 MINE=$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS
 pins=$(python3 -I "$V/node/pins.py" "$MINE")
 log "other users' processes pinned into our CPUs: $pins"
@@ -132,8 +137,9 @@ for p in "${pids[@]}"; do
   done
   wait "$p" || fail=1
 done
-python3 -I "$V/table.py" "$RES" > "$RES/table.txt" 2>&1
-[ "$STEP" = trace ] && python3 -I "$V/table.py" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
+sha=$(git -C "$B/tree/${TREES%% *}/ATOM" rev-parse HEAD 2> /dev/null)
+python3 -I "$V/table.py" --sha "$sha" "$RES" > "$RES/table.txt" 2>&1
+[ "$STEP" = trace ] && python3 -I "$V/table.py" --sha "$sha" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
 if [ "$STEP" = prep ] && [ $fail = 0 ] && [ -d "$B/tok_6597_A/cc.token_ids" ]; then
   mkdir -p "$H/prep"
   other_wait "the store's copy to AAC home"

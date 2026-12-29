@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """table.py: jgong5/ATOM#6597's eight-point table and its critical-path shares, under rules.py (stdlib only).
 
-table.py RES...                      the table: per point, the counted timed run (RES/<TAG>/post.json, kind timed),
+table.py [--sha SHA] RES...         the table (--sha: only that tree's runs; without it, runs of two trees refuse): per point, the counted timed run (RES/<TAG>/post.json, kind timed),
                                      real over simulated by client wall and by window, K2's figures beside, the flags;
                                      then one line a run, and the points below 1.
 table.py --shares RES...             per point below 1, its traced run's (kind trace) crit.json: the window's critical
@@ -14,6 +14,7 @@ tree its run measured: a snapshot run's figures say "snapshot".
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -50,16 +51,31 @@ def real_of(rows):
     return wall, win, ",".join(r[0] for r in rows)
 
 
-def runs(dirs, kind):
-    """{point: [post.json, ...]} of the runs of `kind`, in the order their tags sort."""
+TAG = re.compile(r"^HP_c\d{3}_(time|warm|trac|smk0|smkT)$")
+SHA = None  # --sha: the tree whose runs are read; every other tree's are left out
+
+
+def runs(dirs, kind, void=False):
+    """{point: [post.json, ...]} of the runs of `kind` on the tree SHA names, in the order their tags sort: only
+    directories named as a tag (a result set aside as TAG.old<stamp> is not one); with void, those in RES/void too."""
     by = {}
     for d in dirs:
-        for p in sorted(Path(d).glob("*/post.json")):
+        ps = sorted(p for p in Path(d).glob("*/post.json") if TAG.match(p.parent.name))
+        if void:
+            ps += sorted(Path(d).glob("void/*/post.json"))
+        for p in ps:
             r = json.loads(p.read_text())
-            if r.get("kind") == kind:
+            if r.get("kind") == kind and (SHA is None or r.get("sha") == SHA):
                 r["_dir"] = str(p.parent)
                 by.setdefault(r.get("point"), []).append(r)
     return by
+
+
+def check_one_tree(dirs):
+    """Without --sha, every timed run read must be of one tree."""
+    shas = {r.get("sha") for rs in runs(dirs, "timed").values() for r in rs}
+    if SHA is None and len(shas) > 1:
+        sys.exit(f"runs of {len(shas)} trees ({', '.join(sorted(str(x)[:10] for x in shas))}): name one with --sha")
 
 
 def chosen(rs):
@@ -71,7 +87,8 @@ def chosen(rs):
 def rows(dirs):
     reals = tsv(os.environ.get("REALS", HERE / "reals.tsv"), many=True)
     k2 = tsv(os.environ.get("K2", HERE / "k2.tsv"))
-    by = runs(dirs, "timed")
+    check_one_tree(dirs)
+    by, tried = runs(dirs, "timed"), runs(dirs, "timed", void=True)
     out = []
     for p in POINTS:
         r = chosen(by.get(p, []))
@@ -84,7 +101,7 @@ def rows(dirs):
             {
                 "point": p,
                 "run": r,
-                "tried": by.get(p, []),
+                "tried": tried.get(p, []),
                 "real": real,
                 "k2": k2.get(p),
                 "by_wall": a,
@@ -132,8 +149,8 @@ def table(dirs):
         sw, swin = (r or {}).get("client_wall_s"), (r or {}).get("window_s")
         print(
             f"| {x['point']} | {r['label'] if r else '-'} | {f'{real[1]} ({real[0]})' if real else '-'} "
-            f"| {cell(sw and sw / 60, '{:.1f}')} | {cell(x['by_wall'])} | {real[2] if real else '-'} "
-            f"| {cell(swin, '{:.0f}')} | {cell(x['by_window'])} "
+            f"| {cell(sw and sw / 60, '{:.1f}')} | {cell(x['by_wall'], '{:.2f}')} | {real[2] if real else '-'} "
+            f"| {cell(swin, '{:.0f}')} | {cell(x['by_window'], '{:.2f}')} "
             f"| {f'{k2[0]} / {k2[1]} ({k2[2]})' if k2 else '-'} | {'; '.join(flags) or '-'} |"
         )
     print()
@@ -198,10 +215,11 @@ def shares(dirs):
     for x in out:
         if not x["below"]:
             continue
-        r = (traced.get(x["point"]) or [None])[-1]
+        ok = [t for t in traced.get(x["point"], []) if t.get("rc") == [0, 0] and t.get("causality_ok")]
+        r = ok[-1] if ok else None
         crit = Path(r["_dir"]) / "crit.json" if r else None
         if not (crit and crit.is_file()):
-            print(f"\n{x['point']}: below 1, no traced run with crit.json yet")
+            print(f"\n{x['point']}: below 1, no valid traced run (rc 0/0, causality OK, crit.json) yet")
             continue
         c = json.loads(crit.read_text())
         wall = c["wall"]["window"]
@@ -217,6 +235,8 @@ def shares(dirs):
         print(
             f"\n{x['point']} ({r['label']}, traced run {r['tag']}): the window's critical path, {wall:.1f} wall s{ident}"
         )
+        if r.get("label") == "snapshot":
+            print("(snapshot: its trace has no settle timing, so msg_wait stays inside lp_work; P-stage waits #6212 addresses can sit in lp_work buckets)")
         print("| share | seconds | role | segment | bucket | task |")
         print("|---|---|---|---|---|---|")
         for role, s, b, sec in lv[: rules.TOP_SHARES]:
@@ -246,6 +266,10 @@ def tag(point, kind):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
+    if "--sha" in a:
+        i = a.index("--sha")
+        SHA = a[i + 1]
+        del a[i : i + 2]
     if a and a[0] == "--shares":
         shares(a[1:])
     elif a and a[0] == "--trace-plan":

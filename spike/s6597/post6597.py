@@ -128,6 +128,7 @@ def main():
         "lane": kv.get("lane"),
         "tree": kv.get("tree"),
         "sha": kv.get("sha"),
+        "hp_manifest_sha256": kv.get("hp_manifest"),
         "label": rules.label(kv.get("sha")),
         "try": kv.get("try"),
         "point": res.get("point"),

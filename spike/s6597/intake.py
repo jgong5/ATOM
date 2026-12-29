@@ -132,7 +132,35 @@ if "DIGEST" in kv:
     say(set(src) == {kv["DIGEST"]}, f"the store is keyed to {kv['DIGEST']}")
 say(len(stacks) <= 1, f"one software stack ({len(stacks)})")
 
+# 3b. the prefill step law prices a step's further requests (#6255: the more_rows and many_rows columns)
+def has_keys(x, names):
+    found = set()
+    stack = [x]
+    while stack:
+        y = stack.pop()
+        if isinstance(y, dict):
+            found |= names & set(y)
+            stack += list(y.values())
+        elif isinstance(y, list):
+            stack += y
+    return found
+
+
+if tokens:
+    ps = glob.glob(os.path.join(pkg, "law_store", "step_linear_law", f"*-{tokens[0]}", "params*.json"))
+    cols = set().union(*(has_keys(json.loads(Path(f).read_text()), {"more_rows", "many_rows"}) for f in ps)) if ps else set()
+    say(cols == {"more_rows", "many_rows"}, f"the P step law {tokens[0]} carries more_rows and many_rows ({', '.join(sorted(cols)) or 'neither'})")
+
 # 4. words
+# The second landing's words each point must carry (the PR's input list): the side-law switches, both seeds (the
+# send order's in every process, the launch scatter's in P, aiperf's on each client segment), its client order and
+# turn weight, and the first-compile words.
+REQUIRED = {
+    "ALL": ("COMPASS_KV_STAGE_BYTES", "COMPASS_KV_WRITE_TASKS", "COMPASS_HARNESS_AIPERF_START",
+            "COMPASS_HARNESS_SEND_ORDER_SEED"),
+    "P": ("COMPASS_HOST_LAUNCH_RUN", "COMPASS_KV_SEND_CARD", "COMPASS_HOST_REST", "COMPASS_HTTP_TURN_SIZE_WEIGHT",
+          "COMPASS_HOST_LAUNCH_SEED", "COMPASS_FIRST_LAUNCH_KEY", "COMPASS_FIRST_COMPILE_SEED"),
+}
 words = {}
 if os.path.isfile(lp) and len(tokens) == 4:
     for p in POINTS:
@@ -173,6 +201,13 @@ if os.path.isfile(lp) and len(tokens) == 4:
             if x in ("--step-linear", "--host-laws")
         ]
         say(sorted(named) == sorted(tokens), f"{p}: DEPLOY's laws {' '.join(named)}")
+        have_all = {x.split("=", 1)[0] for x in w.get("ALL", [])}
+        have_p = have_all | {x.split("=", 1)[0] for x in w.get("P_ENV", [])}
+        miss = [k for k in REQUIRED["ALL"] if k not in have_all] + [k for k in REQUIRED["P"] if k not in have_p]
+        say(not miss, f"{p}: every required word" + (f"; missing {', '.join(miss)}" if miss else ""))
+        segs = [v for k, vals in w.items() if k.startswith("CLIENT_") and k != "CLIENT_ENV" for v in vals]
+        seeded = all("--random-seed" in v for v in segs) if segs else any("--random-seed" in v for v in w.get("CLIENT_ENV", []))
+        say(seeded, f"{p}: aiperf's seed on every client segment ({len(segs) or 1})")
         on = [
             x
             for k in ("ALL", "P_ENV", "D_ENV")

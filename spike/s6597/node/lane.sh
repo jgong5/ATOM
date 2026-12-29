@@ -69,6 +69,7 @@ while read -r -u 3 kind point tree tag to; do
   [ -e "$L/stop" ] && { log "stop file: lane ends before $tag"; break; }
   [ -e "$L/bad_${LANE}_$tree" ] && { log "$tag skipped: tree $tree failed earlier on this lane"; continue; }
   sha=$(git -C "$B/tree/$tree/ATOM" rev-parse HEAD) ts=$(te "$tree" HAS_TOKSTORE)
+  hm=$( (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$tree/hppkg.env" ] || . "$B/in_$tree/hppkg.env"; echo "$HP_MANIFEST_SHA256") )
   if [ "$kind" = warm ]; then
     [ "$ts" = 1 ] || { log "$tag skipped: tree $tree has no token-ids store"; continue; }
     grep -qx "$point" "$TOK/warmed.txt" && { log "$tag skipped: the lane store holds $point's texts"; continue; }
@@ -131,14 +132,14 @@ while read -r -u 3 kind point tree tag to; do
         log "$tag crit.py rc=$?"
       fi
       taskset -c "$OURS" python3 -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
-        sha=$sha try=$try store_before=$nb store_after=$na has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} >> "$L/lane_$LANE.log" 2>&1
+        sha=$sha try=$try store_before=$nb store_after=$na has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm >> "$L/lane_$LANE.log" 2>&1
       for sd in "$RUNS/$tag"/sim/seg_*; do  # an earlier client segment of the same server (HPP.sh): posted as its own point
         [ -d "$sd" ] || continue
         sc=${sd##*/seg_} segtag=HP_c$(printf %03d "${sc#c}")_${tag##*_} sh=$RUNS/$tag.seg_$sc
         rm -rf "$sh" && mkdir -p "$sh" && ln -s "../$tag/sim/seg_$sc" "$sh/sim"
         [ -s "$RUNS/$tag.schedmon.jsonl" ] && taskset -c "$OURS" python3 -I "$V/schedpost_fixed.py" "$sh" "$RUNS/$tag.schedmon.jsonl" $T >> "$L/lane_$LANE.log" 2>&1
         taskset -c "$OURS" python3 -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
-          sha=$sha try=$try store_before=$nb has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} segment="$sd" point=$sc \
+          sha=$sha try=$try store_before=$nb has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm segment="$sd" point=$sc \
           out="$RUNS/$tag/post_$sc.json" sched="$sh/sched.json" tree_dir=$T tag=$segtag >> "$L/lane_$LANE.log" 2>&1
         [ -e "$RES/$segtag" ] && mv "$RES/$segtag" "$RES/$segtag.old$(date -u +%Y%m%dT%H%M%S)"
         mkdir -p "$RES/$segtag"; cp "$RUNS/$tag/post_$sc.json" "$RES/$segtag/post.json"

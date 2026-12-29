@@ -191,8 +191,8 @@ with tempfile.TemporaryDirectory() as t:
         ln.split("|")[1].strip(): ln for ln in tb.splitlines() if ln.startswith("| c")
     }
     check(
-        "| 1.22 |" in row["c128"] and "| 1.2 |" in row["c128"],
-        "c128: 1458 s over 1200 s is 1.22, window 1314.9/1100 is 1.2",
+        "| 1.22 |" in row["c128"] and "| 1.20 |" in row["c128"],
+        "c128: 1458 s over 1200 s is 1.22, window 1314.9/1100 is 1.20",
     )
     check(
         "| 0.87 |" in row["c160"] and "below 1" in row["c160"],
@@ -300,5 +300,22 @@ with tempfile.TemporaryDirectory() as t:
     row = next(ln for ln in tb.splitlines() if ln.startswith("| c160 "))
     check("| 1.04 |" in row and "first segment of HP_c120_time" in row and "snapshot" in row,
           "the table: c160 1566 s over 1500 s is 1.04, marked as c120's first segment, snapshot")
+    # one tree at a time: a second tree's run refuses without --sha; a result set aside as TAG.old<stamp> is not read
+    mt = Path(t) / "mt"
+    run(mt, "HP_c128_time", "c128", 1200.0, 1100.0, sha=SNAP)
+    run(mt, "HP_c128_time.old20261229T030000", "c128", 600.0, 600.0, sha=SNAP)
+    run(Path(t) / "mt2", "HP_c128_time", "c128", 900.0, 900.0)
+    two = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=False)
+    check(two.returncode != 0 and "name one with --sha" in two.stderr, "runs of two trees without --sha: refused")
+    one = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), "--sha", SNAP, str(mt), str(Path(t) / "mt2")], capture_output=True, text=True, check=True).stdout
+    row = next(ln for ln in one.splitlines() if ln.startswith("| c128 "))
+    check("| 20.0 |" in row and "snapshot" in row, "--sha picks the snapshot's c128 (20.0 min), not the other tree's nor the .old result")
+    # a traced run that is not causal supplies no shares
+    bad = Path(t) / "bad"
+    run(bad, "HP_c160_time", "c160", 1800.0, 1500.0)
+    run(bad, "HP_c160_trac", "c160", 2400.0, 2000.0, kind="trace", causal=False)
+    (bad / "HP_c160_trac" / "crit.json").write_text(json.dumps(crit))
+    sh2 = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), "--shares", str(bad)], capture_output=True, text=True, check=True).stdout
+    check("c160: below 1, no valid traced run" in sh2 and "| 25.0% " not in sh2, "a non-causal traced run supplies no shares")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

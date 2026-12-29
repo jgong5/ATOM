@@ -31,7 +31,8 @@ out=$($O login bash -c "cd $R || exit 1
     [ \"\$have\" = \"\$ms\" ] && { echo \"ALREADY \$ms\"; exit 0; }
     echo \"OTHER \${have:-unknown}\"; exit 2
   fi
-  rm -rf hppkg.part && cp -a $P hppkg.part && (cd hppkg.part && sha256sum --quiet -c $M) || { echo COPYFAIL; exit 1; }
+  [ ! -e hppkg.part ] && [ ! -e hppkg.env.part ] || { echo PARTLEFT; exit 1; }
+  cp -a $P hppkg.part && (cd hppkg.part && sha256sum --quiet -c $M) || { echo COPYFAIL; exit 1; }
   { echo \"HP_LAUNCHER='$L'\"; echo \"HP_TOKENS='$T'\"; echo \"HP_MANIFEST='$M'\"
     echo HP_MANIFEST_SHA256=\$ms; echo \"HP_SOURCE='$n'\"; } > hppkg.env.part
   mv hppkg.part hppkg && mv hppkg.env.part hppkg.env && echo \"IMPORTED \$ms\" && cat hppkg.env && md5sum hppkg.env")

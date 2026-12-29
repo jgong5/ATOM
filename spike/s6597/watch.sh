@@ -7,7 +7,8 @@
 #   with their siblings idle, our housekeeping 64*SOCK+63 and its sibling, memory on NUMA SOCK; the lease is NOT
 #   released here. Any other grant is ours alone: lane A its first 16 cores (two lanes when it holds 32), our
 #   housekeeping its last sibling, and it is released by id at the end.
-#   BUDGET_MIN: no run starts that cannot end within it; the lanes are stopped 50 min after it (HARD).
+#   BUDGET_MIN: no run starts that cannot end within it; the lanes are stopped 50 min after it (HARD), and never later
+#   than 10 min before the job's Slurm EndTime. The driver runs pinned to our housekeeping CPUs.
 # Before the launch: other users' processes pinned into our CPUs refuse (drive.sh too). Every minute: the driver's
 # end file, whether the node answers (a look without NODE_OK is never read as clean), `agp mine` (YIELD: the stop
 # file, the lanes end at their run's end). "launched (已起跑)" is logged only once every lane's container is up. At the
@@ -45,7 +46,14 @@ else
   if [ $n -ge 32 ]; then A_SIBS=$(span $sfirst $((sfirst + 15))) B_CPUS=$(span $((first + 16)) $((first + 31))) B_SIBS=$(span $((sfirst + 16)) $((sfirst + 30))); fi
 fi
 log "lanes: A $A_CPUS ($A_SIBS idle)${B_CPUS:+, B $B_CPUS ($B_SIBS idle)}, ours $OURS, memory node $MEMNODE, shared lease $SHARED"
-STOPAT=$(( $(date +%s) + BUDGET * 60 )) HARD=$(( $(date +%s) + (BUDGET + 50) * 60 ))
+# HARD is bound by the job's end: Slurm's EndTime less 10 min (ctrix, 12-29), so the lanes stop and their containers are
+# removed before the job ends; STOPAT, the last moment a run may end by its estimate, 10 min before HARD at the latest
+END=$($O login bash -c "date -d \"\$(scontrol show job $JOB | grep -oE 'EndTime=[^ ]+' | cut -d= -f2)\" +%s" 2> /dev/null)
+[[ ${END:-} =~ ^[0-9]+$ ]] || { log "job $JOB's EndTime not read: refused"; exit 2; }
+now=$(date +%s); HARD=$(( now + (BUDGET + 50) * 60 )); [ $HARD -le $((END - 600)) ] || HARD=$((END - 600))
+STOPAT=$(( now + BUDGET * 60 )); [ $STOPAT -le $((HARD - 600)) ] || STOPAT=$((HARD - 600))
+log "job $JOB ends $(date -u -d @$END +%FT%TZ): hard stop $(date -u -d @$HARD +%FT%TZ), runs end by $(date -u -d @$STOPAT +%FT%TZ)"
+[ $((STOPAT - now)) -ge 900 ] || { log "under 15 min before the job's end allows no run: refused"; exit 2; }
 lease_state() { local m; m=$($O agp mine 2>&1) || { echo unknown; return; }; echo "$m" | grep -qE "^ *$LEASE " && echo here || echo gone; }
 ours() {  # this spike's containers, or PODMAN_ERROR and our lane processes; NODE_UNREACHABLE when the node did not answer
   local x; x=$(on "echo NODE_OK; if out=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; ps -u \$USER -o pid=,args= | grep -E 'xingjche_6597_|s6597_.*/node/(lane|drive)\.sh' | grep -v grep || true; fi")
@@ -84,7 +92,7 @@ env="A_CPUS=$A_CPUS A_SIBS=$A_SIBS B_CPUS=$B_CPUS B_SIBS=$B_SIBS OURS=$OURS MEMN
 for k in OTHER_CTR OTHER_STATE TREES NO_WARM TIMED_TREE PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE_TAR STORE_N STORE_DIGEST IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE; do
   [ -n "${!k:-}" ] && env="$env $k='${!k}'"
 done
-pid=$(on "cd /tmp; env $env setsid nohup bash $R/$VER/node/drive.sh $STEP $VER $STOPAT $HARD > /dev/null 2>&1 < /dev/null & echo \$!")
+pid=$(on "cd /tmp; env $env taskset -c $OURS setsid nohup bash $R/$VER/node/drive.sh $STEP $VER $STOPAT $HARD > /dev/null 2>&1 < /dev/null & echo \$!")
 [[ $pid =~ ^[0-9]+$ ]] || { log "launch failed: '$pid'"; finish "#6597 $STEP: launch failed"; exit 4; }
 log "driver started, setting up and checking (驱动已启动、检查中): pid $pid, runs end by $(date -u -d @$STOPAT +%FT%TZ), hard stop $(date -u -d @$HARD +%FT%TZ)"
 nl=1; [ -n "$B_CPUS" ] && nl=2

@@ -30,8 +30,8 @@ RATIO (table.py), per point: the real's figure over the counted run's, each two 
     simulated client_wall.json (launch to return), as #5824's table;
   - window: the real's aiperf window (warmup start to profiling complete, spike/window.py) over the run's.
   A point with several graded recordings takes their mean, each figure from its own recording.
-BELOW ONE: a point is below 1 when either ratio is under 1.00. One within NEAR_ONE of 1 (#5824's reproduction band, 5%
-  of a client wall) is marked so, and traced all the same.
+BELOW ONE: a point is below 1 when either ratio, unrounded, is under 1. One from 0.95 up to 1 (NEAR_ONE, #5824's
+  reproduction band, 5% of a client wall) is marked so, and traced all the same.
 CRITICAL PATH (table.py --shares), each point below 1: one traced, untimed run of the point at the same tree and
   setting (#5855's crit.py); the window's critical path split by role and segment (lp_work, msg_wait, transport,
   ca_queue, ca_serve) and the on-path LP work by bucket, each as a share of the window's wall; the TOP_SHARES largest
@@ -56,7 +56,8 @@ SNAPSHOT_SHA = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
 # (task, roles, segments, buckets): a path cell (role, segment) or an on-path LP-work bucket (role, bucket) matches
 # when its role is in roles (None: any) and its segment or bucket in the set given. Roles are crit.py's.
 P_STAGES = {"P stage 1", "P stage 2", "P stage 3"}
-D_SIDE = {"D engine", "D frontend", "client", "router"}
+# #6216 runs the D engine, its frontend and the traffic beside the prefill side (its Build); the router is not in it
+D_SIDE = {"D engine", "D frontend", "client"}
 # schedpost's roles (cpu_phase.roles) whose main thread is an LP's
 LP_MAIN = re.compile(r"^(P|D) (frontend|engine \d+)$|^(Store|router|client|authority \(run process\))$")
 TASKS = (
@@ -148,7 +149,8 @@ def verdict(r):
 
 
 def ratio(real, sim):
-    return round(real / sim, 2) if real and sim else None
+    """Unrounded: below_one compares it as measured (0.995 is below 1); the table prints two decimals."""
+    return real / sim if real and sim else None
 
 
 def below_one(by_wall, by_window):
