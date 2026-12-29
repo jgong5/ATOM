@@ -147,6 +147,10 @@ PY
     alive() {  # JOB: a claim's job still running (squeue); unknown counts as alive
       local st; st=$(timeout 30 squeue -h -j "$1" -o %T 2> /dev/null) || return 0
       [ -n "$st" ]; }
+    for b in "$I"/bad_I"$JOB"_*; do  # lane.sh's "tree failed" markers are this call's alone: one an earlier call left (a
+      # run cut short by that call's end) would skip the tree's items here, each marked done without a post
+      [ -e "$b" ] && { log "marker ${b##*/} of an earlier call set aside"; mv "$b" "$b.prev$(date -u +%Y%m%dT%H%M%S)"; }
+    done
     : > "$I/verdict.seen"; judge
     while :; do
       [ -e "$I/stop" ] && { log "stop file: no further item"; break; }
@@ -172,7 +176,7 @@ PY
         log "item $id: $kind $point $tree $tag (${env:-no extra env})"
         L=$I V=$V RES=$RES STOPAT=$STOPAT IMG=$IMG CTR_MEM=${CTR_MEM:-200g} CELL=HPP RUN_ENV="${env:-}" SLICE_S=${SLICE_S:-300} \
           bash "$V/node/lane.sh" "I$JOB" "$CPUS" "$SIBS" "" "$OURS" "$I/item.txt" >> "$LOG" 2>&1; rc=$?
-        log "item $id lane rc=$rc: $(grep -E "end $tag|STOPAT|stop file" "$I/lane_I$JOB.log" | tail -1 | cut -c1-300)"
+        log "item $id lane rc=$rc: $(grep -E "end $tag|$tag skipped|STOPAT|stop file" "$I/lane_I$JOB.log" | tail -1 | cut -c1-300)"
         touch "$CL/$tag/done"
         [ $rc = 3 ] && { judge; finish 3 "STOPAT: no time for $tag"; }
         judge; ran=1; break
