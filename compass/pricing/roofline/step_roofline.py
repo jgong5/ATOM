@@ -315,9 +315,10 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
         return Work(), work, out
     if local == experts:
         # Every rank of a replayed prefill sends its graph's rows, pads too.
-        sent = dp * tokens if tokens == view.graph_tokens else rows
-        gather = allgather(dp, sent * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
-        return gather, work, reduce_scatter(dp, sent * hidden * act)
+        if tokens == view.graph_tokens:
+            rows = dp * tokens
+        gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
+        return gather, work, reduce_scatter(dp, rows * hidden * act)
     padding = m.replay and view.dp_dummy and view.prefill
     own = 0 if padding else sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
