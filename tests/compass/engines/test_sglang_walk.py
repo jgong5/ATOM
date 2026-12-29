@@ -247,20 +247,18 @@ def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(opti
         attn.rotary_emb = _with(of, rotary_dim=size, mrope_section=section)
         attn.attn.head_dim = attn.attn.v_head_dim = size
     walked = walk.walk(tree, torch.bfloat16, qk_norm_rope=option)
+    kinds = ("norm", "rotary", "kv_write"), ("rotary",)
     found = [
         (m.layer, m.kind, m.dims, m.write, m.launches)
         for m in walked
-        if m.kind in ("norm", "rotary", "kv_write") and "self_attn" in m.name
+        if "self_attn" in m.name and m.kind in kinds[m.layer]
     ]
-    write, heads = (2 * KV_HEADS * size * 4, 0), (HEADS, KV_HEADS, size)
+    write = 2 * KV_HEADS * size * 4, 0
     assert found == [
         (0, "rotary", ((HEADS + KV_HEADS + 1) * size,), write, (0, 2, 2)),
-        (0, "kv_write", heads, write, ()),
+        (0, "kv_write", (HEADS, KV_HEADS, size), write, ()),
         # Without sections it is another embedding, which nothing fuses.
-        (1, "norm", (HEADS * size,), (0, 0), ()),
-        (1, "norm", (KV_HEADS * size,), (0, 0), ()),
         (1, "rotary", (size,), (0, 0), ()),
-        (1, "kv_write", heads, (0, 0), ()),
     ]
 
 

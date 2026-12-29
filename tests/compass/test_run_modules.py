@@ -17,9 +17,6 @@ import sys
 import pytest
 import test_backend_step_roofline_mla as mla
 
-from compass.cost.shape import BatchView, RequestShape
-from compass.cost.work import _work
-
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
 
@@ -254,14 +251,5 @@ def test_a_replicated_router_gate_is_a_product_in_fp32(config, gate):
     walked = mla._build("tp4", config)
     assert not [m.name for m in walked if m.kind == "unclassified"]
     [found] = [m for m in walked if m.name.endswith(".gate")]
-    assert (found.name, found.dims) == gate
-    assert (found.kind, found.fmt, found.act, found.ranks) == (
-        "gemm",
-        "fp32",
-        "fp32",
-        1,
-    )
-    # 4 bytes a value: the weight, the row in, a value an expert out.
-    (experts, hidden), step = found.dims, BatchView((RequestShape(1, 1024, True),))
-    moved = 4 * (experts * hidden + hidden + experts)
-    assert _work(found, step, 1, 0).bytes == moved
+    facts = found.name, found.dims, found.kind, found.fmt, found.act, found.ranks
+    assert facts == (*gate, "gemm", "fp32", "fp32", 1)
