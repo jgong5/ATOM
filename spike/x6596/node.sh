@@ -142,10 +142,13 @@ PY
       mv $B/tok6597.part $B/tok6597 && log "B/tok6597 from ~/agent_team/s5758/tok5758_55.tar: $n files, digest checked"
     fi
     if [ ! -d $K/in/x/src/laws_c1 ] || [ ! -d $K/models/x/dsv41 ] || [ ! -s $K/in/traces.jsonl ]; then
-      [ -e $K ] && { log "K exists without #4922's 8P16D inputs: not unpacking over it"; exit 1; }
-      rm -rf $N/.4922.part && mkdir -p $N/.4922.part && zstd -dq < ~/spk_xfer/4922.tar.zst | tar -S -C $N/.4922.part -xf - &&
-        mv $N/.4922.part $K || exit 1
-      log "K from ~/spk_xfer/4922.tar.zst"
+      rm -rf $N/.4922.part && mkdir -p $N/.4922.part && zstd -dq < ~/spk_xfer/4922.tar.zst | tar -S -C $N/.4922.part -xf - || exit 1
+      for x in $N/.4922.part/*; do  # what K lacks, at the top level; nothing already in K is replaced
+        [ -e $K/${x##*/} ] && { log "K/${x##*/} exists, kept; the bundle's copy left in $N/.4922.part"; continue; }
+        mv "$x" $K/
+      done
+      [ -d $K/in/x/src/laws_c1 ] && [ -d $K/models/x/dsv41 ] && [ -s $K/in/traces.jsonl ] || exit 1
+      log "K's missing entries from ~/spk_xfer/4922.tar.zst"
     fi
   ) 9> $N/.setup.lock || stop 4 "shared inputs: see the log"
   log "inputs: B/in $(ls $B/in | wc -l) entries, B/in16 $($HP -c 'import aiperf; print(aiperf.__version__)' 2> /dev/null || echo '?'), B/tok6597 present, K's 8P16D inputs present"
