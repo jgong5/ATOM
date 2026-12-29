@@ -97,6 +97,10 @@ module's own per-rank parameter shapes and attributes:
 - Qwen3-Next's `Qwen3NextSparseMoeBlock` (Qwen3.5's too), where its shared
   expert runs apart from the routed ones: its output gated and added to theirs
   (`act`), one launch, then gone into.
+- The MoE blocks of DeepSeek-V3 (Kimi-K2's and GLM-5.2's too), V4, GLM-4.5,
+  GLM-5-Next and MiniMax-M3, where they add a shared expert run apart to the
+  routed ones in a launch of its own (`_sums_shared`): that sum (`act`), then
+  gone into. Kimi-K3's never do: the next layer's `AttnRes` takes both.
 - Kimi-K3's `MergedBF16Linears`, a latent MoE block's `front_proj`: nothing.
   It runs the shared experts' gate-up projection, the router gate and the
   routed down-projection as one BF16 GEMM over their weights stacked by rows
@@ -595,6 +599,14 @@ DSA_INDEXER = "atom.models.deepseek_v2.Indexer"
 K3_MLA = K3 + "model.KimiFullAttention"
 NEXT_ATTENTION = "atom.models.qwen3_next.Qwen3NextAttention"
 NEXT_MOE = "atom.models.qwen3_next.Qwen3NextSparseMoeBlock"
+#: The blocks that hold a shared expert run apart as `shared_experts` and sum it.
+SHARED_MOE = (
+    "atom.models.deepseek_v2.DeepseekV2MoE",
+    "atom.models.glm4_moe.Glm4MoE",
+    GLM + "Glm5NextMoE",
+    M3 + "MiniMaxM3MoE",
+    V4 + "MoE",
+)
 #: The attentions whose sparse MLA is priced: DeepSeek-V3.2's, GLM-5-Next's
 #: and Kimi-K3.1's.
 DSA = (DSA_ATTENTION, GLM_MLA, K3_MLA)
@@ -1621,6 +1633,17 @@ def _exactly(module, name: str) -> bool:
     return f"{type(module).__module__}.{type(module).__qualname__}" == name
 
 
+def _sums_shared(moe, layer) -> bool:
+    """Whether `moe`, `layer`'s block, sums its shared expert in a launch of its own."""
+    if getattr(moe, "shared_experts", None) is None:
+        return False
+    if _is(moe, V4 + "MoE"):
+        # Above TP1 the all-reduce adds it, on MegaMoE the experts' kernel may.
+        return moe.tp_size == 1 and moe.experts._shared_in_expert is None
+    # Under TP MegaMoE that kernel adds it; a TP1 producer's next norm may.
+    return not (getattr(moe, "tp_mega", False) or getattr(layer, "tp1_defer", False))
+
+
 def _classify(module, name, parent):
     """`module`'s `Module`, `NOTHING`, `DESCEND`, None if unclassified, or why
     it is refused."""
@@ -1636,6 +1659,9 @@ def _classify(module, name, parent):
     if _is(module, NEXT_MOE) and module.shared_expert is not None:
         hidden = module.experts.hidden_size
         return Module(f"{name}.shared_gate", "act", (hidden,)), DESCEND
+    if _is(module, *SHARED_MOE) and _sums_shared(module, parent):
+        hidden = module.experts.hidden_size
+        return Module(f"{name}.shared_sum", "act", (hidden,)), DESCEND
     if _is(module, GLM_LAYER):
         width = module.input_layernorm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc.hc_mult, width))
