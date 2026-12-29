@@ -181,14 +181,7 @@ SPEEDUP_SHAS = {
 # 12-30 05:0x, option 1): (sha, point) -> (the retime_cmp state it is published under, the run's step-table sha256,
 # the reason table.py prints beside it). Only that state of that run: a rerun of the point, or another state, is
 # warned as any other (table.py `excepted`).
-IDENTITY_EXCEPTIONS = {
-    ("7ac2c640b236bd03a0ce310c59c61f51f4c5c674", "c140"): (
-        "VOID",
-        "419352bebd03c76a4eed764257cda40cc380a43cb886625c621f278e4254837d",  # HP_c140_spd1's
-        "byte-identical comparison does not hold at this point: neither tree has #5407 (the fix for #5375's "
-        "turn-order race), so the order is decided by wall time",
-    ),
-}
+IDENTITY_EXCEPTIONS = {}  # c140's, VOID, gave way to its ALT_REFERENCES entry once id0a matched (12-30)
 
 # A named alternate old-side reference for a speed-up run (ctrix, 12-30): where the old snapshot has two outcomes at a
 # point (#5375's turn-order race, which #5407 fixes and neither tree has), its untimed rerun that the speed-up run
@@ -197,7 +190,16 @@ IDENTITY_EXCEPTIONS = {
 # compare (node/c140_cmp.py tables: equal once line 1's tree name is written TREE); table.py checks the rerun's post
 # against them and its engine steps, client summary and client records hashes against the run's (table.py
 # `alt_reference`). The real/sim figures stay the timed run's.
-ALT_REFERENCES = {}
+ALT_REFERENCES = {
+    ("7ac2c640b236bd03a0ce310c59c61f51f4c5c674", "c140"): (
+        "HP_c140_id0a",
+        "5d22db8ea6bd082330631cc6f122c836e87e31f2",
+        "543fddeace2dae87541508456c55f25c24b7f12484ba39f61fac5ec3bf9352cc",  # HP_c140_id0a's
+        "419352bebd03c76a4eed764257cda40cc380a43cb886625c621f278e4254837d",  # HP_c140_spd1's
+        "the old tree gave three outcomes in three runs here, the HP_c140_time / HP_c140_spd1 split being #5375's "
+        "race (fixed by #5407, in neither tree); the speed-up run is byte-identical to one of them (HP_c140_id0a)",
+    ),
+}
 
 
 def label(sha):

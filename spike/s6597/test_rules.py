@@ -353,8 +353,7 @@ with tempfile.TemporaryDirectory() as t:
     import table as tbl
 
     ex = (SPD, "c140")
-    check(rules.IDENTITY_EXCEPTIONS.get(ex, ("",))[0] == "VOID" and "#5407" in rules.IDENTITY_EXCEPTIONS[ex][2]
-          and len(rules.IDENTITY_EXCEPTIONS) == 1, "the one named exception: the speed-up head's c140, VOID, #5407 absent")
+    check(rules.IDENTITY_EXCEPTIONS == {}, "no named exception: c140's gave way to its alternate reference")
     saved, tbl.SHA = dict(rules.IDENTITY_EXCEPTIONS), None
 
     def shown(state, exc):
@@ -377,7 +376,10 @@ with tempfile.TemporaryDirectory() as t:
     tb = shown("VOID", {})
     check("WARNING" in tb and "c128 VOID" in tb, "no exception: a VOID one warned")
     # a named alternate reference (rules.ALT_REFERENCES): the old tree's rerun the speed-up run matches stands as SAME
-    check(rules.ALT_REFERENCES == {}, "no alternate reference named yet")
+    check(list(rules.ALT_REFERENCES) == [ex] and rules.ALT_REFERENCES[ex][:3] == ("HP_c140_id0a", SNAP, "543fddeace2dae87541508456c55f25c24b7f12484ba39f61fac5ec3bf9352cc")
+          and "#5375" in rules.ALT_REFERENCES[ex][4],
+          "the one alternate reference: the speed-up head's c140 against the old tree's HP_c140_id0a")
+    saved_alt = dict(rules.ALT_REFERENCES)
     sp_post = json.loads((sp / "HP_c128_spd1" / "post.json").read_text())
     sp_post["hashes"] = {"step_table": ["newtree", 4321], "steps": "st1", "summary": "su1", "records": {"n": 4000, "sha256": "re1"}}
     (sp / "HP_c128_spd1" / "post.json").write_text(json.dumps(sp_post))
@@ -415,6 +417,7 @@ with tempfile.TemporaryDirectory() as t:
     tb = alt("HP_c128_id9z")
     check("WARNING" in tb and "HP_c128_id9z not found" in tb, "the named rerun not in the results read: warned")
     rules.ALT_REFERENCES.clear()
+    rules.ALT_REFERENCES.update(saved_alt)
     rules.IDENTITY_EXCEPTIONS.clear()
     rules.IDENTITY_EXCEPTIONS.update(saved)
     # a traced run that is not causal supplies no shares
