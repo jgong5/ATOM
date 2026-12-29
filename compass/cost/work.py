@@ -332,8 +332,9 @@ class Module:
     token reads, elements a token writes, and the rows a request it runs on where
     not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `pick_rows` (as
-    `hc_mix`, only where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
+    writes at most), `launch` (as `hc_mix`, or none: its floor alone), `replay_launch` (as
+    `launch`, on a prefill that finishes a prompt alone), `pick_rows` (as `hc_mix`, only
+    where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
     the format its matrix products read activations in; `ranks` the group of the
@@ -529,7 +530,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "window_write":
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
-    if m.kind in ("launch", "pick_rows"):
+    split = view.micro_batch_tokens is not None
+    if m.kind == "replay_launch" and (view.decode or view.dp_dummy or split):
+        return None  # steps ATOM replays no decoder on
+    if m.kind in ("launch", "pick_rows", "replay_launch"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:

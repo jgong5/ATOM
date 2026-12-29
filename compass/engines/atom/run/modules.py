@@ -162,12 +162,13 @@ bf16, fp8 or fp4 is unclassified:
   them.
 - `Attention`: its Q and KV norms in one launch, Q in fp8; the rotation of both,
   in that launch where ATOM fuses it (`fused_attn`, an fp8 pool alone), else in
-  one of its own, as then its output's rotation back is (`_unrotated`); its window's write, a decode's in the last of those; sparse
-  attention over the window and, where its layer compresses, the top k of
-  the compressed KV, which its indexer scores where it has one, at most its
-  candidates where an earlier layer chose them; and where it compresses,
-  the index keys it writes. Its compressor's norm runs inside the pooling,
-  its indexer's key projection and norm in those index keys.
+  one of its own, as then its output's rotation back is (`_unrotated`); its
+  window's write, a decode's in the last of those; sparse attention over the
+  window and, where its layer compresses, the top k of the compressed KV, which
+  its indexer scores where it has one, at most its candidates where an earlier
+  layer chose them; and where it compresses, the index keys it writes. Its
+  compressor's norm runs inside the pooling, its indexer's key projection and norm
+  in those index keys.
 - the rotary tables, the vision tower and the runtime's compiled stages,
   which hold the model outside the tree: nothing.
 - the final norm, as V4's: in `compute_logits` alone
@@ -228,6 +229,8 @@ On a prefill that replays its decoder (`replay`), its layers after the first
 decoder layer run on each finishing request's last window of rows, the last
 layer on its last row past what stores that window's KV and its first mix, and the
 first decoder layer on that window but for its first mix and its compression.
+The launches that gather those rows, and write the output on every row, run on
+such a prefill alone (`_replay_launches`).
 
 Qwen4-Exp's (Qwen3.8-Flash-Next's), each priced and then gone into, but for
 the hyper-connections, which are priced whole:
@@ -671,6 +674,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
 
     visit(tree, "", None, 0)
     _feed(tree, found)
+    if replay:
+        found += _replay_launches(tree)
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
@@ -1249,6 +1254,31 @@ def _replayed(replay, layer: int, m: Module) -> int:
         return 1
     before = ".attn_hc" in m.name or ".compressor" in m.name or m.kind == "index_keys"
     return window if layer > start or layer == start and not before else 0
+
+
+def _replay_launches(tree) -> list[Module]:
+    """The launches a V4.1 `tree` that replays its decoder adds to a prefill that
+    finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`): the gather of
+    the window's rows, the normed ones, in fp8 and its scales too where the first
+    mix quantizes them, and the residual copies; at the last row, those of the last layer's Q in
+    fp8 and of its residual, then of its position and its index pointers, a few
+    words each; and the zeroed output on every row, the last row written into it."""
+    config, (start, _, window) = tree.config, _replay(tree)
+    width, copies = config.hidden_size, config.hc_mult * config.hidden_size
+    fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
+    gathers = {
+        "tail": (width + fp8 + copies, window),
+        "query": (config.q_lora_rank // 2, 1),
+        "residual": (copies, 1),
+        "positions": (0, 1),
+        "pointers": (0, 1),
+        "output": (width, 1),
+    }
+    kind = "replay_launch"
+    return [Module("replay.zeros", kind, (0, width), logits=True)] + [
+        Module(f"replay.{name}", kind, (n, n), replay=rows)
+        for name, (n, rows) in gathers.items()
+    ]
 
 
 def _reduced_after(tree) -> dict[int, int]:

@@ -412,7 +412,8 @@ for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
     ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
     ("fp8", "fp8", 0, "bf16"), ("fp8-fused", "fp8", 1, "bf16"),
-    ("fp8-draft", "fp8", 0, "fp8"), ("bf16-out", "bf16", 0, "bf16")]:  # gfx950 sets `fused_attn` at every pool
+    ("fp8-draft", "fp8", 0, "fp8"), ("bf16-out", "bf16", 0, "bf16")]:
+    # gfx950 sets `fused_attn` at every pool.
     config.kv_cache_dtype, config.dspark.draft_kv_dtype = pool, draft_kv
     for m in tree.modules():
         if hasattr(m, "fused_attn"):
@@ -424,7 +425,7 @@ for case, pool, fused, draft_kv in [
     prices = StepRooflineBackend(spec, mods)
     rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
                        for m in mods if m.kind == "rotary"]
-    backs[case] = [[m.draft, m.replay] for m in mods if m.kind == "hc_mix"]
+    backs[case] = [[m.draft, m.replay, m.dims] for m in mods if m.kind == "hc_mix"]
     rotary[case] = {}
     for name, step in steps.items():
         cost = prices.price(step)
@@ -552,7 +553,7 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     # (`SinglePassHCState.collapse`): it holds no `hc_head` before its norm.
     assert not [k for k in target if k[0] == "hc_head"]
     # The final norm runs in `compute_logits` alone, as V4's.
-    assert done["logits"] == ["norm"]
+    assert done["logits"] == ["norm", "replay.zeros"]
     # The drafter: three stages over blocks of 5 attending the window, the
     # LM head and the sampler on a quarter of the vocabulary, and its KV pass
     # on the target's rows, on a replayed prefill's window as the decoder.
@@ -600,6 +601,9 @@ def test_the_v41_flash_tp4_dspark_steps_price_target_and_draft_apart(built):
     for name, seconds in done["fp8_priced"].items():
         assert 0 < seconds <= target[name] + draft[name]
 
+
+#: The launches a prefill that replays its decoder runs alone.
+KIND = "replay_launch"
 
 #: Bytes a token of a rotation's launch, 16 heads of 512, 64 of them rope lanes. Q:
 #: those lanes read and written in bf16, or all of an MXFP8 Q read in bf16 and
@@ -667,9 +671,11 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
     their rope lanes in place where it runs in bf16; none for a target's layer whose
     attention's kernel does it."""
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
-    layers = [[0, 0]] * 20 + [[0, 1]] + [[0, 128]] * 19
+    dims = [16 * 64] * 2 if case == "bf16-out" else [16 * 512, 16 * 256]
+    layers = [[0, 0, dims]] * 20 + [[0, 1, dims]] + [[0, 128, dims]] * 19
     fused = case == "fp8-fused"
-    assert sorted(built[1]["backs"][case]) == layers * (not fused) + [[5, 0]] * 3
+    drafts = [[5, 0, dims]] * 3
+    assert sorted(built[1]["backs"][case]) == layers * (not fused) + drafts
 
     def back(rows):
         width = Q_BF16 if case == "bf16-out" else Q_FP8
@@ -684,6 +690,40 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
         got = [priced[step].get(f"{n}roofline.hc_mix", 0) for n in ("", "draft ")]
         drafts = blocks and 3 * back(blocks * 5)
         assert got == pytest.approx([0 if fused else target, drafts])
+
+
+def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built):
+    spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
+    # A window row: its normed values in bf16 and in fp8, a scale each 32, and its
+    # 4 residual copies. Of the last row Q's 1280 values in fp8, the 4 copies, its
+    # position and its pointers. The output: zeros on every row, then that row.
+    tail = 5120 + 5120 // 2 + 5120 // 64 + 4 * 5120
+    moves = [(128, tail, tail), (1, 640, 640), (1, 4 * 5120, 4 * 5120)]
+    moves += [(1, 0, 0)] * 2 + [(1, 5120, 5120)]
+    found = [(n, *dims) for _, n, kind, dims, *_ in built[1]["modules"] if kind == KIND]
+    assert sorted(found) == sorted([*moves, (0, 0, 5120)])
+    seconds = sum(
+        _module(Work({}, rows * 2 * (read + written)), spec)
+        for rows, read, written in [*moves, (4096, 0, 5120)]
+    )
+    for step, (terms, _) in built[1]["priced"].items():
+        finishes = step in ("prefill", "cached")
+        assert terms.get(f"roofline.{KIND}", 0) == pytest.approx(finishes * seconds)
+
+
+def test_a_step_that_replays_no_decoder_launches_none_of_its_gathers():
+    spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
+    gathers = [Module("rows", KIND, (8, 8), replay=4)]
+    gathers += [Module("zeros", KIND, (0, 8), logits=True)]
+    step = prefill((6, 6))
+    assert len(_cost([TARGET, *gathers], step, spec)) == 2
+    for other in (
+        prefill((6, 6), output=False),
+        view((6, 30, True)),
+        dataclasses.replace(step, dp_dummy=True),
+        dataclasses.replace(step, micro_batch_tokens=((3,), (3,))),
+    ):
+        assert f"roofline.{KIND}" not in _cost([TARGET, *gathers], other, spec)
 
 
 MI355X = TREE / "tests" / "compass" / "machines" / "mi355x-node1.json"
