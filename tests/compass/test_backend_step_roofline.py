@@ -138,33 +138,82 @@ def test_a_gemm_quantizing_its_input_adds_a_launch_and_three_bytes_a_value(n):
     assert term.seconds == pytest.approx(_module(kernel + own))
 
 
-@pytest.mark.parametrize(("cache", "stored"), [("bf16", 2), ("fp8", 1)])
-@pytest.mark.parametrize(
-    ("norm", "triton", "own"), [(None, False, 1), (None, True, 0), ("RMS", False, 0)]
-)
-def test_a_kv_write_is_a_launch_only_where_the_rotary_embeddings_kernel_leaves_it_out(
-    cache, stored, norm, triton, own, monkeypatch
-):
+RMS, GEMMA = "RMSNorm", "GemmaRMSNorm"
+
+
+def _attention_layer(monkeypatch, norm, handed, triton, cache="bf16"):
+    """A layer's attention with `norm`s, which its impl holds too where `handed`."""
     config = _named("Config", speculative_config=None)
     monkeypatch.setattr("atom.config._current_atom_config", config)
     # What the walk asks of an fp8 cache's impl: which kernels it dispatches.
     asked = ("_dispatch_decode", "dispatch_backend", "_can_use_fp8_prefill_attention")
     asked += ("paged_attention_unified", "prefill_attention")
-    n = 2**16  # enough for each write to pass the kernel floor
     tree, heads = torch.nn.Module(), {"num_kv_heads": 4, "head_dim": 128}
     heads["kv_cache_dtype"] = cache
     tree.rotary_emb = _named("aiter.rotary_embedding.RotaryEmbedding", rotary_dim=128)
-    norms = {"q_norm": norm, "k_norm": norm, "rotary_emb": tree.rotary_emb}
+    for name in ("q_norm", "k_norm"):
+        module = _named(f"atom.model_ops.layernorm.{norm}", weight=torch.empty(128))
+        setattr(tree, name, module)
+    held = [tree.q_norm, tree.k_norm] if handed else [None, None]
+    norms = dict(zip(("q_norm", "k_norm"), held), rotary_emb=tree.rotary_emb)
     path = "atom.model_ops.attention_mha.PagedAttentionImpl"
     norms.update(dict.fromkeys(asked, lambda *_: False), use_triton_attn=triton)
     impl = _named(path, **norms, **heads)
     path = "atom.model_ops.paged_attention.Attention"
     tree.attn = _named(path, num_heads=16, use_mla=False, impl=impl, **heads)
-    cost = StepRooflineBackend(MACHINE, walk(tree)).price(view((n, n, False)))
-    found = [t.seconds for t in cost.terms if t.name != "roofline.attention"]
-    rope, write = n * 128 * 4, n * 2 * 4 * 128 * (2 + stored)
-    kernels = (rope, write) if own else (rope + write,)
-    assert found == [_module(Work({}, moved)) for moved in kernels]
+    return tree
+
+
+def _around_attention(tree, n):
+    """The seconds a kind of a prefill of `n` tokens of `tree`, its attention's aside."""
+    terms = StepRooflineBackend(MACHINE, walk(tree)).price(view((n, n, False))).terms
+    return {
+        t.name.partition(".")[2]: t.seconds
+        for t in terms
+        if t.name != "roofline.attention"
+    }
+
+
+@pytest.mark.parametrize(("cache", "stored"), [("bf16", 2), ("fp8", 1)])
+@pytest.mark.parametrize(
+    ("handed", "triton"), [(False, False), (False, True), (True, False)]
+)
+def test_a_rotary_embeddings_kernel_moves_the_bytes_of_every_module_it_runs(
+    cache, stored, handed, triton, monkeypatch
+):
+    n = 2**16  # enough for each kernel to pass the kernel floor
+    tree = _attention_layer(monkeypatch, RMS, handed, triton, cache)
+    one, write = n * 128 * 4, n * 2 * 4 * 128 * (2 + stored)
+    if handed:
+        want = {"rotary": _module(Work({}, 3 * one + write))}
+    else:
+        want = {"norm": 2 * _module(Work({}, one))}
+        want["rotary"] = _module(Work({}, one + triton * write))
+        if not triton:
+            want["kv_write"] = _module(Work({}, write))
+    assert _around_attention(tree, n) == pytest.approx(want)
+
+
+@pytest.mark.parametrize(
+    ("norm", "handed", "triton", "most", "n", "launches"),
+    [
+        (RMS, False, False, 8, 8, 4),  # the KV write its own
+        (RMS, False, True, 8, 8, 3),
+        (RMS, True, False, 8, 9, 1),
+        (GEMMA, True, False, 8, 8, 1),
+        (GEMMA, True, False, 8, 9, 3),
+        (GEMMA, True, False, 0, 1, 3),
+        (GEMMA, True, True, 8, 9, 1),
+    ],
+)
+def test_a_layers_norms_rotation_and_kv_write_are_the_launches_its_impl_runs(
+    norm, handed, triton, most, n, launches, monkeypatch
+):
+    monkeypatch.setenv("ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS", str(most))
+    tree = _attention_layer(monkeypatch, norm, handed, triton)
+    floor = MACHINE.value("device.kernel_floor_s")
+    seconds = sum(_around_attention(tree, n).values())
+    assert seconds == pytest.approx(launches * floor)
 
 
 def test_modules_of_one_shape_are_counted_once_and_priced_by_their_count():

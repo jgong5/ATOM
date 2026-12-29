@@ -352,7 +352,8 @@ class Module:
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
     cached tokens past which it gathers only those, 0 for none, as an
-    `mla_attention` reads them too; `kv_out` the format that chunked gather
+    `mla_attention` reads them too, or the tokens past which a `rotary` that norms Q and
+    K too runs in three launches, -1 for any; `kv_out` the format that chunked gather
     writes the cached K and V in, for both; `block` the KV cache's block;
     `zero_rope` that an `mla_attention`'s rope lanes are all zeros and `mailbox`
     the rows up to which its replayed decode merges in one kernel;
@@ -399,7 +400,8 @@ class Module:
     `eager` is one a compiled step fuses into another module's kernel.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
-    decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
+    decode, on a prefill with nothing cached and on one of a cached prefix, -1 on those
+    where another module's kernel runs it. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
     decode and, unless `whole`, over a cached prefix. `most` is the last rows of each
     request it runs on at most, 0 for all.
@@ -460,6 +462,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.launches or m.quantized:
         cached = sum_context(view.requests) > sum_tokens(view.requests)
         step = 1 + cached if view.prefill else 0
+        if m.launches and m.launches[step] < 0:
+            return None
         past = Work(launches=m.launches[step] if m.launches else 0)
         projects = view.prefill and (m.whole or not cached)
         act = m.act if projects else m.latent_act or m.act
@@ -612,7 +616,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
         moved += fused * sum_tokens(view.requests)
         join = allgather if m.gathers else allreduce
-        return Work({}, moved) + join(m.ranks, width * act)
+        apart = 2 * (0 != m.chunk < tokens)
+        return Work({}, moved, launches=apart) + join(m.ranks, width * act)
     if m.kind == "act":
         return elementwise(tokens * d[0], reads=2)
     if m.kind == "gated_norm":

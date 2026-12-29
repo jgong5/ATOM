@@ -136,12 +136,25 @@ def _expected_layer(i: int) -> list[Module]:
     p = f"model.layers.{i}."
     dims, write = (HEADS, KV_HEADS, HEAD_DIM), (2 * KV_HEADS * HEAD_DIM * 4, 0)
     attn = Module(p + "self_attn.attn", "attention", dims, "bf16", layer=i, write=write)
-    return [
+    rope = Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i)
+    norms = [
         Module(p + "self_attn.q_norm", "norm", (HEADS * HEAD_DIM,), layer=i),
         Module(p + "self_attn.k_norm", "norm", (KV_HEADS * HEAD_DIM,), layer=i),
+    ]
+    fused = dataclasses.replace(
+        rope,
+        name=p + "self_attn.qk_norm_rope",
+        dims=(sum(m.dims[0] for m in (rope, *norms)),),
+        write=write,
+        launches=(0, -1, -1),
+    )
+    off = {"launches": (-1, 0, 0)}  # a decode's run in `fused`
+    return [
+        *(dataclasses.replace(m, **off) for m in norms),
         Module(p + "self_attn.qkv_proj", "gemm", (6144, HIDDEN), "bf16", layer=i),
         Module(p + "self_attn.o_proj", "gemm", (HIDDEN, 4096), "bf16", layer=i),
-        Module(p + "self_attn.rotary_emb", "rotary", (HEAD_DIM,), layer=i, write=write),
+        fused,
+        dataclasses.replace(rope, **off),
         dataclasses.replace(attn, name=attn.name + ".kv_write", kind="kv_write"),
         attn,
         Module(p + "mlp.gate_up_proj", "gemm", (2 * INTER, HIDDEN), "bf16", layer=i),
@@ -171,7 +184,7 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel():
         layer.self_attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM)
     plain = walk.walk(_qwen3_8b(), torch.bfloat16)
     eager = walk.walk(tree, torch.bfloat16)
-    # A prefill: a decode's plain rotary embedding runs in the K and V write's kernel.
+    # A prefill: a decode's plain rotary embedding runs in one kernel with others.
     row = project.batch_view(_extend([_req("a")], [511], [1]))
     before = _terms(StepRooflineBackend(MACHINE, plain), row)
     after = _terms(StepRooflineBackend(MACHINE, eager), row)
@@ -193,12 +206,13 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
     decode = project.batch_view(_decode(*[512] * 4))
     prefill = project.batch_view(_extend([_req("a")], [508], [4]))
     rope, write = 4 * HEAD_DIM * 2 * 2, 4 * 2 * KV_HEADS * HEAD_DIM * (2 + stored)
+    norms = rope * (HEADS + KV_HEADS)
 
     def kernels(moved, past=0):  # one a layer
         return 2 * price(Work({}, moved, launches=past), MACHINE)
 
     for tree, view, want in (
-        (_qwen3_8b(), decode, (kernels(rope + write), None)),
+        (_qwen3_8b(), decode, (kernels(norms + rope + write), None)),
         (_qwen3_8b(), prefill, (kernels(rope), kernels(write, casts))),
         (llama, decode, (kernels(rope), kernels(write, casts))),
     ):
@@ -206,6 +220,42 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
         terms = _terms(StepRooflineBackend(MACHINE, modules), view)
         found = (terms["roofline.rotary"], terms.get("roofline.kv_write"))
         assert found == pytest.approx(want)
+
+
+@pytest.mark.parametrize("model", ["qwen3.Qwen3Attention", "llama.LlamaAttention"])
+@pytest.mark.parametrize(
+    "scaled", [None, "rope_variant.Phi3LongRoPEScaledRotaryEmbedding"]
+)
+def test_a_qwen3_decode_with_a_plain_rope_norms_rotates_and_writes_in_one_launch(
+    model, scaled
+):
+    layer = _layer()
+    layer.self_attn.__class__ = _cls("sglang.srt.models." + model)
+    if scaled:
+        rope = _cls(L + "rotary_embedding." + scaled)
+        layer.self_attn.rotary_emb = _with(rope, rotary_dim=HEAD_DIM)
+    modules = walk.walk(layer, torch.bfloat16)
+    fused = model.startswith("qwen3") and not scaled
+    apart = 3 + (22 if scaled else 1)  # its norms, its KV write, its rotation's kernels
+    wide = (HEADS + KV_HEADS + 1) * HEAD_DIM * 4  # a row's norms and rotation
+    write = 4 * 2 * KV_HEADS * HEAD_DIM * 4
+    decode = project.batch_view(_decode(*[512] * 4))
+    prefill = project.batch_view(_extend([_req("a")], [508], [4]))
+    joined = 1 if fused else 3 + (2 if scaled else 1)
+    # 4 rows in a graph of 8, whose pads write no K or V.
+    for walked, view, rows, launches in (
+        (modules, decode, 8, 1 if fused else apart),
+        (walk.compiled(modules, 2), decode, 8, joined),
+        (modules, prefill, 4, apart),
+    ):
+        ran = [
+            (m.kernels, work)
+            for m in walked
+            if m.kind in ("norm", "rotary", "kv_write") and "self_attn" in m.name
+            if (work := _work(m, view, rows, 0))
+        ]
+        assert sum(k * (1 + work.launches) for k, work in ran) == launches
+        assert sum(work.bytes for _, work in ran) == rows * wide + write
 
 
 SCALE = torch.ones((), device="meta")
@@ -229,7 +279,8 @@ def test_an_fp8_write_is_charged_the_kernels_ahead_of_it(
     assert [m.launches for m in modules if m.kind == "kv_write"] == [launches]
     mla = Module("mla", "latent_attention", launches=(3, 3, 3))
     decode = walk.compiled([*modules, mla], 1)
-    assert [m.launches[0] for m in decode if m.launches] == [compiled, 3]
+    writes = [m for m in decode if m.kind in ("kv_write", "latent_attention")]
+    assert [m.launches[0] for m in writes] == [compiled, 3]
 
 
 def test_a_row_linear_that_reduces_joins_its_tp_group():

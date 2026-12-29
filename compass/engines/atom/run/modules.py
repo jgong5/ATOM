@@ -1125,10 +1125,13 @@ def _draft(module, name, width: int):
         if joined:
             # The caches are one pool's, so one launch writes every layer's.
             n, rope = len(module.layers), rest[-1]
-            dims, write = (tuple(n * w for w in t) for t in (rope.dims, rope.write))
+            dims, write = (n * attn.rotary_emb.rotary_dim,), (n * rope.write[0],) * 2
             proj = dataclasses.replace(proj, dims=tuple(joined[0].shape))
             rest = [dataclasses.replace(rope, dims=dims, write=write)]
-        elif _is(layer, GQA_DRAFT_LAYER) and not _is(attn, M3_DRAFT):
+        elif _is(attn, M3_DRAFT):  # its rope norms K too, and here has no query
+            dims = (rest[-1].dims[0] - _widths([attn.q_norm]),)
+            rest = [dataclasses.replace(rest[-1], dims=dims)]
+        else:
             dims = (2 * attn.kv_size, *proj.dims[1:])
             proj = dataclasses.replace(proj, dims=dims)
         found += [proj, *rest]
@@ -1359,7 +1362,8 @@ def _inside(module, parent) -> bool:
     layer's convolution or in-projection (`KDA_HELD`); or, Qwen4-Exp's,
     inside its attention's one Q and K norm launch (`qk_norm`); or a DSA
     indexer's key norm and rotary in its fused key write, where
-    `Indexer.forward_impl` calls neither (the rope, NoPE and OPUS writers).
+    `Indexer.forward_impl` calls neither (the rope, NoPE and OPUS writers); or
+    the norms an attention's rotary embedding runs (`_fused_norms`).
     Or not at all: the indexer norms of a MiniMax-M3 sparse layer that reuses
     an earlier layer's selection."""
     held = ()
@@ -1385,7 +1389,8 @@ def _inside(module, parent) -> bool:
         or parent._indexer_opus
     ):
         held = ("k_norm", "rotary_emb")
-    return any(module is getattr(parent, h, None) for h in held)
+    norms = [getattr(parent, h, None) for h in held] + _fused_norms(parent)
+    return any(module is n for n in norms)
 
 
 def _m3_reduces(module, name, parent) -> bool:
@@ -1616,8 +1621,16 @@ def _classify(module, name, parent):
         dims = (parent.num_local_heads * weight.shape[0],)
         return out and Module(name, "gated_norm", dims, out)
     if _is(module, "aiter.rotary_embedding.RotaryEmbedding"):
-        write = _fused_write(getattr(getattr(parent, "attn", None), "impl", parent))
-        return Module(name, "rotary", (module.rotary_dim,), write=write)
+        impl = getattr(getattr(parent, "attn", None), "impl", parent)
+        norms, most = _fused_norms(parent), 0
+        dense = any(_exactly(impl, n) for n in DENSE_MHA) and not impl.use_triton_attn
+        if norms and dense and _is(norms[0], OPS + "layernorm.GemmaRMSNorm"):
+            from atom.utils import envs
+
+            # `rope_cache` launches Gemma's norms, the rotation and the write apart past it.
+            most = envs.ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS or -1
+        dims = (module.rotary_dim + _widths(norms),)
+        return Module(name, "rotary", dims, write=_fused_write(impl), chunk=most)
     if _is(module, OPS + "paged_attention.Attention"):
         kv = FORMATS.get(module.kv_cache_dtype)
         if module.use_mla:
@@ -1679,8 +1692,6 @@ def _fused_write(impl) -> tuple[float, float]:
     whole = sparse or _is(impl, M3_DRAFT)  # one kernel norms, rotates and writes
     if not (plain or whole) or impl.rotary_emb is None:
         return 0, 0
-    # shortcut: a prefill past ATOM_QK_NORM_ROPE_CACHE_FUSION_MAX_TOKENS under Gemma's
-    # norms launches it apart; charge that floor once a price of such a prefill is graded.
     fused = whole or impl.use_triton_attn or None not in (impl.q_norm, impl.k_norm)
     moved = 2 + ELEMENT_BYTES.get(SPARSE_CACHES.get(impl.kv_cache_dtype), 0)
     moved *= 2 * impl.num_kv_heads * impl.head_dim * fused
@@ -1688,6 +1699,17 @@ def _fused_write(impl) -> tuple[float, float]:
         index = ELEMENT_BYTES.get(SPARSE_CACHES.get(impl.index_cache_dtype), 0)
         moved += impl.index_head_dim * (2 + index)
     return moved, moved
+
+
+def _fused_norms(attn) -> list:
+    """The norms `attn`, a layer's attention, runs in its rotary embedding's launch."""
+    impl = getattr(getattr(attn, "attn", None), "impl", attn)
+    if not any(_fused_write(impl)) or None in (impl.q_norm, impl.k_norm):
+        return []
+    norms = [impl.q_norm, impl.k_norm]
+    if _is(impl, SPARSE_MHA) and not impl.skip_index_topk:
+        norms += [impl.index_q_norm, impl.index_k_norm]
+    return norms
 
 
 def _eagle3(module, name, parent):

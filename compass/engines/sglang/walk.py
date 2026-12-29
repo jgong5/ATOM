@@ -188,6 +188,18 @@ def walk(
         if m.kind in ("rotary", "attention"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
+        if m.kind == "rotary" and m.write[0]:
+            # A decode's one kernel runs the layer's norms too, a prefill's three do not.
+            at, apart = m.name.rpartition(".")[0], (-1, 0, 0)
+            norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
+            dims = (sum(n.dims[0] for n in (m, *norms)),)
+            found = [
+                dataclasses.replace(n, launches=apart) if n in norms else n
+                for n in found
+            ]
+            fused = dataclasses.replace(m, name=f"{at}.qk_norm_rope", dims=dims)
+            found.append(dataclasses.replace(fused, launches=(0, -1, -1)))
+            m = dataclasses.replace(m, write=(0, 0), launches=apart)
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format

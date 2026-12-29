@@ -185,11 +185,11 @@ def test_a_layer_reusing_the_selection_runs_no_indexer(monkeypatch):
     assert [
         (m.layer, m.dims[5]) for m in walked if m.kind == "block_sparse_attention"
     ] == [(0, 1), (1, 0)]
-    index_norms = [m.name for m in walked if ".index_" in m.name]
-    assert index_norms == [
-        "model.layers.0.self_attn.index_q_norm",
-        "model.layers.0.self_attn.index_k_norm",
-    ]
+    # Each layer's one launch rotates 64 and norms Q and K of 128, the first's its
+    # indexer's too.
+    assert not [m for m in walked if m.kind == "norm" and ".self_attn." in m.name]
+    ropes = [(m.layer, m.dims) for m in walked if m.kind == "rotary"]
+    assert ropes == [(0, (64 + 4 * 128,)), (1, (64 + 2 * 128,))]
 
 
 @pytest.mark.parametrize(
