@@ -233,6 +233,57 @@ def test_a_plain_attention_writes_k_and_v_once_a_layer(cache, stored, casts):
         assert found == pytest.approx(want)
 
 
+MRope = _cls(L + "rotary_embedding.mrope.MRotaryEmbedding", Rotary)
+
+
+@pytest.mark.parametrize("option", [None, True, False])
+def test_an_mropes_decode_fuses_its_norms_and_write_and_its_prefill_neither(option):
+    # At a head width no plain rotary embedding's kernel takes; a subclass too.
+    size, tree = 96, _qwen3_8b(2)
+    of = _cls(L + "rotary_embedding.mrope.YaRNScalingMRotaryEmbedding", MRope)
+    for layer, section in zip(tree.model.layers, ([16, 16, 16], None)):
+        attn = layer.self_attn
+        attn.q_norm, attn.k_norm = _with(RMSNorm, size), _with(RMSNorm, size)
+        attn.rotary_emb = _with(of, rotary_dim=size, mrope_section=section)
+        attn.attn.head_dim = attn.attn.v_head_dim = size
+    walked = walk.walk(tree, torch.bfloat16, qk_norm_rope=option)
+    kinds = ("norm", "rotary", "kv_write"), ("rotary",)
+    found = [
+        (m.layer, m.kind, m.dims, m.write, m.launches)
+        for m in walked
+        if "self_attn" in m.name and m.kind in kinds[m.layer]
+    ]
+    write = 2 * KV_HEADS * size * 4, 0
+    assert found == [
+        (0, "rotary", ((HEADS + KV_HEADS + 1) * size,), write, (0, 2, 2)),
+        (0, "kv_write", (HEADS, KV_HEADS, size), write, ()),
+        # Without sections it is another embedding, which nothing fuses.
+        (1, "rotary", (size,), (0, 0), ()),
+    ]
+
+
+@pytest.mark.parametrize("rope, rotation", [(Rotary, 7), (MRope, 19)])
+def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(rope, rotation):
+    tree = _qwen3_8b()
+    native = {"rotary_dim": HEAD_DIM, "mrope_section": [24, 20, 20]}
+    for layer in tree.model.layers:
+        layer.self_attn.rotary_emb = _with(rope, **native, _force_native=True)
+    walked = walk.walk(tree, torch.bfloat16, backends=("unified", "triton"))
+    decode = project.batch_view(_decode(512))
+
+    def launches(modules):  # one row costs little past its floors
+        terms = _terms(StepRooflineBackend(MACHINE, modules), decode)
+        kinds = "norm", "rotary", "act", "kv_write"
+        floor = MACHINE.value("device.kernel_floor_s")
+        return [round(terms[f"roofline.{k}"] / floor) for k in kinds]
+
+    # Two layers' Q and K norms, the first's input norm, three more and the last.
+    norms = 2 * (8 + 8) + 7 + 3 * 10 + 10
+    assert launches(walked) == [norms, 2 * rotation, 2 * 2, 2]
+    fused = {(m.kind, m.kernels) for m in walk.compiled(walked, 8) if m.kernels > 1}
+    assert fused == {("rotary", 3)}
+
+
 SCALE = torch.ones((), device="meta")
 
 

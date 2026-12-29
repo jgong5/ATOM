@@ -61,15 +61,29 @@ DECODERS = tuple(
 FP8 = "sglang.srt.layers.quantization.fp8.Fp8LinearMethod"
 # (Output, input) widths of `smallm_fp8_blockscale_gfx950`: it quantizes up to 32 rows.
 SMALL_M = {(5120, 4096), (4608, 4096), (4096, 2048), (2560, 4096), (4096, 1024)}
+QWEN3 = "sglang.srt.models.qwen3.Qwen3Attention"
+MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
+# A Qwen3's kernels under `--rl-on-policy-target` by a module's last names, the last match
+# counting: one an operator, a cast to bf16 of its output with it. A plain rotation of Q or
+# K is compiled, an M-RoPE's not (19). The first input norm has no residual to add.
+NATIVE = {"norm": 10, "layers.0.input_layernorm": 7, "q_norm": 8, "k_norm": 8}
+NATIVE |= {"rotary_emb": 7, "act_fn": 2}
+
+
+def _is_mrope(rope) -> bool:
+    """Whether `rope` reads three positions a token."""
+    return engines._is(rope, MROPE) and rope.mrope_section is not None
 
 
 def _fused_write(layer, kv_dtype) -> tuple[float, float]:
     """A `layer`'s `Module.write`: a Qwen3 decode's, whose attention norms, rotates and
-    writes K and V in one kernel by its `use_fused_qk_norm_rope`, off without a card."""
-    if not engines._is(layer, "sglang.srt.models.qwen3.Qwen3Attention"):
+    writes K and V in one kernel by its `use_fused_qk_norm_rope` or, for an M-RoPE,
+    `use_fused_qk_norm_mrope`, off without a card and under `--rl-on-policy-target`."""
+    if not engines._is(layer, QWEN3) or getattr(layer.rotary_emb, "_force_native", 0):
         return 0, 0
     rope, size = type(layer.rotary_emb).__name__, layer.attn.head_dim
     fused = rope == "RotaryEmbedding" and size in (64, 128, 256, 512)
+    fused = fused or _is_mrope(layer.rotary_emb)
     moved = 2 + ELEMENT_BYTES.get(engines._fmt(kv_dtype), 0)
     return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
 
@@ -78,7 +92,8 @@ def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
-    it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast."""
+    it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
+    It fuses a native norm into one, and an activation (at 1 and 8 rows)."""
     most = 3 if rows > 2 else 2
 
     def fused(m):
@@ -86,7 +101,8 @@ def compiled(modules, rows) -> list[Module]:
         # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
         if not m.launches and inf not in m.quantized[1:]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
-        return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
+        kernels = min(m.kernels, most if m.kind == "rotary" else 1)
+        return dataclasses.replace(m, kernels=kernels, launches=past)
 
     return [fused(m) for m in modules if not m.eager]
 
@@ -185,19 +201,23 @@ def walk(
     shape = (12, 1, 512, 64, 128, 128), kv_dtype, "latent_attention"
     asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
-    found = []
+    found, native = [], {}
     for m in engines.walk(tree, TYPES, attention):
         if m.kind in ("rotary", "attention"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
+            rope = getattr(layer, "rotary_emb", None)
+            if engines._is(layer, QWEN3) and getattr(rope, "_force_native", 0):
+                native = NATIVE | ({"rotary_emb": 19} if _is_mrope(rope) else {})
         if m.kind == "rotary" and m.write[0]:
             # Its kernel runs the layer's norms too. A prefill's is another, off by the
-            # option or deterministic inference, and there is none for heads over 256.
+            # option or deterministic inference, and none is for heads over 256 or an M-RoPE.
             at = m.name.rpartition(".")[0]
             norms = [n for n in found if n.name in (f"{at}.q_norm", f"{at}.k_norm")]
             found = [n for n in found if n not in norms]
             dims = (sum(n.dims[0] for n in (m, *norms)),)
             off = qk_norm_rope is False or backends[0] == "unified" or m.dims[0] > 256
+            off = off or _is_mrope(rope)
             m = dataclasses.replace(m, dims=dims, launches=(0, 2 * off, 2 * off))
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
@@ -246,4 +266,5 @@ def walk(
             m = dataclasses.replace(m, quantized=quantized)
         if not m.name.endswith("attn_mha"):
             found.append(m)
-    return found
+    ran = {m.name: n for e, n in native.items() for m in found if m.name.endswith(e)}
+    return [dataclasses.replace(m, kernels=ran.get(m.name, m.kernels)) for m in found]
