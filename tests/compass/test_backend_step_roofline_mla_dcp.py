@@ -247,36 +247,34 @@ def test_kimi_k3_at_tp8_dcp8_without_the_projection_before_the_merge_is_refused(
 
 #: An fp8 prefill of 4 new tokens over 10, 6 of them cached, by the path ATOM
 #: takes (`chunk`, the DCP group, the format the chunked gather writes): the
-#: elements quantized first, read in bf16 and written at a byte, and the rows
-#: `kv_b_proj` runs as a linear and as a gather, with the gather's output
-#: format. Q is 80 elements, two heads at 10. The one-pass path gathers the
-#: whole context's K and V in bf16, 300 at 15 a head, whatever FlyDSL's
-#: gather serves. The chunked path's new tokens' K and V are 120, their K's
-#: rope of 4 read once a token, not a head (16 fewer read); the cached ones'
-#: 180 join them where the gather writes bf16. Under DCP the path is chunked
-#: below the chunk too.
+#: bytes of K and V, and the rows `kv_b_proj` runs as a linear and as a
+#: gather, with the gather's output format. The one-pass path gathers the
+#: whole context's K and V in bf16, 300 elements at 15 a head, whatever
+#: FlyDSL's gather serves. The chunked path's new tokens' K and V are 120 in
+#: bf16, their K's rope of 4 read once a token, not a head (16 fewer); the
+#: cached ones' 180 are at a byte where the gather writes fp8. Under DCP the
+#: path is chunked below the chunk too.
 FP8 = {
-    "one-pass": (16384, 1, "fp8", (80 + 300, 80 + 300), (0, 10, "bf16")),
-    "chunked": (4, 1, "fp8", (80 + 120 - 16, 80 + 120), (4, 6, "fp8")),
-    "chunked-bf16-gather": (4, 1, "bf16", (80 + 300 - 16, 80 + 300), (4, 6, "bf16")),
-    "dcp": (16384, 2, "fp8", (80 + 120 - 16, 80 + 120), (4, 6, "fp8")),
-    "dcp-bf16-gather": (16384, 2, "bf16", (80 + 300 - 16, 80 + 300), (4, 6, "bf16")),
+    "one-pass": (16384, 1, "fp8", 300 * 2, (0, 10, "bf16")),
+    "chunked": (4, 1, "fp8", (120 - 16) * 2 + 180, (4, 6, "fp8")),
+    "chunked-bf16-gather": (4, 1, "bf16", (120 - 16 + 180) * 2, (4, 6, "bf16")),
+    "dcp": (16384, 2, "fp8", (120 - 16) * 2 + 180, (4, 6, "fp8")),
+    "dcp-bf16-gather": (16384, 2, "bf16", (120 - 16 + 180) * 2, (4, 6, "bf16")),
 }
 
 
 @BOUND
 @pytest.mark.parametrize("path", FP8)
-def test_an_fp8_prefill_quantizes_then_reads_at_a_byte_by_hand(spec, path):
-    chunk, group, out, (read, written), (linear, gathered, wrote) = FP8[path]
+def test_an_fp8_prefill_reads_what_reaches_its_module_once_by_hand(spec, path):
+    chunk, group, out, kv, (linear, gathered, wrote) = FP8[path]
     fp8 = {"act": "fp8", "chunk": chunk, "kv_out": out}
     attn = Module(
         "attn", "mla_attention", DCP if group > 1 else mla.MLA, "fp8", group, **fp8
     )
     up = Module("up", "mla_up", UP if group > 1 else UP[:4], "fp8", **fp8)
     # Two heads over the 34 pairs, QK at 10 and PV at 5, in fp8: Q of the 4
-    # tokens at 10 a byte, O at 5 in bf16, K and V of the 10 at 15 a byte.
-    kernel = Work({"fp8": 34 * 2 * (2 * 10 + 2 * 5)}, 80 + 4 * 2 * 5 * 2 + 300)
-    kernel += Work({}, read * 2 + written)
+    # tokens at 10 and O at 5, both in bf16. The fp8 copies stay inside.
+    kernel = Work({"fp8": 34 * 2 * (2 * 10 + 2 * 5)}, 4 * 2 * (10 + 5) * 2 + kv)
     if group > 1:
         # This rank's 3 of the 6 cached entries read and copied out, the 6
         # all-gathered over the group, as at bf16.
@@ -292,12 +290,11 @@ def test_an_fp8_prefill_quantizes_then_reads_at_a_byte_by_hand(spec, path):
 
 
 @BOUND
-def test_an_fp8_prefill_with_nothing_cached_quantizes_its_own_tokens_by_hand(spec):
+def test_an_fp8_prefill_with_nothing_cached_reads_its_own_tokens_by_hand(spec):
     attn = Module("attn", "mla_attention", mla.MLA, "fp8", act="fp8", chunk=4)
-    # 4 tokens over themselves, 10 pairs: Q, K and V of the 4 at a byte, O
-    # in bf16; Q's 80 and K and V's 120 quantized first, K's rope of 4 read
-    # once a token.
-    moved = 80 + 4 * 2 * 5 * 2 + 4 * 2 * 15 + (80 + 120 - 16) * 2 + 80 + 120
+    # 4 tokens over themselves, 10 pairs: Q's 80, O's 40 and K and V's 120
+    # elements in bf16, K's rope of 4 read once a token.
+    moved = (80 + 40 + 120 - 16) * 2
     kernel = Work({"fp8": 10 * 2 * (2 * 10 + 2 * 5)}, moved)
     priced = _price([attn], view((4, 4, False)), spec)["roofline.mla_attention"]
 

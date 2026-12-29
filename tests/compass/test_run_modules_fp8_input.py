@@ -262,7 +262,8 @@ def test_a_linear_dequantized_at_load_reads_its_input_in_bf16(runs_bf16, act):
 @pytest.mark.parametrize(
     "held, dims, given, moved",
     [
-        ("gemm", (8, 32), {"act": "fp4", "quantized": (0, 0, 0)}, (8 * 32 * 2.5, 1)),
+        # Read at 2 bytes a value, not at the half byte of an input handed over in fp4.
+        ("gemm", (8, 32), {"act": "fp4", "quantized": (0, 0, 0)}, (8 * 32 * 1.5, 1)),
         ("act", (4,), {"saves": 4, "quantized": (8, 8, 8)}, (-32, 0)),
         (
             "block_sparse_attention",
