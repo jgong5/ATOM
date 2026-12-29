@@ -4,8 +4,9 @@
 # to end and works between runs). The other task's run is up while
 #   OTHER_CTR    (an extended regex) names a running container of this uid (`podman ps`), or
 #   OTHER_STATE  (a glob) matches a file, as our own L/cur_<LANE> does while our run is up.
-# With neither set there is nothing to wait for. Checked every 30 s, logged each 10 min; it never gives up: STOPAT and
-# the stop file still end the step around it (drive.sh, watch.sh). Needs log().
+# With neither set there is nothing to wait for (ctrix, 12-29 11:28: on socket 0, laws.sh, smokes and traced runs may
+# run beside #6596's timed runs, so the steps run with neither set: a safety valve). Checked every 30 s, logged each
+# 10 min; it returns 1 once HARD (the job's end less 10 min) is reached, and 0 on the stop file. Needs log().
 other_busy() {
   if [ -n "${OTHER_CTR:-}" ] && podman ps --format '{{.Names}}' 2> /dev/null | grep -qE "$OTHER_CTR"; then return 0; fi
   if [ -n "${OTHER_STATE:-}" ] && compgen -G "$OTHER_STATE" > /dev/null; then return 0; fi
@@ -15,6 +16,7 @@ other_wait() {
   local n=0
   while other_busy; do
     [ -e "${L:-/nonexistent}/stop" ] && return 0
+    if [ -n "${HARD:-}" ] && [ "$(date +%s)" -ge "$HARD" ]; then log "$1: HARD reached while waiting"; return 1; fi
     [ $((n % 20)) = 0 ] && log "$1 waits: the other socket's task has a run up (${OTHER_CTR:+containers /$OTHER_CTR/}${OTHER_STATE:+ state $OTHER_STATE})"
     n=$((n + 1)); sleep 30
   done

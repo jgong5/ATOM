@@ -36,8 +36,12 @@ if [ ! -d "$V" ]; then
 fi
 (cd "$V" && md5sum --quiet -c MD5SUMS) || finish 12 "$V fails its MD5SUMS"
 log "step $STEP, scripts $V ($(cat "$V/spike_head")), stop $(date -u -d @"$STOPAT" +%FT%TZ), hard $(date -u -d @"$HARD" +%FT%TZ)"
-export L V RES STOPAT IMG="${IMG:-docker.io/rocm/atom-dev:nightly_202612201550}" CTR_MEM="${CTR_MEM:-200g}" CELL="${CELL:-HPP}"
-export CTR_MEM_STRICT=1  # ctr.sh refuses a container whose --memory cannot be set (owner, 12-28: every container a limit)
+export L V RES STOPAT HARD IMG="${IMG:-localhost/xingjche_6597:aiter_c2f06e016}" CTR_MEM="${CTR_MEM:-200g}" CELL="${CELL:-HPP}"
+export CTR_MEM_STRICT=1
+want=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.IMAGE_ID)' "$V")
+have=$(podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)
+[ "$have" = "$want" ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused"
+log "image $IMG, id $have"  # ctr.sh refuses a container whose --memory cannot be set (owner, 12-28: every container a limit)
 : "${A_CPUS:?}" "${A_SIBS:?}" "${OURS:?}" "${MEMNODE:?}"
 min=${MINMEM_GB:-$([ "$STEP" = timed ] && echo 450 || echo 220)}
 mem=$(awk '/MemAvailable/ {printf "%d", $2 / 1048576}' /proc/meminfo)
@@ -72,9 +76,12 @@ log "plans: A $(grep -c . "$L/plan_A.txt") runs, B $(grep -c . "$L/plan_B.txt") 
 [ -n "${B_CPUS:-}" ] || [ ! -s "$L/plan_B.txt" ] || finish 2 "plan B without lane B's CPUs"
 SETUP_CPUS=$A_CPUS${B_CPUS:+,$B_CPUS}
 . "$V/node/other.sh"  # other_wait: no compile, smoke run or large copy while the other socket's task has a run up
-if [ -z "${SKIP_SETUP:-}" ]; then
-  other_wait "setup"
-  taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 || finish 20 "setup failed (drive.log)"
+if [ -z "${SKIP_SETUP:-}" ]; then  # setup never starts, nor runs, past HARD (the job's end less 10 min)
+  other_wait "setup" || finish 17 "setup not started: HARD reached while waiting"
+  left=$((HARD - $(date +%s)))
+  [ $left -gt 60 ] || finish 17 "setup not started: $left s to HARD"
+  timeout "$left" taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 ||
+    finish 20 "setup failed or was stopped at HARD (drive.log)"
 fi
 [ "$STEP" != setup ] || finish 0 "step setup: trees $TREES laid out, routers built$([ -d "$H/hppkg" ] && echo ", laws keyed" || echo "; laws wait for the package")"
 . "$V/node/treekey.sh"
@@ -145,7 +152,7 @@ python3 -I "$V/table.py" --sha "$sha" "$RES" > "$RES/table.txt" 2>&1
 [ "$STEP" = trace ] && python3 -I "$V/table.py" --sha "$sha" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
 if [ "$STEP" = prep ] && [ $fail = 0 ] && [ -d "$B/tok_6597_A/cc.token_ids" ]; then
   mkdir -p "$H/prep"
-  other_wait "the store's copy to AAC home"
+  other_wait "the store's copy to AAC home" || finish 17 "the store's copy not started: HARD reached"
   tar -C "$B/tok_6597_A" -cf "$H/prep/tok6597.tar.part" cc.token_ids warmed.txt && mv "$H/prep/tok6597.tar.part" "$H/prep/tok6597.tar"
   python3 -I - "$B/tok_6597_A/cc.token_ids" > "$H/prep/tok6597.txt" <<'PY'
 import hashlib, os, sys

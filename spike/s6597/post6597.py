@@ -10,11 +10,14 @@ QUIET figure (mean and max); a run with no rows in its window is void.
 segment=DIR point=P out=FILE [sched=FILE] tree_dir=T: an earlier client segment of the run's server (HPP.sh's
 RUN/sim/seg_<conc>), posted as point P to FILE: its window from DIR's aiperf log (T's spike/window.py), its client wall
 and export from DIR, its lane clock and run_delay from CONTEND's rows in that window, its LP main threads' run_delay
-from FILE (schedpost over the segment); rc, errors, aborts and causality are the run's. The store's growth is the
+from FILE (schedpost over the segment), its own set's outside load from sample.py --window over a copy of the run's
+sample.json (OUT.sample.json beside FILE); rc, errors, aborts and causality are the run's. The store's growth is the
 run's, over both segments, so a segment is never judged cold.
 """
 
 import json
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -83,6 +86,20 @@ def segment(kv, res, contend):
         t0, t1 = utc(seg["start"]), utc(seg["end"])
         with open(contend) as f:
             rows = [r for r in map(json.loads, f) if "t" in r and t0 < r["t"] <= t1 + 30]
+    # the lane set's own outside load over the segment's window: sample.py --window over a copy of the run's
+    # sample.json (the run's own file keeps OUT's window, which result.py read for the last segment)
+    seg["outside_cores"] = None
+    sj = Path(kv["_run"]) / "sample.json"
+    if a and b and sj.is_file():
+        cp = Path(kv["out"]).with_suffix(".sample.json")
+        shutil.copyfile(sj, cp)
+        w = subprocess.run(
+            [sys.executable, "-I", str(Path(kv["tree_dir"]) / "spike" / "sample.py"), "--window", str(cp),
+             f"{a:%FT%T}Z", f"{b:%FT%T}Z"],
+            capture_output=True, text=True, check=False,
+        )
+        if w.returncode == 0 and w.stdout.strip():
+            seg["outside_cores"] = json.loads(w.stdout.strip().splitlines()[-1]).get("outside_cores")
     mhz = [r["mhz"] for r in rows if r.get("mhz")]
     timed = [r for r in rows if "run_delay_s" in r]
     tw = sum(r["dt"] for r in timed)
@@ -112,6 +129,7 @@ def main():
     nreq = ((bst.get("hashes") or {}).get("records") or {}).get("n")
     sched = load(run / "sched.json")
     if kv.get("segment"):
+        kv["_run"] = str(run)
         res, exp, win, nreq = segment(kv, res, contend)
         sched = load(kv["sched"]) if kv.get("sched") else {}
         kv["store_after"] = kv.get("store_before")

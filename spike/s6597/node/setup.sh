@@ -28,7 +28,7 @@ H=$HOME/agent_team/s6597 ST=$HOME/agent_team/s6597/stage PREP=$HOME/agent_team/s
 V=$(cd "$(dirname "$0")" && pwd)
 case $V in "$B"/*) VC=$S/4921/${V#"$B"/} ;; *) echo "setup.sh runs from a copy under $B"; exit 1 ;; esac
 . "$V/treekey.sh"
-IMG=${IMG:-docker.io/rocm/atom-dev:nightly_202612201550} AIPERF=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.AIPERF)' "$V/..")
+IMG=${IMG:-localhost/xingjche_6597:aiter_c2f06e016} AIPERF=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.AIPERF)' "$V/..")
 log() { echo "$(date -u +%FT%TZ) setup: $*"; }
 pin() { taskset -c "$CPUS" "$@"; }
 mkdir -p "$U" "$PREP"

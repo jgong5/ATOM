@@ -8,7 +8,7 @@ A timed run COUNTS when all hold:
   - client and deployment rc 0 and 0; result.py's errors 0 and aborts 0;
   - causality OK (batch S vs T0's causality.py: not vacuous, no BackdatedEvent, Straggler or other ClockAbort in any
     process log, no sender refusal, the authority's step table monotone);
-  - the client is aiperf AIPERF (profile_export_aiperf.json's aiperf_version);
+  - the client is aiperf AIPERF (profile_export_aiperf.json's aiperf_version), and its container ran IMAGE_ID;
   - it is not VOID.
 VOID (set aside, run again; at most MAX_TRIES tries a run), over the aiperf window:
   - QUIET: the busy cores on the lanes' socket outside both lanes and our housekeeping CPUs average over
@@ -52,6 +52,10 @@ RUN_DELAY_SHARE = 0.02
 NEAR_ONE = 0.05
 TOP_SHARES = 6
 SNAPSHOT_SHA = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
+# the image every counted run ran in: the 12-20 nightly with aiter's source at c2f06e016, the software stack the
+# second landing's laws were fitted under (ctrix built it on gpu-44, 12-29); a run in any other image is not counted
+IMAGE = "localhost/xingjche_6597:aiter_c2f06e016"
+IMAGE_ID = "bc18206e899c"
 
 # (task, roles, segments, buckets): a path cell (role, segment) or an on-path LP-work bucket (role, bucket) matches
 # when its role is in roles (None: any) and its segment or bucket in the set given. Roles are crit.py's.
@@ -112,6 +116,8 @@ def verdict(r):
         bad.append("causality not OK")
     if r.get("aiperf_version") != AIPERF:
         bad.append(f"aiperf {r.get('aiperf_version')}, not {AIPERF}")
+    if not str(r.get("image_id") or "").startswith(IMAGE_ID):
+        bad.append(f"image {str(r.get('image_id'))[:12]}, not {IMAGE_ID}")
     q = r.get("socket_foreign_mean")
     if q is None:
         void.append("no contention rows over the window")

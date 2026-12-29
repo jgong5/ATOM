@@ -28,7 +28,7 @@ LANE=$1 CPUS=$2 SIBS=$3 OTHER=$4 OURS=$5 PLAN=$6
 B=/media/NVME/var/tmp/$USER/spk/4921 S=/tmp/xingjche_spk
 : "${L:?}" "${V:?}" "${RES:?}" "${STOPAT:?}"
 RUNS=$B/runs_6597 SR=$S/4921/runs_6597 CTR=xingjche_6597_$LANE TOK=$B/tok_6597_$LANE
-IMG=${IMG:-docker.io/rocm/atom-dev:nightly_202612201550}
+IMG=${IMG:-localhost/xingjche_6597:aiter_c2f06e016}
 mkdir -p "$RUNS" "$RES"
 log() { echo "$(date -u +%FT%TZ) [$LANE] $*" >> "$L/lane_$LANE.log"; }
 te() {  # TREE KEY: the tree's fact (its tree.env; a tree staged before #6597, such as #5824's s5758a, takes TE_KEY)
@@ -39,11 +39,13 @@ est() {  # POINT TREE KIND: minutes
   case $3 in smoke) m=15 ;; trace) m=$((m * 3 / 2 + 10)) ;; esac
   echo "${m:-60}"
 }
-done_before() {  # TAG TREE KIND: RES/TAG/post.json holds it done on the tree's commit
+hm_of() { (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$1/hppkg.env" ] || . "$B/in_$1/hppkg.env"; echo "$HP_MANIFEST_SHA256"); }
+done_before() {  # TAG TREE KIND: RES/TAG/post.json holds it done on the tree's commit and the package now laid out
   [ -s "$RES/$1/post.json" ] && python3 -I -c 'import json, sys
 d = json.load(open(sys.argv[1])); v = d["verdict"]
-sys.exit(not (d.get("sha") == sys.argv[2] and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
-    "$RES/$1/post.json" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" 2> /dev/null
+sys.exit(not (d.get("sha") == sys.argv[2] and d.get("hp_manifest_sha256") == sys.argv[4]
+             and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
+    "$RES/$1/post.json" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" 2> /dev/null
 }
 clean_ctr() { podman stop -t 20 $CTR > /dev/null 2>&1; podman rm -f $CTR > /dev/null 2>&1; }
 small() {  # TAG DEST
@@ -69,7 +71,7 @@ while read -r -u 3 kind point tree tag to; do
   [ -e "$L/stop" ] && { log "stop file: lane ends before $tag"; break; }
   [ -e "$L/bad_${LANE}_$tree" ] && { log "$tag skipped: tree $tree failed earlier on this lane"; continue; }
   sha=$(git -C "$B/tree/$tree/ATOM" rev-parse HEAD) ts=$(te "$tree" HAS_TOKSTORE)
-  hm=$( (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$tree/hppkg.env" ] || . "$B/in_$tree/hppkg.env"; echo "$HP_MANIFEST_SHA256") )
+  hm=$(hm_of "$tree")
   if [ "$kind" = warm ]; then
     [ "$ts" = 1 ] || { log "$tag skipped: tree $tree has no token-ids store"; continue; }
     grep -qx "$point" "$TOK/warmed.txt" && { log "$tag skipped: the lane store holds $point's texts"; continue; }
@@ -87,7 +89,7 @@ while read -r -u 3 kind point tree tag to; do
     [ "${CELL:-HPP}" = K2P ] && env+=(-e ATOM_GC_THRESHOLD=10000,10,1000000 -e K2_RARE_FULL_GC=1)  # #5824's timing setting, as queue.sh
     [ "$kind" = smoke ] && env+=(-e "SMOKE_S=${SMOKE_S:-120}")
     nb=0; [ "$ts" = 1 ] && nb=$(find "$TOK/cc.token_ids" -type f | wc -l)
-    [ "$kind" = timed ] || other_wait "$tag ($kind)"  # node/other.sh: untimed work waits out the other task's run
+    [ "$kind" = timed ] || other_wait "$tag ($kind)" || { log "$tag: HARD reached while waiting: lane stops"; exit 3; }
     if [ "$kind" = timed ] && [ -n "${SOCKCPUS:-}" ]; then  # #5824's chain_lane.sh look, before each timed run
       for i in $(seq 1 30); do
         q=$(python3 -I "$V/node/quiet.py" "$SOCKCPUS" "$MINE" 30)

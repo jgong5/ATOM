@@ -289,12 +289,14 @@ with tempfile.TemporaryDirectory() as t:
     (tree / "spike").mkdir(parents=True)
     (tree / "spike" / "window.py").write_text(subprocess.run(
         ["git", "-C", str(HERE), "show", "2890659183:spike/window.py"], capture_output=True, text=True, check=True).stdout)
+    (tree / "spike" / "sample.py").write_text(subprocess.run(
+        ["git", "-C", str(HERE), "show", "2890659183:spike/sample.py"], capture_output=True, text=True, check=True).stdout)
     out = Path(t) / "r2" / "HP_c120_time" / "post_c160.json"
     sp = subprocess.run(
         [sys.executable, "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
          str(Path(t) / "r2" / "HP_c120_time.contend.jsonl"), "kind=timed", "lane=A", "tree=hpsnp0", f"sha={SNAP}",
          "try=1", "store_before=0", "has_tokstore=0", "other_same_socket=1", f"segment={seg}", "point=c160",
-         f"out={out}", f"tree_dir={tree}", "tag=HP_c160_time"], capture_output=True, text=True, check=False)
+         f"out={out}", f"tree_dir={tree}", "tag=HP_c160_time", "image=localhost/xingjche_6597:aiter_c2f06e016", "image_id=bc18206e899c"], capture_output=True, text=True, check=False)
     print(sp.stderr[-800:]) if sp.returncode else None
     p = json.loads(out.read_text())
     check(p["point"] == "c160" and p["window_s"] == 1200.0 and p["client_wall_s"] == 1500.0 and p["requests"] == 4000,
@@ -323,5 +325,29 @@ with tempfile.TemporaryDirectory() as t:
     (bad / "HP_c160_trac" / "crit.json").write_text(json.dumps(crit))
     sh2 = subprocess.run([sys.executable, "-I", str(HERE / "table.py"), "--shares", str(bad)], capture_output=True, text=True, check=True).stdout
     check("c160: below 1, no valid traced run" in sh2 and "| 25.0% " not in sh2, "a non-causal traced run supplies no shares")
+    # the c160 segment's own-set outside load is read over its own window (03:01 to 03:21), not c120's
+    series, busy, own = [], 0.0, 0.0
+    for k in range(31):
+        tt = 1798513200.0 + 60 * k  # 03:00 + k min
+        if k > 1:
+            busy += 60 * (1.0 + (3.0 if 1 <= k - 1 < 21 else 0.0))
+            own += 60 * 1.0
+        series.append([tt, own, 0.0, busy, own, 0.0])
+    (Path(t) / "r2" / "HP_c120_time" / "sample.json").write_text(json.dumps({"n_cpus": 16, "n_siblings": 16, "series": series}))
+    out2 = Path(t) / "r2" / "HP_c120_time" / "post_c160b.json"
+    subprocess.run(
+        [sys.executable, "-I", str(HERE / "post6597.py"), str(Path(t) / "r2" / "HP_c120_time"),
+         str(Path(t) / "r2" / "HP_c120_time.contend.jsonl"), "kind=timed", "sha=" + SNAP, "store_before=0",
+         "has_tokstore=0", "other_same_socket=1", f"segment={seg}", "point=c160", f"out={out2}", f"tree_dir={tree}",
+         "tag=HP_c160_time", "image_id=bc18206e899c"],
+        capture_output=True, text=True, check=True)
+    p2 = json.loads(out2.read_text())
+    check(p2["set_outside_cores"] == 3.0 and p2["verdict"]["void"], "the c160 segment's own set, 3 busy cores outside over its window: void")
+    r9, _ = run(Path(t) / "x9", "q", "c128", 1200.0, 1100.0)
+    r9["image_id"] = "a7e30cd6b000"
+    sys.path.insert(0, str(HERE))
+    import rules
+
+    check(not rules.verdict(r9)["counted"], "a run in another image is not counted")
 print(f"{ok}/{n} pass")
 sys.exit(0 if ok == n else 1)

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 """table.py: jgong5/ATOM#6597's eight-point table and its critical-path shares, under rules.py (stdlib only).
 
-table.py [--sha SHA] RES...         the table (--sha: only that tree's runs; without it, runs of two trees refuse): per point, the counted timed run (RES/<TAG>/post.json, kind timed),
+table.py [--sha SHA] [--package M] RES...  the table (only that tree's and package's runs; without them, runs of two
+                                     trees or two packages refuse): per point, the counted timed run (RES/<TAG>/post.json, kind timed),
                                      real over simulated by client wall and by window, K2's figures beside, the flags;
                                      then one line a run, and the points below 1.
 table.py --shares RES...             per point below 1, its traced run's (kind trace) crit.json: the window's critical
@@ -53,6 +54,7 @@ def real_of(rows):
 
 TAG = re.compile(r"^HP_c\d{3}_(time|warm|trac|smk0|smkT)$")
 SHA = None  # --sha: the tree whose runs are read; every other tree's are left out
+PKG = None  # --package: the package (manifest sha256) whose runs are read
 
 
 def runs(dirs, kind, void=False):
@@ -65,7 +67,9 @@ def runs(dirs, kind, void=False):
             ps += sorted(Path(d).glob("void/*/post.json"))
         for p in ps:
             r = json.loads(p.read_text())
-            if r.get("kind") == kind and (SHA is None or r.get("sha") == SHA):
+            if r.get("kind") == kind and (SHA is None or r.get("sha") == SHA) and (
+                PKG is None or r.get("hp_manifest_sha256") == PKG
+            ):
                 r["_dir"] = str(p.parent)
                 by.setdefault(r.get("point"), []).append(r)
     return by
@@ -73,9 +77,12 @@ def runs(dirs, kind, void=False):
 
 def check_one_tree(dirs):
     """Without --sha, every timed run read must be of one tree."""
-    shas = {r.get("sha") for rs in runs(dirs, "timed").values() for r in rs}
+    rs = [r for x in runs(dirs, "timed").values() for r in x]
+    shas, pkgs = {r.get("sha") for r in rs}, {r.get("hp_manifest_sha256") for r in rs}
     if SHA is None and len(shas) > 1:
         sys.exit(f"runs of {len(shas)} trees ({', '.join(sorted(str(x)[:10] for x in shas))}): name one with --sha")
+    if PKG is None and len(pkgs) > 1:
+        sys.exit(f"runs of {len(pkgs)} packages ({', '.join(sorted(str(x)[:10] for x in pkgs))}): name one with --package")
 
 
 def chosen(rs):
@@ -266,10 +273,14 @@ def tag(point, kind):
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if "--sha" in a:
-        i = a.index("--sha")
-        SHA = a[i + 1]
-        del a[i : i + 2]
+    for opt in ("--sha", "--package"):
+        if opt in a:
+            i = a.index(opt)
+            if opt == "--sha":
+                SHA = a[i + 1]
+            else:
+                PKG = a[i + 1]
+            del a[i : i + 2]
     if a and a[0] == "--shares":
         shares(a[1:])
     elif a and a[0] == "--trace-plan":
