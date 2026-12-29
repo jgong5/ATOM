@@ -4,16 +4,21 @@
 judge.py keys DIR: each setting's run file DIR/<setting>/run_file.json (node.sh setup's start-only runs), its clock keys
     against EXPECTED (exit 1 on any difference) and against #4922's own runs (REF4922, shown, never a failure).
 judge.py check RUN SETTING: one timed run's RUN/result.json "keys" against EXPECTED[SETTING]; exit 1 on a difference.
-judge.py table RUN...: the result table and each run's verdict, from each run's result.json (measure.py result),
-    timing.json (run.sh) and checks.json (node.sh's causality and step-table checks). A RUN directory whose name holds
-    .void<k> is listed as void.
+judge.py void RUN: RUN's foreign load over its window; exit 3 when void (node.sh's void check).
+judge.py counts RUN [SETTING]: whether RUN counts (below), and why not; exit 1 when it does not (node.sh's resume).
+judge.py table RUN...: the result table and each run's verdict, from each run's result.json (measure.py result, with
+    node.sh's host and spike head), timing.json (run.sh) and checks.json (node.sh's causality and step-table checks).
+    Every RUN is listed; only those that count enter the table.
 
 The rules, fixed before any run:
 - Window W: the graded client run's aiperf window, its warmup started to its profiling complete (measure.py).
 - Void: foreign load over the window above VOID_CORES busy cores, either on the run's own 16 CPUs (#4922's line,
   the Ruling of 2026-12-16 06:39 UTC) or on the rest of its socket (the same line; ctrix, 2026-12-29). The socket's
-  figure leaves out this spike's own samplers' cores, whose load is reported apart. A void run is rerun, at most
-  twice, and stays listed.
+  figure leaves out this spike's own samplers' cores, whose load is reported apart. A run with no socket reading
+  over its window is void too. A void run is rerun, at most twice, and stays listed.
+- Counts: a run counts only when both its exit codes are 0, its run-file keys are EXPECTED's for its setting, it is
+  not void, and its checks.json says causality OK. A run set aside (NAME.void<k>, NAME.fail<k>) or without
+  result.json and timing.json counts nowhere.
 - Change c = W(setting, round) / W(default, same round) - 1.
 - Spread S = |W(default, r1) - W(default, r2)| / min of the two: the larger default window over the smaller, less 1.
 - A run's call: |c| <= S "no change"; c < -S "faster"; c > S "slower". A setting's call is its two rounds' call when
@@ -109,21 +114,77 @@ def check(run, setting):
     return int(bool(off))
 
 
+def void_reason(r):
+    """Why a run's result.json makes it void, or None."""
+    a = r["window_load"]["outside_cores"]
+    b = (r.get("socket") or {}).get("outside_mean")
+    if a > VOID_CORES:
+        return f"set {a:.2f} over {VOID_CORES}"
+    if b is None:
+        return "no socket reading over the window"
+    if b > VOID_CORES:
+        return f"socket {b} over {VOID_CORES}"
+    return None
+
+
+def void(run):
+    r = json.loads((Path(run) / "result.json").read_text())
+    why = void_reason(r)
+    b = (r.get("socket") or {}).get("outside_mean")
+    print(
+        f"set {r['window_load']['outside_cores']:.2f} socket {b}"
+        + (f" VOID ({why})" if why else "")
+    )
+    return 3 if why else 0
+
+
+def read(p):
+    return json.loads(p.read_text()) if p.is_file() else None
+
+
+def not_counted(run, setting=None):
+    """Why RUN counts nowhere, or None when it counts."""
+    run = Path(run)
+    if ".void" in run.name or ".fail" in run.name:
+        return "set aside as " + run.name.split(".", 1)[1]
+    r, t = read(run / "result.json"), read(run / "timing.json")
+    if r is None or t is None:
+        return "no result.json or timing.json"
+    setting = setting or t["setting"]
+    if t["setting"] != setting:
+        return f"ran {t['setting']}, not {setting}"
+    if (t["client_rc"], t["server_rc"]) != (0, 0):
+        return f"rc {t['client_rc']}/{t['server_rc']}"
+    off = diff(r.get("keys") or {}, EXPECTED[setting])
+    if off:
+        return "run-file keys differ " + json.dumps(off)
+    why = void_reason(r)
+    if why:
+        return "void: " + why
+    c = read(run / "checks.json") or {}
+    if c.get("causality") != "OK":
+        return f"causality {c.get('causality', 'not checked')}"
+    return None
+
+
+def counts(run, setting=None):
+    why = not_counted(run, setting)
+    print(f"{Path(run).name}: " + (f"counts nowhere, {why}" if why else "counts"))
+    return int(bool(why))
+
+
 def load(run):
     run = Path(run)
-    r = json.loads((run / "result.json").read_text())
-    t = json.loads((run / "timing.json").read_text())
-    c = (
-        json.loads((run / "checks.json").read_text())
-        if (run / "checks.json").is_file()
-        else {}
-    )
+    r, t = read(run / "result.json"), read(run / "timing.json")
+    if r is None or t is None:
+        return None
+    c = read(run / "checks.json") or {}
     wl, sock = r["window_load"], r.get("socket") or {}
     out = sock.get("outside_mean")
     return {
         "name": run.name,
         "setting": t["setting"],
-        "round": int(run.name.split(".void")[0].rsplit("_r", 1)[1]),
+        "round": int(run.name.split(".")[0].rsplit("_r", 1)[1]),
         "W": r["window_s"],
         "warmup": r["warmup_s"],
         "wall": t["wall_s"],
@@ -135,12 +196,13 @@ def load(run):
         "mhz": sock.get("mhz"),
         "ours": sock.get("ours_mean"),
         "delay": wl["wait_s"] / wl["sampled_s"],
-        "void": ".void" in run.name
-        or wl["outside_cores"] > VOID_CORES
-        or (out or 0) > VOID_CORES,
+        "void": ".void" in run.name or void_reason(r) is not None,
+        "why": not_counted(run),
         "r": r,
         "c": c,
         "head": t.get("head", ""),
+        "host": r.get("host", "?"),
+        "spike": r.get("spike_head", "?"),
     }
 
 
@@ -186,12 +248,9 @@ def row(s, xs, base, spread):
 
 
 def table(runs):
-    rows = [load(r) for r in runs]
-    good = {
-        (x["setting"], x["round"]): x
-        for x in rows
-        if not x["void"] and x["rc"] == (0, 0)
-    }
+    loaded = [(r, load(r)) for r in runs]
+    rows = [x for _, x in loaded if x]
+    good = {(x["setting"], x["round"]): x for x in rows if x["why"] is None}
     d1, d2 = good.get(("default", 1)), good.get(("default", 2))
     spread = abs(d1["W"] - d2["W"]) / min(d1["W"], d2["W"]) if d1 and d2 else None
     print(
@@ -240,7 +299,8 @@ def table(runs):
         prov = (x["delay"] - ref) * 100 > PROVISIONAL_POINTS
         r = x["r"]
         print(
-            f"{x['name']} {x['setting']} r{x['round']} head={x['head'][:10]} window={x['W']:.1f} "
+            f"{x['name']} {x['setting']} r{x['round']} counts={'yes' if x['why'] is None else 'no (' + x['why'] + ')'} "
+            f"host={x['host']} spike={x['spike'][:10]} head={x['head'][:10]} window={x['W']:.1f} "
             f"warmup={x['warmup']:.1f} wall={x['wall']:.1f} calls={x['calls']} grants={x['grants']} "
             f"rc={x['rc'][0]}/{x['rc'][1]} set_outside={x['set_out']:.2f} socket_outside={x['sock_out']} "
             f"samplers={x['ours']} MHz={x['mhz']} run_delay/wall={x['delay']:.3f} void={'yes' if x['void'] else 'no'} "
@@ -248,6 +308,9 @@ def table(runs):
             f"steps={r['step_table'][0][:12]} summary={r['summary'][:12]} "
             f"records={r['records'][0][:12]}/{r['records'][1]} errors={r['errors']}"
         )
+    for r, x in loaded:
+        if x is None:
+            print(f"{Path(r).name} counts=no (no result.json or timing.json)")
 
 
 if __name__ == "__main__":
@@ -255,4 +318,6 @@ if __name__ == "__main__":
     if cmd == "table":
         table(args)
     else:
-        sys.exit({"keys": keys, "check": check}[cmd](*args))
+        sys.exit(
+            {"keys": keys, "check": check, "void": void, "counts": counts}[cmd](*args)
+        )

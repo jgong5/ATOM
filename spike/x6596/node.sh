@@ -1,9 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # node.sh setup STAGE CPUS
-# node.sh round PLAN CPUS SIBS OURS NUMA STOPAT
+# node.sh round PLAN CPUS SIBS OURS NUMA STOPAT [PREV]
 #   jgong5/ATOM#6596 on an AAC node under its lease, from a node-local copy of spike/x6596 (launch.sh puts one there;
-#   never run it from a file that may change while it runs). Log W/node.log; state files in W/ctl.
+#   never run it from a file that may change while it runs). Log W/node.log; state files in W/ctl. launch.sh forwards
+#   no environment, so IMG, CTR_MEM, MINMEM_GB, RUN_MIN and WATCH keep their defaults there. On any exit, a signal
+#   included, this mode's own containers are removed by name and its sockmon is killed.
 #
 # setup, pinned to CPUS (one socket and its NUMA node, refused otherwise), each step skipped when done:
 #   - podman starts and removes one small container; the image IMG is pulled when missing;
@@ -19,21 +21,28 @@
 #   - smoke: the default with DURATION=120 (W/smoke/x_def_s0), measured and checked like a timed run; not data.
 # round, PLAN's lines "SETTING NAME" in order on CPUS (16 primaries of one socket; SIBS, their siblings, idle; OURS,
 #   cores of the same socket for the samplers), memory bound to NUMA, after these checks: not gpu-43; CPUS, SIBS and
-#   OURS on one socket and NUMA; MemAvailable at least MINMEM_GB; setup done at this tree; vendor/stallcheck.py
+#   OURS on one socket and NUMA; MemAvailable at least MINMEM_GB; setup done at this tree and at the spike head these
+#   scripts are from (W/bin/<head>); PREV, when given, a default run that counts; vendor/stallcheck.py
 #   (20 s, every CPU stalled together refuses); vendor/preflight.sh (other users' running container processes, and
 #   over 2 busy cores outside this socket's lane and OURS, refuse; this uid's containers are logged: #6597's run on
 #   the other socket). Then, per run:
+#   - a run that counts already (judge.py counts) is skipped; any other files of an earlier attempt are moved aside
+#     as NAME.fail<k> first;
 #   - unless WATCH=0, it waits at the run's start for watch.sh's word (W/ctl/go naming it, or W/ctl/stop: the lane
 #     ends, rc 10); none in 15 min ends it too (rc 11);
-#   - a run is started only when RUN_MIN (75) minutes fit before STOPAT (epoch s), else the lane ends (rc 12);
+#   - a run is started only when RUN_MIN (85) minutes fit before STOPAT (epoch s), else the lane ends (rc 12); run.sh
+#     is killed at STOPAT less 10 min, 150 min at most, so its container is gone before the lease ends;
 #   - a fresh container xingjche_6596_run (memory limit CTR_MEM), vendor/sockmon.py beside it on OURS, run.sh in it
 #     pinned to CPUS, then measure.py result (window, loads, hashes, keys, the socket's foreign load and clock);
-#   - rc not 0, or run-file keys not the setting's (judge.py check): the lane stops (rc 20);
-#   - void (judge.py's VOID_CORES on the set, or on the socket less OURS): moved to NAME.void<k>, run again, at
-#     most twice;
+#     result.json gains the host, the spike head and the tree's commit;
+#   - rc not 0 (not measured then), or run-file keys not the setting's (judge.py check): moved to NAME.fail<k>, the
+#     lane stops (rc 20);
+#   - void (judge.py void: VOID_CORES on the set, or on the socket less OURS, or no socket reading over the window):
+#     moved to NAME.void<k>, run again, at most twice;
 #   - checks.json: vendor/causality.py over the run's own records, vendor/steptable.py against the round's
-#     default (the default's against PREV_DEFAULT, round 1's, when given); causality failing stops the lane (rc 21);
-#   - its small files to ~/agent_team/x6596/results/NAME on AAC home.
+#     default (the default's against PREV, round 1's default: a run name under W/runs, or a path); causality
+#     failing: moved to NAME.fail<k>, the lane stops (rc 21);
+#   - its small files to ~/agent_team/x6596/results/NAME on AAC home (a void or failed run's under its new name).
 set -u
 MODE=${1:?setup or round}
 shift
@@ -48,7 +57,16 @@ mkdir -p $W $C $RUNS $RES $N/pins $N/cpuset
 rm -f $C/$MODE.end $C/stop $C/go $C/boundary
 echo $$ > $C/$MODE.pid
 log() { echo "$(date -u +%FT%TZ) $MODE: $*" | tee -a $W/node.log >&2; }  # never on stdout: preflight's look reads it
-stop() { log "STOP rc $1: $2"; echo "rc=$1 $2" > $C/$MODE.end; exit "$1"; }
+CTRS= MON=  # this mode's own container names; its sockmon's pid
+cleanup() {
+  [ -n "$MON" ] && kill $MON 2> /dev/null
+  MON=
+  local c
+  for c in $CTRS; do podman rm -f -t 10 $c > /dev/null 2>&1; done
+}
+stop() { cleanup; log "STOP rc $1: $2"; echo "rc=$1 $2" > $C/$MODE.end; exit "$1"; }
+trap cleanup EXIT
+trap 'stop 143 "signal"' TERM INT HUP
 expand() {
   python3 -I -c 'import sys
 o = []
@@ -100,6 +118,14 @@ small() {  # NAME: its small files to AAC home
   last=$(ls -d "$r"/client-* 2> /dev/null | sort -t- -k2 -n | tail -1)
   [ -n "$last" ] && cp "$last/summary.json" "$d/client_summary.json"
   find "$r" -maxdepth 4 -name aiperf.log -exec cp {} "$d"/ \; -quit
+}
+aside() {  # NAME KIND: NAME's files moved to NAME.KIND<k> (k the first free), named in A; its small files copied
+  local n=${1:?name} k=1 x
+  while [ -e "$RUNS/$n.$2$k" ] || [ -e "$RUNS/$n.$2$k.out" ]; do k=$((k + 1)); done
+  A=$n.$2$k
+  for x in "" .logs .out .sockmon.jsonl .causality.txt; do [ -e "$RUNS/$n$x" ] && mv "$RUNS/$n$x" "$RUNS/$A$x"; done
+  rm -rf "${RUNS:?}/$n.tok" "${RUNS:?}/$n.chk" "${RES:?}/$n"
+  small "$A"
 }
 
 setup() {
@@ -194,12 +220,13 @@ PY
     rm -rf $W/smoke && mkdir -p $W/smoke
     ctr xingjche_6596_smoke "$CPUS" > /dev/null || stop 8 "smoke container failed"
     taskset -c "$CPUS" python3 -I $V/vendor/sockmon.py $W/smoke/x_def_s0.sockmon.jsonl "$CPUS" "$CPUS" 2> /dev/null &
-    local mon=$!
+    MON=$!
     log "smoke x_def_s0 starts (default, DURATION=120; not data)"
     taskset -c "$CPUS" podman exec -w $T -e IN=$IN -e HARNESS_PYTHON=$HP -e DURATION=120 xingjche_6596_smoke \
       nice -n 0 timeout 90m bash spike/clock_flags/run.sh x default $W/smoke/x_def_s0 > $W/smoke/x_def_s0.out 2>&1
     i=$?
-    kill $mon 2> /dev/null
+    kill $MON 2> /dev/null
+    MON=
     taskset -c "$CPUS" podman exec -w $T xingjche_6596_smoke python3 spike/clock_flags/measure.py result $W/smoke/x_def_s0 \
       $W/smoke/x_def_s0.sockmon.jsonl >> $W/node.log 2>&1
     gone xingjche_6596_smoke || stop 8 "smoke container stays"
@@ -215,14 +242,23 @@ print({k: r[k] for k in ("window_s", "warmup_s", "calls", "grants", "errors")}, 
 }
 
 round() {
-  local PLAN=$1 CPUS=$2 SIBS=$3 OURS=$4 NUMA=$5 STOPAT=$6 sock numa x pf t0 dflt setting name try rc v
+  local PLAN=$1 CPUS=$2 SIBS=$3 OURS=$4 NUMA=$5 STOPAT=$6 PREV=${7:-} sock numa x pf t0 dflt setting name try rc lim
   read -r sock numa < <(where "$CPUS,$SIBS,$OURS")
   [ -n "${sock:-}" ] && [ "$numa" = "$NUMA" ] || stop 2 "CPUs $CPUS,$SIBS,$OURS: not all on one socket and NUMA $NUMA"
   [ "$(hostname -s)" != mi355-gpu-43 ] || stop 2 "nothing of this spike runs on gpu-43"
   [ "$(mem)" -ge "$MINMEM_GB" ] || stop 2 "MemAvailable $(mem) GB, under $MINMEM_GB"
-  [ "$(cut -d' ' -f1 $C/setup.done 2> /dev/null)" = "$(git -C $T rev-parse HEAD)" ] || stop 2 "no setup done at this tree"
+  [ "${V##*/}" = "$(cat $W/tree/spike_head)" ] ||
+    stop 2 "these scripts are spike ${V##*/}, W/tree is staged at spike $(cat $W/tree/spike_head)"
+  [ "$(cut -d' ' -f1-2 $C/setup.done 2> /dev/null)" = "$(git -C $T rev-parse HEAD) ${V##*/}" ] ||
+    stop 2 "no setup done at this tree and spike head"
+  if [ -n "$PREV" ]; then
+    [[ $PREV == /* ]] || PREV=$RUNS/$PREV
+    python3 -I $V/judge.py counts $PREV default >> $W/node.log 2>&1 && [ -s $PREV/step_table.txt ] ||
+      stop 2 "PREV $PREV is not a default run that counts"
+  fi
   log "plan $PLAN on $(hostname -s): CPUs $CPUS (siblings $SIBS idle), ours $OURS, socket $sock, NUMA $NUMA;" \
-    "governor $(cat /sys/devices/system/cpu/cpu${CPUS%%[-,]*}/cpufreq/scaling_governor); tree $(cat $C/setup.done)"
+    "governor $(cat /sys/devices/system/cpu/cpu${CPUS%%[-,]*}/cpufreq/scaling_governor); tree $(cat $C/setup.done);" \
+    "STOPAT $(date -u -d @$STOPAT +%FT%TZ); PREV ${PREV:-none}"
   taskset -c "$CPUS" python3 -I $V/vendor/stallcheck.py 20 $(expand "$CPUS") > $W/stall.txt 2>&1
   [ $? = 4 ] && stop 3 "every CPU stalled together: $(tail -1 $W/stall.txt)"
   # vendor/preflight.sh's one look: lane A is ours, lane B the other socket (#6597's), RUNSD names our containers
@@ -241,7 +277,12 @@ round() {
   dflt=$RUNS/$(awk '$1 == "default" {print $2}' $PLAN)
   while read -r -u 3 setting name; do
     [[ -z $setting || $setting == \#* ]] && continue
-    [ -s $RUNS/$name/result.json ] && { log "$name done before: skipped"; continue; }
+    [ -n "${name:-}" ] || stop 2 "PLAN: \"$setting\" names no run"
+    if x=$(python3 -I $V/judge.py counts $RUNS/$name $setting 2>&1); then small $name; log "$x: skipped"; continue; fi
+    if [ -e $RUNS/$name ] || [ -e $RUNS/$name.out ] || [ -e $RUNS/$name.logs ]; then
+      aside $name fail
+      log "an earlier attempt of $name does not count ($(echo "$x" | tail -1)): kept as $A"
+    fi
     if [ "${WATCH:-1}" != 0 ]; then
       rm -f $C/go
       echo "$name $(date +%s)" > $C/boundary
@@ -250,41 +291,54 @@ round() {
       grep -qx "$name" $C/go 2> /dev/null || stop 11 "no word from watch.sh in 15 min before $name"
     fi
     for try in 1 2 3; do
-      [ $(($(date +%s) + ${RUN_MIN:-75} * 60)) -le "$STOPAT" ] || stop 12 "$name: ${RUN_MIN:-75} min do not fit before STOPAT"
-      rm -rf $RUNS/$name $RUNS/$name.logs $RUNS/$name.tok $RUNS/$name.chk
+      [ $(($(date +%s) + ${RUN_MIN:-85} * 60)) -le "$STOPAT" ] || stop 12 "$name: ${RUN_MIN:-85} min do not fit before STOPAT"
+      rm -rf "${RUNS:?}/$name" "${RUNS:?}/$name.logs" "${RUNS:?}/$name.tok" "${RUNS:?}/$name.chk"
       ctr xingjche_6596_run "$CPUS" >> $W/node.log 2>&1 || stop 20 "container failed before $name"
       taskset -c "$OURS" nice -n 10 python3 -I $V/vendor/sockmon.py $RUNS/$name.sockmon.jsonl "$CPUS" "$SIBS" "$OURS" 2> /dev/null &
-      v=$!
+      MON=$!
       echo "$name $(date +%s)" > $C/current
-      log "start $name: $setting (try $try), MemAvailable $(mem) GB, load $(cut -d' ' -f1-3 /proc/loadavg)"
+      lim=$((STOPAT - 600 - $(date +%s)))
+      [ $lim -le 9000 ] || lim=9000
+      log "start $name: $setting (try $try), killed after $((lim / 60)) min at most, MemAvailable $(mem) GB," \
+        "load $(cut -d' ' -f1-3 /proc/loadavg)"
       taskset -c "$CPUS" numactl --membind="$NUMA" podman exec -w $T -e IN=$IN -e HARNESS_PYTHON=$HP xingjche_6596_run \
-        nice -n 0 timeout 150m bash spike/clock_flags/run.sh x $setting $RUNS/$name > $RUNS/$name.out 2>&1
+        nice -n 0 timeout -k 60 ${lim}s bash spike/clock_flags/run.sh x $setting $RUNS/$name > $RUNS/$name.out 2>&1
       rc=$?
-      kill $v 2> /dev/null
+      kill $MON 2> /dev/null
+      MON=
       rm -f $C/current
+      if [ $rc != 0 ]; then
+        gone xingjche_6596_run || stop 20 "container xingjche_6596_run stays after $name"
+        x=$(tail -2 $RUNS/$name.out | tr '\n' ' ')
+        { [ $rc = 124 ] || [ $rc = 137 ]; } && x="killed at the cap; $x"
+        aside $name fail
+        stop 20 "$name rc $rc, kept as $A: $x"
+      fi
       taskset -c "$OURS" podman exec -w $T xingjche_6596_run python3 spike/clock_flags/measure.py result $RUNS/$name \
         $RUNS/$name.sockmon.jsonl >> $W/node.log 2>&1
       gone xingjche_6596_run || stop 20 "container xingjche_6596_run stays after $name"
-      [ $rc = 0 ] || { small $name; stop 20 "$name rc $rc: $(tail -2 $RUNS/$name.out | tr '\n' ' ')"; }
-      python3 -I $V/judge.py check $RUNS/$name $setting >> $W/node.log 2>&1 || { small $name; stop 20 "$name: run-file keys"; }
-      x=$(python3 -I -c 'import json, sys
-sys.path.insert(0, sys.argv[2])
-from judge import VOID_CORES
-r = json.load(open(sys.argv[1]))
-a, b = r["window_load"]["outside_cores"], (r.get("socket") or {}).get("outside_mean")
-print(f"set {a:.2f} socket {b}" + (" VOID" if a > VOID_CORES or (b or 0) > VOID_CORES else ""))' $RUNS/$name/result.json $V)
+      python3 -I -c 'import json, sys
+p, host, head, commit = sys.argv[1:]
+r = json.load(open(p))
+r.update(host=host, spike_head=head, tree_commit=commit)
+json.dump(r, open(p, "w"), indent=1)' $RUNS/$name/result.json "$(hostname -s)" "${V##*/}" "$(cat $W/tree/commit)" 2>> $W/node.log ||
+        { aside $name fail; stop 20 "$name: no result.json, kept as $A"; }
+      python3 -I $V/judge.py check $RUNS/$name $setting >> $W/node.log 2>&1 ||
+        { aside $name fail; stop 20 "$name: run-file keys, kept as $A"; }
+      x=$(python3 -I $V/judge.py void $RUNS/$name 2>&1)
+      rc=$?
       log "end $name: window $(python3 -I -c 'import json, sys; print(round(json.load(open(sys.argv[1]))["window_s"], 1))' $RUNS/$name/result.json) s; outside load $x"
-      if [[ $x == *VOID ]]; then
-        for v in "" .logs .out .sockmon.jsonl; do mv $RUNS/$name$v $RUNS/$name.void$try$v 2> /dev/null; done
-        rm -rf $RUNS/$name.tok
-        log "void $name (try $try): kept as $name.void$try"
+      if [ $rc = 3 ]; then
+        aside $name void
+        log "void $name (try $try): kept as $A"
         continue
       fi
-      rm -rf $RUNS/$name.tok
+      [ $rc = 0 ] || { aside $name fail; stop 20 "$name: the void check failed, kept as $A"; }
+      rm -rf "${RUNS:?}/$name.tok"
       x=$dflt
-      [ $RUNS/$name = "$dflt" ] && x=${PREV_DEFAULT:-}
+      [ $RUNS/$name = "$dflt" ] && x=$PREV
       taskset -c "$CPUS" nice -n 10 bash -c "$(declare -f checks); V=$V; checks $RUNS/$name $x" ||
-        { small $name; stop 21 "$name causality: $(head -8 $RUNS/$name.causality.txt | tr '\n' ' ')"; }
+        { aside $name fail; stop 21 "$name causality, kept as $A: $(head -8 $RUNS/$A.causality.txt | tr '\n' ' ')"; }
       small $name
       log "checks $name: $(head -1 $RUNS/$name.causality.txt); step table against the default: $(python3 -I -c 'import json, sys
 print((json.load(open(sys.argv[1])).get("steptable_vs_default") or {}).get("pass"))' $RUNS/$name/checks.json)"
@@ -296,7 +350,13 @@ print((json.load(open(sys.argv[1])).get("steptable_vs_default") or {}).get("pass
 }
 
 case $MODE in
-setup) setup "$@" ;;
-round) round "$@" ;;
+setup)
+  CTRS="xingjche_6596_ptest xingjche_6596_setup xingjche_6596_keys xingjche_6596_smoke"
+  setup "$@"
+  ;;
+round)
+  CTRS=xingjche_6596_run
+  round "$@"
+  ;;
 *) echo "node.sh: setup or round" >&2; exit 2 ;;
 esac
