@@ -62,13 +62,15 @@ every row and all-reduces the output over the group
 
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
-only each other as their window; on none when the step samples nothing. A view
+only each other as their window and the compressed entries of its whole
+context; on none when the step samples nothing. A view
 does not say which rows finish, so one is counted, the least of every row's:
 a lower bound. Under data-parallel attention a rank replays so too
 (`bounded_replay.decoder_stages`), its MoE gathering those rows, the least a
-gather carries; one that finishes no prompt runs the decoder on a tail of
-padding only beside a peer that does, counted as none. A step with decode
-rows or a split replays nothing.
+gather carries. A dummy beside a peer that finishes one
+(`BatchView.group_tail`) runs them on a tail of padding, as many rows,
+which routes to no expert, but for those that skip padding
+(`Module.unpadded`). A step with decode rows or a split replays nothing.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
@@ -119,7 +121,8 @@ term. Modules outside the layers run once over the whole step.
 Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
 kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
 GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
-`roofline.mono_compress` and `roofline.mono_engram`, MiniMax-M3's `roofline.mono_layer`,
+`roofline.mono_compress` and `roofline.mono_engram`; its DSpark draft's passes the
+first three and `roofline.mono_head`; MiniMax-M3's `roofline.mono_layer`,
 `roofline.mono_pre` and `roofline.mono_post`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
@@ -237,7 +240,8 @@ def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None
 def _launch(kernel: str, run) -> Module:
     """`run`, the modules one `kernel` runs, as one module of its name."""
     fused = any(m.fused for m in run)  # its collective runs in it, as theirs
-    return Module("", kernel.split(".")[0], parts=tuple(run), fused=fused)
+    kind, draft = kernel.split(".")[0], run[0].draft
+    return Module("", kind, parts=tuple(run), fused=fused, draft=draft)
 
 
 def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
@@ -308,7 +312,8 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     if local == experts:
         gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
-    own = sum_tokens(view.requests)
+    padding = m.replay and view.dp_dummy and view.prefill
+    own = 0 if padding else sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
     dispatch = all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])
     return dispatch, work, all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])
@@ -385,6 +390,9 @@ class StepRooflineBackend(CostBackend):
             for m in classified
             if m.draft or m.passes
         )
+        blocks = [m for m in classified if m.draft]
+        self.blocks = [(m, dataclasses.replace(m, **plain)) for m in blocks]
+        self.blocks = self.blocks if any(m.mono for m in blocks) else []
         self.count = len(modules)
         self.name = machine.values.get("name", "")
         self.domain = machine.values.get("interconnect.intra_node.domain_devices")
@@ -455,20 +463,19 @@ class StepRooflineBackend(CostBackend):
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
-    def _kernels(self, view: BatchView, tokens: int) -> tuple[Counter, str]:
-        """The target's modules by shape; on a decode Mono serves, whose
-        requests all run as many tokens, those one of its kernels runs are one
+    def _kernels(self, held, shapes: Counter, step, peer=False) -> tuple[Counter, str]:
+        """`shapes`, the target's modules or the drafter's; on a `step` Mono serves
+        some of `held`, the same modules, on, those one of its kernels runs are one
         module of its name, priced on their summed work: a bandwidth curve's
         times hold a launch each, so dropping their floors alone would keep them.
         And what the price says where Mono's kernels do not import."""
-        step = _step(view, tokens)
-        if not self.mono or step is None:
-            return self.shapes, ""
-        key = step, view.group_prefills
+        if not held or step is None:
+            return shapes, ""
+        key = held is self.blocks, step, peer
         if key not in self.served:
             kernels, alone, said = {}, Counter(), ""
-            for placed, m in self.mono:
-                at = _kernel(placed, *key)
+            for placed, m in held:
+                at = _kernel(placed, step, peer)
                 if not at or placed.again:
                     alone[m] += 1
                     said = UNREAD if at == "" else said
@@ -481,8 +488,8 @@ class StepRooflineBackend(CostBackend):
                     # No launch quantizes it for the kernel.
                     m = dataclasses.replace(m, mono_fp8=placed.mono_fp8, quantized=())
                     kernels.setdefault(at, []).append(m)
-            for at, held in kernels.items():
-                alone[_launch(at, held)] += 1
+            for at, run in kernels.items():
+                alone[_launch(at, run)] += 1
             self.served[key] = alone, said
         return self.served[key]
 
@@ -505,7 +512,7 @@ class StepRooflineBackend(CostBackend):
         units: dict = {}
         notes = stated.setdefault("tbo", [])
         for m in self.layered:
-            shape = dataclasses.replace(m, name="", layer=-1)
+            shape = dataclasses.replace(m, name="", layer=-1, replay=0)
             segments = layers.setdefault(m.layer, [[0.0, 0.0] for _ in range(4)])
             for k, half in enumerate(views):
                 if (shape, k) not in units:
@@ -551,7 +558,8 @@ class StepRooflineBackend(CostBackend):
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        whole, said = self._kernels(batch_view, tokens)
+        step, peer = _step(batch_view, tokens), batch_view.group_prefills
+        whole, said = self._kernels(self.mono, self.shapes, step, peer)
         for m, count in (self.outside if split else whole).items():
             at = self._at(m, batch_view, tokens)
             self._add(m, count, at, sampled, refuse, target)
@@ -568,7 +576,11 @@ class StepRooflineBackend(CostBackend):
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
         held: dict[tuple, list] = {}  # by pass, what one kernel of a drafter runs
-        for m, count in ({} if idle else self.drafted).items():
+        step = None
+        if self.blocks and (decode or _finishing(batch_view)):
+            step = self._draft_bs(batch_view), max(m.draft for m, _ in self.blocks)
+        drafted, _ = self._kernels(self.blocks, self.drafted, step)
+        for m, count in ({} if idle else drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
                 for own, at, heads, alike in self._serial(m, batch_view, drafting):
@@ -638,27 +650,35 @@ class StepRooflineBackend(CostBackend):
             block = tuple(
                 RequestShape(width, r.context_tokens + width, True) for r in rows
             )
-            dp = m.dims[6] if m.kind == "moe" else 1
+            dp = max(p.dims[6] if p.kind == "moe" else 1 for p in m.parts or (m,))
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
-            # ATOM replays a draft at its own padded batch, the target's replay
-            # aside: an MLA one's merge takes one kernel where that batch fits.
-            bs = view.graph_rows or view.draft_group_bs or view.target_bs
-            bs = (self.padded and bs) or len(view.requests)
-            graph = len(rows) if bs * width <= m.mailbox else None
+            # An MLA draft's merge takes one kernel where its batch fits.
+            fits = self._draft_bs(view) * width <= m.mailbox
+            graph = len(rows) if fits else None
             return BatchView(block, graph_rows=graph), width * len(rows)
         if not m.replay or view.decode or view.micro_batch_tokens is not None:
             return view, tokens
-        # A data-parallel dummy forward finishes no prompt, though its view
-        # produces output.
-        rows = () if view.dp_dummy else _finishing(view)
+        if view.dp_dummy:
+            if m.unpadded or m.draft or not view.group_tail:
+                return None
+            # Its peer's tail holds one real row at least.
+            moe = view.moe_routed_rows is not None
+            gather = {"moe_routed_rows": m.replay, "moe_tokens": 1} if moe else {}
+            return BatchView(view.requests, dp_dummy=True, **gather), m.replay
+        rows = _finishing(view)
         if not rows:
             return None
         tail = min(rows[0].query_tokens, m.replay)
         # A data-parallel group's MoE gathers at least this rank's tail rows.
         gathered = tail if view.moe_routed_rows is not None else None
-        shape = (RequestShape(tail, tail, False),)
+        shape = (RequestShape(tail, rows[0].context_tokens, False),)
         return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
+
+    def _draft_bs(self, view: BatchView) -> int:
+        """The requests of a block drafter's pass, its own pad rows too."""
+        bs = view.graph_rows or view.draft_group_bs or view.target_bs
+        return (self.padded and bs) or len(view.requests)
 
     def _serial(self, m: Module, view: BatchView, drafting: bool):
         """A serial drafter's passes on this step, each as the module it runs

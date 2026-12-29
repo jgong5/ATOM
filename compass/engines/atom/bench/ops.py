@@ -1128,6 +1128,19 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _gpu() -> str:
+    """This run's first GPU by its HIP ordinal, which ROCm indexes alike."""
+    return os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]
+
+
+@functools.cache
+def _card() -> dict:
+    """This run's first GPU as it reads (`driverless.card`)."""
+    from compass.engines.atom.capture import driverless
+
+    return driverless.card(int(_gpu()))
+
+
 def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
     """The `op_graph` `trace ops` published for `config` at `shape` on `arch`,
     this GPU's when it is None, as JSON: of a step that produces output, or
@@ -1139,8 +1152,8 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
     here as in its trace (`capture.lookup_by_files`), loaded as a run loads it
     (`run.load_graph`): one whose row states another torch, ATOM source or
     model refuses, naming the axis. A miss where the store
-    holds the shape under another engine config or torch, or of a file that
-    reads otherwise, refuses naming what differs. A
+    holds the shape under another engine config or torch, or of a file, or with
+    no `arch` this GPU, that reads otherwise, refuses naming what differs. A
     two-batch-overlap micro-batch's `shape` reads its own graph, and a shape
     stating its real MoE rows the graph of all of them."""
     from compass.cost.artifacts import ArtifactRefusal, Rule
@@ -1158,9 +1171,10 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
         micro_batch=shape.micro_batch,
     )
     key = graph_key(at, str(shape), traced_source())
+    card = None if arch else _card
     if not store.directory_for(key).exists():
-        key = lookup_by_files(store, at, str(shape), traced_source()) or key
-    if not store.directory_for(key).exists() and (why := missed(store, key)):
+        key = lookup_by_files(store, at, str(shape), traced_source(), card) or key
+    if not store.directory_for(key).exists() and (why := missed(store, key, card)):
         part = " that produces no output" * (not output)
         part += " as a two-batch-overlap micro-batch" * shape.micro_batch
         part += " for its drafter" * bool(draft) + "'s draft-KV pass" * (draft == KV)
@@ -5582,8 +5596,8 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser()).parse_args(atom_args)
     argv = ["--model", config.model, "--tp", str(engine.tensor_parallel_size)]
     argv += ["--arch", arch or device_arch()]
-    if not arch:  # the card read by its HIP ordinal, which ROCm indexes alike
-        argv += ["--gpu", os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]]
+    if not arch:
+        argv += ["--gpu", _gpu()]
     # under a P/D producer's drafter `--width` traces a decode verifying none
     producer = kv_config_has_producer(json.loads(engine.kv_transfer_config or "{}"))
     verifies = 0 if producer and getattr(config, "speculative_config", None) else None

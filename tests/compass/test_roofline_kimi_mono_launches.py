@@ -26,6 +26,7 @@ from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, _work
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.pricing.roofline.step_roofline import _step as _split
 
 #: The online fp8 quantization the MLA folds need, over the experts' own format.
 SKIP = "lm_head model.embed_tokens *conv1d* *.experts* *routed_expert_* *vision* *mm_*"
@@ -119,6 +120,9 @@ def test_atoms_binders_place_each_module_in_its_kernel(
             kernel = next((name for most, name in m.mono if rows <= most), None)
             name = m.name.split("layers.")[1]
             placed[kernel].add(re.sub("(moe)\\..*", r"\1", name))
+    # The sigmoid runs where `g_proj` folds into K2, else in a launch of its own.
+    placed["mono_k2.2" if post else "mla_gate.2"].remove("2.self_attn.gate")
+    placed = {kernel: names for kernel, names in placed.items() if names}
     assert placed == {
         "mono_k1.1": _of(1, K1),
         "mono_k2.1": _of(1, K2) | _of(2, prep),
@@ -168,6 +172,12 @@ def _machine():
     return MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
 
 
+def _held(backend, step, tokens: int):
+    """The target's modules on `step`, by the kernel that runs them, and how often."""
+    split = _split(step, tokens)
+    return backend._kernels(backend.mono, backend.shapes, split)[0].items()
+
+
 def _step(*rows) -> BatchView:
     return BatchView(tuple(RequestShape(*r) for r in rows), produces_output=True)
 
@@ -180,11 +190,12 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     by_name = {t.name: t.seconds for t in cost.terms}
     ran, runs = collections.defaultdict(Work), []
     for m in walked:
-        if m.mono and m.mono[0][0]:  # a refused fold's width is 0
+        # A refused fold's width is 0.
+        if kernel := next((name for most, name in m.mono if most), None):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             moe = m.kind == "moe"
             work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
-            ran[m.mono[0][1]] += work or Work()
+            ran[kernel] += work or Work()
         runs.append(m)
 
     for kernel in ("mono_k1", "mono_k2"):
@@ -193,12 +204,30 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
         price = sum(_module(w, _machine()) for w in alone)
         assert by_name[f"roofline.{kernel}"] == pytest.approx(price)
     held = collections.Counter()
-    for m, count in backend._kernels(step, 1)[0].items():
+    for m, count in _held(backend, step, 1):
         for part in m.parts or [m]:
             held[part] += count
     assert held == StepRooflineBackend(_machine(), runs).shapes
     bare = StepRooflineBackend(_machine(), _bare(walked)).price(step)
     assert cost.seconds < bare.seconds
+
+
+@pytest.mark.parametrize(
+    "walk,step,out",
+    [
+        ("folded", _step((32, 32, False)), 1),
+        ("bf16", _step((32, 32, False)), 2),
+        ("folded", _step(*[(1, 1024, True)] * 65), 1),
+        ("folded", _step(*[(1, 1024, True)] * 17), 2),  # Mono's, past the fold
+        ("dcp8", _step((1, 1024, True)), 2),
+    ],
+)
+def test_the_mla_gate_is_a_launch_that_writes_what_o_proj_reads(walk, step, out):
+    gate = [m for m in _walk(walk) if m.name.endswith(".self_attn.gate")]
+    price = StepRooflineBackend(_machine(), gate).price(step).seconds
+    # The output of 12 heads of 128 and its gate read in bf16, `out` bytes written.
+    moved = sum(r.query_tokens for r in step.requests) * 1536 * (2 * 2 + out)
+    assert price == pytest.approx(_module(Work({}, moved), _machine()))
 
 
 @pytest.mark.parametrize(
@@ -216,7 +245,7 @@ def test_a_kernel_reads_a_projection_without_what_pads_its_own_launch(walk, rows
     # The first layer, whose MLP is dense, runs no kernel.
     backend, held = StepRooflineBackend(_machine(), _walk(walk)), collections.Counter()
     step = _step(*[(1, 1024, True)] * rows)
-    for m, count in backend._kernels(step, rows)[0].items():
+    for m, count in _held(backend, step, rows):
         for part in m.parts or [m]:
             if part.dims and part.dims[0] in (6400, 6288, 6284, 2176, 2112):
                 held[part.dims[0]] += count

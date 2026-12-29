@@ -324,7 +324,7 @@ run, beside each G it captures concretely as before.
 | | |
 |---|---|
 | **Input** | the decode widths and prefill (T, B) it is given, and the steps of the record directories it is given, from `record` or `trace steps --out`; the model config; the engine config |
-| **Output** | one `op_graph` artifact per shape, keyed by the structure's discrete key, the shape, the torch it was traced under and the digest of the files its trace ran and read and the device properties it declared (`04` D19, D41) |
+| **Output** | one `op_graph` artifact per shape, keyed by the structure's discrete key, the shape, the torch it was traced under and the digest of the files its trace ran and read and the properties of the device it declared or the card it read (`04` D19, D41) |
 | **Cost** | 7.6 s per shape on Qwen3.8-27B TP1, 2.2 s of it the traced forward ([#1489](https://github.com/jgong5/ATOM/issues/1489#issuecomment-6249950252)'s PoC); a decode shape traces two forwards, one per context its integer arguments are read at (`04` D20) |
 | **Needs a GPU** | **no** — but see the caveat below |
 
@@ -1130,7 +1130,7 @@ only, and an `op_graph` is keyed by its shape.
 | `probe_record` | `measure device`, one per node (`05` D26) | (device, software stack, PTL state, torch, host name) |
 | `platform_readings` | `fit device`, from probe records, or `--assume-from` another device's entry for a device never run (`05` D26) | (device, software stack, PTL state, torch) |
 | `shape_population` | Phase 0, `trace steps` | (model, workload, engine config, the pricing backend's digest) |
-| `op_graph` | Phase 1a, `trace ops`; a run's lazy trace | (**structure**, shape, source-root digest, torch): the structure's discrete key; a decode width or a prefill (T, B), with its gathered rows G when they are not `dp x T`, or `G=G` for a DP prefill's graph that holds G as a symbol (`04` D18); the torch it was traced under; and the digest of its files, each file under ATOM's and aiter's roots and Compass's two capture packages its process had run or read when it traced the graph, less FlyDSL's cache, with its own digest, and each property of a declared device (D43). A graph traced under another torch, a file or declared property of which reads otherwise, or that states no file of one of these roots, is a miss, which a run's lazy trace publishes its own beside ([ruling on #3124](https://github.com/jgong5/ATOM/pull/3124#issuecomment-6768936508), #3156) |
+| `op_graph` | Phase 1a, `trace ops`; a run's lazy trace | (**structure**, shape, source-root digest, torch): the structure's discrete key; a decode width or a prefill (T, B), with its gathered rows G when they are not `dp x T`, or `G=G` for a DP prefill's graph that holds G as a symbol (`04` D18); the torch it was traced under; and the digest of its files, each file under ATOM's and aiter's roots and Compass's two capture packages its process had run or read when it traced the graph, less FlyDSL's cache, with its own digest, and each property of a declared device, or of the card it read (D43). A graph traced under another torch, a file or declared property of which reads otherwise, or that states no file of one of these roots, is a miss, which a run's lazy trace publishes its own beside ([ruling on #3124](https://github.com/jgong5/ATOM/pull/3124#issuecomment-6768936508), #3156) |
 | `op_measurement` | Phase 1b, `measure ops` | (model, platform, source-root digest, the point's digest): of its shape, context and leaf signature, and of the parallel layout for a collective leaf alone |
 | `price_list` | Phase 1b, `fit ops` | **(model, parallel layout, platform, source-root digest)** — a tuple, never a path |
 | `memory_readings` | Phase 2, `measure memory`; published with every reading assumed for a device never measured; or carried by a law file, assumed (below) | (model, platform, parallel layout, engine config) |
@@ -1466,10 +1466,12 @@ Consequences worth noting:
   (#6631): what `driverless.properties` states off the arch's datasheet, the compute units
   among them, which ATOM sizes grids by. A lookup compares each with what a trace would
   declare here, so an edit to one misses the graph, and an edit to a value only pricing
-  reads, a bandwidth, does not. A graph traced on a card (`--gpu`) declares none: it states
-  what the card reported, and no edit to a datasheet misses it. Where both answer at one
-  shape, the graph that declared its device does, whichever was published first: a run
-  prices the device its datasheet states.
+  reads, a bandwidth, does not. A graph traced on a card (`--gpu`) declares none: its key
+  digests the properties and stepping the card reported, not its index, and no edit
+  to a datasheet misses it. `measure ops` on a card reads it only where that card reads the
+  same. A run is on no card, so it refuses where graphs of two that differ answer. Where a
+  graph that declared its device answers at the shape too, it does, whichever was published
+  first: a run prices the device its datasheet states.
 - ATOM's source invalidates a store entry's readings, which `measure memory` takes again; a
   law file's are re-keyed or taken again as D41's *A law file's readings* says.
 - The region-term artifact's row is retired with its kind, 2026-10-18 on
