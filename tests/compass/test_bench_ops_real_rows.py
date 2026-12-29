@@ -2,8 +2,9 @@
 """A padded decode's MoE priced at its real rows: `measure ops` routes a
 point's MoE rows past its real ones (``R=``) to no expert, as ATOM routes a
 pad row, `--plan` measures each rung's routed leaves at the real rows its
-steps' MoE ran, `fit ops` interpolates along them, and `OpGraphBackend` asks a
-step's own."""
+steps' MoE ran, and a DP prefill's block drafter's at every row of its group's
+pass, `fit ops` interpolates along them, and `OpGraphBackend` asks a step's
+own."""
 
 import hashlib
 import json
@@ -11,6 +12,7 @@ import pathlib
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 import torch
 from test_artifact_store import clean_checkout  # noqa: F401  autouse
@@ -18,10 +20,12 @@ from test_bench_ops import KEY, _graph, _leaf, _t
 from test_bench_ops_drafter import _Padding
 from test_bench_ops_moe import (
     MOE,
+    ROUTINGS,
     _drafted_point,
     _expert,
     _Experts,
     _off,
+    _pointed,
     _spec,
     _stub,
     _timed,
@@ -34,12 +38,18 @@ from atom.utils import forward_context as fctx
 from compass.cost.artifacts import ArtifactRefusal, Rule
 from compass.cost.resolver import CostSource
 from compass.engines.atom.bench import ops
-from compass.engines.atom.capture.forward import decode
+from compass.engines.atom.capture.forward import decode, prefill
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.op import ir
-from compass.pricing.op.exchange import routed_top_k
+from compass.pricing.op.exchange import routed_rows, routed_top_k
 from compass.pricing.op.fit import ops as fit_ops
-from compass.pricing.op.op_graph import KV, LISTED, OpGraphBackend, drafted_rows
+from compass.pricing.op.op_graph import (
+    KV,
+    LISTED,
+    OpGraphBackend,
+    _ran_at,
+    drafted_rows,
+)
 
 FUSED = "aiter.fused_moe_.default"
 #: The real rows of 13 spread over 8 ranks of 4 gathered rows each.
@@ -620,3 +630,160 @@ def test_a_plan_measures_a_block_drafter_s_routed_leaf_at_its_steps_real_request
     assert report["by part"] == {
         part: {"steps": 4, "covered": 4} for part in ("target", "draft", "draft_kv")
     }
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        # c128 at DP 4: a rank prefilling 3 rows beside a peer of 4, its
+        # drafter's pass at the group's batch of 4, 5 drafts a request
+        prefill(512, 3, None, 4)._replace(real=96),
+        # a rank of the group's batch itself, whose shape states no W
+        prefill(512, 4)._replace(real=96),
+    ],
+)
+def test_a_dp_prefill_s_block_drafter_routes_every_row_of_its_group_s_pass_at_the_table(
+    monkeypatch, tmp_path, shape
+):
+    # every request's rows, 4 a rank: the pass's 80 rows, each routed, drawn
+    # at the drafter's bin holding them
+    stub, reach = _off(monkeypatch, tmp_path)
+    stub.runner.capture_sizes_np = np.array([0], dtype=np.int32)
+    drafter = _expert(80, 3, drafted=True)
+
+    [record], [copies] = _drafted_point(stub, shape, drafter)
+
+    assert record["reach"] == reach.digest and record["real_rows"] == 80
+    assert record["routing"]["reach"]["bin"] == [5, 640]
+    for kwargs in copies:
+        assert (kwargs["topk_ids"] >= 0).all()
+    # the target's prefill leaf, and the drafter's at a point stating no real
+    # rows, draw uniformly
+    assert ops.at_reach(reach, shape, _expert(96, 6)) is None
+    assert ops.at_reach(reach, shape._replace(real=None), drafter) is None
+
+
+def _group_graph(store, config, shape, arch=None, output=True, draft=False):
+    """`_dspark_graph`, a prefill's drafter's MoE gathering its pass's 2 rows
+    for each of the W requests its group's batch holds, from each of 2 ranks."""
+    if shape.phase == "prefill" and draft is True:
+        rows = 2 * (shape.width or shape.seqs) * 2
+        ids = _t([rows, 1], "activation", dtype="torch.int32")
+        return _graph(_leaf(FUSED, ("topk_ids", ids)), layers=1)
+    return _dspark_graph(store, config, shape, arch, output, draft)
+
+
+def _live_bench(fn, config, todo, llc):
+    """`_dspark_bench`, a point drawn at the reach table timed at half: live
+    routing reaches fewer experts than uniform's."""
+    got = _dspark_bench(fn, config, todo, llc)
+    for point in got:
+        if "reach" in point and "refused" not in point:
+            point["cold_ns"] /= 2
+    return got
+
+
+def _prefills(path, own):
+    """A record directory of DP 2 under DSpark's two drafts, ladder 1, 2 and
+    4: a decode step at rung 1, a row a rank at contexts 1000 and 3000, then a
+    prefill step, rank r prefilling `own[r]` rows of 100 tokens."""
+    (path / "steps").mkdir(parents=True)
+    (path / "run.json").write_text("{}")
+    every, engine = 100 * sum(own), {"speculative": ["dspark", 2], "ladder": [1, 2, 4]}
+    for rank, n in enumerate(own):
+        first = {"step": 0, "is_dummy_run": False, "rung": 1}
+        first |= {"rows": [[3, 1000 + 2000 * rank, True]]}
+        first |= {"moe_rows": 6, "moe_tokens": 6}
+        second = {"step": 1, "is_dummy_run": False, "rung": None}
+        second |= {"rows": [[100, 100, False]] * n, "produces_output": True}
+        second |= {"moe_rows": every, "moe_tokens": every}
+        record = path / "steps" / f"dp{rank}.jsonl"
+        record.write_text("".join(json.dumps(s) + "\n" for s in (first, second)))
+        record.with_suffix(".engine.json").write_text(json.dumps(engine))
+    return str(path)
+
+
+@pytest.mark.parametrize("most", [None, 8, 6])
+def test_a_plan_measures_a_dp_prefill_s_block_drafter_at_its_group_s_rows(
+    bench, tmp_path, monkeypatch, most  # noqa: F811
+):
+    # DP 2 under two drafts: a rank prefilling one row beside a peer of two,
+    # both drafting at the group's batch of 2, their passes' MoE routing 8
+    # rows, each real. Measured at every request's rows, 12 as the target's,
+    # and, as every drafter's prefill leaf, at no point stating none; drawn at
+    # a reach table whose bin holds 2 to `most` rows of the drafter's, and
+    # refused where it holds fewer
+    if most:
+        decode_bin = {"rows": [2, most], "live": 1.0, "uniform": 2.0, "steps": 9}
+        routing = {"experts": 8, "top_k": 1, "decode": [decode_bin]}
+        reach = {"model": "sha256:0", "ep": 1, "drafts": 2, "measured": {}}
+        reach["routings"] = [routing]
+        (tmp_path / "reach.json").write_text(text := json.dumps(reach))
+        monkeypatch.setenv(ops.REACH, str(tmp_path / "reach.json"))
+    monkeypatch.setattr(ops, "graph", _group_graph)
+    monkeypatch.setattr(ops, "_child", _live_bench)
+    store, root, key, run = bench
+    population = _prefills(tmp_path / "plan", (1, 2))
+    args = SimpleNamespace(plan=[population], store=root, llc_mib=256)
+    (out := tmp_path / "out").mkdir()
+
+    ops.plan(store, key, DSPARK, run, args, "compass measure ops --plan", out)
+
+    lists = [*sorted(out.glob("round*/ops.jsonl")), out / "plan.jsonl"]
+    listed = [json.loads(x) for f in lists for x in f.read_text().splitlines()]
+    drafted = [
+        r
+        for r in listed
+        if r["op"] == FUSED
+        and r["shape"].startswith("prefill")
+        and routed_top_k(json.loads(r["leaf"])) == 1
+    ]
+    grouped = [r for r in drafted if routed_rows(json.loads(r["leaf"])) == 8]
+    shapes = {"prefill T=100 B=1 W=2 G=300 R=12", "prefill T=200 B=2 G=300 R=12"}
+    assert {r["shape"] for r in grouped} == shapes
+    assert {str(ops._shape(s)) for s in shapes} == shapes
+    assert all(" R=" in r["shape"] for r in drafted)
+    digest = most and "sha256:" + hashlib.sha256(text.encode()).hexdigest()
+    assert {r.get("reach") for r in drafted} == {digest}
+    assert all(("refused" in r) == (most == 6) for r in grouped)
+    records = [json.loads(x) for x in (out / "plan.jsonl").read_text().splitlines()]
+    params = fit_ops.fit([r for r in records if "refused" not in r])
+    fit_ops.held_out(params)
+    listed = fit_ops.PriceList(params)
+    region = _group_graph(None, None, prefill(100, 1, 300, 2), draft=True)["region"]
+    [(op, _)] = ops.leaves(region).values()
+    # the run asks the first rank's drafter at its group's batch
+    backend = OpGraphBackend(
+        SPEC, None, kv="bf16", dp=2, drafts=2, block=True, price_list=listed
+    )
+    view = BatchView(
+        (RequestShape(100, 100, False),),
+        moe_routed_rows=300,
+        moe_tokens=300,
+        dp_rank=0,
+        produces_output=True,
+        draft_group_bs=2,
+    )
+    got = listed.price((op, _ran_at(op, backend._bound(view, draft=True)), None))
+    if most == 6:
+        assert "no point of its signature was measured" in got.reason
+    else:
+        assert got.seconds == pytest.approx(8e-6 / (2 if most else 1))
+    # coverage reads the drafter's leaf there as a run does, each rank's step
+    report = ops.coverage(store, root, DSPARK, [population], records, "gfx942")
+    assert report["by part"]["draft"] == {"steps": 4, "covered": 2 + 2 * (most != 6)}
+
+
+def test_a_dp_prefill_s_block_drafter_past_its_routing_s_bins_refuses_naming_them(
+    monkeypatch, tmp_path
+):
+    # the drafter's routing binned to 60 rows: its group's pass of 80 refuses
+    drafter = ROUTINGS["routings"][1]
+    binned = drafter | {"decode": [drafter["decode"][0] | {"rows": [5, 60]}]}
+    table = ROUTINGS | {"routings": [ROUTINGS["routings"][0], binned]}
+    stub, _ = _off(monkeypatch, tmp_path, table)
+    shape = prefill(512, 4)._replace(real=96)
+
+    record, _ = _pointed(stub, shape, _expert(80, 3, drafted=True))
+
+    assert "no bin of the reach table holds 80 rows" in record["refused"]

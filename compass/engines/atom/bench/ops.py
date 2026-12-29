@@ -261,8 +261,10 @@ shape of more than one row on ragged rows too (`_means`): the first at the
 context, the rest sharing a mean, each `GRID`th of it from the least the rows
 hold; and each prefill family (`_family`), under a speculative drafter each
 leaf of its own prefill shape past a step's that the step's graphs do not
-hold too, at its rows padded to its W, and under DP each leaf of a prefill's
-drafter's graphs at each G a run asks it at, its later passes' among them
+hold too, at its rows padded to its W, a DP prefill's block drafter's expert
+leaf at every request's rows of its group's pass (``R=``), and under DP each
+leaf of a prefill's drafter's graphs at each G a run asks it at, its later
+passes' among them
 (`_drafter_at`), and at its shape only where its target runs it too or a run
 asks it there, over a ladder of their token counts, chunk remainders among them,
 a leaf at a shape stating the rows a DP group gathers apart where it holds
@@ -2004,7 +2006,8 @@ class Stub:
             row = (drafts if shape.verifies is None else shape.verifies) + 1
             moe = shape.gathered or dp * shape.tokens * row
             self.real = shape.real, dp, moe
-            self.requests = -(-shape.real // row), dp * shape.seqs
+            # a DP prefill's block drafter's pass runs its group's batch, its W
+            self.requests = -(-shape.real // row), dp * (shape.width or shape.seqs)
             if dp == 1:  # one rank's batch holds its real rows, padded to the
                 # rung: as few rows as hold them, a request's each
                 batch = shape._replace(tokens=-(-shape.real // row))
@@ -4504,15 +4507,18 @@ def at_reach(reach, shape, op) -> str | None:
     expert ids at it at `shape`: a decode point of an expert leaf (`_expert`)
     at a routing the table states, told by the leaf's top-k (`routed_top_k`),
     at a rung that routing draws at (`Reach.draws`); a drafter's leaf only at
-    a point stating its real rows. Else None."""
-    if reach is None or shape.phase != "decode":
+    a point stating its real rows, a prefill point too, which `plan` places
+    for a DP prefill's block drafter alone, at the rung its group's pass runs,
+    its W. Else None."""
+    if reach is None or not _expert(op):
         return None
     if op.get("drafted") and shape.real is None:
         return None
-    if not _expert(op):
+    if shape.phase != "decode" and not op.get("drafted"):
         return None
     routing = reach.routing_of(routed_top_k(op))
-    return reach.digest if routing and reach.draws(routing, shape.seqs) else None
+    rung = shape.seqs if shape.phase == "decode" else shape.width or shape.seqs
+    return reach.digest if routing and reach.draws(routing, rung) else None
 
 
 def _reach_table() -> Reach | None:
@@ -4623,8 +4629,9 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
     each round write every point held, a measured one with its store token, to
     plan.jsonl in `out`; an expert leaf's decode points drawn at the reach
     table `REACH` names, where it names one (`at_reach`); a block drafter's
-    expert leaf, at a rung its steps ran, at real rows alone; each on a runner
-    whose KV pool is as large as the records' (`POOL`)."""
+    expert leaf, at a rung its steps ran, at real rows alone, and at a DP
+    prefill at its group's rows, every one real; each on a runner whose KV
+    pool is as large as the records' (`POOL`)."""
     from compass.cost.artifacts import ArtifactRefusal
     from compass.engines.atom.capture.forward import decode
     from compass.engines.atom.runner.overrides import schedulable_ladder
@@ -4775,6 +4782,19 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                     full = s._replace(real=dp * s.tokens * tokens)
                     drafter[full][sig] = graphs[s].pop(sig)
     graphs |= drafter
+    # a DP prefill's block drafter's expert leaf, its ids its group's rows,
+    # `drafts` a request at the batch W its group's pass runs: measured with
+    # every one routed, as every request's rows, at no point stating none
+    grouped = defaultdict(dict)  # ordered as found, not by a per-process hash
+    for s in sorted(prefills, key=str) if spec and spec.use_dspark() else ():
+        for sig, (op, _) in list(graphs[s].items()):
+            if op.get("drafted") and _expert(op):
+                dp, width = config.parallel_config.data_parallel_size, s.width or s.seqs
+                if dp > 1 and routed_rows(op) == dp * width * drafts:
+                    every = s._replace(real=dp * width * row)
+                    grouped[every][sig] = graphs[s].pop(sig)
+    graphs |= grouped
+    prefills |= grouped.keys()
     decodes = [
         *rungs,
         *sorted({s for s in [*own, *moved, *gathered] if s.phase == "decode"}, key=str),
@@ -5223,7 +5243,8 @@ def _shape(text: str):
 
     n = shape_counts(text)
     if text.startswith("prefill"):
-        return prefill(n["T"], n["B"], None, n.get("W"))._replace(gathered=n.get("G"))
+        shape = prefill(n["T"], n["B"], None, n.get("W"))
+        return shape._replace(gathered=n.get("G"), real=n.get("R"))
     shape = decode(n["B"], n.get("G"), n.get("T"))
     return shape._replace(width=n.get("W"), real=n.get("R"), verifies=n.get("V"))
 
