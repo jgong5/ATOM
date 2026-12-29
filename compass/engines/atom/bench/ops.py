@@ -5115,11 +5115,11 @@ def _drafter_at(shape, op: dict, line: dict, config) -> list:
 
 def _rows(line, rung: int) -> tuple[int, int]:
     """A step's lowest and highest row context: the mean of the `rung`'s rows, padding
-    included, below which no `slot(k)` per row falls; and the max."""
+    included, a token at least, below which no `slot(k)` per row falls; and the max."""
     from compass.pricing.step.step_linear import graph_contexts
 
     contexts = graph_contexts([row[1] for row in line["rows"]], rung)
-    return sum(contexts) // rung, max(contexts)
+    return max(1, sum(contexts) // rung), max(contexts)
 
 
 def _real(line) -> int | None:
