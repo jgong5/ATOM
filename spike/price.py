@@ -4,8 +4,8 @@
 
 Builds each model of `MODELS` on the meta device with SGLang's own loader and
 Compass's own runner, which refuses a model that holds a layer it does not match,
-then prices one step with the walk's modules and again with the launches read by
-hand added. Needs the SGLang image and Compass's plugins registered; no GPU.
+then prices a prefill and six decodes with the walk's modules, and again with the
+launches read by hand added. Needs the SGLang image and Compass's plugins registered; no GPU.
 """
 
 import json
@@ -76,6 +76,58 @@ MODELS = {
         "tie_word_embeddings": True,
         "vocab_size": 102400,
     },
+    # Its text layers. Compass's runner refuses the vision tower.
+    "mistralai/Ministral-3-8B-Instruct-2512-BF16, text": {
+        "architectures": ["Ministral3ForCausalLM"],
+        "model_type": "ministral3",
+        "dtype": "bfloat16",
+        "head_dim": 128,
+        "hidden_size": 4096,
+        "intermediate_size": 14336,
+        "max_position_embeddings": 262144,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 34,
+        "num_key_value_heads": 8,
+        "rms_norm_eps": 1e-05,
+        "rope_parameters": {
+            "beta_fast": 32.0,
+            "beta_slow": 1.0,
+            "factor": 16.0,
+            "mscale": 1.0,
+            "mscale_all_dim": 1.0,
+            "original_max_position_embeddings": 16384,
+            "llama_4_scaling_beta": 0.1,
+            "rope_theta": 1000000.0,
+            "rope_type": "yarn",
+            "type": "yarn",
+        },
+        "sliding_window": None,
+        "vocab_size": 131072,
+    },
+    # With the YaRN its model card gives for contexts over 32768 tokens.
+    "Qwen/Qwen3-8B, YaRN": {
+        "architectures": ["Qwen3ForCausalLM"],
+        "model_type": "qwen3",
+        "attention_bias": False,
+        "dtype": "bfloat16",
+        "head_dim": 128,
+        "hidden_size": 4096,
+        "intermediate_size": 12288,
+        "max_position_embeddings": 131072,
+        "num_attention_heads": 32,
+        "num_hidden_layers": 36,
+        "num_key_value_heads": 8,
+        "rms_norm_eps": 1e-06,
+        "rope_theta": 1000000.0,
+        "rope_scaling": {
+            "rope_type": "yarn",
+            "factor": 4.0,
+            "original_max_position_embeddings": 32768,
+        },
+        "sliding_window": None,
+        "tie_word_embeddings": False,
+        "vocab_size": 151936,
+    },
     "openbmb/MiniCPM4-8B": {
         "architectures": ["MiniCPMForCausalLM"],
         "model_type": "minicpm",
@@ -107,6 +159,10 @@ MODELS = {
     },
 }
 
+DEVSTRAL, _, MINISTRAL, *_ = MODELS.values()
+fp8 = {"quantization_config": DEVSTRAL["quantization_config"]}
+MODELS["mistralai/Ministral-3-8B-Instruct-2512, text"] = MINISTRAL | fp8
+
 MINICPM = """from transformers import PreTrainedConfig
 
 class MiniCPMConfig(PreTrainedConfig):
@@ -117,9 +173,9 @@ class MiniCPMConfig(PreTrainedConfig):
 def missed(name, q, k) -> list[tuple[int, ...]]:
     """The bf16 elements a token that each launch the walk leaves out of one layer
     reads and writes, `q` and `k` wide; () for a launch over one value a token."""
-    if "Devstral" in name:  # div, floor, 1 +, log, beta *, 1 +, to; then q * scale
+    if "stral" in name:  # div, floor, 1 +, log, beta *, 1 +, to; then q * scale
         return [()] * 7 + [(q, q)]
-    if "EXAONE" in name:  # `_reshape_for_qk_norm` of each
+    if "EXAONE" in name or "Qwen3" in name:  # `_reshape_for_qk_norm` of each
         return [(q, q), (k, k)]
     return [(q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k)]  # to fp32 and back
 
@@ -159,10 +215,10 @@ def price(name, directory):
         for i, dims in enumerate(a_layer)
     ]
     after = runner._backend(runner.modules + added)
-    for step, view in {
-        "prefill of 8192": BatchView((RequestShape(8192, 8192, False),)),
-        "decode of 32 at 8192": BatchView((RequestShape(1, 8192, True),) * 32),
-    }.items():
+    steps = {"prefill of 8192": BatchView((RequestShape(8192, 8192, False),))}
+    for n, at in (1, 512), (1, 8192), (8, 8192), (32, 512), (32, 8192), (128, 2048):
+        steps[f"decode of {n} at {at}"] = BatchView((RequestShape(1, at, True),) * n)
+    for step, view in steps.items():
         a, b = (x.price(view).seconds * 1e3 for x in (runner.backend, after))
         cost = f"{a:.3f} -> {b:.3f} ms, {100 * (b / a - 1):+.2f}%"
         print(f"RESULT {name}: {len(a_layer)} a layer, {step}: {cost}", flush=True)
