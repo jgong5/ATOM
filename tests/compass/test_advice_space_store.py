@@ -110,19 +110,22 @@ def test_a_pipeline_of_3_stages_takes_its_rule_s_layer_split_and_its_world_s_ent
     tmp_path,
 ):
     stores = entries(tmp_path, (3, 4))
-    split = {"VLLM_PP_LAYER_PARTITION": "20,21,19"}
-    rule = {"when": {"side": "prefill", "pp": 3}, "env": split}
+    # The case's own rule splits 4 stages.
+    three, four = (
+        {"VLLM_PP_LAYER_PARTITION": split} for split in ("20,21,19", "16,16,16,12")
+    )
+    rule = {"when": {"side": "prefill", "pp": 3}, "env": three}
 
     held = paired(case(tmp_path, stores, rule), ("TP1.PP3", "DEP2.PP3", "TP1.PP4"))
 
     for prefill, world, given in (
-        ("TP1.PP3", "3", split),
-        ("DEP2.PP3", "3", split),
-        ("TP1.PP4", "4", {}),
+        ("TP1.PP3", "3", three),
+        ("DEP2.PP3", "3", three),
+        ("TP1.PP4", "4", four),
     ):
         assert held[prefill]["mooncake_store"] == stores[world], prefill
         env = held[prefill]["instances"]["prefill"]["env"]
-        assert {k: v for k, v in env.items() if k in split} == given, prefill
+        assert {k: v for k, v in env.items() if k in three} == given, prefill
 
 
 def test_a_layout_key_its_entry_s_world_is_not_is_refused_by_name(tmp_path):

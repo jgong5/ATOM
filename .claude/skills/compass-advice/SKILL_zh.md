@@ -97,7 +97,7 @@
 所以别的负载只能搜指定配置；场景 2 和 3 里，布局的宽度和每个 cell 仿真的点数，按
 [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) 的 *The layouts* 和 *The ceiling* 所写，
 没有显存读数的布局，或用 step linear law 时没有 law 的布局，在用户同意测量之前不仿真。PP 从 1 到 8 的每个宽度都会列出，
-但多数模型只有其中几个宽度的读数：要说明哪些宽度缺读数。
+但多数模型只有其中几个宽度的读数：要说明哪些宽度缺读数。decode 侧只能是一段：超过一段 ATOM 会拒绝。
 
 ## 第 0 步：先读
 

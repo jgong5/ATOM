@@ -3415,8 +3415,8 @@ fixes how Compass builds them.
 - **A rerun changing only the SLO** re-plans each cell's later rounds from the outcomes
   OUT holds, as D139's does, the layouts, pairs and starts kept.
 - **Where the code goes** (topic 20 D138). `compass/tools/advice/layouts.py` holds the
-  dimensions and their words, the widths (`WIDTHS`), the enumeration, the rules, the
-  names and the placement on nodes, and reads nothing of ATOM;
+  dimensions and their words, the widths (`WIDTHS`, and `PP_WIDTHS` for PP), the
+  enumeration, the rules, the names and the placement on nodes, and reads nothing of ATOM;
   `compass/tools/advice/space.py` the budget space, its refusals and the pairs as `pd`
   candidates; `compass/engines/atom/advice/check.py` phase one, which reads ATOM's
   resolved configs, and `layouts.json`;
@@ -3499,7 +3499,8 @@ nodes); `compass/tools/advice/space.py`; `compass/tools/report/curves.py::gpus`;
   narrowed it. PP is wide again: ATOM splits any layer count over any number of stages, and
   the best prefill of a real search had 3, which no list of 1, 2, 4 and 8 could propose
   ([#6384](https://github.com/jgong5/ATOM/issues/6384)). A width without readings is listed
-  as lacking them and starts nothing.
+  as lacking them and starts nothing. A decode side of more than one stage is listed too, as
+  before, and reads `refused`: ATOM runs none, and that judgement stays ATOM's.
 - Each layout with the recipe's speculative settings and without them, as D140 first had
   it: two layouts to judge and measure for each one the recipe runs; the same Ruling keeps
   the recipe's.

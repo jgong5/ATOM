@@ -131,7 +131,8 @@ layouts* and *The ceiling* in
 [A budget search](../../../scripts/compass/ADVICE.md#a-budget-search-budget) state them; and a
 layout without memory readings, or under step linear laws without a law, is not simulated until
 the user agrees to measure it. Every PP width from 1 to 8 is listed, and most models have readings
-at few of them: name the widths that lack theirs.
+at few of them: name the widths that lack theirs. A decode side runs one stage only: ATOM refuses
+more.
 
 ## Step 0. Read
 

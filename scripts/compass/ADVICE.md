@@ -700,7 +700,8 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
   layers, unless a rule sets another, such as `{"when": {"side": "prefill",
   "pp": 3}, "env": {"VLLM_PP_LAYER_PARTITION": "20,21,19"}}` for 60 layers.
   Set one where the bottleneck report shows one stage much busier than the
-  others. A layout is named
+  others. ATOM runs a decode side of one stage only, so a longer one reads
+  `refused`. A layout is named
   `TP<t>`, `DP<t>`, `TEP<t>` or `DEP<t>`, then `.PP<p>`, `.PCP<k>`, `.DCP<d>`
   and `.ICP`; a pair `<prefill>-<decode>`, then `-mtp` where the recipe
   states speculative words.

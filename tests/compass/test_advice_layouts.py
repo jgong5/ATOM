@@ -139,8 +139,9 @@ def test_placement_backtracks_where_widest_first_on_the_first_free_node_fails():
 
 
 def test_a_placement_that_fits_by_count_alone_is_refused_without_retrying_dead_ends():
-    # 63 of 64 GPUs: five nodes of a D5 and a P2, three of four P2, two P2
-    # over. Each dead end tried again would take minutes.
+    # 64 of 64 GPUs, but a D5 and a P2 leave a GPU of their node over. Each dead
+    # end tried again would take minutes.
+    assert layouts.place(2, 27, 5, 2, 8, 8, 64) is None
     assert layouts.place(2, 19, 5, 5, 8, 8, 64) is None
     assert layouts.place(2, 17, 5, 5, 8, 8, 64) == [["D", "P"]] * 5 + [["P"] * 4] * 3
 
