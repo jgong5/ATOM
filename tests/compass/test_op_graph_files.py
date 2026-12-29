@@ -295,7 +295,7 @@ def test_a_graph_of_the_declared_device_answers_before_a_cards(
     assert capture.lookup(store, at, "decode B=2", traced_source()) == held
 
 
-def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_the_two(
+def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_them(
     monkeypatch, tmp_path, config, root, listing  # noqa: F811
 ):
     """The last two of the three cards differ in their stepping alone."""
