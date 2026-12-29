@@ -81,8 +81,10 @@ def test_every_module_is_classified_and_the_kda_layer_is_priced_as_atom_runs_it(
         (".o_norm", "gated_norm", (1536,), "bf16", 1),
         (".o_proj", "gemm", (7168, 1536), "bf16", 8),
     }
-    # SiTU before the dense MLP's padded 4224 and the shared experts' 768.
-    assert sorted(m.dims for m in walked if m.kind == "act") == [(768,), (4224,)]
+    # SiTU before the dense MLP's padded 4224 and the shared experts' 768, and the
+    # MLA layer's output gate.
+    acts = sorted(m.dims for m in walked if m.kind == "act")
+    assert acts == [(768,), (1536,), (4224,)]
     tower = ("vision_tower", "mm_projector")
     assert not [m for m in walked if m.name.startswith(tower)]
 

@@ -96,10 +96,15 @@ Inductor gets the attention and the cache write in one graph, the pad is written
 `cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
-Muse Glimmer's costs its output gate's product, and where eager its sigmoid and the
-scaling of Q, each at least a launch floor.
+Muse Glimmer's costs its output gate's product, and where eager its sigmoid, the
+scaling of Q and a copy each of Q and K, each at least a launch floor.
+InternLM2's costs a copy of V, written twice where MiniCPM3's pad is, and where eager a
+copy each of Q and K. Mistral's with a `llama_4_scaling` whose `beta` is not 0 costs 8
+launch floors at least where eager. In `mode` 1 or 2 Inductor leaves kernels of these
+copies of Q and K and of both scalings too, which the price leaves out.
 The additions and scalings a decoder layer runs over its hidden states outside its
 modules, as Muse Glimmer's two and Granite's four, are launches where eager.
+Any other launch a model's own `forward` adds is not priced unless `walk.py` lists its class.
 
 The step roofline charges a kernel its launch and its bytes once, not the loads and
 stores it splits the bytes into. These kernels take longer than their charge:

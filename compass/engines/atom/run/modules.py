@@ -91,6 +91,8 @@ module's own per-rank parameter shapes and attributes:
   Its in-projection is one GEMM, its beta and forget-gate projections folded
   into it after load; its q, k and v convolutions run as the one. Its
   `KimiRMSNormGated` normalizes each head of a token by its gate.
+- Kimi-K3's `KimiFullAttention`, priced and then gone into: the sigmoid gate on
+  its attention's output (`act`), one launch, which quantizes for an fp8 `o_proj`.
 - Kimi-K3's `MergedBF16Linears`, a latent MoE block's `front_proj`: nothing.
   It runs the shared experts' gate-up projection, the router gate and the
   routed down-projection as one BF16 GEMM over their weights stacked by rows
@@ -100,8 +102,8 @@ module's own per-rank parameter shapes and attributes:
 - Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
   the model's) own, priced there; they run in it alone. A draft that reads a
   layer's mixture (`KimiK3DSparkGQA`) has the next layer's run once more.
-- a plain `torch.nn.Linear` with fp32 weights (GLM-5-Next's router gate): a
-  GEMM of its weight, its input and output in fp32.
+- a plain `torch.nn.Linear` or a `ReplicatedLinear` with fp32 weights (a router
+  gate): a GEMM of its weight, its input and output in fp32.
 - a torch or transformers activation module, the vision towers and the
   projectors that run on their output alone, a NoPE model's identity rotary,
   and V4's rotary tables: nothing. ATOM's text
@@ -273,7 +275,8 @@ Above TP 1, where ATOM shards a large forward's tokens over the ranks
 (#4557). Qwen3.8 Mono runs a served verify step's decoder layers as one
 program a layer (`atom/models/qwen38/mono/`), the drafter's too, and so the
 roofline prices them (`mono_plan.mono_layers`). DeepSeek-V4.1 Mono runs a served
-decode's in the kernels `mono_plan.v41_kernels` names.
+decode's in the kernels `mono_plan.v41_kernels` names, and MiniMax-M3
+Mono in those `mono_plan.m3_kernels` names.
 
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
@@ -644,7 +647,11 @@ KERNELS = {
     "gate_up_proj": (("mhc", ""),),
     "w2": (("act", ""),),
     "down_proj": (("act", ".act_fn"), ("act", "")),
-    "o_proj": (("mla_attention", ".mla_attn"), ("block_sparse_attention", ".attn")),
+    "o_proj": (
+        ("act", ".gate"),
+        ("mla_attention", ".mla_attn"),
+        ("block_sparse_attention", ".attn"),
+    ),
 }
 
 
@@ -682,7 +689,10 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
                 write = (p.write[0], p.write[1] - p.write[0])
                 p = dataclasses.replace(p, write=write, launches=(0, 1, 1))
             most = ring if p.draft == CONTEXT else 0
-            found.append(dataclasses.replace(p, replay=rows, most=most))
+            # V4.1 enters no attention on a step of no request (`v41_attention`).
+            skips = bool(rows) and ".attn." in f"{p.name}."
+            p = dataclasses.replace(p, replay=rows, most=most, unpadded=skips)
+            found.append(p)
         if then is DESCEND:
             children = list(module.named_children())
             mtp = getattr(drafted, "model", None)
@@ -1220,7 +1230,8 @@ def _draft(module, name, width: int):
         if joined:
             # The caches are one pool's, so one launch writes every layer's.
             n, rope = len(module.layers), rest[-1]
-            dims, write = (n * attn.rotary_emb.rotary_dim,), (n * rope.write[0],) * 2
+            dims = (n * (rope.dims[0] - _widths([attn.q_norm])),)  # its K norms too
+            write = (n * rope.write[0],) * 2
             proj = dataclasses.replace(proj, dims=tuple(joined[0].shape))
             rest = [dataclasses.replace(rope, dims=dims, write=write)]
         elif _is(attn, M3_DRAFT):  # its rope norms K too, and here has no query
@@ -1363,8 +1374,8 @@ def _replay_launches(tree) -> list[Module]:
     the last row, those of the last layer's Q in fp8 and of its residual, then of its
     position and its index pointers, a few words each; the window's and the last
     row's own index pointers and the latter's lists, a few KiB; and the last row
-    written into the output. A data-parallel dummy beside a rank that finishes one
-    replays a tail of padding, which is left out of this lower bound."""
+    written into the output. The tail of padding a data-parallel dummy replays gathers
+    its rows, residual and position, and runs none of the others."""
     config, (start, _, window) = tree.config, _replay(tree)
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     fp8 = width // 2 + width // 64 if _on(tree.layers[start], "hc_fuse_quant") else 0
@@ -1381,7 +1392,13 @@ def _replay_launches(tree) -> list[Module]:
     }
     kind = "replay_launch"
     return [Module("replay.zeros", kind, (0, width))] + [
-        Module(f"replay.{name}", kind, (n, n), replay=rows)
+        Module(
+            f"replay.{name}",
+            kind,
+            (n, n),
+            replay=rows,
+            unpadded=name not in ("tail", "residual", "positions"),
+        )
         for name, (n, rows) in gathers.items()
     ]
 
@@ -1562,6 +1579,9 @@ def _classify(module, name, parent):
         return NOTHING
     if _is(module, KDA):
         return (*_kda(module, name), DESCEND)
+    if _is(module, K3_MLA):
+        width = module.num_local_heads * module.v_head_dim
+        return Module(f"{name}.gate", "act", (width,)), DESCEND
     if _is(module, GLM_LAYER):
         width = module.input_layernorm.weight.shape[0]
         mix = Module(name, "mhc", (module.hc.hc_mult, width))
@@ -1644,10 +1664,12 @@ def _classify(module, name, parent):
         if not _first_stage():
             return NOTHING
         return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
-    if (
-        _is(module, "torch.nn.modules.linear.Linear", MUSE_ROUTER)
-        and weight.dtype == torch.float32
-    ):
+    gates = (
+        "torch.nn.modules.linear.Linear",
+        MUSE_ROUTER,
+        OPS + "linear.ReplicatedLinear",
+    )
+    if _is(module, *gates) and weight.dtype == torch.float32:
         # Its input cast to fp32, its output fp32 (GLM-5-Next's router gate,
         # Muse Spark's router).
         dims = (weight.shape[0], weight.shape[1])
@@ -2124,13 +2146,13 @@ def _csa2(module, name):
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
-    if spec.index_group_size == 1 or spec.layer_id == spec.index_group_start:
+    if spec.layer_id == spec.index_group_start:
         # int32 entries, but int64 where a bf16 Q attends an fp4 pool.
-        size = 4 * spec.index_group_size if window == "bf16" else 4
-        size *= 1 + (pool == "fp4" and act == "bf16")
+        step = 8 if pool == "fp4" and act == "bf16" else 4
+        size = step * (spec.index_group_size if window == "bf16" else 1)
         # The step's pointers are a launch of their own, before the first lists.
         n = 1 + (spec.layer_id == 0)
-        lists = (*dims[3:], dims[2], size)
+        lists = (*dims[3:], dims[2], size, step)
         found.append(Module(f"{name}.index_lists", "launch", lists, kernels=n))
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:

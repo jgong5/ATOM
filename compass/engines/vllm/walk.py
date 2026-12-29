@@ -41,6 +41,8 @@ TYPES = engines.LayerTypes(
     fuses=True,
 )
 MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
+INTERNLM2 = "vllm.model_executor.models.internlm2.InternLM2Attention"
+MISTRAL = "vllm.model_executor.models.mistral.MistralAttention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
@@ -73,7 +75,8 @@ def _beside(tree, m, whole):
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
     owner = m.name.rpartition(".")[0]
-    qk = m.dims[0] * m.dims[2]
+    qk, kv = (heads * m.dims[2] for heads in m.dims[:2])
+    copied = []
     if engines._is(layer := tree.get_submodule(owner), MINICPM3):
         v, rope = (m.dims[0] * d for d in (layer.v_head_dim, layer.qk_rope_head_dim))
         # One graph writes the pad of V for the cache and again for the attention.
@@ -86,9 +89,29 @@ def _beside(tree, m, whole):
         yield Module(
             f"{owner}.copies", "launch", copies, layer=m.layer, kernels=5, eager=True
         )
-    if engines._is(tree.get_submodule(owner), GLIMMER):
+    if engines._is(layer, INTERNLM2):
+        # Its QKV interleaves the heads, so its reshapes copy Q, K and V, each of every
+        # rank. Inductor keeps V's alone, which an op it cannot fuse into reads. One graph
+        # copies this rank's V, for the cache and again for the attention.
+        v = kv if whole else kv * layer.tp_size
+        yield Module(f"{owner}.v_copy", "launch", (v, v * (1 + whole)), layer=m.layer)
+        copied = [("q", qk * layer.tp_size), ("k", kv * layer.tp_size)]
+    if engines._is(layer, GLIMMER):
         # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
         yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=True)
+        # Its norm takes one head a row, which copies Q and K; one head of K is a view.
+        copied = [("q", qk)] + [("k", kv)] * (m.dims[1] > 1)
+    for name, n in copied:
+        # In the default mode Inductor fuses these into the norm's or the rope's kernel.
+        yield Module(
+            f"{owner}.{name}_copy", "launch", (n, n), layer=m.layer, eager=True
+        )
+    if engines._is(layer, MISTRAL) and getattr(layer, "llama_4_scaling_beta", 0):
+        # Six launches make a factor a token, then Q is scaled and cast back. In the
+        # default mode Inductor fuses them into the rope's kernel.
+        yield Module(
+            f"{owner}.scale", "launch", (qk, qk), layer=m.layer, kernels=8, eager=True
+        )
 
 
 def _attention(layer):

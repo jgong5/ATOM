@@ -32,7 +32,14 @@ from test_dp_step_max import runner
 from test_moe_gather_rows import decode
 
 from compass.cost.spec import MachineSpec
-from compass.cost.work import Work, allgather, elementwise, gemm
+from compass.cost.work import (
+    Collective,
+    Work,
+    allgather,
+    elementwise,
+    gemm,
+    max_rank_load,
+)
 from compass.engines.atom.runner import projection
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.roofline.step_roofline import (
@@ -246,6 +253,52 @@ def test_a_prefill_replays_its_decoder_on_the_last_rows_of_a_finishing_row(spec)
     assert decode["roofline.gemm"] == pytest.approx(gemms(2, 2, 2))
 
 
+@BOUND
+def test_a_replayed_tail_reads_the_compressed_entries_of_its_whole_context(spec):
+    # Every 3 tokens compressed, the top 2 read, 3 indexer heads of 4: the last 4 of 30
+    # tokens attend 1 + 2 + 3 + 4 keys of their own and 2 entries each, of the 9 before
+    # the first three and the 10 before the last. 4 window rows and 2 entries read once.
+    dims = (2, 8, 4, 3, 2, 3, 4)
+    attn = Module("attn", "sparse_attention", dims, "bf16", replay=4)
+    whole = Work({"bf16": 4 * 2 * 8 * (10 + 8)}, 4 * 2 * 8 * 4 + (4 + 2) * 8 * 2)
+    whole += Work({"fp8": 2 * 3 * 4 * (9 * 3 + 10)}, 10 * 4)
+    priced = _cost([attn], prefill((10, 30)), spec)
+    assert priced == pytest.approx({"roofline.sparse_attention": _module(whole, spec)})
+    # A split step replays nothing: its window is its context's.
+    split = dataclasses.replace(prefill((10, 30)), micro_batch_tokens=((5,), (5,)))
+    layered = dataclasses.replace(attn, layer=1)
+    every = _cost([dataclasses.replace(layered, replay=0)], split, spec)
+    assert _cost([layered], split, spec) == every
+
+
+@BOUND
+def test_a_dummy_replays_a_tail_of_padding_beside_a_peer_that_finishes_a_prompt(spec):
+    # 4 rows of padding, then 1, but for what sees no request; the experts take the
+    # peer's one row at least, and the exchange none of the padding.
+    moe = Module("experts", "moe", EP2, "fp4", ranks=2, act="fp8", replay=4)
+    skips = Module("window", "gemm", (8, 64), replay=4, unpadded=True)
+    modules = [*REPLAYED[:3], skips, moe]
+    alone = BatchView(
+        (RequestShape(1, 1, False),),
+        moe_routed_rows=64,
+        moe_tokens=40,
+        dp_dummy=True,
+        group_dummies=3,
+    )
+    first = _module(gemm(1, 8, 8), spec)
+    assert _cost(modules, alone, spec) == {"roofline.gemm": first}
+    priced = _cost(modules, dataclasses.replace(alone, group_tail=True), spec)
+    tail = _module(gemm(4, 8, 16), spec) + _module(gemm(1, 8, 32), spec)
+    assert priced["roofline.gemm"] == pytest.approx(first + tail)
+    # That row's 2 of 8 experts, one a rank, and the busier rank's share of its two
+    # routes: 32 wide in and out in bf16, with two 4-byte ids and weights a row.
+    load = max_rank_load(1, 2, 8, 2)
+    moved = 1632 + load / 2 * (32 * (2 + 2) + 2 * 2 * 4)
+    experts = _module(Work({"fp8": 2 * load * (64 + 32) * 32}, moved), spec)
+    hop = _module(Work(comm=(Collective(2, 0),)), spec)
+    assert priced["roofline.moe"] == pytest.approx(hop + experts + hop)
+
+
 def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
     batch = linear_view((1, 10, True), rung=4)
     with pytest.raises(CostRefused) as refused:
@@ -407,7 +460,7 @@ normed = {pool: [m.write[0] for m in walked if m.kind == "norm" and any(m.write)
           for pool, walked in pools.items()}
 fp8_steps = StepRooflineBackend(spec, walk(tree, draft))
 fp8_priced = {name: fp8_steps.price(step).seconds for name, step in steps.items()}
-rotary, rotations, backs, lists = {}, {}, {}, {}
+rotary, rotations, backs, lists, padded = {}, {}, {}, {}, {}
 for case, pool, fused, draft_kv in [
     ("bf16", "bf16", 0, "bf16"), ("bf16-fused", "bf16", 1, "bf16"),
     ("fp4", "fp4", 0, "bf16"), ("fp4-draft", "fp4", 0, "fp8"),
@@ -426,6 +479,8 @@ for case, pool, fused, draft_kv in [
     rotations[case] = [[m.draft, m.replay, m.dims, m.write, m.launches]
                        for m in mods if m.kind == "rotary"]
     backs[case] = [[m.draft, m.replay, m.dims] for m in mods if m.kind == "hc_mix"]
+    padded[case] = [m.name for m in mods
+                    if m.replay and not m.unpadded and not m.draft]
     lists[case] = [[m.layer, m.replay, m.kernels, *m.dims] for m in mods
                    if m.kind == "launch"]
     rotary[case] = {}
@@ -444,7 +499,8 @@ for on in True, False:
 print(json.dumps({"kept": kept, "modules": found, "priced": priced, "fp8": fp8,
                   "fp8_priced": fp8_priced, "other": other, "logits": logits, "last": last,
                   "writes": writes, "normed": normed, "rotary": rotary,
-                  "rotations": rotations, "backs": backs, "lists": lists, "tails": tails}))
+                  "rotations": rotations, "backs": backs, "lists": lists, "tails": tails,
+                  "padded": padded}))
 """
 
 
@@ -625,7 +681,8 @@ def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
         (0 if layer < 20 else 128, 1 + (not layer), ratio, top, size or 4 * layers)
         for layer, (layers, ratio, top) in GROUPS.items()
     ]
-    found = [[*g[:4], 128, g[4]] for g in groups]
+    step = max(size, 4)
+    found = [[*g[:4], 128, g[4], step] for g in groups]
     assert built[1]["lists"][case] == [[n, *g] for n, g in zip(GROUPS, found)]
 
     spec = machine(1e18)
@@ -634,25 +691,53 @@ def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
         for _, replay, kernels, *dims in built[1]["lists"][case]
     ]
 
-    def build(query, context, launches, ratio, top, size):
-        """A row's compressed entries and the window rows cached before the step, in
-        each list, and the window rows the step brings, in int32."""
-        at = range(context - query + 1, context + 1)
-        own = [min(i + 1, 128) for i in range(query)]
-        listed = sum(min(p, 128) - n for p, n in zip(at, own))
-        listed += sum(min(p // ratio, top) for p in at) if ratio else 0
-        moved = Work({}, listed * size + 4 * sum(own), launches=launches - 1)
-        return _module(moved, spec)
+    def build(rows, tail, launches, ratio, top, size):
+        """The ids of the compressed entries selected, read, and those entries and the
+        window rows cached before the step in each list, and the rows it brings, all of
+        a replayed tail's, in int32."""
+        moved = 0
+        for query, context in rows:
+            at = range(context - query + 1, context + 1)
+            own = [min(i + 1, 128) for i in range(query)]
+            picked = sum(min(p // ratio, top) for p in at) if ratio else 0
+            cached = 0 if tail else sum(min(p, 128) for p in at) - sum(own)
+            moved += 4 * picked + size * (picked + cached) + 4 * sum(own)
+        return _module(Work({}, moved, launches=launches - 1), spec)
 
-    for context, output in (4096, True), (8192, True), (8192, False):
-        every = sum(build(4096, context, *g) for tail, *g in groups if not tail)
-        # The decoder's groups, on the 128 rows a finished prompt replays.
-        tail = sum(build(128, 128, *g) for tail, *g in groups if tail)
-        priced = _cost(modules, prefill((4096, context), output=output), spec)
+    for rows, output in (
+        ([(4096, 4096)], True),
+        ([(4096, 8192)], True),
+        ([(4096, 8192)], False),
+        ([(100, 4096), (4096, 8192)], True),
+    ):
+        every = sum(build(rows, *g) for g in groups if not g[0])
+        # The decoder's groups, on the last rows a finished prompt replays.
+        last = [(min(128, *(q for q, _ in rows)), min(c for _, c in rows))]
+        tail = sum(build(last, *g) for g in groups if g[0])
+        priced = _cost(modules, prefill(*rows, output=output), spec)
         assert priced == pytest.approx({"roofline.launch": every + output * tail})
-    # A decode builds the window's rows apart: the scan, that and the 8 groups' lists.
-    decode = _cost(modules, view((6, 4096, True)), spec)
-    assert decode == pytest.approx({"roofline.launch": 10 * _module(Work(), spec)})
+    # A decode's 6 rows list 128 window rows and 512 selected entries each, 768 and
+    # 3072: the window's once a step, in the first launches, or in int64 beside the
+    # entries of each group, whose ids are read in int32.
+    first, later = 768 * 4, 3072 * (4 + 4)
+    if size == 8:
+        first, later = 768 * 8, 3072 * 4 + (3072 + 768) * 8
+    first = _module(Work({}, first, launches=1), spec)
+    decode = _cost(modules, view((6, 4096, True)), spec)["roofline.launch"]
+    assert decode == pytest.approx(first + 8 * _module(Work({}, later), spec))
+
+
+@pytest.mark.parametrize("case", ["bf16", "fp4", "fp8-fused"])
+def test_a_dummys_tail_runs_all_of_its_layers_but_the_attention(built, case):
+    """ATOM's `v41_attention` returns before the attention's first launch on a step of
+    no request. The mixes around it and the FFN run on the padding, and the gathers of
+    its rows, residual and position. Layer 20's first mix runs on the full rows."""
+    ffn = ("gate", "experts", "shared_experts")
+    ffn += ("shared_experts.gate_up_proj", "shared_experts.w2")
+    parts = ("", ".attn_hc", *(f".ffn.{n}" for n in ffn))
+    runs = {f"layers.{i}{part}" for i in range(20, 40) for part in parts}
+    runs |= {"replay.tail", "replay.residual", "replay.positions"}
+    assert set(built[1]["padded"][case]) == runs - {"layers.20.attn_hc"}
 
 
 #: The launches a prefill that replays its decoder runs alone.
@@ -772,7 +857,7 @@ def test_a_v41_build_whose_first_mix_quantizes_nothing_gathers_no_fp8_rows(built
 
 def test_a_step_that_replays_no_decoder_launches_none_of_its_gathers():
     spec = machine(1e18)
-    lists = Module("lists", "launch", (1, 2, 4, 8))
+    lists = Module("lists", "launch", (1, 2, 4, 8, 4))
     zeros = Module("zeros", KIND, (0, 1 << 20))
     modules = [TARGET, lists, Module("rows", KIND, (8, 8), replay=4), zeros]
     step, rows = prefill((6, 6)), _module(Work({}, 4 * 2 * 16), spec)
