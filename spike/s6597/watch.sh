@@ -2,11 +2,11 @@
 # watch.sh STEP NODE LEASE JOB VER BUDGET_MIN [SOCK]: on g27, once a lease LEASE (Slurm job JOB) on mi355-gpu-NODE is
 # granted, jgong5/ATOM#6597's STEP there (node/drive.sh from ~/agent_team/s6597/VER), watched to its end; after the
 # batch S vs T0's run_bst.sh (v5.15.1), cut to this spike.
-#   CPUs: the job's own (~/agent_team/s5758/aac/lease_cpus.py). A whole node (0-127 and 128-255) is a lease shared with
-#   another task (ctrix's): SOCK (0 or 1) names ours, lane A takes cores 64*SOCK+0..15, lane B 64*SOCK+32..47, both
-#   with their siblings idle, our housekeeping 64*SOCK+63 and its sibling, memory on NUMA SOCK; the lease is NOT
-#   released here. Any other grant is ours alone: lane A its first 16 cores (two lanes when it holds 32), our
-#   housekeeping its last sibling, and it is released by id at the end.
+#   CPUs: the job's own (~/agent_team/s5758/aac/lease_cpus.py), cut into lanes by lanes.py. A whole node (0-127 and
+#   128-255) is a lease shared with another task (ctrix's): SOCK (0 or 1) names ours and the lease is NOT released
+#   here. Any other grant is ours alone, lanes from its own CPU list (lane A its first 16 cores, lane B the next 16),
+#   and it is released by id at the end. Either way the start gate and the void line read the whole socket the lanes
+#   sit on (SOCKCPUS), every load there counted.
 #   BUDGET_MIN: no run starts that cannot end within it; the lanes are stopped 50 min after it (HARD), and never later
 #   than 10 min before the job's Slurm EndTime. The driver runs pinned to our housekeeping CPUs.
 # Before the launch: other users' processes pinned into our CPUs refuse (drive.sh too). Every minute: the driver's
@@ -19,7 +19,7 @@
 # Lines that need a person go to the owner inbox. Every remote command carries its own timeout. Node 43 is refused.
 set -u
 STEP=${1:?step} NODE=${2:?node} LEASE=${3:?lease} JOB=${4:?job} VER=${5:?version} BUDGET=${6:?budget minutes} SOCK=${7:-}
-O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team/s6597
+O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team/s6597 H=$(cd "$(dirname "$0")" && pwd)
 D=/share_nfs/xingjche/agent_team/scratch/6597 INBOX=${INBOX:-/share_nfs/xingjche/agent_team/owner_inbox.md}
 L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP
 mkdir -p "$D/logs" "$D/results"; LOG=$D/logs/$STEP.log
@@ -29,22 +29,9 @@ inbox() { echo "$(TZ=Asia/Shanghai date '+%m-%d %H:%M') 北京时间 | #6597 | $
 [ "$NODE" != 43 ] || { log "node 43 stalls (owner 12-25): refused"; exit 2; }
 read -r PRI SIB < <($O login python3 -I "$R/../s5758/aac/lease_cpus.py" "$JOB")
 log "$STEP on mi355-gpu-$NODE, lease $LEASE job $JOB: CPUs $PRI, siblings $SIB"
-span() { local a=$1 b=$2; echo "$a-$b"; }
-if [ "$PRI" = 0-127 ] && [ "$SIB" = 128-255 ]; then
-  SHARED=1; [[ $SOCK =~ ^[01]$ ]] || { log "a whole-node lease is shared: name our socket (0 or 1)"; exit 2; }
-  b=$((64 * SOCK))
-  A_CPUS=$(span $b $((b + 15))) A_SIBS=$(span $((b + 128)) $((b + 143)))
-  B_CPUS=$(span $((b + 32)) $((b + 47))) B_SIBS=$(span $((b + 160)) $((b + 175)))
-  OURS=$((b + 63)),$((b + 191)) MEMNODE=$SOCK SOCKCPUS=$(span $b $((b + 63))),$(span $((b + 128)) $((b + 191)))
-  [ "$STEP" = timed ] || B_CPUS= B_SIBS=
-else
-  SHARED=0; [ -z "$SOCK" ] || { log "SOCK is for a whole-node lease only"; exit 2; }
-  first=${PRI%%-*} sfirst=${SIB%%-*} n=$(( ${PRI##*-} - first + 1 ))
-  [[ $PRI =~ ^[0-9]+-[0-9]+$ && $SIB =~ ^[0-9]+-[0-9]+$ ]] && [ $((n % 16)) = 0 ] || { log "lease CPUs '$PRI' '$SIB' not 16-core blocks"; exit 2; }
-  A_CPUS=$(span $first $((first + 15))) A_SIBS=$(span $sfirst $((sfirst + 14)))
-  B_CPUS= B_SIBS=; OURS=$((sfirst + n - 1)) MEMNODE=$([ "$first" -ge 64 ] && echo 1 || echo 0) SOCKCPUS=
-  if [ $n -ge 32 ]; then A_SIBS=$(span $sfirst $((sfirst + 15))) B_CPUS=$(span $((first + 16)) $((first + 31))) B_SIBS=$(span $((sfirst + 16)) $((sfirst + 30))); fi
-fi
+lanes=$(python3 -I "$H/lanes.py" "$PRI" "$SIB" "$STEP" "$SOCK"); rc=$?
+[ $rc = 0 ] || { log "lanes: ${lanes#REFUSE: }"; exit 2; }
+eval "$lanes"
 log "lanes: A $A_CPUS ($A_SIBS idle)${B_CPUS:+, B $B_CPUS ($B_SIBS idle)}, ours $OURS, memory node $MEMNODE, shared lease $SHARED"
 # HARD is bound by the job's end: Slurm's EndTime less 10 min (ctrix, 12-29), so the lanes stop and their containers are
 # removed before the job ends; STOPAT, the last moment a run may end by its estimate, 10 min before HARD at the latest
