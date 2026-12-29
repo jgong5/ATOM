@@ -62,10 +62,10 @@ def test_a_dcp_decode_runs_the_groups_heads_over_its_share_then_merges_by_hand(s
     kernel = Work({"fp8": 23 / 2 * 8 * (2 * 12 + 2 * 8)})
     kernel += Work({}, 3 * 8 * 12 + 17 / 2 * 12 + 3 * 8 * (8 * 2 + 4))
     # The group's 4 real heads of the 3 tokens, projected to 5 and the LSE in
-    # two bf16 slots: packed (read, write), exchanged, then read and combined
+    # two bf16 slots: read to pack them, exchanged, then read and combined
     # into the rank's 2 heads.
     sent = 3 * 4 * (5 + 2) * 2
-    merge = Work({}, 2 * sent) + all_to_all(2, sent) + Work({}, sent + 3 * 2 * 5 * 2)
+    merge = Work({}, sent) + all_to_all(2, sent) + Work({}, sent + 3 * 2 * 5 * 2)
     # The absorbed products at the group's 4 heads, a weight a head.
     head = grouped_gemm(12, 8, 6, 4, "fp8", "fp8")
     head += grouped_gemm(12, 5, 8, 4, "fp8", "fp8")

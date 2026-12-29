@@ -1108,14 +1108,15 @@ def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Wor
     context-parallel group of `dcp` ranks, `heads` real heads a rank, each
     partial projected to the value width `v`, by all-to-all: every rank's
     partials of the group's heads, each with its LSE as two bf16 slots,
-    exchanged, then read and combined into the rank's own heads. `packed`
-    (`cp_lse_a2a`, a decode's and, by default, a "q" sparse prefill's), they
-    are first read and written into one buffer; else (a "q" prefill's on the
-    bf16 absorb's route past its tail, `cp_lse_a2a_head_major`) they go as
-    the projection wrote them, the LSE in fp32, as many bytes."""
+    exchanged, then read, as inputs from the other ranks, and combined into the
+    rank's own heads. `packed` (`cp_lse_a2a`, a decode's and, by default, a "q"
+    sparse prefill's), they are first read into a send buffer, which stays
+    inside; else (a "q" prefill's on the bf16 absorb's route past its tail,
+    `cp_lse_a2a_head_major`) they go as the projection wrote them, the LSE in
+    fp32, as many bytes."""
     sent = q * heads * dcp * (v + 2) * ELEMENT_BYTES[ACT]
     combined = Work({}, sent + q * heads * v * ELEMENT_BYTES[ACT])
-    pack = Work({}, 2 * sent) if packed else Work()
+    pack = Work({}, sent) if packed else Work()
     return pack + all_to_all(dcp, sent) + combined
 
 

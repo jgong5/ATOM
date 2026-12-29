@@ -136,7 +136,7 @@ def test_a_sparse_dcp4_decode_runs_the_groups_heads_over_its_share_by_hand(spec)
     attn = Work({"fp8": 12 / 4 * 8 * 40})
     attn += Work({}, 3 * 8 * 12 + 8 / 4 * 12 + 3 * 8 * (8 * 2 + 4))
     sent = 3 * 2 * 4 * (5 + 2) * 2
-    attn += Work({}, 2 * sent) + all_to_all(4, sent) + Work({}, sent + 3 * 2 * 5 * 2)
+    attn += Work({}, sent) + all_to_all(4, sent) + Work({}, sent + 3 * 2 * 5 * 2)
     # The indexer: every query read, a quarter of the keys written; its quarter
     # of the 23 pairs and 17 keys; then each row's 4 top-k scores all-gathered
     # from the 4 ranks in fp32.
@@ -180,7 +180,7 @@ def test_a_sparse_dcp4_prefill_takes_the_kv_or_the_q_transport_by_hand(
         sent = 4 * 2 * 4 * (5 + 2) * 2
         attn += all_to_all(4, sent) + Work({}, sent + 4 * 2 * 5 * 2)
         if past != 3:
-            attn += Work({}, 2 * sent)
+            attn += Work({}, sent)
         out = 8
     # The indexer scores its quarter of the 34 pairs against all 10 keys, its
     # own 2.5 read, copied out and gathered, writing their logits in fp32,
