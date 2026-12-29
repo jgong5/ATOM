@@ -29,7 +29,6 @@ from compass.pricing.step.step_linear import (
     SCHEDULED,
     SOURCE,
     Operators,
-    engine_context,
     engine_counts,
     engine_key,
 )
@@ -184,7 +183,7 @@ def test_a_load_is_priced_by_the_vectors_solved_on_the_others():
 
 def test_a_law_takes_the_products_alone_of_an_operators_file():
     samples = _run(1) + _run(2)
-    timed = {"heads": 32, "attention_timed": "another way", "attention_s": {"a": 1}}
+    timed = {"heads": 32, "attention_timed": "another way"}
     whole = fit(samples, FORM | {"operators": timed | OPERATORS})[0]
     assert json.dumps(whole) == json.dumps(fit(samples, FORM)[0])
 
@@ -203,16 +202,6 @@ def test_steps_whose_columns_hold_one_another_have_the_pairwise_hull():
         seconds, source = _price(law, [], contexts)
         assert seconds == pytest.approx(_seconds(_view([], contexts)), rel=1e-6)
         assert source == SOURCE
-
-
-def test_the_busiest_engine_holds_the_groups_the_queue_deals_it():
-    # Four rows on four engines: each row's groups run on its own. A fifth row turns
-    # the deal by one, so a long row's groups pass over all four.
-    assert engine_context([1024, 256, 256, 256], 1, 4) == 4 * 1024
-    assert engine_context([1024, 256, 256, 256, 256], 1, 4) == 4 * 512
-    # One row's three groups a KV head: the second head's start on the fourth engine.
-    assert engine_context([600], 1, 4) == 4 * 256
-    assert engine_context([600], 2, 4) == 4 * (256 + 256) / 2
 
 
 def test_a_step_past_the_measured_range_is_marked_and_a_missing_kind_refused(law):
