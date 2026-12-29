@@ -1049,6 +1049,8 @@ unless said:
 | vLLM steps with two or three unequal prompts | A 71.3 s step is priced 49% low and an 11.0 s one 29% low |
 | vLLM prompts of a few tokens, 2 to 8 rows | 35 to 63% dear |
 
+[#6626](https://github.com/jgong5/ATOM/issues/6626) looks for the prompt steps' missing column.
+
 On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
@@ -1077,7 +1079,7 @@ prompts; and `slot(k)` with a vector a graph size, 3.7% held out on SGLang again
 
 | # | Task | File set | Code | Tests | Depends on |
 |---|---|---|---|---|---|
-| K1 | `slot(k)` replaces `rowmod(k)` in ATOM's law, its fit and its bench (`09` D61). Every law in the tree prices to the same digit | `compass/pricing/step/{step_linear,step_linear_fit}.py`, `calib/columns.py`, `compass/engines/atom/bench/ops.py`, `tests/compass/{test_backend_step_labels,test_backend_step_linear_fit,test_calib_v1,test_step_linear_moe_column,test_step_linear_rowmod_vif}.py`, `scripts/compass/cpu_gate_durations.txt`, `07`, `12` | +45 −45 | +40 −40 | this design |
+| K1 | `slot(k)` replaces `rowmod(k)` in ATOM's law, its fit and its bench (`09` D61). Every law in the tree prices to the same digit | `compass/pricing/step/{step_linear,step_linear_fit,calib/columns}.py`, `compass/engines/atom/bench/ops.py`, `tests/compass/{test_backend_step_labels,test_backend_step_linear_fit,test_calib_v1,test_step_linear_moe_column,test_step_linear_rowmod_vif}.py`, `scripts/compass/cpu_gate_durations.txt`, `07`, `12` | +45 −45 | +40 −40 | this design |
 | K2 | The five vectors, the rules for `k` and outliers, and one fit. The splits at 5 rows and 131,072 tokens go, and a law reads `layers` and the products alone from an operators file. An engine's law with an `attention` column is refused | `compass/pricing/step/{step_linear,step_linear_fit,serve_fit}.py`, `compass/engines/{sglang,vllm}/fit.py`, `compass/engines/vllm/README.md`, `scripts/compass/cal_coverage.py`, `tests/compass/{test_step_linear_sglang,test_step_linear_mixed}.py`, `tests/compass/engines/{test_vllm_laws,test_vllm_fit,test_sglang_laws}.py` | +230 −90 | +170 −60 | K1 |
 | K3 | vLLM's laws fitted once on the two recordings, and graded by simulation against #5988's three real serves, each metric printed beside the bar | `scripts/compass/acceptance/README.md` | +10 | 0 | K2 |
 | K4 | The `operators` commands time the products alone: the attention launches, the kernels built for them and the fit of their costs go | `compass/engines/{sglang,vllm}/operators.py`, `compass/pricing/step/serve_record.py`, `tests/compass/engines/{test_sglang_operators,test_vllm_operators}.py`, `tests/compass/sync_sites.json` | +20 −510 | +20 −330 | K3 |
@@ -1091,7 +1093,7 @@ since its fixed commit stands only while `compass/pricing/step/` does.
 | [#6203](https://github.com/jgong5/ATOM/issues/6203) | Changed | Records two seeds and fits both laws once on both; states its commit again; waits for K5 and #6492. The bound at two other speeds goes, as do its rows for #6275, #6334 and #6364. Its serves, rules and bar stay: 480 lines, about 25 minutes more of the card |
 | [#6293](https://github.com/jgong5/ATOM/issues/6293) | Closed | It times attention launches again, and none is timed |
 | [#6275](https://github.com/jgong5/ATOM/issues/6275), [#6334](https://github.com/jgong5/ATOM/issues/6334), [#6407](https://github.com/jgong5/ATOM/issues/6407) | Closed | Each corrects how the walk places groups |
-| [#6364](https://github.com/jgong5/ATOM/issues/6364) | Closed | Another kernel's own costs. The error on such steps stays, in the table above |
+| [#6364](https://github.com/jgong5/ATOM/issues/6364) | Closed | Another kernel's own costs. The error on such steps stays, in the table above, for [#6626](https://github.com/jgong5/ATOM/issues/6626) |
 | [#6228](https://github.com/jgong5/ATOM/issues/6228) | Changed | Page order is the cache's state and not a kernel's placement. Its answer becomes a column only if it is a statistic of the batch; else it stays among what the laws leave out |
 | [#6031](https://github.com/jgong5/ATOM/issues/6031) | Changed | Each layout fits these columns on its own recordings, two of each for a `k` other than 1, and times its products alone. [#6180](https://github.com/jgong5/ATOM/issues/6180) likewise |
 | [#6428](https://github.com/jgong5/ATOM/issues/6428) | Kept | A wait before the first kernel, in no column |
@@ -2028,7 +2030,7 @@ D134, SGLang's laws: two spikes, both closed. #6142 (PR #6149 at
 products, not its attention, hold the time the roofline lacks. #6143 (PR #6164 at
 43809e7fe5e4c53364f371cd7a084c975a4a0397) found the decode attention's queue and one vector
 for the graph sizes. S1 waits on #6099, and on #6190, which may change the code it moves.
-#6144, #6171, #6228 and #6428 block no task; the section states what each leaves a run off by.
+#6144, #6171, #6228, #6428 and #6626 block no task; the section states what each leaves a run off by.
 
 D134, both engines' step laws: spike #6481 (PR #6493 at
 d5486b9ebb07828c2bb53f8b04486141cc2acff5), closed, gave the columns, the rules and the errors.
