@@ -453,8 +453,8 @@ it: a run reads the store from L2 and L3, and imports only go down
 ([Ruling on #4816](https://github.com/jgong5/ATOM/pull/4816#issuecomment-7699275180), Q2).
 
 The move's script, `scripts/compass/move_compass.py`, derived the table from these rules
-and the tree, performed the move with `git mv`, and was deleted with the alias (#5219). It
-rewrote:
+and the tree, performed the move (#4876) with `git mv`, and was deleted with the alias (#5219).
+It rewrote:
 
 - every import of a moved module inside the moved package to its new name, the only
   import rewrite #4810's second Ruling allowed;
