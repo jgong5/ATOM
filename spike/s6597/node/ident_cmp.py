@@ -15,8 +15,13 @@ done, stage N: on" line has its "KV stop check, stage N: on" line; the most kept
 projections made then; no "COMPASS_KV_STOP_CHECK: stage N kept the stop" raise. Passed (STOP_CHECK) only with every
 stage at MIN kept or more (c16 100, c256 1000, the reviewer's bars); a stage under it with no raise is
 STOP_CHECK_NOT_REACHED ("c16 did not reach the keep path", c16 没走到), never a pass; a raise or a missing line is
-STOP_CHECK_FAIL. Prints the fields it compares, one line a finding, then "COND H_FAIL=... X_FAIL=... SC_FAIL=..."
-(yes / no / pending; SC_FAIL is yes only on a raise or a missing line)."""
+STOP_CHECK_FAIL. Every run's post must carry its tree's sha (TREE_SHAS; a mis-staged tree is refused: WRONG_TREE, verdict INVALID). A
+reference is never a run with rc not [0, 0]. VS_44 reads the old snapshot's timed run of the point on gpu-44 by its
+sha (HP_cNNN_time or a set-aside HP_cNNN_time.old<stamp>, counted, sha 5d22db8ea6), never by the tag alone.
+Prints the fields it compares, each run's tree and sha, one line a finding, a VERDICT line (PASS, FAIL, PENDING,
+INCONCLUSIVE where the old tree's two runs differ, INVALID on a wrong tree), then "COND H_FAIL=... X_FAIL=...
+SC_FAIL=..." (yes / no / pending, or held: with an OLD_REPEAT_DIFF the drop order blames no commit; SC_FAIL is yes
+only on a raise or a missing line)."""
 
 import json
 import re
@@ -31,6 +36,14 @@ RANDOM = {"x_request_id", "x_correlation_id", "root_correlation_id", "parent_cor
 # result.py's (e021701d28): ATOM's per-run request, early-handoff and transfer ids, renumbered by first use in the steps
 ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}|xfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MIN_KEPT = {"c16": 100, "c256": 1000}
+OLD_SHA = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
+TREE_SHAS = {
+    "hpsnp0": OLD_SHA,
+    "hpsnp1": "7ac2c640b236bd03a0ce310c59c61f51f4c5c674",
+    "hpsnpx": "470fc48361d06c032026a695cb8d172b0c40bce5",
+    "hpsnpy": "510eaf44f1539323acee7af82317cbdaef1d40b9",
+    "hpsnpw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
+}
 FIELDS = ("compared, whole: the step table (step_table.txt, sha256 and rows); the engine steps (every steps/*.jsonl, "
           "ATOM's per-run request, early-handoff and transfer ids renumbered by first use); the client summary "
           "(profile_export_aiperf.csv, the whole file); the client records (profile_export.jsonl as a sorted multiset, "
@@ -54,6 +67,20 @@ def post(res, tag):
         return json.loads((Path(res) / tag / "post.json").read_text())
     except (OSError, ValueError):
         return None
+
+
+def old_timed(timed, point):
+    """The old snapshot's counted timed run of `point` in `timed` (gpu-44), found by its sha, whatever its tag now."""
+    for d in sorted(Path(timed).glob(f"HP_c{int(point[1:]):03d}_time*")):
+        for name in ("post.v8.json", "post.json"):
+            try:
+                p = json.loads((d / name).read_text())
+            except (OSError, ValueError):
+                continue
+            if p.get("sha") == OLD_SHA and (p.get("verdict") or {}).get("counted") and p.get("hashes"):
+                return p
+            break
+    return None
 
 
 def first_lines(a, b):
@@ -169,16 +196,24 @@ def main():
         if v is True or fail[k] is None:
             fail[k] = v if fail[k] is not True else True
 
-    lines = []
+    lines, wrong = [], []
     for it in items:
         p = done.get(it["tag"])
-        if p is not None and p.get("rc") != [0, 0]:
+        if p is None:
+            continue
+        ok = p.get("sha") == TREE_SHAS.get(it["tree"])
+        lines.append(f"RUN {it['tag']} tree {it['tree']} sha {str(p.get('sha'))[:10]} rc {p.get('rc')}"
+                     f"{'' if ok else ' WRONG_TREE: not ' + TREE_SHAS.get(it['tree'], '?')[:10]}")
+        if not ok:
+            wrong.append(it["tag"])
+        if p.get("rc") != [0, 0]:
             lines.append(f"RUN_FAIL {it['point']} {it['tree']} {it['tag']} rc {p.get('rc')}")
+    good = {t: p for t, p in done.items() if p.get("rc") == [0, 0] and t not in wrong}
     points = sorted({it["point"] for it in items}, key=lambda x: int(x[1:]))
     for pt in points:
-        old = [t for t in by.get((pt, "hpsnp0", False, "ident"), []) if t in done]
-        new = [t for t in by.get((pt, "hpsnp1", False, "ident"), []) if t in done]
-        scs = [t for t in by.get((pt, "hpsnp1", True, "ident"), []) if t in done]
+        old = [t for t in by.get((pt, "hpsnp0", False, "ident"), []) if t in good]  # a reference has rc [0, 0]
+        new = [t for t in by.get((pt, "hpsnp1", False, "ident"), []) if t in done and t not in wrong]
+        scs = [t for t in by.get((pt, "hpsnp1", True, "ident"), []) if t in done and t not in wrong]
         for name, tags in (("OLD_REPEAT", old), ("NEW_REPEAT", new)):
             if len(tags) >= 2:
                 d = compare(runs, done[tags[0]], done[tags[1]])
@@ -189,16 +224,17 @@ def main():
                 lines.append(f"NEW_VS_OLD_DIFF {pt} {t} {d}" if d else f"NEW_VS_OLD {pt} {t} same as {old[0]}")
                 mark("H", bool(d) or done[t].get("rc") != [0, 0])
             for tree, key, name in (("hpsnpx", "X", "X_VS_OLD"), ("hpsnpy", None, "Y_VS_OLD"), ("hpsnpw", None, "W_VS_OLD")):
-                for t in [t for t in by.get((pt, tree, False, "ident"), []) if t in done]:
+                for t in [t for t in by.get((pt, tree, False, "ident"), []) if t in done and t not in wrong]:
                     d = compare(runs, done[old[0]], done[t])
                     lines.append(f"{name}_DIFF {pt} {t} {d}" if d else f"{name} {pt} {t} same as {old[0]}")
                     if key:
                         mark(key, bool(d) or done[t].get("rc") != [0, 0])
         if timed:
-            ref = post(timed, f"HP_c{int(pt[1:]):03d}_time")
+            ref = old_timed(timed, pt)
             for t in (old + new)[:4] if ref else ():
                 d = compare(None, ref, done[t])
-                lines.append(f"VS_44_DIFF {pt} {t} {d}" if d else f"VS_44 {pt} {t} same as {ref['tag']} (gpu-44, timed)")
+                lines.append(f"VS_44_DIFF {pt} {t} {d}" if d else
+                             f"VS_44 {pt} {t} same as {ref['tag']} (gpu-44, timed, sha {ref['sha'][:10]})")
     for it in items:
         if any(e.startswith("COMPASS_KV_STOP_CHECK=") for e in it["env"]) and it["tag"] in done:
             state, text = stop_check(runs, it["tag"], MIN_KEPT.get(it["point"], 100))
@@ -219,8 +255,25 @@ def main():
         if v is not True and any(it["tag"] not in done for it in left[k]):
             v = None
         fail[k] = "pending" if v is None else ("yes" if v else "no")
+    old_diff = any(x.startswith("OLD_REPEAT_DIFF") for x in lines)
+    new_bad = any(x.startswith(("NEW_VS_OLD_DIFF", "NEW_REPEAT_DIFF", "STOP_CHECK_FAIL", "RUN_FAIL")) for x in lines)
+    reached = not any(x.startswith("STOP_CHECK_NOT_REACHED") and " c16 " in x for x in lines)
+    if wrong:
+        verdict = f"INVALID: runs on a mis-staged tree ({' '.join(wrong)})"
+    elif old_diff:
+        verdict = "INCONCLUSIVE: the old snapshot's two runs differ (旧快照不确定): no commit is blamed, the drop order held"
+    elif new_bad:
+        verdict = "FAIL: the speed-up head differs from the old snapshot, or its STOP_CHECK failed"
+    elif "pending" in (fail["H"], fail["SC"]):
+        verdict = "PENDING"
+    else:
+        verdict = "PASS: c1 and c16 identical to the old snapshot, repeats identical" + (
+            "" if reached else "; #5841 not passed: c16 did not reach the keep path (c16 没走到)")
+    if old_diff or wrong:
+        fail = dict.fromkeys(fail, "held")
     print(f"FIELDS {FIELDS}")
     print("\n".join(lines))
+    print(f"VERDICT {verdict}")
     print(f"COND H_FAIL={fail['H']} X_FAIL={fail['X']} SC_FAIL={fail['SC']}")
 
 

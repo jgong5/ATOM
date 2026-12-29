@@ -137,11 +137,16 @@ PY
     judge() { python3 -I "$V/node/ident_cmp.py" "$RUNS" "$RES" "$PLAN" "$TIMED" > "$I/verdict.new" 2>> "$LOG" || return 1
       grep -vxF -f "$I/verdict.seen" "$I/verdict.new" 2> /dev/null | grep -v '^COND ' | while read -r l; do log "verdict: $l"; done
       cp "$I/verdict.new" "$I/verdict.seen"; cp "$I/verdict.new" "$RES/verdict_${MODE}_$JOB.txt"
-      grep -h '^OLD_REPEAT_DIFF' "$I/verdict.new" > "$RES/OLD_REPEAT_DIFF.txt" 2> /dev/null || rm -f "$RES/OLD_REPEAT_DIFF.txt"; }
+      grep -h '^OLD_REPEAT_DIFF' "$I/verdict.new" > "$RES/OLD_REPEAT_DIFF_${MODE}_$JOB.txt" 2> /dev/null || rm -f "$RES/OLD_REPEAT_DIFF_${MODE}_$JOB.txt"; }
     cond() { local c; c=$(grep '^COND ' "$I/verdict.seen" 2> /dev/null | tail -1)
       case $1 in always) echo yes ;; if_H_fail) sed -n 's/.*H_FAIL=\([a-z]*\).*/\1/p' <<< "$c" ;;
         if_X_fail) sed -n 's/.*X_FAIL=\([a-z]*\).*/\1/p' <<< "$c" ;; if_SC_fail) sed -n 's/.*SC_FAIL=\([a-z]*\).*/\1/p' <<< "$c" ;;
-        *) echo no ;; esac; }
+        if_SC_or_X_fail) x=$(sed -n 's/.*X_FAIL=\([a-z]*\).*/\1/p' <<< "$c") y=$(sed -n 's/.*SC_FAIL=\([a-z]*\).*/\1/p' <<< "$c")
+          if [ "$x" = yes ] || [ "$y" = yes ]; then echo yes; elif [ "$x" = pending ] || [ "$y" = pending ]; then echo pending; else echo "$x"; fi ;;
+        *) echo no ;; esac; }  # held (an OLD_REPEAT_DIFF or a wrong tree) runs no conditional item
+    alive() {  # JOB: a claim's job still running (squeue); unknown counts as alive
+      local st; st=$(timeout 30 squeue -h -j "$1" -o %T 2> /dev/null) || return 0
+      [ -n "$st" ]; }
     : > "$I/verdict.seen"; judge
     while :; do
       [ -e "$I/stop" ] && { log "stop file: no further item"; break; }
@@ -149,7 +154,15 @@ PY
       while read -r -u 3 id kind point tree tag to c env; do
         [[ -z ${id:-} || $id == \#* ]] && continue
         [ -s "$RES/$tag/post.json" ] && continue
-        [ -d "$CL/$tag" ] && { [ -e "$CL/$tag/done" ] || wait_=1; continue; }
+        if [ -d "$CL/$tag" ] && [ ! -e "$CL/$tag/done" ]; then
+          cj=$(awk '{print $1}' "$CL/$tag/by" 2> /dev/null)
+          if [ -n "$cj" ] && [ "$cj" != "$JOB" ] && ! alive "$cj"; then
+            log "claim $tag of job $cj, which is no longer running: stale, removed"; rm -rf "$CL/$tag"
+          elif [ "$cj" = "$JOB" ]; then
+            log "claim $tag is this job's own, left by an earlier call cut short: removed"; rm -rf "$CL/$tag"
+          else wait_=1; continue; fi
+        fi
+        [ -d "$CL/$tag" ] && continue
         v=$(cond "$c"); [ -z "$v" ] && v=pending
         [ "$v" = pending ] && { wait_=1; continue; }
         [ "$v" = yes ] || continue
