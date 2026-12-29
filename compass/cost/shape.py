@@ -360,6 +360,9 @@ class BatchView:
     its request's live state slot, that request's index in `requests` and its tokens
     the forward runs before it; ``()`` with none or when the caller did not say. The
     step roofline alone reads it.
+    `replayssm` is what a decode under ReplaySSM moves besides the records it writes:
+    the records its rows read back, and the rows that store their state; None on any
+    other step or when the caller did not say. The step roofline alone reads it.
 
     What this does not do is make the collapsed form unreachable: one row is
     a legal batch, and a one-row batch is `tokens x history` by construction.
@@ -394,6 +397,7 @@ class BatchView:
     lm_head_unpadded: bool = False
     logprobs: Logprobs | None = None
     checkpoint_offsets: tuple[tuple[int, int], ...] = ()
+    replayssm: tuple[int, int] | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
