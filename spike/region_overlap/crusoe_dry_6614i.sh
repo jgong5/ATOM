@@ -12,7 +12,7 @@
 # Last line "DRY OK" or "DRY FAIL: <step>"; exit 0 or 1.
 set -u
 WORK=${1:?WORK, an empty or earlier work directory} PY=${2:-python3}
-RC=7a539624ec SPIKE=SPIKE_COMMIT
+RC=7a539624ec SPIKE=781639f7f1
 mkdir -p "$WORK" && cd "$WORK" || exit 1
 fail() { echo "DRY FAIL: $1"; exit 1; }
 if [ ! -d atom/.git ]; then
