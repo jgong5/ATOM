@@ -477,7 +477,8 @@ class StepRooflineBackend(CostBackend):
                 elif at and placed.mono_dims:
                     m = dataclasses.replace(m, dims=placed.mono_dims)
                 if at:
-                    m = dataclasses.replace(m, mono_fp8=placed.mono_fp8)
+                    # Quantized in the kernel: no launch of its own reads and writes it.
+                    m = dataclasses.replace(m, mono_fp8=placed.mono_fp8, quantized=())
                     kernels.setdefault(at, []).append(m)
             for at, held in kernels.items():
                 alone[_launch(at, held)] += 1

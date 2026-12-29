@@ -181,7 +181,7 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
     ran, runs = collections.defaultdict(Work), []
     for m in walked:
         if m.mono and m.mono[0][0]:  # a refused fold's width is 0
-            m = dataclasses.replace(m, dims=m.mono_dims or m.dims)
+            m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
             moe = m.kind == "moe"
             work = sum(_moe(m, step, 1), Work()) if moe else _work(m, step, 1, 1)
             ran[m.mono[0][1]] += work or Work()

@@ -396,9 +396,11 @@ unclassified module named for it (`PCP`), and V4 one for each setting its
 split prefill is not priced under: a drafter, two-batch overlap.
 """
 
+import contextlib
 import dataclasses
 import functools
 import inspect
+import os
 import tempfile
 from types import SimpleNamespace as NS
 
@@ -957,6 +959,21 @@ def drafter(config):
     return model if not standalone or _standalone(model) else None
 
 
+@contextlib.contextmanager
+def _own_all_gather():
+    """Put back this process's own `ATOM_USE_CUSTOM_ALL_GATHER`, which
+    `driverless.install` turns off for the build and ATOM's Mono plan reads."""
+    name = "ATOM_USE_CUSTOM_ALL_GATHER"
+    own = os.environ.get(name)
+    try:
+        yield
+    finally:
+        os.environ.pop(name, None)
+        if own is not None:
+            os.environ[name] = own
+
+
+@_own_all_gather()
 def _build(model: str, tp: int, atom_args, arch: str, tmpdir: str, stage: int = 0):
     """ATOM's config for its arguments, and the model it builds on the meta
     device with no driver, `arch` declared (aiter's MLA planner's arch probe
