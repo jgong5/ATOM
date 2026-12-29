@@ -80,6 +80,15 @@ def _method(blocks=None, name="fp8.Fp8LinearMethod"):
     return method
 
 
+@pytest.fixture(autouse=True)
+def _tuned(monkeypatch):
+    """SGLang's table of tuned shapes: Llama-3-8B's `down_proj` at TP2, and the shape of
+    the DeepSeek linears here, whose norms quantize for a tuned one too."""
+    tuned = {(4096, 7168), (512, 512)}
+    fp8 = NS(use_aiter_triton_gemm_w8a8_tuned_gfx950=lambda n, k: (n, k) in tuned)
+    monkeypatch.setitem(sys.modules, L + "quantization.fp8_utils", fp8)
+
+
 def _layer() -> nn.Module:
     """Qwen3's decoder layer, its children in the order SGLang builds them."""
     attn = _with(Qwen3Attention, num_heads=HEADS, num_kv_heads=KV_HEADS)
@@ -447,6 +456,16 @@ def test_an_unmatched_leaf_is_one_unclassified_module_a_type():
     assert plain == [
         Module("RadixAttention at model.layers.0.self_attn.attn", UNCLASSIFIED)
     ]
+
+
+def test_a_layer_of_packed_weights_is_unclassified():
+    tree = _qwen3_8b(layers=1)
+    for m in tree.modules():
+        if isinstance(m, LinearBase):  # as SGLang's 4-bit compressed-tensors schemes
+            m.weight_packed = m._parameters.pop("weight")
+    odd = [m.name for m in walk.walk(tree, torch.bfloat16) if m.kind == UNCLASSIFIED]
+    linears = ["QKVParallelLinear", "RowParallelLinear", "MergedColumnParallelLinear"]
+    assert [name.split()[0] for name in odd] == [*linears, "SiluAndMul"]
 
 
 @pytest.mark.parametrize(
@@ -1100,6 +1119,31 @@ def test_a_decode_quantizes_a_linears_input_where_no_other_kernel_does(
         for linear in (m for m in layer.modules() if isinstance(m, LinearBase)):
             linear.quant_method = method
         assert launched(True) == (1, 1, 1, 1)
+
+
+@pytest.mark.parametrize(
+    ("ranks", "width", "launches"), [(1, 14336, 0), (2, 7168, 1), (4, 3584, 0)]
+)
+def test_a_llama_decode_quantizes_a_tuned_down_projs_input_apart(
+    ranks, width, launches
+):
+    layer = _layer()
+    layer.__class__ = _cls("sglang.srt.models.llama.LlamaDecoderLayer")
+    down = layer.mlp.down_proj = _with(Row, HIDDEN, width, reduce_results=False)
+    down.to(torch.float8_e4m3fn).weight_scale_inv = torch.empty(32, width // 128)
+    down.tp_group, down.quant_method = _group(ranks), _method([128, 128])
+    found = walk.walk(layer, torch.bfloat16, gfx95=True)
+    [m] = [m for m in found if m.name == "mlp.down_proj"]
+    for rows in (1, 32, 512):
+        view = project.batch_view(_decode(*[600] * rows))
+        assert _work(m, view, rows, 0).launches == launches
+
+
+def test_sglang_has_its_table_of_tuned_shapes_on_a_host_with_no_card(monkeypatch):
+    monkeypatch.undo()  # `_tuned`
+    fp8 = pytest.importorskip(L + "quantization.fp8_utils")
+    tuned = fp8.use_aiter_triton_gemm_w8a8_tuned_gfx950
+    assert (tuned(4096, 7168), tuned(4096, 14336)) == (True, False)
 
 
 @pytest.mark.parametrize(

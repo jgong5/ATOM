@@ -261,7 +261,7 @@ def load(started, runner, monkeypatch):  # noqa: F811 - the fixture
     for the host CPU, changed by `change`."""
     monkeypatch.setitem(sys.modules, runner.UNIFIED_ATTENTION, NS())
     monkeypatch.setattr(runner, "initialize_model", lambda vllm_config: MODEL)
-    monkeypatch.setattr(runner.walk, "walk", lambda model, gfx1250: [])
+    monkeypatch.setattr(runner.walk, "walk", lambda model: [])
     # The stand-in of the vLLM output it derives from has no fields.
     monkeypatch.setattr(runner, "Priced", MagicMock())
 

@@ -43,7 +43,10 @@ from compass.engines.sglang import plugin, topology
 from compass.engines.sglang.memory import IMAGE_ON
 
 ROOT = Path(__file__).resolve().parents[3]
-MACHINE = json.loads((ROOT / "tests/compass/machines/mi355x-node1.json").read_text())
+MACHINE, MI455 = (
+    json.loads((ROOT / f"tests/compass/machines/{name}.json").read_text())
+    for name in ("mi355x-node1", "mi455-b0")
+)
 READINGS = json.loads(
     (ROOT / "scripts/compass/acceptance/roofline_nogpu/readings.json").read_text()
 )
@@ -187,7 +190,12 @@ def sgl(monkeypatch, tmp_path):
         overlap=NS(enable_two_batch_overlap=False),
         lora=NS(enable_lora=None),
         prefill_graph=NS(backend="disabled"),
-        kernel=NS(attention_backend="triton"),
+        kernel=NS(
+            attention_backend="triton",
+            prefill_attention_backend=None,
+            decode_attention_backend=None,
+            mla=False,
+        ),
         run=RUN | {"clock_endpoint": f"inproc:{tmp_path}"},
     )
     bases = ("Manager", "Sender", "Receiver", "BootstrapServer")
@@ -216,6 +224,10 @@ def sgl(monkeypatch, tmp_path):
             "KVClassType": enum.Enum("KVClassType", classes),
         },
         srt
+        + "arg_groups.model_override_base": {
+            "use_mla_backend": lambda server_args: ctx.kernel.mla
+        },
+        srt
         + "environ": {
             "envs": type("Envs", (NS,), REGISTRY)(
                 SGLANG_DISAGGREGATION_DEFERRED_DECODE_KV_RELEASE=release,
@@ -232,7 +244,10 @@ def sgl(monkeypatch, tmp_path):
         },
         srt
         + "runtime_context": {
-            "attention_backends": lambda: (ctx.kernel.attention_backend,) * 2,
+            "attention_backends": lambda: (
+                ctx.kernel.prefill_attention_backend or ctx.kernel.attention_backend,
+                ctx.kernel.decode_attention_backend or ctx.kernel.attention_backend,
+            ),
             "get_disagg": lambda: ctx.disagg,
             "get_exec": lambda: NS(
                 overlap=ctx.overlap,
@@ -868,6 +883,7 @@ LOADS = DP2 | {"load_balance_method": "total_requests"}
             },
             [True],
         ),
+        (SINGLE, {"disaggregation_mode": "null", "attention_backend": "aiter"}, []),
         (SINGLE, {"disaggregation_mode": "null"}, []),
         (
             SINGLE | DP2,
@@ -1070,6 +1086,38 @@ def test_a_server_a_run_does_not_simulate_is_refused_by_name(
         _publish(registered)
     # The processes the main one would start next leave the refusal to it.
     assert _publish(registered, "scheduler") == (True, "scheduler")
+
+
+@pytest.mark.parametrize(
+    "mode, server, refused",
+    [
+        ("null", {"attention_backend": "aiter"}, True),
+        # The flag of one phase overrides the common one.
+        ("null", {"prefill_attention_backend": "aiter"}, True),
+        ("null", {"decode_attention_backend": "aiter"}, True),
+        ("prefill", {"prefill_attention_backend": "aiter"}, True),
+        ("decode", {"decode_attention_backend": "aiter"}, True),
+        ("null", {}, False),
+        ("prefill", {"decode_attention_backend": "aiter"}, False),
+        ("decode", {"prefill_attention_backend": "aiter"}, False),
+        ("null", {"attention_backend": "aiter", "mla": True}, False),
+    ],
+)
+def test_aiter_is_refused_on_a_gfx1250_before_the_readings_but_for_an_mla_model(
+    sgl, registered, mode, server, refused
+):
+    run = SINGLE if mode == "null" else PD
+    # The readings are another machine's, and refused next.
+    _serve(sgl, run | {"machine": MI455}, {"disaggregation_mode": mode, **server})
+    aiter = (
+        "^attention backend aiter: .* --attention-backend triton, with aiter in neither "
+        "--prefill-attention-backend nor --decode-attention-backend$"
+    )
+    with pytest.raises(
+        (ValueError, ArtifactRefusal),
+        match=aiter if refused else "differ in device, software_stack",
+    ):
+        _publish(registered)
 
 
 @pytest.mark.parametrize(
