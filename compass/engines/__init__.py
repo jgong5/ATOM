@@ -80,8 +80,8 @@ def runtime(lp, run: dict, member=None, cls=None, here=False):
     return rt
 
 
-#: What starts the names of the HIP and HSA variables a start is checked for; one that
-#: looks ahead is a whole name.
+#: What starts the names of the HIP and HSA variables a start is checked for; an
+#: alternative with a lookahead is a whole name.
 FAMILIES = (
     "HIP|HIPRTC|HSA|AMD|GPU|ROC|DEBUG_CLR|DEBUG_HIP"
     "|(DISABLE_DEFERRED|REMOTE)(?=_ALLOC$)|OPENCL_USE_NC_MEMORY(?=_POLICY$)"
