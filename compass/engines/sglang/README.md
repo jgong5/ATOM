@@ -278,17 +278,20 @@ own time is charged. Three commands make them, in the image they are for:
     python -m compass.engines.sglang.record --gpu G --host H --image DIGEST --out DIR -- SERVER_ARGS
     python -m compass.engines.sglang.fit DIR ... --operators FILE --out LAWS
 
-`operators` times a layer's matrix products at each row count and the costs of the two
-attention kernels' work groups. `record` serves on the card and times each step on the
+`operators` times a layer's matrix products at each row count, which the step law reads, and
+the costs of the two attention kernels' work groups, which no law does. `record` serves on the card and times each step on the
 device and the host until it is stopped; the traffic is yours to send. `fit` writes
 `LAWS/step_linear.json` and `LAWS/host.json`, the run file's `step_linear` and `host`.
 `record` also reads the host's CPUs, and `fit` leaves a free step that met a burst of them
 out of the host law. It fits every free step of a recording without those readings, and says so.
 
-`step_linear` gives a step's device seconds `D`: its products and attention as `operators`
-states them, and a line in its rows, fitted, for the rest. A decode that replays a graph is
-priced at the graph's rows, a larger one at its own, and the decodes in a prompt's batch as
-requests of one token. A step priced outside the recorded range logs
+`step_linear` gives a step's device seconds `D`: its products as `operators` states them,
+and a fitted price of its rows. It has a vector for a decode and one for a step with a
+prompt, over [vLLM's columns](../vllm/README.md#step-law-and-host-law) of the same names,
+a prompt step's rows as scheduled. A decode that replays a graph is priced at the graph's
+rows, its padding ones last at one token of context, a larger one at its own. `fit` picks
+`slot`'s `k` from two recordings or more, and takes 1 with one, as `slots` in the law says.
+A law fitted before these columns is refused: fit it again. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
 `host.laws` gives the scheduler's seconds, each a coefficient on the step, its tokens and
@@ -321,10 +324,7 @@ By these laws a run is still off by the following, of Qwen3-8B on one MI308X:
 | A decode graph that starts on an idle card ends later than its launch and `D` ([#6428](https://github.com/jgong5/ATOM/issues/6428)) | About 1 ms early: some 7% of the graph decodes under the overlap schedule, every one without it |
 | An idle server's prompt step | 1.6 to 2.7 ms early |
 | Scattered KV pages ([#6228](https://github.com/jgong5/ATOM/issues/6228)) | Cheap: 46 ms of a 10,137-token prompt's 1,276 |
-| Some prompt launches ([#6334](https://github.com/jgong5/ATOM/issues/6334)), cause open | 11 to 28% of their attention, a small part of the step |
-| Two prompt groups on one unit of the card take one pair of speeds, read on groups of 128 rows (#6334) | One-row groups run faster, so a batch full of them is dear, by up to 7.15% of the step |
-| Prompt steps whose requests all have one new token run another kernel ([#6364](https://github.com/jgong5/ATOM/issues/6364)) | Dear: a group of one token behind 8,000 cached takes 577 to 581 us and is priced 717 |
-| Decodes of 3 or 4 short rows ([#6275](https://github.com/jgong5/ATOM/issues/6275)) | Up to 3.2% cheap |
+| The step law's columns say how uneven a batch is, not which kernel ran, [read on three serves of decodes and one of prompts](https://github.com/jgong5/ATOM/issues/6481) | Decode steps 3.1% at p90, prompt steps 41.4% at p90 held out, the slowest tenth of them 7.5% and those whose requests all have one new token 48.6% |
 | Another card of the same model ([#6171](https://github.com/jgong5/ATOM/issues/6171)) | Decode attention timed alone differed by 3 to 5% between two cards |
 | The recording's own slow launches, over 1.3 times their kind's median | They stay in the fit. In one recording they were 8.1% of the graph decodes, 3.2% of the eager and 4.8% of the prompt steps, against 9.9, 2.7 and 3.3% with no step held |
 | A recording whose prefix tree is deep | `W_post` of a step that ends a request grows with SGLang's prefix tree, [about 0.05 ms a node](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8141210628), so a law fitted on one reads dear on a serve with a shallow tree |

@@ -140,6 +140,7 @@ def next_pass(rows, sampled: int, tokens: int = 0) -> float:
         *[elementwise(t * h)] * 5,  # the two pre-fc norms, the layer's two, the last
         gemm(t, h // TP, 2 * h) + allgather(TP, t * h * 2),  # fc, gathered
         gemm(t, 2 * q * d + 2 * kv * d, h),  # qkv_proj, its query gated
+        elementwise(t * q * d, reads=2),  # the sigmoid gate on the attention's output
         gemm(t, h, q * d) + allreduce(TP, t * h * 2),  # o_proj
         elementwise(t * rotary),  # rotary_emb, a quarter of the head
         *[elementwise(t * d)] * 2,  # q_norm, k_norm
@@ -189,8 +190,8 @@ def mimo_pass(rows, sampled: int) -> float:
     rotary = int(d * hf["partial_rotary_factor"])
     t = sum_tokens(rows)
 
-    def fp8(n, k):  # the input read in bf16 and written in fp8 by its own launch
-        return gemm(t, n, k, "fp8", "fp8") + Work({}, t * k * 3, launches=1)
+    def fp8(n, k):  # the input read in bf16 by a launch of its own: a byte more
+        return gemm(t, n, k, "fp8", "fp8") + Work({}, t * k, launches=1)
 
     works = [
         elementwise(t * h) + allreduce(TP, t * h * 2),  # embed_tokens
@@ -362,7 +363,7 @@ def test_a_deepseek_mtp_pass_embeds_norms_and_quantizes_as_its_forward_does(
     project = gemm(1, h, 2 * h, "fp8", "fp8")
     works = [Work({}, 2 * h * 3), project]  # read in bf16 and written in fp8
     if "embed_tokens" in launches:
-        project += Work({}, 2 * h * 3, launches=1)
+        project += Work({}, 2 * h, launches=1)  # its input read in bf16
         works = [elementwise(h) + allreduce(ranks, h * 2), elementwise(2 * h), project]
     step = BatchView((RequestShape(1, 1024, True),), produces_output=True)
     cost = StepRooflineBackend(MACHINE, held).price(step)

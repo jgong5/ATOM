@@ -39,8 +39,9 @@ CONCURRENCY, SESSIONS, PROMPTS = (1, 2, 4, 8, 16), 22, (500, 8000, 24000, 72000)
 ADDED, ANSWER = 1000, 300
 #: Then STREAMS' texts, one at a time, and `mixes`, each of COUNTS requests whose contexts
 #: are starts of those texts. Each decodes DECODES tokens. The sessions hold few steps of 3
-#: or 5 requests, and at 1, 2 and 4 the step law cannot tell its two attention columns
-#: apart: the counts up to 5 are taken often enough that it can.
+#: or 5 requests, and where the count divides `slot`'s `k` the step law cannot tell its
+#: `slot` column from `context` and `graph_padding`: those counts are taken often enough
+#: that it can.
 COUNTS, DECODES = (6, 8, 11, 16, 24, 32) + (2, 3, 4, 5) * 6, 22
 STREAMS = [84000] * 2 + [36000] * 2 + [10000] * 32
 SEED = 5988

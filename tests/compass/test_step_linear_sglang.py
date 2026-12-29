@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026, Advanced Micro Devices, Inc. All rights reserved.
 # Copyright (c) 2026 ATOM Project Contributors
-"""SGLang's step linear law: its two attention kernels, priced by a walk of each launch's
-work groups over the card, and one decode vector for graphs of every size and none."""
+"""SGLang's two attention kernels, timed by a walk of each launch's work groups over the
+card, and its step linear law: one vector for its prompts, with or without decode rows
+beside them, and one for decodes in graphs of every size and none."""
 
 import copy
 import tempfile
@@ -16,7 +17,13 @@ from compass.cost.shape import BatchView, RequestShape
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step import attention_walk, serve_fit
 from compass.pricing.step.step_labels import Sample
-from compass.pricing.step.step_linear import SOURCE, Operators
+from compass.pricing.step.step_linear import (
+    ENGINE_COLUMNS,
+    SCHEDULED,
+    SOURCE,
+    Operators,
+    engine_counts,
+)
 from compass.pricing.step.step_linear_fit import fit
 
 US = 1e-6
@@ -64,16 +71,22 @@ COSTS = {
 for _count, _many in (("16", (2.6, 2.4)), ("128", (2.5, 13.4)), ("1024", (9.2, 80))):
     COSTS["decode"]["reduce"][_count]["rows_32"] = _us(*_many)
 OPERATORS = {
-    **dict(zip(Operators.COUNTS, (2, 32, 8, 4, 4, 5))),
-    "attention_kernels": list(attention_walk.KERNELS),
-    "attention_timed": attention_walk.TIMED,
-    "attention_s": COSTS,
+    "layers": 2,
     "products_s": [2e-7 * rows for rows in range(1, 4097)],
 }
-ROWS = [2000, 1500, 1500, 1500, 1500]
-FORM = {"form": "mixed", "operators": OPERATORS}
-PREFILL = {"step": 9e-3, "rows": 4e-6, "attention": 1, "products": 1}
-DECODE = {"step": 1e-3, "rows": 5e-6, "attention": 1, "products": 1}
+ROWS = [50_000, 1500, 1500, 1500, 1500]
+FORM = {"form": "mixed", "operators": OPERATORS, "order": SCHEDULED}
+#: Seconds per unit of each feature.
+PREFILL = (9e-3, 4e-6, 2e-4, 4e-9, 5e-9, 6e-7, 1)
+DECODE = (1e-3, 5e-6, 5e-8, 3e-8, 6e-8, 1)
+PREFILL = dict(zip(ENGINE_COLUMNS["prefill"], PREFILL))
+DECODE = dict(zip(ENGINE_COLUMNS["eager"], DECODE))
+
+
+def _seconds(view, k=4):
+    """The known price of `view`."""
+    counts = engine_counts(view, Operators(OPERATORS), k, SCHEDULED)
+    return float(np.dot(list((PREFILL if view.prefill else DECODE).values()), counts))
 
 
 def _attention(kernel=None, **costs):
@@ -243,27 +256,21 @@ def test_the_reduce_kernel_takes_the_longest_row_or_all_rows():
 
 
 def _run(run):
-    """A run of prompts and decodes, these with fewer rows than their graph or none,
-    on both sides of the bound at which vLLM changes kernel, from known coefficients."""
+    """A serve of prompts, some with decode rows ahead of them, and decodes, these with
+    fewer rows than their graph or none, from known coefficients."""
     rng, out = np.random.default_rng(run), []
-    operators = Operators(OPERATORS)
-    for step in range(160):
+    for step in range(400):
         if step % 2:
             graph = (4, 8, 16, None)[step // 2 % 4]
             n = int(rng.integers((graph or 40) // 2 + 1, graph or 80))
             contexts = rng.integers(1, 3000, n).tolist()
-            contexts[0] = [90_000, 131_072, 2000][step // 8 % 3]
-            view, by = _decode(contexts, graph), DECODE
-            counts = operators.decode_counts(view.decode, graph)
-            assert counts[1] == (graph or n)
+            contexts[0] = [90_000, 140_000, 2000][step // 8 % 3]
+            view = _decode(contexts, graph)
         else:
-            chunks = rng.integers(1, 2000, (rng.integers(1, 3), 2)).tolist()
-            view, by = _prompt(*chunks), PREFILL
-            rows = sum(q for q, _ in chunks)
-            counts = (1, rows, *operators.seconds(view.requests))
-        told = {"source": "test", "run": f"run{run}", "requests": []}
-        seconds = sum(c * n for c, n in zip(by.values(), counts))
-        out.append(Sample(step, 0, view, seconds, None, {}, False, told))
+            chunks = rng.integers(2, 500, (rng.integers(1, 9), 2)).tolist()
+            view = _prompt(*[(1, 700)] * (step // 2 % 3), *chunks)
+        told = {"source": f"serve{run}", "run": f"run{run}", "requests": []}
+        out.append(Sample(step, 0, view, _seconds(view), None, {}, False, told))
     return out
 
 
@@ -278,50 +285,43 @@ def _price(law, view):
     return cost.seconds, source
 
 
-def test_one_decode_vector_serves_every_graph_size_and_none(law):
-    assert law["prefill"]["coefficients"] == pytest.approx(PREFILL, rel=1e-6)
-    assert list(law["decode"]) == ["eager"]
-    assert law["decode"]["eager"]["coefficients"] == pytest.approx(DECODE, rel=1e-6)
+def test_one_vector_serves_every_prompt_and_one_every_graph_size_and_none(law):
+    assert {kind: told["k"] for kind, told in law["slots"].items()} == {
+        "decode": 4,
+        "prefill": 4,
+    }
+    assert law["prefill"]["coefficients"] == pytest.approx(PREFILL, rel=1e-5)
+    assert "prefill_ones" not in law and list(law["decode"]) == ["eager"]
+    assert law["decode"]["eager"]["coefficients"] == pytest.approx(DECODE, rel=1e-5)
+    # A decode row beside prompts weighs in the slots where the scheduler puts it.
+    mixed = [*[(1, 700)] * 2, (300, 250), (200, 300), (250, 200), (300, 300)]
+    price, source = _price(law, _prompt(*mixed))
+    assert price == pytest.approx(_seconds(_prompt(*mixed)), rel=1e-6)
+    assert source == SOURCE
+    assert price != _price(law, _prompt(mixed[0], mixed[2], mixed[1], *mixed[3:]))[0]
     # Five rows run in the graph of eight, as rows of one token; past the largest graph
     # a step has its own.
     price, source = _price(law, _decode(ROWS, 8))
-    counts = Operators(OPERATORS).decode_counts(_decode(ROWS + [1] * 3).decode)
-    assert counts[2] == 2 * _attention().decode_s((*ROWS, 1, 1, 1), 8)
-    assert price == pytest.approx(np.dot(list(DECODE.values()), counts), rel=1e-6)
+    assert price == pytest.approx(_seconds(_decode(ROWS + [1] * 3)), rel=1e-6)
     assert source == SOURCE and price != _price(law, _decode(ROWS))[0]
     assert price == _price(law, _decode(ROWS + [1] * 3, 8))[0]
 
 
-def test_requests_go_to_the_prompts_walk_in_their_order(law):
-    chunks = (1, 16000), (2, 0), (1, 4000)
-    given = Operators(OPERATORS).seconds(_prompt(*chunks).requests)[0]
-    assert given == 2 * _attention().prompt_s(chunks, 32)
-
-
-def test_steps_on_both_sides_of_vllms_context_bound_stay_in_one_vector(law):
-    far = copy.deepcopy(OPERATORS)
-    far["attention_s"]["decode"]["reduce"]["1024"]["partitions"][1] = 1024
-    form, samples = {**FORM, "operators": far}, _run(1)
-    past = _decode([131_073, 1], 2)
-    object.__setattr__(samples[1], "view", past)
-    kept, sides = serve_fit._one_side(samples, form)
-    assert not any(s.cut for s in kept) and not any(sides.values())
-    made, _ = fit(samples, form)
-    assert _price(made, past)[1] == SOURCE
-    vector = made["decode"]["eager"]
-    assert vector["fit"]["samples"] == 80 and vector["long_context"] is False
-    # The check of a serve's elapsed times prices such a step too.
+def test_the_check_of_a_serves_elapsed_times_prices_its_longest_contexts(law):
+    decodes = [s.view for s in _run(1) if not s.view.prefill]
+    past = max(decodes, key=lambda view: view.requests[0].context_tokens)
+    assert past.requests[0].context_tokens == 140_000
+    assert _price(law, past)[1] == SOURCE
+    sample = Sample(1, 0, past, 1.0, None, {}, False, {})
     step = dict.fromkeys(("now", "read_s", "evicted_s", "launch_end", "arrived"), 0)
-    rank = [(step | {"kind": "free", "device_s": 1, "elapsed_s": 1}, samples[1])] * 3
+    rank = [(step | {"kind": "free", "device_s": 1, "elapsed_s": 1}, sample)] * 3
     host = {"decode": dict.fromkeys(serve_fit.SEGMENTS, (0, 0, 0))}
 
     def charge(start, launch, device, end):
         return start, end + device
 
-    found = serve_fit.elapsed(
-        [rank], made, host, sides, form, lambda view: "decode", charge
-    )
-    assert found == {"decode": [(1, pytest.approx(_price(made, past)[0]))]}
+    found = serve_fit.elapsed([rank], law, host, lambda view: "decode", charge)
+    assert found == {"decode": [(1, pytest.approx(_price(law, past)[0]))]}
 
 
 def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch, tmp_path):
@@ -329,12 +329,6 @@ def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch, tmp_path
     short["operators"]["products_s"] = short["operators"]["products_s"][:7]
     with pytest.raises(CostRefused, match="8 rows"):
         _price(short, _decode(ROWS, 8))
-    with pytest.raises(ValueError, match="attention_kernels"):
-        Operators({**OPERATORS, "attention_kernels": ["another"]})
-    with pytest.raises(ValueError, match="attention_timed"):
-        Operators({**OPERATORS, "attention_timed": Operators.TIMED})
-    with pytest.raises(ValueError, match="a card of"):
-        Operators({**OPERATORS, "units": 6})
     for kernel, cost, match in (
         ("prompt", {"tiles": {}}, "lacks a cost"),
         ("prompt", {"spread": -US}, "spread is"),
@@ -351,4 +345,4 @@ def test_a_step_or_a_law_that_has_no_price_is_refused(law, monkeypatch, tmp_path
         monkeypatch.setenv("PATH", str(path))
         monkeypatch.setattr(tempfile, "tempdir", made)
         with pytest.raises(ValueError, match="the C compiler cc builds"):
-            StepLinearLaw(law)
+            _attention()

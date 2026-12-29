@@ -1119,8 +1119,8 @@ def test_aiter_prefills_a_cached_prefix_projected_again_at_its_reductions_heads(
     fmt = "fp8" if padded else "bf16"
     assert work.flops_by_format == {fmt: 2 * ran * (192 + value) * pairs}
     q, kv = 2049 * 192, 8292 * (192 + value)
-    # In fp8 Q, K and V are read in bf16, written and read at a byte.
-    assert work.bytes == ran * ((4 if padded else 2) * (q + kv) + 2 * 2049 * value)
+    # Read and written in bf16: in fp8 the kernel's own copies of Q, K and V are free.
+    assert work.bytes == ran * 2 * (q + kv + 2049 * value)
 
 
 @pytest.mark.parametrize(
@@ -1146,12 +1146,12 @@ def test_triton_prefills_a_cached_prefix_in_dense_fp8_at_one_shape_on_a_gfx95(
     if not dense:
         return
     fresh = 2048 * 2049 // 2
-    # Q, K, V and the output; a cached key's rope is read in bf16 once, not once a head,
+    # Q, K, V and the output in bf16; a cached key's rope is read once, not once a head,
     # and with nothing cached a new one's.
-    head, spared = 2048 * 192 + 1024 * 128, 2 * 11 * 64
+    head, spared = 2048 * 192 + 2048 * 128, 2 * 11 * 64
     for cached, pairs, size in (
-        (6144, 2048 * 6144 + fresh, 48 * (head + 8192 * UP) - 6144 * spared),
-        (0, fresh, 48 * (head + 2048 * UP) - 2048 * spared),
+        (6144, 2048 * 6144 + fresh, 24 * (head + 8192 * UP) - 6144 * spared),
+        (0, fresh, 24 * (head + 2048 * UP) - 2048 * spared),
     ):
         view = project.batch_view(_extend([_req("a")], [cached], [2048]))
         work = _work(kernel, view, 2048, 0)
@@ -1167,7 +1167,8 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
         walk.walk(layer, torch.float8_e4m3fn, True, (b, b), True)[0]
         for b in ("triton", "aiter")
     )
-    # Three requests, the decode among them, take 43690 tokens a chunk each.
+    # Three requests, the decode among them, take 43690 tokens a chunk each. The chunks
+    # add launches alone: Q in fp8 and their states stay inside the module.
     for cached, chunks in (
         ((131070, 1, 1), 0),
         ((131070, 2, 1), 3),
@@ -1175,14 +1176,12 @@ def test_triton_prefills_more_than_131072_cached_tokens_in_chunks():
     ):
         reqs = [_req(n) for n in "abc"]
         view = project.batch_view(_extend(reqs, cached, [8, 1, 1], decoding=reqs[2:]))
-        head = 4 * (10 * 192 + (sum(cached) + 10) * UP + 5 * 128)
+        head = 2 * (10 * 192 + (sum(cached) + 10) * UP + 10 * 128)
         # aiter runs one launch at any length, at 16 heads.
         assert _work(aiter, view, 10, 0).bytes == 16 * head
-        size = 12 * head - 2 * sum(cached) * 11 * 64
-        # A state is 128 values in bf16 and a log-sum in fp32.
-        if chunks:
-            size += 10 * 12 * (chunks * (192 + 4 * (2 * 128 + 4)) + 4)
-        assert _work(triton, view, 10, 0).bytes == size
+        work = _work(triton, view, 10, 0)
+        assert work.bytes == 12 * head - 2 * sum(cached) * 11 * 64
+        assert work.launches == 8 + (4 * chunks or 2)
 
 
 @pytest.mark.parametrize(
@@ -1228,7 +1227,7 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
     ):
         assert [_work(m, batch, tokens, 0).launches for m in triton] == past
         assert [_work(m, batch, tokens, 0).launches for m in aiter] == past_aiter
-        # An input quantized apart is read in bf16 and written in fp8.
+        # An input quantized apart is read in bf16, a byte a value more than in fp8.
         context = sum(r.context_tokens for r in batch.requests)
         cached = context - tokens
         for (_, m), rows in (
@@ -1236,7 +1235,7 @@ def test_a_dense_fp8_prefill_costs_a_launch_floor_for_each_kernel(
             (aiter, context * past_aiter[1]),
         ):
             bare = _work(dataclasses.replace(m, quantized=()), batch, tokens, 0)
-            assert _work(m, batch, tokens, 0).bytes - bare.bytes == 3 * 512 * rows
+            assert _work(m, batch, tokens, 0).bytes - bare.bytes == 512 * rows
     roofline = StepRooflineBackend(MACHINE, triton)
     floors = [(1 + 8 + 4 * 256) * floor, (1 + own + up * 256) * floor]
     assert list(_terms(roofline, view).values()) == pytest.approx(floors)
@@ -1288,9 +1287,9 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
                 assert list(work.flops_by_format) == ["bf16" if bf16 else "fp8"]
                 assert work.launches == launched
                 if m.name != "kv_b_proj":
-                    # Its own launch reads the input in bf16 and writes it in fp8.
+                    # Its own launch reads the input in bf16, a byte a value more.
                     bare = _work(dataclasses.replace(m, quantized=()), view, 8, 0)
-                    assert work.bytes - bare.bytes == 3 * m.dims[1] * 8 * launched
+                    assert work.bytes - bare.bytes == m.dims[1] * 8 * launched
 
 
 @pytest.mark.parametrize(
