@@ -44,14 +44,16 @@ MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 
 
-def walk(tree) -> list[Module]:
+def walk(tree, whole=False) -> list[Module]:
     """The modules of `tree` the step roofline prices, in visiting order, each
-    attention followed by the launches beside it that no module makes."""
+    attention followed by the launches beside it that no module makes. `whole`: Inductor
+    compiles the model as one graph, which vLLM's default mode cuts at each attention.
+    """
     found = []
     for m in engines.walk(tree, TYPES, _attention):
         if (m.kind, m.fmt) == ("attention", "fp8"):
             m = replace(m, act="fp8", backends=_fp8_products(tree, m))
-        found += [m, *_beside(tree, m)] if m.kind == "attention" else [m]
+        found += [m, *_beside(tree, m, whole)] if m.kind == "attention" else [m]
     return found
 
 
@@ -66,21 +68,24 @@ def _fp8_products(tree, m) -> tuple[str, str]:
     return "bf16", "fp8" if paged else "bf16"
 
 
-def _beside(tree, m):
+def _beside(tree, m, whole):
     # `Attention.forward` writes K and V, unless the layer reads another one's cache.
     if tree.get_submodule(m.name).kv_sharing_target_layer_name is None:
         yield replace(m, name=f"{m.name}.kv_write", kind="kv_write")
     owner = m.name.rpartition(".")[0]
     qk = m.dims[0] * m.dims[2]
-    if engines._is(tree.get_submodule(owner), MINICPM3):
-        # Run eagerly, the pad of V is a fill and a copy, and Q and K take 4 copies
-        # more, which Inductor fuses into the rotary embedding's kernel.
-        # shortcut: the bytes are the default compile mode's. Stock mode writes the
-        # padded V twice, and the eager fill and 4 copies move more; charge a mode its
-        # own bytes when a long prompt is served in it.
-        v = m.dims[0] * tree.get_submodule(owner).v_head_dim
-        yield Module(f"{owner}.pad", "launch", (v, qk), layer=m.layer, kernels=6)
+    if engines._is(layer := tree.get_submodule(owner), MINICPM3):
+        v, rope = (m.dims[0] * d for d in (layer.v_head_dim, layer.qk_rope_head_dim))
+        # One graph writes the pad of V for the cache and again for the attention.
+        yield Module(f"{owner}.pad", "launch", (v, qk * (1 + whole)), layer=m.layer)
         yield Module(f"{owner}.slice", "launch", (v, v), layer=m.layer)
+        # Run eagerly, the pad is a fill and a copy, which writes V once more. Q's rope
+        # part is copied out and back, and K's two parts into K, its rope part from one
+        # head. Inductor fuses these 4 copies into the rotary embedding's kernel.
+        copies = (qk + rope, v + qk + 2 * rope)
+        yield Module(
+            f"{owner}.copies", "launch", copies, layer=m.layer, kernels=5, eager=True
+        )
     if engines._is(tree.get_submodule(owner), GLIMMER):
         # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
         yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=True)

@@ -179,15 +179,30 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
 
 
 @pytest.mark.parametrize("rows", [1, 8192])
-@pytest.mark.parametrize("eager, kernels", [(False, 1), (True, 6)])
+@pytest.mark.parametrize("wide", [64, 48])
+@pytest.mark.parametrize(
+    "graph, moved",
+    [
+        # The launches of each price and the values a head they move beside V: the
+        # padded V written once or twice, or its fill, then its copy and those of Q's
+        # rope part, out and back, and of K's two parts.
+        ("cut", [(1, HEAD_DIM)]),
+        ("whole", [(1, 2 * HEAD_DIM)]),
+        (
+            "eager",
+            [(1, HEAD_DIM), (5, 2 * 32 + 2 * 32 + 2 * (HEAD_DIM - 32) + 32)],
+        ),
+    ],
+)
 def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(
-    eager, kernels, rows
+    graph, moved, wide, rows
 ):
     MiniCPM3Attention = _cls("vllm.model_executor.models.minicpm3.MiniCPM3Attention")
-    tree = _qwen3_8b()
+    tree, eager = _qwen3_8b(), graph == "eager"
 
     def terms():
-        d = Deployment(machine=MACHINE, modules=walk.walk(tree), fuses=not eager)
+        modules = walk.walk(tree, graph == "whole")
+        d = Deployment(machine=MACHINE, modules=modules, fuses=not eager)
         return _terms(build_backend({"step_roofline": True}, d), step)
 
     step = BatchView((RequestShape(rows, 8192, rows == 1),), produces_output=True)
@@ -196,17 +211,17 @@ def test_minicpm3_is_priced_its_cache_write_and_the_launches_beside_it(
     assert before["roofline.kv_write"] >= 2 * floor
     for layer in tree.model.layers:
         layer.self_attn.__class__ = MiniCPM3Attention
-        layer.self_attn.v_head_dim = 64
+        layer.self_attn.__dict__.update(v_head_dim=wide, qk_rope_head_dim=32)
     after = terms()
-    # The pad reads 64 values of V a head and writes HEAD_DIM, the cut moves 64.
+    # The pad reads V, and where eager writes it over the fill. The cut moves it.
     each = [
-        Module("x", "hc_mix", (HEADS * (64 + HEAD_DIM), 0), kernels=kernels),
-        Module("x", "hc_mix", (HEADS * (64 + 64), 0)),
+        Module("x", "hc_mix", (HEADS * (n + wide), 0), kernels=kernels)
+        for kernels, n in [*moved, (1, wide)]
     ]
     want = 2 * _terms(StepRooflineBackend(MACHINE, each), step)["roofline.hc_mix"]
     assert after.pop("roofline.launch") == pytest.approx(want)
     assert after == before
-    assert want > 2 * (kernels + 1) * floor
+    assert want > 2 * (1 + sum(kernels for kernels, _ in moved)) * floor
 
 
 @pytest.mark.parametrize("cache", ["fp8", "fp8_e4m3"])

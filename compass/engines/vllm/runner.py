@@ -167,7 +167,15 @@ class Worker(WorkerBase):
                     + ", ".join(self.model_config.architectures)
                     + f" on the simulated worker ({err}); the vLLM worker refuses the run"
                 ) from err
-        modules = walk.walk(self.model)
+        cc = self.vllm_config.compilation_config
+        compiled = has_compiled_submodule(self.model)
+        # In stock mode vLLM compiles the whole model, and no submodule says so.
+        stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
+        # What compiles nothing runs op by op, as the graph `eager` traces does.
+        compiler = cc.backend if compiled or stock else "eager"
+        # Only the default mode's backend cuts the graph it hands Inductor.
+        whole = compiler == "inductor" and cc.mode != CompilationMode.VLLM_COMPILE
+        modules = walk.walk(self.model, whole)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -199,12 +207,6 @@ class Worker(WorkerBase):
                     "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"
                 )
         hidden = self.model_config.hf_text_config.hidden_size
-        cc = self.vllm_config.compilation_config
-        compiled = has_compiled_submodule(self.model)
-        # In stock mode vLLM compiles the whole model, and no submodule says so.
-        stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
-        # What compiles nothing runs op by op, as the graph `eager` traces does.
-        compiler = cc.backend if compiled or stock else "eager"
         if compiler not in ("inductor", "eager"):
             raise ValueError(
                 f"--compilation-config backend {compiler}: the vLLM worker does not "
