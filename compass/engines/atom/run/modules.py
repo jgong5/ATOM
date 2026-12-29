@@ -158,7 +158,9 @@ bf16, fp8 or fp4 is unclassified:
   product quantizes its input to fp8, so it reads fp8 activations.
 - `Block`: two hyper-connection mixes, as V4's; its two norms run inside
   them.
-- `Attention`: its Q and KV norms in one launch, Q in fp8; its window's write; sparse
+- `Attention`: its Q and KV norms in one launch, Q in fp8; the rotation of both,
+  in that launch where ATOM fuses it (`fused_attn`, an fp8 pool alone), else in
+  one of its own; its window's write, a decode's in the last of those; sparse
   attention over the window and, where its layer compresses, the top k of
   the compressed KV, which its indexer scores where it has one, at most its
   candidates where an earlier layer chose them; and where it compresses,
@@ -268,9 +270,10 @@ roofline prices them (`mono_plan.mono_layers`).
 `walk` also reads a block drafter's model, `drafter` builds it: DSpark's, as
 V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
 pass that writes its KV over the target's rows is marked apart (`CONTEXT`):
-the stages' KV projections, one fp8 product, window writes, and the first stage's
-`main_proj` and `main_norm`. `DraftAttention` attends its block and the
-window before it; the block's LM head, the target's, runs on its vocabulary
+the stages' KV projections, one fp8 product, their norms and rotation, one
+launch, window writes, and the first stage's `main_proj` and `main_norm`.
+`DraftAttention` rotates its block's Q and KV, and attends that and the window
+before it; the block's LM head, the target's, runs on its vocabulary
 shard, and the Markov sampler on that shard, once a position.
 
 DeepSeek-V4's DSpark, whose weights also ship with the target's, is built
@@ -278,7 +281,8 @@ from the target's config, as `DSparkProposer` builds it, and laid out as
 `DeepseekV4DSpark` runs it. Its pass over the target's rows
 (`write_context_kv`): the first stage's `main_proj` and `main_norm` over the
 joined taps, then each stage's whole QKV A projection, KV norm and rotation
-of its rope dims, and the copy of their last rows to its window. Its block: the
+of its rope dims, and the copy of their last rows to its window; beside a bf16
+one, the KV's round trip through fp8, which its block's runs too. Its block: the
 block's tokens through the target's embedding; each stage, a V4 block, its
 two mixes and its sub-layers as the target's, but its attention over the
 block and the window before it, the window at fp8 beside an fp8 KV cache,
@@ -393,7 +397,7 @@ import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
 from compass.engines import _is
-from compass.engines.atom.run.mono_plan import k3_kernels, mono_layers
+from compass.engines.atom.run.mono_plan import _draft_kv_fp8, k3_kernels, mono_layers
 
 #: Weight, KV and state formats a module is priced at, by dtype.
 FORMATS = {
@@ -605,6 +609,10 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             rows = 0 if p.draft or passes else _replayed(replay, layer, name, p.kind)
             if p.draft == CONTEXT and replay:
                 rows = replay[2]
+            if rows and p.kind == "rotary" and layer == replay[1]:
+                # Its queries, not its KV's rows, rotate in a launch of their own.
+                write = (p.write[0], p.write[1] - p.write[0])
+                p = dataclasses.replace(p, write=write, launches=(0, 1, 1))
             most = ring if p.draft == CONTEXT else 0
             found.append(dataclasses.replace(p, replay=rows, most=most))
         if then is DESCEND:
@@ -1076,6 +1084,18 @@ def _v4_writes(attn, name, most: int) -> list[Module]:
     ]
 
 
+def _v4_fake_fp8(attn, name) -> tuple[Module, ...]:
+    """The eager operators that pass a DSpark stage's KV, but its rope lanes, through
+    fp8 and back (`_fake_fp8_e4m3_inplace`), a launch each: a scale a block of 64."""
+    kv = attn.head_dim - attn.rope_head_dim
+    fp8, scale = kv // 2, kv // 64  # in bf16 elements
+    row, back = (kv, kv), (kv + scale, kv)
+    # abs, amax, the scale's own five, div, clamp, to fp8, to bf16, mul, copy_.
+    ops = (row, (kv, scale), *[(scale, scale)] * 5, back, row)
+    ops += ((kv, fp8), (fp8, kv), back, row)
+    return tuple(Module(f"{name}.fake_fp8.{i}", "hc_mix", d) for i, d in enumerate(ops))
+
+
 def _v4_stage(attn, name, most: int):
     """A DeepSeek-V4 DSpark stage's attention: over the block and the window
     before it, the window at fp8 beside an fp8 KV cache, else bf16
@@ -1084,21 +1104,22 @@ def _v4_stage(attn, name, most: int):
     projection, the KV norm and the rotation of its rope dims, which V4's
     rotary tables run inside the kernel that reads them; and the copy of each
     request's last rows into the window (`write_context_kv_rows`), a launch a
-    plane, of which an fp8 window has two (`swa_write_2buff_prepacked`)."""
+    plane, of which an fp8 window has two (`swa_write_2buff_prepacked`). Over a
+    bf16 window both pass their KV through fp8 (`_v4_fake_fp8`)."""
     from atom.config import get_current_atom_config
 
     window = "fp8" if get_current_atom_config().kv_cache_dtype == "fp8" else "bf16"
     dims = (attn.n_local_heads, attn.head_dim, attn.window_size)
     rotary = Module(f"{name}.rotary_emb", "rotary", (attn.rope_head_dim,))
     writes = _v4_writes(attn, name, most)
-    # shortcut: a bf16 window's fp8 round trip (`_fake_fp8_e4m3_inplace`), eager
-    # operators, is left out; price it once ATOM runs it as a kernel.
     if window == "fp8":  # `quantize_bf16_to_v4_2buff_triton`
         packed = (attn.head_dim, sum(w.dims[0] for w in writes) // 2)
         writes.insert(0, Module(f"{name}.quantize", "hc_mix", packed))
-    context = (*_context(attn, name, ("wqkv_a", "kv_norm")), rotary, *writes)
+    faked = () if window == "fp8" else _v4_fake_fp8(attn, name)
+    context = (*_context(attn, name, ("wqkv_a", "kv_norm")), rotary, *faked, *writes)
     return (
         Module(name, "block_attention", dims, window),
+        *faked,
         *(dataclasses.replace(m, draft=CONTEXT, write=(0, 0)) for m in context),
     )
 
@@ -1113,12 +1134,12 @@ def _replay(tree):
 
 def _replayed(replay, layer: int, name: str, kind: str) -> int:
     """`Module.replay` for a module of `layer` named `name`: the decoder's
-    window, the last layer's last row, and every row before the decoder and
-    for the first decoder layer's compression."""
+    window, the last layer's last row but for the KV it stores whole, and every
+    row before the decoder and for the first decoder layer's compression."""
     if replay is None:
         return 0
     start, last, window = replay
-    if layer == last and kind != "window_write":  # it stores the window whole
+    if layer == last and kind not in ("rotary", "window_write"):
         return 1
     compresses = ".compressor" in name or kind == "index_keys"
     return window if layer > start or layer == start and not compresses else 0
@@ -1730,8 +1751,8 @@ def _in_width(linear) -> int:
 
 
 def _v41_write(name, stages: int = 0) -> Module:
-    """The write of a V4.1 layer's window rows (`V41PoolGeometry`), its norms' on a
-    decode; or of `stages` DSpark stages', one launch at fp8 (`fused_draft_kv_tail`)."""
+    """The write of a V4.1 layer's window rows (`V41PoolGeometry`), its norms' or
+    rotation's on a decode; or of `stages` DSpark stages', a launch each."""
     from atom.config import get_current_atom_config
 
     config = get_current_atom_config()
@@ -1740,19 +1761,22 @@ def _v41_write(name, stages: int = 0) -> Module:
     row = hf.head_dim * 2 if bf16 else hf.head_dim + hf.head_dim // 32
     slots = hf.sliding_window + (spec and spec.num_speculative_tokens or 0)
     dims, write = (row * (stages or 1), slots), (0 if stages else row, 0)
-    n = stages if stages and bf16 else 1
+    n = stages or 1
     return Module(f"{name}.window_write", "window_write", dims, write=write, kernels=n)
 
 
 def _csa2(module, name):
-    """V4.1's attention: its Q and KV norms' one launch; a draft's block
+    """V4.1's attention: its Q and KV norms' one launch; their rotation's, but where
+    it is that one (`fused_attn` over an fp8 pool): Q's rope lanes in place, or all
+    of an MXFP8 Q, and the KV row at the window's format; a draft's block
     attention, or the sparse attention of its layer's mode; and where it
     compresses, the index keys it writes. The caches are at the formats
     ATOM's config states: the KV pool bf16, fp8 or fp4, a draft's window
     bf16 or, beside an fp8 or fp4 pool, fp8 (`V41PoolGeometry.window_fp8`),
     the index plane fp8 or fp4; an fp8 or fp4 row's E8M0 scales are left
     out of this lower bound. Over an fp8 pool the attention's Q is MXFP8
-    (`cache.query_fp8`), else bf16. None under a KV cache of another
+    (`cache.query_fp8`), at fp4 too where ATOM runs A8W4, else bf16; a draft's Q
+    and KV are at `draft_kv_dtype`. None under a KV cache of another
     format."""
     from atom.config import get_current_atom_config
 
@@ -1764,19 +1788,30 @@ def _csa2(module, name):
     q, kv = (n.weight.shape[0] for n in (module.q_norm, module.kv_norm))
     found = [Module(f"{name}.qk_norm", "norm", (q + kv, q))]
     dims = (module.heads, module.head_dim, hf.sliding_window)
-    if _is(module, DRAFT_ATTENTION):
-        window = "bf16" if pool == "bf16" else "fp8"
+    drafts = _is(module, DRAFT_ATTENTION)
+    window = "bf16" if pool == "bf16" else "fp8"
+    if drafts:
+        act = kept = "fp8" if _draft_kv_fp8(config) else "bf16"
+    else:  # at an fp4 pool ATOM asks its attention's backend, on this card
+        query = NS(device=torch.device("cuda"), shape=torch.Size((1, *dims[:2])))
+        a8w4 = module._use_a8w4_attention(query, NS(packed=pool == "fp4"))
+        act, kept = "fp8" if pool == "fp8" or a8w4 else "bf16", window
+    # Q's bytes a token, read and written; the KV row is the pass's elements.
+    wide = module.heads * (3 * dims[1] if act == "fp8" else 4 * hf.qk_rope_head_dim)
+    if drafts or pool != "fp8" or not module.fused_attn:
+        row = (module.head_dim,) * (1 if kept == "bf16" else 2)
+        # A bf16 Q's prefill attends a bf16 KV row beside the fp8 one it stores.
+        both = wide + (2 * dims[1] if act == "bf16" and kept == "fp8" else 0)
+        found.append(Module(f"{name}.rotary_emb", "rotary", row, write=(wide, both)))
+    if drafts:
         return found + [Module(name, "block_attention", dims, window)]
     index = "fp4" if config.index_cache_dtype == "fp4" else "fp8"
     dims += (spec.ratio, hf.index_topk if spec.ratio else 0)
     dims += (ix.heads, ix.head_dim) if ix else (0, 0)
     if ix and spec.candidate_source is not None:
         dims += (ix.topk_blocks * ix.block_size,)
-    q = "fp8" if pool == "fp8" else "bf16"
-    found.append(Module(name, "sparse_attention", dims, pool, act=q, index=index))
+    found.append(Module(name, "sparse_attention", dims, pool, act=act, index=index))
     found.append(_v41_write(name))
-    if pool != "fp8":  # an fp8 pool's norms write it in place of the KV they count
-        found[0] = dataclasses.replace(found[0], write=found[-1].write)
     if module.compressor is not None:
         keys = (ix.head_dim, module.head_dim, spec.ratio)
         found.append(Module(f"{name}.indexer", "index_keys", keys, index))
@@ -1817,17 +1852,23 @@ def _kda(module, name):
 
 def _dspark(module, name):
     """DSpark's work outside its blocks: the pass over the target's rows that
-    writes each stage's KV, one fp8 product of the stages' KV projections;
-    the block's LM head, the target's, on this rank's vocabulary shard; and
-    the Markov sampler over that shard."""
+    writes each stage's KV, one fp8 product of the stages' KV projections, one
+    launch of their norms and rotation (`fused_draft_kv_tail`), which writes fp8
+    windows too, and a bf16 window's write a stage; the block's LM head, the
+    target's, on this rank's vocabulary shard; and the Markov sampler over it."""
+    from atom.config import get_current_atom_config
+
     stages = [block.attn for block in module.mtp]
     tp, hidden = stages[0].wo_b.tp_size, module.config.hidden_size
     vocab = -(-module.vocab_size // tp)
     kv = (sum(a.head_dim for a in stages), hidden)
+    bf16 = get_current_atom_config().kv_cache_dtype == "bf16"
+    writes = (_v41_write(name, len(stages)),) if bf16 else ()
+    tail = Module(f"{name}.context_tail", "rotary", kv[:1] if bf16 else kv[:1] * 2)
     markov = (vocab, module.mtp[-1].markov_head.rank, module.block_size)
     return (
         Module(f"{name}.context_kv", "gemm", kv, "fp8", act="fp8", draft=CONTEXT),
-        dataclasses.replace(_v41_write(name, len(stages)), draft=CONTEXT),
+        *(dataclasses.replace(m, draft=CONTEXT) for m in (tail, *writes)),
         Module(f"{name}.head", "gemm", (vocab, hidden)),
         Module(f"{name}.markov", "markov", markov, ranks=tp),
     )
