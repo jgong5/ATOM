@@ -7,7 +7,7 @@
 # compares a run they price with a real serve on the same card, and splits the gap.
 # The stages, all of them in this order when none is named:
 #   record     a recorded serve (compass.engines.vllm.record) of vllm_laws.py's load
-#   operators  the operators' launches, timed alone on the card, about an hour
+#   operators  a layer's matrix products and a decode step's, timed alone on the card
 #   fit        both laws, and their held-out errors and elapsed-time check
 #   tokenizer  the tokenizer and the block hash, timed on this host's CPUs, into the host law
 #   compare    mvp_compare.sh vllm tp1 under them
