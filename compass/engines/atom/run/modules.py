@@ -402,6 +402,7 @@ import dataclasses
 import functools
 import inspect
 import tempfile
+from math import inf
 from types import SimpleNamespace as NS
 
 import torch
@@ -619,6 +620,7 @@ FEEDS = {
         "_attn_qout",
         "fuse_sigmoid_mul_quant",
         "o_norm.quant_type",
+        "mla_attn.impl._dcp_fused_quant_dtype",
     ),
     "out_proj": ("norm",),
 }
@@ -762,7 +764,8 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             continue
         linear, leaf = mods.get(m.name), m.name.rpartition(".")[2]
         paths = [m.name.rsplit(".", n)[0] for n in (1, 2, 3)]
-        _, layer, _ = above = [mods.get(path) for path in paths]
+        holds, layer, _ = above = [mods.get(path) for path in paths]
+        tp1 = next((a for a in above if getattr(a, "tp1", False)), None)
         norm, *switches = FEEDS.get(leaf, ("",))
         where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
         n, quant = mods.get(where), getattr(linear, "quant_type", None)
@@ -777,6 +780,8 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             where = f"{root}.hidden_norm"
         elif leaf == "w2" or _is(n, QWEN_GATED_NORM):
             fed = per_token if n else fed and not per_token
+        elif tp1:  # its fused kernels run on every step, a decode's too
+            fed = leaf == "down_proj" or _m3_reduces(n, where, tp1)
         elif n and _is(layer, M3 + "MiniMaxM3DecoderLayer"):
             first = leaf == "qkv_proj"
             mxfp8 = layer.input_ar_mxfp8 if first else layer.post_attention_ar_mxfp8
@@ -784,13 +789,37 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             fed = (per_token or mxfp8) and not apart and _m3_reduces(n, where, layer)
         if not fed and not _on(linear, "runs_bf16"):
             found[i] = dataclasses.replace(m, quantized=(0, 0, 0))
+        elif fed and (some := _fed_on(holds, layer, m.name, found)):
+            found[i] = dataclasses.replace(m, **some)
         elif fed and where in norms:
             at, holder = norms[where], mods[where.rpartition(".")[0]]
             both = _on(holder, "fuse_input_norm_quant", "emit_bf16_for_indexer")
             both |= found[at].fused and _on(mods[where], "fused_quant_emit_bf16")
             both |= _on(mods[where], "write_bf16")
+            both |= leaf == "gate_up_proj" and _on(tp1, "is_moe_layer")
             w = found[at].dims[0]
             found[at] = dataclasses.replace(found[at], dims=(w, -w if both else w))
+
+
+def _fed_on(holds, layer, name: str, found: list[Module]) -> dict:
+    """The fields that say on which steps the kernel ahead of the linear `name` quantizes
+    its input, none where on every one."""
+    path, _, leaf = name.rpartition(".")
+    if leaf in ("qkv_proj", "in_proj_qkvz") and _on(layer, "fused_hc"):
+        from atom.model_ops.qwen4_exp.hyperconnection import HC_QUANT_ROWS_MAX
+
+        least = layer.attn_hyper_connection.rows_max + 1
+        return {"quantized": (HC_QUANT_ROWS_MAX,) * 3 + (least,) * 3}
+    if leaf == "o_proj" and _on(holds, "_attn_qout"):
+        from atom.model_ops.minimax_m3.attn_qout import ROWS
+
+        return {"quantized": (ROWS[1], 0, 0, ROWS[0], 0, 0)}
+    if leaf == "o_proj" and _on(holds, "mla_attn.impl._dcp_fused_quant_dtype"):
+        # The merge of the partials, which a dense and a "kv" prefill run none of.
+        mla = next((m for m in found if m.name == f"{path}.mla_attn"), Module("", ""))
+        sparse = mla.sparse if holds.mla_attn.impl.dcp_prefill_merge_bf16_ok else ()
+        return {"quantized": (inf, 0, 0), "mailbox": mla.mailbox, "sparse": sparse}
+    return {}
 
 
 def _draft_rows(width: int) -> int:
