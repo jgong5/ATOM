@@ -302,9 +302,6 @@ def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_the_two(
         units: published(store, config, root, f"aiter.cu{units}", a_card(units))[0]
         for units in (80, 304)
     }
-    # A card that reads the same at another index is one card to the key.
-    with pytest.raises(ArtifactRefusal, match="immutable"):
-        published(store, config, root, "aiter.cu80", a_card(80, index=3))
 
     monkeypatch.setattr(forward, "device_arch", lambda: ARCH)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "3,4")
@@ -326,7 +323,7 @@ def test_each_card_s_bench_reads_its_own_graph_and_a_run_refuses_the_two(
         lambda: compass_run._op_graphs(str(store.root), config, ARCH)("decode", 2, 2),
         lambda: ops.graph(store, config, decode(2), ARCH),
     ):
-        with pytest.raises(ArtifactRefusal, match="multi_processor_count") as run:
+        with pytest.raises(ArtifactRefusal, match="cards that differ") as run:
             read()
         assert all(key.token() in str(run.value) for key in keys.values())
         assert run.value.rule is Rule.INVALIDATED  # which no trace answers

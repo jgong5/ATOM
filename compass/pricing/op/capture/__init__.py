@@ -447,22 +447,17 @@ def lookup_by_files(store, structure: str, shape: str, source: Source, card=None
     torch = traced_under(source)["torch"].value
     keyed = _keyed_by_files(store).get((structure, shape, torch), ())
     found = [key for key in keyed if not changed(store, key, source, card)]
-    cards = {k.token(): _here(str(store.root), k, source, card)[2] for k in found}
-    if not all(cards.values()):
-        return next(key for key in found if not cards[key.token()])
-    (one, first), *others = sorted(cards.items()) or [(None, None)]
-    for other, held in others:
-        if differ := [
-            f"{p} {first[p]} and {held[p]}" for p in held if held[p] != first[p]
-        ]:
-            raise ArtifactRefusal(
-                Rule.INVALIDATED,
-                f"op_graphs {one} and {other} both answer {shape}, of cards that "
-                f"differ: {', '.join(differ)}",
-                "compass trace ops --arch traces the declared device's, which "
-                "answers before a card's",
-            )
-    return next(iter(found), None)
+    cards = {key: _here(str(store.root), key, source, card)[2] for key in found}
+    declared = [key for key in found if not cards[key]]
+    if not declared and any(held != cards[found[0]] for held in cards.values()):
+        raise ArtifactRefusal(
+            Rule.INVALIDATED,
+            f"op_graphs of cards that differ answer {shape}: "
+            + ", ".join(sorted(key.token() for key in found)),
+            "compass trace ops --arch traces the declared device's, which "
+            "answers before a card's",
+        )
+    return next(iter(declared or found), None)
 
 
 def changed(store, key, source: Source, card=None) -> tuple[str, ...]:

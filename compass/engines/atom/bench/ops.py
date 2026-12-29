@@ -1128,12 +1128,17 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _gpu() -> str:
+    """This run's first GPU by its HIP ordinal, which ROCm indexes alike."""
+    return os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]
+
+
 @functools.cache
 def _card() -> dict:
-    """This run's first GPU as it reads, the one `_capture` traces on."""
-    from compass.engines.atom.capture.driverless import card
+    """This run's first GPU as it reads (`driverless.card`)."""
+    from compass.engines.atom.capture import driverless
 
-    return card(int(os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]))
+    return driverless.card(int(_gpu()))
 
 
 def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
@@ -5595,8 +5600,8 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser()).parse_args(atom_args)
     argv = ["--model", config.model, "--tp", str(engine.tensor_parallel_size)]
     argv += ["--arch", arch or device_arch()]
-    if not arch:  # the card read by its HIP ordinal, which ROCm indexes alike
-        argv += ["--gpu", os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]]
+    if not arch:
+        argv += ["--gpu", _gpu()]
     # under a P/D producer's drafter `--width` traces a decode verifying none
     producer = kv_config_has_producer(json.loads(engine.kv_transfer_config or "{}"))
     verifies = 0 if producer and getattr(config, "speculative_config", None) else None
