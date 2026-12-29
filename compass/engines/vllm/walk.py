@@ -45,18 +45,14 @@ INTERNLM2 = "vllm.model_executor.models.internlm2.InternLM2Attention"
 MISTRAL = "vllm.model_executor.models.mistral.MistralAttention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
 MINICPM = "vllm.model_executor.models.minicpm.MiniCPMForCausalLM"
-# A model's own `forward` scales its embedding, which no module of it states.
-SCALE_EMBEDDING = tuple(
-    "vllm.model_executor.models." + name
-    for name in (
-        "gemma2.Gemma2Model",
-        "gemma3.Gemma3Model",
-        "granite.GraniteModel",
-        "granitemoehybrid.GraniteMoeHybridModel",
-        "hyperclovax.HyperCLOVAXModel",
-        "minicpm.MiniCPMModel",
-        "rnj1.Rnj1Model",
-    )
+# Each scales its embedding in its own `forward`, which no module of it states.
+SCALE_EMBEDDING = (
+    "vllm.model_executor.models.gemma2.Gemma2Model",
+    "vllm.model_executor.models.gemma3.Gemma3Model",
+    "vllm.model_executor.models.granite.GraniteModel",
+    "vllm.model_executor.models.granitemoehybrid.GraniteMoeHybridModel",
+    "vllm.model_executor.models.hyperclovax.HyperCLOVAXModel",
+    "vllm.model_executor.models.minicpm.MiniCPMModel",
 )
 
 
@@ -82,7 +78,7 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         if m.kind == "attention":
             found += _beside(tree, m, whole, calls, once)
         if m.kind == "norm":
-            found += _in_norm(tree.get_submodule(m.name), m, calls, once)
+            found += _in_norm(tree.get_submodule(m.name), m, not calls, once)
         if m.kind == "embedding" and engines._is(
             tree.get_submodule(m.name.rpartition(".")[0]), *SCALE_EMBEDDING
         ):
@@ -90,10 +86,9 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
             # several TP ranks into the first norm's, unless it calls that norm.
             fused = not (calls and m.ranks > 1)
             found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=fused))
-    if engines._is(tree, MINICPM):
-        # It divides the last norm's output, outside the class vLLM compiles.
-        wide = tree.model.norm.weight.shape[0]
-        found.append(Module("divide", "launch", (wide, wide)))
+        if m.name == "model.norm" and engines._is(tree, MINICPM):
+            # Its `forward` divides the norm's output, outside what vLLM compiles.
+            found.append(Module("divide", "launch", m.dims * 2))
     return found
 
 
@@ -108,13 +103,11 @@ def _fp8_products(tree, m) -> tuple[str, str]:
     return "bf16", "fp8" if paged else "bf16"
 
 
-def _in_norm(norm, m, calls, once):
+def _in_norm(norm, m, fused, once):
     # What these pass stays in the norm, so each is its floor alone.
     if engines._is(norm, TYPES.norms[1]):
         # It casts its weight and adds 1, which the default mode fuses into the norm.
-        yield Module(
-            f"{m.name}.weight", "launch", layer=m.layer, kernels=2, eager=not calls
-        )
+        yield Module(f"{m.name}.cast", "launch", layer=m.layer, kernels=2, eager=fused)
     # K2 Horizon norms each of several groups of a row by one call of vLLM's kernel. It adds
     # the residual, fills a weight of ones for the kernel and scales the kernel's output, in
     # every mode. The first norm takes no residual.
@@ -124,7 +117,7 @@ def _in_norm(norm, m, calls, once):
         # It copies Q and K out of their joined rows, one row's a view unless the graph of
         # more serves it. The default mode fuses their scaling into the rope's kernel.
         yield Module(f"{m.name}.fill", "launch", layer=m.layer)
-        yield Module(f"{m.name}.scale", "launch", layer=m.layer, eager=not calls)
+        yield Module(f"{m.name}.scale", "launch", layer=m.layer, eager=fused)
         yield Module(f"{m.name}.copy", "launch" if once else "copy", layer=m.layer)
         return
     first = m.layer == 0 and last == "input_layernorm"
