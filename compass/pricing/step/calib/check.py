@@ -145,6 +145,7 @@ def record_steps(
                     else None
                 ),
                 produces_output=s.get("produces_output"),
+                micro_batch_tokens=tuple(map(tuple, s.get("tbo_tokens") or ())) or None,
                 draft_bs=s.get("draft_bs"),
                 dp_rank=r if dp else None,
                 dp_dummy=bool(s["is_dummy_run"]),

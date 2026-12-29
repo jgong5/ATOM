@@ -1549,6 +1549,15 @@ def group_tokens(lines) -> int | None:
     return None if None in lines else sum(q for s in lines for q, _, _ in s["rows"])
 
 
+def empty_dummies(line: dict, lines) -> bool:
+    """Whether a data-parallel step's dummy forwards ran as empty batches: the
+    `moe_tokens` that `line`, one rank's, states fall below the scheduled tokens
+    of `lines`, every rank's (`group_tokens`), a dummy rank's row among them.
+    False where the line states none or a rank's line is missing."""
+    stated = line.get("moe_tokens")
+    return stated is not None and None not in lines and stated < group_tokens(lines)
+
+
 def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
@@ -2198,15 +2207,11 @@ def _label(
                         "rebuild it"
                     )
                 split = split_rule(group)
-        # ATOM's DP dummy forwards are empty batches where the line's stated
-        # `moe_tokens` fall below the group's scheduled tokens, a dummy rank's
-        # rows among them, as `validate.bound` and a simulated run's views read
         empty = False
         if dp and dummy_ranks.get(s["step"], 0) and s.get("moe_tokens") is not None:
             if ranks is None:
                 ranks = [{t["step"]: t for t in read_jsonl(p)} for p in _peers(path)]
-            scheduled = group_tokens([r.get(s["step"]) for r in ranks])
-            empty = scheduled is not None and tokens < scheduled
+            empty = empty_dummies(s, [r.get(s["step"]) for r in ranks])
         view = BatchView(
             tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
             graph_rows=s["rung"],
