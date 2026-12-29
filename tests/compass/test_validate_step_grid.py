@@ -34,6 +34,7 @@ from compass.cost.artifacts import ArtifactRefusal, Axis
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.spec import MachineSpec
 from compass.engines.atom.drive import run as drive_run
+from compass.engines.atom.run.modules import walked
 from compass.pricing import (
     StepGrid,
     StepGridBackend,
@@ -86,11 +87,11 @@ def _spec(assumed=()):
 
 def _planted(monkeypatch) -> list:
     """Plant `PLANTED` as the modules of every meta build grading asks for, and
-    return the ATOM arguments and the arch each build is asked for."""
+    return the function each build runs, the ATOM arguments and the arch."""
     asked = []
 
-    def planted(_walked, *args):
-        asked.append(args)
+    def planted(*call):
+        asked.append(call)
         return PLANTED
 
     monkeypatch.setattr("compass.cost.node._child", planted)
@@ -276,7 +277,7 @@ def test_a_real_step_the_grid_declines_is_priced_by_the_roofline_below_it(
             assert graded.startswith(_decode_row(decode, priced))
             assert (f"cost {real}", "decode declared") not in rows
     # Built once for the cell, from the ATOM arguments and the arch its run served.
-    assert asked == [(ATOM_ARGS, "gfx942")]
+    assert asked == [(walked, ATOM_ARGS, "gfx942")]
 
 
 def test_a_cctraces_sim_cell_prices_a_declined_step_from_its_run_jsons_argv(
@@ -295,7 +296,7 @@ def test_a_cctraces_sim_cell_prices_a_declined_step_from_its_run_jsons_argv(
     rows = _graded(capsys, tmp_path / "c4")
 
     assert rows["cost real0", "decode graded"][0].startswith("10 steps")
-    assert asked == [(argv[1:], "gfx942")]
+    assert asked == [(walked, argv[1:], "gfx942")]
 
 
 def test_a_step_the_grid_declines_in_a_cell_naming_no_atom_arguments_refuses_it(

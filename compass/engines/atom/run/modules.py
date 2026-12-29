@@ -317,7 +317,10 @@ window, priced over it as the target's windowed layers are. GLM-5-Next's
 MTP layer, a plain residual block with no hyper-connection, runs its indexer
 in the first pass alone where its config shares the selection with the later
 passes (`index_share_for_mtp_iteration`, `EagleProposer.share_mtp_indices`),
-which attend that selection. Where a
+which attend that selection. DeepSeek-V3's and GLM's norm the embedding and the
+carried hidden state in one launch, which also embeds and quantizes `eh_proj`'s
+input where the embedding is whole on every rank and `eh_proj` is fp8 per token
+(`_mtp_prologue`). Where a
 data-parallel group shards a draft's argmax (`ATOM_DP_DRAFT_ARGMAX`, a head
 at TP 1, its vocabulary split evenly), its LM head carries the group's width
 and the most rows it shards (`ParallelLMHead._can_use_dp_sharded_argmax`).
@@ -335,8 +338,7 @@ norm runs in `compute_draft_ids`, on the rows its LM head samples alone. The
 target's aux capture, the concatenation `fc` reads and, with `norm_output`
 off, the plain residual add that ends its forward are left out of this lower
 bound. The `ReplicatedEmbedding` reading also classifies GLM-5.2's target and
-MTP embeddings (`use_replicated_vocab_embed`), GLM-5.3's, and GLM-5.3-Flash's
-MTP one.
+MTP embeddings (`use_replicated_vocab_embed`) and GLM-5.3's.
 Kimi-K2.6's EAGLE 3.1 MLA drafter is not built, and a step under it prices no
 draft (#4190).
 
@@ -400,6 +402,7 @@ import dataclasses
 import functools
 import inspect
 import tempfile
+from math import inf
 from types import SimpleNamespace as NS
 
 import torch
@@ -491,6 +494,8 @@ SERIAL = (
     "atom.models.glm5_next_mtp.Glm5NextMTP",
     "atom.models.qwen4_exp_mtp.Qwen4ExpMTP",
 )
+#: The predictor of DeepSeek-V3's and GLM's MTP drafters.
+MTP_PREDICTOR = "atom.models.deepseek_mtp.DeepSeekMultiTokenPredictor"
 #: The Eagle3 drafter whose passes it lays out, serially, and its layer.
 EAGLE3 = "atom.models.eagle3_llama.Eagle3LlamaModel"
 EAGLE3_LAYER = "atom.models.eagle3_llama.Eagle3LlamaDecoderLayer"
@@ -615,6 +620,7 @@ FEEDS = {
         "_attn_qout",
         "fuse_sigmoid_mul_quant",
         "o_norm.quant_type",
+        "mla_attn.impl._dcp_fused_quant_dtype",
     ),
     "out_proj": ("norm",),
 }
@@ -631,7 +637,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     ring = getattr(getattr(drafted, "window_ring", None), "ring_tokens", 0)
 
     def visit(module, name, parent, draft, passes=0):
-        m = _eagle3(module, name, parent) or _classify(module, name, parent)
+        m = _eagle3(module, name, parent) or _mtp_prologue(module, name, parent)
+        m = m or _classify(module, name, parent)
         *priced, then = m if isinstance(m, tuple) else (m,)
         if isinstance(then, Module):
             priced, then = [then], NOTHING
@@ -710,6 +717,13 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     config = get_current_atom_config()
     passes = config.speculative_config.num_speculative_tokens
     target = list(found)
+    if not hasattr(drafted, "share_with_target"):
+        # As at load, it embeds through the target's. Its checkpoint settles its heads.
+        from atom.spec_decode.drafter import Drafter
+
+        load = NS(model=drafted, speculative_config=config.speculative_config)
+        load._share_if_not_loaded = lambda *_: None
+        Drafter.attach_to_target(load, tree, set())
     visit(drafted, "drafter", None, 0, passes)
     _feed(drafted, found, "drafter")
     if not any(m.passes and m.kind == "lm_head" for m in found):
@@ -750,7 +764,8 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             continue
         linear, leaf = mods.get(m.name), m.name.rpartition(".")[2]
         paths = [m.name.rsplit(".", n)[0] for n in (1, 2, 3)]
-        _, layer, _ = above = [mods.get(path) for path in paths]
+        holds, layer, _ = above = [mods.get(path) for path in paths]
+        tp1 = next((a for a in above if getattr(a, "tp1", False)), None)
         norm, *switches = FEEDS.get(leaf, ("",))
         where = next((w for p in paths if (w := f"{p}.{norm}") in mods), None)
         n, quant = mods.get(where), getattr(linear, "quant_type", None)
@@ -759,11 +774,14 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
         # A Gemma norm quantizes per token in one launch only with its all-reduce.
         apart = _on(n, "per_token_quant") and not _on(n, "fused_allreduce")
         fed |= _on(n, "use_fused_fp8_quant") or _on(n, "use_fused_quant") and not apart
+        fed |= leaf == "eh_proj" and _fuses_prologue(above[2])
         if m.draft == CONTEXT:  # the copies whose K and V one GEMM writes
             fed = leaf == "qkv_proj" and _on(tree, "_context_kv_weight")
             where = f"{root}.hidden_norm"
         elif leaf == "w2" or _is(n, QWEN_GATED_NORM):
             fed = per_token if n else fed and not per_token
+        elif tp1:  # its fused kernels run on every step, a decode's too
+            fed = leaf == "down_proj" or _m3_reduces(n, where, tp1)
         elif n and _is(layer, M3 + "MiniMaxM3DecoderLayer"):
             first = leaf == "qkv_proj"
             mxfp8 = layer.input_ar_mxfp8 if first else layer.post_attention_ar_mxfp8
@@ -771,13 +789,37 @@ def _feed(tree, found: list[Module], root: str = "") -> None:
             fed = (per_token or mxfp8) and not apart and _m3_reduces(n, where, layer)
         if not fed and not _on(linear, "runs_bf16"):
             found[i] = dataclasses.replace(m, quantized=(0, 0, 0))
+        elif fed and (some := _fed_on(holds, layer, m.name, found)):
+            found[i] = dataclasses.replace(m, **some)
         elif fed and where in norms:
             at, holder = norms[where], mods[where.rpartition(".")[0]]
             both = _on(holder, "fuse_input_norm_quant", "emit_bf16_for_indexer")
             both |= found[at].fused and _on(mods[where], "fused_quant_emit_bf16")
             both |= _on(mods[where], "write_bf16")
+            both |= leaf == "gate_up_proj" and _on(tp1, "is_moe_layer")
             w = found[at].dims[0]
             found[at] = dataclasses.replace(found[at], dims=(w, -w if both else w))
+
+
+def _fed_on(holds, layer, name: str, found: list[Module]) -> dict:
+    """The fields that say on which steps the kernel ahead of the linear `name` quantizes
+    its input, none where on every one."""
+    path, _, leaf = name.rpartition(".")
+    if leaf in ("qkv_proj", "in_proj_qkvz") and _on(layer, "fused_hc"):
+        from atom.model_ops.qwen4_exp.hyperconnection import HC_QUANT_ROWS_MAX
+
+        least = layer.attn_hyper_connection.rows_max + 1
+        return {"quantized": (HC_QUANT_ROWS_MAX,) * 3 + (least,) * 3}
+    if leaf == "o_proj" and _on(holds, "_attn_qout"):
+        from atom.model_ops.minimax_m3.attn_qout import ROWS
+
+        return {"quantized": (ROWS[1], 0, 0, ROWS[0], 0, 0)}
+    if leaf == "o_proj" and _on(holds, "mla_attn.impl._dcp_fused_quant_dtype"):
+        # The merge of the partials, which a dense and a "kv" prefill run none of.
+        mla = next((m for m in found if m.name == f"{path}.mla_attn"), Module("", ""))
+        sparse = mla.sparse if holds.mla_attn.impl.dcp_prefill_merge_bf16_ok else ()
+        return {"quantized": (inf, 0, 0), "mailbox": mla.mailbox, "sparse": sparse}
+    return {}
 
 
 def _draft_rows(width: int) -> int:
@@ -1732,6 +1774,33 @@ def _eagle3(module, name, parent):
     if module is parent.norm and not parent.norm_output:
         return Module(name, "norm", (module.weight.shape[0],), head=True)
     return None
+
+
+def _fuses_prologue(model) -> bool:
+    """Whether `model` is a DeepSeek MTP predictor that embeds, norms and
+    quantizes `eh_proj`'s input in one launch (its `forward`'s `can_fuse_prologue`)."""
+    if not _is(model, MTP_PREDICTOR):
+        return False
+    proj = next(iter(model.layers.values())).eh_proj
+    fp8 = FORMATS.get(proj.weight.dtype) == "fp8"
+    per_token = fp8 and proj.quant_type.name == "per_Token"
+    whole = _is(model.embed_tokens, OPS + "embed_head.ReplicatedEmbedding")
+    return whole and per_token
+
+
+def _mtp_prologue(module, name, parent):
+    """A DeepSeek MTP predictor's `enorm` and `hnorm` as the launch they share
+    (`fused_dual_rmsnorm_cat`), which embeds and writes fp8 too where
+    `_fuses_prologue`; None for any other module."""
+    if _is(module, MTP_PREDICTOR):
+        layer = next(iter(module.layers.values()))
+        width = _widths((layer.enorm, layer.hnorm))
+        dims = (width, width) if _fuses_prologue(module) else (width,)
+        return Module(f"{name}.prologue", "norm", dims), DESCEND
+    if _is(parent, MTP_PREDICTOR + "Layer") and module in (parent.enorm, parent.hnorm):
+        return NOTHING
+    held = _fuses_prologue(parent) and module is parent.embed_tokens
+    return NOTHING if held else None
 
 
 def _widths(norms) -> int:
