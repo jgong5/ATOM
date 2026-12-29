@@ -10,6 +10,7 @@ by tokens a second. A record or `measure ops` run whose engine file states
 other performance variables than the grading process's is refused, each named.
 """
 
+import dataclasses
 import json
 import math
 import os
@@ -242,6 +243,15 @@ def test_an_mtp_record_is_measured_by_its_target(tmp_path):
 
     assert (view.decode != (), measured) == (True, pytest.approx(0.4))
     assert refused == Refusal(bound.SOURCE, bound.UNSPLIT)
+
+
+def test_a_replaying_decode_s_view_holds_the_records_its_line_states(tmp_path):
+    record(tmp_path, [LINES[0], {**LINES[0], "replayssm": [24, 2]}])
+
+    (_, plain, _), (_, replaying, _) = bound.steps(tmp_path)
+
+    assert plain.replayssm is None
+    assert replaying == dataclasses.replace(plain, replayssm=(24, 2))
 
 
 def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE):
