@@ -305,7 +305,8 @@ def test_an_image_inside_a_row_is_stored_twice_for_the_fp32_state_pool(built):
 @pytest.mark.parametrize("dtype", ["float32", "bfloat16", None])
 def test_a_row_moves_its_state_at_its_pool_s_format(built, monkeypatch, dtype, replays):
     """The format is the config's `mamba_ssm_dtype`, fp32 without one. A decode
-    writes its state, or under ReplaySSM a record of k, u and an fp32 g a head."""
+    writes its state, or under ReplaySSM a record of k, u and an fp32 g a token
+    and head."""
     from compass.engines.atom.run import modules
 
     monkeypatch.setenv("ATOM_ENABLE_REPLAYSSM", str(replays))
@@ -324,9 +325,10 @@ def test_a_row_moves_its_state_at_its_pool_s_format(built, monkeypatch, dtype, r
         assert {(m.dims, m.fmt) for m in served} == {(gdn.dims, gdn.fmt)}
     state, record = 48 * 128 * 128 * (2 if dtype == "bfloat16" else 4), 48 * 516
     token = (2 * 16 * 128 + 2 * 48 * 128 + 2 * 48) * 2
-    decode = 64 * (token + state + (record if replays else state))
+    q = 4 if replays else 1  # a verify of three drafts, or a plain decode
+    decode = 64 * (q * token + state + (q * record if replays else state))
     for rows, moved in (
-        (((1, 9000, True),) * 64, decode),
+        (((q, 9000, True),) * 64, decode),
         (((8192, 108192, False),), 8192 * token + 2 * state),
     ):
         found = _cost([gdn], view(*rows), machine(1e18))["roofline.linear_attention"]
