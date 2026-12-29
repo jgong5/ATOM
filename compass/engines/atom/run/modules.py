@@ -1409,8 +1409,8 @@ def _replay_launches(tree) -> list[Module]:
         attn, at = layer.attn, f"layers.{n}"
         own = [Module(f"{at}.attn.zeros", kind, (0, width), runs=zeros)]
         if attn.fused_attn and get_current_atom_config().kv_cache_dtype == "fp8":
-            # Q's fp8 plane and O's, and the scales of each, in elements of bf16.
-            planes = (0, attn.heads * attn.head_dim * 33 // 32)
+            # Q's fp8 plane, `q_lora_rank` wide, O's, and the scales, in bf16 elements.
+            planes = (0, (config.q_lora_rank + attn.heads * attn.head_dim) * 33 // 64)
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if layer.engram is not None:
             own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]

@@ -365,7 +365,7 @@ def test_a_dummy_runs_what_its_own_row_runs_with_and_without_a_token_graph(spec)
         Module("proj", "mhc", (4, 8), runs=(True, True, False)),
         Module("fill", "replay_launch", (0, 8), runs=(False, False, True)),
     ]
-    dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 1))
+    dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 4096))
     graph = dataclasses.replace(dummy, group_rows=(4096, 4096))
     assert set(_cost(modules, dummy, spec)) == {"roofline.replay_launch"}
     assert set(_cost(modules, graph, spec)) == {"roofline.mhc"}
