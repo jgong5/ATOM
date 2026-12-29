@@ -5,7 +5,7 @@
     cal_coverage.py LAW [--population RUN[:A-B] ...] RECORD...
 
 LAW is a step linear law (`step_linear_law.json`, or its `params` as law.json),
-whose target prefill vector, that one's eager vector where it holds one, and
+whose target prompt vectors, one's eager vector where it holds one, and
 decode vectors name the features. A DP step is taken as the fit and
 `validate.cost` take it: at its priced rank (`step_linear_fit.priced_rank`, the
 rank LAW prices highest, its `step_linear.eager_waits` added; a prefill step's
@@ -16,8 +16,6 @@ vector's own hull, the law's fit; with them, in the hull `step_linear_fit._hull`
 gives the points of the populations' steps for that vector: each RUN a record or
 a simulated run's directory (its `steps/dp*.jsonl`, a dry run's shapes), its steps
 A to B only when given. A decode rung no population reached holds nothing.
-A step on the other side of `step_linear.LONG_CONTEXT` from its vector's is in no
-hull, as LAW prices it: it is counted not held, and adds a population no point.
 
 Per RECORD, per vector, its steps and seconds and the share of each held; a step
 the law refuses, and one only eager decodes beside a prefilling peer run (priced
@@ -84,12 +82,11 @@ def steps(run: str):
 class Points(StepLinearBackend):
     """A step's priced rank's target vector and hull point."""
 
-    def _priced(self, law, vector, kind, counts, what, across=False):
+    def _priced(self, law, vector, kind, counts, what):
         target = kind in ("prefill", EAGER_KIND, "decode")
         if not what and target and self.got is None:
-            point = tuple(counts[i] for i in vector.axes)
-            self.got = (vector.name, None) if across else (vector, point)
-        return super()._priced(law, vector, kind, counts, what, across)
+            self.got = vector, tuple(counts[i] for i in vector.axes)
+        return super()._priced(law, vector, kind, counts, what)
 
     def step(self, views: dict):
         """(vector, point) of the step whose ranks are `views`; for one no hull
@@ -127,13 +124,14 @@ def main(argv=None) -> None:
                 vector, x = points.step(views)
                 if x is not None:
                     held[vector.name].append(x)
-        vectors = [points.law.prefill, *points.law.decode.values()]
-        if (eager := points.law.prefill.eager) is not None:
-            vectors.append(eager)
-        for vector in vectors:
+        prompts = points.law.prefill, points.law.ones
+        vectors = [*prompts, *points.law.decode.values()]
+        vectors += [v.eager for v in prompts if v]
+        for vector in filter(None, vectors):
             names = tuple(vector.features[i] for i in vector.axes)
             if len(held[vector.name]) > len(names):
-                hull = _hull(np.array(held[vector.name], dtype=np.float64), names)
+                at = np.array(held[vector.name], dtype=np.float64)
+                hull = _hull(at, names, flat=points.law.mixed)
                 hulls[vector.name] = Hull(vector.name, names, hull)
         print("population:", ", ".join(a.population))
         print("  " + "; ".join(f"{k} {len(v)}" for k, v in held.items()))

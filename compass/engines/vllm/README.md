@@ -189,30 +189,32 @@ HTTP 400, and the server keeps serving. So is a request to `/generative_scoring`
 
 With both laws the run takes no step roofline. `step_linear` is a step law of the
 mixed form (`compass/pricing/step/step_linear.py`) and gives a step's device seconds.
-It holds `operators`: the costs of an attention launch's work groups, a layer's matrix
-products' seconds at each row count, and those of all the products of a step at each
-request count, launched back to back, each timed alone on the card. The law prices a step
-with a prompt from the first two, by its requests, and fits the rest of the step from
-recorded ones. A step without one takes the last from a decode vector, one for up to 5
-requests and one for more. That vector's fitted terms are the step, its requests, and what
-bounds the one attention launch: the summed context, the busiest engine's, and the
-requests times the longest context, the work groups launched. A law that states no
-`operators` is refused, as is a step of more rows than they were timed at.
+It holds `operators`: the layers, one layer's matrix products' seconds at each row count,
+and those of all the products of a step without a prompt at each request count, launched
+back to back, each timed alone on the card. One of three vectors prices a step: `decode`
+one without a prompt, `prefill` one of prompts alone, and `prefill_ones` one where a prompt
+runs beside a request of one token. The law adds the products to that vector's fitted terms:
 
-The attention launches read KV cache tensors of over 2 GiB, as a serve's are. Triton
-compiles the loads from smaller ones another way, and the same launch then takes 3 to 8%
-less. Each is launched behind another kernel, as in a step: on an idle card it takes up to
-0.2 ms more, which `fit` would take out of the cost of a row. Over a step's 36 layers that
-is 5 to 7 ms on one MI308X and 2.5 to 3.6 ms on another. `attention_timed` states the
-cache's size and the kernel ahead; `fit` and a start refuse `operators` without it, which
-have to be timed again.
+| Column | What it counts over the step's requests |
+|---|---|
+| `step`, `rows` | 1, and the requests |
+| `tokens` | A prompt step's query tokens |
+| `context`, `graph_padding` | A decode step's summed context, and its requests times the longest, less that |
+| `slot` | A decode step's contexts, by `slot(k)` |
+| `query_square`, `query_cached`, `history` | A prompt step's query tokens squared, those times the cached ones, and the cached ones, each by `slot(k)`, with the requests in order of query tokens, as vLLM runs them |
+| `ones_context` | The cached tokens of the requests of one token beside a prompt, which weigh 0 in the three above |
 
-A cached tile has one cost, whether or not a die's cache holds it. Fitted on one MI308X's
-launches, nine in ten are priced within 4%. Farthest are 16 prompts of 128 tokens with
-1,024 cached each, 5% dear. Requests that share cached blocks were timed in one launch,
-16 prompts of 128 tokens with 1,536 cached each, every fourth reading the same ones: 7%
-dear. One row of one token alone is priced 2 us dear, 13.8 for 11.3, but no step takes
-that price: a step without a prompt takes its seconds from the decode vector.
+`slot(k)` says how unevenly the weights fall on every k-th request: with g the greatest
+common divisor of the requests and k, it is g times the largest sum over requests g apart.
+At `k` = 1 it is the plain sum. `fit` picks `k` by the recorded steps alone, once for
+decodes and once for both prompt vectors: it prices each recording by the others and takes
+the smallest `k` within a point of the least error at p90. `slots` in the law states each
+candidate's error. One recording alone, or two of under 100 such steps, gives `k` = 1, and
+`slots` says why. A `k` holds for the card and model it was recorded on.
+
+A law fitted before these columns is refused, as is one that states no `operators`, and a
+step of more rows than they were timed at. `operators` times attention too, which no law
+reads.
 
 One layer's products timed alone hold the gaps between their launches, about 2 ms a
 step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
@@ -228,20 +230,19 @@ The three runs that make the laws, in the image they are for:
     python -m compass.engines.vllm.fit DIR ... --operators FILE --out LAWS
 
 The recorded serve's request count, longest and mean context must vary apart: steps of
-several request counts to 5 and past it, one or two requests with a long context among
-short ones, at more than one place in the batch, and all of one length. It must also reach
-the simulated serve's request counts and contexts, or that serve's steps are extrapolated.
+several request counts, one or two requests with a long context among short ones, at more
+than one place in the batch, and all of one length; and prompts of unequal length in one
+step. It must also reach the simulated serve's request counts and contexts, or that serve's
+steps are extrapolated. Record two such serves, for `fit` to pick `k` by.
 
 `fit` prints, under `vif`, how far the other columns already hold each fitted column of a
-decode vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
-refuses none. Two serves recorded as above gave `context`, `engine_context` and
-`launched_context` 1.5 to 32. In the hundreds, these columns take each other's cost, so the
-law can be far off on another load: record more steps of the vector's own request counts,
-some with one long context among short ones, some of one length. Up to 5 requests, 3 and 5
-must be among the counts: at 1, 2 and 4, `engine_context` is about `launched_context`
-whatever the contexts. `rows` does not tell a bad serve: up to 5 requests it was 204 and 632
-on these two, as the products' seconds rise with the requests. A column that never varied
-has no factor, and is under `equal` in the vector's `hull`.
+vector: 1 where they say nothing of it, 1e15 or more where they give it exactly. It
+refuses none. In the hundreds, these columns take each other's cost, so the law can be far
+off on another load: record more steps of that vector, some with one long context among
+short ones, some of one length. Where every step's request count divides `k`, `slot` is
+`context` and `graph_padding` together, whatever the contexts. A column that never varied
+has no factor, and is under `equal` in the vector's `hull`. `fit` prints that hull's kind
+too: `exact`, or `pairwise`, a looser one, where the vector's columns were not all apart.
 
 `host.laws` gives its host seconds, each a coefficient on the step, its tokens and its
 requests: `E` before the launch, `W_launch` over it, `W_post` from when the engine core

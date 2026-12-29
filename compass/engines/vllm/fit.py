@@ -8,7 +8,7 @@
 
 RECORD is a directory `compass.engines.vllm.record` wrote. FILE is what
 `compass.engines.vllm.operators` wrote on the same card and start: the seconds of
-attention and of the matrix products, from which the step law prices every step.
+the matrix products alone, which the step law adds to a price of the batch's rows.
 LAWS is a new directory, given two files, each the run file's entry of its name:
 
   step_linear.json   the law `StepLinearLaw` loads, of the mixed form, fitted on
@@ -24,14 +24,17 @@ LAWS is a new directory, given two files, each the run file's entry of its name:
 
 Records under two keys, or of two nodes or cards, are refused. A kind or segment
 with too few steps is named under `unfitted` and gets no price. No step is dropped
-for its time. One the step law leaves out is printed with its tokens, seconds and
-price: of a vector with too few steps, or on the smaller side of `LONG_CONTEXT`.
-So is a step near a stop of the queues, which neither law is fitted on, a free one by
+for its time. One of a vector with too few steps is printed with its tokens and
+seconds. So is a step near a stop of the queues, which neither law is fitted on, a free one by
 its `W_launch` and any other by its elapsed time, and each fitted vector's step
 furthest from the law, where a bad reading shows. A free step that met a burst of the
 host's CPUs is in no host law, by the CPUs' readings, and is only counted.
 
-It prints both laws, their held-out errors and the free steps' elapsed time less
+`slots` in the step law states how uneven a batch's rows are read, `slot`'s `k`, and
+the error held out at each candidate: a RECORD is priced by the steps of the others,
+so one alone gives `k` = 1.
+
+It prints both laws, their errors held out by span and the free steps' elapsed time less
 what the recurrence of `laws.launch` and `laws.charge` gives for them. That check
 starts at a held step, whose kernels run a little longer than a free step's; no
 law corrects it, so the difference holds it.
@@ -40,8 +43,9 @@ law corrects it, so the difference holds it.
 from compass.cost.shape import BatchView
 from compass.engines.vllm import laws
 from compass.pricing.step import serve_fit, step_linear_fit
+from compass.pricing.step.step_linear import BY_TOKENS
 
-FORM = {"form": step_linear_fit.MIXED_FORM}
+FORM = {"form": step_linear_fit.MIXED_FORM, "order": BY_TOKENS}
 
 
 def _kind(view: BatchView) -> str:
