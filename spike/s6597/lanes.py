@@ -3,8 +3,10 @@
 primaries and siblings, OS numbering; an AAC node's sibling of core c is c + 128, cores 0-63 on socket 0 and 64-127 on
 socket 1). Prints shell assignments (SHARED, A_CPUS, A_SIBS, B_CPUS, B_SIBS, OURS, MEMNODE, SOCKCPUS), or "REFUSE: ..."
 and exits 2. Stdlib only.
-  whole node (0-127 and 128-255): shared with another task; SOCK (0 or 1) names ours: lane A cores 64*SOCK+0..15,
-      lane B 64*SOCK+32..47 (timed only), housekeeping 64*SOCK+63 and its sibling;
+  SOCK given (0 or 1): a lease shared with another task, the whole node or any grant holding our socket's cores (ctrix,
+      12-29: one 7-card lease for #6597 and #6596): lane A cores 64*SOCK+0..15, lane B 64*SOCK+32..47 (timed only),
+      housekeeping 64*SOCK+63 and its sibling, each of them refused unless the grant holds it; never released here;
+      the whole node without SOCK refuses;
   any other grant: ours alone (watch.sh releases it by id): lane A its first 16 cores, lane B the next 16 (timed always;
       other steps when the grant holds 32), each with its siblings idle; housekeeping the sibling of the grant's last
       core, which no lane holds. Every core must sit on one socket, and every lane core's sibling must be the grant's.
@@ -41,16 +43,19 @@ def refuse(msg):
 def main():
     pri, sib, step = cpus(sys.argv[1]), cpus(sys.argv[2]), sys.argv[3]
     sock = sys.argv[4] if len(sys.argv) > 4 else ""
-    if pri == list(range(128)) and sib == list(range(128, 256)):
+    whole = pri == list(range(128)) and sib == list(range(128, 256))
+    if whole or sock:
         if sock not in ("0", "1"):
             refuse("a whole-node lease is shared: name our socket (0 or 1)")
         b = 64 * int(sock)
         a, bl, ours, shared = list(range(b, b + 16)), list(range(b + 32, b + 48)), [b + 63, b + 191], 1
         if step != "timed":
             bl = []
+        mine = set(a + bl + [c + 128 for c in a + bl]) | set(ours)
+        missing = sorted(mine - set(pri) - set(sib))
+        if missing:
+            refuse(f"a shared lease: our CPUs {spec(missing)} on socket {sock} are not the lease's")
     else:
-        if sock:
-            refuse("SOCK is for a whole-node lease only")
         if len({c // 64 for c in pri}) != 1:
             refuse(f"the lease's cores {spec(pri)} span both sockets")
         need = 32 if step == "timed" else 16

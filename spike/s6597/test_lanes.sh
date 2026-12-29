@@ -18,4 +18,9 @@ case_ "REFUSE: the lease holds 16 cores (48-63); step timed needs 32" "1 card ca
 case_ "REFUSE: the lease's cores 48-79 span both sockets" "a grant across sockets" 48-79 176-207 timed
 case_ "REFUSE: a whole-node lease is shared" "whole node without a socket" 0-127 128-255 timed
 case_ "REFUSE: the siblings 191 of our cores" "housekeeping sibling not the lease's" 16-63 144-175 timed
+# a 7-card lease shared with #6596 (ctrix, 12-29), card 5's 16 cores (80-95) missing: SOCK=0 takes the shared branch
+case_ "SHARED=1 A_CPUS=0-15 A_SIBS=128-143 B_CPUS=32-47 B_SIBS=160-175 OURS=63,191 MEMNODE=0 SOCKCPUS=0-63,128-191" \
+  "7 cards shared, socket 0" 0-79,96-127 128-207,224-255 timed 0
+case_ "REFUSE: a shared lease: our CPUs 32-47,160-175 on socket 0" "shared, our lane B's cores not granted" 0-31,48-127 128-159,176-255 timed 0
+case_ "REFUSE: the lease's cores 0-79,96-127 span both sockets" "7 cards without SOCK" 0-79,96-127 128-207,224-255 timed
 echo "$ok/$n pass"; [ $ok = $n ]
