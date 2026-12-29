@@ -256,7 +256,8 @@ def api_server(monkeypatch, tmp_path):
     """An API server under the recorder's hooks: a request takes its loop 100 us of CPU
     before its app call, 300 to its body, 1 a byte to parse and 400 to send, and a text
     prompt 5000 to encode. It sends once, unless told otherwise. A pool job takes 50 of
-    its own thread's, and the loop gets to the next request while it runs."""
+    its own thread's, and the loop gets to the next request while it runs. The body is
+    read once, as a form's is."""
     now = {"loop": 0, "pool": 0, "host": 10**9}
     on = ["loop"]
     clocks = NS(monotonic_ns=lambda: now["host"], thread_time_ns=lambda: now[on[0]])
@@ -294,23 +295,27 @@ def api_server(monkeypatch, tmp_path):
                 await output(work, 70)
             if text:
                 await encode(work, 5000)
+            if sends == "late":
+                return asyncio.create_task(send(work, 400))
             for _ in range(sends):
                 await send(work, 400)
 
-        async def body():
-            return b"x" * size
+        async def receive():
+            tick(200)
+            return {"type": "http.request", "body": b"x" * size}
 
         async def endpoint(scope, receive, send_):
             tick(100)
             await receive()
             tick(size)
-            if route == "/generate":
-                await send(work, 400)
-            else:
-                await handle(handler, None, None, NS(scope=scope, body=body))
+            if route == "/v1/completions":
+                return await handle(handler, None, None, NS(scope=scope))
+            if route == "/v1/messages":
+                chat(lambda: tick(50))
+            await send(work, 400)
 
         tick(100)
-        await app(lambda _, *given: endpoint(*given), None, {}, lambda: work(200), None)
+        await app(lambda _, *given: endpoint(*given), None, {}, receive, None)
 
     async def load(bursts):
         for burst in bursts:
@@ -341,13 +346,22 @@ def test_the_api_servers_stamps_give_the_seconds_of_each_requests_intake(api_ser
     assert (report["busy"]["periods"], report["busy"]["requests"]) == (2, 40)
 
 
-SILENT, THRICE = [(300, False, "/v1/completions", False, sends) for sends in (0, 3)]
+SILENT, THRICE, LATE = [
+    (300, False, "/v1/completions", False, sends) for sends in (0, 3, "late")
+]
 
 
-@pytest.mark.parametrize("request_", [(300,), SILENT, THRICE])
+@pytest.mark.parametrize("request_", [(300,), SILENT, THRICE, LATE])
 def test_a_requests_body_is_stamped_with_one_send(api_server, request_):
     kinds = [line.split()[2] for line in api_server([request_]).open()]
     assert [kinds.count(kind) for kind in ("app", "body", "send")] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("route", ["/generate", "/v1/messages"])
+def test_another_routes_request_is_served_before_the_record_is_open(api_server, route):
+    stamps = api_server([(300, False, route)], [(300,)])
+    kinds = [line.split()[2] for line in stamps.open()]
+    assert kinds == ["app", "body", "prep", "send", "head", "out"]
 
 
 def test_requests_that_send_nothing_or_often_hide_no_later_one_from_the_fit(api_server):

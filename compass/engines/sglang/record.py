@@ -244,10 +244,10 @@ class Intake:
 
     `fit_intake` pairs each ``body`` with one ``send``. A request that sends nothing, as
     `/tokenize`'s or one refused, is closed by a ``send`` as it ends, and a request's
-    sends after its first are the loop's `other` work. `/generate` does not go through
-    `handle`, and is not stamped."""
+    sends after its first are the loop's `other` work. `/generate` and `/v1/messages` do
+    not go through `handle`, and are not taken for requests."""
 
-    file = None  # until its first request
+    file = None  # until its first request, and nothing is stamped
 
     def __init__(self):
         self.taken = contextvars.ContextVar("compass_taken", default=None)
@@ -265,30 +265,34 @@ class Intake:
         }
 
     def _stamp(self, kind: str, since: tuple, until: tuple, size: int = 0) -> None:
+        if self.file is None:
+            return
         (start, cpu), (end, end_cpu) = since, until
         thread = threading.get_ident()
         line = f"{end} {thread} {kind} {start} {size} {end_cpu} {cpu}\n"
         os.write(self.file, line.encode())  # whole, from any thread
 
     def app(self, orig, app, scope, receive, send):
-        called, read = _clocks(), []
+        called, read, sizes = _clocks(), [], []
 
         async def received():
             if not read:
                 read.append(_clocks())
-            return await receive()
+            message = await receive()
+            sizes.append(len(message.get("body", b"")))
+            return message
 
-        scope["compass_intake"] = called, read
+        scope["compass_intake"] = called, read, sizes
         return orig(app, scope, received, send)
 
     async def handle(self, orig, serving, request, raw_request):
         """The request is read and parsed, and its pool job comes next."""
-        now, (called, read) = _clocks(), raw_request.scope["compass_intake"]
+        now, (called, read, sizes) = _clocks(), raw_request.scope["compass_intake"]
         if self.file is None:
             path = Path(json.loads(os.environ[RECORD_ENV])["out"], INTAKE_RECORD)
             self.file = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o644)
         self._stamp("app", called, called)
-        self._stamp("body", read[0], now, len(await raw_request.body()))
+        self._stamp("body", read[0], now, sum(sizes))
         self.taken.set(taken := SimpleNamespace(sent=False))
         try:
             return await orig(serving, request, raw_request)
@@ -297,6 +301,7 @@ class Intake:
                 ended = _clocks()
                 self._aside(now, ended)
                 self._stamp("send", ended, ended)
+                taken.sent = True  # a stream may send yet
 
     def job(self, orig, *args, **kwargs):
         since = _clocks()
@@ -321,8 +326,7 @@ class Intake:
         ``tokenizer`` term prices."""
         since = _clocks()
         out = await orig(*args, **kwargs)
-        if self.file is not None:
-            self._aside(since, _clocks())
+        self._aside(since, _clocks())
         return out
 
     def _aside(self, since: tuple, until: tuple) -> None:
