@@ -173,6 +173,7 @@ GROUP = (
     "group_needs_eager",
     "group_tail",
     "group_prefills",
+    "group_decodes",
     "prefill_duty",
 )
 
