@@ -344,6 +344,10 @@ class LPRuntime:
         # ``(until, skipped)``: the earliest instant a poll may find anything to
         # do, were no message to come, and what the last poll passed would keep.
         self.quiet: list = []
+        # The loop's own acts at a pass (its metrics push), each ``now ->
+        # instant``: a passed wait also ends at the first poll past one, as at
+        # a daemon deadline while its KV work waits for a message.
+        self.acts: list = []
         self.poll_s = math.inf  # the loop's KV poll interval
         # `calls` after a KV poll whose wait ended at its own poll, nothing
         # released: a pass from it that makes no clock call left no work.
@@ -673,8 +677,8 @@ class LPRuntime:
         the daemon deadline or a release.
 
         A KV poll, at `idle` or a socket poll, one `poll_s` on, waits for the
-        first poll past every `quiet` instant (`_past_dry_polls`); the caller
-        is read from its frame, as `idle` is in `atom_digest`.
+        first poll past every `quiet` and `acts` instant (`_past_dry_polls`);
+        the caller is read from its frame, as `idle` is in `atom_digest`.
         """
         poll = self.now + self.poll_s
         if self.quiet and (t == poll or (t == math.inf and t_daemon == poll)):
@@ -686,16 +690,27 @@ class LPRuntime:
         return self._next_stops(t, t_daemon)
 
     def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
-        """Wait from the KV poll at `poll` to the first poll past every `until`,
-        stepped as the loop steps them, each the last plus `poll_s`; then tell
-        each `skipped` the last poll the wait passed. Only from a pass that
-        followed a quiet poll (`dry_from`): one that took a message may leave
-        its idle drain work, which the next poll dispatches."""
+        """Wait from the KV poll at `poll` to the first poll past every `until`
+        and `acts` instant, stepped as the loop steps them, each the last plus
+        `poll_s`; then tell each `skipped` the last poll the wait passed. Only
+        from a pass that followed a quiet poll (`dry_from`): one that took a
+        message may leave its idle drain work, which the next poll dispatches.
+
+        With every `until` at ``+inf`` the loop's KV work waits for a message,
+        and the wait asks for no time, only a daemon deadline at that poll. The
+        authority keeps every time asked as essential for good: one past the
+        message's arrival, where the polls would have stopped, would fire every
+        daemon deadline up to it once the run's work is done."""
         step, tick, n = self.poll_s, poll, self.n_released
+        waits = False
         if self.dry_from == self.calls:
             until = min(u(self.now) for u, _ in self.quiet)
-            while tick < until:
+            end = min([until, *(a(self.now) for a in self.acts)])
+            while tick < end:
                 tick += step
+            waits = until == math.inf and tick > poll
+        if waits and t == poll:
+            t, t_daemon = math.inf, min(t_daemon, tick)
         G = self._next_stops(
             tick if t == poll else t, tick if t_daemon == poll else t_daemon
         )

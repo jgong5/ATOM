@@ -10,6 +10,7 @@ defends, each against every poll run:
 * **A transfer.** A real prefill `Scheduler` and its connector free a request's
   blocks at the same poll, and a real decode one, behind `skip_dry_polls`, runs
   its request at the same poll, every poll's instant one of the loop's own.
+  Waiting for its write request, the prefill asks for no time past its polls.
 * **The loop.** ATOM's idle drain runs at the same passes, a metrics push off
   the poll grid among them, and the metrics are pushed at the same instants.
 * **The Store.** A copy's next step on the stage stream is the shell's instant.
@@ -136,6 +137,37 @@ def test_a_prefill_frees_its_blocks_at_the_same_poll(
     assert passed[-1] == every[-1]
     assert set(passed) <= set(every), "a poll at an instant the loop never polls at"
     assert len(passed) < len(every) / 20
+
+
+def test_a_prefill_waiting_for_its_write_request_asks_no_time_past_its_polls(
+    geometry, monkeypatch, seq_factory  # noqa: F811  the geometry fixture
+):
+    """Until decode's write request arrives the prefill's KV work owes
+    nothing, so a passed wait asks for no time, its metrics push a daemon
+    deadline only. The authority keeps every time asked as essential for good:
+    the push's, asked and then cut by the request's arrival, would fire every
+    daemon deadline up to it once the run's work is done."""
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "10")  # far past the send
+    pd, x, _ = _pd(geometry, monkeypatch, seq_factory)
+    rt = pd.rt_p
+    (sent,) = pd.rt_d.send_log
+    rt.conn = Grants((KV, 0, sent[2]))
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = SimpleNamespace(
+        scheduler=pd.p,
+        utility_handler=SimpleNamespace(push_metrics=lambda: None),
+        kv_transfer_enabled=True,
+        _is_engine_held=lambda: False,
+    )
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at the clock
+    while x.id in pd.p.deferred_free_blocks:
+        clock.idle(lambda: rt.now + STEP)
+        pd.p._update_from_kv_xfer_finished(KVConnectorOutput())
+
+    asked = [request[1] for request in rt.conn.asked]
+    assert len(asked) < 20, "the polls before the write request passed"
+    assert max(t for t in asked if t < math.inf) == rt.now, "the poll that frees"
 
 
 def _decode_runs(geo, monkeypatch, seq_factory, skip):

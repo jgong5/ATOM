@@ -5292,17 +5292,20 @@ def skip_dry_polls(engine_core) -> None:
     anything, which may leave its idle drain work; a poll passed keeps the
     drain's next time. Not
     where a KV model cannot say when, on a DP member, or with a quiet channel
-    in, whose messages wait for a look."""
+    in, whose messages wait for a look, nor on an engine without a scheduler or
+    KV transfer, such as a test's stand-in. While its KV work waits for a
+    message, the loop's own acts end a passed wait as daemon deadlines
+    (`LPRuntime.acts`)."""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
-    rt, scheduler = clock.installed(), engine_core.scheduler
+    rt, scheduler = clock.installed(), getattr(engine_core, "scheduler", None)
     kv = getattr(scheduler, "kv_connector", None)
     models = getattr(kv, "_connectors", (kv,))
     if (
         rt is None
         or kv is None
-        or not engine_core.kv_transfer_enabled
+        or not getattr(engine_core, "kv_transfer_enabled", False)
         or rt.member is not None
         or any(rt.table.quiet(c.name) for c in rt.table.channels_into(rt.me))
         or not all(callable(getattr(m, "quiet_until", None)) for m in models)
@@ -5365,7 +5368,10 @@ def skip_dry_polls(engine_core) -> None:
             or getattr(bm, "_orphan_load_slots", None)
         ):
             return now
-        u = pushed[0]
+        return math.inf
+
+    def acts(now: float) -> float:
+        u = min(pushed, default=math.inf)
         if head and timed:  # a poll early: it closes at `now - last >= interval`
             window = stats._throughput_last_log_time + stats.throughput_log_interval_s
             u = min(u, window - step)
@@ -5378,6 +5384,7 @@ def skip_dry_polls(engine_core) -> None:
 
     rt.poll_s = step
     rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    rt.acts[:] = [acts]
 
 
 @contextlib.contextmanager
