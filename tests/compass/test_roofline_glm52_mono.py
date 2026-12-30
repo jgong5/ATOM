@@ -180,6 +180,7 @@ def test_a_served_verify_reduces_once_before_its_first_kernel(
     selecting layer's own input norm, the first Mono layer's too."""
     step, rows = _step(*[(drafts + 1, 1024, True)] * requests), requests * (drafts + 1)
     for walked, selecting in zip(_glm52(drafts, selects)[:2], (2, 0)):
+        assert not any(p.residual for m in walked for p in m.apart)
         backend = StepRooflineBackend(_machine(), walked)
         alone, held = collections.Counter(), _held(backend, step, rows)
         for m, count in held:
