@@ -78,7 +78,7 @@ if [ "$MODE" != end ]; then
 fi
 c=$(on "for p in \$(pgrep -f 'node/ident.sh (prep|identity|c256check) $JOB '); do kill -- -\$p 2> /dev/null; done; sleep 5; bash $R/s6597/$VER/node/ident.sh clean $JOB" 300)
 left=$(on "if o=\$(podman ps -a --format '{{.Names}}' 2>&1); then echo PS_OK; echo \"\$o\"; fi" 120)  # no PS_OK: not read
-[ "$(echo "$left" | head -1)" = PS_OK ] && left=$(echo "$left" | tail -n +2 | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ') ||
+[ "$(echo "$left" | head -1)" = PS_OK ] && left=$(echo "$left" | tail -n +2 | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_I${JOB}_.*)\$" | tr '\n' ' ') ||
   left="not read (podman ps or the node gave no answer)"
 say "containers: $c; podman ps -a for this job: ${left:-none}"
 case $MODE in

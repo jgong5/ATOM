@@ -59,6 +59,11 @@ while :; do
       if [ -n "${cj:-}" ] && [ "$cj" != "${TASK_JOB:-?}" ] && ! alive "$cj"; then
         # one lane alone takes a stale claim over: the rename succeeds for one; the claim is then made as any other
         mv "$CL/$tag" "$CL/$tag.stale.$$" 2> /dev/null || { log "$tag passed over: another lane took its stale claim over"; continue; }
+        read -r mj _ < "$CL/$tag.stale.$$/by" 2> /dev/null
+        if [ "${mj:-}" != "$cj" ] || [ -e "$CL/$tag.stale.$$/done" ]; then  # what moved is another lane's newer claim: back
+          mv -T "$CL/$tag.stale.$$" "$CL/$tag" 2> /dev/null && w="put back" || w="NOT put back: $tag exists again (left as $tag.stale.$$)"
+          log "$tag passed over: its claim was renewed by job ${mj:-?} before the takeover; $w"; continue
+        fi
         log "$tag: claim of job $cj ($ch, lane $cl) without done, job no longer running: stale, set aside as $tag.stale.$$"
       else
         log "$tag passed over: claimed by job ${cj:-?} (${ch:-?}, lane ${cl:-?})"; continue

@@ -123,7 +123,7 @@ pids=()
 for N in $TREES; do
   [ $HPPKG = 1 ] || break
   [ -e $B/in_$N/laws/HP.done ] && continue
-  ( c=xingjche_6597_setup_$N
+  ( c=xingjche_6597_setup_${SETUP_TAG:+${SETUP_TAG}_}$N  # SETUP_TAG (ident.sh's I<job>, drive.sh's T<job>): the caller's own
     IMG=$IMG pin bash "$V/ctr.sh" $c 4921 8>&- > /dev/null 2>&1 || { log "laws $N: container failed"; exit 1; }
     pin podman exec -w / -e T=$S/4921/tree/$N/ATOM -e IN=$S/4921/in_$N $c bash $VC/laws.sh > $B/in_$N/laws.out 2>&1; rc=$?
     podman rm -f -t 10 $c > /dev/null 2>&1
@@ -139,7 +139,7 @@ for N in $TREES; do
       f=$PREP/atomesh_mesh$M; [ -x "$f" ] || f=$HOME/agent_team/bst/prep/atomesh_mesh$M
       cp "$f" $R.tmp && mv $R.tmp $R && log "router from $f"
     else
-      ( c=xingjche_6597_setup_mesh
+      ( c=xingjche_6597_setup_${SETUP_TAG:+${SETUP_TAG}_}mesh
         IMG=$IMG pin bash "$V/ctr.sh" $c 4921 8>&- > /dev/null 2>&1 || exit 1
         for net in --offline ""; do
           pin podman exec -w / -e T=$S/4921/tree/$N/ATOM -e O=$S/4921/build -e R=atomesh_mesh$M -e NET="$net" $c bash -c 'set -euo pipefail

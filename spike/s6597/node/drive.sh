@@ -35,7 +35,7 @@ STEP=${1:?step} VER=${2:?version} STOPAT=${3:?stopat} HARD=${4:?hard}
 U=/media/NVME/var/tmp/$USER B=/media/NVME/var/tmp/$USER/spk/4921 H=$HOME/agent_team/s6597
 L=$U/s6597/$STEP RES=$H/results/$STEP V=$B/s6597_$VER
 [ "$STEP" != tasks ] || L=$U/s6597/tasks_${TASK_JOB:?TASK_JOB (watch.sh sets it)}
-MYCTR='^xingjche_6597_'; [ "$STEP" != tasks ] || MYCTR="^xingjche_6597_T${TASK_JOB}\$"  # the containers this driver may remove
+MYCTR='^xingjche_6597_'; [ "$STEP" != tasks ] || MYCTR="^xingjche_6597_(T${TASK_JOB}|setup_T${TASK_JOB}_.*)\$"  # the containers this driver may remove
 mkdir -p "$L" "$RES"
 log() { echo "$(date -u +%FT%TZ) drive: $*" >> "$L/drive.log"; }
 finish() { echo "$1 $2" > "$L/drive.$([ "$1" = 0 ] && echo done || echo fail)"; log "end rc=$1: $2"; exit "$1"; }
@@ -115,7 +115,7 @@ if [ -z "${SKIP_SETUP:-}" ]; then  # setup never starts, nor runs, past HARD (th
   other_wait "setup" || finish 17 "setup not started: HARD reached while waiting"
   left=$((HARD - $(date +%s)))
   [ $left -gt 60 ] || finish 17 "setup not started: $left s to HARD"
-  timeout "$left" taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 ||
+  SETUP_TAG=${TASK_JOB:+T$TASK_JOB} timeout "$left" taskset -c "$SETUP_CPUS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$SETUP_CPUS" >> "$L/drive.log" 2>&1 ||
     finish 20 "setup failed or was stopped at HARD (drive.log)"
 fi
 [ "$STEP" != setup ] || finish 0 "step setup: trees $TREES laid out, routers built$([ -d "$H/hppkg" ] && echo ", laws keyed" || echo "; laws wait for the package")"

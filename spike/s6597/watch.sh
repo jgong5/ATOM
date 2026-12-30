@@ -33,7 +33,7 @@ O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_q
 D=/share_nfs/xingjche/agent_team/scratch/6597 INBOX=${INBOX:-/share_nfs/xingjche/agent_team/owner_inbox.md}
 L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP MYCTR='xingjche_6597_' UPCTR='xingjche_6597_[AB]'
 if [ "$STEP" = tasks ]; then  # path A's timing: this job's driver dir and its one lane's container alone (drive.sh)
-  L=/media/NVME/var/tmp/xingjche_qle/s6597/tasks_$JOB MYCTR="xingjche_6597_T$JOB\$" UPCTR="xingjche_6597_T$JOB"; export TASK_JOB=$JOB
+  L=/media/NVME/var/tmp/xingjche_qle/s6597/tasks_$JOB MYCTR="xingjche_6597_(T$JOB|setup_T${JOB}_.*)\$" UPCTR="xingjche_6597_T$JOB"; export TASK_JOB=$JOB
 fi
 mkdir -p "$D/logs" "$D/results"; LOG=$D/logs/$STEP.log
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG"; }

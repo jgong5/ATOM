@@ -22,8 +22,9 @@
 #         STOP_CHECK lines are logged as they appear. The stop file U/s6597/ident/<JOB>/stop (a YIELD) ends it at the
 #         run's end; no run starts unless its estimate ends before STOPAT (the job's end less 15 min).
 #   clean this job's containers removed, and where this job's setup.sh was cut short (U/s6597/ident/<JOB>/setup.running,
-#         which setup.sh writes once it holds the node's setup lock (SETUP_MARK): the lock was this job's) the setup's xingjche_6597_setup_* containers too; prints those left
-#         of this job's and every xingjche_6597_setup_* there (none: "CLEAN"); id6597.sh kills ident.sh's process
+#         which setup.sh writes once it holds the node's setup lock (SETUP_MARK): the lock was this job's) the setup's own
+#         containers too (xingjche_6597_setup_I<JOB>_*, SETUP_TAG: never another driver's); prints those left of this job's
+#         (none: "CLEAN"); id6597.sh kills ident.sh's process
 #         group (a setsid leader: setup.sh, lane.sh, podman exec) first.
 # Log U/s6597/ident/<JOB>/MODE.log; MODE.end holds "rc summary" at the end.
 set -u
@@ -38,11 +39,11 @@ finish() { echo "$1 $2" > "$I/$MODE.end"; log "end rc=$1: $2"; exit "$1"; }
 if [ "$MODE" = clean ]; then
   for c in "$CTR" "$TCTR" "xingjche_6597_imgbuild_$JOB"; do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
   if [ -e "$I/setup.running" ]; then
-    for c in $(timeout 60 podman ps -a --format '{{.Names}}' | grep -E '^xingjche_6597_setup_'); do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
+    for c in $(timeout 60 podman ps -a --format '{{.Names}}' | grep -E "^xingjche_6597_setup_I${JOB}_"); do podman rm -f -t 20 "$c" > /dev/null 2>&1; done
     rm -f "$I/setup.running"
   fi
   if o=$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1); then  # one that failed or hung is never read as clean
-    left=$(echo "$o" | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_.*)\$" | tr '\n' ' ')
+    left=$(echo "$o" | grep -E "^xingjche_6597_((I|t|imgbuild_)$JOB|setup_I${JOB}_.*)\$" | tr '\n' ' ')
   else
     left="PODMAN_ERROR $(echo "$o" | head -1 | cut -c1-120)"
   fi
@@ -72,7 +73,7 @@ case $MODE in
       echo "PREP_FAIL image: $(tail -1 "$P/image.txt")" >> "$P/summary.txt"; finish 20 "image: $(tail -1 "$P/image.txt")"; }
     log "$(tail -1 "$P/image.txt")"
     TREES=${TREES:-hpsnp0 hpsnp1 hpsnpx hpsnpy hpsnpw}
-    IMG=$IMG SETUP_MARK=$I/setup.running timeout 7200 taskset -c "$CPUS,$SIBS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$CPUS,$SIBS" > "$P/setup.txt" 2>&1 || {
+    IMG=$IMG SETUP_TAG=I$JOB SETUP_MARK=$I/setup.running timeout 7200 taskset -c "$CPUS,$SIBS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$CPUS,$SIBS" > "$P/setup.txt" 2>&1 || {
       echo "PREP_FAIL setup: $(tail -1 "$P/setup.txt")" >> "$P/summary.txt"; finish 21 "setup: $(tail -1 "$P/setup.txt")"; }
     rm -f "$I/setup.running"
     log "setup: $(tail -1 "$P/setup.txt")"
@@ -133,7 +134,7 @@ PY
     P=$RES/${MODE}_$JOB; mkdir -p "$P"
     taskset -c "$CPUS,$SIBS" bash "$V/node/img6597.sh" "$CPUS,$SIBS" "$JOB" > "$P/image.txt" 2>&1 || finish 20 "image: $(tail -1 "$P/image.txt")"
     TREES=$(awk '!/^#/ && NF {print $4}' "$PLAN" | sort -u | tr '\n' ' ')
-    IMG=$IMG SETUP_MARK=$I/setup.running timeout $((STOPAT - $(date +%s))) taskset -c "$CPUS,$SIBS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$CPUS,$SIBS" \
+    IMG=$IMG SETUP_TAG=I$JOB SETUP_MARK=$I/setup.running timeout $((STOPAT - $(date +%s))) taskset -c "$CPUS,$SIBS" nice -n 10 bash "$V/node/setup.sh" "$TREES" "$CPUS,$SIBS" \
       > "$P/setup.txt" 2>&1 || finish 21 "setup: $(tail -1 "$P/setup.txt")"
     rm -f "$I/setup.running"
     log "image and trees $TREES ready: $(tail -1 "$P/setup.txt")"
