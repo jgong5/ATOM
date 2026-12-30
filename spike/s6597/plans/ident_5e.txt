@@ -1,0 +1,6 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: batch 5's item 2, the untimed check of hpsnd6 (f855200b68):
+# COMPASS_KV_PROJ_CHECK=1 checks every shortcut of both fixes (settle_ps.tasks, NicPS.next_end.inherited,
+# NicPS.clone.windows) and raises on a difference; with COMPASS_KV_STOP_CHECK=1 and COMPASS_DRY_POLL_CHECK=1. c64 first,
+# then the c120 server (its c160 segment with it).
+1 ident c64 hpsnd6 HP_c064_d6r1 5400 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
+2 ident c120 hpsnd6 HP_c120_d6r1 21600 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1

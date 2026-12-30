@@ -1,0 +1,5 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: batch 5's item 2, direction run of its second speed-up tree hpsnd6
+# (f855200b68 = hpsnd5 e692367c91 + a fluid clone sharing its Store windows and taking the current next_end answer),
+# one try (TASK_TRIES=1): the c120 server, its first segment c160 (HP_c160_d6t1, read first), identity against
+# HP_c120_time; against hpsna4's HP_c120_a4t1 / HP_c160_a4t1 and hpsnd5's HP_c120_d5t1 / HP_c160_d5t1 for the direction.
+timed c120 hpsnd6 HP_c120_d6t1 16200
