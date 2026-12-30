@@ -11,8 +11,9 @@ It runs in the image the law's serves are recorded in, on the free rocm-smi GPU
 `--gpu`. `H` is the node's name and `DIGEST` the image's. It launches the four products
 of a layer, together, at every row count to `--rows`. For the decode steps it launches
 all the products of a step of each row count to `DECODE_ROWS`, by the function vLLM's
-layers call, back to back, behind a kernel that outlasts their launch, as in a step: one
-layer's products on an idle card hold the gaps between them. A pass takes each launch
+layers call. Each launch waits behind kernels that outlast it, for on an idle card its
+products hold the gaps between them, and that only read, for a launch can pay for memory
+the kernel ahead of it wrote. A pass takes each launch
 once, in an order of its own, as some run slow for several launches in a row; a
 launch's time is its median over the passes. One that KFD stops the queues of is
 dropped and taken again, as is one that outlasts the kernel ahead of it.
@@ -34,6 +35,8 @@ DECODE_ROWS = 1024
 #: The model whose layer's products `serve_record.products` launches, and its KV
 #: cache's block.
 MODEL, BLOCK = "Qwen3ForCausalLM", 16
+#: How often the kernel ahead of a launch runs, to outlast a layer's and a decode step's.
+READS = 8, 64
 
 
 def main(argv=None) -> None:
@@ -66,9 +69,20 @@ def main(argv=None) -> None:
         "attention_backend": ["ROCM_ATTN"],
         "tensor_parallel_size": 1,
     }
-    serve_record.time_operators(
-        args, config, key, rocm_unquantized_gemm_impl, DECODE_ROWS
-    )
+    read = torch.ones(1 << 27, device="cuda", dtype=torch.int64)
+    reads = READS[0]
+
+    def ahead():
+        for _ in range(reads):
+            read.sum()  # reads 1 GB, writes 8 bytes
+
+    def product(x, weight):
+        """A decode step's, which are launched after the layer's, and untimed first."""
+        nonlocal reads
+        reads = READS[1]
+        rocm_unquantized_gemm_impl(x, weight)
+
+    serve_record.time_operators(args, config, key, product, DECODE_ROWS, ahead)
 
 
 if __name__ == "__main__":
