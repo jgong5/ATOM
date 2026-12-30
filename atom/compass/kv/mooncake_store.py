@@ -1567,7 +1567,7 @@ class StoreShell:
         (n_get + 1) + pp n_put))`` (`transfer.GET_NIC`), Rg and C each over the entry's
         Store layout (`transfer.GET_LAYOUT`: 1.0 on the entry the law was fitted with)."""
         from atom.compass.kv import connector
-        from atom.compass.kv.transfer import spans_average
+        from atom.compass.kv.transfer import spans_average_local
 
         if getattr(self, "_nic_queue", None) is not None:  # as known now; `_queue_get_start` prices it
             return self._queue_get(k, t, pre)[0]
@@ -1584,7 +1584,7 @@ class StoreShell:
             done, live = own if own is not None else (self._pd_done[0], ())
         else:
             done, live = self._pd_done[stage], self._pd_live[stage]
-        n_pd = spans_average(done, live, t - lone, t)
+        n_pd = spans_average_local(done, live, t - lone, t)
         gets, puts = self._win[k]
         w = n_pd + ps.call_ps_get_weight * (gets.count(t) + 1) + ps.call_ps_put_weight * puts.count(t)
         rate = min(rg, ps.call_ps_get_weight * (ps.call_ps_nic_bytes_per_s / f) / w)
