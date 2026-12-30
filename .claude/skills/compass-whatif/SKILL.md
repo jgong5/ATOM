@@ -76,12 +76,16 @@ lease); say how long a simulation takes before starting it; a refusal is a resul
 1. **Tier every change before promising anything**, and prove the tier with `compass run --check`: it names
    each lacking input and each key field that moved. A switch has no tier: check its baseline.
 2. **Say "unpriced" out loud.** A run that starts is not a run that answers. Never report a no-change result on
-   an unpriced setting as "it does not matter".
+   an unpriced setting as "it does not matter". A refused or unpriced setting the user's real deployment can run
+   is supported first, as the entry skill's
+   [table](../compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet) says for its kind; no other
+   setting stands in for it.
 3. **One change at a time** against the baseline, with the same laws, tree, workload and seeds, each run on a
    fresh server. An interaction is a run of its own.
 4. **State the expected direction before running**, from the catalog. A result against it is a finding to
    explain with the per-request split, never one to drop.
-5. **Mind the tree.** A setting only ROCm/ATOM main has cannot be simulated here, and a default that differs
+5. **Mind the tree.** A setting only ROCm/ATOM main has cannot be simulated here until the tree is aligned
+   (the entry skill's [Step 1](../compass/SKILL.md#step-1-align-with-what-the-user-runs)), and a default that differs
    between the trees (`ATOM_TOKEN_GRAPH_SIZES`) moves a law's key.
 
 ## Step 0. Read
@@ -146,8 +150,9 @@ and the line it must print for the tier. Show the user:
 ## Step 4. Design the runs
 
 - **Baseline first.** Simulate the recorded configuration and workload, and compare it with its real run
-  (`PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`). If the baseline misses on the metric in
-  question, say so before any what-if.
+  (`PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`), as the entry skill's
+  [check of the base](../compass/SKILL.md#the-base-checked-first) says. If the baseline misses on the metric in
+  question, find the cause before any what-if; only the user goes on past a miss, and each delta then says so.
 - **Same everything but the change**: laws, tree, workload, concurrency, duration, seeds; each run a fresh
   server.
 - **Seeds.** For tails, and for any routing what-if, run paired seeds (four or five) and compare their means.
@@ -192,7 +197,7 @@ Report as printed, each number beside its backend and tier:
 | "Which settings matter for my deployment?" | Read the Summary tables of the catalog for the user's model and deployment. List settings with measured effects first, then free ones, then calibration-only ones, each with its tier, and offer what-ifs on the free ones first. For a P/D deployment with a simulated run, start from what limits it: `python -m compass.tools.report.bottleneck OUT` names each part and, where there is one, the switch that tests it. A neighbouring xPyD it does not rule out is a candidate: simulate it before any real run |
 | `--check` prints `stale (env.X)` for a variable the user did not mean to change | A keyed variable differs from the law's records (`AITER_LOG_LEVEL` is the usual one). Match the records' value, or treat the change as a calibration |
 | A what-if on `--cudagraph-mode` (or another unpriced setting) shows no change | Expected: the law prices the kernels its records ran. Compass has no answer without a calibration under the new value |
-| The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Offer the nearest simulatable setting, labelled as a different one |
+| The user wants a setting the head lacks: `git grep` finds it only on ROCm/ATOM main, a branch or an open PR (`--engine-decode-rank`, open ROCm/ATOM#4174) | Not simulatable at this head: say so. Align the tree with the one that has it (route 5), or build the support ([entry skill](../compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet)). A near setting is no answer to this one |
 | A router setting `reference/router.md` marks unverified (`agentic`, `least_load`, `--dp-aware-pools`, the session flags, `--kv-events`, gRPC workers) | Say so before running: nothing refuses it, but no simulated run at this head has used it, or its path keeps wall-clock code. Report a result as unverified |
 | A tail (p90/p99) moves in one seed | Not a result. Run paired seeds, compare means, and quote the real run's own interval |
 | The variant is faster, but the split puts the gain in a stage the change cannot touch | Check that the two runs differ only in the change: fresh servers, same seeds, same workload slice. Prefix-cache state and warmup differ otherwise |

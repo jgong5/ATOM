@@ -107,7 +107,7 @@ Take each field from what the user asks for:
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
 | `backend` | left out, for step linear laws; `step_roofline` when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)), and for the pass before a budget search's step linear one ([A budget search](#a-budget-search-budget), Bounded calibration) |
-| `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
+| `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at, the whole deployment's clients at every shape and never times its instances; `duration_s` only when the user names one |
 | `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate or a `budget` may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)); `{}` bounds nothing |
 | `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
@@ -187,7 +187,7 @@ when every candidate's recipe sets it:
 |---|---|
 | `--host`, `--server-port` | unset: compass run and compass record assign it and refuse it among ATOM's arguments |
 | `--served-model-name`, when the recipe sets it to the model path | unset: ATOM then serves the model under its --model path, the value the recipe gives |
-| `--kv-transfer-config` | unset: deploy.sh adds each side's and refuses one among ATOM's arguments |
+| `--kv-transfer-config` | unset: deploy.sh adds each side's and refuses one among ATOM's arguments; the recipe's other keys, such as `enable_chunked_transfer` and `pd_admission`, are `PREFILL_KV_EXTRA`'s and `DECODE_KV_EXTRA`'s, JSON variables of the block's `env` outside `prefill` and `decode`, which deploy.sh merges into that side's |
 | `HIP_VISIBLE_DEVICES` | unset: a real side's cards are deploy.sh's --gpu, and a simulated side uses none |
 | `ATOM_HOST_IP` | unset: a node's own address, which a real side takes from scripts/compass/README.md's 1P1D deployment |
 | `MC_ENABLE_DEST_DEVICE_AFFINITY` | unset: a real side on crsuse2-m2m-v3-005 and -013 takes scripts/compass/README.md's Mooncake variables instead |
@@ -196,7 +196,7 @@ when every candidate's recipe sets it:
 | `PYTHONUNBUFFERED` | unset: it orders log lines, not the engine's work |
 | `--block-size`, on a DeepSeek-V4 checkpoint | unset: ATOM sets 256 on any DeepSeek-V4 checkpoint, so the recipe's value has no effect |
 | `ATOM_KV_OFFLOAD_EXTRA_CONFIG`, when it names only the LMCache server's host and port | unset: compass advice sets it to each point's own lmcache server, whose host and port it assigns |
-| the router's `--policy` | unset where the block gives no `router`: compass advice starts the router with its own flags, then the block's `router`; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
+| the router's `--policy` | unset where the block gives no `router`: compass advice starts the router with its own flags, then the block's `router`; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does; the policy a recipe sets for several workers goes into the block's `router` |
 
 Some things a recipe sets are no instance's and take no departure: the rest of
 the router's command (`deploy.sh` starts it, with `compass advice`'s flags), the
@@ -268,7 +268,8 @@ What changes:
   verdict, and no candidate is `missing a law` or `calibrating`.
 - A model holding a module the roofline cannot price is `refused` with `the step
   roofline refuses each step it is asked for, leaving these modules
-  unclassified: <modules>`, and stays out.
+  unclassified: <modules>`, and stays out; the user's own model is supported
+  first, as a configuration Compass refuses is (below).
 - A point missing its readings prints its `compass measure memory` command, as
   under laws.
 - Each point runs with `--step-roofline` and no host laws, every hop at its
@@ -339,7 +340,10 @@ A refusal is a result, not a step to work around:
   calibration of the same configuration fixes it. Tell the user; the candidate
   stays out.
 - **A configuration Compass refuses**, such as `--disagg-constrained` under
-  `--enable-rapidserve`: it stays out.
+  `--enable-rapidserve`: it stays out. Where the user's own deployment runs it,
+  Compass supports it before the search goes on, as the
+  [compass skill](../../.claude/skills/compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet)
+  says; no departure takes its place.
 
 ## 3. Calibrate what is missing
 
@@ -495,7 +499,9 @@ refusal. The mark reads `met`, or each bound the point misses with its value
 against the bound, such as `p90 TTFT 7.200 s over 5 s`; a bound whose metric
 has no value is missed, and a point with no metrics has no mark. A coverage
 report keeps its mark beside its refusal. Compass recommends none: choose among
-the rows. The metrics, the mark and the frontier are
+the rows. For the best shape at a concurrency, compare that concurrency's rows
+alone: the frontier spans every concurrency of the space. The metrics, the mark
+and the frontier are
 [19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
@@ -611,9 +617,12 @@ its results, its calibration included.
 
 xPyD leaves out:
 
-- a point under early handoff, until its simulation is on the integration
-  branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430));
+- a point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
+  is 0, the prefill's `enable_chunked_transfer` is on, or the decode TP is no
+  multiple of the prefill TP, until its simulation is on the integration branch
+  ([#4426](https://github.com/jgong5/ATOM/issues/4426),
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)): a deployment that runs
+  it waits for that support;
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 
@@ -851,7 +860,13 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 
 An agent loads the [compass skill](../../.claude/skills/compass/SKILL.md), which sends a
 search to the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md). That one
-takes it through these steps in order, and keeps these rules:
+takes it through these steps in order, and keeps these rules. Before the first,
+it aligns the code and the recipe with the user's, as the compass skill's
+[Step 1](../../.claude/skills/compass/SKILL.md#step-1-align-with-what-the-user-runs)
+says. Under step linear laws the base, the user's own configuration, goes through
+the steps alone and is held to its real run before any other point is simulated. No step compares
+candidates by real runs: GPUs take calibrations, readings and the base's real run,
+and, after the report, a real run of its pick.
 
 1. Ask which search the user wants, unless their words settle it: listed
    configurations (`dimensions`), the best within a GPU count, or the best with
