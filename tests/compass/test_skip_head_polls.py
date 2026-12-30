@@ -278,7 +278,7 @@ def test_the_dry_poll_check_holds_a_checked_pass_to_its_replay(monkeypatch):
     """`_DryPollCheck` with a `state` and its replay's `predict`: a pass that leaves `state()` where the replay would
     passes; one that leaves it elsewhere raises (batch 8)."""
     monkeypatch.setattr(compass_run.atexit, "register", lambda *a, **k: None)
-    rt = SimpleNamespace(calls=0, n_released=0, me="engine-P-pp0", now=0.0)
+    rt = SimpleNamespace(calls=0, n_released=0, next_seq={}, me="engine-P-pp0", now=0.0)
     cell = [5]
     check = compass_run._DryPollCheck(
         rt, lambda: (), lambda: cell[0], lambda: cell[0] + 1
@@ -298,7 +298,7 @@ def test_the_dry_poll_check_counts_its_checked_passes_by_kind_and_tells_them(
     """`_DryPollCheck` with a `kind`: each checked pass is counted under the kind it was at its start (None: idle),
     and its line tells the counts (batch 9), after the part the kit reads."""
     monkeypatch.setattr(compass_run.atexit, "register", lambda *a, **k: None)
-    rt = SimpleNamespace(calls=0, n_released=0, me="engine-P-pp0", now=0.0)
+    rt = SimpleNamespace(calls=0, n_released=0, next_seq={}, me="engine-P-pp0", now=0.0)
     kinds = iter(["loading", "loading", None, "parked"])
     check = compass_run._DryPollCheck(rt, lambda: (), kind=lambda: next(kinds))
     for t in (0.001, 0.002, 0.003, 0.004):

@@ -4663,6 +4663,9 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
             return None if inner is None else inner.__dict__.get("_perf_counters", {})
 
         def state() -> tuple:  # what `replayed` writes, as it stands (batch 8)
+            # Not `early.skips`: a log counter, which `EarlyLoadState.maybe_log` clears every LOG_INTERVAL_S of wall
+            # time (no simulation state; a pass it falls in would raise). A skip that counts adds its key to
+            # `_counted` too, so a pass that skips a request still leaves `state()` elsewhere.
             counts = [builds_counted(m) for m in models]
             return (
                 scheduler._schedule_tick,
@@ -4673,7 +4676,6 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
                     frozenset(early.settled),
                     tuple(sorted(early.retry_at.items(), key=repr)),
                     frozenset(early._counted),
-                    tuple(sorted(early.skips.items())),
                 ),
                 tuple(seq.id for seq in scheduler.waiting),
                 tuple(None if c is None else c.get("build_meta_n", 0) for c in counts),
@@ -4693,14 +4695,14 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
             if kind_now == "parked":
                 return (tick, ea, waiting, metas)
             if ea is not None and early_ticks:
-                n, settled, retry, counted, skips = ea
+                n, settled, retry, counted = ea
                 n += 1
                 if n % early.PRUNE_TICKS == 0:
                     keep = set(waiting)
                     settled = frozenset(x for x in settled if x in keep)
                     retry = tuple(kv_ for kv_ in retry if kv_[0] in keep)
                     counted = frozenset(x for x in counted if x[0] in keep)
-                ea = (n, settled, retry, counted, skips)
+                ea = (n, settled, retry, counted)
             metas = tuple(None if n is None else n + 1 for n in metas)  # ATOM's build, counted (`replay_meta`)
             return (tick + 1, ea, waiting, metas)
 
@@ -4727,8 +4729,8 @@ class _DryPollCheck:
     wait, none shortened). A wait that ended at its own poll, nothing released,
     at a poll the quiet models would have passed (before the first poll past
     every `until`), starts a pass that must find nothing: at the LP's next
-    `next_event`, whatever it asks, the LP's clock calls and released messages
-    and the engine's and each KV model's signature (`dry_sig`) must be as at the
+    `next_event`, whatever it asks, the LP's clock calls, released messages and
+    sent ones and the engine's and each KV model's signature (`dry_sig`) must be as at the
     pass's start, or the run raises. Counted, and told at 1, 10, 100, every
     10000 and at exit."""
 
@@ -4742,10 +4744,17 @@ class _DryPollCheck:
         self.kind, self.kind_at, self.kinds = kind, None, dict.fromkeys(DRY_CHECK_KINDS, 0)
         atexit.register(self.told, "at exit")
 
+    def seen(self) -> tuple:
+        """What a pass that finds nothing leaves as it was: the LP's clock calls, its released messages, the messages
+        it has sent (`stamp_send`'s seqs: a count no call drains, as each drains `send_log`, and `settle` puts the
+        calls back after the rounds it pays) and `sig()`."""
+        rt = self.rt
+        return (rt.calls, rt.n_released, sum(rt.next_seq.values()), self.sig())
+
     def end(self) -> None:
         """The pass since the last poll: nothing found where it was to be passed."""
         if self.at is not None:
-            s1 = (self.rt.calls, self.rt.n_released, self.sig())
+            s1 = self.seen()
             if s1 != self.s0:
                 raise RuntimeError(
                     f"{DRY_POLL_CHECK}: {self.rt.me}: the KV poll at {self.at!r}, which the quiet models would have "
@@ -4768,7 +4777,7 @@ class _DryPollCheck:
         if poll < tick:
             self.counts[1] += 1
             if G == poll and not released:
-                self.at, self.tick, self.s0 = G, tick, (self.rt.calls, self.rt.n_released, self.sig())
+                self.at, self.tick, self.s0 = G, tick, self.seen()
                 self.want = None if self.predict is None else self.predict()
                 self.kind_at = None if self.kind is None else self.kind()
 
