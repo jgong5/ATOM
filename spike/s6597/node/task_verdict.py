@@ -48,7 +48,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-dghkmnpqr])(\d)([trskyx])(\d)$")  # y: beside a profiler; x: a split run  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dghkmnpqr])(\d)([trskyxv])(\d)$")  # y: beside a profiler; x: a split run; v: on a check tree  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -61,7 +61,8 @@ def version(tree):
     versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233",
                 **dict.fromkeys("ghpqr", "without_6233"),
                 # m / n: batch 8's merged trees (hpsnm8 / hpsnn8), as a / b
-                "m": "without_6233", "n": "with_6233", "k": "without_6233"}  # k: projection #2's tree (hpsnk8)
+                "m": "without_6233", "n": "with_6233", "k": "without_6233", "c": "without_6233",
+                "v": "without_6233"}  # c, v: check trees (hpsnc5 on a2, hpsnv8 on m8)  # k: projection #2's tree (hpsnk8)
     return versions.get(tree[4:5], "unknown")
 
 
@@ -266,10 +267,11 @@ def main():
             for tag in sorted(
                 n
                 for n in names
-                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rskyx") and m.group(1) != "160"
+                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rskyxv") and m.group(1) != "160"
             ):
                 m = TASK.match(tag)
                 v = {"a": "e", "b": "f"}.get(m.group(2), m.group(2)) if m.group(4) == "k" else m.group(2)  # k: the check trees
+                v = "v" if m.group(4) == "v" else v  # v: the batch's check tree (hpsnv<N>), its tag's version m
                 task(res, tag, f"hpsn{v}{m.group(3)}", kind, timed, other)
         return
     res, tag, tree, kind, timed = (

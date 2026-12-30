@@ -57,7 +57,7 @@ TREE_SHAS = _tree_shas()
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsn[a-hkmnpqr][0-9]$")  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
+PATH_A = re.compile(r"^hpsn[a-hkmnpqrv][0-9]$")  # v: a batch's check tree (hpsnv8)  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100
@@ -106,6 +106,16 @@ def old_timed(timed, point):
 #: three runs, #5375's turn-order race, which #5407 fixes and neither tree has): a path-A run identical to any of them is
 #: identical to the old snapshot, the one it matched named.
 OLD_OUTCOMES = {"c140": ("HP_c140_id0a", "HP_c140_id0b")}
+#: Accepted references besides the old snapshot's own runs (owner, 12-30, on c140's precedent): point -> ((results dir
+#: beside TIMED, tag, its sha, the note)...). Identity compares the engine steps, the client summary and the client records
+#: only, never the step table, so a reference's trace patch and image id do not enter.
+OTHER_REFS = {
+    "c256": (("trace", "HP_c256_trc1", "7ac2c640b236bd03a0ce310c59c61f51f4c5c674",
+              "HP_c256_trc1: 7ac2c640b2 + trace patch, outcome B of the #5375 relay race (select's idle test lacks #5407's "
+              "unread check, the same code as 5d22db8ea6)"),),
+}
+#: The old trees whose runs a DIFFERENT identity is searched among (`other_match`): the old snapshot and the speed-up head.
+OLD_TREES = (OLD_SHA, "7ac2c640b236bd03a0ce310c59c61f51f4c5c674")
 
 
 def old_refs(timed, point):
@@ -118,11 +128,28 @@ def old_refs(timed, point):
 
     out = [r for r in (old_timed(timed, point),) if r is not None]
     alt = [e[0] for (_, pt), e in rules.ALT_REFERENCES.items() if pt == point and e[1] == OLD_SHA]
-    for tag in alt + list(OLD_OUTCOMES.get(point, ())):
+    want = [("ident", tag, OLD_SHA) for tag in alt + list(OLD_OUTCOMES.get(point, ()))] + [e[:3] for e in OTHER_REFS.get(point, ())]
+    for where, tag, sha in want:
         if tag not in {r.get("tag") for r in out}:
-            q = post(Path(timed).parent / "ident", tag)
-            if q is not None and q.get("sha") == OLD_SHA and q.get("rc") == [0, 0] and q.get("hashes"):
+            q = post(Path(timed).parent / where, tag)
+            if q is not None and q.get("sha") == sha and q.get("rc") == [0, 0] and q.get("hashes"):
                 out.append(q)
+    return out
+
+
+def other_match(timed, point, p, refs):
+    """For a DIFFERENT identity: the old trees' other runs of `point` (results/timed, ident and trace beside TIMED, sha
+    in OLD_TREES, rc [0, 0]) the run's engine steps, client summary and client records equal, by tag; a report only (the
+    standing rule: a DIFFERENT c120, c128 or c160 is first looked for among the old trees' outcomes), never a verdict."""
+    hb, seen, out = p.get("hashes") or {}, {r.get("tag") for r in refs}, []
+    for where in ("timed", "ident", "trace"):
+        for d in sorted((Path(timed).parent / where).glob(f"HP_c{int(point[1:]):03d}_*")):
+            q = post(d.parent, d.name)
+            if q is None or d.name in seen or q.get("sha") not in OLD_TREES or q.get("rc") != [0, 0]:
+                continue
+            ha = q.get("hashes") or {}
+            if all(ha.get(k) is not None and ha.get(k) == hb.get(k) for k in ("steps", "summary", "records")):
+                out.append(f"{where}/{d.name} ({str(q.get('sha'))[:10]})")
     return out
 
 
@@ -141,8 +168,12 @@ def identity_vs_old(timed, point, p):
             out[k] = "same" if ha.get(k) is not None and ha.get(k) == hb.get(k) else "differs"
         out["verdict"] = "IDENTICAL" if all(out[k] == "same" for k in ("steps", "summary", "records")) else "DIFFERENT"
         if out["verdict"] == "IDENTICAL":
+            note = next((e[3] for e in OTHER_REFS.get(point, ()) if e[1] == ref.get("tag")), None)
+            if note:  # an accepted reference that is not the old snapshot's own run: its note named
+                out["ref_note"] = note
             return out
         first = first or out
+    first["other_match"] = other_match(timed, point, p, refs)  # an old tree's run with this outcome, not a reference
     return first
 
 

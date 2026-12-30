@@ -1,0 +1,7 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: batch 8's checked repeats on its check tree hpsnv8 (a1ccffec19 =
+# hpsnm8 53e37c50cc + a clone's taken next_end answer compared under any horizon). The two differ only with
+# COMPASS_KV_PROJ_CHECK set (the fix is check-only: without it, both trees run the same code path), so these runs under
+# every check stand for hpsnm8's and are paired with hpsnm8's timed tasks: tags HP_c<NNN>_m8v1 -> HP_c<NNN>_m8t1 (kind v:
+# on the check tree). c64, then one c120 server (its c160 segment with it), each under all six checks.
+1 ident c64 hpsnv8 HP_c064_m8v1 5400 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1 COMPASS_SPANS_CHECK=1 COMPASS_AGG_CHECK=1
+2 ident c120 hpsnv8 HP_c120_m8v1 21600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1 COMPASS_SPANS_CHECK=1 COMPASS_AGG_CHECK=1
