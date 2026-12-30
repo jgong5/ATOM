@@ -208,9 +208,10 @@ class StepRecord:
         which runs the DP collective itself. Each prefill window is added to its request's
         digest; the line holding a request's final chunk names it under
         `named`, as does the first line holding a request of a batch marking
-        no final chunk, under its request id. A dummy batch is fabricated for DP
-        synchronisation and names no request, so its `batch` is empty; its
-        `rows` are what it runs.
+        no final chunk, under its request id. `finishes_prompt` is true where a
+        prompt finishes and `named` holds none, as at a preempted request's
+        second time. A dummy batch is fabricated for DP synchronisation and
+        names no request, so its `batch` is empty; its `rows` are what it runs.
 
         The line is built from the batch as handed in, since a real forward
         rewrites batch fields in place, and written after it returns, with `t_enter_ns`
@@ -296,6 +297,8 @@ class StepRecord:
             "batch": tuple(rows),
             "named": tuple(named),
         }
+        if rows and not named and batch.final_prefill_requests():
+            line["finishes_prompt"] = True
         if self.kv:
             line["kv"], self.kv = tuple(self.kv), []
         reply, window, mode = None, None, None

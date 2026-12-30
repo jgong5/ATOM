@@ -182,6 +182,29 @@ def test_a_tied_models_embedding_is_its_head_too(named, ranks, held):
     for modules in walked, walk.compiled(walked, 8):
         assert _kernels(modules, "lm_head") == want
     assert _kernels(walk.walk(untied, torch.bfloat16), "lm_head") == [1]
+    # An fp32 product takes that weight, and the last norm's fp32 output, as they are.
+    tied.logits_processor.use_fp32_lm_head = True
+    walked = walk.walk(tied, torch.bfloat16)
+    for modules in walked, walk.compiled(walked, 8):
+        assert _kernels(modules, "lm_head") == [1]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_an_fp32_head_writes_and_gathers_fp32_logits_of_a_bf16_product(ranks):
+    tree = _qwen3_8b()
+    tree.lm_head.tp_size = ranks
+    bare = walk.walk(tree, torch.bfloat16)
+    tree.logits_processor.use_fp32_lm_head = True
+    walked = walk.walk(tree, torch.bfloat16)
+    view = project.batch_view(_decode(*[512] * 32))
+    assert walked[:-1] == bare[:-1]
+    was, logits = _work(bare[-1], view, 32, 32), 32 * VOCAB * 4
+    sent = (Collective(2, logits),) * (ranks == 2)  # half of what two ranks hold
+    want = dataclasses.replace(was, bytes=was.bytes + logits / 2, comm=sent)
+    for modules in walked, walk.compiled(walked, 32):
+        assert _work(modules[-1], view, 32, 32) == want
+    tree.lm_head.to(torch.float8_e4m3fn)  # its quantization runs the product
+    assert walk.walk(tree, torch.bfloat16)[-1].out == "bf16"
 
 
 def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_none():
@@ -720,8 +743,10 @@ def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
 ):
     tree = _qwen3_8b()
     model, at, *own, last = names
-    layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in "ab")
+    layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in range(11))
     for layer in layers:
+        # GLM-4's third norm, whose output its forward adds. None takes the residual.
+        layer.post_self_attn_layernorm = _with(norm, HIDDEN)
         layer.self_attn.rotary_emb._force_native = True
         layer.self_attn.q_norm = _with(norm, HEAD_DIM)
         layer.self_attn.k_norm = _with(norm, HEAD_DIM)
@@ -736,17 +761,18 @@ def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
     setattr(inner, at, layers)
     setattr(inner, last, _with(norm, HIDDEN))
     walked = walk.walk(tree, torch.bfloat16)
-    want = [first] * 3 + [later] + [first] * 2 + [later] * 3  # Q's and K's come first
+    # A layer's Q and K norms and the third come first. Layer 10 is no first layer.
+    want = [first] * 4 + [later] + ([first] * 3 + [later] * 2) * 10 + [later]
     assert _kernels(walked, "norm") == want
-    assert _kernels(walked, "rotary") == [5, 5]
-    assert _kernels(walked, "act") == [2, 2]
+    assert _kernels(walked, "rotary") == [5] * 11
+    assert _kernels(walked, "act") == [2] * 11
     compiled = walk.compiled(walked, 8)
-    assert _kernels(compiled, "norm") == [1] * 9
-    assert _kernels(compiled, "rotary") == [2, 2]
-    layers[1].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
+    assert _kernels(compiled, "norm") == [1] * 56
+    assert _kernels(compiled, "rotary") == [2] * 11
+    layers[-1].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
     compiled = walk.compiled(walk.walk(tree, torch.bfloat16), 8)
     # The layers of `h`, all alike in a real model, have no number to tell them by.
-    assert _kernels(compiled, "rotary") == [1 + (at == "layers"), 1]
+    assert _kernels(compiled, "rotary") == [1 + (at == "layers")] * 10 + [1]
 
 
 @pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])
@@ -1594,6 +1620,80 @@ def test_a_latent_attention_launches_the_kernels_of_its_step(
     assert tuple(_work(kernel, v, 0, 0).launches for v in views) == launches
     # The latent query's product and the output's, of a prefill in latent space too.
     assert tuple(_work(up, v, 0, 0).launches for v in views) == (1, 1, *projected)
+
+
+@pytest.mark.parametrize(
+    ("backends", "device", "past"),
+    [
+        # Past the first launch: on a decode, a prefill with nothing cached, one of a prefix.
+        (("triton", "triton"), None, (0, 1, 0)),
+        (("unified", "triton"), None, (0, 0, 0)),
+        (("aiter", "aiter"), None, (0, 1, 1)),
+        (("triton", "triton"), "gfx95", (0, 1, 1)),  # in dense fp8
+        (("unified", "triton"), "gfx95", (0, 0, 0)),
+        (("triton", "triton"), "gfx1250", (1, 1, 1)),
+    ],
+)
+@pytest.mark.parametrize("native", [False, True])
+def test_a_deepseeks_latent_norms_share_a_kernel_but_ahead_of_up_projected_keys(
+    native, backends, device, past
+):
+    def norms(*names, sarvam=False):
+        layer = _up_projected(12, 128, "fp8_e4m3", sarvam)
+        layer.rotary_emb = _with(Rotary, rotary_dim=64, _force_native=native)
+        for name in names:
+            setattr(layer, name, _with(RMSNorm, 1536 if name[0] == "q" else 512))
+        flags = {device: True} if device else {}
+        found = walk.walk(layer, torch.float8_e4m3fn, True, backends, **flags)
+        return [m for m in found if m.kind == "norm"]
+
+    (both,) = norms("q_a_layernorm", "kv_a_layernorm")
+    prefills = [_extend([_req("a")], [cached], [128]) for cached in (0, 1024)]
+    views = [project.batch_view(s) for s in (_decode(1024), *prefills)]
+    want = [Work({}, 128 * 4 * (1536 + 512), launches=n) for n in past]
+    assert [_work(both, v, 128, 0) for v in views] == want
+    assert (both.kernels, walk.compiled([both], 1)) == (1, [both])
+    # Without a `q_lora_rank` there is the one, and Sarvam calls each itself.
+    own = [8 if native else 1]
+    assert _kernels(norms("kv_a_layernorm"), "norm") == own
+    apart = norms("q_a_layernorm", "kv_a_layernorm", sarvam=True)
+    assert _kernels(apart, "norm") == own * 2
+
+
+@pytest.mark.parametrize(
+    ("backends", "device", "sarvam", "launches"),
+    [
+        # On a decode, a prefill with nothing cached and one of a prefix; a compiled decode.
+        (("triton", "triton"), None, False, (15, 15, 15, 2)),
+        (("aiter", "aiter"), None, False, (15, 15, 15, 2)),
+        (("triton", "triton"), "gfx95", False, (15, 15, 15, 2)),
+        # The kernel that writes a decode's keys rotates them.
+        (("aiter", "aiter"), "gfx95", False, (1, 15, 15, 1)),
+        (("triton", "triton"), "gfx1250", False, (1, 15, 15, 1)),
+        (("triton", "triton"), "gfx1250", True, (15, 15, 15, 2)),
+    ],
+)
+@pytest.mark.parametrize("native", [False, True])
+def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
+    native, backends, device, sarvam, launches
+):
+    def rotary(cls):
+        layer = _up_projected(12, 128, "fp8_e4m3", sarvam)
+        layer.rotary_emb = _with(cls, rotary_dim=64, _force_native=native)
+        flags = {device: True} if device else {}
+        walked = walk.walk(layer, torch.float8_e4m3fn, True, backends, **flags)
+        both = walked, walk.compiled(walked, 1)
+        return [[m for m in w if m.kind == "rotary"] for w in both]
+
+    name = "rotary_embedding.rope_variant.DeepseekScalingRotaryEmbedding"
+    prefills = [_extend([_req("a")], [cached], [128]) for cached in (0, 1024)]
+    views = [project.batch_view(s) for s in (_decode(1024), *prefills)]
+    (eager,), (fused,) = rotary(_cls(L + name, Rotary))
+    steps = [(eager, v) for v in views] + [(fused, views[0])]
+    counts = [m.kernels * (1 + _work(m, v, 128, 0).launches) for m, v in steps]
+    assert counts == list(launches)
+    # A checkpoint without a `rope_scaling` keeps the plain class.
+    assert _kernels(rotary(Rotary)[0], "rotary") == [5 if native else 1]
 
 
 @pytest.mark.parametrize("cached", [0, 6144])
