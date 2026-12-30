@@ -848,22 +848,13 @@ class ClockAuthority:
 
     def _row(self, i: LpId) -> tuple[tuple[LpId, float], ...]:
         nv = self._nv
-        floor, refined = self._floor, self._floored[i]
-        if not (floor and refined):
+        if not (self._floor and self._floored[i]):
             return tuple((j, nv[j] + d) for j, d in self._from[i])
-        out = []
-        for j, d in self._from[i]:
-            n = term = nv[j]
-            term += d
-            if j in refined and (h := floor.get(j)) is not None and h > n:
-                # j sends into an engine no earlier than its floor or its
-                # earliest trigger, and never below its N.
-                reacts = min(h, self._trigger_pending(j))
-                if reacts > n:
-                    dc, du = refined[j]
-                    term = min(reacts + dc, n + du)
-            out.append((j, term))
-        return tuple(out)
+        # Under a send floor each term is `_term`'s, the one rule `_due` and
+        # `_lbts` read too: j sends into an engine no earlier than its floor or
+        # its earliest trigger, and never below its N.
+        term = self._term
+        return tuple((j, term(i, j, d)) for j, d in self._from[i])
 
     def _trigger_pending(self, j: LpId) -> float:
         """The earliest unreleased message on a channel into `j` that voids its floor."""
@@ -880,6 +871,9 @@ class ClockAuthority:
         if type(self)._row is not ClockAuthority._row:
             return min((term for _, term in self._row(i)), default=math.inf)
         nv = self._nv
+        if self._floor and self._floored[i]:  # a send floor refines terms: `_term`'s, as `_row` takes them
+            term = self._term
+            return min((term(i, j, d) for j, d in self._from[i]), default=math.inf)
         least = math.inf
         for j, d in self._from[i]:
             term = nv[j] + d
