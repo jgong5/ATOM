@@ -284,15 +284,18 @@ def test_no_other_cache_vllm_holds_as_uint8_is_priced(cache):
 
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("rows", [1, 2, 2048])
+@pytest.mark.parametrize("turns", [True, False])
 @pytest.mark.parametrize(
     "graph, moved",
     [("cut", [6]), ("stock", [6, 4]), ("once", [6, 4]), ("eager", [4, 6, 4])],
 )
 def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
-    graph, moved, rows, ranks
+    graph, moved, turns, rows, ranks
 ):
     layer, wide = _layer(), HEADS * HEAD_DIM // ranks
     attn = layer.self_attn
+    if not turns:  # no rope's kernel to fuse the scaling into
+        attn.rotary_emb, moved = None, [6, 4] if graph == "cut" else moved
     muse = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
     attn.__class__, attn.scale_query_by = _cls(muse), 2.0
     attn.attn.num_heads = HEADS // ranks
@@ -328,6 +331,49 @@ GRAPHS = {
 CALLS = ("stock", "once")
 
 
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize("kv_heads", [KV_HEADS, HEADS])
+@pytest.mark.parametrize(
+    "model, norms, groups",
+    [
+        ("qwen3.Qwen3", "q_norm k_norm", 1),
+        ("lfm2.Lfm2", "q_layernorm k_layernorm", 1),
+        ("some.Query", "query_layernorm key_layernorm", 1),
+        ("granite.Granite", "", 1),
+        ("k2_horizon.K2Horizon", "q_norm k_norm", 4),
+        ("llama4.Llama4", "qk_norm", 1),
+        ("muse_glimmer.MuseGlimmer", "qk_norm", 1),
+    ],
+)
+def test_the_default_mode_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
+    model, norms, groups, kv_heads, graph
+):
+    layer = _layer()
+    attn = layer.self_attn
+    attn.__class__ = _cls(f"vllm.model_executor.models.{model}Attention")
+    attn.num_kv_heads = attn.attn.num_kv_heads = kv_heads
+    del attn.q_norm, attn.k_norm
+    for name in norms.split():
+        setattr(attn, name, _with(RMSNorm, HEAD_DIM, n_groups=groups))
+    modules = [
+        m
+        for m in walk.walk(layer, *GRAPHS[graph])
+        if m.name.startswith("self_attn.") and m.kind in ("norm", "rotary")
+    ]
+    qk = [HEADS * HEAD_DIM, kv_heads * HEAD_DIM] if norms else []
+    want = [HEAD_DIM, *qk]
+    if graph in ("cut", "whole") and "Glimmer" not in model:
+        folds = qk and groups == 1 and norms != "qk_norm"
+        q, k = qk if folds else (0, 0)
+        want = [HEAD_DIM + q + k] if kv_heads == HEADS else [HEAD_DIM + q, k]
+        want += [] if folds else qk
+    assert [m.dims[0] for m in modules] == want
+    decode = BatchView((RequestShape(1, 512, decode=True),))
+    price = sum(_terms(StepRooflineBackend(MACHINE, modules), decode).values())
+    # A floor each, and their few bytes.
+    assert round(price / MACHINE.value("device.kernel_floor_s")) == len(want)
+
+
 def _launched(attention, graph, rows, each, **attrs):
     """What `attention` launches beside Qwen3's, whose other prices it keeps, and the
     price of `each`: the values a token a launch moves, and the kernels it is made of.
@@ -344,7 +390,7 @@ def _launched(attention, graph, rows, each, **attrs):
     layer.self_attn.__class__ = _cls(f"vllm.model_executor.models.{attention}")
     layer.self_attn.__dict__.update(attrs)
     after = terms()
-    launched = after.pop("roofline.launch", 0)
+    launched = after.pop("roofline.launch", 0) + after.pop("roofline.copy", 0)
     assert after == before
     want = 0
     for n, kernels in each:
@@ -370,6 +416,8 @@ def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
     }[graph]
     if ranks > 1:  # every rank's Q, K and V joined
         each = [*each, 2 * (q + 2 * k) * ranks]
+        # The floor of the gather's own copy, a view of one row.
+        each += [0] * (rows > 1)
     if kv_heads == 1:  # all views
         each = []
     launched, want = _launched(
@@ -484,7 +532,10 @@ def test_k2_horizons_grouped_norms_cost_the_launch_floors_vllm_makes(
     # Of Q and K each a fill, a scaling the rope does not fuse, and a copy, a view of one
     # row unless the graph of more serves it.
     each = 1 + (graph in ("eager", *CALLS)) + (rows > 1 or GRAPHS[graph][2])
-    qk = _launches(_qwen3_8b(), change(1), graph, rows)
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:  # whose kernels an ungrouped norm joins
+        del layer.self_attn.rotary_emb
+    qk = _launches(tree, change(1), graph, rows)
     assert qk == pytest.approx(4 * each * floor)
 
 
@@ -508,26 +559,32 @@ def test_a_gemma_norms_weight_is_a_launch_floor_unless_fused_and_two_eagerly(
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("graph", GRAPHS)
 @pytest.mark.parametrize(
-    "factor, divides",
-    [("normalizer", 0), ("embedding_multiplier", 0), ("scale_emb", 1)],
+    "factor, value, divides",
+    [
+        ("normalizer", 12.0, 0),
+        ("mup_enabled", True, 0),
+        ("mup_enabled", False, 0),
+        ("embedding_multiplier", 12.0, 0),
+        ("scale_emb", 12.0, 1),
+    ],
 )
 def test_a_model_that_scales_outside_its_layers_launches_it(
-    factor, divides, graph, ranks, rows
+    factor, value, divides, graph, ranks, rows
 ):
     tree = _qwen3_8b()
     tree.model.embed_tokens.tp_size = ranks
 
     def swap(tree):
-        # Gemma's model holds the factor itself, the others' configs do.
+        # Gemma's and AFMoE's models hold it themselves, the others' configs do.
         tree.model.config = NS()
-        holder = tree.model if factor == "normalizer" else tree.model.config
-        setattr(holder, factor, 12.0)
+        held = factor in ("normalizer", "mup_enabled")
+        setattr(tree.model if held else tree.model.config, factor, value)
         if divides:
             tree.scale_width = 9.0
 
     # The embedding's kernel or the first norm's fuses it, unless an all-reduce is ahead of
     # it and the norm is called.
-    scales = graph == "eager" or ranks > 1 and graph in CALLS
+    scales = bool(value) and (graph == "eager" or ranks > 1 and graph in CALLS)
     each = StepRooflineBackend(MACHINE, [Module("x", "hc_mix", (HIDDEN, HIDDEN))])
     step = BatchView((RequestShape(rows, 8192, rows == 1),))
     want = (scales + divides) * _terms(each, step)["roofline.hc_mix"]

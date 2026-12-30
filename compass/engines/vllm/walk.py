@@ -21,8 +21,8 @@ TYPES = engines.LayerTypes(
     # token, of the short or the long table, whose scale the build multiplied in.
     # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
     # and 2 cat; the long table's positions take full_like and add first.
-    # Inductor fuses them all, with the copies into the attention's inputs, into one.
-    # Read off the code it generates for MiniCPM3-4B in vLLM's default and stock modes.
+    # Inductor fuses them all, with the copies into the attention's inputs, into one where
+    # Q and K are of one size, as MiniCPM3-4B's.
     rotary={
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"
@@ -79,6 +79,32 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         if m.name == "model.norm" and hasattr(tree, "scale_width"):
             # Its `forward` divides the norm's output, one launch in every mode.
             found.append(Module("divide", "launch", m.dims * 2))
+    return _by_q_and_k(tree, found) if once and not calls else found
+
+
+def _by_q_and_k(tree, found):
+    # The default mode turns Q in one kernel and K in another, or both in one where a rank's
+    # are of one size, each with the norm ahead of it. Llama 4's norm follows its rope, and
+    # K2 Horizon's of several groups is a kernel of its own; one over the TP group's rows
+    # keeps its all-gather. Muse Glimmer's Q, scaled between its norm and its rope, takes
+    # two kernels, so an attention's are as many as its modules.
+    for rope in [m for m in found if m.kind == "rotary"]:
+        owner = rope.name.rpartition(".")[0]
+        mine = [m for m in found if m.name.rpartition(".")[0] == owner]
+        heads = [m.dims[:2] for m in mine if m.kind == "attention"]
+        if not heads or engines._is(tree.get_submodule(owner), GLIMMER):
+            continue
+        widths = {"q": rope.dims[0], "k": 0}
+        for norm in [m for m in mine if m.kind == "norm" and not m.gathers]:
+            of, _, rest = norm.name.rpartition(".")[2].partition("_")
+            grouped = getattr(tree.get_submodule(norm.name), "n_groups", 1) != 1
+            if rest and of in ("q", "k", "query", "key") and not grouped:
+                widths[of[0]] += norm.dims[0]
+                found.remove(norm)
+        q, k = heads[0]
+        each = [sum(widths.values())] if q == k else widths.values()
+        at = found.index(rope)
+        found[at : at + 1] = [replace(rope, dims=(n,)) for n in each]
     return found
 
 
@@ -95,9 +121,10 @@ def _fp8_products(tree, m) -> tuple[str, str]:
 
 def _scales(model):
     # Gemma holds the factor its `forward` scales the embedding by. Granite's,
-    # HyperCLOVAX's and MiniCPM's configs do.
+    # HyperCLOVAX's and MiniCPM's configs do. AFMoE's scales where its `mup_enabled` is set.
     config = getattr(model, "config", None)
-    return hasattr(model, "normalizer") or any(
+    held = hasattr(model, "normalizer") or getattr(model, "mup_enabled", False)
+    return held or any(
         hasattr(config, n) for n in ("embedding_multiplier", "scale_emb")
     )
 
@@ -149,6 +176,8 @@ def _beside(tree, m, whole, calls, once):
             # It gathers every rank's QKV, then joins the ranks' Q, K and V anew.
             n = (qk + 2 * kv) * tp
             yield Module(f"{owner}.join", "launch", (n, n), layer=m.layer)
+            # The gather's last step copies its rows, in an op Inductor cannot see into.
+            yield Module(f"{owner}.gather_copy", "copy", layer=m.layer)
         # Its QKV interleaves the heads, so its reshapes copy Q, K and V, each of every
         # rank. Inductor keeps V's alone, which an op it cannot fuse into reads. One graph
         # copies this rank's V, for the cache and again for the attention, and this rank's
@@ -158,8 +187,9 @@ def _beside(tree, m, whole, calls, once):
         ranks = 1 if calls else tp
         copied = [("q", qk * ranks), ("k", kv * ranks)]
     if engines._is(layer, GLIMMER):
-        # The scaling of Q, which Inductor fuses into its norm's or its rope's kernel.
-        yield Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer, eager=fused)
+        # The scaling of Q, which Inductor fuses into its rope's kernel, if the layer has one.
+        scale = Module(f"{owner}.scale", "launch", (qk, qk), layer=m.layer)
+        yield replace(scale, eager=fused and layer.rotary_emb is not None)
         # Its norm takes one head a row, which copies Q and K; one head of K is a view.
         # So are both on a step of one row, but not in the graph of a longer one.
         copied = [("q", qk)] + [("k", kv)] * (m.dims[1] > 1)
