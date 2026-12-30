@@ -68,10 +68,10 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 另外：
 
 1. **先给每个改动定档，再承诺任何事。** 用 `compass run --check` 证明档位：它会列出每个缺的输入和每个变了的键字段。开关没有档位：检查它的基线。
-2. **"unpriced"要明说。** 跑起来不等于有答案。不计价设置上跑出"没变化"，不能报告成"这个设置不重要"。
+2. **"unpriced"要明说。** 跑起来不等于有答案。不计价设置上跑出"没变化"，不能报告成"这个设置不重要"。用户的真实部署能跑、而这里被拒绝或不计价的设置，按入口 skill 的[表](../compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)里它的类别先支持，不用别的设置代替。
 3. **一次只改一处。** 对照基线时，law、代码树、负载和 seed 都相同，每次都用全新的 server。交互作用单独跑一次。
 4. **开跑前先说预期方向**（来自参数目录）。结果和预期相反，就是要用逐请求拆分去解释的发现，不能丢掉。
-5. **注意代码树。** 只有 ROCm/ATOM main 才有的设置，在这里仿真不了。两棵树默认值不同的设置会改变 law 的键，例如 `ATOM_TOKEN_GRAPH_SIZES`。
+5. **注意代码树。** 只有 ROCm/ATOM main 才有的设置，要先对齐代码树（入口 skill 的[第 1 步](../compass/SKILL_zh.md#第-1-步和用户实际运行的对齐)）才能在这里仿真。两棵树默认值不同的设置会改变 law 的键，例如 `ATOM_TOKEN_GRAPH_SIZES`。
 
 ## 第 0 步：阅读
 
@@ -136,7 +136,7 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 
 - **先跑基线。** 仿真录制时的配置和负载，再和它的实测比较：
   `PYTHONPATH=$T python3 scripts/compass/one_real.py REAL SIM`
-  如果基线在要回答的指标上就对不上，先说清楚，再做任何 what-if。
+  按入口 skill 的[基准检查](../compass/SKILL_zh.md#先检查基准)做。如果基线在要回答的指标上就对不上，先找到原因，再做任何 what-if；只有用户能决定带着误差继续，这时每个差值旁边都要写明。
 - **除改动外一切相同**：law、代码树、负载、并发、时长、seed 都不变，每次都用全新的 server。
 - **seed。** 看尾延迟，或者做任何路由 what-if，都要跑成对的 seed（4 到 5 个），比较均值。只有同时满足以下条件才算有变化：
   - 每一对的方向一致；
@@ -190,7 +190,7 @@ what-if 也可以改 Compass 计价时用的某个假设，而不是 ATOM 的某
 | "我的部署里哪些设置重要？" | 按用户的模型和部署形态读目录的 Summary 表。先列有实测效果的设置，再列 free 的，最后列只能靠校准的，每个都标档位。先提议对 free 的做 what-if。P/D 部署已有仿真时，先看是什么限制了它：`python -m compass.tools.report.bottleneck OUT` 会给出每个部分，以及能检验它的开关（有的部分没有开关）。它没有判为 `ruled out` 的相邻 xPyD 只是候选：先仿真，再考虑真跑 |
 | `--check` 对一个用户没打算改的变量报 `stale (env.X)` | 某个键控变量和 law 的录制值不同，常见的是 `AITER_LOG_LEVEL`。改成录制时的值，否则这个改动就算 calibration |
 | 对 `--cudagraph-mode`（或其他 unpriced 设置）做 what-if，没有变化 | 正常：law 计的是录制时跑的 kernel。不在新值下校准，Compass 给不出答案 |
-| 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。可以提议最接近的、能仿真的设置，并标明它是另一个设置 |
+| 用户要的设置当前 head 没有：`git grep` 只在 ROCm/ATOM main、某个分支或未合入的 PR 里找到它（`--engine-decode-rank`，未合入的 ROCm/ATOM#4174） | 当前 head 仿真不了，要说清楚。和有它的那棵树对齐（路线 5），或者先开发支持（[入口 skill](../compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)）。相近的设置不能代替它的答案 |
 | `reference/router.md` 标为未验证的 router 设置（`agentic`、`least_load`、`--dp-aware-pools`、session 相关参数、`--kv-events`、gRPC worker） | 开跑前说明：没有任何东西拒绝它，但当前 head 上还没有仿真用过它，或者它的路径仍走墙钟时间。结果按未验证报告 |
 | 只有一个 seed 的尾延迟（p90/p99）变了 | 不算结果。跑成对 seed、比较均值，并引用实测自身的区间 |
 | 变体更快，但拆分显示收益落在这个改动碰不到的阶段 | 检查两次运行是否只差这一个改动：全新 server、相同 seed、相同的负载片段。否则前缀缓存状态和预热会不同 |

@@ -37,12 +37,17 @@ disagree, the guide and the code win: say so to the user.
    side's parallel layout. A value the user has not given stays a question, even where a
    template holds one. In scenarios 2 and 3 the layouts and the counts are the search's: do not
    ask for them, and never narrow the search without the user's yes.
-2. **No GPU work without the user's yes.** Show each command with the cards it takes and its
-   time: as printed, `unknown` where it prints so, or the complete case's, said to be that
+2. **No GPU work without the user's yes, and none to search with.** The search and its candidates
+   run on CPU. GPUs take a calibration or its readings, a real run of [the base](#the-base-first)
+   where the user has none, and after the report a real run of the pick, if the user wants it
+   verified: never a real run to compare candidates. Show each command with the cards it takes and
+   its time: as printed, `unknown` where it prints so, or the complete case's, said to be that
    case's. On a yes, start it in the background and do not wait; on pit2 it holds a gpool
    lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
-3. **A refusal is a result.** Report it verbatim. Never edit a key, a law or the space file to
-   get past one without the user.
+3. **A refusal is a result.** Report it verbatim, then act by its kind, as the entry skill's
+   [table](../compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet) says: a feature of
+   the user's deployment that Compass lacks is supported first, never departed from or left out.
+   Never edit a key, a law or the space file to get past one without the user.
 4. **Report as printed**, with no judgement of your own: every point with its SLO mark, its
    grading state and its extrapolated share of steps. In scenario 1 none is picked: the user
    chooses
@@ -59,6 +64,10 @@ disagree, the guide and the code win: say so to the user.
    points err less against a real run than the step roofline's, an ideal case with no host time.
    A roofline result is never the recommendation: give it as the ideal-case reference beside the
    step linear one ([The two backends](#the-two-backends)).
+6. **Compare at one concurrency, the whole deployment's.** Every shape, 1P1D or xPyD, is simulated
+   at the concurrency the user asked for, never at that times its number of prefill or decode
+   instances, and is ranked against points at that concurrency alone. A table that holds several
+   concurrencies is read one at a time; its frontier spans them all.
 
 ## First, the scenario
 
@@ -72,11 +81,14 @@ you took, and why.
 | **2. A GPU count** | the most GPUs, and nodes where they limit them | generates layouts and counts, and names the best found within that many GPUs | `budget`: `gpus` as given, `nodes` as given, else the fewest nodes that hold them |
 | **3. No limit** | nothing of layouts, counts or GPUs | searches layouts, counts and GPU count freely, and names the best found | `budget`, wide enough that a larger one cannot win (below) |
 
-"Best" is the most throughput per GPU among the points meeting the SLO with no refusal.
+"Best" is the most throughput per GPU among the points at one concurrency (Rule 6) meeting the SLO
+with no refusal.
 
 Then ask only what the scenario leaves open and the user has not said:
 
-- **Every scenario**: the concurrencies, the workload, the recipe and the SLO. The backend is not
+- **Every scenario**: the concurrencies, the workload, the recipe and the SLO, and each item the
+  entry skill's [Step 1](../compass/SKILL.md#step-1-align-with-what-the-user-runs) finds missing:
+  the user's code versions and settings come before any space file. The backend is not
   a question here: [The two backends](#the-two-backends) says which one does what.
   Before asking the SLO, read the `slo` row of
   [ADVICE.md step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file), and say what
@@ -106,7 +118,7 @@ proven. Report the largest GPU count tried.
 | What it takes | memory readings | memory readings, and a calibration of each layout |
 | Its place in scenarios 2 and 3 | first: which layouts a bound rules out, which are worth calibrating | last: the ranking and the recommendation |
 
-In scenarios 2 and 3, take them in this order:
+In scenarios 2 and 3, once [the base](#the-base-first) holds, take them in this order:
 
 1. Search the space with `"backend": "step_roofline"` into ROOF_OUT.
 2. Search the same space under step linear laws with `--roofline ROOF_OUT`. The layouts with laws
@@ -174,7 +186,8 @@ Start from the template under `scripts/compass/spaces/` nearest the ask; cell X'
   them asked (Rule 1);
 - each departure with its reason, as
   [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out)
-  and [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) say;
+  and [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) say, and none
+  to get past a feature Compass lacks (Rule 3);
 - a P/D ratio as one dimension of shapes, each `{"deployment": "<x>p<y>d"}`, the sides once in
   `common`; a parallel strategy as values that set a side's TP, DP or EP arguments;
 - one candidate per concurrency where the recipe varies a value with it: above one instance a
@@ -196,7 +209,9 @@ mounted there, and `ATOMESH` built from the clone for xPyD. Then run `compass ad
 and report each candidate's state as printed:
 [Each candidate's state](../../../scripts/compass/ADVICE.md#each-candidates-state) lists them.
 The same command simulates each searchable point on CPU, which can take hours a point: say so
-before a run that has searchable points.
+before a run that has searchable points. So, under step linear laws, the base's space goes through
+Steps 2 to 4 first, on its own ([The base first](#the-base-first)), and the search's space only once
+the base holds.
 
 ## Step 3. Calibrate by IRSW4
 
@@ -254,6 +269,16 @@ Once both sides of a pair are at their keys, every shape over it is searchable: 
 `compass advice SPACE OUT` and let it simulate. A rerun skips each finished point; a changed
 SLO alone marks the rows again in seconds.
 
+### The base first
+
+Under step linear laws, before any other point, the entry skill's
+[check of the base](../compass/SKILL.md#the-base-checked-first): list the recipe's own configuration
+alone under `dimensions`, in a space and an OUT of its own, at the concurrency of the user's real run
+of it, calibrate its pair (Step 3), simulate it, and compare:
+`PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM`. Report each error against the
+user's bounds. Outside them, no search starts: find the cause first. The complete case checked two
+real 900 s runs this way, by per-request pairing, before its grid.
+
 ### Candidates from the bottleneck
 
 A search can miss the best layout: it lacks its memory readings or a law, or the estimate calls
@@ -293,7 +318,8 @@ finds to the user, and add none to the list without their yes.
    PP width, and each layer split, is another key: its memory readings and its calibration take
    GPUs, so they start only on the user's yes (Step 3). Another number of instances takes none, so
    simulate those first.
-5. **Compare, and repeat** from the new best: throughput per GPU in use, and per whole node beside
+5. **Compare, and repeat** from the new best, at the search's concurrency (Rule 6): throughput per
+   GPU in use, and per whole node beside
    it, since a layout that leaves a card idle may gain nothing per node. Where one stage is much
    busier than the others, move layers off it with `VLLM_PP_LAYER_PARTITION`. Stop when every
    neighbour is ruled out or simulated. Where the point misses the SLO and every neighbour is ruled
@@ -311,18 +337,18 @@ final pick, to check it.
 - **Extrapolated share**: read each point's share of steps a law extrapolated, and its share
   per instance beside its covered load. A point past what its calibration held has metrics from
   steps nothing measured: say so beside it.
-- **The basis candidate against its real run**, before any recommendation: where the user has a
-  real run of the recipe's own configuration, compare its simulated point with it,
-  `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM`, and report each error. The
-  complete case checked two real 900 s runs this way, by per-request pairing, before its grid.
+- **The base's errors** ([The base first](#the-base-first)) stand beside the ranking. A base changed
+  since its check, by a merge, a new law or a new setting, is checked again.
 - **Under the step roofline**, each point reads `ungraded` and 0% extrapolated, and no
   comparison with a real run applies: the roofline prices a lower bound with no host time,
   so report the points' order, not their levels, as an ideal-case reference (Rule 5).
 
 ## Step 6. The report
 
-The result table as printed, each point with its SLO mark, `OUT/dashboard.html`, each
-point's grading state and extrapolated share, Step 5's errors, and each limit below that the
+The result table as printed, read one concurrency at a time, each point with its SLO mark,
+`OUT/dashboard.html`, each
+point's grading state and extrapolated share, the alignment table, the base's errors, each feature
+the search waited for or the user left out, and each limit below that the
 search met. For a budget space, each cell's lines too: each skip with its bound, `unproven`
 where it reads so, each deployment left open at the ceiling with its bound and each level's
 simulated, met and open counts there, and the last line. For the candidates from the bottleneck:
@@ -331,9 +357,11 @@ memory.
 
 ## Limits
 
-- Early handoff: xPyD leaves out a point under it until its simulation is on the branch
+- Early handoff: xPyD takes no point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)).
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)). A deployment that runs it waits for that
+  support (Rule 3): ATOM does unless `ATOM_PD_EARLY_HANDOFF` is 0, the prefill's
+  `enable_chunked_transfer` is on, or the decode TP is no multiple of the prefill TP.
 - A side pair wider than one node: no command is printed; the records run on two nodes by hand.
 - A budget search: the open items its
   [guide section](../../../scripts/compass/ADVICE.md#a-budget-search-budget) links.
@@ -346,9 +374,9 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
 | `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
-| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | the branch's DeepSeek-V4.1 refuses decode TBO (`--enable-tbo all`) | ask the user: a departure without it, or the candidate stays out |
-| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
-| a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | leave early handoff out (Limits) |
+| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | the branch's DeepSeek-V4.1 refuses decode TBO (`--enable-tbo all`) | the words are ATOM's, and a server it refuses never starts: where the user's ATOM takes the flag, align the tree (the entry skill's Step 1); where it refuses it too, ask which command they really serve |
+| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server; a deployment that runs several waits for their support (Rule 3), and is calibrated after it |
+| a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | a feature Compass lacks: support it first (Limits, Rule 3) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
 | a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `--keep-peer-tail`, a flag of `pair/dsv41.json`'s prefill step fit, keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |
 | real TTFT 2 to 4 times the simulated one at c768 and c1280 | the real Store's prefix reads failing ([#4505](https://github.com/jgong5/ATOM/issues/4505)) | compare the windows before the failures |
