@@ -718,6 +718,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             p = dataclasses.replace(p, replay=rows, most=most)
             if v41 and not (p.draft or passes):
                 p = dataclasses.replace(p, runs=_runs(p.name, module))
+            elif p.draft == CONTEXT and _is(drafted, DSPARK):  # its write cuts them
+                p = dataclasses.replace(p, runs=(True, False, False))
             found.append(p)
         if then is DESCEND:
             children = list(module.named_children())
