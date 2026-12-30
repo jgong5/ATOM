@@ -103,9 +103,9 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
                 if run and line.startswith(b": compass"):
                     at, seq = sse_stamp(line.decode().strip())
                 if line.startswith(b"data: "):
-                    if b'"error"' in line:
+                    if b'"error":' in line:
                         raise ValueError(line.decode())
-                    ended = b"[DONE]" in line
+                    ended = line.strip() == b"data: [DONE]"
                     events.put((seq, stream, at if run else now(), ended))
                     seq = None
                     if ended:
