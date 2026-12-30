@@ -732,6 +732,7 @@ def mono_layers(tree, drafted, found: list) -> list:
         final = summed and layers and m.layer < 0 and not m.passes
         if final:  # on what the last layer's kernel has summed
             steps = layers[first][0]
+            marks = {"": {"apart": (replace(m, ranks=1, fused=False, residual=0),)}}
         name = "" if final or not steps else m.name.split(f"layers.{m.layer}.", 1)[1]
         if not steps or name.startswith(apart):
             return m
@@ -743,8 +744,6 @@ def mono_layers(tree, drafted, found: list) -> list:
             alone = (both,) if m.layer == first[0] else ()
             alone += (replace(m, ranks=1, fused=False, residual=0),) if mark else ()
             mark = {"again": m.dims[:1], "apart": alone} if alone else mark
-        elif final:
-            mark = {"apart": (replace(m, ranks=1, fused=False, residual=0),)}
         mono = ((most, m.kind if final else f"mono_layer.{m.layer}"),)
         return replace(m, mono=mono, steps=steps, **mark)
 

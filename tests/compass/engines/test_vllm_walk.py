@@ -574,6 +574,10 @@ def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(graph):
         "model.norm": 1 if graph in ("cut", "whole") else 2,
     }
     assert [dataclasses.replace(m, residual=0) for m in walked] == bare
+    # Mistral's own `forward` hands the call to the base's.
+    own = {"forward": lambda self, h, residual: super().forward(h, residual)}
+    tree.model.__class__ = type("Mistral", (type(tree.model),), own)
+    assert walk.walk(tree, *GRAPHS[graph]) == walked
 
 
 def _launches(tree, change, graph, rows):
