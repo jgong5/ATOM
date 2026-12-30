@@ -16,6 +16,11 @@
 #   trace  one lane a plan line, untimed: the traced runs table.py --trace-plan wrote to ~/agent_team/s6597/plans/trace.txt.
 #   idt    the same dealing (lanes A, B, A, ...), untimed, of a plan of this VER, plans/IDT_PLAN (default idt.txt; a name
 #          idt*.txt): c140's identity reruns, the old tree and the new side by side (ctrix, 12-30 04:50).
+#   tasks  path A's timing (ctrix, 12-30 11:10): one lane on this socket, lane T<TASK_JOB> (node/claim_lane.sh), claims
+#          the timed tasks of plans/TASKS (a name tasks*.txt) one at a time, a plan every socket that runs at once
+#          shares (claims on AAC home); each task's verdicts by node/task_verdict.py. Everything of this step is the
+#          job's own: L (s6597/tasks_<TASK_JOB>), the driver lock, the lane's container xingjche_6597_T<TASK_JOB> and
+#          store; another socket's driver of the same node runs beside it. Gated and imaged as timed.
 # Environment (watch.sh): A_CPUS A_SIBS [B_CPUS B_SIBS] OURS MEMNODE SOCKCPUS; TREES (prep, default "hpsnp0 hpsnpT";
 # NO_WARM=1: smokes only);
 # OTHER_CTR / OTHER_STATE (node/other.sh: the other socket's task's run state, waited on before setup and every
@@ -29,15 +34,20 @@ set -u
 STEP=${1:?step} VER=${2:?version} STOPAT=${3:?stopat} HARD=${4:?hard}
 U=/media/NVME/var/tmp/$USER B=/media/NVME/var/tmp/$USER/spk/4921 H=$HOME/agent_team/s6597
 L=$U/s6597/$STEP RES=$H/results/$STEP V=$B/s6597_$VER
+[ "$STEP" != tasks ] || L=$U/s6597/tasks_${TASK_JOB:?TASK_JOB (watch.sh sets it)}
+MYCTR='^xingjche_6597_'; [ "$STEP" != tasks ] || MYCTR="^xingjche_6597_T${TASK_JOB}\$"  # the containers this driver may remove
 mkdir -p "$L" "$RES"
 log() { echo "$(date -u +%FT%TZ) drive: $*" >> "$L/drive.log"; }
 finish() { echo "$1 $2" > "$L/drive.$([ "$1" = 0 ] && echo done || echo fail)"; log "end rc=$1: $2"; exit "$1"; }
-exec 9> "$U/s6597/.lock_drive"
+exec 9> "$U/s6597/.lock_drive${TASK_JOB:+_$TASK_JOB}"
 flock -n 9 || { echo "another #6597 step holds the node's driver lock" > "$L/drive.refused.$$"; exit 11; }
 rm -f "$L/drive.done" "$L/drive.fail" "$L/drive.refused" "$L/stop"
+exec 7> "$U/s6597/.lock_ver_$VER"  # as ident.sh: one copy of VER at a time on the node
+flock -w 600 7 || finish 12 "copy lock of $VER held 10 min"
 if [ ! -d "$V" ]; then
   cp -a "$H/$VER" "$V.part" && (cd "$V.part" && md5sum --quiet -c MD5SUMS) && mv "$V.part" "$V" || finish 12 "copying $H/$VER failed its MD5SUMS"
 fi
+flock -u 7; exec 7>&-
 (cd "$V" && md5sum --quiet -c MD5SUMS) || finish 12 "$V fails its MD5SUMS"
 log "step $STEP, scripts $V ($(cat "$V/spike_head")), stop $(date -u -d @"$STOPAT" +%FT%TZ), hard $(date -u -d @"$HARD" +%FT%TZ)"
 export L V RES STOPAT HARD IMG="${IMG:-localhost/xingjche_6597:aiter_c2f06e016}" CTR_MEM="${CTR_MEM:-200g}" CELL="${CELL:-HPP}"
@@ -46,14 +56,14 @@ want=$(python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rul
 [ -n "$want" ] || finish 16 "rules.IMAGE_ID not read"  # an empty want would equal an empty have (no answer)
 have=$(timeout 60 podman image inspect -f '{{.Id}}' "$IMG" 2> /dev/null | cut -c1-12)  # no answer in 60 s reads as another id, refused below
 if [ "$have" != "$want" ]; then  # ctrix, 12-30 00:42: another node builds its own image, accepted by content, untimed only
-  [ "$STEP" != timed ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused (a timed step runs in gpu-44's image alone)"
+  [ "$STEP" != timed ] && [ "$STEP" != tasks ] || finish 16 "image $IMG has id '${have:-none}', not $want: refused (a timed step runs in gpu-44's image alone)"
   chk=$(bash "$V/node/img6597.sh" "${OURS:?}" "drive$$" check 2>&1 | tail -1)
   [[ $chk == "image "*" ok:"* ]] || finish 16 "image $IMG has id '${have:-none}', not $want, and fails the content check: $chk"
   log "image $IMG, id $have, not $want: accepted by content for the untimed step $STEP ($chk)"
 fi
 log "image $IMG, id $have"  # ctr.sh refuses a container whose --memory cannot be set (owner, 12-28: every container a limit)
 : "${A_CPUS:?}" "${A_SIBS:?}" "${OURS:?}" "${MEMNODE:?}"
-min=${MINMEM_GB:-$([ "$STEP" = timed ] && echo 450 || echo 220)}
+min=${MINMEM_GB:-$([ "$STEP" = timed ] || [ "$STEP" = tasks ] && echo 450 || echo 220)}
 mem=$(awk '/MemAvailable/ {printf "%d", $2 / 1048576}' /proc/meminfo)
 log "memory: MemAvailable $mem GB (refused under $min), each container --memory $CTR_MEM"
 [ "$mem" -ge "$min" ] || finish 13 "MemAvailable $mem GB, under $min"
@@ -90,7 +100,12 @@ case $STEP in
     i=0; while read -r line; do [[ -z $line || $line == \#* ]] && continue
       ln=A; [ -n "${B_CPUS:-}" ] && [ $((i % 2)) = 1 ] && ln=B; echo "$line" >> "$L/plan_$ln.txt"; i=$((i + 1)); done < "$P"
     TREES=$(awk '{print $3}' "$L"/plan_*.txt | sort -u | tr '\n' ' ') ;;
-  *) finish 2 "step setup, prep, timed, trace or idt" ;;
+  tasks)
+    P=$V/plans/${TASKS:-tasks_2.txt}
+    [[ ${TASKS:-tasks_2.txt} =~ ^tasks[a-z0-9_]*\.txt$ && -s $P ]] || finish 2 "TASKS '${TASKS:-}' is not a tasks*.txt plan of $V/plans"
+    cp "$P" "$L/tasks.txt"; echo "claims from $L/tasks.txt" > "$L/plan_A.txt"
+    TREES=$(awk '!/^#/ && NF {print $3}' "$P" | sort -u | tr '\n' ' ') ;;
+  *) finish 2 "step setup, prep, timed, trace, idt or tasks" ;;
 esac
 log "plans: A $(grep -c . "$L/plan_A.txt") runs, B $(grep -c . "$L/plan_B.txt") runs; trees $TREES"
 [ -n "${B_CPUS:-}" ] || [ ! -s "$L/plan_B.txt" ] || finish 2 "plan B without lane B's CPUs"
@@ -115,7 +130,7 @@ MINE=$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS,$B_SIBS},$OURS
 pins=$(python3 -B -I "$V/node/pins.py" "$MINE")
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || finish 14 "other users' processes pinned into our CPUs: $pins"
-if [ "$STEP" = timed ]; then
+if [ "$STEP" = timed ] || [ "$STEP" = tasks ]; then
   t0=$(date +%s)
   while :; do
     q=$(python3 -B -I "$V/node/quiet.py" "${SOCKCPUS:?}" "$MINE" 30)
@@ -132,8 +147,13 @@ start() {  # LANE CPUS SIBS OTHER
   [ -s "$L/plan_$1.txt" ] || return 0
   # its own session (setsid execs in place: $! is the lane's process group), the driver's lock fd closed; a lane with
   # no other lane passes OURS as contend_bst.py's OTHER, so that figure is our housekeeping and nothing is subtracted
+  if [ "$STEP" = tasks ]; then  # lane T<job>, alone on the socket: no other lane of ours beside it
+    OTHER_SAME=0 SOCKCPUS=${SOCKCPUS:-} MINE=$MINE TASK_JOB=$TASK_JOB \
+      setsid $nm bash "$V/node/claim_lane.sh" "T$TASK_JOB" "$2" "$3" "$OURS" "$OURS" "$L/tasks.txt" > "$L/lane_$1.out" 2>&1 < /dev/null 9>&- &
+  else
   OTHER_SAME=$([ -n "$4" ] && echo 1 || echo 0) SOCKCPUS=${SOCKCPUS:-} MINE=$MINE \
     setsid $nm bash "$V/node/lane.sh" "$1" "$2" "$3" "${4:-$OURS}" "$OURS" "$L/plan_$1.txt" > "$L/lane_$1.out" 2>&1 < /dev/null 9>&- &
+  fi
   pids+=($!); echo $! > "$L/lane_$1.pid"; log "lane $1 pid $!: CPUs $2, siblings $3"
 }
 first=$(grep -v '^#' "$L/plan_B.txt" 2> /dev/null | head -1 | awk '{print $4}')
@@ -152,15 +172,15 @@ if [ -n "${B_CPUS:-}" ] && [[ $first == HP_c001_* ]] && [ -s "$L/plan_A.txt" ]; 
   fi
 else
   start A "$A_CPUS" "$A_SIBS" "${B_CPUS:+$B_CPUS,$B_SIBS}"
-  [ -n "${B_CPUS:-}" ] && start B "$B_CPUS" "$B_SIBS" "$A_CPUS,$A_SIBS"
+  [ -n "${B_CPUS:-}" ] && [ "$STEP" != tasks ] && start B "$B_CPUS" "$B_SIBS" "$A_CPUS,$A_SIBS"
 fi
 fail=0
 for p in "${pids[@]}"; do
   while kill -0 "$p" 2> /dev/null; do
     if [ "$(date +%s)" -ge "$HARD" ]; then
       log "HARD stop: lanes stopped"; touch "$L/stop"
-      for q in "${pids[@]}"; do grep -q lane.sh /proc/$q/cmdline 2> /dev/null && kill -TERM -- -"$q" 2> /dev/null; done
-      for c in $(timeout 60 podman ps -a --format '{{.Names}}' | grep '^xingjche_6597_'); do podman rm -f -t 10 "$c" > /dev/null 2>&1; done
+      for q in "${pids[@]}"; do grep -qE '(lane|claim_lane)\.sh' /proc/$q/cmdline 2> /dev/null && kill -TERM -- -"$q" 2> /dev/null; done
+      for c in $(timeout 60 podman ps -a --format '{{.Names}}' | grep -E "$MYCTR"); do podman rm -f -t 10 "$c" > /dev/null 2>&1; done
       fail=1; break 2
     fi
     sleep 20
@@ -168,7 +188,7 @@ for p in "${pids[@]}"; do
   wait "$p" || fail=1
 done
 sha=$(git -C "$B/tree/${TREES%% *}/ATOM" rev-parse HEAD 2> /dev/null)
-python3 -B -I "$V/table.py" --sha "$sha" "$RES" > "$RES/table.txt" 2>&1
+[ "$STEP" = tasks ] || python3 -B -I "$V/table.py" --sha "$sha" "$RES" > "$RES/table.txt" 2>&1  # tasks: each task's verdict6597.json
 [ "$STEP" = trace ] && python3 -B -I "$V/table.py" --sha "$sha" --shares "$H/results/timed" "$RES" > "$RES/shares.txt" 2>&1
 if [ "$STEP" = prep ] && [ $fail = 0 ] && [ -d "$B/tok_6597_A/cc.token_ids" ]; then
   mkdir -p "$H/prep"
@@ -187,6 +207,6 @@ print(f"STORE_N={len(rows)} STORE_DIGEST={hashlib.sha256(''.join(rows).encode())
 PY
   log "store saved: $H/prep/tok6597.tar, $(cat "$H/prep/tok6597.txt")"
 fi
-o=$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1) && left=$(echo "$o" | grep '^xingjche_6597_' | tr '\n' ' ') || left="not read: podman ps failed"
+o=$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1) && left=$(echo "$o" | grep -E "$MYCTR" | tr '\n' ' ') || left="not read: podman ps failed"
 [ -z "$left" ] || log "containers left: $left"
 finish $fail "step $STEP: lanes $([ $fail = 0 ] && echo ended || echo failed); $(grep -c . "$RES/table.txt" 2> /dev/null) table lines; containers left: ${left:-none}"

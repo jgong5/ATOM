@@ -41,7 +41,7 @@ te() {  # TREE KEY: the tree's fact (its tree.env; a tree staged before #6597, s
   if [ -s "$B/tree/$1/tree.env" ]; then sed -n "s/^$2=//p" "$B/tree/$1/tree.env"; else v=TE_$2; echo "${!v:-0}"; fi
 }
 est() {  # POINT TREE KIND: minutes
-  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsna* ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
+  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[ab]* ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
   case $3 in smoke) m=15 ;; slice) m=${SLICE_MIN:-100} ;; trace) m=$((m * 3 / 2 + 10)) ;; esac
   echo "${m:-60}"
 }
@@ -99,6 +99,7 @@ while read -r -u 3 kind point tree tag to; do
     [ "$kind" = smoke ] && env+=(-e "SMOKE_S=${SMOKE_S:-120}")
     [ "$kind" = slice ] && env+=(-e "SMOKE_S=${SLICE_S:-300}")
     if [ "$kind" != timed ]; then for w in ${RUN_ENV:-}; do env+=(-e "$w"); done; fi
+    [ -n "${TASK_SEED:-}" ] && env+=(-e "HP_SEED=$TASK_SEED")  # claim_lane.sh's task seed (cells/HPP.sh's send order)
     nb=0; [ "$ts" = 1 ] && nb=$(find "$TOK/cc.token_ids" -type f | wc -l)
     [ "$kind" = timed ] || other_wait "$tag ($kind)" || { log "$tag: HARD reached while waiting: lane stops"; exit 3; }
     if [ "$kind" = timed ] && [ -n "${SOCKCPUS:-}" ]; then  # #5824's chain_lane.sh look, before each timed run

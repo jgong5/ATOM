@@ -1,0 +1,22 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: path A's first batch, the timed tasks (drive.sh step tasks,
+# node/claim_lane.sh): one point x one version a line, claimed by the next free socket (one lane a socket, 4 cards, CPU
+# only; 44 and 45, two sockets each, 55 when free), longest first. Versions: hpsna2 = fc797d3610 (without #6233),
+# hpsnb2 = cb172bb880 (the same with #6233). c160 is not a task of its own: it is the first segment of c120's server
+# (c160, then c120, as the reals were recorded), posted as HP_c160_<suffix>. Each task: a cold try on an empty token
+# store (voided as cold, kept: the cold column), then a warm one (the hot column), each with its verdict6597.json
+# (identity against the old snapshot's gpu-44 run, causality, timing). Tags HP_c<NNN>_<v>2t<seed>, of HP_c128_time's
+# length (#5693). Timeouts are twice the snapshot's estimates (est.tsv); the claim gate reads the speed-up head's.
+timed c120 hpsna2 HP_c120_a2t1 16200
+timed c120 hpsnb2 HP_c120_b2t1 16200
+timed c256 hpsna2 HP_c256_a2t1 15840
+timed c256 hpsnb2 HP_c256_b2t1 15840
+timed c140 hpsna2 HP_c140_a2t1 7440
+timed c140 hpsnb2 HP_c140_b2t1 7440
+timed c128 hpsna2 HP_c128_a2t1 6240
+timed c128 hpsnb2 HP_c128_b2t1 6240
+timed c64 hpsna2 HP_c064_a2t1 3720
+timed c64 hpsnb2 HP_c064_b2t1 3720
+timed c16 hpsna2 HP_c016_a2t1 1680
+timed c16 hpsnb2 HP_c016_b2t1 1680
+timed c1 hpsna2 HP_c001_a2t1 1080
+timed c1 hpsnb2 HP_c001_b2t1 1080

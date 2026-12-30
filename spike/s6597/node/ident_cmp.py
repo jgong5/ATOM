@@ -46,12 +46,13 @@ TREE_SHAS = {
     "hpsnpw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
     "hpsna1": "4c47912ef73096024106a814e2f0c52664089b67",  # path A: the speed-up head + item 1 (#3997, #4744, #4242)
     "hpsna2": "fc797d3610d43d45c0fd8de2425f1d839e1779f6",  # path A's first batch: hpsna1 + #6245 (and its check) + #6238
+    "hpsnb2": "cb172bb880225742c575edc48044d05ffd6570a2",  # the same with #6233 on top (its one commit)
 }
 #: Path A's trees (hpsna<N>): each run against the old snapshot's counted timed run of its point on gpu-44 (old_timed), on
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsna[0-9]$")
+PATH_A = re.compile(r"^hpsn[ab][0-9]$")
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100

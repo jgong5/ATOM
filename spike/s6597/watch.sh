@@ -31,7 +31,10 @@ KEEP=  # set only by a driver refusal below, never from the environment (it skip
 O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_qle/agent_team/s6597 H=$(cd "$(dirname "$0")" && pwd)
 . "$H/lease_flags.sh" || { echo "lease_flags.sh missing beside $0"; exit 2; }  # yield_flag: what agp prints for the lease, not its purpose
 D=/share_nfs/xingjche/agent_team/scratch/6597 INBOX=${INBOX:-/share_nfs/xingjche/agent_team/owner_inbox.md}
-L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP
+L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP MYCTR='xingjche_6597_' UPCTR='xingjche_6597_[AB]'
+if [ "$STEP" = tasks ]; then  # path A's timing: this job's driver dir and its one lane's container alone (drive.sh)
+  L=/media/NVME/var/tmp/xingjche_qle/s6597/tasks_$JOB MYCTR="xingjche_6597_T$JOB\$" UPCTR="xingjche_6597_T$JOB"; export TASK_JOB=$JOB
+fi
 mkdir -p "$D/logs" "$D/results"; LOG=$D/logs/$STEP.log
 log() { echo "$(date -u +%FT%TZ) $*" | tee -a "$LOG"; }
 on() { $O "$NODE" timeout "${2:-120}" bash -c "$1"; }
@@ -55,7 +58,7 @@ lease_state() { local m; m=$($O agp mine 2>&1) || { echo unknown; return; }; ech
 ours() {  # this spike's containers, or PODMAN_ERROR and our lane processes; NODE_UNREACHABLE when the node did not answer
   # (each look inside its own timeout, the answer whole only with its last line LOOK_END: one cut short by on's
   # timeout or a dropped ssh is no answer, never "clean")
-  local x; x=$(on "echo NODE_OK; if out=\$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^xingjche_6597_' || true; else echo PODMAN_ERROR; timeout 20 ps -u \$USER -o pid=,args= | grep -E '[x]ingjche_6597_|[s]6597_.*/node/(lane|drive)\.sh' || true; fi; echo LOOK_END")
+  local x; x=$(on "echo NODE_OK; if out=\$(timeout 60 podman ps -a --format '{{.Names}}' 2>&1); then echo \"\$out\" | grep -E '^$MYCTR' || true; else echo PODMAN_ERROR; timeout 20 ps -u \$USER -o pid=,args= | grep -E '[x]ingjche_6597_|[s]6597_.*/node/(lane|drive|claim_lane)\.sh' || true; fi; echo LOOK_END")
   if [ "$(echo "$x" | head -1)" = NODE_OK ] && [ "$(echo "$x" | tail -1)" = LOOK_END ]; then echo "$x" | sed '1d;$d'; else echo NODE_UNREACHABLE; fi
 }
 finish() {  # NOTE; KEEP=1 (the driver refused: another #6597 step holds the node's driver lock): no container removed
@@ -105,7 +108,7 @@ pins=$(on "python3 -B -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || { finish "#6597 $STEP: other users' processes pinned into our CPUs; not run"; exit 3; }
 env="A_CPUS=$A_CPUS A_SIBS=$A_SIBS B_CPUS=$B_CPUS B_SIBS=$B_SIBS OURS=$OURS MEMNODE=$MEMNODE SOCKCPUS=$SOCKCPUS"
-for k in OTHER_CTR OTHER_STATE TREES NO_WARM TIMED_TREE TIMED_POINTS PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE STORE_TAR STORE_N STORE_DIGEST IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE IDT_PLAN; do
+for k in OTHER_CTR OTHER_STATE TREES NO_WARM TIMED_TREE TIMED_POINTS PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE STORE_TAR STORE_N STORE_DIGEST TASKS TASK_JOB IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE IDT_PLAN; do
   [ -n "${!k:-}" ] && env="$env $k='${!k}'"
 done
 pid=$(on "cd /tmp; env $env taskset -c $OURS setsid nohup bash $R/$VER/node/drive.sh $STEP $VER $STOPAT $HARD > /dev/null 2>&1 < /dev/null & echo \$!")
@@ -116,7 +119,7 @@ launched= yielded= miss=0
 while :; do
   sleep 60
   st=$(on "echo NODE_OK; for f in done fail refused.$pid; do [ -s $L/drive.\$f ] && echo END \${f%.*} \$(cat $L/drive.\$f); done; kill -0 $pid 2> /dev/null && echo ALIVE
-    echo UP \$(timeout 30 podman ps --format '{{.Names}}' 2> /dev/null | grep -c '^xingjche_6597_[AB]\$') \$(for f in $L/plan_A.txt $L/plan_B.txt; do [ -s \$f ] && echo x; done | wc -l); tail -1 $L/drive.log 2> /dev/null | cut -c1-200")
+    echo UP \$(timeout 30 podman ps --format '{{.Names}}' 2> /dev/null | grep -c '^$UPCTR\$') \$(for f in $L/plan_A.txt $L/plan_B.txt; do [ -s \$f ] && echo x; done | wc -l); tail -1 $L/drive.log 2> /dev/null | cut -c1-200")
   if [ "$(echo "$st" | head -1)" != NODE_OK ]; then
     [ "$(lease_state)" = gone ] && { log "lease $LEASE gone: ended from outside; containers NOT verified"; inbox "$STEP 的租约已被外部结束" "容器未能核实"; exit 8; }
     miss=$((miss + 1)); log "the node did not answer ($miss in a row)"; continue
