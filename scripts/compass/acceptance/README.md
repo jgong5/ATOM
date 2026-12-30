@@ -424,9 +424,9 @@ products and the serves are of card `0001:82:00.0`, PTL disabled. The largest er
   eight, five are void: three for bursts in 5.5% to 14.5% of their time, one for a KFD stop of its
   queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
 - **What is left** of the conversation's TTFT p90, on the stamped serve: the step law is 206 ms high, the
-  host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is one encode: the first prompt of
-  32,768 characters or more costs a server about 210 ms once, while SGLang parses its tokenizer's
-  configuration. No term holds it.
+  host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
+  of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
+  while SGLang parses its tokenizer's configuration. No term holds it.
 - **Untested by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
   those whose requests all have one new token, 59%
   ([#6626](https://github.com/jgong5/ATOM/issues/6626)); and batches of uneven contexts
