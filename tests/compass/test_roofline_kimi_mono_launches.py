@@ -56,16 +56,20 @@ print(base64.b64encode(pickle.dumps(walks)).decode())
 
 @functools.cache
 def _walks(
-    dcp: int = 1, skip: str = SKIP, fused: bool = True, online: bool = True
+    dcp: int = 1,
+    skip: str = SKIP,
+    fused: bool = True,
+    online: bool = True,
+    layers: int = 4,
 ) -> dict:
-    """Kimi-K3's first four layers at TP8, KDA ones but the third, a full
+    """Kimi-K3's first `layers` layers at TP8, KDA ones but the third, a full
     attention one, the first with a dense MLP, walked each way of `WALKS`, over
     `dcp` decode context-parallel ranks. Not `fused`: without the clamp its
     MLPs' fused activation quantizes with, and `o_proj` per block.
     Not `online`: without the online quantization."""
     linear = {**CONFIG["text_config"]["linear_attn_config"]}
-    linear |= {"kda_layers": [1, 2, 4], "full_attn_layers": [3]}
-    text = {"num_hidden_layers": 4, "linear_attn_config": linear}
+    linear |= {"kda_layers": [1, 2, *range(4, layers + 1)], "full_attn_layers": [3]}
+    text = {"num_hidden_layers": layers, "linear_attn_config": linear}
     text = {**CONFIG["text_config"], **text}
     if skip != SKIP:
         del text["quantization_config"]  # its experts' fp4 is no source for fp8
@@ -234,19 +238,49 @@ def expert(inter: int, hidden: int, pad: int = 0) -> float:
 def test_a_kernel_moves_its_weights_its_state_and_the_row_it_takes_and_hands_on(rows):
     """No row one of its modules writes for the next. K1 reads the last layer's output
     beside the residual, and K2 writes its own beside it. K2 runs the next layer's query
-    fold too, and its attention another launch, which reads the KV."""
+    fold too, and its attention another launch, which reads the KV. Each reads the blocks
+    its residual attention mixes, once: the first layer's, and past layer 12 that one's."""
     walked, step, hidden = _walk("folded"), _step(*[(1, 1024, True)] * rows), 7168
     row = rows * hidden * 2
     in_proj, f_b, res, gates = 6288 * hidden, 1536 * 128, hidden * 2, 12 * 129 * 4
     state = rows * 12 * 128 * 128 * 4
-    k1 = in_proj + f_b + res + gates + 2 * state + 3 * row
+    k1 = in_proj + f_b + res + gates + 2 * state + 4 * row
     o_proj, router, latent = hidden * 1536, 896 * hidden * 2, 2 * 3584 * hidden / 2
     k2 = o_proj + router + latent + 3 * 768 * hidden + res
     k2 += reached(896, 16, rows) * expert(384, 3584, pad=4)
     prep = 2112 * hidden + 2304 * 1536 + res
     moves(walked, "mono_k1.1", step, k1)
-    moves(walked, "mono_k2.1", step, k2 + prep + 3 * row)
-    moves(walked, "mono_k2.3", step, k2 + 3 * row)
+    moves(walked, "mono_k2.1", step, k2 + prep + 4 * row)
+    moves(walked, "mono_k2.3", step, k2 + 4 * row)
+    moves(_walks(layers=13)["folded"], "mono_k2.12", step, k2 + 5 * row)
+
+
+@pytest.mark.parametrize(
+    "tokens, graph, share",
+    [
+        (1, None, 1),
+        (4095, None, 4095),
+        (4096, None, 512),
+        (4097, None, 513),
+        (4096, 4096, 4096),
+    ],
+)
+def test_a_residual_attention_reads_the_blocks_stored_before_it(tokens, graph, share):
+    """Layers 0 and 12 each store a block, which their MLP's mix is the first to read.
+    An MoE layer's mixes `share` rows, a rank's eighth of an eager step of 4096 tokens."""
+    prompt = (RequestShape(tokens, tokens, False),)
+    step = BatchView(prompt, produces_output=True, graph_tokens=graph)
+    read = {(n, "self_attention_res_norm"): tokens for n in range(1, 13)}
+    read |= {(n, "mlp_res_norm"): share for n in range(1, 12)}
+    read |= {(0, "self_attention_res_norm"): 0, (0, "mlp_res_norm"): tokens}
+    read |= {(12, "mlp_res_norm"): 2 * share, (-1, "output_attn_res_norm"): 2 * tokens}
+    for m in _bare(_walks(layers=13)["folded"]):
+        if (rows := read.pop((m.layer, m.name.rpartition(".")[2]), None)) is not None:
+            # The norm's own row in and out, and the blocks, 7168 wide in bf16.
+            moved = Work({}, (2 * tokens + rows) * 7168 * 2)
+            price = StepRooflineBackend(_machine(), [m]).price(step).seconds
+            assert price == pytest.approx(_module(moved, _machine())), m.name
+    assert not read
 
 
 @pytest.mark.parametrize("walk", ["folded", "dcp8"])

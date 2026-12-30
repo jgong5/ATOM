@@ -1561,14 +1561,20 @@ def empty_dummies(line: dict, lines) -> bool:
 def group_tails(ranks: Iterable[list[dict]]) -> dict[int, int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
-    holds a request whose prompt was digested whole at its final chunk). By
-    step, the group's `running_bs` (`BatchView.group_tail_bs`), which that line
-    states as `target_bs` where its rows are fewer."""
+    holds a request at its first final chunk), or it runs prefill rows alone
+    and produces output, as at a preempted request's second. By step, the
+    group's `running_bs` (`BatchView.group_tail_bs`), which that line states as
+    `target_bs` where its rows are fewer."""
     return {
         s["step"]: s.get("target_bs") or len(s["rows"])
         for lines in ranks
         for s in lines
-        if s.get("named") and not s["is_dummy_run"]
+        if not s["is_dummy_run"]
+        and (
+            s.get("named")
+            or s.get("produces_output")
+            and not any(decode for *_, decode in s["rows"])
+        )
     }
 
 

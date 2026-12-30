@@ -81,7 +81,8 @@ def test_a_prefill_step_s_dummy_gives_no_sample_and_its_rank_s_dummy_host(tmp_pa
     peaks = {s["step"]: sum(q for q, _, _ in s["rows"]) for s in ranks[0]}
     for (step, view, host, launch), line in zip(held, dummies):
         assert view.dp_dummy and view.prefill and view.produces_output
-        assert view.group_max_tokens == peaks[step] and not view.group_tail
+        assert view.group_max_tokens == peaks[step]
+        assert view.group_tail == ranks[0][step]["produces_output"]
         l0, l1 = line["t_launch_ns"]
         r0, r1 = line.get("t_recv_ns", (l1, l1))
         g0, g1 = line["t_gate_ns"]
@@ -231,6 +232,7 @@ def test_a_v41_dummy_at_a_step_its_group_needs_eager_launches_as_predicted(tmp_p
             a["named"] = [[a["step"], "digest", f"req-{a['step']}"]]
         if b["is_dummy_run"]:
             on = b["step"] in eager
+            a["produces_output"] = a["step"] in tails
             for line in (a, b):
                 line["group_needs_eager"] = on
             tail = float(b["step"] in tails and on)
