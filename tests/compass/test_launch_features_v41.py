@@ -36,10 +36,11 @@ from atom.utils.region_graph import ReqGraph, TokenGraph
 from compass.cost.records import read
 from compass.cost.shape import BatchView, RequestShape
 from compass.engines.atom.features import GRAPHS, REGISTRY, stated
-from compass.engines.atom.parity import ENV, recorded_graphs
+from compass.engines.atom.parity import ENV, StepRecord, recorded_graphs
 from compass.engines.atom.runner.overrides import HostDeviceRecurrence
 from compass.engines.atom.runner.projection import batch_view, forward_mode
 from compass.pricing.step.step_labels import Sample, label, label_run
+from compass.pricing.step.step_linear import tail_peers
 from compass.pricing.step.step_linear_fit import fit_host
 from compass.tools.parity import recurrence
 
@@ -305,39 +306,60 @@ def test_a_record_with_a_prefill_beside_an_eager_peer_fits(tmp_path, decodes):
     assert tails == ([None, 1] if decodes else [3, 16])
 
 
-@pytest.mark.parametrize("mixed", [False, True])
+@pytest.mark.parametrize(
+    "mixed, blocks, length, tokens, tails",
+    [
+        (False, 17, 200, 8, [4, 1, 1]),
+        (True, 4096, 200, 8, [4, 8]),
+        # Preempted twice: its prompt finishes again beside decodes, then alone.
+        (True, 17, 60, 24, [4, 8, 8, 1]),
+    ],
+)
 def test_each_time_a_request_finishes_its_prompt_its_peer_runs_a_tail(
-    tmp_path, monkeypatch, mixed
+    tmp_path, monkeypatch, mixed, blocks, length, tokens, tails
 ):
     """Rank 0 runs a middle chunk at every step. Rank 1 runs what ATOM's
-    scheduler builds of four short prompts and a long one, preempted after its
-    final chunk so that it prefills to its end twice; under `mixed` it is not,
-    and each of its chunks runs beside decodes, the last one alone a tail."""
-    batches, _, run = _drive(
-        tmp_path / "atom",
-        monkeypatch,
+    scheduler builds of four short prompts and a long one, which few `blocks`
+    preempt after its final chunk so that it prefills to its end again; under
+    `mixed` its chunks run beside decodes, a middle one no tail. The record
+    not `mixed` is one made before a line stated `finishes_prompt`."""
+    drive = partial(_drive, tmp_path / "atom", monkeypatch)
+    batches = drive(
         {1: range(5)},
-        lambda i: _prompt(i)[: 16 if i < 4 else None],
-        blocks=4096 if mixed else 17,
+        lambda i: _prompt(i)[: 16 if i < 4 else length],
+        blocks=blocks,
         delayer=not mixed,
-        max_tokens=8,
+        max_tokens=tokens,
         enable_mixed_prefill_decode=mixed,
-    )[1]
-    finals = [i for i, b in enumerate(batches) if b.final_prefill_requests()]
-    assert len(finals) == (2 if mixed else 3)
+    )[1][0]
+    middle = drive({0: [5]})[0][0][0]
+    decoding = [b for b in batches if b.total_seqs_num > b.total_seqs_num_prefill > 0]
+    assert mixed == any(not b.final_prefill_requests() for b in decoding)
 
+    def rank(r, ran):
+        run, record = runner(None, dp_size=2, dp_rank=r), StepRecord(tmp_path, r)
+        run.capture_sizes_np, run.enforce_eager = np.array(DECODER), False
+        return [record.add(batch, run)[1] for batch in ran]
+
+    with dp_group(monkeypatch, 2) as ranks:
+        group = [middle] * len(batches), batches
+        ran = ranks(*(partial(rank, *x) for x in enumerate(group)))
     records = [tmp_path / f"dp{r}.jsonl" for r in range(2)]
-    for r, path in enumerate(records):
+    for path in records:
+        lines = path.read_text().splitlines()
         _timed_record(path, [([(64, 64, False)], None, 0.02)] * len(batches))
-        lines = [json.loads(x) for x in path.open()]
-        ran = (tmp_path / "atom" / "dp1.jsonl").open() if r else ["{}"] * len(lines)
-        for line, atom in zip(lines, ran):
-            line.update(produces_output=False, moe_rows=1)
-            line.update(json.loads(atom))
-        path.write_text("".join(json.dumps(x) + "\n" for x in lines))
-    peer = {s.step: s.view.group_tail_bs for s in label_run(records)[0][0]}
-    bs = {i: int(forward_mode(batches[i], run).running_bs) for i in finals}
-    assert peer == dict.fromkeys(range(len(batches))) | bs
+        timed = [json.loads(x) | json.loads(y) for x, y in zip(path.open(), lines)]
+        for line in timed:
+            if not mixed:
+                line.pop("finishes_prompt", None)
+        path.write_text("".join(json.dumps(x) + "\n" for x in timed))
+
+    def told(view):
+        return view.group_tail, view.group_tail_bs, tail_peers(view, 2)
+
+    labelled = [[told(s.view) for s in held] for held, _ in label_run(records)]
+    assert [bs for _, bs, _ in labelled[0] if bs] == tails
+    assert labelled == [[told(view) for view in views] for views in ran]
 
 
 def test_a_decode_and_a_model_that_does_not_replay_its_decoder_run_no_tail():
