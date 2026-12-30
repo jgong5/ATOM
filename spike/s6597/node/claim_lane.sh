@@ -7,12 +7,15 @@
 #   A TASKS line: "timed POINT TREE TAG TIMEOUT_S [HP_SEED=N]" (one point x one version; HP_SEED, the send order's seed,
 #   default 1). A claim is a directory RES/claims/TAG made by mkdir on AAC home, which one socket alone can make (two
 #   lanes never run one task); its "by" names the job, host and lane; "done" once the task's warm try has posted
-#   (RES/TAG/post.json: counted, or failed) with its exit codes; a run killed before they were written (rc empty) is no
-#   result: no verdict, the claim given back (a later claim's run sets its directory aside as RES/TAG.old<stamp>). A task whose warm try left no post (stopped at STOPAT or HARD after its cold
+#   (RES/TAG/post.json: counted, or failed) with its exit codes. A post without them (rc empty) goes by the run's own
+#   exit code (lane.sh's timed_rc, RES/TAG/bst.json): 124 (TIMEOUT_S stopped it) or another code of the run's own
+#   (1..127) is a result: judged (FAILED) and done, "done" saying so; a signal (128 + N: 137 KILL, 143 TERM), 0 or no
+#   code known is a killed run, no result: no verdict, the claim given back (a later claim's run sets its directory
+#   aside as RES/TAG.old<stamp>). A task whose warm try left no post (stopped at STOPAT or HARD after its cold
 #   one, or never run) is given back: its claim removed for another socket, and never claimed by this lane again. A
 #   claim without "done" whose job is no longer in squeue is stale: renamed TAG.stale.<pid> (one lane alone can) and
 #   claimed anew (ident.sh's alive; an unknown answer counts as alive). Every task passed over is logged with why. On
-#   TERM, INT or exit the claim in hand is marked done when its warm try has posted, else given back (a trap).
+#   TERM, INT or exit the claim in hand is marked done when its warm try has posted a result, else given back (a trap).
 #   A task is claimed only when twice its estimate (est.tsv, as lane.sh reads it: the cold try and the warm one) ends
 #   before STOPAT, once with TASK_TRIES=1 (a merged store, node/store_pack.sh: its points warm from the start; a try
 #   rules.py still judges cold runs again as before); one that does not fit here is left for another socket.
@@ -37,16 +40,37 @@ hand=  # the claim in hand, given back by the trap unless done
 give_back() {  # TAG WHY
   rm -f "$CL/$1/by"; rmdir "$CL/$1" 2> /dev/null; given="$given$1 "; log "$1 given back: $2"
 }
-posted() {  # TAG: RES/TAG's post is there with an exit code written, client and deployment ([int, int]: 0 or not); a run
-  # killed before its codes were written (rc [None, None]) is no result: its claim goes back, it is neither done nor FAILED
-  [ -s "$RES/$1/post.json" ] && python3 -B -I -c 'import json, sys
+post_state() {  # TAG: what RES/TAG's post says: "codes" (its exit codes written, client and deployment, [int, int]: 0 or
+  # not); without them (rc empty), by the run's own exit code (timed_rc, RES/TAG/bst.json): "timeout" (124: TIMEOUT_S
+  # stopped it), "failed N" (another code of its own, 1..127), "killed N" (a signal, 128 + N), "unknown N" (0, or no
+  # code known); "none" without a post. codes, timeout and failed are results (done); killed and unknown are not (back)
+  [ -s "$RES/$1/post.json" ] || { echo none; return; }
+  python3 -B -I -c 'import json, sys
 r = json.load(open(sys.argv[1])).get("rc")
-sys.exit(not (isinstance(r, list) and len(r) == 2 and all(type(x) is int for x in r)))' "$RES/$1/post.json" 2> /dev/null
+if isinstance(r, list) and len(r) == 2 and all(type(x) is int for x in r):
+    print("codes")
+    sys.exit()
+try:
+    c = int(json.load(open(sys.argv[2]))["timed_rc"])
+except Exception:
+    c = None
+if c is None or c <= 0:
+    print(f"unknown {c}")
+else:
+    print("timeout" if c == 124 else f"failed {c}" if c <= 127 else f"killed {c}")' \
+    "$RES/$1/post.json" "$RES/$1/bst.json" 2> /dev/null || echo "unknown post"
 }
-on_exit() {  # the claim in hand: done when its warm try posted with its exit codes (killed before `touch done`), else back
+is_result() { [[ $1 == codes || $1 == timeout || $1 == failed* ]]; }  # POST_STATE: the run ended by itself
+mark_done() {  # TAG POST_STATE: the claim done; one whose post has no exit codes says why it is a result anyway
+  if [ "$2" = codes ]; then touch "$CL/$1/done"
+  elif [ "$2" = timeout ]; then echo "timed out: run rc 124 (TIMEOUT_S stopped it), its post without exit codes, judged FAILED" > "$CL/$1/done"
+  else echo "$2: the run's own exit code, its post without exit codes, judged FAILED" > "$CL/$1/done"; fi
+}
+on_exit() {  # the claim in hand: done when its warm try posted a result (killed before the claim was done), else back
   [ -n "$hand" ] && [ ! -e "$CL/$hand/done" ] || return 0
-  if posted "$hand"; then touch "$CL/$hand/done"; log "$hand done at the lane's end: its warm try had posted"
-  else give_back "$hand" "the lane ended (signal or exit) before its warm try posted"; fi
+  local st; st=$(post_state "$hand")
+  if is_result "$st"; then mark_done "$hand" "$st"; log "$hand done at the lane's end: its warm try had posted ($st)"
+  else give_back "$hand" "the lane ended (signal or exit) before its warm try posted a result ($st)"; fi
   hand=
 }
 trap on_exit EXIT
@@ -87,8 +111,9 @@ while :; do
   echo "$kind $point $tree $tag $to" > "$L/task_$LANE.txt"
   log "claimed $tag: $point on $tree, seed ${seed:-1}"
   TASK_SEED=$seed bash "$V/node/lane.sh" "$LANE" "$CPUS" "$SIBS" "$OTHER" "$OURS" "$L/task_$LANE.txt"; rc=$?
-  killed=; [ -s "$RES/$tag/post.json" ] && ! posted "$tag" && killed=1  # a post without exit codes: the run was killed
-  if [ -z "$killed" ] && { [ -s "$RES/$tag/post.json" ] || compgen -G "$RES/void/$tag.void*" > /dev/null; }; then
+  st=$(post_state "$tag")
+  if [ "$st" = none ] || is_result "$st"; then killed=; else killed=1; fi  # a post with no exit codes, ended by a signal or no known code
+  if [ -z "$killed" ] && { [ "$st" != none ] || compgen -G "$RES/void/$tag.void*" > /dev/null; }; then
     python3 -B -I "$V/node/task_verdict.py" "$RES" "$tag" "$tree" timed "$H/results/timed" 2>&1 | while read -r l; do log "verdict $l"; done
     for k in r s; do  # the repeats of this point, version and seed (ident.sh's: r checked, s on the timed path), judged again now
       r=${tag:0:10}$k${tag:11:1}
@@ -97,9 +122,11 @@ while :; do
     done
   fi
   if [ -n "$killed" ]; then  # rc empty: no result, judged nothing; the next claim's run sets this one aside (.old<stamp>)
-    give_back "$tag" "its run was killed: its post has no exit codes (rc empty; lane rc $rc), no verdict written"
-  elif posted "$tag"; then
-    touch "$CL/$tag/done"; log "$tag done (lane rc $rc)"
+    give_back "$tag" "its run was killed ($st): its post has no exit codes (rc empty; lane rc $rc), no verdict written"
+  elif [ "$st" = codes ]; then
+    mark_done "$tag" "$st"; log "$tag done (lane rc $rc)"
+  elif is_result "$st"; then  # rc empty, but the run ended by itself: 124 at TIMEOUT_S ($to s), or a failure of its own
+    mark_done "$tag" "$st"; log "$tag done, recorded FAILED: its post has no exit codes, its run ended by itself ($st$([ "$st" = timeout ] && echo ": stopped at TIMEOUT_S $to s"); lane rc $rc)"
   else
     give_back "$tag" "its warm try left no post (lane rc $rc$(compgen -G "$RES/void/$tag.void*" > /dev/null && echo ', a voided try kept'))"
   fi
