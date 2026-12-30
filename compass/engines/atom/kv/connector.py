@@ -2319,7 +2319,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
                 self._stop_new = -math.inf
-            logger.info(
+            # A line a transfer's start: DEBUG, formatted and written only when DEBUG is on.
+            logger.debug(
                 "compass: KV send pool, stage %d: transfer %s arrived at %r, "
                 "started at %r simulated s, %d of %d tasks",
                 self._stage,
@@ -2384,7 +2385,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     self._pool_ends.append((end, 1))
                     if launch_pool_on():
                         self._tasks_ended.append((job.a, end, 1))
-                    logger.info(
+                    # Lines a write: DEBUG, formatted and written only when DEBUG is on.
+                    logger.debug(
                         "compass: KV serial slot, stage %d: transfer %s write %d on worker %d%s, from %r to %r "
                         "simulated s, %d calls, %d long gaps, waited %r s",
                         self._stage,
@@ -2399,7 +2401,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                         job.waited[j],
                     )
                     if calls is not None:
-                        logger.info(
+                        logger.debug(
                             "compass: KV call law, stage %d: transfer %s write %d, %d calls, gaps %r s, "
                             "tasks at gaps %d, calls on the NIC %d",
                             self._stage,
@@ -2432,7 +2434,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             at = max(c_n, now) + self._latency_s
             sock.send(pickle.dumps((transfer_id, at)), at=at)
             if serial is not None:
-                logger.info(
+                logger.debug(
                     "compass: KV write-done, stage %d: transfer %s done at %r, sent at %r, decided at %r simulated s",
                     self._stage,
                     transfer_id,
@@ -2440,6 +2442,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     max(c_n, now),
                     now,
                 )
+            # INFO: scripts/compass/serve_fit.py and cctraces_sim.sh read this line.
             logger.info(
                 "compass: KV transfer %s served on stage %d, %d blocks, from %r "
                 "to %r simulated s",
