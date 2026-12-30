@@ -703,14 +703,25 @@ def mono_layers(tree, drafted, found: list) -> list:
         except (MonoUnsupported, ValueError):  # ATOM runs its own modules
             return found
 
+    first = min(layers, default=None)
+
     def placed(m):
         steps, apart, marks = layers.get((m.layer, bool(m.passes)), ((), (), {}))
-        name = m.name.split(f"layers.{m.layer}.", 1)[1] if steps else ""
+        summed = m.kind == "norm" and m.fused
+        final = summed and layers and m.layer < 0 and not m.passes
+        if final:  # on what the last layer's kernel has summed
+            steps = layers[first][0]
+        name = "" if final or not steps else m.name.split(f"layers.{m.layer}.", 1)[1]
         if not steps or name.startswith(apart):
             return m
         most = max(requests * query for requests, query in steps)
         mark = next((mark for at, mark in marks.items() if name.startswith(at)), {})
-        mono = ((most, f"mono_layer.{m.layer}"),)
+        if name == "input_layernorm" and summed:
+            # Only the first layer's input is still to sum, in a launch of its own.
+            alone = (replace(m, dims=m.dims[:1]),) if m.layer == first[0] else ()
+            alone += (replace(m, ranks=1, fused=False),) if mark else ()
+            mark = {"again": m.dims[:1], "apart": alone} if alone else mark
+        mono = ((most, m.kind if final else f"mono_layer.{m.layer}"),)
         return replace(m, mono=mono, steps=steps, **mark)
 
     return [placed(m) for m in found]

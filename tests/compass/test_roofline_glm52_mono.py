@@ -88,12 +88,20 @@ NATIVE |= {"mono_dims": (), "mono_fp8": 0}
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
     modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
-    where it has them and not `quantized`, and those run `again` twice."""
+    where it has them and not `quantized`, those run `again` twice, what runs `apart`
+    before a kernel in place of a module's own launch, and the final norm unreduced."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
     layers, moved = collections.defaultdict(list), collections.Counter()
     plain = {"name": "", "layer": -1, **NATIVE}
     for m in walked:
         if m.mono and not m.passes:
+            own = dataclasses.replace(m, **plain)
+            final = m.mono[0][1] == m.kind
+            moved.update(m.apart)
+            moved[own] -= bool(m.apart or final)
+            if final:
+                moved[dataclasses.replace(own, ranks=1, fused=False)] += 1
+                continue
             if m.again:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
                 m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
@@ -134,10 +142,14 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
     assert {(6, "self_attn.indexer.wq_b"), (10, "self_attn.indexer.wq_b")} <= apart
     assert all(name.startswith("self_attn.indexer") for _, name in apart)
     again = {key: m.again for key, m in at.items() if m.again}
-    assert again == {(n, name): dims for n in (6, 10) for name, dims in INDEXER.items()}
-    assert not [m for m in fused if 3 <= m.layer < 11 and (m.again or not m.mono)]
+    rerun = {(n, name): dims for n in (6, 10) for name, dims in INDEXER.items()}
+    first = {(3, "input_layernorm"): (6144,)}  # its input reduced before it
+    assert again == rerun | first
+    assert [m.layer for m in fused if m.again] == [3]
+    assert not [m for m in fused if 3 <= m.layer < 11 and not m.mono]
     for walked in (served, fused):
-        assert not [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
+        placed = [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
+        assert [m.name for m in placed] == ["model.norm"]
     for walked, once in (served, {3, 4, 5, 7, 8, 9}), (fused, set(range(3, 11))):
         qkv = [m for m in walked if m.layer >= 3 and m.name.endswith("qkv_a_proj")]
         assert {m.dims for m in qkv if not m.passes} == {PADDED}
@@ -152,6 +164,26 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
 def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
     for walked in _glm52(drafts)[:2]:
         one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
+
+
+@pytest.mark.parametrize(
+    "requests,drafts,us", [(1, 3, 559.21), (2, 3, 735.18), (1, 4, 606.05)]
+)
+def test_a_served_verify_reduces_once_before_its_first_kernel(requests, drafts, us):
+    """The last dense layer's output in a launch of its own, and nothing that runs on
+    what a kernel has reduced: the final norm, a selecting layer's own input norm."""
+    step, rows = _step(*[(drafts + 1, 1024, True)] * requests), requests * (drafts + 1)
+    for walked, selecting in zip(_glm52(drafts)[:2], (2, 0)):
+        backend = StepRooflineBackend(_machine(), walked)
+        alone = collections.Counter()
+        for m, count in _held(backend, step, rows):
+            if m.kind == "norm" and m.dims[0] == 6144:
+                alone[m.ranks] += count
+        # The dense layers reduce in five norms, the very first runs on the embedding.
+        assert alone == {4: 5 + 1, 1: 1 + 1 + selecting}
+        if selecting:
+            price = sum(t.seconds for t in backend.price(step).terms)
+            assert price * 1e6 == pytest.approx(us, abs=0.01)
 
 
 @pytest.mark.parametrize("drafts", [3, 4])
