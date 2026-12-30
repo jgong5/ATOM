@@ -14,7 +14,6 @@ from compass.cost.work import (
     ACT,
     ELEMENT_BYTES,
     TRITON_PREFIX_TOKENS,
-    UNCLASSIFIED,
     Module,
 )
 
@@ -71,12 +70,14 @@ MODELS = "sglang.srt.models."
 QWEN3 = MODELS + "qwen3.Qwen3Attention"
 OLMO2 = MODELS + "olmo2.Olmo2Attention"
 MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
-# A Qwen3's kernels under `--rl-on-policy-target` by a module's last names, the last match
-# counting: one an operator, a cast to bf16 of its output with it. A plain rotation of Q or
-# K is compiled, an M-RoPE's not (19). The first input norm has no residual to add.
-NATIVE = {"norm": 10, "layers.0.input_layernorm": 7, "q_norm": 8, "k_norm": 8}
-NATIVE |= {"rotary_emb": 7, "act_fn": 2}
+# The norms a layer's residual goes through, but for one that adds it itself, and those of
+# them that the first layer calls before there is one.
+FIRST = "input_layernorm", "attention_norm", "ln_1"
+SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "ln_2", "norm", "ln_f"
 ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
+# The kernels Inductor fuses a rotation's own into: one for Q and one for K, and a cast to
+# bf16 of each where a Qwen3 rotates in fp32.
+ROTATIONS = {5: 2, 7: 4, ONE_POSITION - 2: 4, ONE_POSITION: 2}
 
 
 def _norm_copies(layer, q, k) -> list:
@@ -146,13 +147,42 @@ def _fused_write(layer, kv_dtype) -> tuple[float, float]:
     return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
 
 
+def _native(m, tree, native, adds, fp32, aiter) -> Module:
+    """`m` in SGLang's own PyTorch, a kernel an operator, under `--rl-on-policy-target`
+    (`native`) or, for OLMo2's norms of Q and K, always. A Qwen3 then holds the weights
+    `fp32`, whose cast to bf16, or their output's for what reads it, is counted here.
+    `adds`: the layers add their residuals. `aiter`: the norms aiter runs all the same.
+    """
+    at, _, name = m.name.rpartition(".")
+    heads = m.kind == "norm" and name in ("q_norm", "k_norm")
+    native = native or heads and engines._is(tree.get_submodule(at), OLMO2)
+    if not native or m.kind not in ("norm", "act", "embedding", "lm_head"):
+        return m
+    wide = f"{m.name}.weight" in fp32
+    if m.kind in ("act", "lm_head"):
+        return dataclasses.replace(m, kernels=2 if m.kind == "act" else 1 + wide)
+    own = tree.get_submodule(m.name)
+    if own in aiter:
+        return m
+    if heads and engines._is(own, TYPES.norms[0]):  # a Qwen3's reads bf16, writes fp32
+        return dataclasses.replace(m, kernels=8, dims=(m.dims[0] * (2 + wide) // 2,))
+    m = dataclasses.replace(m, fmt="fp32" if wide else m.fmt)
+    if not engines._is(own, TYPES.norms[0]):  # an embedding, or Gemma's
+        return m
+    first = name in FIRST and at.endswith(".0")
+    add = name in SUMS and not adds and not first
+    return dataclasses.replace(m, kernels=8 + add * (3 - wide) - (first and wide))
+
+
 def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
     it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
-    It fuses a native norm into one, and an activation (at 1 and 8 rows). An M-RoPE of
-    one position a token is one for Q and one for K (at 1, 2, 3, 8 and 32 rows)."""
+    It fuses a native norm into one, and an activation (at 1 and 8 rows), and a rotation
+    into `ROTATIONS`, a plain one into one where K is as wide as Q (at 1, 2, 3, 8 and 32
+    rows). A tied head's cast of its weight stays one."""
+    even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
@@ -160,7 +190,8 @@ def compiled(modules, rows) -> list[Module]:
         if not m.launches and inf not in m.quantized[1:]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
-        most = 2 + (rows > 2 and m.kernels != ONE_POSITION) if rotary else 1
+        most = ROTATIONS.get(m.kernels, 2 + (rows > 2)) if rotary else 1
+        most += (m.kind == "lm_head") - (m.kernels == 5 and even.get(m.layer, False))
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
         return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 
@@ -182,17 +213,19 @@ def _launches(m, joined) -> tuple[int, int, int]:
 
 
 def _quantized(
-    m, tree, backends, gfx95, mha, dense, fp8_gemm
+    m, tree, backends, gfx95, mha, dense, fp8_gemm, native
 ) -> tuple[float, float, float]:
-    """`Module.quantized` of `m`, an fp8 linear; `mha`, `dense`, `fp8_gemm` as in `walk`."""
+    """`Module.quantized` of `m`, an fp8 linear; the last four as in `walk`."""
     up, (path, _, name) = tree.get_submodule(m.name), m.name.rpartition(".")
     scale = getattr(up, "weight_scale_inv", getattr(up, "weight_scale", None))
     block = gfx95 and getattr(scale, "ndim", 0) == 2 and scale.shape[1] > 1
     if name == "kv_b_proj":  # its products in latent space quantize theirs
         fresh = inf if m.launches[1] or block else 0
         return inf, fresh, inf if m.launches[2] or dense and block else 0
-    # DeepSeek's norms do for its attention but `o_proj` (they miss `weight_scale_inv`).
-    if block and mha and name not in ("o_proj", "gate_up_proj", "down_proj"):
+    # DeepSeek's norms do for its attention but `o_proj`, in one aiter kernel. They
+    # miss `weight_scale_inv`, which SGLang could mend, but for a norm in its own PyTorch.
+    normed = block and mha and not (native and hasattr(up, "weight_scale_inv"))
+    if normed and name not in ("o_proj", "gate_up_proj", "down_proj"):
         return inf, inf, inf
     # Any other's input is quantized by a kernel ahead of it, on a decode, or by its own
     # product up to 32 rows, both only for the weights of SGLang's own fp8 method.
@@ -261,17 +294,17 @@ def walk(
     shape = (12, 1, 512, 64, 128, 128), kv_dtype, "latent_attention"
     asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
-    found, native = [], {}
+    native = any(getattr(m, "_force_native", False) for m in tree.modules())
+    latents = [m for m in layers if hasattr(m, "q_a_layernorm")]
+    aiter = [n for m in latents for n in (m.q_a_layernorm, m.kv_a_layernorm)]
+    found = []
     for m in engines.walk(tree, TYPES, attention):
         if m.kind in ("rotary", "attention"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))
             # None in a layer that rotates nothing, as some of Muse Glimmer's.
             rope = getattr(layer, "rotary_emb", False)
-            if engines._is(layer, QWEN3) and getattr(rope, "_force_native", 0):
-                native = NATIVE | ({"rotary_emb": 19} if _is_mrope(rope) else {})
-            if engines._is(layer, OLMO2):  # with no option set
-                native = {n: NATIVE[n] for n in ("q_norm", "k_norm")}
+            qwen3 = native and engines._is(layer, QWEN3)
         if m.kind == "rotary" or (m.kind == "attention" and rope is None):
             at = m.name.rpartition(".")[0]
             # The kernel that norms Q and K too: a prefill's is off by the option or
@@ -286,10 +319,10 @@ def walk(
                 for kind, *dims in around(
                     layer, *(n * layer.attn.head_dim for n in heads)
                 ):
-                    # Inductor fuses a copy into the native norm that reads it. A gather
-                    # reads OLMo2's that move bytes.
-                    fused = native and not (dims and engines._is(layer, OLMO2))
-                    eager = kind == "launch" or bool(fused)
+                    # Inductor fuses a copy into the native norm that reads it, as it
+                    # does OLMo2's of no bytes. A gather reads its others.
+                    normed = not dims or native and around is _norm_copies
+                    eager = kind == "launch" or normed
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
             if engines._is(layer, MINICPM):
@@ -300,8 +333,10 @@ def walk(
                 dims = (sum(n.dims[0] for n in (m, *norms)),)
                 past = 2 * off + (ONE_POSITION - 1) * one
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
-            elif one:
-                m = dataclasses.replace(m, kernels=ONE_POSITION)
+            elif one or native and _is_mrope(rope):
+                m = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
+            elif native and (m.kind, m.kernels) == ("rotary", 1):
+                m = dataclasses.replace(m, kernels=5 + 2 * qwen3)
         if m.kind in ("attention", "latent_attention"):
             m = dataclasses.replace(m, backends=backends, upcast=gfx1250, lean=lean)
         if m.kind == "attention":  # its kernels cast Q to the cache's format
@@ -345,10 +380,14 @@ def walk(
                 up = tree.get_submodule(m.name.rpartition(".")[0]).attn_mha
                 m = dataclasses.replace(m, captured=up.tp_q_head_num * up.v_head_dim)
         if fp8:
-            quantized = _quantized(m, tree, backends, gfx95, mha, dense, fp8_gemm)
-            m = dataclasses.replace(m, quantized=quantized)
+            own = _quantized(m, tree, backends, gfx95, mha, dense, fp8_gemm, native)
+            m = dataclasses.replace(m, quantized=own)
+            if m.name.endswith("fused_qkv_a_proj_with_mqa") and own[0] == inf:
+                layer = tree.get_submodule(m.name.rpartition(".self_attn.")[0])
+                aiter.append(layer.input_layernorm)  # one kernel with its quantization
         if not m.name.endswith("attn_mha"):
             found.append(m)
-    known = [m for m in found if m.kind != UNCLASSIFIED]
-    ran = {m.name: n for e, n in native.items() for m in known if m.name.endswith(e)}
-    return [dataclasses.replace(m, kernels=ran.get(m.name, m.kernels)) for m in found]
+    adds = any(m.name.endswith(".add") for m in found)
+    weights = tree.named_parameters(remove_duplicate=False)
+    fp32 = {n for n, w in weights if str(w.dtype) == "torch.float32"}
+    return [_native(m, tree, native, adds, fp32, aiter) for m in found]
