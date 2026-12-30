@@ -35,7 +35,8 @@ STEP=${1:?step} VER=${2:?version} STOPAT=${3:?stopat} HARD=${4:?hard}
 U=/media/NVME/var/tmp/$USER B=/media/NVME/var/tmp/$USER/spk/4921 H=$HOME/agent_team/s6597
 L=$U/s6597/$STEP RES=$H/results/$STEP V=$B/s6597_$VER
 [ "$STEP" != tasks ] || L=$U/s6597/tasks_${TASK_JOB:?TASK_JOB (watch.sh sets it)}
-MYCTR='^xingjche_6597_'; [ "$STEP" != tasks ] || MYCTR="^xingjche_6597_(T${TASK_JOB}|setup_T${TASK_JOB}_.*)\$"  # the containers this driver may remove
+MYCTR='^xingjche_6597_'; [ "$STEP" != tasks ] || MYCTR="^xingjche_6597_(T${TASK_JOB}|setup_T${TASK_JOB}_.*)\$"
+[ "$STEP" != idt ] || MYCTR='^xingjche_6597_[AB]$'  # idt may share its socket (a one-card traced run): its own lanes alone  # the containers this driver may remove
 mkdir -p "$L" "$RES"
 log() { echo "$(date -u +%FT%TZ) drive: $*" >> "$L/drive.log"; }
 finish() { echo "$1 $2" > "$L/drive.$([ "$1" = 0 ] && echo done || echo fail)"; log "end rc=$1: $2"; exit "$1"; }

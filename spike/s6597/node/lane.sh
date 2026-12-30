@@ -150,6 +150,8 @@ while read -r -u 3 kind point tree tag to; do
       fi
       taskset -c "$OURS" python3 -B -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
         sha=$sha try=$try store_before=$nb store_after=$na has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm image="$IMG" image_id="${imgid:-unknown}" >> "$L/lane_$LANE.log" 2>&1
+      # TRACE_SHARED (a one-card traced run on a shared socket): its crit and post say shares only, not wall
+      [ "$kind" = trace ] && [ -n "${TRACE_SHARED:-}" ] && python3 -B -I "$V/node/shares_only.py" "$RUNS/$tag"/{crit.json,crit.txt,post.json}
       for sd in "$RUNS/$tag"/sim/seg_*; do  # an earlier client segment of the same server (HPP.sh): posted as its own point
         [ -d "$sd" ] || continue
         sc=${sd##*/seg_} segtag=HP_c$(printf %03d "${sc#c}")_${tag##*_} sh=$RUNS/$tag.seg_$sc
@@ -163,6 +165,7 @@ while read -r -u 3 kind point tree tag to; do
         taskset -c "$OURS" python3 -B -I "$V/post6597.py" "$RUNS/$tag" "$RUNS/$tag.contend.jsonl" kind=$kind lane=$LANE tree=$tree \
           sha=$sha try=$try store_before=$nb has_tokstore=$ts other_same_socket=${OTHER_SAME:-0} hp_manifest=$hm image="$IMG" image_id="${imgid:-unknown}" segment="$sd" point=$sc \
           out="$RUNS/$tag/post_$sc.json" sched="$sh/sched.json" tree_dir=$T tag=$segtag >> "$L/lane_$LANE.log" 2>&1
+        [ "$kind" = trace ] && [ -n "${TRACE_SHARED:-}" ] && python3 -B -I "$V/node/shares_only.py" "$sh"/{crit.json,crit.txt} "$RUNS/$tag/post_$sc.json"
         [ -e "$RES/$segtag" ] && mv "$RES/$segtag" "$RES/$segtag.old$(date -u +%Y%m%dT%H%M%S)"
         mkdir -p "$RES/$segtag"; cp "$RUNS/$tag/post_$sc.json" "$RES/$segtag/post.json"
         cp "$sd/client_wall.json" "$sd"/artifacts/profile_export_aiperf.{json,csv} "$sh/sched.json" "$RES/$segtag"/ 2> /dev/null

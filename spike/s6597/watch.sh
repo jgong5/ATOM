@@ -32,6 +32,8 @@ O=/share_nfs/xingjche/agent_team/setup/onaac.sh R=/shared/amdgpu/home/xingjche_q
 . "$H/lease_flags.sh" || { echo "lease_flags.sh missing beside $0"; exit 2; }  # yield_flag: what agp prints for the lease, not its purpose
 D=/share_nfs/xingjche/agent_team/scratch/6597 INBOX=${INBOX:-/share_nfs/xingjche/agent_team/owner_inbox.md}
 L=/media/NVME/var/tmp/xingjche_qle/s6597/$STEP MYCTR='xingjche_6597_' UPCTR='xingjche_6597_[AB]'
+# step idt (a one-card traced run may share its socket with other untimed runs): its own lanes' containers alone
+[ "$STEP" != idt ] || MYCTR='xingjche_6597_[AB]$'
 if [ "$STEP" = tasks ]; then  # path A's timing: this job's driver dir and its one lane's container alone (drive.sh)
   L=/media/NVME/var/tmp/xingjche_qle/s6597/tasks_$JOB MYCTR="xingjche_6597_(T$JOB|setup_T${JOB}_.*)\$" UPCTR="xingjche_6597_T$JOB"; export TASK_JOB=$JOB
 fi
@@ -108,7 +110,7 @@ pins=$(on "python3 -B -I $R/$VER/node/pins.py '$A_CPUS,$A_SIBS${B_CPUS:+,$B_CPUS
 log "other users' processes pinned into our CPUs: $pins"
 [ "$pins" = none ] || { finish "#6597 $STEP: other users' processes pinned into our CPUs; not run"; exit 3; }
 env="A_CPUS=$A_CPUS A_SIBS=$A_SIBS B_CPUS=$B_CPUS B_SIBS=$B_SIBS OURS=$OURS MEMNODE=$MEMNODE SOCKCPUS=$SOCKCPUS"
-for k in OTHER_CTR OTHER_STATE TREES NO_WARM TIMED_TREE TIMED_POINTS PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE STORE_TAR STORE_TAR_MD5 STORE_N STORE_DIGEST TASKS TASK_JOB TASK_TRIES IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE IDT_PLAN; do
+for k in OTHER_CTR OTHER_STATE TREES NO_WARM TIMED_TREE TIMED_POINTS PREP_WARMED CELL SKIP_SETUP SMOKE_S STORE STORE_TAR STORE_TAR_MD5 STORE_N STORE_DIGEST TASKS TASK_JOB TASK_TRIES TRACE_SHARED IMG CTR_MEM MINMEM_GB TE_HAS_TOKSTORE IDT_PLAN; do
   [ -n "${!k:-}" ] && env="$env $k='${!k}'"
 done
 pid=$(on "cd /tmp; env $env taskset -c $OURS setsid nohup bash $R/$VER/node/drive.sh $STEP $VER $STOPAT $HARD > /dev/null 2>&1 < /dev/null & echo \$!")
