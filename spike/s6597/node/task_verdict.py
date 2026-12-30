@@ -15,8 +15,11 @@ A c160 segment's post carries no hashes: it takes its server run's identity (the
 for a repeat its server's comparison with the timed task.
 KIND repeat (untimed, COMPASS_KV_STOP_CHECK=1): the same identity block, the stop and note checks (RUNS, the node's
 runs_6597; where that is not there, as on the AAC login, the checks the last verdict file recorded are kept), and
-against the timed task of the same point, version and seed (OTHER_RES/HP_c<NNN>_<v><b>t<n>) on all four hashes:
-REPEAT_SAME, REPEAT_DIFF, REPEAT_PENDING (no counted timed run yet) or FAILED.
+against the timed task of the same point, version and seed (OTHER_RES/HP_c<NNN>_<v><b>t<n>) on the engine steps, the
+client summary and the client records: REPEAT_SAME, REPEAT_DIFF, REPEAT_PENDING (no counted timed run yet) or FAILED;
+the step table is listed beside them (same_as_timed.step_table), never a fail: a repeat under COMPASS_DRY_POLL_CHECK
+(#6223's check) passes no poll, so its authority's step table differs from the timed run's by design.
+A post that cannot be read (half copied) is logged and skipped; the others go on.
 --all: every task under TASKS_RES (HP_c<NNN>_<v><b>t<n>, in RES or only in RES/void) and every repeat under IDENT_RES
 (HP_c<NNN>_<v><b>r<n>) judged again; the tree is hpsn<v><b>. It only reads posts and writes verdict6597.json.
 """
@@ -64,6 +67,8 @@ def server_of(d):
 
 def one(d, tag, point, tree, kind, timed, other):
     p = load(d)
+    if p is None:  # half copied or unreadable: no verdict written, the others go on
+        return f"{d.name}: post.json unreadable, skipped"
     seg = point == "c160" and tag.startswith("HP_c120_")
     src = server_of(d) if seg else d  # the run whose hashes stand for this one
     q = load(src) if seg else p
@@ -153,7 +158,7 @@ def one(d, tag, point, tree, kind, timed, other):
                 )
                 for k in ident_cmp.KINDS
             }
-            same = all(x == "same" for x in out["same_as_timed"].values())
+            same = all(out["same_as_timed"][k] == "same" for k in ("steps", "summary", "records"))
             out["verdict"] = "REPEAT_SAME" if same else "REPEAT_DIFF"
         if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]):
             out["verdict"] = "FAILED"
@@ -185,7 +190,10 @@ def task(res, tag, tree, kind, timed, other):
     for name, pt in names:
         for d in [res / name, *sorted((res / "void").glob(f"{name}.void*"))]:
             if (d / "post.json").is_file():
-                print(one(d, tag, pt, tree, kind, timed, other))
+                try:
+                    print(one(d, tag, pt, tree, kind, timed, other))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:  # one run's verdict, not the rest
+                    print(f"{d.name}: verdict not written ({e.__class__.__name__}: {e})")
 
 
 def main():

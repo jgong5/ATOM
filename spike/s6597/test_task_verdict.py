@@ -83,6 +83,10 @@ def main():
         post(tasks / "HP_c128_a2t1", A2, hashes("other"))
         post(ident / "HP_c120_a2r1", A2, hashes("c120", "new"))
         post(ident / "HP_c160_a2r1", A2, None)
+        post(tasks / "HP_c064_a2t1", A2, hashes("c064", "timedtable"))
+        post(ident / "HP_c064_a2r1", A2, hashes("c064", "checktable"))  # DRY_POLL_CHECK: another step table
+        (tasks / "HP_c016_a2t1").mkdir(parents=True)
+        (tasks / "HP_c016_a2t1" / "post.json").write_text('{"sha": "half cop')  # a half-copied post
         r = subprocess.run(
             [
                 sys.executable,
@@ -161,6 +165,11 @@ def main():
             x["stop_check"]["state"] == "NOT_READ" if "stop_check" in x else True,
             "repeat checks: {state, text}",
         )
+        x = v(ident / "HP_c064_a2r1")
+        check(x["verdict"] == "REPEAT_SAME" and x["same_as_timed"]["step_table"] == "differs",
+              "repeat with another step table (DRY_POLL_CHECK): REPEAT_SAME, step table listed")
+        check(not (tasks / "HP_c016_a2t1" / "verdict6597.json").exists() and "HP_c016_a2t1: post.json unreadable" in r.stdout,
+              "a half-copied post: skipped, logged, the rest judged")
     print(f"{sum(checks)}/{len(checks)} pass")
     sys.exit(0 if all(checks) else 1)
 

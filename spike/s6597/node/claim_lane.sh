@@ -9,9 +9,9 @@
 #   lanes never run one task); its "by" names the job, host and lane; "done" once the task's warm try has posted
 #   (RES/TAG/post.json: counted, or failed). A task whose warm try left no post (stopped at STOPAT or HARD after its cold
 #   one, or never run) is given back: its claim removed for another socket, and never claimed by this lane again. A
-#   claim without "done" whose job is no longer in squeue is stale: logged, removed and claimed anew (ident.sh's alive;
-#   an unknown answer counts as alive). Every task passed over is logged with why. On TERM, INT or exit the claim in
-#   hand is given back unless it is done (a trap).
+#   claim without "done" whose job is no longer in squeue is stale: renamed TAG.stale.<pid> (one lane alone can) and
+#   claimed anew (ident.sh's alive; an unknown answer counts as alive). Every task passed over is logged with why. On
+#   TERM, INT or exit the claim in hand is marked done when its warm try has posted, else given back (a trap).
 #   A task is claimed only when twice its estimate (est.tsv, as lane.sh reads it: the cold try and the warm one) ends
 #   before STOPAT, once with TASK_TRIES=1 (a merged store, node/store_pack.sh: its points warm from the start; a try
 #   rules.py still judges cold runs again as before); one that does not fit here is left for another socket.
@@ -36,7 +36,13 @@ hand=  # the claim in hand, given back by the trap unless done
 give_back() {  # TAG WHY
   rm -f "$CL/$1/by"; rmdir "$CL/$1" 2> /dev/null; given="$given$1 "; log "$1 given back: $2"
 }
-trap '[ -n "$hand" ] && [ ! -e "$CL/$hand/done" ] && give_back "$hand" "the lane ended (signal or exit) before its warm try posted"; hand=' EXIT
+on_exit() {  # the claim in hand: done when its warm try posted (killed before `touch done`), else given back
+  [ -n "$hand" ] && [ ! -e "$CL/$hand/done" ] || return 0
+  if [ -s "$RES/$hand/post.json" ]; then touch "$CL/$hand/done"; log "$hand done at the lane's end: its warm try had posted"
+  else give_back "$hand" "the lane ended (signal or exit) before its warm try posted"; fi
+  hand=
+}
+trap on_exit EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 log "lane on $(hostname -s): CPUs $CPUS, tasks $TASKS, results $RES, runs end by $(date -u -d @"$STOPAT" +%FT%TZ)"
@@ -51,8 +57,9 @@ while :; do
       [ -e "$CL/$tag/done" ] && continue
       read -r cj ch cl _ < "$CL/$tag/by" 2> /dev/null
       if [ -n "${cj:-}" ] && [ "$cj" != "${TASK_JOB:-?}" ] && ! alive "$cj"; then
-        log "$tag: claim of job $cj ($ch, lane $cl) without done, job no longer running: stale, removed"
-        rm -f "$CL/$tag/by"; rmdir "$CL/$tag" 2> /dev/null
+        # one lane alone takes a stale claim over: the rename succeeds for one; the claim is then made as any other
+        mv "$CL/$tag" "$CL/$tag.stale.$$" 2> /dev/null || { log "$tag passed over: another lane took its stale claim over"; continue; }
+        log "$tag: claim of job $cj ($ch, lane $cl) without done, job no longer running: stale, set aside as $tag.stale.$$"
       else
         log "$tag passed over: claimed by job ${cj:-?} (${ch:-?}, lane ${cl:-?})"; continue
       fi

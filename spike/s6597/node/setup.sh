@@ -54,6 +54,10 @@ ST0=${STORE:-tok6597}
 if [ $need_store = 1 ]; then
   case $ST0 in tok5758|tok55) log "STORE=$ST0: refused (never extract over tok5758 or tok55)"; exit 1 ;; esac
   if [ ! -d $B/$ST0/cc.token_ids ]; then
+    if [ -n "${STORE_TAR_MD5:-}" ]; then  # a pack's TAR_MD5 (store_pack.sh's NAME.txt): the tar checked before it is opened
+      m=$(pin md5sum < "${STORE_TAR:?STORE_TAR}" | cut -c1-32)
+      [ "$m" = "$STORE_TAR_MD5" ] || { log "store $ST0: $STORE_TAR has md5 $m, not $STORE_TAR_MD5: refused"; exit 1; }
+    fi
     rm -rf $B/$ST0.part && mkdir -p $B/$ST0.part && pin tar -x -C $B/$ST0.part -f "${STORE_TAR:?STORE_TAR}" && mv $B/$ST0.part $B/$ST0 ||
       { log "store $ST0: extracting $STORE_TAR failed"; exit 1; }
     log "store $ST0 extracted from $STORE_TAR"

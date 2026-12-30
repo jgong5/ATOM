@@ -5,14 +5,17 @@
 # started from), into B/NAME; then its tar, ~/agent_team/s6597/prep/pathA/NAME.tar, and NAME.txt beside it
 # ("STORE_N=... STORE_DIGEST=..." and "CONFLICTS=0"). A run takes it by STORE=NAME STORE_TAR=<the tar> STORE_N STORE_DIGEST
 # and, its points warm from the start, TASK_TRIES=1 (claim_lane.sh's gate: one try's estimate; a try rules.py still
-# judges cold is run again as before). Refuses a NAME not tokM*, one that exists here or on AAC, and any conflict
-# (a name whose bytes differ between two sources). Merge a second node by passing the first node's tar.
+# judges cold is run again as before). Refuses a NAME not tokM*, one that exists here or on AAC, any conflict (a name
+# whose bytes differ between two sources), and a node where a lane, claim lane or ident job of ours runs (pgrep). Merge
+# a second node by passing the first node's tar.
 set -euo pipefail
 NAME=${1:?NAME (tokM...)} CPUS=${2:?CPUS}; shift 2
 [[ $NAME =~ ^tokM[A-Za-z0-9_]*$ ]] || { echo "store_pack: NAME $NAME is not tokM..." >&2; exit 2; }
 B=/media/NVME/var/tmp/$USER/spk/4921 H=$HOME/agent_team/s6597 V=$(cd "$(dirname "$0")/.." && pwd)
 P=$H/prep/pathA
 [ ! -e "$B/$NAME" ] && [ ! -e "$P/$NAME.tar" ] || { echo "store_pack: $B/$NAME or $P/$NAME.tar exists" >&2; exit 2; }
+live=$(pgrep -u "$USER" -fa '[n]ode/(lane|claim_lane|ident)\.sh' || true)  # their stores are written or emptied while they run
+[ -z "$live" ] || { echo "store_pack: a lane or ident job runs on this node, refused: $(echo "$live" | tr '\n' '|' | cut -c1-400)" >&2; exit 2; }
 mkdir -p "$P"
 srcs=(); for d in "$B"/tok_6597_T* "$B"/tok_6597_I*; do [ -d "$d/cc.token_ids" ] && srcs+=("$d"); done
 srcs+=("$@")
