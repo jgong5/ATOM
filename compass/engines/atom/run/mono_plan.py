@@ -47,14 +47,16 @@ RESOLVED_ARCH = "compass_resolved_arch"
 K3_K2 = ("self_attn.o_proj", "post_attention_layernorm", "mlp_", "block_sparse_moe.")
 K3_PREP = ("input_layernorm", "self_attention_", "self_attn.fused_qkv_a_proj")
 K3_PREP += ("self_attn.q_a_layernorm", "self_attn.kv_a_layernorm", "self_attn.q_b_proj")
+#: `refusal` of a deployment whose decodes ATOM's hi monokernels serve.
+HI = "the hi monokernels serve it"
 
 
 def refusal(config, arch: str) -> str | None:
     """Why mono does not serve `config`'s deployment on a device of `arch`, or
     None: ATOM's `install_mono_decode` refusals, in its order, which import
     none of its kernels. The premises its two paths share
-    (`config.config_refusal`), the hi monokernels serving it (`hi_gate.refusal`,
-    which compass does not price), ATOM's kernels' own (`config.atom_refusal`).
+    (`config.config_refusal`), the hi monokernels serving it (`hi_gate.refusal`),
+    ATOM's kernels' own (`config.atom_refusal`).
 
     Every module of those refusals that binds `deployment._takes_weight_updates`
     answers that the runner takes no weight update: a simulated runner answers
@@ -88,7 +90,7 @@ def refusal(config, arch: str) -> str | None:
             builder = SimpleNamespace(engram=SimpleNamespace(host=host))
             ranks = deployment.dp_attention_ranks(folded)
             if not hi_gate.refusal(folded, drafter, builder, ranks):
-                return "the hi monokernels serve it, which compass does not price"
+                return HI
         return mono_config.atom_refusal(folded)
 
 
@@ -452,13 +454,20 @@ def v41_kernels(tree, drafted, found: list) -> list:
     but under `ATOM_SPEC_LOSSLESS_SAMPLING`, whose sampled block launches it apart.
     The write of the draft's KV after a target's step it serves runs in one launch where
     `MonoDraftContext` takes the draft and the windows are fp8. The columns each rank
-    then gathers from the others are left out, a lower bound."""
+    then gathers from the others are left out, a lower bound.
+
+    Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
+    run, and every other step's modules run alone."""
     from atom.config import get_current_atom_config
     from atom.models.deepseek_v41.mono.config import MAX_ROWS
     from atom.mono.runtime.consensus import MonoUnsupported
 
-    config = get_current_atom_config()
-    if refusal(config, arch_of(config)) is not None:
+    config, steps = get_current_atom_config(), ANY
+    if hi := (why := refusal(config, arch_of(config))) == HI:
+        from atom.models.deepseek_v41.mono.hi_compose import REQ_ROWS, ROWS
+
+        steps = tuple((rows // REQ_ROWS, REQ_ROWS) for rows in ROWS)
+    elif why is not None:
         return found
     if any(m.kind == UNCLASSIFIED for m in found):  # no step of it is priced
         return found
@@ -467,7 +476,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
         from atom.models.deepseek_v41.mono import dispatch, runner, weights
         from atom.models.deepseek_v41.mono.kernels.dims import Dims
     except ImportError as error:
-        return _unread("DeepSeek-V4.1", MAX_ROWS, found, error, steps=ANY)
+        return _unread("DeepSeek-V4.1", MAX_ROWS, found, error, steps=steps)
     plan, deploy = _target(config)
     try:  # as `V41MonoDecodeRunner._bind`
         runner.refuse_mixed_moe(tree.layers)
@@ -482,7 +491,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
     spans = SimpleNamespace(plan=plan, _run_spans={})
     kernels = collections.defaultdict(list)
     with patch.object(runner, "logger"):  # it logs each width's runs
-        for s in range(1, plan.max_rows + 1):
+        for s in () if hi else range(1, plan.max_rows + 1):
             if not dispatch.MonoDecodeModel.layer_rows_supported(model, s):
                 break
             keys, posts = plan.layer_keys(s), plan.stage_post_keys(s)
@@ -496,7 +505,11 @@ def v41_kernels(tree, drafted, found: list) -> list:
     draft = drafted if _dspark(config) else None
     context = draft and deploy.kv_fp8 and plan.draft_ctx_key(1) is not None
     context = context and runner.MonoDraftContext._refusal(draft) is None
-    draft = draft and _v41_draft(config, deploy, draft, kernels)
+    if hi:
+        draft, columns, split = _v41_hi(tree, config, deploy, draft, kernels)
+        context = draft
+    else:
+        draft = draft and _v41_draft(config, deploy, draft, kernels)
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
@@ -504,8 +517,9 @@ def v41_kernels(tree, drafted, found: list) -> list:
         if context and m.draft == CONTEXT:
             mono = ((len(kernels[0, "k1"]), "mono_context"),)
             own = (d[0] // plan.tp, d[1]) if m.name.endswith("main_proj") else ()
-            return replace(m, mono=mono, steps=ANY, mono_dims=own)
-        if m.draft < 0 or (draft is None if m.draft else m.layer < 0):
+            return replace(m, mono=mono, steps=steps, mono_dims=own)
+        verify = hi and m.name in ("norm", "head")
+        if m.draft < 0 or (draft is None if m.draft else m.layer < 0 and not verify):
             return m
         name = m.name.partition(f"layers.{layer}.")[2]
         if m.draft:
@@ -514,21 +528,28 @@ def v41_kernels(tree, drafted, found: list) -> list:
             layer, _, name = name.partition(".")
         dims, dp, share = built.moe_dims, built.dp, built.moe_dims.sh_inter
         sharded = any(map(built.shard, range(1, built.max_rows + 1)))
+        if hi:
+            sharded = columns and not m.draft
         part = next(part for start, part in V41_PARTS if name.startswith(start))
         own = {
             "attn.index_lists": (0,),  # K1 writes none, and K2 reads none
-            "attn": d[:8] if d[8:] else (),
+            "attn": d[:8] + (split if hi and not d[7] else ()) if d[8:] else (),
             "ffn.shared_experts": (share * dp,),
             "ffn.shared_experts.gate_up_proj": (2 * share, *d[1:2], dp),
             "ffn.shared_experts.w2": (*d[:1], share, dp),
         }.get(name, ())
         if m.draft and (name or layer).startswith(V41_DRAFT_HEAD):
             layer, part, own = -1, "head", (*d, 1) if m.kind == "markov" else ()
+            if hi and name.startswith("confidence_head"):  # its head runs none
+                own = (0, *d[1:])
+        elif verify:  # it picks its ids inside, and gathers no logits
+            part, own = "verify", (*d, 1, 0) if m.kind == "lm_head" else ()
         elif m.kind == "mhc":
             part = "k2" if layer in seams else "k1"
             seams.add(layer)
             own = (d[0], d[1] // built.tp) if sharded else ()
-            if part == "k2" and not m.draft and layer == len(plan.layers) - 1:
+            last = not (hi or m.draft) and layer == len(plan.layers) - 1
+            if part == "k2" and last:
                 m = replace(m, apart=_v41_gathers(plan, deploy, d[1], context))
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
@@ -540,10 +561,40 @@ def v41_kernels(tree, drafted, found: list) -> list:
         if not any(at):
             return m
         mono = tuple((s * rows, at[s - 1]) for s in ends)
-        steps = () if m.draft else ANY
-        return replace(m, mono=mono, steps=steps, mono_dims=() if own == d else own)
+        own = () if own == d else own
+        return replace(m, mono=mono, steps=() if m.draft else steps, mono_dims=own)
 
     return [placed(m) for m in found]
+
+
+def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
+    """What ATOM's hi monokernels run a verify's modules in, put into `kernels`: a launch
+    a layer, one for both Engrams' projections and one for the norm and the head, and
+    for a `drafted` pass one a stage and one for its head. With the build plan of that
+    draft, whether a rank folds the streams' columns it owns alone at any width, as it
+    is then taken to at each, a lower bound, and the `sparse_attention` dims that share
+    a long request's index keys over the ranks."""
+    from atom.models.deepseek_v41.mono import hi_compose, hi_gate, hi_plan
+    from atom.models.deepseek_v41.mono.hi.v41 import recipe, schedules
+
+    widths, runs = hi_compose.ROWS, {}
+    engrams = tree.config.engram_layer_ids
+    for p in hi_plan.plan_layers(tree.topology, engrams, engram_on=True):
+        one = dict.fromkeys(("k1", "k2", "compress", "moe"), f"mono_layer.{p.layer_id}")
+        runs[p.layer_id] = one | {"engram": "mono_engram"} if p.hi else {}
+    runs[p.layer_id]["streams"] = "mono_head"
+    runs[-1] = {"verify": "mono_head"}
+    for n, at in runs.items():
+        kernels |= {(n, part): [name] * widths[-1] for part, name in at.items()}
+    draft, most = _draft(config, deploy) if drafted else (None, 0)
+    if most:
+        for n in range(len(draft.layers)):
+            for part in ("k1", "k2", "moe"):
+                kernels[f"{n}", part] = [f"mono_layer.mtp.{n}"] * len(widths)
+        kernels[-1, "head"] = ["mono_head"] * len(widths)
+    columns = "sharded" in {recipe.residual_layout(deploy.tp, rows=s) for s in widths}
+    knobs = schedules.knobs(schedules.KV1, widths[0], tokens=hi_gate.MAX_CTX)
+    return draft, columns, (0, deploy.tp, knobs["IDX_PCAP"])
 
 
 def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:

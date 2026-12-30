@@ -310,7 +310,8 @@ class Module:
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
     most compressed entries the indexer scores, 0 for all, and the bytes an entry of
-    the index lists it reads), `block_sparse_attention`
+    the index lists it reads, then the ranks that share a request's scoring past a
+    context, and that context), `block_sparse_attention`
     (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
@@ -744,6 +745,8 @@ def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
     kept = getattr(_work(alone, view, 0, 0), "bytes", 0)
     if m.kind == "kv_write":
         rows = 2 * d[1] * d[2] * act
+    elif m.kind == "lm_head":
+        kept = gemm(0, *d[:2], b=m.fmt).bytes
     elif m.kind == "window_write":
         kept /= 2  # read as stored
     elif m.kind == "rotary" and m.draft == CONTEXT:
@@ -1398,7 +1401,8 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     an indexer scores where it has one, every compressed entry, or at most its
     `cap`, at `index`. Q is read at `act`, O written in bf16. A replayed tail's window
     is the last of its request's `tokens` new rows, its compressed entries its whole
-    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices.
+    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. Its
+    hi monokernels share the scoring of a request past `most` tokens over `cp` ranks.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1406,14 +1410,19 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     traffic. Each request's KV entries, read once on each rank its queries
     reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
-    cap, size = (*m.dims[7:], 0, 0)[:2]
+    cap, size, cp, most = m.dims[7:] + (0, 0, 1, inf)[len(m.dims) - 7 :]
     near, decode = rows, any(r.decode for r in rows)
     if m.replay and not decode:
         near = [RequestShape(rows[0].query_tokens, min(tokens, window), False)]
     work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
-        work += _index_scores(rows, ratio, index_heads, index_dim, m.index, cap)
+        for ranks in dict.fromkeys((1, cp)):
+            own = [r for r in rows if (r.context_tokens > most) == (ranks > 1)]
+            if own:
+                part = _index_scores(own, ratio, index_heads, index_dim, m.index, cap)
+                flops = {f: n / ranks for f, n in part.flops_by_format.items()}
+                work += Work(flops, part.bytes / ranks)
     if size:
         inside = _sparse_reads(near, window, 0)[0]
         new = near if m.replay else _alone(rows)

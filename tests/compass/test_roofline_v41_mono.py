@@ -67,6 +67,8 @@ DEPLOYED["dp8 fp8 pool"] = (*DEPLOYED["dp8 draft"], "--kv-cache-dtype=fp8")
 DEPLOYED["tp2 fp4"] = (2, *DEPLOYED["fp8 pool"][1:], *DEPLOYED["fp4"][2:])
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
+DEPLOYED["hi"] = DEPLOYED["hi off"] = (*DEPLOYED["tp8"], *DEPLOYED["fp4"][2:])
+DEPLOYED["hi tp2"] = (2, *DEPLOYED["hi"][1:])
 DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
 DEPLOYED["unwritten"] = DEPLOYED["refused fp8"] = DEPLOYED["fp8 pool"]
 #: One norm of the draft's last stage in a dtype ATOM's `bind_layer` refuses.
@@ -81,6 +83,7 @@ def _walks(name: str) -> list:
     script = {"refused": REFUSED, "unwritten": UNWRITTEN}.get(name.split()[0], WALKS)
     sampler = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int("sampled" in name))}
     sampler["ATOM_DSPARK_FUSED_MARKOV_SAMPLE"] = str(int(name != "unfused"))
+    sampler["ATOM_DSV41_MONO_HI"] = "0" if name == "hi off" else "auto"
     with patch.dict(os.environ, sampler):
         printed = mla._printed(script, json.dumps(DEPLOYED[name]), config)
     return pickle.loads(base64.b64decode(printed))
@@ -121,6 +124,8 @@ SPLIT = {"mono_k1.2": K1 | SCORER, "mono_k2.2": K2}
         ("dp8", 12, 1, {"mono_k1.1": K1, "mono_k2.1": K2, None: ENGRAM}),
         ("dp8", 13, 1, {None: K1 | K2 | ENGRAM}),
         ("ep8", 36, 1, {"mono_layer.1": K1 | K2, None: ENGRAM}),
+        ("hi", 48, 1, {"mono_layer.1": K1 | K2, "mono_engram": ENGRAM}),
+        ("hi", 48, 2, {"mono_layer.2": K1 | K2 | SCORER | PACK}),
         ("ep8", 37, 1, {"mono_layer.1": K1 | K2 - MEGA, None: ENGRAM | MEGA}),
     ],
 )
@@ -481,3 +486,77 @@ def test_only_a_draft_pass_mono_serves_moves():
             k: s for k, s in was.items() if "draft r" not in k
         }
         assert now["draft roofline.mono_head"] and "draft roofline.moe" not in now
+
+
+def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
+    walked = _walks("hi")[0]
+    for requests in 1, 5, 8:
+        step = _step(*[(6, 1024, True)] * requests)
+        ran = _held(StepRooflineBackend(_machine(), walked), step, 6 * requests)
+        kinds = collections.Counter()
+        for m, count in ran:
+            if m.kind != "replay_launch":  # a prefill's alone
+                kinds[m.kind] += count
+        assert kinds == {
+            "embedding": 1,
+            "mono_engram": 1,
+            "mono_layer": 40,
+            "mono_head": 1,
+        }
+    names = {_at(m, 5 * 8) for m in walked if m.draft > 0}
+    assert names == {"mono_head", *(f"mono_layer.mtp.{n}" for n in range(3))}
+
+
+@pytest.mark.parametrize("tp", [8, 2])
+def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
+    """Every weight, KV entry and row once: both Engrams' in one launch, and the head
+    no logits. Past 65,536 tokens the ranks share a request's index keys, but where the
+    pool of candidates is capped. The draft's streams are whole."""
+    walked, hidden, rows = _walks("hi" if tp == 8 else "hi tp2")[0], 5120, 6
+    heads, inter, step = 4096 * 8 // tp, 2304 // tp, _step((rows, 1024, True))
+    entry, pool, pad = 1024, 512 * 1024, {8: 3, 2: 4}[tp]
+    dense = (1792 + 3 * inter) * hidden + heads * 1280 + heads * 1024
+    dense += hidden * heads // 4 + 128 * entry  # the window holds the rows it stores
+    seams, streams = 2 * 24 * 4 * hidden * 4, 2 * 4 * hidden * 2
+    layer = dense + (seams + rows * streams) / tp + 2 * 384 * hidden
+    layer += reached(384, 6, rows) * expert(inter, hidden, pad)
+    scorer = 4096 * 1280 + 2 * 32 * hidden + pool
+    pooled = scorer + 2 * 1024 * hidden + 2 * 128 * 512  # and what packs new entries
+    moves(walked, "mono_layer.0", step, layer)
+    moves(walked, "mono_layer.3", step, layer + pool)
+    moves(walked, "mono_layer.2", step, layer + pooled + (512 + 3) * 64)
+    moves(walked, "mono_layer.24", step, layer + scorer + 1024 * 64)
+    for context, ranks in (65536, 1), (65538, tp):
+        long, keys = _step((rows, context, True)), context * 64
+        moves(walked, "mono_layer.2", long, layer + pooled + keys / 2 / ranks + 3 * 64)
+    vocab, ids = 129280 // tp, 6144
+    moves(walked, "mono_engram", step, (2 * 25600 // tp + rows * 3 * 2) * ids)
+    drafts = [m for m in walked if m.draft > 0]  # whose head has the target's name
+    target = [m for m in walked if m not in drafts]
+    moves(target, "mono_head", step, 2 * (vocab + rows) * hidden)
+    taps, own = 3 * hidden, 3 * 512
+    held = hidden // tp * taps + own * hidden
+    moves(walked, "mono_context", step, held + rows * 2 * (taps + own))
+    stage = dense + seams + 5 * streams + 2 * 128 * hidden
+    stage += reached(128, 3, 5) * expert(inter, hidden, pad)
+    moves(walked, "mono_layer.mtp.0", step, stage)
+    moves(drafts, "mono_head", step, 2 * (vocab + 5) * (hidden + 256))
+
+
+def test_only_a_verify_the_hi_path_serves_moves():
+    (served, off, unread), ordinary = _walks("hi"), _walks("hi off")[0]
+    assert off == [dataclasses.replace(m, **NATIVE) for m in served]
+    query = (6, 1024, True)
+    other = [_step((5, 1024, True)), _decode(1), _decode(6), _step(*[query] * 9)]
+    other += [_step((512, 1024, False)), _step(query, (5, 1024, True))]
+    for step in other:
+        now, was = _seconds(served, step), _seconds(off, step)
+        assert {k: s for k, s in now.items() if "draft r" not in k} == {
+            k: s for k, s in was.items() if "draft r" not in k
+        }
+    one = _step(query)
+    assert _seconds(unread, one) == _seconds(off, one)
+    for walked, us in (served, [821.935, 63.277]), (ordinary, [830.268, 61.566]):
+        cost = StepRooflineBackend(_machine(), walked).price(one)
+        both = [sum(t.seconds for t in part) for part in (cost.terms, cost.draft_terms)]
+        assert [s * 1e6 for s in both] == pytest.approx(us, abs=0.001)
