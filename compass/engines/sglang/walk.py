@@ -110,8 +110,12 @@ NORMED = (
 )
 AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3")} | {
     MODELS + "minicpm3.MiniCPM3AttentionMLA": _latent_copies,
-    # Its native norms, each over every head, make their slice of a projection contiguous.
-    OLMO2: lambda layer, q, k: [("copy", q, q), ("copy", k, k)],
+    # Its native norms, each over every head, make their slice of a projection contiguous,
+    # past one rank for an all-gather, which ends in a copy that the norm reads. A norm's
+    # `Module` holds its gather, and a copy inside a `Module` is a launch of no bytes.
+    OLMO2: lambda layer, q, k: (
+        [("copy",)] * 2 + [("copy", q, q), ("copy", k, k)] * (layer.tp_size > 1)
+    ),
     # The casts of Q and K to fp32, in which it rotates them, and back.
     MINICPM: lambda layer, q, k: [
         ("launch", *d) for d in ((q, 2 * q), (k, 2 * k), (2 * q, q), (2 * k, k))
@@ -279,13 +283,13 @@ def walk(
             around = next((f for c, f in AROUND.items() if engines._is(layer, c)), None)
             if around and (off or not m.write[0]):
                 heads = layer.attn.tp_q_head_num, layer.attn.tp_k_head_num
-                # Inductor fuses a copy into the native norm that reads it, but OLMo2's
-                # past one rank go to a gather.
-                fuses = native and (not engines._is(layer, OLMO2) or layer.tp_size == 1)
                 for kind, *dims in around(
                     layer, *(n * layer.attn.head_dim for n in heads)
                 ):
-                    eager = kind == "launch" or bool(fuses)
+                    # Inductor fuses a copy into the native norm that reads it. A gather
+                    # reads OLMo2's that move bytes.
+                    fused = native and not (dims and engines._is(layer, OLMO2))
+                    eager = kind == "launch" or bool(fused)
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
             if engines._is(layer, MINICPM):

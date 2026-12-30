@@ -16,13 +16,13 @@ import pickle
 import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_dsa import GLM53, MTP3, _glm53
-from test_backend_step_roofline_v4 import _module
 from test_roofline_kimi_mono_launches import (
     _bare,
     _held,
     _machine,
     _step,
     expert,
+    kernel_seconds,
     moves,
     one_kernel,
     reached,
@@ -30,7 +30,7 @@ from test_roofline_kimi_mono_launches import (
 from test_run_modules_mtp import HERE
 
 from compass.cost.shape import sum_tokens
-from compass.cost.work import Work, _work
+from compass.cost.work import _work
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The experts' MXFP4, and the fp8 that ATOM's recipes quantize the rest to online.
@@ -76,8 +76,7 @@ def _glm52(drafts=3) -> list:
 def launched(modules, step, kernel="mono_layer") -> float:
     """The price of the one `kernel` that runs `modules` on `step` (`one_kernel`)."""
     work = one_kernel(kernel, modules, step)
-    own = dataclasses.replace(work, comm=())
-    return max(_module(w, _machine()) for w in (own, Work(comm=work.comm)))
+    return kernel_seconds(work)
 
 
 #: The fields that place a module in a kernel, as one that ATOM launches holds them.
@@ -164,7 +163,7 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(req
     kv = 1024 * requests * (512 + 64)
     moved = qkv + q_b + o_proj + kv_b + router + kv + 2 * n * hidden * 2
     moved += (reached(256, 8, n) + 1) * expert(512, hidden)
-    index = q_b + (128 + 2 * 32) * hidden + (1024 * requests + n) * 128
+    index = q_b + (128 + 2 * 32) * hidden + 1024 * requests * 128
     served, fused, _ = _glm52()
     moves(served, "mono_layer.6", step, moved)
     moves(fused, "mono_layer.6", step, moved + index)

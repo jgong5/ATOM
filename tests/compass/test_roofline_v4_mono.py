@@ -21,12 +21,12 @@ from test_roofline_kimi_mono_launches import (
     _machine,
     _step,
     expert,
+    kernel_seconds,
     moves,
     one_kernel,
     reached,
 )
 
-from compass.cost.work import bounds
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The model walked as ATOM's recipe serves it, then after each change named, undone
@@ -65,11 +65,13 @@ print(base64.b64encode(pickle.dumps(walks)).decode())
 """
 FORMATS = "--kv_cache_dtype=fp8", "--index-cache-dtype=fp4"
 MTP3 = "--method", "mtp", "--num-speculative-tokens", "3"
+REUSE = "--hf-overrides", '{"use_index_cache": true, "index_topk_freq": 4}'
+DEPLOYED = {"plain": (), "mtp3": MTP3, "reuse": REUSE}
 
 
 @functools.cache
 def _walks(name: str = "plain") -> dict:
-    args = *FORMATS, "--no-enable_prefix_caching", *(MTP3 if name == "mtp3" else ())
+    args = *FORMATS, "--no-enable_prefix_caching", *DEPLOYED[name]
     printed = mla._printed(WALKS, json.dumps(args), json.loads(CONFIG.read_text()))
     return pickle.loads(base64.b64decode(printed))
 
@@ -143,8 +145,6 @@ def test_a_layer_is_one_kernel_at_one_row_and_its_two_halves_at_more(
 def test_a_served_decode_prices_each_kernel_as_one_launch(
     name, requests, query, kernels
 ):
-    """On its modules' summed work, with one floor. The experts' all-reduce is one
-    more bound of the kernel that runs them, the attention's its own time."""
     step, rows = _decode(requests, query), requests * query
     walks, held = _walks(name), collections.defaultdict(list)
     for m in walks["off"]:
@@ -160,12 +160,9 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(
     price, count = collections.Counter(), collections.Counter()
     for (_, kernel), own in held.items():
         if own:
-            bound = bounds(one_kernel(f"mono_{kernel}", own, step), _machine())
-            comm = bound.pop("comm")
-            own = max(bound.values())
-            price[f"roofline.mono_{kernel}"] += (
-                own + comm if kernel == "k1" else max(own, comm)
-            )
+            one = one_kernel(f"mono_{kernel}", own, step)
+            assert one.comm
+            price[f"roofline.mono_{kernel}"] += kernel_seconds(one)
             count[f"mono_{kernel}"] += 1
     assert count == kernels
     served, off = (_seconds(walks[at], step) for at in ("served", "off"))
@@ -234,6 +231,38 @@ def test_one_request_in_a_graph_of_two_runs_its_own_row_in_mono_or_in_atoms_modu
     wide = dataclasses.replace(_decode(1, 4), graph_rows=2)
     assert _seconds(mtp3, wide) == _seconds(_native(mtp3), wide)
     assert "roofline.mono_k1" in _seconds(mtp3, _decode(2, 4))
+
+
+def test_a_layer_that_reuses_a_selection_runs_no_indexer_and_reads_the_keys():
+    """A layer of ratio 4 selects on every fourth of the 30, natively and in Mono."""
+    plain, reuse = _walks()["off"], _walks("reuse")
+    held = {m.name: m for m in plain}
+    for walked in reuse["served"], reuse["off"]:
+        scored = {m.layer for m in walked if ".indexer" in m.name}
+        attention = [m for m in walked if m.kind == "sparse_attention"]
+        ratio = [m for m in attention if m.dims[3] == 4]
+        reused = {m.layer for m in ratio} - scored
+        assert (len(ratio), len(reused)) == (30, 22)
+        for m in attention:
+            dims = held[m.name].dims
+            assert m.dims == ((*dims[:5], 0, 0) if m.layer in reused else dims)
+        gone = {n for n, m in held.items() if ".indexer" in n and m.layer in reused}
+        assert gone and {m.name for m in walked} == held.keys() - gone
+    step = _decode(1)
+    assert "roofline.mono_layer" in _seconds(reuse["served"], step)
+    for own, all_score in (reuse["served"], _walks()["served"]), (reuse["off"], plain):
+        now, was = _seconds(own, step), _seconds(all_score, step)
+        assert sum(now.values()) < sum(was.values())
+
+
+@pytest.mark.parametrize("name,query", [("plain", 1), ("mtp3", 4)])
+def test_a_step_that_samples_or_returns_logprobs_runs_atoms_modules(name, query):
+    walks, step = _walks(name), _decode(2, query)
+    sampled = dataclasses.replace(step, samples=True)
+    assert _seconds(walks["served"], sampled) == _seconds(walks["off"], step)
+    # Another model's Mono serves it: no module of its is `live`.
+    other = [dataclasses.replace(m, live=False) for m in walks["served"]]
+    assert _seconds(other, sampled) == _seconds(other, step)
 
 
 def test_a_step_mono_does_not_serve_prices_its_modules_alone():

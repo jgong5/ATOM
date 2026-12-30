@@ -179,13 +179,16 @@ class DeepseekV41(LaunchFeatures):
         # A DP dummy runs the decoder only beside a peer's tail: it samples
         # nothing of its own, though its line produces output.
         own = bool(view.produces_output) and not view.dp_dummy
-        tail = (own or view.group_tail) and decoder is not None
+        # A peer that decodes runs it on every rank too, and the group then
+        # replays no request graph.
+        tail = (own or view.group_tail or view.group_decodes) and decoder is not None
         running_bs = view.target_bs or len(view.requests)
         # A step some rank's attention backend refuses a graph for runs
         # eagerly as one group, its tail included (`ForwardMode.decide`,
         # `graphable`).
         eager = view.group_needs_eager
         body = eager or all(n < tokens for n in graphs["token"]["prefill"])
+        eager = eager or view.group_decodes
         return {
             "eager_body": float(body),
             "eager_tail": float(tail and (eager or [running_bs, True] not in decoder)),

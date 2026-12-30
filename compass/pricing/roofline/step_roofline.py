@@ -243,10 +243,10 @@ def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None
 
 
 def _launch(kernel: str, run) -> Module:
-    """`run`, the modules one `kernel` runs, as one module of its name."""
-    fused = any(m.fused for m in run)  # its collective runs in it, as theirs
+    """`run`, the modules one `kernel` runs, as one module of its name, `fused`: every
+    collective of a module Mono places runs in its kernel."""
     kind, draft = kernel.split(".")[0], run[0].draft
-    return Module("", kind, parts=tuple(run), fused=fused, draft=draft)
+    return Module("", kind, parts=tuple(run), fused=True, draft=draft)
 
 
 def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
@@ -516,6 +516,9 @@ class StepRooflineBackend(CostBackend):
             kernels, alone, said = {}, Counter(), ""
             for placed, m in held:
                 at = _kernel(placed, step, peer)
+                if at == m.kind:
+                    alone[dataclasses.replace(m, ranks=1, fused=False)] += 1
+                    continue
                 if at and placed.apart:
                     alone.update(placed.apart)
                 elif not at or placed.again:
@@ -603,6 +606,7 @@ class StepRooflineBackend(CostBackend):
         # The step's own tokens, where Mono serves it on those alone (`live`).
         ran = sum_tokens(rows) if self.live else tokens
         step, peer = _step(batch_view, ran), batch_view.group_prefills
+        step = None if self.live and batch_view.samples else step
         whole, said = self._kernels(self.mono, self.shapes, step, peer)
         ran = ran if any(m.parts for m in whole) else tokens
         for m, count in (self.outside if split else whole).items():
