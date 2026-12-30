@@ -502,7 +502,7 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
     # roofline prices its target alone and marks it an idle group's step, the
     # drafter, which never proposes there, and its KV pass, which a dummy
     # skips, unpriced; one rank's dummy beside a busy peer, a prefill dummy, and
-    # any step off a producer, not marked, a drafter's terms all priced.
+    # any step off a producer, not marked, a drafter's passes priced, its KV at 0 s.
     from compass.cost.cost import IDLE_DP_GROUP
 
     modules = [TARGET, *DRAFTER] if drafted else [TARGET]
@@ -523,6 +523,7 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
     assert alone.price(beside) == off
     assert bool(off.draft_terms) is drafted
     assert len(off.terms) == len(target.terms) + drafted  # the draft KV pass
+    assert off.target_seconds == target.target_seconds
 
 
 #: A drafter's MoE over a data-parallel group of 2, its block 3 wide: with

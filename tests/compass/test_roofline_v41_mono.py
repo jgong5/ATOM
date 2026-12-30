@@ -459,6 +459,18 @@ def test_a_padded_decodes_context_write_projects_its_pads_in_monos_kernel_alone(
     assert sum(wrote) * 1e6 == pytest.approx(us, abs=0.001)
 
 
+@pytest.mark.parametrize("name,us", [("dp8 fp8 pool", 14.566), ("dp8 draft", 23.760)])
+def test_a_dummy_decode_writes_no_context_and_one_beside_a_dummy_does(name, us):
+    walked = _walks(name)[0]
+    beside = dataclasses.replace(_decode(1, 8), draft_group_bs=1, group_dummies=1)
+    dummy = dataclasses.replace(beside, dp_dummy=True)
+    was, now = _seconds(walked, beside), _seconds(walked, dummy)
+    wrote = [was.pop(k) for k in list(was) if k.startswith("draft_kv")]
+    assert sum(wrote) * 1e6 == pytest.approx(us, abs=0.001)
+    assert not any(now.pop(k) for k in list(now) if k.startswith("draft_kv"))
+    assert now == was  # the target and the draft passes
+
+
 def test_only_a_draft_pass_mono_serves_moves():
     served = _walks("tp8")[0]
     bare = [dataclasses.replace(m, **NATIVE) if m.draft > 0 else m for m in served]
