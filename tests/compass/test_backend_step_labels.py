@@ -473,6 +473,9 @@ def _dp2_record(directory, monkeypatch, group=GROUP):
                 is_final_chunk=None,
                 external_request_ids=[None] * len(rows),
                 produces_output=lambda: True,
+                final_prefill_requests=lambda rows=rows: sum(
+                    not r.decode for r in rows
+                ),
             )
             record.add(batch, runner, lambda batch: None)
         record.write()

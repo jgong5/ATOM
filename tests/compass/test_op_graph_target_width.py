@@ -855,6 +855,7 @@ def test_a_reader_asks_a_recorded_eager_dp_drafter_what_a_simulated_run_asks(
         is_final_chunk=None,  # a decode instance's batch: no prompt to digest
         external_request_ids=[None] * 3,
         produces_output=lambda: True,
+        final_prefill_requests=lambda: 0,
     )
     StepRecord(tmp_path / "recorded", 0).add(batch, None)
     line = json.loads((tmp_path / "recorded" / "dp0.jsonl").read_text())
