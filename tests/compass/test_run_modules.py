@@ -404,9 +404,14 @@ for m in walk(tree, drafter(config)):
         ({**V4, "num_hidden_layers": 2}, [], {}),
         # Nor does linear attention's, whose second value is a gate.
         (
-            {**QWEN3_NEXT, "num_hidden_layers": 1},
+            {**QWEN3_NEXT, "num_hidden_layers": 2},
             [],
-            {"model.layers.0.post_attention_layernorm": 2, "model.norm": 2},
+            {
+                "model.layers.0.post_attention_layernorm": 2,
+                "model.layers.1.input_layernorm": 2,
+                "model.layers.1.post_attention_layernorm": 2,
+                "model.norm": 2,
+            },
         ),
     ],
     ids=["v3-mtp", "m3", "v4", "qwen3-next"],
