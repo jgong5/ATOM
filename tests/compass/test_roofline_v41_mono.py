@@ -199,6 +199,7 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
 
 LAST, TAP, BLOCK = "layers.39.streams", ".tap", "drafter.streams"
 STATE = "drafter.state"
+WINDOWS, LISTS, SOURCES = "drafter.windows", "drafter.lists", "drafter.src_lists"
 PROMPT = _step((512, 1024, False))
 CHUNK = dataclasses.replace(PROMPT, produces_output=False)  # of a longer prompt
 PASS = dataclasses.replace(_decode(1, 8), draft_group_bs=1)  # over a DP group
@@ -245,9 +246,28 @@ _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
         ("tp8", STATE, CHUNK, 0, 0),
         ("dp8 draft", STATE, PASS, 1.714, 1.714),
         ("dp8 draft", STATE, IDLE, 0, 0),
+        # The gather of its three windows of 133 slots, read and written: 1,024 bytes a
+        # slot in bf16 and 528 in fp8, decoded for a bf16 draft. A kernel reads the pool, and
+        # one launch writes its rows' positions and key ranges, 140 bytes a request.
+        ("tp8", WINDOWS, _decode(8), 1.458, 2.456),
+        ("tp8", WINDOWS, _decode(9), 2.576, 2.576),
+        ("tp8", WINDOWS, PROMPT, 1.458, 1.784),
+        ("tp8", WINDOWS, CHUNK, 0, 0),
+        ("fp8 pool", WINDOWS, _decode(8), 1.458, 2.223),
+        ("fp8 draft", WINDOWS, _decode(8), 2.037, 2.037),
+        ("dp8 draft", WINDOWS, PASS, 1.458, 1.784),
+        ("dp8 draft", WINDOWS, IDLE, 0, 0),
+        # The positions of its rows and 138 indices each, 2,808 bytes a request with its
+        # anchor, but at TP1 in the first state's launch; and an fp8 draft's own lists.
+        ("tp8", LISTS, _decode(8), 0, 1.608),
+        ("tp8", LISTS, _decode(48), 1.713, 1.713),
+        ("fp8 draft", LISTS, _decode(48), 1.458, 1.458),
+        ("dp8 draft", LISTS, PASS, 0, 0),
+        ("tp8", SOURCES, _decode(48), 0, 0),
+        ("fp8 draft", SOURCES, _decode(8), 1.458, 1.458),
     ],
 )
-def test_the_streams_are_reduced_once_by_a_kernel_or_a_launch(
+def test_a_launch_beside_the_layers_is_charged_once_where_atom_launches_it(
     name, part, step, us, off
 ):
     for walked, price in zip(_walks(name), (us, off)):
@@ -357,6 +377,8 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
         part, kernel = m.name.removeprefix("drafter."), head
         if part == "state":  # a launch of its own, from the peers' shards
             kernel = "hc_mix" if k1 and name[:2] != "dp" else None
+        elif part in ("windows", "lists", "src_lists"):
+            kernel = k1 and f"{k1}.mtp.0"
         elif part not in HEAD:
             _, stage, part = f"{part}.".split(".", 2)
             part = f"seam {seams[stage]}" if m.kind == "mhc" else part.rstrip(".")

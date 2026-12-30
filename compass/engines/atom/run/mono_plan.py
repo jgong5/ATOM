@@ -433,6 +433,8 @@ V41_PARTS = (
 )
 #: What one launch runs after the draft's last stage, two of them that stage's own.
 V41_DRAFT_HEAD = ("head", "markov", "norm", "confidence_head")
+#: What ATOM's own modules launch before the draft's block, and its kernels do without.
+V41_DRAFT_READS = ("windows", "lists", "src_lists")
 
 
 def v41_kernels(tree, drafted, found: list) -> list:
@@ -529,6 +531,12 @@ def v41_kernels(tree, drafted, found: list) -> list:
             layer, part, own = -1, "head", (*d, 1) if m.kind == "markov" else ()
         elif m.draft and layer in ("state", "streams"):
             layer, part = -1, layer
+        elif m.draft and layer in V41_DRAFT_READS:  # its kernels read the pool
+            if layer == "windows":
+                # Of an int64 anchor, each row's position, ring row and key range: 28 bytes.
+                meta = Module("", "hc_mix", (4, 14 * rows, 1), draft=m.draft)
+                m = replace(m, apart=(meta,))
+            layer, part, own = "0", "k1", (0, 0)
         elif m.kind == "mhc":
             part = "k2" if layer in seams else "k1"
             seams.add(layer)

@@ -291,10 +291,10 @@ V4.1 ships it. Its modules carry its block width (`Module.draft`), and the
 pass that writes its KV over the target's rows is marked apart (`CONTEXT`):
 the stages' KV projections, one fp8 product, their norms and rotation, one
 launch, window writes, and the first stage's `main_proj` and `main_norm`.
-A launch builds the block's first state (`hc_mix`). `DraftAttention` rotates its
-block's Q and KV, and attends that and the window before it; the block's LM head,
-the target's, runs on its vocabulary shard, and the Markov sampler on that shard,
-once a position.
+Launches build the block's first state, gather the stages' windows and list what
+the block attends (`hc_mix`). `DraftAttention` rotates its block's Q and KV, and
+attends that and the window before it; the block's LM head, the target's, runs on its
+vocabulary shard, and the Markov sampler on that shard, once a position.
 
 DeepSeek-V4's DSpark, whose weights also ship with the target's, is built
 from the target's config, as `DSparkProposer` builds it, and laid out as
@@ -2332,8 +2332,9 @@ def _dspark(module, name):
     launch of their norms and rotation (`fused_draft_kv_tail`), which writes fp8
     windows too, and a bf16 window's write a stage; the launch that builds the block's
     first state, every stream of a row and its fp32 pre-mix, from its request's anchor
-    (the noise row they share left out, a lower bound); the reduction of the streams
-    the block's last stage hands on; its LM head, the target's, on this rank's
+    (the noise row they share left out, a lower bound); those before it, which gather every
+    stage's window and list what a block attends (`_draft_reads`); the reduction of the
+    streams the block's last stage hands on; its LM head, the target's, on this rank's
     vocabulary shard; and the Markov sampler over it."""
     from atom.config import get_current_atom_config
 
@@ -2351,11 +2352,36 @@ def _dspark(module, name):
     return (
         Module(f"{name}.context_kv", "gemm", kv, "fp8", act="fp8", draft=CONTEXT),
         *(dataclasses.replace(m, draft=CONTEXT) for m in (tail, *writes)),
+        *_draft_reads(name, stages, width),
         Module(f"{name}.state", "hc_mix", state),
         Module(f"{name}.streams", "hc_mix", streams),
         Module(f"{name}.head", "gemm", (vocab, hidden)),
         Module(f"{name}.markov", "markov", markov, ranks=tp),
     )
+
+
+def _draft_reads(name, stages: list, width: int) -> tuple:
+    """What V4.1's DSpark launches before its block of `width` rows: the gather of the
+    whole ring its `stages` attend, decoded into bf16 for a bf16 draft; the block's
+    positions, and the index list where its attention reads one, but where the first
+    state's launch writes both; and the two-source lists of a draft that reads the
+    window and the block apart, their context rows left out, a lower bound. No kernel
+    reads the ring slots' positions, nor any other draft's index list: neither is
+    charged a byte."""
+    from atom.config import get_current_atom_config
+    from atom.model_ops.deepseek_v41.dspark import two_source_draft
+
+    fp8 = _draft_kv_fp8(get_current_atom_config())
+    kept, ring = _v41_write(name, len(stages)).dims  # bytes a slot
+    read = kept if fp8 else 2 * sum(a.head_dim for a in stages)
+    apart = fp8 or two_source_draft()
+    found = [("windows", (ring * kept // 2, ring * read // 2, 1))]
+    # int32 is two elements of bf16, and the request's int64 anchor four.
+    if stages[0].wo_b.tp_size > 1:
+        found += [("lists", (4, 2 * width * (2 + (0 if apart else ring + width)), 1))]
+    if apart:
+        found += [("src_lists", (4, 2 * width * (width + 2), 1))]
+    return tuple(Module(f"{name}.{at}", "hc_mix", dims) for at, dims in found)
 
 
 def _mla(impl, name, kv, dsa=False):
