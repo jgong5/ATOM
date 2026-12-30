@@ -996,9 +996,9 @@ class NicPS:
     def next_end(self, horizon: float = math.inf):
         """``(time, seq)`` of the earliest end of a call on the wire were no call to
         start (None with none). With a `horizon`, None too once the walk has passed it
-        with no end: every end then lies past `horizon` (`settle_ps` reads an end only
-        to compare it with its next event there). The walk is kept, and a later call
-        on the same fluid goes on from it: the same steps, so the same answer."""
+        (strictly) with no end: every end then lies past `horizon` (`settle_ps` reads
+        an end only to compare it with its next event there). The walk is kept, and a
+        later call on the same fluid goes on from it: the same steps, so the same answer."""
         if not self.flows:
             return None
         # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end)
@@ -1011,7 +1011,7 @@ class NicPS:
         n, back = len(self.flows), self.back
         w = self._ne_walk
         if w is not None and w[0] == key and inherited is None:  # a walk cut short on this fluid: on from where it stopped
-            if w[1] >= horizon:
+            if w[1] > horizon:  # past it, not at it: an end can still lie at exactly the walk's time (bytes rounding to 0)
                 if _PROJ_CHECK:
                     self._ne_horizon_check(horizon, None)
                 return None
@@ -1040,7 +1040,9 @@ class NicPS:
                 if nxt > x:
                     f[0] -= r * (nxt - x)
             t = nxt
-            if t >= horizon:  # no end by `horizon`: every end lies past it; the walk kept to go on from
+            # no end by `horizon`: every end lies past it. Strictly past: at t == horizon a flow whose bytes rounded to
+            # 0 or below at this boundary ends at exactly t, which settle_ps takes before an event at `horizon` (te <= tq)
+            if t > horizon:  # the walk kept to go on from
                 self._ne_walk = (key, t, fl)
                 if _PROJ_CHECK:
                     self._ne_horizon_check(horizon, None)
