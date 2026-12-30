@@ -183,6 +183,8 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     rank1 = [_line(short), dummy, _line([[200, 200, False]]), _line(decode)]
     record(tmp_path, rank0, rank=0)
     record(tmp_path, rank1, rank=1)
+    engine = tmp_path / "steps" / "dp0.engine.json"
+    engine.write_text(json.dumps({"prefill_buckets": [128, 8192, 16384]}))
 
     got = list(bound.steps(tmp_path, tbo=True))
     views = {name.split(" ", 1)[1]: v for name, v, _ in got}
@@ -190,6 +192,9 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     # 9000 clears the 8192-token bar and both ranks split at their midpoints.
     assert views["dp0 step 0"].micro_batch_tokens == ((4500, 50), (4500, 50))
     assert views["dp1 step 0"].moe_tokens == 9100
+    # A split step replays no token graph; the whole one after it does.
+    assert views["dp0 step 0"].graph_tokens is None
+    assert views["dp0 step 1"].graph_tokens == 16384
     # A dummy rank counts one token and cannot split; nor can a decoding one.
     assert views["dp0 step 1"].moe_tokens == 9001
     assert views["dp0 step 1"].micro_batch_tokens is None
@@ -230,6 +235,23 @@ def test_a_dp_step_states_whether_a_rank_of_its_group_prefills(tmp_path):
     # 4 x 500 logits spread over the group, in bf16.
     sharded = gemm(4, 500, 64) + allgather(2, 4 * 64 * 2) + allgather(2, 4 * 500 * 2)
     assert priced[1] == pytest.approx(_module(sharded), rel=1e-12)
+
+
+def test_a_step_some_rank_prefills_states_the_token_graph_it_replays(tmp_path):
+    decode, chunk = _line([[1, 50, True]]), _line([[100, 100, False]])
+    record(tmp_path, [chunk, decode, decode, chunk], rank=0)
+    wide, refused = _line([[300, 300, False]]), chunk | {"group_needs_eager": True}
+    record(tmp_path, [chunk, wide, decode, refused], rank=1)
+
+    def stated():
+        return {n.split(" ", 1)[1]: v.graph_tokens for n, v, _ in bound.steps(tmp_path)}
+
+    assert set(stated().values()) == {None}
+    engine = tmp_path / "steps" / "dp0.engine.json"
+    engine.write_text(json.dumps({"prefill_buckets": [128, 256, 512]}))
+    got = stated()
+    assert [got[f"dp0 step {i}"] for i in range(3)] == [128, 512, None]
+    assert got["dp1 step 3"] is None
 
 
 def test_an_mtp_record_is_measured_by_its_target(tmp_path):

@@ -27,7 +27,15 @@ import pytest
 import torch
 from test_backend_step_linear import backend
 from test_backend_step_linear import view as linear_view
-from test_backend_step_roofline_v4 import BOUND, EP2, EP_OFF, _module, machine, view
+from test_backend_step_roofline_v4 import (
+    BOUND,
+    EP2,
+    EP_OFF,
+    LINK,
+    _module,
+    machine,
+    view,
+)
 from test_dp_step_max import runner
 from test_moe_gather_rows import decode
 
@@ -366,11 +374,61 @@ def test_a_dummy_runs_what_its_own_row_runs_with_and_without_a_token_graph(spec)
         Module("fill", "replay_launch", (0, 8), runs=(False, False, True)),
     ]
     dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 4096))
-    graph = dataclasses.replace(dummy, group_rows=(4096, 4096))
+    graph = dataclasses.replace(dummy, graph_tokens=4096)
     assert set(_cost(modules, dummy, spec)) == {"roofline.replay_launch"}
-    assert set(_cost(modules, graph, spec)) == {"roofline.mhc"}
+    bucket = _cost(modules[1:2], prefill((4096, 4096)), spec)
+    assert _cost(modules, graph, spec) == bucket and set(bucket) == {"roofline.mhc"}
     for step in prefill((10, 10)), view((1, 30, True)):
         assert set(_cost(modules, step, spec)) == {"roofline.gemm", "roofline.mhc"}
+
+
+@BOUND
+def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
+    # 5 tokens in an 8-token graph, a peer's 6 beside: the projection runs on 8 rows
+    # and the MoE moves both ranks' 8. The attention, the experts, the LM head and the
+    # drafter's KV pass keep the rows of the request.
+    head = Module("head", "lm_head", (64, 8))
+    moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2)
+    attention = dataclasses.replace(REPLAYED[3], replay=0)
+    modules = [TARGET, attention, head, moe, DRAFTER[3]]
+    eager = dataclasses.replace(prefill((5, 9)), moe_routed_rows=11, moe_tokens=11)
+    was = _cost(modules, eager, spec)
+    sent = (16 - 11) * (2 * 32 * 2 + 2 * 2 * 4) / 2 / LINK
+    assert was["roofline.gemm"] == _module(gemm(5, 8, 8), spec)
+    assert _cost(modules, dataclasses.replace(eager, graph_tokens=8), spec) == (
+        pytest.approx(
+            was
+            | {"roofline.gemm": _module(gemm(8, 8, 8), spec)}
+            | {"roofline.moe": was["roofline.moe"] + sent}
+        )
+    )
+    # A graph the group fills costs what the same step costs without one.
+    full = dataclasses.replace(prefill((8, 9)), moe_routed_rows=16, moe_tokens=16)
+    graph = dataclasses.replace(full, graph_tokens=8)
+    assert _cost(modules, graph, spec) == pytest.approx(_cost(modules, full, spec))
+    # A decoding rank replays it too, and samples every row the graph hands on.
+    beside = dataclasses.replace(
+        view((1, 30, True)), group_prefills=True, graph_tokens=8
+    )
+    assert _cost([TARGET, head], beside, spec) == {
+        "roofline.gemm": _module(gemm(8, 8, 8), spec),
+        "roofline.lm_head": _module(gemm(8, 64, 8), spec),
+    }
+
+
+@BOUND
+def test_a_decode_beside_a_prefill_gathers_its_tail_in_a_replayed_layer(spec):
+    # The decoding rank sends its graph's 8 rows, the prefilling peer a 2-row tail in
+    # a replayed layer and its own graph's 8 before one; the eager step reads 9.
+    eager = dataclasses.replace(
+        view((1, 30, True)), group_prefills=True, moe_routed_rows=9, moe_tokens=9
+    )
+    graph = dataclasses.replace(eager, graph_tokens=8)
+    for replay, rows in ((2, 8 + 2), (0, 8 + 8)):
+        moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2, replay=replay)
+        was, got = (_cost([moe], v, spec)["roofline.moe"] for v in (eager, graph))
+        sent = (rows - 9) * (2 * 32 * 2 + 2 * 2 * 4) / 2 / LINK
+        assert got - was == pytest.approx(sent)
 
 
 def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
@@ -474,6 +532,7 @@ def test_a_block_drafters_batch_view_states_the_groups_running_batch():
         is_prefill=False,
         tbo_collective_active=False,
         running_tokens_are_unified=True,
+        prefill_token_graph=False,
         running_tokens=8,
         use_cudagraph=True,
         running_bs=4,

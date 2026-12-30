@@ -524,8 +524,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
-        # row's at this rank's heads alone (`_local_q_proj`, a row view).
+        # row's at this rank's heads alone (`_local_q_proj`, a row view), a prefill
+        # graph's pad row with them.
         local = sum_tokens(view.prefill)
+        if view.graph_tokens:
+            local = tokens - sum_tokens(view.decode)
         work = gemm(local, d[0] // m.qrep, d[1], m.act, m.fmt) if local else Work()
         if decoded := tokens - local:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
@@ -616,7 +619,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "mla_attention":
         return _mla_attention(m, view) + Work(launches=_mla_launches(m, view, tokens))
     if m.kind == "mla_up":
-        return _mla_up(m, view, tokens - sum_tokens(view.prefill))
+        return _mla_up(m, view, tokens)
     if m.kind == "lm_head":
         if not sampled:
             return None
@@ -1174,8 +1177,8 @@ def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Wor
     return pack + all_to_all(dcp, sent) + combined
 
 
-def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
-    """MLA's up-projection of the latent KV, at `decoded` decode rows.
+def _mla_up(m: Module, view: BatchView, tokens: int) -> Work:
+    """MLA's up-projection of the latent KV, on a step of `tokens` rows.
 
     A decode step absorbs it into two fp8 batched GEMMs, one weight a head:
     each query's no-rope part into the latent width, and the attention's
@@ -1189,7 +1192,9 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     (`_chunked`). The one-pass gather writes bf16, the chunked one `kv_out`:
     fp8 where it feeds an fp8 prefill attention through FlyDSL's gather. Either
     also reads each row's rope once and writes it into every head's K, but for the
-    zero lanes the attention slices off (`zero_rope`).
+    zero lanes the attention slices off (`zero_rope`). A prefill's token graph holds
+    the linear, on its every row, whatever its attention, outside the graph, gathers
+    (`forward_prefill_split`).
 
     Under a decode context-parallel group (`dims[4]`), with the query
     replicated and the output projected before the merge, a decode absorbs
@@ -1206,6 +1211,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     dcp = m.dims[4] if len(m.dims) > 4 else 1
     work = Work()
     if view.decode:
+        decoded = tokens - sum_tokens(view.prefill)
         work += _absorbed(decoded, heads * dcp, heads * dcp, nope, v, latent)
     if not (rows := view.prefill):
         return work
@@ -1216,11 +1222,14 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     cached = sum_context(rows) - new
     chunked = _chunked(m, rows, dcp)
     linear = new if not cached or chunked else 0
+    gathered = cached + new - linear
+    if view.graph_tokens:
+        linear = tokens - sum_tokens(view.decode)
     if linear:
         work += gemm(linear, width, latent, m.act, m.fmt)
         unread = linear * latent * (ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.act])
         work += Work({}, unread, launches=int(m.act != ACT))
-    if gathered := cached + new - linear:
+    if gathered:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
         out = m.kv_out if chunked else ACT
         moved = gemm(gathered, width, latent, m.kv, m.fmt, out).bytes
