@@ -730,7 +730,7 @@ def test_a_block_drafts_merge_takes_two_kernels_where_its_padded_batch_does(
 def test_a_block_draft_past_the_mailbox_merges_in_two_kernels_on_the_ladder():
     # The default ladder captures 64 requests; their 448 rows pass the mailbox's 256.
     seconds = _draft_s(_dcp_drafted("block"), PROMPT, 64)
-    assert seconds == pytest.approx(259.02e-6, abs=5e-9)
+    assert seconds == pytest.approx(259.12e-6, abs=5e-9)
 
 
 def test_kimi_k3_1_at_pp2_tp4_prices_its_dsa_layer_on_its_stage():

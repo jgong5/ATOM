@@ -277,6 +277,14 @@ def test_two_records_of_one_sequence_compare_equal(tmp_path, monkeypatch):
     assert sorted(ranks["real"].values()) == [0, 0, 1, 1]
 
 
+def test_a_record_made_before_finishes_prompt_compares_equal(tmp_path):
+    line = {"step": 0, "batch": [], "rows": [[8, 8, False]], "named": []}
+    for side, field in (("old", {}), ("new", {"finishes_prompt": True})):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "dp0.jsonl").write_text(json.dumps(line | field) + "\n")
+    assert compare(tmp_path / "old", tmp_path / "new")["first_divergence"] == {0: None}
+
+
 @pytest.mark.parametrize(
     "budget, length",
     # At a 128-token budget requests 1, 2 and 3 open with a different first

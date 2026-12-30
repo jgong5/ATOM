@@ -165,6 +165,12 @@ def test_the_k3_mla_draft_at_tp8_classifies_every_module(built):
         ("norm", (512,), "bf16", 1): 2,
         ("rotary", (64,), "bf16", 1): 2,
     }
+    # Of the block's norms its first layer's input adds no residual, nor do the target's.
+    norms = "input_layernorm", "post_attention_layernorm"
+    assert {m.name.partition(".")[2]: m.residual for m in built if m.residual} == {
+        **{f"layers.{i}.{norm}": 2 for i in (0, 1) for norm in norms[i == 0 :]},
+        "final_norm": 2,
+    }
     # Whose launch stores the latent, 512 + 64 values a row at fp8.
     writes = [m.write for m in built if m.kind == "rotary" and m.draft == CONTEXT]
     assert writes == [(576, 576)] * 2
