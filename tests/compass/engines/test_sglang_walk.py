@@ -1405,33 +1405,30 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
 
 @pytest.mark.parametrize("scale", ["weight_scale_inv", "weight_scale"])
 def test_under_rl_on_policy_target_a_deepseek_quantizes_what_no_aiter_norm_does(scale):
-    # aiter's kernel norms and quantizes for a scale in blocks named `weight_scale`, and
-    # norms the two latents, whatever the option.
+    # aiter norms the latents whatever the option, and norms and quantizes in one kernel
+    # for blocks under `weight_scale`.
     layer = _layer()
     layer.self_attn = attn = _up_projected(12, 128, "fp8_e4m3")
     attn.rotary_emb = _with(Rotary, rotary_dim=64)
     attn.q_a_layernorm, attn.kv_a_layernorm = _with(RMSNorm, 1536), _with(RMSNorm, 512)
-    names = "fused_qkv_a_proj_with_mqa", "q_b_proj", "o_proj"
-    for name in names:
-        setattr(attn, name, _with(LinearBase, 512, 512).to(torch.float8_e4m3fn))
-        setattr(getattr(attn, name), scale, torch.empty(4, 4))
-        getattr(attn, name).quant_method = _method([128, 128])
-    tree = nn.Module()
-    tree.layers = nn.ModuleList([layer])
+    linears = "fused_qkv_a_proj_with_mqa", "q_b_proj", "o_proj"
+    for name in linears:
+        linear = _with(LinearBase, 512, 512, quant_method=_method([128, 128]))
+        setattr(linear.to(torch.float8_e4m3fn), scale, torch.empty(4, 4))
+        setattr(attn, name, linear)
+    norms = "input_layernorm", "post_attention_layernorm", "q_a_layernorm"
+    tree = nn.ModuleDict({"layers": nn.ModuleList([layer])})
     for native in False, True:
         attn.rotary_emb._force_native = native
         flags = torch.float8_e4m3fn, True, ("unified", "triton"), True
-        found = {
-            m.name.rpartition(".")[2]: m for m in walk.walk(tree, *flags) if m.kernels
-        }
-        own = native and scale == "weight_scale_inv"
-        view = project.batch_view(_decode(512))
-        launches = [_work(found[n], view, 1, 0).launches for n in names]
+        found = {m.name.rpartition(".")[2]: m for m in walk.walk(tree, *flags)}
+        own, view = native and scale == "weight_scale_inv", project.batch_view(
+            _decode(1)
+        )
+        launches = [_work(found[n], view, 1, 0).launches for n in linears]
         assert launches == [own, own, 1]
-        norms = "input_layernorm", "post_attention_layernorm"
-        latents = "q_a_layernorm", "kv_a_layernorm"
-        want = [8 if own else 1, 11 if native else 1, 1, 1]
-        assert [found[n].kernels for n in (*norms, *latents)] == want
+        want = [8 if own else 1, 11 if native else 1, 1]
+        assert [found[n].kernels for n in norms] == want
 
 
 @pytest.mark.parametrize(

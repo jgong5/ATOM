@@ -147,34 +147,30 @@ def _fused_write(layer, kv_dtype) -> tuple[float, float]:
     return fused * 2 * layer.attn.tp_k_head_num * size * moved, 0
 
 
-def _native(m, tree, native, adds, aiter) -> Module:
+def _native(m, tree, native, adds, fp32, aiter) -> Module:
     """`m` in SGLang's own PyTorch, a kernel an operator, under `--rl-on-policy-target`
-    (`native`) or, for OLMo2's norms of Q and K, always. A Qwen3 then keeps its residual
-    and its embedding in fp32, and the cast to bf16 of what it reads next is counted here.
+    (`native`) or, for OLMo2's norms of Q and K, always. A Qwen3 then holds the weights
+    `fp32`, whose cast to bf16, or their output's for what reads it, is counted here.
     `adds`: the layers add their residuals themselves. `aiter`: the norms aiter runs."""
     at, _, name = m.name.rpartition(".")
     heads = m.kind == "norm" and name in ("q_norm", "k_norm")
     native = native or heads and engines._is(tree.get_submodule(at), OLMO2)
     if not native or m.kind not in ("norm", "act", "embedding", "lm_head"):
         return m
-    if m.kind == "act":
-        return dataclasses.replace(m, kernels=2)
-    # A head its model does not name has no module here, and is never in fp32.
-    head = m.kind == "lm_head"
-    own = getattr(tree, name, None) if head else tree.get_submodule(m.name)
-    fp32 = own is not None and str(own.weight.dtype) == "torch.float32"
-    if head:  # a tied one's weight is cast for the product
-        return dataclasses.replace(m, kernels=1 + fp32)
+    wide = f"{m.name}.weight" in fp32
+    if m.kind in ("act", "lm_head"):
+        return dataclasses.replace(m, kernels=2 if m.kind == "act" else 1 + wide)
+    own = tree.get_submodule(m.name)
     if own in aiter:
         return m
     if heads:  # a Qwen3's reads bf16 and writes fp32
-        return dataclasses.replace(m, kernels=8, dims=(m.dims[0] * (2 + fp32) // 2,))
-    m = dataclasses.replace(m, fmt="fp32" if fp32 else m.fmt)
+        return dataclasses.replace(m, kernels=8, dims=(m.dims[0] * (2 + wide) // 2,))
+    m = dataclasses.replace(m, fmt="fp32" if wide else m.fmt)
     if not engines._is(own, LAYERS + "layernorm.RMSNorm"):  # an embedding, or Gemma's
         return m
     first = m.layer == 0 and name in FIRST
     add = name in SUMS and not adds and not first
-    return dataclasses.replace(m, kernels=8 + add * (3 - fp32) - (first and fp32))
+    return dataclasses.replace(m, kernels=8 + add * (3 - wide) - (first and wide))
 
 
 def compiled(modules, rows) -> list[Module]:
@@ -185,9 +181,7 @@ def compiled(modules, rows) -> list[Module]:
     It fuses a native norm into one, and an activation (at 1 and 8 rows), and a rotation
     into `ROTATIONS`, a plain one into one where K is as wide as Q (at 1, 2, 3, 8 and 32
     rows). A tied head's cast of its weight stays one."""
-    even = {
-        m.layer for m in modules if m.kind == "attention" and m.dims[0] == m.dims[1]
-    }
+    even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
@@ -195,10 +189,8 @@ def compiled(modules, rows) -> list[Module]:
         if not m.launches and inf not in m.quantized[1:]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
-        most = 1 + (m.kind == "lm_head")
-        if rotary:
-            most = ROTATIONS.get(m.kernels, 2 + (rows > 2))
-            most -= m.kernels == 5 and m.layer in even
+        most = ROTATIONS.get(m.kernels, 2 + (rows > 2)) if rotary else 1
+        most += (m.kind == "lm_head") - (m.kernels == 5 and even.get(m.layer, False))
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
         return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 
@@ -229,9 +221,8 @@ def _quantized(
     if name == "kv_b_proj":  # its products in latent space quantize theirs
         fresh = inf if m.launches[1] or block else 0
         return inf, fresh, inf if m.launches[2] or dense and block else 0
-    # DeepSeek's norms do for its attention but `o_proj`, in an aiter kernel. They miss
-    # `weight_scale_inv`: work SGLang could skip, but not where the option runs the norm in
-    # its own PyTorch.
+    # DeepSeek's norms do for its attention but `o_proj`, in one aiter kernel. They
+    # miss `weight_scale_inv`, which SGLang could mend, but for a norm in its own PyTorch.
     normed = block and mha and not (native and hasattr(up, "weight_scale_inv"))
     if normed and name not in ("o_proj", "gate_up_proj", "down_proj"):
         return inf, inf, inf
@@ -398,4 +389,6 @@ def walk(
         if not m.name.endswith("attn_mha"):
             found.append(m)
     adds = any(m.name.endswith(".add") for m in found)
-    return [_native(m, tree, native, adds, aiter) for m in found]
+    weights = tree.named_parameters(remove_duplicate=False)
+    fp32 = {n for n, w in weights if str(w.dtype) == "torch.float32"}
+    return [_native(m, tree, native, adds, fp32, aiter) for m in found]
