@@ -1,6 +1,8 @@
 # Trees whose runs keep P's OFFLOAD_PROFILE=1 under v12b on (node/profile.sh's default KEEP_PROFILE_TREES): every
 # tree registered before v12b (trees.tsv at 4b82dc88dd) and hpsnj8, timed or checked with it on; ctrix keeps
-# hpsnm8 / hpsnn8's lanes on v12a, unstaged again. A tree staged later and not named here runs with it off.
+# hpsnm8 / hpsnn8's lanes on v12a, unstaged again. A tree staged later and not named here runs with it off. Also the
+# trees the kit still drives outside trees.tsv: hpsnpT (setup and prep's default TREES, its smoke smkT), hpstk0 and
+# hpstkT (plans/timed_hpstk0.txt, stage.sh).
 hpsnp0
 hpsnp1
 hpsnpx
@@ -39,3 +41,6 @@ hpsnj7
 hpsnw8
 hpsm8T
 hpsnj8
+hpsnpT
+hpstk0
+hpstkT

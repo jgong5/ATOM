@@ -23,6 +23,14 @@ case_ "SHARED=1 A_CPUS=0-15 A_SIBS=128-143 B_CPUS=32-47 B_SIBS=160-175 OURS=63,1
   "7 cards shared, socket 0" 0-79,96-127 128-207,224-255 timed 0
 case_ "REFUSE: a shared lease: our CPUs 32-47,160-175 on socket 0" "shared, our lane B's cores not granted" 0-31,48-127 128-159,176-255 timed 0
 case_ "REFUSE: the lease's cores 0-79,96-127 span both sockets" "7 cards without SOCK" 0-79,96-127 128-207,224-255 timed
+# a Slurm grant across both sockets (ctrix, 12-30: 0-31,112-127): an untimed step takes the socket holding more of its
+# cores, lane A staying 0-15; a timed one refuses, as before
+case_ "SHARED=0 A_CPUS=0-15 A_SIBS=128-143 B_CPUS=16-31 B_SIBS=144-158 OURS=159 MEMNODE=0 SOCKCPUS=0-63,128-191" \
+  "prep on 0-31,112-127 (both sockets): socket 0's 32 cores" 0-31,112-127 128-159,240-255 prep
+case_ "A_CPUS=0-15 A_SIBS=128-143 B_CPUS=16-31" "setup on the same grant: the same" 0-31,112-127 128-159,240-255 setup
+case_ "REFUSE: the lease's cores 0-31,112-127 span both sockets" "timed on that grant: refused, unchanged" 0-31,112-127 128-159,240-255 timed
+case_ "A_CPUS=64-79 A_SIBS=192-207 B_CPUS=80-95 B_SIBS=208-223 OURS=255 MEMNODE=1 SOCKCPUS=64-127,192-255" \
+  "prep on 48-63,64-127: socket 1, the larger part" 48-63,64-127 176-191,192-255 prep
 # the YIELD flag (lease_flags.sh): agp mine's flag column only, never the purpose
 . "$H/lease_flags.sh"
 flag_() {  # WANT(yes|no) DESCRIPTION LINE

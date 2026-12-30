@@ -13,8 +13,8 @@
 #   code known is a killed run, no result: no verdict, the claim given back (a later claim's run sets its directory
 #   aside as RES/TAG.old<stamp>). A task whose warm try left no post (stopped at STOPAT or HARD after its cold
 #   one, or never run) is given back: its claim removed for another socket, and never claimed by this lane again. A
-#   claim "done" whose post has P's OFFLOAD_PROFILE in the other state, or none recorded, for its tree's runs
-#   (node/profile.sh: want_profile, KEEP_PROFILE_TREES) is not done: one lane alone reopens it (TAG.profile.<pid>). A
+#   claim "done" whose post has P's OFFLOAD_PROFILE on or off and its tree's runs the other (node/profile.sh:
+#   want_profile, KEEP_PROFILE_TREES) is not done: one lane alone reopens it (TAG.profile.<pid>), once a task at most. A
 #   claim without "done" whose job is no longer in squeue is stale: renamed TAG.stale.<pid> (one lane alone can) and
 #   claimed anew (ident.sh's alive; an unknown answer counts as alive). Every task passed over is logged with why. On
 #   TERM, INT or exit the claim in hand is marked done when its warm try has posted a result, else given back (a trap).
@@ -111,13 +111,20 @@ while :; do
   while read -r -u 3 kind point tree tag to rest; do
     [[ -z ${kind:-} || $kind == \#* || $kind != timed ]] && continue
     [[ $given == *" $tag "* ]] && { log "$tag passed over: this lane gave it back"; continue; }
-    if [ -e "$CL/$tag/done" ]; then  # done, unless its post has P's OFFLOAD_PROFILE in the other state, or none recorded,
-      # for this tree's runs (lane.sh's done_before alike): then one lane alone reopens it, its done claim set aside
+    if [ -e "$CL/$tag/done" ]; then  # done, unless its post has P's OFFLOAD_PROFILE on or off and this tree's runs have
+      # the other (lane.sh's done_before alike), and it was never reopened (a TAG.profile.* aside: at most once a task):
+      # then one lane alone reopens it, its done claim set aside. A post of no state (none recorded, e.g. HPP.sh refused
+      # before timed.sh wrote env.txt; or unreadable, e.g. a re-judge's copy mid-write) leaves it done
+      compgen -G "$CL/$tag.profile.*" > /dev/null && continue
       p=$RES/$tag/post.json; [ -s "$RES/$tag/post.v8.json" ] && p=$RES/$tag/post.v8.json
       [ -s "$p" ] || continue
       ps=$(post_profile "$p") pw=$(want_profile "$tree" timed)
-      [ "$ps" = "$pw" ] && continue
+      { [ "$ps" = on ] || [ "$ps" = off ]; } && [ "$ps" != "$pw" ] || continue
       mv -T "$CL/$tag" "$CL/$tag.profile.$$" 2> /dev/null || { log "$tag passed over: another lane reopened it first"; continue; }
+      if [ ! -e "$CL/$tag.profile.$$/done" ]; then  # what moved is another lane's fresh claim (it reopened it first): back
+        mv -T "$CL/$tag.profile.$$" "$CL/$tag" 2> /dev/null && w="put back" || w="NOT put back: $tag exists again (left as $tag.profile.$$)"
+        log "$tag passed over: another lane reopened and claimed it before this one's look; $w"; continue
+      fi
       log "$tag: done with OFFLOAD_PROFILE $ps, this tree's runs have it $pw: reopened, its done claim set aside as $tag.profile.$$"
     fi
     if [ -d "$CL/$tag" ]; then

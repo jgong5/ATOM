@@ -1,6 +1,6 @@
 #!/bin/bash
 # test_claim_lane.sh: node/claim_lane.sh against a stub lane.sh (stdlib: bash and python3 only), each case in its own temp
-# dir /tmp/test_claim_lane.*, all removed at the end. A post without exit codes (post.json rc [null, null]) goes by the
+# dir $TMPDIR/test_claim_lane.* (TMPDIR default /tmp), all removed at the end. A post without exit codes (post.json rc [null, null]) goes by the
 # run's own code (bst.json timed_rc): killed by a signal (137, 143), 0, not a number or not there, or a post only partly
 # written, the claim is given back, no verdict written, never claimed again by that lane; 124 (TIMEOUT_S) or another
 # code of the run's own (1) is a result: claim done, saying so, its verdict written. A run with rc [0, 0] or a non-zero
@@ -21,8 +21,11 @@ run_case() {  # NAME POST [TIMED_RC]: one task run by the claim lane; sets T. It
   # jobs' lanes count them); TASK_KILL_CAP, as the claim lane reads it; RACE=1, mv and rmdir wrapped so that
   # once the claim is gone another lane claims it at once and the claim lane gets TERM (inside its give-back);
   # DONE_POST=JSON, the task done before (its claim with "done", RES/TAG/post.json of those fields, counted); DROPS=1,
-  # the tree's cell drops OFFLOAD_PROFILE (cells/HPP.sh from v12b); KEEP_PROFILE_TREES as profile.sh reads it
-  T=$(mktemp -d "/tmp/test_claim_lane.$1.XXXX"); dirs+=("$T")
+  # the tree's cell drops OFFLOAD_PROFILE (cells/HPP.sh from v12b); KEEP_PROFILE_TREES as profile.sh reads it;
+  # RAW_V8=TEXT, a post.v8.json of TEXT beside it (a re-judge's copy cut short); REOPENED=1, the task reopened once
+  # before (TAG.profile.99 aside); RACE_REOPEN=1, mv wrapped so that just before the claim lane's reopen another lane
+  # reopens the task and claims it afresh (its done claim aside as TAG.profile.A, a new claim of job OTHER)
+  T=$(mktemp -d "${TMPDIR:-/tmp}/test_claim_lane.$1.XXXX"); dirs+=("$T")
   mkdir -p "$T/V/node" "$T/L" "$T/RES" "$T/home/agent_team/s6597/results/ident" "$T/bin"
   cp "$H/est.tsv" "$H/rules.py" "$T/V/"; cp "$H/node/claim_lane.sh" "$T/V/node/"
   [ -s "$H/node/profile.sh" ] && cp "$H/node/profile.sh" "$T/V/node/"
@@ -52,6 +55,19 @@ run_case() {  # NAME POST [TIMED_RC]: one task run by the claim lane; sets T. It
     mkdir -p "$T/RES/claims/$C" "$T/RES/$C"; echo "0 other T0 then" > "$T/RES/claims/$C/by"; touch "$T/RES/claims/$C/done"
     python3 -c 'import json, sys; print(json.dumps({"rc": [0, 0], "verdict": {"counted": True}, **json.loads(sys.argv[1])}))' \
       "$DONE_POST" > "$T/RES/$C/post.json"
+  fi
+  [ -n "${RAW_V8:-}" ] && printf %s "$RAW_V8" > "$T/RES/$C/post.v8.json"
+  [ -n "${REOPENED:-}" ] && mkdir -p "$T/RES/claims/$C.profile.99" && touch "$T/RES/claims/$C.profile.99/done"
+  if [ -n "${RACE_REOPEN:-}" ]; then
+    touch "$T/race"
+    printf '#!/bin/bash
+if [ -e %q ] && [ "$2" = %q ] && [[ $3 == %q.profile.* ]]; then
+  rm -f %q; %q -T "$2" "$2.profile.A"; mkdir "$2" && echo "OTHER host T9 now" > "$2/by"
+fi
+exec %q "$@"
+' \
+      "$T/race" "$T/RES/claims/$C" "$T/RES/claims/$C" "$T/race" "$(type -P mv)" "$(type -P mv)" > "$T/bin/mv"
+    chmod +x "$T/bin/mv"
   fi
   mkdir -p "$T/RES/claims"; for _ in $(seq 1 "${KILLS:-0}"); do echo "0 other T0 then killed 137" >> "$T/RES/claims/$C.kills"; done
   if [ -n "${RACE:-}" ]; then
@@ -129,7 +145,15 @@ DONE_POST='{}' DROPS=1 KEEP_PROFILE_TREES= run_case reopen '[0, 0]' 0
 check "a done task, its post from before the field (on), its tree now off: reopened and run" "$ran && $done_"' && ls -d "$T/RES/claims/$C.profile."* > /dev/null 2>&1'
 check "  the log says why" "$(logs "done with OFFLOAD_PROFILE on, this tree's runs have it off: reopened")"
 DONE_POST='{"offload_profile": null}' DROPS=1 KEEP_PROFILE_TREES= run_case reopen_none '[0, 0]' 0
-check "a done task whose post recorded no state, its tree off: reopened and run" "$ran"
+check "a done task whose post recorded no state (None), its tree off: not reopened, stays done" "$notrun && $done_"
+DONE_POST='{}' RAW_V8='{"offload_profile": "o' DROPS=1 KEEP_PROFILE_TREES= run_case reopen_unreadable '[0, 0]' 0
+check "a done task whose post.v8.json is cut short (unreadable): not reopened, stays done" "$notrun && $done_"
+DONE_POST='{}' REOPENED=1 DROPS=1 KEEP_PROFILE_TREES= run_case reopen_twice '[0, 0]' 0
+check "a done task reopened once before (TAG.profile.* aside): not reopened again" "$notrun && $done_"
+DONE_POST='{}' RACE_REOPEN=1 DROPS=1 KEEP_PROFILE_TREES= run_case reopen_race '[0, 0]' 0
+check "another lane's reopen and fresh claim between the look and the move: that claim left whole, not run here" \
+  '[ "$(cut -d" " -f1 "$T/RES/claims/$C/by" 2> /dev/null)" = OTHER ] && [ -e "$T/RES/claims/$C.profile.A/done" ]'" && $notrun"
+check "  the log says so" "$(logs "passed over: another lane reopened and claimed it before this one's look; put back")"
 DONE_POST='{}' DROPS=1 KEEP_PROFILE_TREES=hpsna7 run_case keep '[0, 0]' 0
 check "the same, the tree in KEEP_PROFILE_TREES (on): stays done, not run" "$notrun && $done_"
 DONE_POST='{"offload_profile": "off"}' DROPS=1 KEEP_PROFILE_TREES= run_case same_off '[0, 0]' 0

@@ -432,10 +432,10 @@ def part_4():
             )
         ]
     check(
-        "hpsnm8" in keep_file
-        and "hpsnn8" in keep_file
+        all(x in keep_file for x in ("hpsnm8", "hpsnn8", "hpsnpT", "hpstk0", "hpstkT"))
         and r == ["on", "on", "off", "off"],
-        f"4h. the default list (keep_profile_trees.txt) keeps hpsnm8 / hpsnn8 on, a new tree off; set empty, none ({r})",
+        f"4h. the default list (keep_profile_trees.txt) keeps hpsnm8 / hpsnn8 (and hpsnpT, hpstk0, hpstkT) on, a new tree"
+        f" off; set empty, none ({r})",
     )
     line = next(
         x.strip()

@@ -9,7 +9,9 @@ and exits 2. Stdlib only.
       the whole node without SOCK refuses;
   any other grant: ours alone (watch.sh releases it by id): lane A its first 16 cores, lane B the next 16 (timed always;
       other steps when the grant holds 32), each with its siblings idle; housekeeping the sibling of the grant's last
-      core, which no lane holds. Every core must sit on one socket, and every lane core's sibling must be the grant's.
+      core, which no lane holds. Every core must sit on one socket, and every lane core's sibling must be the grant's;
+      an untimed step on a grant across both sockets takes the socket holding more of its cores (ctrix 12-30, a Slurm
+      grant of 0-31,112-127), a timed one refuses.
   SOCKCPUS is always the whole socket the first core sits on, so the start gate and the void line count every other
   load on it, a colleague's card included; MEMNODE is that socket's memory node.
 """
@@ -56,6 +58,8 @@ def main():
         if missing:
             refuse(f"a shared lease: our CPUs {spec(missing)} on socket {sock} are not the lease's")
     else:
+        if step != "timed" and len({c // 64 for c in pri}) == 2:  # ctrix 12-30: Slurm gave cores of both sockets; use the larger part only
+            pri = max(([c for c in pri if c // 64 == k] for k in (0, 1)), key=len)
         if len({c // 64 for c in pri}) != 1:
             refuse(f"the lease's cores {spec(pri)} span both sockets")
         need = 32 if step == "timed" else 16
