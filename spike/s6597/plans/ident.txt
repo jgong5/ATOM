@@ -1,17 +1,7 @@
-# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode, in this order (ctrix, 12-30
-# 00:25: c1 first, the old tree twice and the new twice, then c16 under STOP_CHECK on the new tree), then the old c16
-# its comparison reads. Then the drop order (#6611's reviewer): the head without #5357 (hpsnpx) if the head differs
-# from the old tree, then without #5841 too (hpsnpy) if that differs; without #5841 alone (hpsnpw) where STOP_CHECK
-# raised or the head without #5357 still differs (so #5357 is judged apart). An OLD_REPEAT_DIFF holds them all. Trees: hpsnp0 5d22db8ea6 (the old snapshot), hpsnp1 the speed-up head, hpsnpx / hpsnpy / hpsnpw its reverts.
-1 ident c1 hpsnp0 HP_c001_id0a 2400 always
-2 ident c1 hpsnp1 HP_c001_id1a 2400 always
-3 ident c1 hpsnp0 HP_c001_id0b 2400 always
-4 ident c1 hpsnp1 HP_c001_id1b 2400 always
-5 ident c16 hpsnp1 HP_c016_id1s 3600 always COMPASS_KV_STOP_CHECK=1
-6 ident c16 hpsnp0 HP_c016_id0a 3600 always
-7 ident c1 hpsnpx HP_c001_idxa 2400 if_H_fail
-8 ident c16 hpsnpx HP_c016_idxa 3600 if_H_fail
-9 ident c1 hpsnpy HP_c001_idya 2400 if_X_fail
-10 ident c16 hpsnpy HP_c016_idya 3600 if_X_fail
-11 ident c1 hpsnpw HP_c001_idwa 2400 if_SC_or_X_fail
-12 ident c16 hpsnpw HP_c016_idwa 3600 if_SC_or_X_fail
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode for jgong5/ATOM#6597 path A
+# (12-30): c128 twice, untimed, on hpsna1, the speed-up head (7ac2c640b2) with item 1 ported (#3997 and #4744's token
+# store, #4242's rare_full_gc; cells/HPP.sh adds --rare-full-gc and ATOM_GC_THRESHOLD, lane.sh the store, cold here).
+# Each run's engine steps, client summary and client records against the old snapshot's HP_c128_time, and the two
+# runs against each other. Tags of HP_c128_time's length (#5693).
+1 ident c128 hpsna1 HP_c128_ia1a 7200 always
+2 ident c128 hpsna1 HP_c128_ia1b 7200 always

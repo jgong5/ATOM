@@ -44,6 +44,7 @@ TREE_SHAS = {
     "hpsnpx": "470fc48361d06c032026a695cb8d172b0c40bce5",
     "hpsnpy": "510eaf44f1539323acee7af82317cbdaef1d40b9",
     "hpsnpw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
+    "hpsna1": "4c47912ef73096024106a814e2f0c52664089b67",  # path A: the speed-up head + item 1 (#3997, #4744, #4242)
 }
 FIELDS = ("compared, whole: the step table (step_table.txt, sha256 and rows; where they differ under one HP manifest and "
           "row count, hashed again from the run files with line 1's law-store tree name, /tmp/xingjche_spk/4921/in_<tree>/"
