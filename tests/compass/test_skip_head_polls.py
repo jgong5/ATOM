@@ -29,8 +29,7 @@ import pytest
 
 from atom.compass import run as compass_run
 from atom.model_engine.early_load import EarlyLoadState
-
-from .clock.test_lp_runtime import ENGINE, _runtime
+from tests.compass.clock.test_lp_runtime import ENGINE, _runtime
 
 INF = math.inf
 STEP = 0.001
