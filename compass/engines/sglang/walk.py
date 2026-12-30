@@ -217,22 +217,18 @@ def compiled(modules, rows) -> list[Module]:
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
+        # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
+        if not m.launches and inf not in m.quantized[1:]:
+            m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
         plain = rotary and m.kernels == 1 and not m.launches and not m.write[0]
         own = 5 if plain else m.kernels
         most = ROTATIONS.get(own, 2 + (rows > 2)) if rotary else 1
         joint = own in (5, ONE_POSITION) and m.fmt != "fp32"
         most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
-        # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
-        quantizes = m.launches or inf in m.quantized[1:]
-        return dataclasses.replace(
-            m,
-            fmt=ACT if rotary else m.fmt,
-            kernels=min(own, most),
-            launches=past,
-            quantized=m.quantized if quantizes else (0,) * len(m.quantized),
-            residual=sums.get(m.name, m.residual),
-        )
+        m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt, launches=past)
+        moved = sums.get(m.name, m.residual)
+        return dataclasses.replace(m, kernels=min(own, most), residual=moved)
 
     return [fused(m) for m in modules if not m.eager]
 
