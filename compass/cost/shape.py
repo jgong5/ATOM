@@ -351,8 +351,9 @@ class BatchView:
     A backend that reads it counts the attention features zero and notes the
     price `NO_ATTENTION`; `_group_step_seconds` refuses any other.
     `graph_tokens` is the tokens of the graph a step holding a prompt replays,
-    which it pads its own to; None for a step that replays none, or when the
-    caller did not say. The step roofline alone reads it.
+    which it pads its own to, on every rank of the group, an idle or a decoding
+    one too; None for a step that replays none, or when the caller did not say.
+    The step roofline alone reads it.
     `lm_head_unpadded` says the LM head of a step that replays a graph runs
     outside it, on the rows it samples and on no pad row; False where the graph
     holds the head. The step roofline alone reads it.

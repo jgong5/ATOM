@@ -367,6 +367,7 @@ def test_the_projection_states_the_groups_largest_rank(dp):
         is_prefill=True,
         tbo_collective_active=False,
         running_tokens_are_unified=dp == 1,
+        prefill_token_graph=False,
         running_bs=1,
         running_tokens=100,
         sync=sync,
