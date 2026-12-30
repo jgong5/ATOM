@@ -275,26 +275,28 @@ _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
         ("tp8", BLOCK, _decode(9), 1.982, 1.982),
         ("dp8 draft", BLOCK, PASS, 1.722, 1.722),
         # A block's first state: a request's anchor read, and of each of its five rows
-        # written the four streams and pre-mix, or one stream from the peers' shards.
-        ("tp8", STATE, _decode(1), 1.707, 1.714),
-        ("tp8", STATE, _decode(8), 1.754, 1.879),
-        ("tp8", STATE, _decode(9), 1.904, 1.904),
-        ("tp8", STATE, PROMPT, 1.707, 1.714),
-        ("tp8", STATE, CHUNK, 0, 0),
-        ("dp8 draft", STATE, PASS, 1.714, 1.714),
-        ("dp8 draft", STATE, IDLE, 0, 0),
-        # The gather of its three windows of 133 slots, read and written: 1,024 bytes a
-        # slot in bf16 and 528 in fp8, decoded for a bf16 draft. Mono's kernels read the
-        # pool, and it launches the clear that opens a pass and what writes its rows'
+        # written the four streams and pre-mix, or one stream from the peers' shards. Mono
+        # opens a pass in two floors more, 2.915: a clear, and what writes its rows'
         # positions and key ranges, 140 bytes a request.
-        ("tp8", WINDOWS, _decode(8), 2.915, 2.456),
-        ("tp8", WINDOWS, _decode(9), 2.576, 2.576),
-        ("tp8", WINDOWS, PROMPT, 2.915, 1.784),
-        ("tp8", WINDOWS, CHUNK, 0, 0),
-        ("fp8 pool", WINDOWS, _decode(8), 2.915, 2.223),
-        ("fp8 draft", WINDOWS, _decode(8), 2.037, 2.037),
-        ("dp8 draft", WINDOWS, PASS, 2.915, 1.784),
-        ("dp8 draft", WINDOWS, IDLE, 0, 0),
+        ("tp8", STATE, _decode(1), 4.622, 1.714),
+        ("tp8", STATE, _decode(8), 4.669, 1.879),
+        ("tp8", STATE, _decode(9), 1.904, 1.904),
+        ("tp8", STATE, PROMPT, 4.622, 1.714),
+        ("tp8", STATE, CHUNK, 0, 0),
+        ("fp8 pool", STATE, _decode(8), 4.669, 1.879),
+        ("dp8 draft", STATE, PASS, 4.629, 1.714),
+        ("dp8 draft", STATE, IDLE, 0, 0),
+        # The three windows of 133 slots a bf16 draft decodes, 528 bytes a slot read and
+        # 1,024 written. Mono's kernels read the pool, and so can an attention in the
+        # pool's own format: no launch.
+        ("fp8 pool", WINDOWS, _decode(8), 0, 2.223),
+        ("fp8 pool", WINDOWS, _decode(9), 2.314, 2.314),
+        ("fp8 pool", WINDOWS, PROMPT, 0, 1.768),
+        ("fp8 pool", WINDOWS, CHUNK, 0, 0),
+        ("tp8", WINDOWS, _decode(9), 0, 0),
+        ("fp8 draft", WINDOWS, _decode(8), 0, 0),
+        ("dp8 fp8 pool", WINDOWS, PASS, 0, 1.768),
+        ("dp8 fp8 pool", WINDOWS, IDLE, 0, 0),
         # The positions of its rows and 138 indices each, 2,808 bytes a request with its
         # anchor, but at TP1 in the first state's launch; and an fp8 draft's own lists.
         ("tp8", LISTS, _decode(8), 0, 1.608),
@@ -413,8 +415,8 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
     seams, stages = collections.Counter(), collections.defaultdict(set)
     for m in _drafts(name):
         part, kernel = m.name.removeprefix("drafter."), head
-        if part == "state":  # a launch of its own, from the peers' shards
-            kernel = "hc_mix" if k1 and name[:2] != "dp" else None
+        if part == "state":  # a launch of its own, which two more open the pass with
+            kernel = k1 and "hc_mix"
         elif part in ("windows", "lists", "src_lists"):
             kernel = k1 and f"{k1}.mtp.0"
         elif part not in HEAD:

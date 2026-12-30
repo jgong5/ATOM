@@ -976,8 +976,9 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
     attention's kernel does it. The streams' reductions are of the same kind, 4 copies
     and the row owed to one: on the rows the last layer hands on, on the window's
     before each of the 3 layers the draft taps, and on the draft's own; and so is the
-    launch that writes a request's 5 rows' 4 streams and fp32 pre-mix, the gather of
-    its 3 windows of 133 rows and the lists the block reads of both, on this arch."""
+    launch that writes a request's 5 rows' 4 streams and fp32 pre-mix, the lists the
+    block reads of its windows and itself, on this arch, and the decode of its 3 windows
+    of 133 rows in fp8, 528 bytes each, to bf16's 1,024."""
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     dims = [16 * 64] * 2 if case == "bf16-out" else [16 * 512, 16 * 256]
     layers = [[0, 0, dims]] * 20 + [[0, 1, dims]] + [[0, 128, dims]] * 19
@@ -985,8 +986,8 @@ def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, 
     mean = [5 * 5120, 5120]
     found = layers * (not fused) + [[0, 1, mean]] + [[0, 128, mean]] * 3
     found += [[5, 0, dims]] * 3 + [[5, 0, mean], [5, 0, [5120, 5 * 4 * 5122, 1]]]
-    row = 512 if case[:4] == "bf16" else 264  # two bytes each
-    before = [399 * row, 399 * 512, 1], [4, 20, 1], [4, 2 * 35, 1]
+    before = [[4, 20, 1], [4, 2 * 35, 1]]  # two bytes each
+    before += [[399 * 264, 399 * 512, 1]] * (case[:4] != "bf16")
     found += [[5, 0, d] for d in before]
     assert sorted(built[1]["backs"][case]) == sorted(found)
 

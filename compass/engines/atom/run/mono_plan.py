@@ -558,10 +558,6 @@ def v41_kernels(tree, drafted, found: list) -> list:
         elif m.draft and layer in ("state", "streams"):
             layer, part = -1, layer
         elif m.draft and layer in V41_DRAFT_READS:  # its kernels read the pool
-            if layer == "windows" and not hi:
-                # Of an int64 anchor, each row's position, ring row and key range: 28 bytes.
-                meta = Module("", "hc_mix", (4, 14 * rows, 1), draft=m.draft)
-                m = replace(m, apart=(replace(OPENS, draft=m.draft), meta))
             layer, part, own = "0", "k1", (0, 0)
         elif m.kind == "mhc":
             part = "k2" if layer in seams else "k1"
@@ -587,7 +583,12 @@ def v41_kernels(tree, drafted, found: list) -> list:
             gather = Module("", "norm", d[1:], mono=left, draft=m.draft, **columns)
             m = replace(m, apart=(gather,))
         if m.draft and part == "state":
-            m = replace(m, apart=(replace(m, dims=(d[0], rows * d[0], 1)),))
+            # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
+            peers = built.tp > 1 and built.dp == 1
+            own = replace(m, dims=(d[0], rows * d[0], 1)) if peers else m
+            # Of an int64 anchor, each row's position, ring row and key range: 28 bytes.
+            meta = Module("", "hc_mix", (4, 14 * rows, 1), draft=m.draft)
+            m = replace(m, apart=(own, replace(OPENS, draft=m.draft), meta))
         return replace(
             m,
             mono=mono,
@@ -714,9 +715,7 @@ def _v41_draft(config, deploy, drafted, kernels):
         kernels[-1, "head"].append(head)
         # The last stage's reduction, as its layer's above has it, but in the head.
         kernels[-1, "streams"].append(head or kernels[f"{n}", "streams"][-1])
-        # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
-        peers = plan.tp > 1 and plan.dp == 1
-        kernels[-1, "state"].append("hc_mix" if peers else None)
+        kernels[-1, "state"].append("hc_mix")
     return plan
 
 
