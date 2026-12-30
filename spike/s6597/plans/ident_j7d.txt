@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: the holding-request skip's tree hpsnj7 (98f11dad53 = hpsna7 +
+# 10ef4e5706, a pipeline head whose waiting requests all wait on their Store loads passes its polls, each pass replayed,
+# + the dry-poll check's per-kind counts), its untimed direction run: ONE c120 server (its c160 segment first),
+# STOP_CHECK only, so its wall compares with HP_c120_a7s1's.
+1 ident c120 hpsnj7 HP_c120_j7s1 21600 always COMPASS_KV_STOP_CHECK=1

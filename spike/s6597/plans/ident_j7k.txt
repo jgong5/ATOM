@@ -1,0 +1,6 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsnj7's checked runs: COMPASS_DRY_POLL_CHECK=1 (no poll passed;
+# each pass that would have been is checked dry and held to its replay, counted by kind) with COMPASS_KV_STOP_CHECK=1.
+# c64, then one c120 server. Each against the old snapshot (identity required: j judged as version a), ident_cmp's
+# DRY_CHECK line, and the P head's (engine-P-pp0) last "checked by kind" count of loading above 0.
+1 ident c64 hpsnj7 HP_c064_j7r1 5400 always COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c120 hpsnj7 HP_c120_j7r1 21600 always COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_STOP_CHECK=1

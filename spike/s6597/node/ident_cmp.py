@@ -57,7 +57,7 @@ TREE_SHAS = _tree_shas()
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsn[a-hkmnpqrv][0-9]$")  # v: a batch's check tree (hpsnv8)  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
+PATH_A = re.compile(r"^hpsn[a-hjkmnpqrvw][0-9]$")  # j: batch 9's holding-request skip; w: its check tree  # v: a batch's check tree (hpsnv8)  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100
@@ -300,17 +300,23 @@ def dry_check(runs, tag):
     DRY_CHECK_FAIL (a "found work" raise, no "on" line, or logs unreadable)."""
     try:
         out = subprocess.run(["grep", "-rhoE", "--binary-files=text",
-                              r"compass: dry poll check, [^:,]+(: on|, [^:]*: [0-9]+ passed polls checked dry, [0-9]+ claimed)"
+                              r"compass: dry poll check, [^:,]+(: on|, [^:]*: [0-9]+ passed polls checked dry, [0-9]+ claimed"
+                              r"(; checked by kind: .{0,300})?)"
                               r"|COMPASS_DRY_POLL_CHECK: [^:]+: the KV poll at [^ ]+", str(Path(runs) / tag)],
                              capture_output=True, text=True, timeout=600, check=False).stdout
     except (OSError, subprocess.TimeoutExpired) as e:
         return "DRY_CHECK_FAIL", f"logs unreadable ({e.__class__.__name__})"
     on = sorted(set(re.findall(r"dry poll check, ([^:,]+): on", out)))
-    best = {}
-    for lp, k, m in re.findall(r"dry poll check, ([^:,]+), [^:]*: (\d+) passed polls checked dry, (\d+) claimed", out):
-        best[lp] = max(best.get(lp, (0, 0)), (int(k), int(m)))
+    best, kinds = {}, {}
+    for lp, k, m, tail in re.findall(r"dry poll check, ([^:,]+), [^:]*: (\d+) passed polls checked dry, (\d+) claimed"
+                                     r"(?:; checked by kind: ([^\n]*))?", out):
+        if (int(k), int(m)) >= best.get(lp, (0, 0)):
+            best[lp] = (int(k), int(m))
+            kinds[lp] = tail.strip()  # hpsnj7 on: the passed polls checked, by what kind of pass
     raised = sorted(set(re.findall(r"COMPASS_DRY_POLL_CHECK: ([^:]+): the KV poll", out)))
-    text = (f"on in {on or 'none'}; " + (", ".join(f"{lp} {k} checked dry of {m} claimed" for lp, (k, m) in sorted(best.items()))
+    text = (f"on in {on or 'none'}; " + (", ".join(f"{lp} {k} checked dry of {m} claimed"
+                                                    + (f" (by kind: {kinds[lp]})" if kinds.get(lp) else "")
+                                                    for lp, (k, m) in sorted(best.items()))
             or "no count line") + f"; raised in {raised or 'none'}")
     if raised or not on:
         return "DRY_CHECK_FAIL", text + ("" if on else " (no 'dry poll check ... on' line)")
