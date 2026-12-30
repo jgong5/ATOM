@@ -1,0 +1,4 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: #6597 item 6, the authority's py-spy run: ONE untimed c120 server
+# on hpsna7 (47051508e9; its c160 segment first), no check env (the timed path's code), shares only. pyspy_v1/pyspy_auth.sh
+# samples its authority from beside it (results/pyspy/HP_c120_a7y1/).
+1 ident c120 hpsna7 HP_c120_a7y1 21600 always

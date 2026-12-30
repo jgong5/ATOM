@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsnk8's checked runs: COMPASS_KV_PROJ_CHECK=1 (each merged window
+# state checked against the four bisects, each cut or resumed next_end against a whole walk) with COMPASS_KV_STOP_CHECK=1.
+# c64, then one c120 server; against the old snapshot (k is judged as version a).
+1 ident c64 hpsnk8 HP_c064_k8r1 5400 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c120 hpsnk8 HP_c120_k8r1 21600 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1

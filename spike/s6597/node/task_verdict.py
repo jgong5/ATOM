@@ -48,7 +48,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-dghmnpqr])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dghkmnpqr])(\d)([trsky])(\d)$")  # y: a repeat beside a profiler, as s  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -61,7 +61,7 @@ def version(tree):
     versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233",
                 **dict.fromkeys("ghpqr", "without_6233"),
                 # m / n: batch 8's merged trees (hpsnm8 / hpsnn8), as a / b
-                "m": "without_6233", "n": "with_6233"}
+                "m": "without_6233", "n": "with_6233", "k": "without_6233"}  # k: projection #2's tree (hpsnk8)
     return versions.get(tree[4:5], "unknown")
 
 
@@ -266,7 +266,7 @@ def main():
             for tag in sorted(
                 n
                 for n in names
-                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rsk") and m.group(1) != "160"
+                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rsky") and m.group(1) != "160"
             ):
                 m = TASK.match(tag)
                 v = {"a": "e", "b": "f"}.get(m.group(2), m.group(2)) if m.group(4) == "k" else m.group(2)  # k: the check trees

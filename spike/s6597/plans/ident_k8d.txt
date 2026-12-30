@@ -1,0 +1,4 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: projection #2's tree hpsnk8 (273485ffec = hpsna7 + #1 with the tie fix
+# + #2, the merged window bisect), its untimed direction run: ONE c120 server (its c160 segment first), STOP_CHECK only, so
+# its wall compares with HP_c120_a7s1's and HP_c120_p7s1's.
+1 ident c120 hpsnk8 HP_c120_k8s1 21600 always COMPASS_KV_STOP_CHECK=1

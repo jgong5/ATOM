@@ -57,7 +57,7 @@ TREE_SHAS = _tree_shas()
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsn[a-hmnpqr][0-9]$")  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
+PATH_A = re.compile(r"^hpsn[a-hkmnpqr][0-9]$")  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100

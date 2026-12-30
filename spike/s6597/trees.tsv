@@ -33,3 +33,4 @@ hpsnh7	182658a9d302723a7b60dec1f00f778d3c0d00c5	hpsna7 + the KV-aggregation poll
 hpsnm8	53e37c50cce155f29d917593467f45a8f6b360db	path A batch 8 (m: without #6233): hpsna7 + logging + spans_average + KV-aggregation skip with its guard + no-op yield_gil + projection #1 with its tie fix
 hpsnn8	8925d653639eb16184252335fb25ecd020cfcfc9	the same + #6233 (n)
 hpsnp8	876d93a30395b3da0755ed7eac6a655ccad00d44	hpsna7 + next_end's horizon walk with the tie fix (bec3a00d39 + 876d93a303; bit-identical, COMPASS_KV_PROJ_CHECK)
+hpsnk8	273485ffecff52d470e56a00394516216be55751	hpsna7 + projection #1 with the tie fix + #2: the Store-window state from one merged bisect, a Wire that forgets nothing keeps its version (bit-identical; COMPASS_KV_PROJ_CHECK)
