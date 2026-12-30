@@ -14,9 +14,10 @@ recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `BatchView.graph_rows` rows of the decode rows' query length or
-`BatchView.graph_tokens` where the step prefills, or at the real rows when
-built with `padded=False` (the run file's ``padding: none``).
-Attention and a recurrence run over the real rows, a pad row holding no
+`BatchView.graph_tokens` where it replays a prefill's, or at the real rows when
+built with `padded=False` (the run file's ``padding: none``), or on a decode
+DeepSeek-V4's Mono serves, whose graph's pad rows run the head's modules alone.
+Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
 them) and on every row of a decode, a graph's pad rows too, which the runner
@@ -62,22 +63,29 @@ every row and all-reduces the output over the group
 
 A prefill that replays its decoder runs a module with a `replay` on each
 request that finishes its prompt, on its last `replay` rows, which attend
-only each other as their window; on none when the step samples nothing. A view
+only each other as their window and the compressed entries of its whole
+context; on none when the step samples nothing. A view
 does not say which rows finish, so one is counted, the least of every row's:
 a lower bound. Under data-parallel attention a rank replays so too
 (`bounded_replay.decoder_stages`), its MoE gathering those rows, the least a
-gather carries; one that finishes no prompt runs the decoder on a tail of
-padding only beside a peer that does, counted as none. A step with decode
-rows or a split replays nothing.
+gather carries. A rank that finishes none, a dummy or not, runs them on a tail
+of padding, as many rows, which routes to no expert, beside a peer that finishes
+one (`BatchView.group_tail`) or decodes (`group_decodes`). A step with decode rows
+or a split replays nothing, but a decoding rank's MoE there gathers its peers' tails
+(`_beside_tails`). `Module.runs` says what runs on padding: that tail, or a
+dummy's own row, which a token graph replays where the view states its `graph_tokens`.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
 target, it runs once for each request that samples, on that many tokens:
 every decode row, or on a prefill one finishing row, counted as above. Each
 of a block's rows samples, so an `lm_head` there runs on every one. One
 whose `draft` is `CONTEXT` runs on the target's rows, writing the drafter's
-KV, and replays as the target's modules do. On a step that samples, a decode
-step or a prefill that produces output, that pass runs before
-`forward_done_event`, inside the target's time.
+KV, but on no dummy and no pad of a prefill's graph, nor of a decode's where
+its `runs` leaves them out, V4.1's in ATOM's own modules, and replays as the
+target's modules do, or on the last `most` rows of each request, and of its
+rows before each checkpoint the forward writes, where it has a `most`. On a
+step that samples, a decode step or a prefill that produces output, that pass
+runs before `forward_done_event`, inside the target's time.
 
 A module with `passes` is a serial drafter's (MTP or Eagle3), which runs once
 for each draft token, or with `passes` 1, once before them (Eagle3's `fc`,
@@ -90,7 +98,9 @@ each later pass runs a row a request at its context: at `draft_bs` rows, the
 step's `running_bs`, where the view states it, its MoE gathering every
 rank's `draft_bs`, or `draft_rows` where a record states those. A module
 with `head` (V4's head input, its `hc_head` and `norm`) runs on the rows the
-LM head samples alone. Every pass prices among the step's `draft_terms`. Its
+LM head samples alone, and so does the MLP half of the layer Qwen3.8's Mono
+wraps on a verify's first pass (`MonoDraftModel.forward_with_head`). Every
+pass prices among the step's `draft_terms`. Its
 LM head's TP group gathers each rank's argmax alone, a (value, id) pair a row
 in fp32 (`compute_argmax_token`), not the logits. A head at TP 1 whose
 data-parallel group shards the argmax (`ATOM_DP_DRAFT_ARGMAX`) does so on a
@@ -112,7 +122,13 @@ modules are priced per micro-batch and laid on one compute and one comm
 stream in ATOM's order (`overlap`); the finish time is the `roofline.tbo`
 term. Modules outside the layers run once over the whole step.
 
-Terms. One per module kind, `roofline.<kind>`. A term is `declared`, its
+Terms. One per module kind, `roofline.<kind>`, and on a decode ATOM's Mono serves one per
+kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mono_k2`,
+DeepSeek-V4's those or `roofline.mono_layer`,
+GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
+`roofline.mono_compress` and `roofline.mono_engram`; its DSpark draft's passes the
+first three and `roofline.mono_head`, its draft-KV pass `roofline.mono_context`;
+MiniMax-M3's `roofline.mono_layer`, `roofline.mono_pre` and `roofline.mono_post`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -173,11 +189,13 @@ from compass.cost.shape import (
 )
 from compass.cost.work import (
     ACT,
+    ANY,
     COMM,
     CONTEXT,
     ELEMENT_BYTES,
     KERNEL,
     UNCLASSIFIED,
+    UNPLACED,
     Module,
     Work,
     _block_keys,  # noqa: F401  # callers import it from here too
@@ -190,6 +208,7 @@ from compass.cost.work import (
     binding,
     bounds,
     grouped_gemm,
+    held_bytes,
     max_rank_load,
     micro_batches,
     overlap,
@@ -199,8 +218,37 @@ from compass.cost.work import (
 )
 
 SOURCE = "step-roofline"
+#: Stated on a decode ATOM's Mono would serve, priced without its kernels.
+UNREAD = ", module by module: Mono's kernels do not import here"
 DRAFT = "draft "
 DRAFT_KV = "draft_kv "
+
+
+def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
+    """A decode's requests, pad rows too, and the tokens each runs, or, not all alike,
+    its rows and 0; None on another step."""
+    each = {r.query_tokens for r in view.requests}
+    if view.prefill or not each:
+        return None
+    return (tokens / min(each), min(each)) if len(each) == 1 else (tokens, 0)
+
+
+def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
+    """The kernel Mono runs `m` in on `step`, None where alone, "" if unread;
+    `peer`, whether another rank prefills, which an `ANY` module's mono refuses."""
+    if step is None:
+        return None
+    if peer if m.steps == ANY else not (step in m.steps if m.steps else step[1]):
+        return None
+    rows = step[0] * (step[1] or 1)
+    return next((name for most, name in m.mono if rows <= most), None)
+
+
+def _launch(kernel: str, run) -> Module:
+    """`run`, the modules one `kernel` runs, as one module of its name, `fused`: every
+    collective of a module Mono places runs in its kernel."""
+    kind, draft = kernel.split(".")[0], run[0].draft
+    return Module("", kind, parts=tuple(run), fused=True, draft=draft)
 
 
 def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
@@ -217,7 +265,23 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
     return BatchView(block, moe_routed_rows=gathered, moe_tokens=real)
 
 
-def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
+def _beside_tails(view: BatchView, tokens: int, tail: int, dp: int) -> BatchView:
+    """A decoding rank's batch in a replayed MoE beside a peer that prefills: its own
+    `tokens` rows and the fewest its peers can send. The one that prefills sends `tail`
+    rows at least; each other, which may decode, its own rows or `tail`, the fewer, and
+    one row where the view states none. Of all those rows only one is known to be real,
+    where some rank finishes a prompt."""
+    each = tokens if tokens == view.graph_tokens else 1
+    rows = view.group_rows or [each] * dp
+    peers = [min(n, tail) for k, n in enumerate(rows) if k != (view.dp_rank or 0)]
+    sent = tokens + tail + sum(sorted(peers)[:-1])
+    real = sum_tokens(view.requests) + view.group_tail
+    return dataclasses.replace(
+        view, moe_routed_rows=sent, moe_tokens=real, group_dummies=0
+    )
+
+
+def _moe(m: Module, view: BatchView, tokens: int, inside=False) -> tuple[Work, ...]:
     """The exchange before the routed experts, the experts, and the exchange
     after, routing uniform and independent.
 
@@ -225,7 +289,8 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     parallelism on the busiest rank's expected share, in one kernel: it reads
     each expert a row reaches once, weights and scales, and its routes' share
     of the rows' input, output, top-k ids and weights; the gate-up output
-    never leaves it.
+    never leaves it. `inside` a kernel that also routes them and sums their
+    output, it reads the weights and scales alone.
     On one data-parallel rank the output is all-reduced over the module's
     `ranks`, 1 where its block leaves that to the next norm. Over a group,
     each row, routed on the rank that holds it, is gathered in `wire`'s first
@@ -258,7 +323,7 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
     flops = grouped_gemm(picks, 2 * inter, hidden, groups, m.act, m.fmt)
     flops += grouped_gemm(picks, hidden, inter, groups, m.act, m.fmt)
     ids = 2 * (k + shared) * ELEMENT_BYTES["fp32"]
-    row = hidden * (ELEMENT_BYTES[m.wire[0]] + act) + ids
+    row = 0 if inside else hidden * (ELEMENT_BYTES[m.wire[0]] + act) + ids
     work = Work(flops.flops_by_format, groups * held + routed / k * row)
     if dp == 1:
         out = allreduce(m.ranks, tokens * hidden * act)
@@ -269,12 +334,52 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
             out = allreduce(m.pcp, tokens * hidden * act) + out
         return Work(), work, out
     if local == experts:
+        # Every rank sends its graph's rows, pads too; `_beside_tails` counted a
+        # `replay` layer's.
+        if tokens == view.graph_tokens and not m.replay:
+            rows = dp * tokens
         gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
-    own = sum_tokens(view.requests)
+    padding = m.replay and view.dp_dummy and view.prefill
+    own = 0 if padding else sum_tokens(view.requests)
     sent = own * hidden * ranks * (1 - comb(experts - local, k) / comb(experts, k))
     dispatch = all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[0]])
     return dispatch, work, all_to_all(ranks, sent * ELEMENT_BYTES[m.wire[1]])
+
+
+def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
+    """The bytes `m`, a Mono kernel of several modules, moves on `tokens` rows: what each
+    module holds, and the hidden state read once and written once. A row of it is a
+    hyper-connection's streams, or the widest a linear of the kernel reads, each kernel
+    projecting the state itself. The blocks a residual attention mixes are rows too, read
+    once where a kernel runs two. V4.1's last MoE output, which its next kernel adds, is
+    left out, a lower bound."""
+    moved, kinds = 0, {p.kind for p in m.parts}
+    for p in m.parts:
+        if p.kind == "moe":
+            rows = sampled if p.head else tokens
+            moved += sum(_moe(p, view, rows, inside=True), Work()).bytes
+        else:
+            moved += held_bytes(p, view, sampled)
+        if p.kind == "sparse_attention" and "window_write" in kinds:
+            # The window it reads holds the rows this kernel stores.
+            moved -= sum_tokens(view.requests) * p.dims[1] * ELEMENT_BYTES[p.fmt]
+    streams = [p.dims[0] * p.dims[1] for p in m.parts if p.kind == "mhc"]
+    linears = [p.dims[1] for p in m.parts if p.kind in ("gemm", "lm_head")]
+    width = max(streams or linears)
+    # Check a newly placed kernel against its arguments: no branch here refuses it.
+    ends = 2
+    # It writes KV alone, or ids.
+    if m.kind in ("mono_compress", "mono_head", "mono_context"):
+        ends = 1
+    # MiniMax-M3 and Kimi-K3 hand a layer's output on beside the residual, not added:
+    # a row more for the kernel that opens a layer, and for the one that closes it.
+    elif "block_sparse_attention" in kinds:
+        ends = 4
+    elif not streams and m.kind != "mono_layer":
+        ends = 3
+    ends += max((p.mixed[0] for p in m.parts if p.mixed), default=0)
+    return moved + tokens * ends * width * ELEMENT_BYTES[ACT]
 
 
 def _finishing(view: BatchView) -> tuple[RequestShape, ...]:
@@ -331,7 +436,14 @@ class StepRooflineBackend(CostBackend):
         classified = [m for m in modules if m.kind != UNCLASSIFIED]
         target = [m for m in classified if not (m.draft or m.passes)]
         # Modules of one shape price alike: count them, price each shape once.
-        self.shapes = Counter(dataclasses.replace(m, name="", layer=-1) for m in target)
+        plain = {"name": "", "layer": -1, **UNPLACED}
+        self.shapes = Counter(dataclasses.replace(m, **plain) for m in target)
+        #: Where Mono serves a decode, the target's modules, and by `_step` the
+        #: kernels it runs them in (`_kernels`).
+        self.mono = [(m, dataclasses.replace(m, **plain)) for m in target]
+        self.mono = self.mono if any(m.mono for m in target) else []
+        self.live = any(m.live for m in target)
+        self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
         )
@@ -341,6 +453,9 @@ class StepRooflineBackend(CostBackend):
             for m in classified
             if m.draft or m.passes
         )
+        blocks = [m for m in classified if m.draft]
+        self.blocks = [(m, dataclasses.replace(m, **plain)) for m in blocks]
+        self.blocks = self.blocks if any(m.mono for m in blocks) else []
         self.count = len(modules)
         self.name = machine.values.get("name", "")
         self.domain = machine.values.get("interconnect.intra_node.domain_devices")
@@ -362,10 +477,25 @@ class StepRooflineBackend(CostBackend):
         """`m`'s seconds as (exchange before, the rest, exchange after) with
         the notes of the inputs that decided them and its seconds by bound,
         a refusal's text, or None if `m` runs nothing on this step."""
-        if m.kind == "moe" and m.dims[6] > 1 and view.moe_routed_rows is None:
-            return f"a MoE over {m.dims[6]} data-parallel ranks, and no moe_rows"
-        if m.kind == "moe":
-            pieces = _moe(m, view, tokens)
+        dp = max((p.dims[6] for p in m.parts or (m,) if p.kind == "moe"), default=1)
+        if dp > 1 and view.moe_routed_rows is None:
+            return f"a MoE over {dp} data-parallel ranks, and no moe_rows"
+        if m.parts:
+            works = [
+                (
+                    sum(_moe(p, view, sampled if p.head else tokens), Work())
+                    if p.kind == "moe"
+                    else _work(p, view, tokens, sampled) or Work()
+                )
+                for p in m.parts
+            ]
+            one = dataclasses.replace(sum(works, Work()), launches=0)
+            if len(works) > 1:
+                moved = _traffic(m, view, tokens, sampled)
+                one = dataclasses.replace(one, bytes=moved)
+            pieces = (Work(), one, Work())
+        elif m.kind == "moe":
+            pieces = _moe(m, view, sampled if m.head else tokens)
         else:
             pieces = (Work(), _work(m, view, tokens, sampled), Work())
             if pieces[1] is None:
@@ -399,6 +529,46 @@ class StepRooflineBackend(CostBackend):
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
+    def _kernels(
+        self, held, shapes: Counter, step, peer=False, wrote=None
+    ) -> tuple[Counter, str]:
+        """`shapes`, the target's modules or the drafter's; on a `step` Mono serves
+        some of `held`, the same modules, on, those one of its kernels runs are one
+        module of its name, priced on their summed work but its own `_traffic`: a
+        bandwidth curve's times hold a launch each, so dropping their floors alone would
+        keep them. And what the price says where Mono's kernels do not import. A drafter's
+        KV pass runs on `wrote`, the target's step."""
+        if not held or step is None:
+            return shapes, ""
+        key = held is self.blocks, step, peer, wrote
+        if key not in self.served:
+            kernels, alone, said = {}, Counter(), ""
+            for placed, m in held:
+                at = _kernel(placed, wrote if m.draft == CONTEXT else step, peer)
+                if at == m.kind:
+                    lone = dataclasses.replace(m, ranks=1, fused=False)
+                    alone.update(placed.apart or (lone,))
+                    continue
+                if at and placed.apart:
+                    own = (a for a in placed.apart if not a.mono or _kernel(a, step))
+                    alone.update(own)
+                elif not at or placed.again:
+                    alone[m] += 1
+                    said = UNREAD if at == "" else said
+                if at and placed.again:  # on the input reduced before it
+                    dims = placed.again + tuple(map(abs, m.dims[len(placed.again) :]))
+                    m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
+                elif at and placed.mono_dims:
+                    m = dataclasses.replace(m, dims=placed.mono_dims)
+                if at:
+                    # No launch quantizes it for the kernel.
+                    m = dataclasses.replace(m, mono_fp8=placed.mono_fp8, quantized=())
+                    kernels.setdefault(at, []).append(m)
+            for at, run in kernels.items():
+                alone[_launch(at, run)] += 1
+            self.served[key] = alone, said
+        return self.served[key]
+
     def _overlapped(self, view: BatchView, refuse, priced, stated) -> str:
         """Price the layers of a split step as two micro-batches on two
         streams into `priced["tbo"]`, or add why not to `refuse`."""
@@ -418,7 +588,7 @@ class StepRooflineBackend(CostBackend):
         units: dict = {}
         notes = stated.setdefault("tbo", [])
         for m in self.layered:
-            shape = dataclasses.replace(m, name="", layer=-1)
+            shape = dataclasses.replace(m, name="", layer=-1, replay=0)
             segments = layers.setdefault(m.layer, [[0.0, 0.0] for _ in range(4)])
             for k, half in enumerate(views):
                 if (shape, k) not in units:
@@ -464,8 +634,14 @@ class StepRooflineBackend(CostBackend):
                 sampled = len(batch_view.prefill) + sum_tokens(decode)
         target: tuple[dict, dict, dict] = ({}, {}, {})
         split = batch_view.micro_batch_tokens is not None
-        for m, count in (self.outside if split else self.shapes).items():
-            at = self._at(m, batch_view, tokens)
+        # The step's own tokens, where Mono serves it on those alone (`live`).
+        ran = sum_tokens(rows) if self.live else tokens
+        step, peer = _step(batch_view, ran), batch_view.group_prefills
+        step = None if self.live and batch_view.samples else step
+        whole, said = self._kernels(self.mono, self.shapes, step, peer)
+        ran = ran if any(m.parts for m in whole) else tokens
+        for m, count in (self.outside if split else whole).items():
+            at = self._at(m, batch_view, tokens if m.logits else ran)
             self._add(m, count, at, sampled, refuse, target)
         logprobs = batch_view.logprobs
         head = next((m for m in self.shapes if m.kind == "lm_head"), None)
@@ -479,17 +655,31 @@ class StepRooflineBackend(CostBackend):
         samples = bool(decode or batch_view.produces_output)
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
-        for m, count in ({} if idle else self.drafted).items():
+        held: dict[tuple, list] = {}  # by pass, what one kernel of a drafter runs
+        wrote, step = step, None
+        if self.blocks and (decode or _finishing(batch_view)):
+            step = self._draft_bs(batch_view), max(m.draft for m, _ in self.blocks)
+        drafted, _ = self._kernels(self.blocks, self.drafted, step, peer, wrote)
+        for m, count in ({} if idle else drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
                 for own, at, heads, alike in self._serial(m, batch_view, drafting):
-                    self._add(own, count * alike, at, heads, refuse, sums)
+                    if k := _kernel(own, _step(*at)):
+                        held.setdefault((k, at, heads, alike), []).extend([own] * count)
+                    else:
+                        self._add(own, count * alike, at, heads, refuse, sums)
                 continue
-            at = self._at(m, batch_view, tokens)
+            # A prefill graph's pad rows are cut before the drafter's KV pass.
+            cut = batch_view.graph_tokens or not m.runs[1]
+            at = self._at(m, batch_view, sum_tokens(rows) if cut else tokens)
+            if m.draft == CONTEXT and batch_view.dp_dummy:
+                at = None  # ATOM writes no context after a dummy
             # Every row of a block samples: a standalone draft's LM head runs
             # on each.
             block = at[1] if at and m.draft > 0 else 0
             self._add(m, count, at, block, refuse, sums)
+        for (kernel, at, heads, alike), run in held.items():
+            self._add(_launch(kernel, run), alike, at, heads, refuse, drafts)
         if self.drafted and not drafts[0] and not idle:
             # A drafter that only writes its KV (a P/D producer's) still states
             # its draft, at 0 s, on a step whose KV pass is the target's.
@@ -502,7 +692,7 @@ class StepRooflineBackend(CostBackend):
             "tbo": f"the layers' two micro-batches of {split} tokens overlapped",
             "logprobs": f"output logprobs of {logprobs and logprobs.rows} rows",
         }
-        terms = self._terms(target, "", f"at {tokens} tokens", details)
+        terms = self._terms(target, "", f"at {ran} tokens{said}", details)
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)
@@ -520,8 +710,19 @@ class StepRooflineBackend(CostBackend):
     def _at(self, m: Module, view: BatchView, tokens: int):
         """The batch `m` runs on in this step and its tokens, or None if it
         runs on none: a drafter's block, this rank's share of a split
-        prefill's tokens, a replayed prefill's finishing rows, or the step's
-        own."""
+        prefill's tokens, a replayed prefill's finishing rows or padding, or the
+        step's own, where `m.runs` on them, or with an `m.most` the last of each
+        request's and of those before each checkpoint it writes, which
+        `pick_rows` alone skips where that is all."""
+        if m.most:
+            saves = view.checkpoint_offsets
+            ends = [r.query_tokens for r in view.requests] + [n for _, n in saves]
+            if len(ends) > len(view.requests) or max(ends) > m.most:
+                kept = [min(n, m.most) for n in ends]
+                rows = tuple(RequestShape(n, n, False) for n in kept)
+                return BatchView(rows, checkpoint_offsets=saves), sum(kept)
+            if m.kind == "pick_rows":
+                return None
         if m.pcp > 1 and view.prefill:
             # The step's tokens padded to a multiple of the group, dealt round
             # robin.
@@ -534,22 +735,47 @@ class StepRooflineBackend(CostBackend):
             block = tuple(
                 RequestShape(width, r.context_tokens + width, True) for r in rows
             )
-            dp = m.dims[6] if m.kind == "moe" else 1
+            dp = max(p.dims[6] if p.kind == "moe" else 1 for p in m.parts or (m,))
             if dp > 1 and view.draft_group_bs is not None:
                 return _drafter_group(view, block, dp, width), width * len(rows)
-            return BatchView(block), width * len(rows)
-        if not m.replay or view.decode or view.micro_batch_tokens is not None:
-            return view, tokens
-        # A data-parallel dummy forward finishes no prompt, though its view
-        # produces output.
+            # An MLA draft's merge takes one kernel where its batch fits.
+            fits = self._draft_bs(view) * width <= m.mailbox
+            graph = len(rows) if fits else None
+            return BatchView(block, graph_rows=graph), width * len(rows)
+        if view.decode or view.micro_batch_tokens is not None:
+            # Under expert parallelism a rank sends its own real rows alone.
+            gathers = m.kind == "moe" and m.dims[0] == m.dims[1]
+            if gathers and m.replay and view.group_prefills:
+                view = _beside_tails(view, tokens, m.replay, m.dims[6])
+            runs = view.dp_dummy and m.runs[3:] or m.runs
+            return (view, tokens) if runs[0] else None
         rows = () if view.dp_dummy else _finishing(view)
+        if not m.replay:
+            runs = m.runs[(1 if view.graph_tokens else 2) if view.dp_dummy else 0]
+            return (view, tokens) if runs else None
         if not rows:
+            if m.draft or not m.runs[2] or not (view.group_tail or view.group_decodes):
+                return None
+            # Its peer runs one real row at least.
+            moe = view.moe_routed_rows is not None
+            gather = {"moe_routed_rows": m.replay, "moe_tokens": 1} if moe else {}
+            pad = (RequestShape(1, 1, False),)
+            return BatchView(pad, dp_dummy=True, **gather), m.replay
+        if not m.runs[0]:
             return None
         tail = min(rows[0].query_tokens, m.replay)
         # A data-parallel group's MoE gathers at least this rank's tail rows.
         gathered = tail if view.moe_routed_rows is not None else None
-        shape = (RequestShape(tail, tail, False),)
-        return BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered), tail
+        shape = (RequestShape(tail, rows[0].context_tokens, False),)
+        at = BatchView(shape, moe_routed_rows=gathered, moe_tokens=gathered)
+        # The attention's window reaches past the rows it runs (`_sparse_attention`).
+        whole = m.kind == "sparse_attention"
+        return at, rows[0].query_tokens if whole else tail
+
+    def _draft_bs(self, view: BatchView) -> int:
+        """The requests of a block drafter's pass, its own pad rows too."""
+        bs = view.graph_rows or view.draft_group_bs or view.target_bs
+        return (self.padded and bs) or len(view.requests)
 
     def _serial(self, m: Module, view: BatchView, drafting: bool):
         """A serial drafter's passes on this step, each as the module it runs
@@ -563,10 +789,15 @@ class StepRooflineBackend(CostBackend):
         first = BatchView(rows, moe_routed_rows=view.draft_moe_routed_rows), sum_tokens(
             rows
         )
-        if not drafting:
-            return [(own, first, 0, 1)]
         width = (self.padded and view.draft_bs) or len(rows)
-        runs = [(own, first, width, 1)]
+        # Mono takes a first pass whose rows are its verify's of `width` requests, pads
+        # counted, splitting it at its MLP, and runs the layer on every row of another.
+        alone, split = own, drafting and not view.prefill and first[1] > width
+        if own.steps and not (split and (width, first[1] / width) in own.steps):
+            alone = dataclasses.replace(own, mono=(), head=False)
+        if not drafting:
+            return [(alone, first, 0, 1)]
+        runs = [(alone, first, width, 1)]
         if m.passes > 1:
             gathered = view.draft_rows
             if gathered is None and view.draft_moe_routed_rows is not None:
@@ -575,7 +806,9 @@ class StepRooflineBackend(CostBackend):
             later = tuple(RequestShape(1, r.context_tokens, True) for r in rows)
             if own is not m and width <= m.dims[3]:
                 own = m  # the group shards its argmax
-            at = BatchView(later, moe_routed_rows=gathered), width
+            # The first pass always runs eagerly; a later one replays its own graph
+            # wherever `m.mailbox` holds its batch: 0 rows with graphs off.
+            at = BatchView(later, graph_rows=width, moe_routed_rows=gathered), width
             runs.append((own, at, width, m.passes - 1))
         return runs
 
@@ -634,7 +867,8 @@ class StepRooflineBackend(CostBackend):
     def least_output_step_s(self) -> float:
         """The price of its smallest batch that produces output: one prefill
         row of one token, a data-parallel MoE's gather carrying it alone; 0 s
-        where it refuses that batch. No output batch prices below it
+        where it refuses that batch. No output batch prices below it, a decode
+        ATOM's Mono serves aside, which no prefill engine runs
         (`tests/compass/test_decode_lead_backends.py`), though one can price
         below a smaller one where a layer replays its decoder on the least
         finishing row."""

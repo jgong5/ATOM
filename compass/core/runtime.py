@@ -347,6 +347,10 @@ class LPRuntime:
         # the pass after each poll passed would have written.
         self.quiet: list = []
         self.replay_each = False
+        # The loop's own acts at a pass (its metrics push), each ``now ->
+        # instant``: a passed wait also ends at the first poll past one, as at
+        # a daemon deadline while its KV work waits for a message.
+        self.acts: list = []
         self.poll_s = math.inf  # the loop's KV poll interval
         # `calls` after a KV poll whose wait ended at its own poll, nothing
         # released: a pass from it that makes no clock call left no work.
@@ -676,8 +680,8 @@ class LPRuntime:
         the daemon deadline or a release.
 
         A KV poll, at `idle` or a socket poll, one `poll_s` on, waits for the
-        first poll past every `quiet` instant (`_past_dry_polls`); the caller
-        is read from its frame, as `idle` is in `atom_digest`.
+        first poll past every `quiet` and `acts` instant (`_past_dry_polls`);
+        the caller is read from its frame, as `idle` is in `atom_digest`.
         """
         poll = self.now + self.poll_s
         if self.quiet and (t == poll or (t == math.inf and t_daemon == poll)):
@@ -689,18 +693,29 @@ class LPRuntime:
         return self._next_stops(t, t_daemon)
 
     def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
-        """Wait from the KV poll at `poll` to the first poll past every `until`,
-        stepped as the loop steps them, each the last plus `poll_s`; then tell
-        each `skipped` the last poll the wait passed, or under `replay_each`
-        call it with each poll passed, in order: what the pass after that poll
-        would have written. Only from a pass that followed a quiet poll
-        (`dry_from`): one that took a message may leave its idle drain work,
-        which the next poll dispatches."""
+        """Wait from the KV poll at `poll` to the first poll past every `until`
+        and `acts` instant, stepped as the loop steps them, each the last plus
+        `poll_s`; then tell each `skipped` the last poll the wait passed, or
+        under `replay_each` call it with each poll passed, in order: what the
+        pass after that poll would have written. Only from a pass that followed
+        a quiet poll (`dry_from`): one that took a message may leave its idle
+        drain work, which the next poll dispatches.
+
+        With every `until` at ``+inf`` the loop's KV work waits for a message,
+        and the wait asks for no time, only a daemon deadline at that poll. The
+        authority keeps every time asked as essential for good: one past the
+        message's arrival, where the polls would have stopped, would fire every
+        daemon deadline up to it once the run's work is done."""
         step, tick, n = self.poll_s, poll, self.n_released
+        waits = False
         if self.dry_from == self.calls:
             until = min(u(self.now) for u, _ in self.quiet)
-            while tick < until:
+            end = min([until, *(a(self.now) for a in self.acts)])
+            while tick < end:
                 tick += step
+            waits = until == math.inf and tick > poll
+        if waits and t == poll:
+            t, t_daemon = math.inf, min(t_daemon, tick)
         G = self._next_stops(
             tick if t == poll else t, tick if t_daemon == poll else t_daemon
         )
@@ -837,6 +852,19 @@ class LPRuntime:
             raise RuntimeError(
                 f"{self.me} left its loop at {self.now}, before the +inf grant "
                 "finished the run"
+            )
+
+    def fail(self, error: BaseException) -> None:
+        """Tell the clock the error this process is about to end on, which every
+        other LP's `ClockAbort` then carries. It takes no reply, so it may follow
+        a request still out; the first end of a run stands. The text is cut well
+        inside a frame, and a lone surrogate escaped, which not every peer reads."""
+        import traceback  # here, not at the top: it would move `atom_digest`
+
+        text = "".join(traceback.format_exception_only(error)).strip()[:20_000]
+        with contextlib.suppress(OSError):  # the clock may be gone already
+            self.conn.send(
+                ("FAILED", text.encode("utf-8", "backslashreplace").decode())
             )
 
     def _require_owner(self, what: str) -> None:

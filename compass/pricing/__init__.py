@@ -82,6 +82,8 @@ def _step_roofline(entry, d):
     )
 
     def built(modules):
+        if d.fuses:
+            modules = [replace(m, kernels=1) for m in modules if not m.eager]
         return StepRooflineBackend(
             d.machine,
             modules,
@@ -94,7 +96,7 @@ def _step_roofline(entry, d):
 
     if callable(d.modules):
         return DeferredStepRoofline(lambda: built(d.modules()))
-    return built(d.modules if d.eager else [replace(m, kernels=1) for m in d.modules])
+    return built(d.modules)
 
 
 def _step_stub(entry, d):

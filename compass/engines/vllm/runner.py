@@ -29,7 +29,7 @@ from types import ModuleType, SimpleNamespace
 import numpy as np
 import torch
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
-from vllm.config import set_current_vllm_config
+from vllm.config import CompilationMode, set_current_vllm_config
 from vllm.model_executor.model_loader import get_model_loader_cls
 from vllm.model_executor.model_loader.utils import initialize_model
 from vllm.tokenizers import cached_tokenizer_from_config
@@ -43,26 +43,28 @@ from vllm.v1.worker.gpu_worker import init_worker_distributed_environment
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 import compass.pricing  # noqa: F401  (registers the backends build_backend reads)
+from compass import engines
 from compass.core import runfile
 from compass.cost.artifacts import Kind, machine_platform
-from compass.cost.artifacts.keys import differ
 from compass.cost.deployment import Deployment
-from compass.cost.json_file import finite
 from compass.cost.memory import graph_pool
 from compass.cost.memory.readings import ModelTerms, device_readings
-from compass.cost.registry import build_backend, priced_key
+from compass.cost.registry import build_backend
 from compass.cost.spec.machine import MachineSpec
 from compass.cost.work import UNCLASSIFIED
-from compass.engines.vllm import kv, laws, memory, project, walk
+from compass.engines.vllm import kv, laws, memory, plugin, project, walk
 from compass.engines.vllm.topology import width
+from compass.pricing.step import serve_laws
+from compass.pricing.step.serve_laws import STEP_LAW
 
 logger = logging.getLogger("compass")
 
 #: The kernel module vLLM's attention backend imports where a KV connector is
 #: configured. Its import reads the device.
 UNIFIED_ATTENTION = "aiter.ops.triton.unified_attention"
-#: The run-file key of the step law, which prices a run with the host laws.
-STEP_LAW = "step_linear"
+
+#: The two ops that read K and V. A graph cut at either holds one reader at most.
+KV_READERS = {"vllm::unified_attention_with_output", "vllm::unified_kv_cache_update"}
 
 
 @dataclass(slots=True)
@@ -97,38 +99,16 @@ def refuse_unsimulated(vllm_config, run) -> None:
             "the run file marks refused steps; the vLLM worker writes no run "
             "summary to mark them in, so it runs only with on_refusal abort"
         )
-    priced = priced_key(run)
-    if priced not in (None, STEP_LAW):
-        raise ValueError(
-            f"the run file prices its steps from {priced}; the vLLM worker prices "
-            f"them by the step roofline, or by {STEP_LAW} and the host laws"
-        )
-    if (priced is None) == bool((run.get("host") or {}).get("laws")):
-        raise ValueError(
-            f"the run file states one of {STEP_LAW} and host.laws without the "
-            "other; the vLLM worker prices a step by both"
-        )
-    if priced and run.get("step_roofline"):
-        raise ValueError(
-            f"the run file states step_roofline beside {STEP_LAW}, and would price "
-            "by it each step the law refuses; state one of them"
-        )
-    if priced and not run.get("vllm_image"):
-        raise ValueError(
-            "the run file states no vllm_image, the digest of this container's "
-            "image, which its laws' keys are compared with"
-        )
+    priced = serve_laws.priced_by_laws(run, "vLLM worker", "vllm_image")
     # vLLM raises on a format it has no loader for as it loads; no weight loads here.
     get_model_loader_cls(vllm_config.load_config)
     # First: vLLM sets variables itself from a setting, as for a quantized checkpoint.
     memory.settings(vllm_config)
     # The laws' keys state these variables.
-    if not priced and (switched := memory.environment(memory.STEP_IDLE_ENV)):
-        raise ValueError(
-            f"{', '.join(switched)}: set off vLLM's default, which may change the "
-            "kernels a step runs or its time, and the vLLM worker prices vLLM's "
-            "default alone; start vLLM without it"
-        )
+    if not priced:
+        moved = dict.fromkeys(memory.environment(memory.STEP_IDLE_ENV))
+        moved |= engines.environment(memory.IMAGE_ENV)
+        engines.refuse_environment("vLLM", moved)
 
 
 def refuse_unfitted(run, vllm_config, widths, model) -> None:
@@ -148,36 +128,8 @@ def refuse_unfitted(run, vllm_config, widths, model) -> None:
             ours["host_cpu"] = theirs.get("host_cpu")
             if laws.asked()["numa_bind"] is not False:
                 ours["numa_bind_auto"] = theirs.get("numa_bind_auto")
-        if fields := differ(ours, theirs):
-            raise ValueError(
-                f"{name} is another engine's: "
-                + ", ".join(
-                    f"{f} {theirs.get(f)!r}, this run's {ours.get(f)!r}" for f in fields
-                )
-            )
-    node = step.get("node") or {}
-    if not (node.get("host") and node.get("cards")) or node != host.get("node"):
-        raise ValueError(
-            f"{STEP_LAW}.node is {node!r} and host.node {host.get('node')!r}: both "
-            "laws state the one node they were measured on, its host and its cards"
-        )
-    for kind, segments in host["laws"].items():
-        if (
-            kind not in laws.KINDS
-            or not isinstance(segments, dict)
-            or set(segments) != set(laws.SEGMENTS)
-            or not all(
-                isinstance(law, list)
-                and len(law) == 3
-                and all(finite(c) and c >= 0 for c in law)
-                for law in segments.values()
-            )
-        ):
-            raise ValueError(
-                f"host.laws.{kind} is {segments!r}: state decode and prefill, each "
-                f"{', '.join(laws.SEGMENTS)} as three finite coefficients of at "
-                "least 0, on the step, its tokens and its rows"
-            )
+        serve_laws.refuse_key(name, theirs, ours)
+    serve_laws.refuse_unfitted(step.get("node") or {}, host, laws.KINDS)
 
 
 class Worker(WorkerBase):
@@ -186,6 +138,7 @@ class Worker(WorkerBase):
     token = 0  # the id of every sampled token
 
     def init_device(self) -> None:
+        plugin.tells(self)
         self.run = runfile.spec()
         refuse_unsimulated(self.vllm_config, self.run)
         self.machine = MachineSpec.from_mapping(self.run["machine"])
@@ -217,7 +170,23 @@ class Worker(WorkerBase):
                     + ", ".join(self.model_config.architectures)
                     + f" on the simulated worker ({err}); the vLLM worker refuses the run"
                 ) from err
-        modules = walk.walk(self.model)
+        cc = self.vllm_config.compilation_config
+        compiled = has_compiled_submodule(self.model)
+        # In stock mode vLLM compiles the whole model, and no submodule says so.
+        stock = cc.mode == CompilationMode.STOCK_TORCH_COMPILE
+        # What compiles nothing runs op by op, as the graph `eager` traces does.
+        compiler = cc.backend if compiled or stock else "eager"
+        # Only the default mode's backend cuts the graph it hands Inductor, unless it
+        # leaves the cut to Inductor, which makes it once the kernels are formed.
+        whole = compiler == "inductor" and (
+            cc.mode != CompilationMode.VLLM_COMPILE
+            or cc.use_inductor_graph_partition
+            or KV_READERS.isdisjoint(cc.splitting_ops)
+        )
+        # And only it lowers vLLM's norm and rotary ops to ones Inductor fuses into.
+        calls = whole and cc.mode != CompilationMode.VLLM_COMPILE
+        once = compiler == "inductor" and not stock
+        modules = walk.walk(self.model, whole, calls, once)
         unmatched = [m.name for m in modules if m.kind == UNCLASSIFIED]
         if unmatched:
             raise ValueError(
@@ -225,22 +194,57 @@ class Worker(WorkerBase):
                 + ", ".join(unmatched)
                 + "; the vLLM worker refuses the run"
             )
+        # Its module reads the GPU's arch as it loads, which only a run stands in for.
+        from vllm.platforms.rocm import use_rocm_custom_paged_attention
+
+        gfx1250 = "gfx1250" in self.machine.value("device.arch")
+        for m in (m for m in modules if m.kind == "attention"):
+            # ROCM_ATTN's native decode and aiter's paged one know no cache named
+            # bfloat16. On a gfx1250 the first traps and the second is not built. Other
+            # kernels decode the layers that take neither. A block size nobody gave
+            # becomes ROCM_ATTN's 16 after the load.
+            layer = self.model.get_submodule(m.name)
+            name, (heads, kv_heads, size) = layer.get_attn_backend().get_name(), m.dims
+            cache = self.vllm_config.cache_config
+            block = cache.block_size if cache.user_specified_block_size else 16
+            kernel = (self.model_config.dtype, size, block, heads // kv_heads)
+            # The walk matches no sliding window, and the length is a batch's.
+            batch = {"max_seq_len": 0, "sliding_window": 0, "kv_cache_dtype": "auto"}
+            native = (name == "FLASH_ATTN" and not layer.has_sink) or (
+                name == "ROCM_ATTN"
+                and use_rocm_custom_paged_attention(*kernel, **batch)
+            )
+            if native and gfx1250:
+                raise ValueError(
+                    f"attention backend {name}: its decode has no kernel on a gfx1250; "
+                    "set --attention-backend ROCM_AITER_UNIFIED_ATTN or TRITON_ATTN"
+                )
+            if native and layer.kv_cache_dtype == "bfloat16":
+                raise ValueError(
+                    f"--kv-cache-dtype bfloat16: the decode of attention backend {name} "
+                    "does not take that name; set auto, which gives the same cache unless "
+                    "the checkpoint declares fp8"
+                )
         hidden = self.model_config.hf_text_config.hidden_size
+        if compiler not in ("inductor", "eager"):
+            raise ValueError(
+                f"--compilation-config backend {compiler}: the vLLM worker does not "
+                "know the kernels it runs; give the backend inductor, vLLM's default, "
+                "or eager"
+            )
         deployment = Deployment(
             machine=self.machine,
             modules=modules,
             hidden=hidden,
-            eager=self.model_config.enforce_eager,
+            fuses=compiler == "inductor",
         )
         self.backend = build_backend(self.run, deployment)
         # vLLM settles the mode as it builds the KV cache: a model it does not
         # compile has no piecewise graph.
-        cc = self.vllm_config.compilation_config
         cc.resolve_cudagraph_mode_and_sizes(
             AttentionCGSupport.ALWAYS,
             None,
-            piecewise_capture_available=is_breakable_cudagraph_enabled(cc)
-            or has_compiled_submodule(self.model),
+            piecewise_capture_available=is_breakable_cudagraph_enabled(cc) or compiled,
         )
         self.graphs = project.graph_sizes(self.vllm_config)
         # None under `skip_tokenizer_init`, where vLLM detokenizes nothing.
@@ -276,6 +280,12 @@ class Worker(WorkerBase):
                 bound = {"numa_bind_auto": host["key"].get("numa_bind_auto")}
                 node = json.dumps(host["node"] | bound)
                 logger.info("compass laws predict node and cards: %s", node)
+                if short := [k for k, v in host["laws"].items() if laws.LOOP not in v]:
+                    logger.warning(
+                        "host.laws states no %s for %s: charged 0 s",
+                        laws.LOOP,
+                        ", ".join(short),
+                    )
         if self.cache_config.kv_cache_memory_bytes:
             return self.cache_config.kv_cache_memory_bytes
         held, self.after_warmup = memory.readings(

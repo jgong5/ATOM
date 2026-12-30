@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 """The simulated runner's start sets no device and builds nothing on one.
 
-`start_on_host` runs with aiter stood in, because importing aiter needs a
-driver; what it is checked against is ATOM's own `CpuGpuBuffer` and torch's own
-`torch.cuda.Stream`, the two things `ModelRunner.__init__` builds after it.
+`start_on_host` runs with aiter's group calls stood in, which records them and
+opens no group; what it is checked against is ATOM's own `CpuGpuBuffer` and torch's
+own `torch.cuda.Stream`, the two things `ModelRunner.__init__` builds after it.
 """
 
 import ast

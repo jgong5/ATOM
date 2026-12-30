@@ -26,7 +26,7 @@ its header.
 | Script | Where | What |
 |---|---|---|
 | `gate_cpu.sh` | CPU container | The CPU gate, the batch gate run before every landing: every test file outside `tests/plugin/` and `cpu_gate_exclude.txt`, of upstream's GPU suite `tests/gpu/` only its collection (its imports), in a process of its own, and its compile-only suite `tests/compile_only/` in `COMPASS_GATE_COMPILE_SHARDS` (default 3) more processes under `_lib.sh`'s `COMPASS_COMPILE_ENV`, each collecting only that suite, no driver **as a batch**: run alone, a file in it can still reach `rocminfo` (`tests/test_postprocess_width.py` did, through `atom.model_engine.model_runner`'s `from aiter import …`, measured on node 18 at `bdd244c57` while it was in the gate). `tests/compass` runs as `COMPASS_GATE_SHARDS` (default 32) pytest processes and the rest of `tests/` as `COMPASS_GATE_REST_SHARDS` (default 4) more, no process running files of two of these sets or of `tests/compile_only`, each of the three packed by `cpu_gate_durations.txt`, a file it splits by its groups of tests, and never into more processes than it has files, exiting 94 before pytest when `gate_units.py` cannot price them; each file `cpu_gate_alone.txt` lists runs in one more process, which collects it alone. Each process prints its own summary, whose `FAILED` and `ERROR` lines name the tests that failed or errored; compass shard k writes a caller's `--junitxml` or `--basetemp` path with `.shard<k>` appended, rest process k with `.rest<k>`, alone file k with `.alone<k>`, compile-only process k with `.compile<k>`; without a caller's `--basetemp`, each process gets a short one of its own, outside pytest's numbered root. `COMPASS_GATE_SHARDS=0` runs one process. **Must be green.** Also exits 98 when the diff is in the blind spot below and the GPU gate has not run on *this* tree or on one it carries from (below). Refuses a caller-supplied `-r`. Exports the scenario cases' inputs, from `COMPASS_GATE_INPUTS`, and `ATOMESH` before pytest; on a tree with the scenario tests it refuses with 92, naming each, when either is missing or refused (see "The scenario inputs in the CPU gates" below). |
-| `gate_targeted.sh` | CPU container; GPU container for what it names | The task gate developers run at every round and reviewers at the head they review: the test files under `tests/` the change adds or edits (`test_*.py`, `*_test.py`), and `tests/compass/test_layers.py`, the import contracts' test, when the change touches `compass/` or the root `pyproject.toml`; the change read from `gate_cpu.sh`'s sources (`COMPASS_CHANGED_FILES`, the diff since `COMPASS_INTEGRATION_REF`'s merge-base, `snapshot.sh`'s `.compass-changed`), in `COMPASS_GATE_JOBS` pytest processes (default 36, `gate_cpu.sh`'s for `tests/compass` and the rest of `tests/`; never more than the units, files or groups of a split file's tests), dealt by `cpu_gate_durations.txt` as `gate_cpu.sh` deals its own, each collecting all of `tests/` as `gate_cpu.sh`'s do and deselecting the rest, each file `cpu_gate_alone.txt` lists in a process that collects it alone; process 1 prints as it runs and writes a caller's `--junitxml` or `--basetemp` path, process k that path with `.shard<k>` appended, the k-th file run alone, the smoke in the GPU container included, with `.alone<k>`, the `tests/compile_only/` process with `.compile`, and each process a temp root of its own as in `gate_cpu.sh`. A `--junitxml` path in `PYTEST_ADDOPTS` is written the same way, suffixed files included, unless an argument names one. For a change under `atom/mesh/` it first runs the cargo tests its paths name, in either container, ends with cargo's exit code when one fails, and exits 96 when cargo cannot run them (see "atomesh's cargo tests run offline" below). Prints `select: none` and passes when it selects no file and names none for exit 98, and passes a selected file that collects no test. A selected file under `tests/compile_only/` runs in a process of its own under `COMPASS_COMPILE_ENV`. Exits 98, naming each file, for a changed file of atomesh's ext-proc code or tests, or for a selected file under `tests/plugin/`, under `tests/gpu/` in the CPU container or `tests/compile_only/` in the GPU container, in `cpu_gate_exclude.txt`, or with a test that skipped for want of a driver or of a driver-run input (below), or none of whose tests ran, one of them skipped for want of a GPU; the module-level skip of a test file the change did not select does not count. In the CPU container it takes and requires the inputs as `gate_cpu.sh` does, and a skip whose reason names only inputs it set exits 92 instead. In the GPU container, which takes `COMPASS_GATE_INPUTS` only where it is set, where torch reads a GPU target for the first card in `HIP_VISIBLE_DEVICES`, it runs every selected file outside `tests/plugin/`, what `gpu_gate_skip.txt` leaves out on the first card's target, and, on a target it marks `driver-run`, a file with a capability-marked case (98 for each), in one process and less the `multi_gpu(n)` tests, runs the cc-traces smoke alone with `ATOM_COMPASS_CCTRACES_MODEL` as its slice model, as `gate_gpu.sh` does, and exits 92 on such a skip. A selected file that skips because cargo cannot resolve atomesh's crates exits 96. Never asks for `gate_gpu.sh` on a trigger path: the batch gate does. Same tree resolution, `-r` refusal and verdict line (`GATE_TARGETED_RC=`) as `gate_cpu.sh`. |
+| `gate_targeted.sh` | CPU container; GPU container for what it names | The task gate developers run at every round and reviewers at the head they review: the test files under `tests/` the change adds or edits (`test_*.py`, `*_test.py`), and `tests/compass/test_layers.py`, the import contracts' test, when the change touches `compass/` or the root `pyproject.toml`; the change read from `gate_cpu.sh`'s sources (`COMPASS_CHANGED_FILES`, the diff since `COMPASS_INTEGRATION_REF`'s merge-base, `snapshot.sh`'s `.compass-changed`), in `COMPASS_GATE_JOBS` pytest processes (default 36, `gate_cpu.sh`'s for `tests/compass` and the rest of `tests/`; never more than the units, files or groups of a split file's tests), dealt by `cpu_gate_durations.txt` as `gate_cpu.sh` deals its own, each collecting all of `tests/` as `gate_cpu.sh`'s do and deselecting the rest, each file `cpu_gate_alone.txt` lists in a process that collects it alone; process 1 prints as it runs and writes a caller's `--junitxml` or `--basetemp` path, process k that path with `.shard<k>` appended, the k-th file run alone, the smoke in the GPU container included, with `.alone<k>`, `tests/compile_only/` process k with `.compile<k>`, and each process a temp root of its own as in `gate_cpu.sh`. A `--junitxml` path in `PYTEST_ADDOPTS` is written the same way, suffixed files included, unless an argument names one. For a change under `atom/mesh/` it first runs the cargo tests its paths name, in either container, ends with cargo's exit code when one fails, and exits 96 when cargo cannot run them (see "atomesh's cargo tests run offline" below). Prints `select: none` and passes when it selects no file and names none for exit 98, and passes a selected file that collects no test. The selected files under `tests/compile_only/` run after the others under `COMPASS_COMPILE_ENV`, in 8 processes, or `COMPASS_GATE_JOBS` if lower, each collecting those files alone, under one hash seed, and running its share of their cases (`gate_share.py`); exits 94 when they did not all collect the same cases in one order. Exits 98, naming each file, for a changed file of atomesh's ext-proc code or tests, or for a selected file under `tests/plugin/`, under `tests/gpu/` in the CPU container or `tests/compile_only/` in the GPU container, in `cpu_gate_exclude.txt`, or with a test that skipped for want of a driver or of a driver-run input (below), or none of whose tests ran, one of them skipped for want of a GPU; the module-level skip of a test file the change did not select does not count. In the CPU container it takes and requires the inputs as `gate_cpu.sh` does, and a skip whose reason names only inputs it set exits 92 instead. In the GPU container, which takes `COMPASS_GATE_INPUTS` only where it is set, where torch reads a GPU target for the first card in `HIP_VISIBLE_DEVICES`, it runs every selected file outside `tests/plugin/`, what `gpu_gate_skip.txt` leaves out on the first card's target, and, on a target it marks `driver-run`, a file with a capability-marked case (98 for each), in one process and less the `multi_gpu(n)` tests, runs the cc-traces smoke alone with `ATOM_COMPASS_CCTRACES_MODEL` as its slice model, as `gate_gpu.sh` does, and exits 92 on such a skip. A selected file that skips because cargo cannot resolve atomesh's crates exits 96. Never asks for `gate_gpu.sh` on a trigger path: the batch gate does. Same tree resolution, `-r` refusal and verdict line (`GATE_TARGETED_RC=`) as `gate_cpu.sh`. |
 | `gate_gpu.sh` | GPU container | The GPU gate, run on a landing batch whose diff is in the blind spot below, which holds that change alone, before `gate_cpu.sh` there, and with `COMPASS_GPU_GATE_SCOPE=all` by hand on the integration tip about daily. `tests/` outside `tests/plugin` and `tests/compile_only` and less the `multi_gpu(n)` tests, of `tests/compass` by default only the driver-run files `gpu_gate_driver_run.txt` lists, and every compass file, the superset, with `COMPASS_GPU_GATE_SCOPE=all` (the daily run); less any file `gpu_gate_skip.txt` names for the first card's GPU target, judged as a **delta** against the baseline of the first card's GPU target in `gpu_gate_baselines/<target>/gpu_gate_baseline.env`, with torch, HIP, ROCm and AITER recorded and compared. The failing node-ids are on file in `gpu_gate_known_failures.txt` beside it and compared **by name**. Calls `preflight.sh` itself, before and after. Runs the driver-run tests once, with the inputs it sets (see "The driver-run tests and their inputs" below). |
 | `preflight.sh` | GPU container | `rocminfo` reachability, compute use and VRAM use (checks 1–3), plus a D-state census (check 0), and a list of bookable devices. A gfx1250 card (MI455) reads 100% use with no process on it, so there a queue on the card (`rocm-smi --showpidgpus`) stands for compute use. Run **before and after**. The census states its own scope: in a container it can only see this PID namespace, and says so rather than reporting a clear node. Also worth running for a CPU-only task that imports ATOM's model layer: `import aiter` runs `rocminfo`, and so does any module that imports aiter at load time (`atom.model_engine.model_runner`, `atom.model_ops.linear`), so on a wedged node that import hangs. A bare `import atom` and `compass` run no `rocminfo` and load no torch; `atom.config`, `atom.model_engine.llm_engine` and `atom.entrypoints.openai_server` load torch but run no `rocminfo`. Measured on node 18, 2026-09-23. |
 | `regen_cpu_gate_exclude.sh` | CPU container | Regenerate the **GENERATED** section of the exclusion list by iterating `--collect-only` to a fixed point (three passes at `83daf636d`: 37 errors, 1, clean). Preserves the MANUAL section verbatim. |
@@ -72,6 +72,7 @@ its header.
 | `gate_inputs.txt` | — | Hand-written: one line an input of the scenario cases, its variable, Hugging Face repository, revision and the files a server start of it reads, never a weight. |
 | `gate_map.sh` | CPU container | `COMPASS_COVERAGE_WHEEL=<coverage.py wheel> scripts/compass/gate_map.sh OUT`: the CPU gate under coverage.py, and to OUT the map `COMPASS_GATE_SELECT` reads, keyed by the tree's commit (below). |
 | `gate_select.py` | either | What a map selects for a tree: `gate_cpu.sh` asks it which test files to deselect, `snapshot.sh` writes the `.compass-select` stamp with it, and `gate_map.sh` starts coverage and builds the map with it. |
+| `gate_share.py` | CPU container | The pytest plugin (`-p scripts.compass.gate_share`) by which `gate_targeted.sh` deals `tests/compile_only/` cases: under `COMPASS_GATE_SHARE=k/N`, every N-th collected case from the k-th runs and the rest are deselected. |
 | `gate_units.py` | either | The units the CPU gates deal: `compass_pack` prices each file, or each group of a split file's tests, by `cpu_gate_durations.txt` with it, and `regen_cpu_gate_durations.sh` loads it into the gate's run as a pytest plugin (`-p scripts.compass.gate_units`) and groups a split file's tests by what it prints, a `tests/compass` file over a quarter of its suite's share or a `tests/compile_only` file over its suite's share: the tests that share a fixture instance only the file's tests can request (module or class scope, or a wider one the file defines) whose setup took at least 0.05 s, and those whose names start with another's. |
 | `_lib.sh` | — | Tree resolution, `PYTHONPATH`, the `import atom` assertion, commit stamp, the changed files, exclusion and alone lists, scenario inputs, compass_harness install, process packing, the cargo probe and serialised cargo `gate_cpu.sh` and `gate_targeted.sh` share, and the pytest summary parse `gate_gpu.sh` and `regen_gpu_gate_baseline.sh` count with. |
 
@@ -1223,7 +1224,8 @@ c=1, 4 and 16 three each over traces 0 to 255 for 3600 s at ATOM 82df6c583
 spans bodies of 1,547 to 971,174 bytes. The decode side renders no chat template, so its requests
 are timed from the app call to the engine send ([#3229](https://github.com/jgong5/ATOM/issues/3229)),
 and its term spans the relayed bodies, which carry the prompt's ids, of 3,593 to 2,195,990 bytes. A
-body outside its side's range is refused and charged nothing.
+body outside its side's range is charged by the term all the same and listed under the run
+summary's `extrapolated_intakes` ([Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)).
 
 `scripts/compass/laws/deepseek-v4-pro-tp8-mtp3-mi355x-crs005-{prefill,decode}.json.xz` and
 `deepseek-v4-pro-dpa8-mtp1-mi355x-crs005-{prefill,decode}.json.xz` hold host laws alone, one per
@@ -1247,7 +1249,8 @@ the cell's nine graded rounds, c=1, 4 and 16 three each over traces 0 to 255 for
 2753926ba, whose decode sides ran on crsuse2-m2m-v3-004 or -034 in place of -013, the same EPYC
 9575F host CPU the laws' key states ([refit](https://github.com/jgong5/ATOM/issues/1499#issuecomment-7231351386)). The
 prefill side's spans bodies of 1,547 to 971,174 bytes and the decode side's relayed bodies of
-3,593 to 2,195,990, in both cells; a body outside its side's range is refused and charged nothing.
+3,593 to 2,195,990, in both cells; a body outside its side's range is charged by the term and
+listed under `extrapolated_intakes`, as the TP8 laws' is.
 
 `scripts/compass/laws/deepseek-v4.1-flash-tp4-dspark5-mi455-a0.json.xz` is DeepSeek-V4.1-Flash's
 law for cell B of [#2138](https://github.com/jgong5/ATOM/issues/2138), TP4 with the routed
@@ -1617,6 +1620,36 @@ the traced store of its own. `fit ops` prices both leaves over their message byt
 as any collective. The EP8 cells' grade is
 [#3409](https://github.com/jgong5/ATOM/issues/3409)'s.
 
+### DeepSeek-V4.1-Flash DPA4's routed experts at their live reach
+
+DeepSeek-V4.1-Flash's Cell A v2 D configuration (DPA4, DSpark at 5 drafts) runs its MoE
+over TP 4 with EP off, so aiter's fused MoE takes no expert mask, and its target's and its
+drafter's MoE layers route apart: 384 experts at top-6, 128 at top-3. Its decode points of
+that leaf draw at V4.1 DPA4's reach table:
+
+```
+compass measure ops --plan RECORD... --reach scripts/compass/reach/deepseek-v4.1-flash-dpa4.json \
+  --llc-mib 256 --gpu G --store S --out O -- <Cell A v2's D arguments> --enforce-eager --level 0
+```
+
+The table states both routings' decode bins of real routed rows, read from two ungraded
+captures at the graded cells' arguments, prompt set and client, c8's and c128's, each
+with #5075's routing probe; its `measured` names each capture's tree, run and prompt set
+and each script's sha256 ([#5431](https://github.com/jgong5/ATOM/issues/5431)). A
+target's decode point of the fused MoE draws its ids within one pool of the layer's
+experts sized to its bin, keyed apart from a uniform point; a drafter's draws so only at a
+point stating its real rows (`decode B=<rung> R=<rows>`), its pass's rows past its real
+requests' routed to no expert. A routing's `uniform` lists the rungs where uniform ids read
+nearer the captures' replayed ids than the pooled draw: those rungs, prefill points, the
+other leaves and a run given no table draw uniformly at today's keys
+(`compass/engines/atom/bench/routing.py::Reach`). A table of another model, EP width or
+drafts, or stating a routing the run's MoE layers do not take, refuses the run.
+
+`compass fit ops --reach scripts/compass/reach/deepseek-v4.1-flash-dpa4.json --store S
+--out F O...` fits those points: the price list states the table, and refuses a point
+drawn at a table it was not given, a given table no point drew at, and a leaf whose
+points at one rung drew both at the table and uniformly.
+
 ### The inter-node link — `rdma_link.py`
 
 `rdma_link.py` times Mooncake writes from 005's GPUs into 013's over the
@@ -1741,8 +1774,9 @@ list, Runs and Grading steps, with these differences:
   host terms with no step linear law: the op-level backend prices every device step. Each
   side's `http_intake` spans the bodies the cell's real rounds over traces 0 to 255 sent
   (above). A simulated relayed body runs 50 to 54 bytes over the real one, so a decode-side
-  intake above 2,195,990 bytes stays refused, and `validate` grades no run that refused one
-  ([#3919](https://github.com/jgong5/ATOM/issues/3919)).
+  intake can lie above 2,195,990 bytes ([#3919](https://github.com/jgong5/ATOM/issues/3919)):
+  it is charged by the term and listed under `extrapolated_intakes`, not refused
+  ([Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)).
 
 ### The MTP cells under the op-level backend
 
@@ -1826,6 +1860,9 @@ each side under the EP8 cell's arguments and environment, with these differences
   --store OLD NEW`. Over `NEW`, `measure ops --plan` measures only what EP8 adds: on one
   GPU the routed MoE over one rank's experts, and on all eight the collectives, MORI's
   dispatch and combine among them; each run passes `--reach` as above.
+- **Price list.** As the DPA-TP8 cell's, with `--reach
+  scripts/compass/reach/deepseek-v4-pro-dpa8-ep8.json`: the routed MoE's decode points
+  drew at that table, and `fit ops` refuses points drawn at a table it was not given.
 - **MORI on the prefill side.** A prefill step's shape under DP-attention states its
   group's rows, `G=`, and a MORI exchange there takes about what its largest rank sends,
   not `G`. `measure ops` sends each rank its own share of `G` through MORI's dispatch and

@@ -443,8 +443,8 @@ def add_store_windows(items) -> None:
         if nic is not None:
             for kind, start, end in items:
                 (nic.gets if kind == "get" else nic.puts).add(start, end)
-                if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projected stop reads the fluid
-                    stage._stop_new = -math.inf
+                if getattr(stage, "_notice", False):  # NOTICE_AT_DONE: the projections read the fluid
+                    _input_seen(stage, -math.inf)
 
 
 def pd_state():
@@ -458,22 +458,55 @@ def pd_state():
     return None
 
 
+def _input_seen(stage, at: float) -> None:
+    """`NOTICE_AT_DONE`: an input of `stage`'s projections changed at `at` -- the
+    launch of a forward it priced, or ``-inf``: a write request started, a Store
+    window joined, or the stage forgot what its fluid still reads. Its projected
+    stop and its kept note (`KeptNote`) hold only while every ask whose wait they
+    read precedes it (`transfer.Projection.holds`)."""
+    stage._stop_new = min(stage._stop_new, at)
+    kept = getattr(stage, "_note", None)
+    if kept is not None:
+        kept.new = min(kept.new, at)
+
+
+class KeptNote:
+    """`pd_note` under `NOTICE_AT_DONE`: a later stage's last projected note -- its
+    time `t`, the `transfer.Projection` that gave it, the calls it told ahead less
+    those the stage ended since (`ahead`), and the earliest input since that its
+    projection read (`new`, `_input_seen`)."""
+
+    __slots__ = ("ahead", "new", "proj", "t")
+
+    def __init__(self, t: float, proj, ahead: tuple) -> None:
+        self.t, self.proj, self.ahead, self.new = t, proj, ahead, math.inf
+
+
 def pd_note(t: float):
     """`transfer.GET_NIC`: what a later stage tells the head with each note at `t`
     -- its calls ended since the last note, and those on the wire and those its
     writes in service go on to post by ``t + PD_CALLS_AHEAD_S``, were nothing new to
-    come (`transfer.project_ps`; the head replaces them at the next note) -- or None."""
+    come (`transfer.project_ps`; the head replaces them at the next note) -- or None.
+    Under `NOTICE_AT_DONE`, a note at the last projected one's time while what that
+    read holds (`transfer.Projection.holds`) tells its calls less those the stage
+    ended since: its own passes since decided them as the projection did."""
     for stage in list(_SERVING):
         nic = getattr(stage, "_nic", None)
         if nic is not None and nic.done is not None:
-            new, nic.done_new[:] = list(nic.done_new), []
+            new, nic.done_new[:] = tuple(nic.done_new), []
             jobs = [job for job, *_ in stage._jobs if job.done is None]
-            ahead = (
-                project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans, stage._pool_cap, nic)
-                if jobs
-                else nic.live()
-            )
-            return tuple(new), tuple(ahead)
+            kept = getattr(stage, "_note", None)
+            if not jobs:
+                ahead = tuple(nic.live())
+            elif kept is not None and kept.t == t and kept.proj.holds(t, kept.new, False):
+                ahead = kept.ahead = kept.ahead[len(new):]
+            else:
+                seen: list = []
+                ahead = tuple(project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans,
+                                         stage._pool_cap, nic, seen=seen))
+                if getattr(stage, "_notice", False):
+                    stage._note = KeptNote(t, seen[0], ahead)
+            return new, ahead
     return None
 
 
@@ -789,6 +822,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     _call_law = None  # COMPASS_KV_CALL_GAP unset: the serial slots' calls, write by write
     _notice = False  # COMPASS_KV_NOTICE_AT_DONE unset: takes and decisions where the stage's loop stops
     _nic = None  # COMPASS_KV_CALL_NIC_PS unset: no fair-share fluid, the call law's own price
+    _note = None  # COMPASS_STORE_GET_NIC's last projected note (`KeptNote`), kept under NOTICE_AT_DONE
     _hh = None  # COMPASS_KV_HELPER_HOST unset: the call law's gap, the serve model's head, no tail
     # What `has_pending_work` reads of the serving queues and the write-request
     # sockets, empty on a connector built without `__init__` (main's fabric
@@ -918,7 +952,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._done_socks: dict = {}  # each pair's write-done notice socket
         self._listening: dict = (
             {}
-        )  # decode: transfer id -> [request, notices due, latest]
+        )  # decode: `_listens` -> [request, notices due, latest]
         self._stage = int(getattr(parallel, "pipeline_parallel_rank", 0) or 0)
         # Prefill head: each chunked send it admitted, told to the stages in
         # every connector metadata until its own send is done or aborted.
@@ -1472,14 +1506,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             # Its prompt pages, not the lookahead past them (`_prompt_block_ids`).
             page = self._block_size * self._dcp_size
             blocks = max(0, -(-seq.num_prompt_tokens // page) - offset)
-            self._listening[params["transfer_id"]] = [
+            self._listening[self._listens(params)] = [
                 seq,
                 params.get("remote_pp_size", 1),
                 -math.inf,
             ]
         elif self._serve is not None:
             # Each stage serves its own writes and tells decode (`_heard`).
-            self._listening[params["transfer_id"]] = [seq, stages, -math.inf]
+            self._listening[self._listens(params)] = [seq, stages, -math.inf]
         self._queued.append((seq.id, params, blocks))
 
     def device_done(self, end: float | None) -> None:
@@ -1519,6 +1553,17 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         notice that none will come, to the prefill deployment and rank that
         served it, arriving at `a`, by default after the channel's latency;
         its rank pair and its arrival there."""
+        key = self._source(params)
+        a = self._rt.now + self._latency_s if a is None else a
+        said = (params["transfer_id"], blocks, a, key[1])
+        chunked = bool(params.get("chunked_transfer"))
+        message = pickle.dumps(said + (True,) if chunked else said)
+        self._socks[key].send(message, at=a)
+        return key, a
+
+    def _source(self, params) -> tuple[str, int]:
+        """Decode: the prefill engine LP and its DP rank that send the request
+        of `params`, as `_socks` keys them."""
         peers = self._peers
         chunked = bool(params.get("chunked_transfer"))
         if len(peers) == 1:
@@ -1532,12 +1577,15 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         # A chunked request was sent here by the router, which names prefill's
         # DP rank as remote_dp_rank, never prefill's own dp_rank.
         rank = params.get("remote_dp_rank", 0) if chunked else params.get("dp_rank")
-        key = peer, rank if self._wide else 0
-        a = self._rt.now + self._latency_s if a is None else a
-        said = (params["transfer_id"], blocks, a, key[1])
-        message = pickle.dumps(said + (True,) if chunked else said)
-        self._socks[key].send(message, at=a)
-        return key, a
+        return peer, rank if self._wide else 0
+
+    def _listens(self, params) -> tuple[str, int, object]:
+        """Decode: the `_listening` key of the request of `params`. Unless the
+        transfer is chunked, its id is the request's number on the prefill rank
+        that ran it, which each rank counts from 0, so ranks repeat each
+        other's ids."""
+        peer, rank = self._source(params)
+        return engine_id(peer), rank, params["transfer_id"]
 
     def request_finished(self, seq) -> None:
         """Record prefill's data-ready time, once, and attach the relayed blob.
@@ -1847,10 +1895,13 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
     def _heard(self) -> None:
         """Decode: each write-done notice released so far: its request is
         ready at the notice's arrival, its first token the prompt's last."""
-        for sock in self._done_socks.values() if not self.is_producer else ():
+        for (peer, rank), sock in (
+            self._done_socks.items() if not self.is_producer else ()
+        ):
             while sock.poll(0):
                 transfer_id, at, *ok = pickle.loads(sock.recv())
-                held = self._listening.get(transfer_id)
+                key = engine_id(peer), rank, transfer_id
+                held = self._listening.get(key)
                 if held is None:
                     continue
                 seq, left, latest = held
@@ -1863,14 +1914,14 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     # consumer reports the failure once a write that may still
                     # land cannot (``ATOM_PD_FAILED_WRITE_HOLD_S``), and the
                     # scheduler aborts the request (`_abort_failed_remote_receive`).
-                    del self._listening[transfer_id]
+                    del self._listening[key]
                     self._failed[seq.id] = at + envs.ATOM_PD_FAILED_WRITE_HOLD_S
                     continue
                 latest = max(latest, at)
                 if left > 1:
-                    self._listening[transfer_id] = [seq, left - 1, latest]
+                    self._listening[key] = [seq, left - 1, latest]
                     continue
-                del self._listening[transfer_id]
+                del self._listening[key]
                 params = seq.kv_transfer_params
                 params.setdefault("first_token_id", int(seq.prompt_token_ids[-1]))
                 params.setdefault("draft_token_ids", [])
@@ -2174,7 +2225,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         self._serial_tl.add(*window)
         self._serial_l0 = window[0]
         if getattr(self, "_notice", False):  # the earliest launch since the stop was projected (`Projection.holds`)
-            self._stop_new = min(self._stop_new, window[0])
+            _input_seen(self, window[0])
 
     def serial_priced(self, reply) -> None:
         """`SERIAL_SLOTS`: this stage's forward is priced: it joins the stage's
@@ -2328,8 +2379,9 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                 job.hh, job.hh_b = self._hh, [0.0] * len(job.writes)
             self._jobs.append((job, pair, transfer_id, blocks))
             if getattr(self, "_notice", False):  # a projected stop never saw it
-                self._stop_new = -math.inf
-            logger.info(
+                _input_seen(self, -math.inf)
+            # A line a transfer's start: DEBUG, formatted and written only when DEBUG is on.
+            logger.debug(
                 "compass: KV send pool, stage %d: transfer %s arrived at %r, "
                 "started at %r simulated s, %d of %d tasks",
                 self._stage,
@@ -2394,7 +2446,8 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     self._pool_ends.append((end, 1))
                     if launch_pool_on():
                         self._tasks_ended.append((job.a, end, 1))
-                    logger.info(
+                    # Lines a write: DEBUG, formatted and written only when DEBUG is on.
+                    logger.debug(
                         "compass: KV serial slot, stage %d: transfer %s write %d on worker %d%s, from %r to %r "
                         "simulated s, %d calls, %d long gaps, waited %r s",
                         self._stage,
@@ -2409,7 +2462,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                         job.waited[j],
                     )
                     if calls is not None:
-                        logger.info(
+                        logger.debug(
                             "compass: KV call law, stage %d: transfer %s write %d, %d calls, gaps %r s, "
                             "tasks at gaps %d, calls on the NIC %d",
                             self._stage,
@@ -2442,7 +2495,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             at = max(c_n, now) + self._latency_s
             sock.send(pickle.dumps((transfer_id, at)), at=at)
             if serial is not None:
-                logger.info(
+                logger.debug(
                     "compass: KV write-done, stage %d: transfer %s done at %r, sent at %r, decided at %r simulated s",
                     self._stage,
                     transfer_id,
@@ -2450,6 +2503,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     max(c_n, now),
                     now,
                 )
+            # INFO: scripts/compass/serve_fit.py and cctraces_sim.sh read this line.
             logger.info(
                 "compass: KV transfer %s served on stage %d, %d blocks, from %r "
                 "to %r simulated s",
@@ -2474,5 +2528,5 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             self._wspans.forget_before(floor)
             if getattr(self, "_nic", None) is not None:
                 if floor > self._nic.tl and getattr(self, "_notice", False):  # the fluid runs on from tl, through this
-                    self._stop_new = -math.inf
+                    _input_seen(self, -math.inf)
                 self._nic.forget_before(floor)

@@ -10,12 +10,14 @@ defends, each against every poll run:
 * **A transfer.** A real prefill `Scheduler` and its connector free a request's
   blocks at the same poll, and a real decode one, behind `skip_dry_polls`, runs
   its request at the same poll, every poll's instant one of the loop's own.
+  Waiting for its write request, the prefill asks for no time past its polls.
 * **The loop.** ATOM's idle drain runs at the same passes, a metrics push off
   the poll grid among them, and the metrics are pushed at the same instants.
 * **The Store.** A copy's next step on the stage stream is the shell's instant.
 * **What is no poll.** A sleep one interval long is not passed, nor is a poll
   where a KV model cannot say when, nor the first after a pass that took a
-  message or reported KV progress, whose idle drain may owe work.
+  message or reported KV progress, whose idle drain may owe work, nor one
+  whose pass a prefill delayer decides at or the connector looks tiers up.
 """
 
 import itertools
@@ -47,6 +49,7 @@ from test_mooncake_store_shell import (  # noqa: F401  (the factory fixture)
 from test_mooncake_store_shell import store as store_server
 
 from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+from atom.model_engine.prefill_delayer import PrefillDelayer
 from atom.model_engine.sequence import Sequence, SequenceStatus
 from atom.sampling_params import SamplingParams
 from compass.core import runtime as clock
@@ -145,6 +148,37 @@ def test_a_prefill_frees_its_blocks_at_the_same_poll(
     assert passed[-1] == every[-1]
     assert set(passed) <= set(every), "a poll at an instant the loop never polls at"
     assert len(passed) < len(every) / 20
+
+
+def test_a_prefill_waiting_for_its_write_request_asks_no_time_past_its_polls(
+    geometry, monkeypatch, seq_factory  # noqa: F811  the geometry fixture
+):
+    """Until decode's write request arrives the prefill's KV work owes
+    nothing, so a passed wait asks for no time, its metrics push a daemon
+    deadline only. The authority keeps every time asked as essential for good:
+    the push's, asked and then cut by the request's arrival, would fire every
+    daemon deadline up to it once the run's work is done."""
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "10")  # far past the send
+    pd, x, _ = _pd(geometry, monkeypatch, seq_factory)
+    rt = pd.rt_p
+    (sent,) = pd.rt_d.send_log
+    rt.conn = Grants((KV, 0, sent[2]))
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = SimpleNamespace(
+        scheduler=pd.p,
+        utility_handler=SimpleNamespace(push_metrics=lambda: None),
+        kv_transfer_enabled=True,
+        _is_engine_held=lambda: False,
+    )
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at the clock
+    while x.id in pd.p.deferred_free_blocks:
+        clock.idle(lambda: rt.now + STEP)
+        pd.p._update_from_kv_xfer_finished(KVConnectorOutput())
+
+    asked = [request[1] for request in rt.conn.asked]
+    assert len(asked) < 20, "the polls before the write request passed"
+    assert max(t for t in asked if t < math.inf) == rt.now, "the poll that frees"
 
 
 def _decode_runs(geo, monkeypatch, seq_factory, skip):
@@ -258,6 +292,88 @@ def test_the_idle_drain_and_the_metrics_run_at_the_same_passes(monkeypatch):
     assert len(passed) < len(every) / 2
 
 
+def _adaptive(monkeypatch, skip, costs=(0.05, 0.08, 0.06, 0.09, 0.07), stretch=0.2):
+    """A prefill engine with the adaptive delayer (DP 1, PP 1): A prefills, then
+    for each later cost a request waits on a Store load for `stretch`, the
+    Store's next event, and prefills at that cost. The loop schedules at every
+    pass, and each schedule() makes one delayer decision (`EngineCore.busy_loop`).
+    Returns each pass's weight (the decisions since the last) and the cost mean."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "10")
+    delayer = PrefillDelayer(
+        1, None, 8192, admit_policy="adaptive", clock=lambda: rt.now
+    )
+    loaded, weights = [0.0], []
+    core = _core(rt, [])
+    s = core.scheduler
+    s.prefill_delayer, s._still_loading = delayer, lambda seq: rt.now < loaded[0]
+    s.is_finished = lambda: not s.waiting
+    s.kv_connector.quiet_until = lambda now: loaded[0]
+    if skip:
+        compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+
+    def decide(prefillable, tokens=0):
+        delayer.should_allow_prefill(
+            prefillable, tokens, waiting_requests=len(s.waiting), prefill_budget=8192
+        )
+        if tokens:
+            delayer.notify_prefill_executed(tokens)
+
+    for i, cost in enumerate(costs):
+        if i:
+            loaded[0] = rt.now + stretch
+            s.waiting = [object()]
+            while rt.now < loaded[0]:
+                clock.idle(lambda: rt.now + STEP)
+                decide(False)
+            weights.append(delayer._adapt_since_pf)
+        decide(True, 1000)
+        s.waiting = []
+        clock.idle(lambda cost=cost: rt.now + cost)
+        decide(False)
+        clock.idle(lambda: rt.now + 0.01)
+        decide(False)
+    return weights, delayer._adapt_pf.mean()
+
+
+def test_a_prefill_delayer_decides_at_the_same_passes(monkeypatch):
+    """Each pass the loop schedules is a delayer decision: a prefill pass is
+    weighted by the decisions since the last, so a passed poll moves the
+    pass cost's mean and with it the delayer's threshold."""
+    every = _adaptive(monkeypatch, skip=False)
+    passed = _adaptive(monkeypatch, skip=True)
+
+    assert min(every[0]) > 100, "a decision a poll through each load"
+    assert passed == every
+
+
+def test_an_engine_whose_connector_looks_tiers_up_polls_while_it_schedules(
+    monkeypatch,
+):
+    """Each schedule() looks the waiting requests up in the connector's tiers
+    (`Scheduler._prefetch_waiting_lookups`), which refreshes the tier's LRU, so
+    while the loop schedules no poll is passed; once the scheduler is finished
+    it schedules nothing."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    rt.start_run()
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = _core(rt, [])
+    s = core.scheduler
+    s.waiting, s._still_loading = [object()], lambda seq: True
+    s.is_finished = lambda: not s.waiting
+    s.kv_connector.prefetch_lookups = lambda seqs: None
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+    until, _ = rt.quiet[0]
+
+    assert until(0.0) == 0.0, "a pass that looks the waiting requests up"
+    s.waiting = []
+    assert until(0.0) > 0.0
+
+
 # --- the Store ----------------------------------------------------------------
 
 
@@ -319,6 +435,57 @@ def test_a_pass_whose_kv_poll_reported_anything_is_followed_by_a_poll(monkeypatc
     )
     assert until(0.2) == 0.2, "its idle drain may owe the work the report left"
     assert until(0.2) > 0.2
+
+
+def test_a_send_its_kv_poll_found_done_is_followed_by_a_poll(
+    geometry, monkeypatch, seq_factory  # noqa: F811  the geometry fixture
+):
+    """A simulated worker reports nothing (`SimulatedKVConnector.get_finished`):
+    the poll's output enters the update empty, and the real connector adds the
+    send it finished to that object during the update
+    (`SimulatedKVConnectorScheduler.process_completions`). The pass reported."""
+    monkeypatch.setenv("ATOM_METRICS_UPDATE_INTERVAL_S", "10")  # far past the send
+    pd, x, _ = _pd(geometry, monkeypatch, seq_factory)
+    rt = pd.rt_p
+    (sent,) = pd.rt_d.send_log
+    rt.conn = Grants((KV, 0, sent[2]))
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = SimpleNamespace(
+        scheduler=pd.p,
+        utility_handler=SimpleNamespace(push_metrics=lambda: None),
+        kv_transfer_enabled=True,
+        _is_engine_held=lambda: False,
+    )
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at the clock
+    until, _ = rt.quiet[0]
+    while x.id in pd.p.deferred_free_blocks:
+        clock.idle(lambda: rt.now + STEP)
+        output = KVConnectorOutput()
+        pd.p._update_from_kv_xfer_finished(output)
+
+    assert output.finished_sending, "the send, added by the update"
+    assert until(rt.now) == rt.now, "its idle drain may owe the work the send left"
+    assert until(rt.now) > rt.now, "nothing but the report holds the next poll"
+
+
+def test_a_pass_whose_kv_poll_consumed_a_milestone_is_followed_by_a_poll(monkeypatch):
+    """The offload filter consumes a connector milestone and clears it from the
+    output (`process_completions`): the pass still reported."""
+    rt = LPRuntime(LpId("engine-P"), TABLE, Grants())
+    monkeypatch.setattr(clock, "_installed", rt)
+    core = _core(rt, [])
+    core.scheduler._update_from_kv_xfer_finished = (
+        lambda output: output.connector_completions.clear()
+    )
+    compass_run.skip_dry_polls(core)
+    core.utility_handler.push_metrics()  # the loop's first, at 0
+    until, _ = rt.quiet[0]
+
+    core.scheduler._update_from_kv_xfer_finished(
+        KVConnectorOutput(connector_completions={"a milestone"})
+    )
+    assert until(0.2) == 0.2, "its idle drain may owe the work the milestone left"
 
 
 def test_no_poll_is_passed_where_a_kv_model_cannot_say_when(monkeypatch):

@@ -10,6 +10,7 @@ by tokens a second. A record or `measure ops` run whose engine file states
 other performance variables than the grading process's is refused, each named.
 """
 
+import dataclasses
 import json
 import math
 import os
@@ -182,6 +183,8 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     rank1 = [_line(short), dummy, _line([[200, 200, False]]), _line(decode)]
     record(tmp_path, rank0, rank=0)
     record(tmp_path, rank1, rank=1)
+    engine = tmp_path / "steps" / "dp0.engine.json"
+    engine.write_text(json.dumps({"prefill_buckets": [128, 8192, 16384]}))
 
     got = list(bound.steps(tmp_path, tbo=True))
     views = {name.split(" ", 1)[1]: v for name, v, _ in got}
@@ -189,6 +192,9 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     # 9000 clears the 8192-token bar and both ranks split at their midpoints.
     assert views["dp0 step 0"].micro_batch_tokens == ((4500, 50), (4500, 50))
     assert views["dp1 step 0"].moe_tokens == 9100
+    # A split step replays no token graph; the whole one after it does.
+    assert views["dp0 step 0"].graph_tokens is None
+    assert views["dp0 step 1"].graph_tokens == 16384
     # A dummy rank counts one token and cannot split; nor can a decoding one.
     assert views["dp0 step 1"].moe_tokens == 9001
     assert views["dp0 step 1"].micro_batch_tokens is None
@@ -231,6 +237,23 @@ def test_a_dp_step_states_whether_a_rank_of_its_group_prefills(tmp_path):
     assert priced[1] == pytest.approx(_module(sharded), rel=1e-12)
 
 
+def test_a_step_some_rank_prefills_states_the_token_graph_it_replays(tmp_path):
+    decode, chunk = _line([[1, 50, True]]), _line([[100, 100, False]])
+    record(tmp_path, [chunk, decode, decode, chunk], rank=0)
+    wide, refused = _line([[300, 300, False]]), chunk | {"group_needs_eager": True}
+    record(tmp_path, [chunk, wide, decode, refused], rank=1)
+
+    def stated():
+        return {n.split(" ", 1)[1]: v.graph_tokens for n, v, _ in bound.steps(tmp_path)}
+
+    assert set(stated().values()) == {None}
+    engine = tmp_path / "steps" / "dp0.engine.json"
+    engine.write_text(json.dumps({"prefill_buckets": [128, 256, 512]}))
+    got = stated()
+    assert [got[f"dp0 step {i}"] for i in range(3)] == [128, 512, None]
+    assert got["dp1 step 3"] is None
+
+
 def test_an_mtp_record_is_measured_by_its_target(tmp_path):
     lines = [
         {**LINES[0], "d_target_ns": 4 * 10**8},
@@ -242,6 +265,24 @@ def test_an_mtp_record_is_measured_by_its_target(tmp_path):
 
     assert (view.decode != (), measured) == (True, pytest.approx(0.4))
     assert refused == Refusal(bound.SOURCE, bound.UNSPLIT)
+
+
+def test_a_replaying_decode_s_view_holds_the_records_its_line_states(tmp_path):
+    record(tmp_path, [LINES[0], {**LINES[0], "replayssm": [24, 2]}])
+
+    (_, plain, _), (_, replaying, _) = bound.steps(tmp_path)
+
+    assert plain.replayssm is None
+    assert replaying == dataclasses.replace(plain, replayssm=(24, 2))
+
+
+def test_a_step_s_view_holds_the_kda_counts_its_line_states(tmp_path):
+    record(tmp_path, [LINES[1], {**LINES[1], "kda": [1, 2, 3, 4]}])
+
+    (_, plain, _), (_, counted, _) = bound.steps(tmp_path)
+
+    assert plain.recurrent_state is None
+    assert counted == dataclasses.replace(plain, recurrent_state=(1, 2, 3, 4))
 
 
 def _main(monkeypatch, tmp_path, records, tp=1, more=(), ep=1, document=ROOFLINE):
@@ -533,6 +574,15 @@ def _backends(monkeypatch, tmp_path, config, modules=STACK, lookup=graph, ep=1):
     )
     monkeypatch.setattr("compass.engines.atom.run._op_graphs", lambda *a, **kw: lookup)
     return bound.backends("m", 1, [], MACHINE, str(tmp_path), [])[2]
+
+
+def test_the_step_backend_charges_the_launches_a_module_counts(monkeypatch, tmp_path):
+    counted = Module("clamp", "launch", (), kernels=2)
+    step = _backends(monkeypatch, tmp_path, _config(), [counted])["step"]
+
+    floor = ROOFLINE["device"]["kernel_floor_s"]
+    priced = step.price(BatchView((RequestShape(1, 512, True),)))
+    assert priced.seconds == pytest.approx(2 * floor)
 
 
 def drafted(*shape, draft=False):

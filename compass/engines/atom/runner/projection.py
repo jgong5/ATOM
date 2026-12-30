@@ -235,7 +235,11 @@ def batch_view(
     A target that replays no graph pads to it too (`target_bs`): an eager
     decode every rank decodes in, its inputs; a sampling prefill, its LM head.
 
-    A model with KDA layers states its step's state work (`BatchView.recurrent_state`, `kda_counts`).
+    A step that replays a prefill token graph states its bucket, on every rank of
+    the group, a decoding one and a dummy too (`BatchView.graph_tokens`).
+
+    A model with KDA layers states its step's state work (`BatchView.recurrent_state`, `kda_counts`),
+    and one under ReplaySSM its decode's (`BatchView.replayssm`, `replayed`).
     """
     draft_moe_rows = moe_tokens = dp_rank = draft_bs = target_bs = None
     draft_group_bs = None
@@ -284,9 +288,21 @@ def batch_view(
         # An empty dummy reports no token to the DP sync, where the fabricated
         # one counted its row: the group's peak holds that row, as it did.
         group_max_tokens = max(group_max_tokens, _dummy_row(batch, mode).query_tokens)
+    # The scheduler states a checkpoint's position in its prompt.
+    saves = zip(
+        getattr(batch, "state_rows", ()),
+        getattr(batch, "state_slots_committed", ()),
+        getattr(batch, "state_save_all", ()),
+    )
+    tail = (
+        dp_rank is not None
+        and mode.sync is not None
+        and mode.sync.max_final_requests_across_dp > 0
+    )
     return BatchView(
         shapes or (_dummy_row(batch, mode),),
         graph_rows=_rung(mode),
+        graph_tokens=mode.running_tokens if mode.prefill_token_graph else None,
         moe_routed_rows=moe_rows,
         draft_moe_routed_rows=draft_moe_rows,
         draft_group_bs=draft_group_bs,
@@ -304,13 +320,59 @@ def batch_view(
         group_max_tokens=group_max_tokens,
         group_rows=group_rows,
         group_needs_eager=mode.sync is not None and mode.sync.any_rank_needs_eager,
-        group_tail=(
+        group_tail=tail,
+        group_tail_bs=int(mode.running_bs) if tail else None,
+        group_decodes=(
             dp_rank is not None
             and mode.sync is not None
-            and mode.sync.max_final_requests_across_dp > 0
+            and not mode.running_tokens_are_unified
+            and not all(mode.sync.prefill_across_dp)
         ),
         recurrent_state=kda_counts(batch, runner),
+        checkpoint_offsets=tuple(
+            (int(row), int(position) - shapes[row].cached_tokens)
+            for row, live, saved in saves
+            for slot, position in saved
+            if slot != live
+        ),
+        replayssm=replayed(batch, runner),
+        samples=bool(
+            np.any(getattr(batch, "temperatures", 0))
+            or getattr(batch, "any_logprobs", False)
+        ),
     )
+
+
+def replayed(batch: Any, runner: Any) -> tuple[int, int] | None:
+    """`BatchView.replayssm` of `batch`, or None for a step that replays no record.
+
+    It moves the records each request holds, which `runner` keeps, as ATOM does
+    before a forward (`_replayssm_commit_kernel` in
+    `atom/model_ops/fla_ops/replayssm.py`): a request new to decode, or reading a
+    fork's state, holds none, and any other adds the tokens its last step kept to
+    what it held, or to none where that step stored its state. So it is called
+    once a forward, on a batch whose `num_bonus` is what ATOM's forward reads. A
+    step with a prefill row runs the chunked kernel, which leaves no record."""
+    builder = getattr(runner, "attn_metadata_builder", None)
+    if not getattr(builder, "replayssm", False) or is_dummy(batch):
+        return None
+    held = vars(runner).setdefault("_replay_records", {})
+    if batch.total_seqs_num_prefill:
+        for req in batch.req_ids:
+            held.pop(req, None)
+        return None
+    forks = getattr(batch, "state_fork_srcs", ())
+    for row, src in zip(getattr(batch, "state_rows", ()), forks):
+        if src >= 0:
+            held.pop(batch.req_ids[row], None)
+    most = builder.replayssm_cache_len - 2 * builder.replayssm_max_query_len
+    for i, req in enumerate(batch.req_ids):
+        if (n := held.get(req)) is None:
+            held[req] = 0
+        else:
+            held[req] = (n if n <= most else 0) + int(batch.num_bonus[i]) + 1
+    counts = [held[req] for req in batch.req_ids]
+    return sum(counts), sum(n > most for n in counts)
 
 
 def kda_counts(batch: Any, runner: Any) -> tuple[int, ...] | None:

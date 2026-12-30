@@ -2,9 +2,9 @@
 """The bench starts its runner on every worker through ATOM's runner manager.
 
 The manager is ATOM's own, with its worker processes, ZMQ channels and rank
-barrier; two things stand in for what needs a driver. aiter's shared-memory
-broadcast, which a driverless import cannot load, is one queue per worker,
-and each worker is the stand-in runner below: the window test's planted device
+barrier; two things stand in. aiter's shared-memory broadcast, which
+`stubbed_aiter` fakes, is one queue per worker, and each worker is the stand-in
+runner below: the window test's planted device
 under `BenchWindow` and `StepRecording`, answering the startup calls by
 logging them, its workers agreeing over a gloo group.
 """

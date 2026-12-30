@@ -209,7 +209,7 @@ TP4 run and is refused at any other width, like any other layout field
   chosen among forms, held out, hulled and warm-cut on the rows it prices itself, the
   rank `priced_rank` picks under it. One entry, `step_linear_fit._fit_form`, fits a form
   and returns its vector with those rows. It fits each form a decode rung weighs, no MoE
-  column, a column or a `rowmod(k)`, each of its held-out folds and each `rowmod` shuffle;
+  column, a column or a `slot(k)`, each of its held-out folds and each `slot` shuffle;
   a fold prices a held-out step as the max over its ranks under the fold's vector, and the
   form adopted is the rung's vector.
 
@@ -704,7 +704,7 @@ decode:   [ 1,  batch,   Σ ctx ]
 per rung: [ 1,  Σ ctx,   rung·max(ctx) − Σ ctx ]
           + n or E·(1 − (1 − K/E)^m), on a rung that adopts one (`--moe-routing E,K`),
             m = n with the step's DP dummy forwards counted as one token
-          + rowmod(k), on a rung that adopts one (D61)
+          + slot(k), on a rung that adopts one (D61)
 ```
 
 A decode rung may adopt one MoE column over `n`, the real tokens the step's MoE runs on:
@@ -828,8 +828,8 @@ Before concluding "we need more samples", check the design matrix:
 ## D57. Outliers, and what a fit must report
 
 - **MAD rejection on relative residuals, then refit.** The number dropped is reported in
-  the fit's description, never silently. A host law drops none, and the JIT cut keeps
-  the test (D54).
+  the fit's description, never silently. A host law drops none, nor does
+  an SGLang or vLLM step law (`20`), and the JIT cut keeps the test (D54).
 - **A fit's description names its provenance** (`07` terminology), its sample count, the
   dropped count, the condition number, and the hull it is valid over.
 - **Report an interval or report nothing.** A difference smaller than ~5% needs repeats
@@ -912,7 +912,7 @@ ladder that holds no vector one, in the law and its draft law: coefficient by
 coefficient, linear in the rung between the fitted rungs on either side and clipped at
 0; past them, the nearest fitted rung's vector as it is (#3796: a line through the two
 nearest on one side multiplied their slopes' noise by the distance, and priced the steps
-it filled +56%). Two vectors under different `rowmod` moduli combine to none: the nearer
+it filled +56%). Two vectors under different `slot` moduli combine to none: the nearer
 rung's is taken, a tie to the wider. Under a mono plan the rung's vector is the route a
 step replaying its graph takes (`step_linear.rung_key`), filled from that route's fitted
 rungs alone; with none, the rung stays without one, named under the law's `unfitted`,
@@ -1211,10 +1211,21 @@ Consequence, already in `07` D39: calibration batches are **replayed** from the 
 scheduler's step table, with explicit `block_tables`. Hand-built ladders are grouped by
 construction.
 
-**Since #941, row order is a decode feature of the step linear law, not a treatment.** `rowmod(k)` is the
-largest summed context over the rows `i ≡ r (mod k)` of a batch in scheduled order; `k = 1`
-is `Σ ctx`. It names no kernel, split rule, head count or CU count. A rung adopts one `k`
-as a fourth column (D55) only when all four hold:
+**Since #941, row order is a decode feature of the step linear law, not a treatment.**
+*Revised (2026-12-29, #6482):* the feature is `slot(k)`, for ATOM, SGLang and vLLM alike. For
+the graph's rows, padding last, and `g = gcd(rows, k)`, it is `g` times the largest summed
+context over the rows `i ≡ r (mod g)` of a batch in scheduled order; `k = 1` is `Σ ctx`. A
+padding row's context is the one the engine gives it: 0 in ATOM, whose runner writes 0 there,
+and 1 in SGLang (`20`). It names no kernel, split rule, head count or CU count. It replaced
+`rowmod(k)`, that largest sum over `i ≡ r (mod k)` of the real rows alone, with no factor.
+Where `k` divides the rung, one is `k` times the other in ATOM, so a refit gives a coefficient
+`k` times smaller and the same price. No law under `scripts/compass/laws/` holds the column, so
+none moves and none is fitted again. A law file that names `rowmod` is refused as an unknown
+column, and is fitted again.
+
+ATOM keeps the rule below for `k`. The other engines take theirs by held-out p90 (`20`),
+since one vector serves all their row counts and this rule picks none there. A rung adopts one
+`k` as a fourth column (D55) only when all four hold:
 
 1. the column cuts the rung's scaled MAD, by at least a tenth;
 2. shuffling each rank's rows in each step takes that cut away, read as the mean MAD over 8
@@ -1222,11 +1233,12 @@ as a fourth column (D55) only when all four hold:
 3. no calibration cell, held out of a fit on the others, gets a p50 error further from zero;
 4. every cell holds at least 100 steps at the rung, and there are two cells or more.
 
-Candidates are the powers of two up to the rung; the qualifying `k` with the smallest MAD
-wins, and the law records `k` with the MADs and held-out errors that chose it. A rung
-that adopts none keeps its three columns and prices exactly as before. Pricing reads the
-rows in the order the scheduler built the batch, the order the real engine's attention
-metadata takes them in; a simulated run prices the batch ATOM's own scheduler built.
+Candidates are every power of two from 2 up to and including the rung, though one that does not
+divide it repeats a smaller one; the qualifying `k` with the smallest MAD wins, and the law
+records `k` with the MADs and held-out errors that chose it. A rung that adopts none keeps its
+three columns and prices exactly as before. Pricing reads the rows in the order the scheduler built the batch, the
+order the real engine's attention metadata takes them in; a simulated run prices the batch
+ATOM's own scheduler built.
 
 On the hjbog-srdc-39 law's records the rule adopts `k = 16` at rung 32 alone: scaled MAD
 7.59% to 2.21%, held-out p50 −13.7% to −2.2% (c=64) and +11.7% to +3.7% (c=256)
@@ -1330,7 +1342,8 @@ at c128's rows and context
 target's `fused_moe_` takes 1.11 to 1.82 times as long on uniform ids as on the capture's
 replayed ids. On ids pooled at each rung's live reach, one pool of the layer's experts, it
 reads within 5% of the replay at rungs 8, 16 and 48, 5.5% over at rung 4, and 5.6% and
-13% under at rungs 24 and 32, nearer the replay than uniform at every rung:
+13% under at rungs 24 and 32, nearer the replay than uniform at every rung but 32, where
+uniform reads 12% over:
 
 | rung | real rows | uniform | pooled | replay | uniform / replay | pooled / replay |
 |---|---|---|---|---|---|---|
@@ -1391,8 +1404,11 @@ holding and its roofline share up about a point.
    [Ruling on #5643](https://github.com/jgong5/ATOM/issues/5643#issuecomment-8019130428):
    its `uniform` lists the rungs where uniform reads nearer, and every other rung, one no
    replay read included, draws at the table. No bar past that sends a rung to uniform, so
-   step C's rungs 4, 24 and 32 keep the pooled draw at 1.055, 0.944 and 0.867 of the
-   replay, against uniform's 1.82, 1.28 and 1.12. The mean, not the p50 the Ruling on
+   step C's rungs 4 and 24 keep the pooled draw at 1.055 and 0.944 of the replay, against
+   uniform's 1.82 and 1.28, and its rung 32 draws uniformly, at 1.12 against the pooled
+   draw's 0.867, by the
+   [Ruling on #5431](https://github.com/jgong5/ATOM/issues/5431#issuecomment-8030282918).
+   The mean, not the p50 the Ruling on
    #3945's bar reads: a point's price is per call over one graph cycling its copies
    (`bench/ops.py::_replay`), a mean over its draws. Rejected: a table the bench finds by
    the model's digest, which would price a run on another prompt set's routing without
@@ -1400,8 +1416,8 @@ holding and its roofline share up about a point.
    routings form, which re-keys every EP8 point for no new figure; a run refused where the
    table leaves a routing out, which would let a drafter routing that fails its replay
    check block the target's; per that Ruling, a routing reading past 5% at a rung left out
-   of the table, which prices those rungs at uniform's 1.12 to 1.82 times the replay where
-   the pooled draw reads 0.867 to 1.055.
+   of the table, which prices rungs 4 and 24 at uniform's 1.82 and 1.28 times the replay
+   where the pooled draw reads 1.055 and 0.944.
 2. **Decode and prefill bins.** A routing holds its experts, its top-k, `decode`,
    `prefill` or both, and, where it lists a rung, `uniform` (item 1), nothing else:
    another key refuses the table, naming it, and so does `prefill` on the drafter's
@@ -1444,8 +1460,8 @@ holding and its roofline share up about a point.
    rows, or every row its ids route where it states none; a drafter's is item 8's. Equal
    pools leave the ranks a row reaches nearly as uniform's. Basis: it reuses `uniform_ids`
    over the pooled experts, and routing step C drew it at `W = 1` within 5% of the replay
-   at three of six rungs and nearer than uniform at all six, 0.867 to 1.055 of the replay
-   against uniform's 1.12 to 1.82. Rejected: a popularity-weighted draw (Zipf, or each
+   at three of six rungs and nearer than uniform at five, 0.944 to 1.055 of the replay
+   against uniform's 1.24 to 1.82; at rung 32 uniform's 1.12 reads nearer than its 0.867. Rejected: a popularity-weighted draw (Zipf, or each
    expert's measured frequency) fitted to reach and the busiest expert: a fitted artifact
    per layer for a figure the Ruling does not name, and its reach at #4346's rows
    unmeasured.
@@ -1666,9 +1682,10 @@ takes 23 tokens at p90 against uniform's 5 at 64 EP8 rows, and 51 rows against 8
 c128 rung 8. V4-Pro's three hash layers reach near uniform (31 against the gated layers'
 23 at 64 rows) and are priced at the pooled reach. Step C's pools, at #5075's share for
 each rung rather than item 7's bins, read V4.1's target 5.5% over its replay at c128 rung
-4, 5.6% under at rung 24 and 13% under at rung 32; by the Ruling on #5643 those rungs keep
-the pooled draw, nearer than uniform's, and #5431's named result states each rung's pooled
-/ replay, the error left at each. A drafter's routed leaf is planned and priced at every
+4, 5.6% under at rung 24 and 13% under at rung 32; by the Ruling on #5643 rungs 4 and 24
+keep the pooled draw, nearer than uniform's, and rung 32 draws uniformly, 12% over, by the
+Ruling on #5431; #5431's named result states each rung's pooled and uniform over replay,
+the error left at each. A drafter's routed leaf is planned and priced at every
 row of its pass, pad rows included, where ATOM routes those to no expert (#5660). Until
 the Ruling on #5075's pricer side lands, the fork/join floor's roofline prices uniform
 reach. Another prompt set's routing is unmeasured.
@@ -1762,13 +1779,13 @@ choice that must be visible.
 | D53 | Fit relative error, not absolute seconds, each equation divided by its price under the fitted coefficients, from its label until the prices settle. MAD outlier test on the same relative residuals, price less label over price. | 2026-09-18; revised 2026-11-14 (fitted price, #3383) |
 | D54 | Prefill and decode fitted separately; decode per CUDA-graph rung with both coefficients per rung. Under TP, DP and EP, the step linear law is one per-rank law per engine config, which states the parallel layout, pools records and serves runs at prefixes of its capture ladder, with the DP-unified rung and the MoE row count as features (`T_moe`, EP on or off), captured on a real deployment at that layout and fitted by line-searched alternating max-affine regression, each vector on the rows it prices. Its label is one forward's device busy time, plus the device gap before it on a decode, with launch-exposed decodes cut and a decode's `propose` label cut where the device reached the pass before the host's draft copy wait, and on prefill a trace run's busy time per pass; host laws (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs`, `W_pre` split at the MTP status wait, and `L_mtp`, the status copy's latency), each `(1, tokens, seqs)` per decode, output prefill and pure middle chunk (a middle chunk has no sampler launch, output or R1 wait, so its `W_post` is zero and not fitted), and `admit`, `(admits, uncached, cached)` over every kind, on what a forward's `E` spends admitting requests, which its kind's `E` is fitted without, are fitted beside it, keyed by host CPU, `atom` digest, model, engine config, device, software stack, torch and their own digest, the sha256 of the fitted `host` entry without its key, with no transfer; a run takes the host CPU and that digest from the laws, predicting the host they timed from any CPU. The step linear law's key holds its own digest too, the sha256 of the published law, so a refit whose law differs is another entry, of which the reuse check takes the newest. | 2026-09-18; revised 2026-10-01, 2026-10-09 (`T_moe`, #502) and 2026-10-11 (#815); label per step kind 2026-10-12 (#843); named 2026-10-14 (#952); `W_inputs` 2026-10-16 (#829); EP on 2026-10-15 (#627, #1106); engine config as the key 2026-10-16 (#973); machine-spec digest in the host-law key 2026-10-16 (#952); host-paced prefill cut 2026-10-24 (#1983); traced prefill 2026-10-24 (#2072); `L_mtp` and the decode draft-KV vector 2026-10-25 (#2080); output prefill draft-KV pass 2026-10-25 (#2100); a prefill launch the device held gives no `W_launch` 2026-10-26 (#2256); TP above 1 2026-10-30 (#2490); a short output prefill's propose pass split off 2026-10-31 (#2492), at the device's lag 2026-11-01 (#2572); a forward's admissions priced apart, `admit` 2026-11-02 (#2620), its intercept once a forward 2026-11-03 (#2705); device, software stack and torch in place of the machine-spec digest 2026-11-03 (#2716); the propose pass unsplit on trace runs 2026-11-06 (#2072); a decode's host-paced `propose` label cut 2026-11-06 (#2917); line-searched alternation, each vector on the rows it prices, 2026-11-06 (#2904); host-law columns from a model's launch features, the recorded graph sets in the host key, 2026-11-09 (#3068); `W_launch` less the launch thread's blocking HIP calls, the held cut gone, 2026-11-09 (#3069); the lead carried across the clocks' drift 2026-11-10 (#3096); the launch bound read before its event 2026-11-10 (#3133); a launch column's held-out error per launch path 2026-11-12 (#3088); DeepSeek-V4's split launch a launch feature 2026-11-12 (#3114); a fit at the pass limit ends there with its vector 2026-11-13 (#2906); a run at a prefix of the capture ladder served, and records at one pooled, 2026-11-15 (#3275); host laws drop no sample 2026-11-15 (#3383); the host CPU taken from the laws, 2026-11-10 ([#2899](https://github.com/jgong5/ATOM/issues/2899)); the laws' own digest in the key, 2026-11-25 ([Ruling on #4035](https://github.com/jgong5/ATOM/pull/4035#issuecomment-7152398301)); the step linear law's own digest in its key, 2026-11-25 ([#4124](https://github.com/jgong5/ATOM/issues/4124)) |
 | D54.1 | A pipeline stage's step linear law and host laws price its own work, the receive and send of its handoff left to `15` D91: one entry per pipeline, a part per stage under `stages`, keyed above one stage by the pipeline width and each stage's layer span; prefill labelled from trace runs, each stage reduced on its own, the handoff in no pass; the draft law on the last stage alone; each stage's host `E` from its release. A stage's decode is cut. | 2026-11-24 ([#4050](https://github.com/jgong5/ATOM/issues/4050)) |
-| D55 | Attention terms summed per request; the padding term is the rung's rectangle, not the batch's. A decode rung may add `rowmod(k)` (D61), and, given the model's routing, one MoE column, the step's real MoE tokens `n` or the experts `X` they reach, the step's DP dummy forwards counted in `X` as one token: the form of smallest step-weighted held-out error, no column among them, adopted with no bar. | 2026-09-18; revised 2026-10-14 (#941), 2026-11-01 (MoE column, #2493), 2026-11-03 (no bar, #2735; dummies in `X`, #2536) and 2026-11-06 (each form fitted on its own rows, #2904) |
+| D55 | Attention terms summed per request; the padding term is the rung's rectangle, not the batch's. A decode rung may add `slot(k)` (D61), and, given the model's routing, one MoE column, the step's real MoE tokens `n` or the experts `X` they reach, the step's DP dummy forwards counted in `X` as one token: the form of smallest step-weighted held-out error, no column among them, adopted with no bar. | 2026-09-18; revised 2026-10-14 (#941), 2026-11-01 (MoE column, #2493), 2026-11-03 (no bar, #2735; dummies in `X`, #2536) and 2026-11-06 (each form fitted on its own rows, #2904) and 2026-12-29 (`slot`, #6482) |
 | D56 | Distinguish rank deficiency from coverage gap: drop zero-variance features explicitly, report the condition number, and treat "widening the evidence does not move the error" as evidence the feature is wrong. | 2026-09-18 |
 | D57 | Every fit reports provenance, sample count, dropped count, condition number and validity hull. Report an interval or report nothing. MAD rejection drops no host-law sample; the JIT cut keeps it. | 2026-09-18; revised 2026-11-15 (#3383) |
 | D58 | Refuse rather than fall back on a step kind with no samples. The extrapolation guard is a convex hull or k-NN distance, never a per-feature bounding box; an out-of-hull step is priced `estimated` and unvalidated, its source naming the extrapolation, not refused, and graded by cost accuracy as well as reported apart. The step linear law refuses a discrete value it has no vector for, extrapolates outside its fitted hull, and is validated only inside the hull of its held-out steps; a vector it states `declared`, fitted on another subject, prices declared terms; a captured rung no record reached is filled from the fitted rungs beside it, declared and outside its hull. A law fitted on DeepSeek-V4.1 mono records keys each decode vector by rung and route, and fills a rung from its own route's fitted rungs only. | 2026-09-18; revised 2026-10-11 (#765), 2026-10-14 (#952), 2026-10-23 (#2011), 2026-11-02 (#2660), 2026-11-19 (#3737) and 2026-12-11 (#4667) |
 | D59 | A family is validated on independently gathered data, never by LOO. Rank at least three candidates and report all held-out errors. A law that fits one axis is tested on a second before it ships. | 2026-09-18 |
 | D60 | Laws are piecewise over dispatch bands read from recorded kernel identity. A query with no same-band bracket refuses. At the op level `measure ops` records each point's kernels and `fit ops` interpolates only between same-kernel neighbours, and across neither gap beside a hidden band or a point with a held-out error over 5%, holding out no point whose neighbours are one coordinate away on each side, one row's bytes for a collective whose ranks move the same rows (one byte for `all_gatherv`, `reduce_scatterv` and MORI); MORI at a shape stating G is a family of its own over EP times its largest rank's rows, undensified; the DP group's `all_gatherv` on RCCL and its `reduce_scatterv` are keyed by their split's rest, the rows its ranks but one hold where the others hold within a row of each other, a point's read from its leaf and a step's from every rank's rows, the kernel by the largest, any other split refused; a declined leaf falls to its analytical law, counted. An interpolated leaf is validated inside a held-out bracket on each line it interpolates along. | 2026-09-18; op level 2026-10-18 (#1489); declined lines 2026-10-19 (#1493), per gap 2026-10-25 (#2107); adjacent neighbours 2026-10-20 (#1746), a collective's 2026-10-22 (#1908); validated brackets 2026-10-23 (#2011); MORI at G 2026-11-18 (#3688); RCCL's DP gathers by split 2026-12-23 ([Ruling on #5356](https://github.com/jgong5/ATOM/issues/5356#issuecomment-7972223527)) |
-| D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `rowmod(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but a decode op point's expert leaf, and a prefill op point's target expert leaf at rows a prefill bin holds, of a routing a reach table states (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904), 2026-12-03 (EP op points, #3945), 2026-12-24 (decode op points with EP off too, #5643) and 2026-12-24 (prefill op points at a bin of G, #5384) |
+| D61 | Treatments are stated and the calibration population matched; an assumed treatment is a property of the query, recorded in the run summary. Decode row order, worth 1.77× at a fixed multiset, is a decode feature, `slot(k)` in scheduled order, adopted per rung by a four-condition rule. Uniform routing of the MoE segment under DP and EP is an assumed treatment, at every granularity but a decode op point's expert leaf, and a prefill op point's target expert leaf at rows a prefill bin holds, of a routing a reach table states (D61.1); a decode rung's MoE column counts experts under it, and the skew it cannot see is counted in the error budget, each record's held-out p50 per rung reported, not gated. An eager DP dummy, and a decode that replays no graph while a peer prefills, are priced 0 s under assumed treatments of their own. | 2026-09-18; revised 2026-10-01, 2026-10-14 (#941, #952), 2026-10-22 (#1959), 2026-11-01 (#2493), 2026-11-02 (#2660), 2026-11-03 (#2735), 2026-11-06 (`rowmod` fitted on its own rows, #2904), 2026-12-03 (EP op points, #3945), 2026-12-24 (decode op points with EP off too, #5643), 2026-12-24 (prefill op points at a bin of G, #5384) and 2026-12-29 (`slot`, #6482) |
 | D61.1 | `measure ops` draws a decode point's expert ids at the model's measured live reach: a reach table given by `--reach`, its model, EP width (1 with EP off) and drafts the run's, states routings, each (experts, top-k) the run's target's or drafter's, with decode bins of real rows, live over uniform mean experts reached per rank, its single-routing form read as one routing; a routing's bins run contiguous from one request's rows in its pass, each row count a step holds read in the ungraded capture holding most of its steps and within 2% of its bin's share, a bin from one capture, a count no step holds in the bin growing over it; at a decode point the expert leaf (an expert-mask leaf or aiter's fused MoE) of a stated routing draws within a pool of each rank's experts sized to its bin's reach, a drafter's only at a point stating real rows, by its pass's rows for those requests, its other rows routed to no expert; rows no bin holds refuse the point, and `--plan` still places a rung's real-row points where its every-row point refuses so; at each decode rung a routing draws whichever of that draw and uniform ids reads nearer the rung's replay, its `uniform` listing the rungs drawn uniformly, with no 5% bar; the table's digest is in the point's key. A routing may state prefill bins of G, the rows the EP group's MoE routes in a prefill step, cut at fixed edges from an ungraded prefill capture, each its steps' mean; at a prefill point the target's expert leaf draws at the prefill bin holding the rows its ids hold, uniformly where none does, with no replay choice, and `prefill` on the drafter's routing refuses. Other leaves, a prefill point at rows no prefill bin holds or of the drafter's, a routing the table leaves out, a drafter's point stating no real rows and a run given no table draw uniformly. `fit ops --reach` names each table's digest and `measured` and refuses a point drawn at a table not given and a table no point drew at; `fit` refuses a family drawn at two tables, or two ways at one rung or within one prefill bin. | 2026-12-03 ([Ruling on #3945](https://github.com/jgong5/ATOM/issues/3945#issuecomment-7298861551), #4346); revised 2026-12-24 ([Ruling on #5431](https://github.com/jgong5/ATOM/issues/5431#issuecomment-7981569608), [Ruling (auto)](https://github.com/jgong5/ATOM/issues/5431#issuecomment-8014014768), [Ruling on #5643](https://github.com/jgong5/ATOM/issues/5643#issuecomment-8019130428), [Ruling on #5384](https://github.com/jgong5/ATOM/issues/5384#issuecomment-8037530024)) |
 | D62 | Leading warmth is measured and reported, never charged. Error is reported stratified by the axes the law is linear in. | 2026-09-18 |
 

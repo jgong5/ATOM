@@ -34,6 +34,9 @@
 # a server has to start, aiperf has past DURATION_S, and each process to leave
 # once aiperf has, default 600) and OUT (default a new temporary directory), which gets each run's
 # directory, run1 and run2, and clock_scan.txt.
+# `vllm tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
+# and host.json of `python -m compass.engines.vllm.fit`, which then price each step, and the
+# tokenizer by the term vllm_laws.sh adds to host.json.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
@@ -66,6 +69,7 @@ done
 : "${MODEL:?MODEL names Qwen3-8B's directory}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
+[ -z "${LAWS:-}" ] || [ "$engine $config" = "vllm tp1" ] || { echo "mvp: LAWS are of vllm tp1, not of $engine $config" >&2; exit 2; }
 name=${MVP_CONTAINER:-compass_mvp_$engine}
 if [ "$config" = pd ]; then
     : "${ATOMESH:?ATOMESH names an atomesh executable on this host}"
@@ -127,15 +131,17 @@ for side in "${sides[@]}"; do
     file=$here/mvp_$engine/$side$pair.json
     [[ " ${readings[*]} " == *" $file "* ]] || readings+=("$file")
 done
+image=
+[ -z "${LAWS:-}" ] || { docker cp -q "$LAWS" "$name:$work/laws"; image=$(mvp_image "$name"); }
 docker exec -i -w / "$name" python3 - "$here/roofline_nogpu/mi308x.json" "$engine" "$work/run.json" \
-    "${#dps[@]}" "${dps[@]}" "${readings[@]}" <<'EOF'
-import json, sys, tempfile
+    "$image" "${#dps[@]}" "${dps[@]}" "${readings[@]}" <<'EOF'
+import json, os, sys, tempfile
 
 from compass.cost.artifacts import ArtifactStore, Kind, keyed_platform, machine_platform
 from compass.cost.spec.fit_device import assumed_entry
 from compass.cost.spec.layers import composed, datasheet
 
-template, engine, out, sides, *rest = sys.argv[1:]
+template, engine, out, image, sides, *rest = sys.argv[1:]
 dps, readings = rest[: int(sides)], rest[int(sides) :]
 spec = json.load(open(template))
 with tempfile.TemporaryDirectory() as empty:  # no store: the committed copy
@@ -156,6 +162,17 @@ spec |= {
     "machine": machine.echo(),
     "memory_readings": carried,
 }
+if image:
+    # The laws state the card and the PTL state they were fitted at, and the worker
+    # refuses them for a run at others. This image is the run's own, so its stack is.
+    work = os.path.dirname(out)
+    step, host = (json.load(open(f"{work}/laws/{n}.json")) for n in ("step_linear", "host"))
+    if "tokenizer" not in host:
+        sys.exit("mvp: host.json has no tokenizer term, run vllm_laws.sh tokenizer after fit")
+    for key in (step["vllm_key"], host["key"]):
+        key |= {f: platform[f] for f in ("software_stack", "torch")}
+    del spec["step_roofline"]
+    spec |= {"step_linear": step, "host": host, "vllm_image": image}
 if len(dps) == 2:
     # The hops are stated, not measured.
     spec |= {

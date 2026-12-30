@@ -5,11 +5,14 @@
 installed; the record two stand-in processes write, on a clock and a device
 stepped by hand; and the recurrence, on steps worked by hand."""
 
+import collections
 import importlib.util
 import json
+import multiprocessing
 import os
 import re
 import sys
+import time
 from operator import attrgetter
 from types import SimpleNamespace as NS
 
@@ -22,6 +25,7 @@ from compass.cost.artifacts import Kind
 from compass.cost.artifacts.keys import differ, machine_platform
 from compass.cost.shape import RequestShape
 from compass.engines.vllm import laws, memory
+from compass.pricing.step import serve_record
 
 STEP, HOST = Kind.STEP_LINEAR_LAW, Kind.HOST_LAWS
 WIDTHS = {
@@ -80,8 +84,7 @@ def start(monkeypatch, tmp_path):
                 kernel_config=vllm.KernelConfig(ir_op_priority=ops),
                 device_config=vllm.DeviceConfig(device="cpu"),
             )
-            # The base platform resolves these off the ROCm one's.
-            made.parallel_config.disable_custom_all_reduce = False
+            # The base platform resolves this off the ROCm one's.
             made.scheduler_config.disable_hybrid_kv_cache_manager = None
         else:
             made.scheduler_config.async_scheduling = True
@@ -244,8 +247,14 @@ def recording(monkeypatch, tmp_path):
     monkeypatch.setattr(node, "KFD", tmp_path / "kfd")
     monkeypatch.setattr(node, "kfd_pid", lambda: "7")
     device = Device(evicted)
-    monkeypatch.setattr(record, "torch", device.torch())
+    monkeypatch.setattr(serve_record, "torch", device.torch())
     monkeypatch.setattr(record, "time", NS(monotonic=lambda: device.now))
+
+    def dumps(line):  # each line the recorder writes takes it 0.7 ms
+        device.now += 0.0007
+        return json.dumps(line)
+
+    monkeypatch.setattr(record, "json", NS(dumps=dumps, loads=json.loads))
     tool = lambda: (int(device.blocked * 1e9), 0)
     monkeypatch.setattr(node, "loaded", lambda: tool)
     told = {"out": str(tmp_path), "cards": 1, "image": "sha256:a"}
@@ -254,9 +263,11 @@ def recording(monkeypatch, tmp_path):
     return NS(module=record, device=device, out=tmp_path)
 
 
-def recorded(recording, vllm_config, outputs):
-    """The record of a serve of `outputs`, each step ending before the next one is
-    scheduled: a schedule takes 2 ms and a hand-over 1 ms."""
+def recorded(recording, vllm_config, outputs, ahead=0):
+    """The record of a serve of `outputs`, each step launched before the `ahead` ones
+    ahead of it are handed over: a schedule takes 2 ms and a hand-over 1 ms, around which
+    the loop takes the step's `take_s` and `loop_s`, 0.2 ms of that in `post_step`. For a
+    None among them the loop schedules nothing, as vLLM's does once it is paused."""
     device = recording.device
     worker = recording.module.Worker(vllm_config, device)
     worker.init_device()
@@ -268,37 +279,49 @@ def recorded(recording, vllm_config, outputs):
 
     class EngineCoreProc:
         def __init__(self):
-            self.vllm_config, left = vllm_config, iter(outputs)
+            self.vllm_config, left = vllm_config, filter(None, outputs)
             self.scheduler = NS(
                 schedule=lambda: tick(0.002, next(left)),
                 update_from_output=lambda so, output: tick(0.001),
             )
 
         def post_step(self, model_executed):
-            pass
+            tick(0.0002)
+
+        def has_work(self):
+            return self.work
 
         def run_busy_loop(self):
-            for _ in outputs:
-                so = self.scheduler.schedule()
-                worker.execute_model(so)
-                if so.total_num_scheduled_tokens:
-                    assert worker.sample_tokens(None) == "output"
-                device.now = max(device.now, device.free)
-                self.scheduler.update_from_output(so, "output")
-                self.post_step(True)
+            flying = collections.deque()
+            for left in range(len(outputs) - 1, -1 - ahead, -1):
+                so, ran = None, False
+                if left >= 0 and outputs[-1 - left]:
+                    so = self.scheduler.schedule()
+                    worker.execute_model(so)
+                    if ran := so.total_num_scheduled_tokens > 0:
+                        assert worker.sample_tokens(None) == "output"
+                    flying.append((so, device.free))
+                if len(flying) > ahead or so is None:
+                    so, end = flying.popleft()
+                    device.now = max(device.now, end) + so.take_s
+                    self.scheduler.update_from_output(so, "output")
+                    self.work = left > 0 and not so.idle_s
+                self.post_step(ran)
+                tick(so.loop_s - 0.0002 + so.idle_s)
 
     recording.module.stamp(NS(EngineCoreProc=EngineCoreProc))
     EngineCoreProc().run_busy_loop()
     ended = {"host": "n", "cards": [{"bus": "0"}], "serve": ["m"]}
     (recording.out / "node.json").write_text(json.dumps(ended))
-    return recording.module.read(recording.out)
+    return serve_record.read(recording.out)
 
 
-def step(rows, launch_s=0.020, reads=False, evicted_ms=0, **kwargs):
+def step(rows, launch_s=0.020, reads=False, evicted_ms=0, idle_s=0, **kwargs):
     so = _so(**kwargs, **rows)
     so.total_num_scheduled_tokens = sum(rows.values())
     so.launch_s, so.has_sync_kv_loads = launch_s, reads
-    so.evicted_ms = evicted_ms
+    so.evicted_ms, so.idle_s = evicted_ms, idle_s
+    so.take_s, so.loop_s = 0.0004, 0.0003
     return so
 
 
@@ -318,7 +341,7 @@ def test_a_serve_is_not_recorded_beside_another_process(recording, monkeypatch):
     monkeypatch.setattr(measure, "_platform", lambda gpus: machine_platform(SPEC))
     monkeypatch.setattr(measure, "_quiet", busy)
     monkeypatch.setattr(node, "_device", lambda gpus: ["0000:80:00.0"])
-    monkeypatch.setattr(recording.module, "_card", lambda gpu: {"bus": gpu})
+    monkeypatch.setattr(serve_record, "_card", lambda gpu: {"bus": gpu})
     out = recording.out / "serve"
     flags = ["--gpu", "1", "--host", "n", "--image", "sha256:a", "--out", str(out)]
     with pytest.raises(ValueError, match="held before the start"):
@@ -332,19 +355,23 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
         step({"a": 4}, new=[_new("a", 4)]),
         step({"a": 1}, cached=[("a", 4)]),
         step({"a": 1, "b": 5}, cached=[("a", 5)], new=[_new("b", 5)]),
-        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)], launch_s=0.060),
+        step({"a": 1, "b": 1}, cached=[("a", 6), ("b", 5)]),
+        step({"a": 1, "b": 1}, cached=[("a", 7), ("b", 6)], launch_s=0.060),
         step({}),  # with nothing to run, which is no step of the record
-        step({"b": 1}, cached=[("b", 6)], finished=["a"]),
-        step({"b": 1}, cached=[("b", 7)]),
+        step({"b": 1}, cached=[("b", 7)], finished=["a"]),
+        step({"b": 1}, cached=[("b", 8)]),
+        step({"b": 1}, cached=[("b", 9)], idle_s=0.05),  # until c arrives
         step({"c": 1}, new=[_new("c", 8, computed=7, num_logprobs=1)], reads=True),
         step({"c": 1}, cached=[("c", 8)]),
         step({"c": 1}, cached=[("c", 9)]),
+        step({"c": 1}, cached=[("c", 10)]),
         # Its launch outlasts the long kernel.
-        step({"c": 1}, cached=[("c", 10)], launch_s=0.150),
-        step({"c": 1}, cached=[("c", 11)]),
+        step({"c": 1}, cached=[("c", 11)], launch_s=0.150),
         step({"c": 1}, cached=[("c", 12)]),
-        step({"c": 1}, cached=[("c", 13)], evicted_ms=40),
+        step({"c": 1}, cached=[("c", 13)]),
         step({"c": 1}, cached=[("c", 14)]),
+        step({"c": 1}, cached=[("c", 15)], evicted_ms=40),
+        step({"c": 1}, cached=[("c", 16)]),
     ]
     record = recorded(recording, vllm_config, outputs)
 
@@ -352,16 +379,26 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     assert [s["step"] for s in steps] == list(range(len(outputs) - 1))
     mixed = (RequestShape(1, 6, decode=True), RequestShape(5, 5, decode=False))
     assert steps[2]["requests"] == mixed
-    assert steps[6]["requests"] == (RequestShape(1, 8, decode=True),)
+    assert steps[8]["requests"] == (RequestShape(1, 8, decode=True),)
+    # Only the held step's kernels run back to back; the others wait for the launch.
+    elapsed = {s["kind"]: s["elapsed_s"] for s in steps[:4]}
+    expected = {"held": 0.010, "behind": 0.020, "after": 0.020, "free": 0.020}
+    assert elapsed == pytest.approx(expected)
+    assert steps[8]["kind"] == "free"  # it reads KV in a held step's place
     device = {s["step"]: s["device_s"] for s in steps if "device_s" in s}
-    assert device == pytest.approx({0: 0.010, 3: 0.010})
+    assert device == pytest.approx({0: 0.010, 4: 0.010})
+    # Steps 2, 6, 10 and 14 are launched straight from the wait for a held one.
     host = {s["step"]: (s["E"], s["W_launch"], s["W_post"]) for s in steps if "E" in s}
-    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (2, 5, 6, 8, 11)}
+    assert host == {n: pytest.approx((0.002, 0.017, 0.001)) for n in (3, 7, 8, 11, 15)}
+    # 0.4 ms to the take and 0.3 ms from the hand-over, neither holding the 0.7 ms of a
+    # line written in it. Behind step 7 the loop waits for c.
+    loop = {s["step"]: s["W_loop"] for s in steps if "W_loop" in s}
+    assert loop == pytest.approx(dict.fromkeys((3, 8, 11, 15), 7e-4))
     # From c's first step on, a request asked for logprobs.
-    assert [s["logprobs"] for s in steps] == [False] * 6 + [True] * 8
-    assert steps[6]["read_s"] == pytest.approx(0.05)
-    assert steps[12]["evicted_s"] == pytest.approx(0.04)
-    assert steps[12]["elapsed_s"] == pytest.approx(0.05)
+    assert [s["logprobs"] for s in steps] == [False] * 8 + [True] * 10
+    assert steps[8]["read_s"] == pytest.approx(0.05)
+    assert steps[16]["evicted_s"] == pytest.approx(0.04)
+    assert steps[16]["elapsed_s"] == pytest.approx(0.05)
     for s in steps:
         assert s["now"] < s["launch_end"] <= s["arrived"]
     processes = record["node"].pop("processes")
@@ -383,21 +420,95 @@ def test_a_recorded_serve_reads_back_step_by_step(recording, start, one_cpu):
     head, *lines = map(json.loads, file.read_text().splitlines())
     del head["allowed"]
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
-    older = recording.module.read(recording.out)
+    older = serve_record.read(recording.out)
     assert older["steps"] == steps
     assert older["node"]["processes"] == dict.fromkeys(processes)
 
     # A step scheduled while the worker still launched the one before.
-    lines[1]["launch_end"] = steps[2]["now"] + 1e-4
+    lines[2]["launch_end"] = steps[3]["now"] + 1e-4
     file.write_text("".join(json.dumps(line) + "\n" for line in [head, *lines]))
     # An older record's row, which does not say whether a request asked for logprobs.
     file = recording.out / "engine-dp0.jsonl"
     lines = list(map(json.loads, file.read_text().splitlines()))
+    parts = lines[3]["W_take"], lines[4]["W_loop_before"]
+    assert parts == pytest.approx((4e-4, 3e-4))
     del next(line for line in lines if line.get("logprobs"))["logprobs"]
     file.write_text("".join(json.dumps(line) + "\n" for line in lines))
-    late = recording.module.read(recording.out)["steps"]
-    assert "E" not in late[2] and "E" in late[5]
-    assert [s["logprobs"] for s in late] == [False] * 7 + [True] * 7
+    late = serve_record.read(recording.out)["steps"]
+    assert "E" not in late[3] and "E" in late[7]
+    assert [s["logprobs"] for s in late] == [False] * 9 + [True] * 9
+
+
+def test_a_pass_that_schedules_nothing_times_no_part_of_the_loop(recording, start):
+    rows = [step({"a": 4}, new=[_new("a", 4)])]
+    rows += [step({"a": 1}, cached=[("a", n)]) for n in range(4, 11)]
+    recorded(recording, start(), [*rows[:3], None, *rows[3:]], ahead=1)
+    text = (recording.out / "engine-dp0.jsonl").read_text()
+    lines = list(map(json.loads, text.splitlines()[1:]))
+    take, loop = (
+        {line["step"]: line[part] for line in lines if part in line}
+        for part in ("W_take", "W_loop_before")
+    )
+    # No launch comes before the take of step 2 or of the last. The long kernel of steps
+    # 0 and 4 outlasts the launch before theirs.
+    assert take == pytest.approx(dict.fromkeys((1, 3, 5, 6), 4e-4))
+    # The pass that takes step 2 schedules nothing, so step 2 has no schedule before its
+    # take, and the time from step 1's hand-over over that pass is not step 3's.
+    assert loop == pytest.approx(dict.fromkeys((1, 4, 5, 6), 3e-4))
+
+
+@pytest.mark.parametrize("comm", ["VLLM::EngineCor", "sglang::schedul"])
+def test_the_hosts_state_is_read_beside_the_scheduler(comm, monkeypatch, tmp_path):
+    monkeypatch.setattr(serve_record, "PROC", tmp_path / "proc/self")
+    monkeypatch.setattr(serve_record, "CPUS", tmp_path / "cpus")
+
+    def write(files):
+        for name, text in files.items():
+            (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / "new").write_text(text)
+            (tmp_path / "new").replace(tmp_path / name)
+
+    def ran(*ticks):  # each CPU's busy ticks, over every field but idle and iowait
+        line = "cpu{0} {1} {2} {2} {3} {3} {2} {2} {2}\n".format  # as the kernel's
+        cpus = (line(c, n // 2, n // 10, 9 * n) for c, n in enumerate(ticks))
+        write({"proc/stat": "cpu  9 9 9 9\n" + "".join(cpus) + "intr 7 7\n"})
+
+    def rows(enough):
+        for _ in range(200):
+            time.sleep(0.05)
+            told = serve_record._lines(file) if file.exists() else []
+            if enough(told):
+                return told
+        raise AssertionError(told)
+
+    ran(0, 0, 0)
+    file, at = tmp_path / "host.jsonl", "cpus/cpu1"
+    serve_record.watch_host(file)
+    try:
+        assert "cpu" not in rows(len)[0]  # the engine core has not started
+        write({f"{at}/cpufreq/scaling_cur_freq": "2900000\n", f"{at}/node1/x": ""})
+        write({f"{at}/topology/thread_siblings_list": "1-2\n"})
+        write({"proc/7/stat": f"7 (a) b) S {'0 ' * 35}1 0\n"})
+        write({"proc/7/comm": f"{comm}\n"})
+        rows(lambda told: "cpu" in told[-1])
+        ran(50, 100, 200)
+        told = rows(lambda told: told[-1]["busy"] == 0 < max(r["busy"] for r in told))
+    finally:
+        [child.kill() for child in multiprocessing.active_children()]
+    seconds = {k: sum(r.get(k, 0) * r["s"] for r in told) for k in ("busy", "sibling")}
+    assert seconds == pytest.approx({"busy": 3.5, "sibling": 2.0})
+    state = serve_record.host_state(told)
+    assert (state["core_cpu_mhz"], state["numa_nodes"]) == (2900.0, ["node1"])
+    assert 0 < state["burst_share"] < 1 and state["busy_host"]
+    # A burst in one of `n` readings of a length, the first of them before the core's.
+    row = {"at": 0, "s": 0.05, "busy": 0, "load": 1.0, "mhz": 1.0, "sibling": 0}
+    burst = {**row, "node": "node0", "busy": 31}
+    for n, busy in ((33, True), (34, False)):
+        rows = [row | {"busy": 99}, burst, *[burst | {"busy": 30}] * (n - 1)]
+        state = serve_record.host_state(rows)
+        assert (state["burst_share"], state["busy_host"]) == (1 / n, busy)
+    assert "unread" in serve_record.host_state(rows[:1])
+    assert "stop" in serve_record.host_state(rows, ends=1)["unread"]
 
 
 V1 = ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us", "cpu/cgroup.procs")
@@ -419,18 +530,18 @@ def test_a_process_states_its_cpu_quota_and_memory_policy(
     recording, monkeypatch, tmp_path, files, texts, quota
 ):
     for root in ("PROC", "CGROUP"):
-        monkeypatch.setattr(recording.module, root, tmp_path)
+        monkeypatch.setattr(serve_record, root, tmp_path)
     status = "Cpus_allowed_list:\t0-7\nMems_allowed_list:\t0-1\n"
     (tmp_path / "status").write_text(status)
     told = {"cpus": "0-7", "mems": "0-1"}
     unread = told | {"cpu_quota": "unknown", "mem_policy": "unknown"}
-    assert recording.module._allowed() == unread
+    assert serve_record._allowed() == unread
     for file, text in zip(files, texts):
         (tmp_path / file).parent.mkdir(exist_ok=True)
         (tmp_path / file).write_text(text.format(pid=os.getpid()) + "\n")
     maps = "10 prefer:1 anon=1 N1=1\n20 bind:0 stack anon=3 N0=3\n30 default\n"
     (tmp_path / "numa_maps").write_text(maps)
-    assert recording.module._allowed() == told | {
+    assert serve_record._allowed() == told | {
         "cpu_quota": quota,
         "mem_policy": "bind:0",
     }
@@ -438,9 +549,9 @@ def test_a_process_states_its_cpu_quota_and_memory_policy(
 
 def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     rows = [step({"a": 4}, new=[_new("a", 4)])]
-    rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7)]
+    rows += [step({"a": 1}, cached=[("a", n)]) for n in (4, 5, 6, 7, 8)]
     recorded(recording, start(), rows)
-    out, read = recording.out, lambda: recording.module.read(recording.out)
+    out, read = recording.out, lambda: serve_record.read(recording.out)
     text = (out / "worker-dp0-0.jsonl").read_text()
     head, *lines = map(json.loads, text.splitlines())
     width = head["keys"][HOST.value]
@@ -456,7 +567,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
         read()
     # The second rank's launch outlasts its long kernel, then KFD stops its queues.
     other = [dict(line) for line in lines]
-    for n, name, value, held in [(3, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
+    for n, name, value, held in [(4, "exposed", True, [0]), (0, "evicted_s", 0.04, [])]:
         other[n][name] = value
         write("worker-dp0-1.jsonl", other)
         assert [s["step"] for s in read()["steps"] if "device_s" in s] == held
@@ -470,7 +581,7 @@ def test_a_record_of_more_ranks_is_read_whole_or_refused(recording, start):
     for rank in (0, 1):
         write(f"worker-dp1-{rank}.jsonl")
     ran = [(s["dp"], s["step"]) for s in read()["steps"] if "device_s" in s]
-    assert ran == [(1, 0), (1, 3)]
+    assert ran == [(1, 0), (1, 4)]
     allowed = read()["node"]["processes"]
     assert all(allowed[name] == name for name in ("worker-dp0-1", "worker-dp1-1"))
     width["image"] = "sha256:b"
@@ -505,16 +616,15 @@ def test_a_recording_that_does_not_name_its_node_is_refused(recording, host):
 
 
 def test_a_step_ends_by_its_device_or_by_its_launch():
-    W = {"W_launch": 20, "W_post": 1}
     # A prefill, which the device runs past its launch.
     assert laws.launch(0, 2, 0) == 2
-    assert laws.charge(2, D=50, end_before=0, **W) == (22, 52, 53)
+    assert laws.charge(2, W_launch=20, D=50, end_before=0) == (22, 52)
     # A decode scheduled as it launches: it launches next, and runs behind it.
     assert laws.launch(10, 2, 22) == 22
-    assert laws.charge(22, D=6, end_before=52, **W) == (42, 58, 59)
+    assert laws.charge(22, W_launch=20, D=6, end_before=52) == (42, 58)
     # A decode on an idle device ends with its launch.
     assert laws.launch(60, 2, 42) == 62
-    assert laws.charge(62, D=6, end_before=58, **W) == (82, 82, 83)
+    assert laws.charge(62, W_launch=20, D=6, end_before=58) == (82, 82)
     # One whose KV reads, started as it launches at 92, end at 122.
     assert laws.launch(90, 2, 82) == 92
-    assert laws.charge(122, D=30, end_before=82, **W) == (142, 152, 153)
+    assert laws.charge(122, W_launch=20, D=30, end_before=82) == (142, 152)

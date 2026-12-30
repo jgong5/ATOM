@@ -1884,10 +1884,11 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    | `frontend-D<k>` | `relay`: `request` and `control` after the least intake, `stream`, `final`; `output`: `stream`, `final` | none | `HttpChannel` charges a relayed request its service and intake before the app runs, and a cancel as decision 8 says; the output thread's engine sends are refused off the clock owner (`LPRuntime._require_owner`); the loop aborts only a stream that did not reach its end (`api_server.py::cleanup_stream`) |
    | `engine-P<k>` | every kind: `finish` after the least output step | decision 6 | a finish leaves only `postprocess`, after an output step's pull |
 
-10. **A refused step or intake** (the first Ruling's item 5). Under `--on-refusal mark` a
-    step outside its law's hull charges no device time and an intake outside its bytes
-    nothing, so a send can beat its delay; a prefill engine lowers its promise first,
-    through decision 4's check. Where a grant rested on the delay the message lands behind
+10. **A refused step** (the first Ruling's item 5). Under `--on-refusal mark` a
+    step outside its law's hull charges no device time, so a send can beat its delay (an
+    intake outside its bytes is charged by its term since the
+    [Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922));
+    a prefill engine lowers its promise first, through decision 4's check. Where a grant rested on the delay the message lands behind
     its receiver's clock or ceiling, which `ClockAuthority._register` or the local-step
     check aborts; elsewhere it changes nothing. Rejected: no delays under `mark`,
     how C1228 runs.

@@ -1605,7 +1605,10 @@ class StoreShell:
         )
 
         k, req, rank = copy.rank, copy.req, self._ranks[copy.rank]
-        logger.info(
+        # Rank 0's copy at INFO, as `Lanes` logs its copies; every other rank's
+        # at DEBUG, formatted and written only when DEBUG is on.
+        logger.log(
+            logging.INFO if k == 0 else logging.DEBUG,
             "compass: %s %s of %s, %d chunks: queued at %r, from %r to %r, %r s "
             "on the stream, rank %d",
             ENTRY,
