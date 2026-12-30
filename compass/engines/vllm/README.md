@@ -88,6 +88,11 @@ on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
 eagerly or its compile backend is `eager`, else one, as read off the code Inductor
 generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
+In the default mode one kernel turns Q and another K, each with its norm inside, so the
+rope and these norms cost two launch floors together. They cost one where a rank has as
+many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several groups
+(K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three.
+In the other modes each norm and each rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
 Inductor gets the attention and the cache write in one graph, the pad is written twice:
@@ -100,7 +105,8 @@ Muse Glimmer's costs its output gate's product, and where eager its sigmoid.
 In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
 into them. There and where eager these cost at least a launch floor each:
 
-- Muse Glimmer's scaling of Q, and its copies of Q and K. A step of one row copies neither,
+- Muse Glimmer's scaling of Q, which the default mode launches too in a layer with no
+  rope, and its copies of Q and K. A step of one row copies neither,
   except in `mode` 2, where the code compiled for more rows serves it too.
 - InternLM2's copies of Q and K.
 - Mistral's scaling of Q, with a `llama_4_scaling` whose `beta` is not 0: 8 floors where
@@ -112,18 +118,27 @@ into them. There and where eager these cost at least a launch floor each:
   Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
 
 InternLM2's costs a copy of V in every mode, written twice where MiniCPM3's pad is. Over
-several TP ranks it also costs an all-gather of Q, K and V and the copy that joins them
-by rank. With one KV head it costs none of these copies.
+several TP ranks it also costs an all-gather of Q, K and V, the copy that joins them by
+rank, and a launch floor for the copy the gather ends in, which one row does not make.
+With one KV head it costs none of these copies.
 Each norm of K2 Horizon over several groups costs three launch floors more: the addition
 of the residual, which the first norm has not, the fill of a weight of ones, and the
 scaling. In the default mode Inductor writes that sum twice, which is waste and not priced.
 Each norm of Q and K its `query_key_norm` turns on costs the fill, that scaling and a copy
 into heads. A step of one row makes no copy in `mode` 1 or where eager.
 MiniCPM costs the division of its last norm's output in every mode.
-A model scales its embedding, by a factor of 1 too, if it holds a `normalizer` (Gemma) or its
-config an `embedding_multiplier` (Granite, HyperCLOVAX) or a `scale_emb` (MiniCPM). AFMoE,
-Gemma 3n, Ricursive and HRM-Text scale it under other names, which is not priced. Nor is any
-other launch a model's own `forward` adds outside its layers.
+A model scales its embedding, by a factor of 1 too, if it holds a `normalizer` (Gemma) or a
+true `mup_enabled` (AFMoE), or its config an `embedding_multiplier` (Granite, HyperCLOVAX)
+or a `scale_emb` (MiniCPM). Any other launch a model's own `forward` adds outside its
+layers is not priced. Four models scale it under other names, and the worker refuses each:
+
+- Gemma 3n: vLLM cannot build it on the meta device.
+- HRM-Text: a forward runs its layers several times.
+- Ricursive: the walk knows neither its attention nor its activation.
+- Granite 4 Vision: its `multimodal_config` is not at vLLM's default. It scales outside the
+  part vLLM compiles, so it would launch in every mode.
+
+An AFMoE with experts is refused too: vLLM builds them on a device.
 
 The step roofline charges a kernel its launch and its bytes once, not the loads and
 stores it splits the bytes into. These kernels take longer than their charge:
