@@ -524,7 +524,8 @@ class StepRooflineBackend(CostBackend):
                     alone[dataclasses.replace(m, ranks=1, fused=False)] += 1
                     continue
                 if at and placed.apart:
-                    alone.update(placed.apart)
+                    own = (a for a in placed.apart if not a.mono or _kernel(a, step))
+                    alone.update(own)
                 elif not at or placed.again:
                     alone[m] += 1
                     said = UNREAD if at == "" else said

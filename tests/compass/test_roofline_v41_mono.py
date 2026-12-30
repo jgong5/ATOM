@@ -20,6 +20,7 @@ import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v41 import CONFIG
 from test_roofline_glm52_mono import NATIVE
 from test_roofline_kimi_mono_launches import (
+    _held,
     _machine,
     _step,
     expert,
@@ -53,6 +54,8 @@ DSPARK = "--method", "dspark", "--num-speculative-tokens", "5"
 DEPLOYED = {
     "tp8": (8, "gfx950", *DSPARK, "--spec-decode-acceptance-length", "1"),
     "fp4": (8, "gfx950", "--index-cache-dtype=fp4", "--index-cache-layout=mfma"),
+    "tp4": (4, "gfx950"),
+    "tp2": (2, "gfx950"),
     "dp8": DP,
     "ep8": (*DP, "--enable-expert-parallel", "--moe-backend=mega"),
 }
@@ -143,6 +146,44 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
     terms = StepRooflineBackend(_machine(), walked).price(step).terms
     own = {t.name: t.seconds for t in terms if ".mono_" in t.name}
     assert own == pytest.approx(dict(price))
+
+
+WIDE = 5120  # the hidden size
+COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
+
+
+@pytest.mark.parametrize(
+    "name,rows,launched,us",
+    [
+        ("tp8", 8, COLUMNS | TAPS, 3.468),
+        ("tp8", 39, COLUMNS | TAPS, 3.732),
+        ("tp8", 40, {(4 * WIDE, 8): 1}, 4.284),
+        ("tp8", 41, COLUMNS | TAPS, 3.758),
+        ("tp8", 48, {(4 * WIDE, 8): 1}, 4.952),
+        ("tp8", 49, {}, 0),
+        ("fp8 pool", 8, COLUMNS, 1.714),  # one launch writes the draft's context
+        ("fp4", 48, COLUMNS, 1.944),  # no taps
+        ("tp4", 11, {(WIDE, 4): 1}, None),
+        ("tp4", 12, {(WIDE, 4): 1}, None),
+        ("tp2", 12, {(WIDE, 2): 1}, None),
+        ("tp2", 13, {}, 0),
+        ("dp8", 12, {}, 0),
+    ],
+)
+def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched, us):
+    """The rows of a token-parallel step, hidden state and taps at once, or the hidden
+    state's columns of a sharded one, whose taps may take a launch more."""
+    walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
+    without = [dataclasses.replace(m, apart=()) for m in walked]
+    ran, bare = (
+        collections.Counter(dict(_held(StepRooflineBackend(_machine(), w), step, rows)))
+        for w in (walked, without)
+    )
+    assert not bare - ran
+    added = {(m.dims[0], m.ranks): count for m, count in (ran - bare).items()}
+    assert added == launched
+    more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
+    assert us is None or more * 1e6 == pytest.approx(us, abs=0.001)
 
 
 @pytest.mark.parametrize(

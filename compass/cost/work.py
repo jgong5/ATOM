@@ -404,7 +404,8 @@ class Module:
     request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
     kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
-    `apart` what ATOM launches before that kernel in place of its own launch, () where not;
+    `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
+    at the rows it names a launch for alone, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
