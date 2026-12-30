@@ -532,7 +532,53 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
         each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in moved]
         want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
         assert terms(layer, graph)["roofline.launch"] == pytest.approx(want)
+    # A norm's kernel runs each sum, which costs its bytes and no launch.
+    norms = [Module("x", "norm", (HIDDEN,), residual=2)] * 2
+    bare |= _terms(StepRooflineBackend(MACHINE, norms), prefill)
     assert terms(layer, "cut") == terms(layer, "whole") == bare
+
+
+def _post_norms(self, h):  # Exaone 4's
+    r, h = h, self.self_attn(h)
+    h = r + self.input_layernorm(h)
+    return h + self.post_attention_layernorm(self.mlp(h))
+
+
+def _both_norms(self, h):  # Muse Glimmer's
+    h = h + self.post_attention_layernorm(self.self_attn(self.input_layernorm(h)))
+    return h + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(h)))
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize("final", [True, False])  # a pipeline's earlier stage has none
+@pytest.mark.parametrize(
+    "forward, sums, last",
+    [
+        # Values beside its input and output, of each layer's norms and the last stage's end.
+        (_scaled_sums, [2, 2, 2, 2], [1, 0]),
+        # The last addition's kernel runs the final norm.
+        (_post_norms, [1, 1, 1, 1], [1]),
+        (_both_norms, [0] * 8, [0, 0]),
+    ],
+)
+def test_a_fused_sum_moves_what_inductors_kernels_do(forward, sums, last, final, graph):
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+        if forward is _both_norms:
+            layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
+            layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
+    if final:
+        sums = sums[:-1] + last
+    else:
+        del tree.model.norm
+    walked = walk.walk(tree, *GRAPHS[graph])
+    norms = [m for m in walked if m.kind == "norm" and "self_attn" not in m.name]
+    if graph in ("eager", *CALLS):  # whose additions are launches of their own
+        sums = [0] * len(norms)
+    assert [m.residual for m in norms if not m.eager] == sums
+    adds = [m.eager for m in walked if m.name.endswith(".add")]
+    assert adds == [graph not in CALLS] * 4
 
 
 def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
