@@ -221,6 +221,8 @@ complete case ran each point under the switches its fits wrote.
 
 Run `compass advice SPACE OUT` again, now or in a later session: each searchable
 point is simulated ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
+The basis candidate goes first, in a space and an OUT of its own, and is held to
+its real run (step 5) before any other point is simulated.
 How many points run at once: **The ranks** in ADVICE.md's
 [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances).
 
@@ -235,8 +237,7 @@ How many points run at once: **The ranks** in ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) says; a side
   whose laws no side pair entry names, as one calibrated by hand, reads
   `covered unknown` and `-`.
-- **The basis candidate against its real run**, before any other point is
-  simulated. The recipe's own shape at its
+- **The basis candidate against its real run.** The recipe's own shape at its
   concurrency has a real run. Against one that `deploy.sh record` made,
   `scripts/compass/one_real.py` prints the point's errors. One the recipe's own
   launcher made holds no engine records: compare its aiperf export with the
@@ -293,7 +294,8 @@ then:
 ```
 
 It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
-though the branch does not model it: the user's decision (step 1).
+though the branch does not model it: a deployment that runs it waits for that
+support (step 1).
 
 The platform read is the committed copy's, whose aiter is not the latest stack's,
 so the target's platform readings go into the store before the first calibration.
@@ -494,7 +496,7 @@ classification above; if the digest still moves, a new calibration.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | where the user's ATOM runs it, simulate that tree ([Simulating your own ATOM tree](#simulating-your-own-atom-tree)); where it refuses it too, the real deployment does not run it either: take what its server log states |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | where the user's ATOM runs it, simulate that tree ([Simulating your own ATOM tree](#simulating-your-own-atom-tree)); where it refuses it too, its server never starts: ask which command they really serve |
 | `refused: ... does not support pipeline parallel` or `context parallel` | the model refuses the shape | a result: the shape stays out |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did, so a deployment that runs several waits for that support ([step 1](#1-fill-the-space-file)) |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |
@@ -512,11 +514,12 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
   without a word. The complete case's tree modeled the recipe's four.
 - A printed calibration takes one node; a wider pair prints why none serves
   ([D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
-- No point under early handoff
+- No point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
+  is 0: a deployment that runs it waits for that support
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)), no setting for one
-  instance apart from its side, no Store capacity that scales with the
-  concurrency, and no wall-time estimate before a point runs (ADVICE.md's
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)).
+- No setting for one instance apart from its side, no Store capacity that scales
+  with the concurrency, and no wall-time estimate before a point runs (ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)).
 - The refusals and hangs of the [FAQ](#faq-refusals-and-hangs), each with its
   issue where one exists.

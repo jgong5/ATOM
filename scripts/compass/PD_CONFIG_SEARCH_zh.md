@@ -95,12 +95,12 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 4. 寻优
 
-现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
+现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。基准候选先单独跑，用自己的 space 和 OUT，和它的真实运行对照（第 5 步）之后，才仿真其他点。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
 
 ## 5. 相信排序之前
 
 - **每一侧的外推占比。** 结果行的 `extrapolated share of steps` 统计所有 rank 上被 law 在支撑域之外定价的 step；`PYTHONPATH=$T python3 -m compass.tools.report.extrapolation OUT/runs/<point>` 按实例拆开，并给出每个组 step 的关键 rank。结果行的 `share per instance, beside its covered load` 和 `verdict on a side pair's laws, figures past 5%` 见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The results** 一条；其 law 没有任何 side pair 条目指名的一侧（如手工校准的一侧）显示 `covered unknown` 和 `-`。
-- **基准候选对照它的真实运行**，在仿真其他任何点之前做。recipe 自己的形状在它的并发下有真实运行。若真实运行由 `deploy.sh record` 产生，`scripts/compass/one_real.py` 打印该点的误差。若由 recipe 自己的启动脚本产生，没有引擎录制：按窗口比较它和该点的 aiperf 导出，做法同完整案例的 `bin/errtab.py`。真实运行遇到故障时，比如 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），只比较故障之前的窗口。
+- **基准候选对照它的真实运行。** recipe 自己的形状在它的并发下有真实运行。若真实运行由 `deploy.sh record` 产生，`scripts/compass/one_real.py` 打印该点的误差。若由 recipe 自己的启动脚本产生，没有引擎录制：按窗口比较它和该点的 aiperf 导出，做法同完整案例的 `bin/errtab.py`。真实运行遇到故障时，比如 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），只比较故障之前的窗口。
 
 ## 6. 汇报
 
@@ -124,7 +124,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
 
-最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这由用户决定（第 1 步）。
+最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：用到它的部署要等 Compass 支持（第 1 步）。
 
 读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
@@ -217,7 +217,7 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 | 现象 | 原因 | 怎么做 |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 用户的 ATOM 能跑它时，仿真那棵树（[在自己的 ATOM 版本上仿真](#在自己的-atom-版本上仿真)）；用户的 ATOM 也拒绝它时，真实部署里它同样没有生效：以服务日志里写的为准 |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 用户的 ATOM 能跑它时，仿真那棵树（[在自己的 ATOM 版本上仿真](#在自己的-atom-版本上仿真)）；用户的 ATOM 也拒绝它时，它的服务根本起不来：问用户实际服务用的是哪条命令 |
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
 | `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了，所以用多个的部署要等 Compass 支持（[第 1 步](#1-填写-space-文件)） |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |
@@ -231,5 +231,6 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 
 - 每侧只建模一个 API server：`compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
-- 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
+- 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）；ATOM 里除非 `ATOM_PD_EARLY_HANDOFF` 设为 0，它都是开的，用到它的部署要等 Compass 支持。
+- 不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
 - [FAQ](#faq拒绝和卡住) 里的拒绝和卡住，有 issue 的附 issue。

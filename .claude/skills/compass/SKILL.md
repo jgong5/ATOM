@@ -53,15 +53,18 @@ that.
    platform readings); a real run that checks a simulation, of the user's own configuration
    ([The base](#the-base-checked-first)) or of one they ask to check (route 4); and, once a search
    has reported, a real run of its pick, to verify it. While a search or a what-if goes on, no real
-   run compares candidates or tries a setting: simulation alone does. Show each GPU command with the
-   cards it takes and its time: as printed, `unknown` where it prints so, or a guide's case's, said
-   to be that case's. On a yes, start it in the background and do not wait; on pit2 it holds a gpool
-   lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
+   run compares candidates or tries a setting: simulation alone does. Building a feature Compass lacks
+   ([below](#a-refusal-and-what-compass-does-not-support-yet)) may take a record or a GPU gate of its
+   own, asked for the same way. Show each GPU command with the cards it takes and its time: as
+   printed, `unknown` where it prints so, or a guide's case's, said to be that case's. On a yes,
+   start it in the background and do not wait; on pit2 it holds a gpool lease
+   (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
 3. **Say how long a simulation takes before starting one.** A guide's case gives its
    wall time; a searched point can take hours on CPU.
 4. **A refusal is a result.** Report it verbatim, then act by its kind
    ([below](#a-refusal-and-what-compass-does-not-support-yet)). Never edit a key, a law, a space
-   file or the tree to get past one without the user, and never drop the setting it names.
+   file or the tree to get past one without the user, and never drop the setting it names, but as
+   that table says.
 5. **Report as printed**, with no judgement of your own, each number beside its backend
    and what that backend's result may claim (the table above).
 6. **A concurrency is the whole deployment's**: the clients `client.sh --concurrency` holds open,
@@ -86,24 +89,25 @@ Ask for every missing item at once, beside the backend's question, and wait for 
 |---|---|---|
 | ATOM | the repository and commit they serve, or the image that holds it; its uncommitted patches; each out-of-tree package it loads (`ATOM_EXTENSIONS`), with its commit | its digest is the head's, as `scripts/compass/pair/digest.py` computes it, else route 5. The digest covers no out-of-tree package: the simulation loads the same one |
 | router, KV tier | the router's commit and command; the LMCache or Mooncake Store version, start command and settings | the simulated router is built from that source; the settings are in the run command, the space file or the Store entry |
-| platform | the GPU, and the image or its aiter, ROCm and torch | the laws and the readings are at that stack |
+| platform | the GPU, and the image or its aiter, ROCm and torch | the calibration and the readings are, or will be, taken on that stack |
 | recipe | each side's whole command and variables, as its launcher passes them, and the instance counts | each value is in the run command or the space file, or is a departure the user made |
-| values in force | the server log of one real run, where they have one | the simulated start logs the same KV blocks, batched tokens and layer split |
+| values in force | the server log of one real run, where they have one | the first simulated start logs the same KV blocks, batched tokens and layer split: compare them before using its numbers |
 | client | the benchmark and its version, the traces, the concurrency, the duration and the warmup | `client.sh` runs the same; a version it does not run is named |
 
 Then show the user this table filled: each item aligned, not aligned and why, or missing and who
 can give it.
 
-- **Nothing is calibrated or simulated while an item is missing or not aligned.** Ask the user for
-  the code or the setting. Never fill it from the head, a template, or a rule rebuilt from a
-  recipe's prose. Only the user waives an item, in their own words; the report then names it beside
-  every result.
+- **Nothing is calibrated or simulated while an item is missing or not aligned**, but for the values
+  in force, which the first simulated start shows. Ask the user for the code or the setting. Never
+  fill it from the head, a template, or a rule rebuilt from a recipe's prose. Only the user waives
+  an item, in their own words; the report then names it beside every result.
 - A user with no deployment of their own names a recipe, or takes one of the repository's at its
   commit: that is what the table is held to.
 - Look each setting of the recipe up in `compass-whatif`'s
-  [tier table](../compass-whatif/reference/coverage.md#3-tier-table), so that what Compass refuses,
-  or takes without pricing, shows
-  [before the first simulation](#a-refusal-and-what-compass-does-not-support-yet), not after it.
+  [tier table](../compass-whatif/reference/coverage.md#3-tier-table), and each default the user's ATOM
+  has on, such as early handoff. What Compass
+  [refuses, or takes without pricing](#a-refusal-and-what-compass-does-not-support-yet) then shows
+  before the first calibration, whose laws a later change to ATOM would void.
 - A recipe changes: read it again before each new round of runs.
 
 ### The base, checked first
@@ -114,7 +118,8 @@ a comparison of shapes:
 1. Simulate the base at the workload and the concurrency of a real run of it. Without one, offer
    that run, with its cards and time (Rule 2).
 2. Compare the two over the same window (route 4), against the error bounds the user gives. Ask for
-   them, offering 5% on throughput per GPU and on interactivity and 10% on TTFT p90.
+   them, offering the design's
+   [targets](../../../atom/compass/design/README.md#acceptance-targets) for throughput, TPOT and TTFT.
 3. Within the bounds, go on. Outside them, stop, find the cause, fix it and compare again: no
    candidate is simulated meanwhile.
 
@@ -135,7 +140,8 @@ matches, so its own numbers take no such check.
 | what limits a P/D deployment, where a request's time goes, or which configuration to try next | 7. what limits it | the help of `python -m compass.tools.report.bottleneck` |
 
 An ask that fits two rows, such as one case the user then wants searched, takes them in
-turn; ask which comes first.
+turn; ask which comes first. Route 5 is not taken in turn: on the user's own tree, it is how
+the other route's steps are run.
 
 ### 1. One case
 
@@ -217,12 +223,15 @@ Report the words, then act by the kind:
 | an input is missing | a law or readings `missing` or `stale` | route 3, or the readings command it prints |
 | another tree | `only the head is supported` | route 5 |
 | a setting no key tells apart | [coverage.md, section 4](../compass-whatif/reference/coverage.md#4-accepted-but-not-priced-say-these-out-loud), its first kind | records under the user's own value price it: calibrate under that value, in a store of its own |
-| the deployment cannot run | ATOM's own refusal, and the user's ATOM refuses it too | a result: it stays out. Where the user's ATOM runs it, the two trees differ: [Step 1](#step-1-align-with-what-the-user-runs) |
+| a setting of the real machine alone | the guides name it: ADVICE.md's [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out), and a node's addresses, ports, cards, NICs and Mooncake transport variables | a departure with the guide's reason: nothing is missing, as the run sets its own and the KV link's file prices the transfer |
+| the deployment cannot run | ATOM's own refusal, and the user's ATOM refuses it too | a result: it stays out; where it is the user's base, ask which command they really serve. Where the user's ATOM runs it, the two trees differ: [Step 1](#step-1-align-with-what-the-user-runs) |
 | **Compass lacks a feature** | the user's deployment runs it, and Compass refuses it, fails or hangs on it, or takes it without effect, as it does `--api-server-count` above 1 | support it first, as below |
 
-A mechanism no setting names (the same section's second kind, such as Store read failures) is judged
-by [the base](#the-base-checked-first): within the bounds, a limit to report; where it explains a
-miss, a feature Compass lacks.
+Of the mechanisms Compass does not model (the same section's second kind), several API servers are a
+feature it lacks. [The base](#the-base-checked-first) judges the others, such as transport internals
+and Store read failures: within the bounds, a limit to report; where one explains a miss, a feature
+Compass lacks. One that only a candidate meets, such as several prefills writing to one decode, is
+named beside that candidate.
 
 **Support it first**, then go on:
 

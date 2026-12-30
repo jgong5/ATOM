@@ -209,8 +209,9 @@ mounted there, and `ATOMESH` built from the clone for xPyD. Then run `compass ad
 and report each candidate's state as printed:
 [Each candidate's state](../../../scripts/compass/ADVICE.md#each-candidates-state) lists them.
 The same command simulates each searchable point on CPU, which can take hours a point: say so
-before a run that has searchable points. So the base's space goes through Steps 2 to 4 first, on
-its own ([The base first](#the-base-first)), and the search's space only once the base holds.
+before a run that has searchable points. So, under step linear laws, the base's space goes through
+Steps 2 to 4 first, on its own ([The base first](#the-base-first)), and the search's space only once
+the base holds.
 
 ## Step 3. Calibrate by IRSW4
 
@@ -270,7 +271,7 @@ SLO alone marks the rows again in seconds.
 
 ### The base first
 
-Before any other point, the entry skill's
+Under step linear laws, before any other point, the entry skill's
 [check of the base](../compass/SKILL.md#the-base-checked-first): list the recipe's own configuration
 alone under `dimensions`, in a space and an OUT of its own, at the concurrency of the user's real run
 of it, calibrate its pair (Step 3), simulate it, and compare:
@@ -358,8 +359,8 @@ memory.
 
 - Early handoff: xPyD takes no point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)). A recipe that runs it waits for that
-  support (Rule 3).
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)). A deployment that runs it, as one that leaves
+  `ATOM_PD_EARLY_HANDOFF` unset does, waits for that support (Rule 3).
 - A side pair wider than one node: no command is printed; the records run on two nodes by hand.
 - A budget search: the open items its
   [guide section](../../../scripts/compass/ADVICE.md#a-budget-search-budget) links.
@@ -372,8 +373,8 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
 | `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
-| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | the branch's DeepSeek-V4.1 refuses decode TBO (`--enable-tbo all`) | the words are ATOM's: where the user's ATOM runs it, align the tree (the entry skill's Step 1); where it refuses it too, the setting is not in force on the real deployment either: show the user, and take what their server log states |
-| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
+| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | the branch's DeepSeek-V4.1 refuses decode TBO (`--enable-tbo all`) | the words are ATOM's, and a server it refuses never starts: where the user's ATOM takes the flag, align the tree (the entry skill's Step 1); where it refuses it too, ask which command they really serve |
+| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server; a deployment that runs several waits for their support (Rule 3) |
 | a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | a feature Compass lacks: support it first (Limits, Rule 3) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
 | a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `--keep-peer-tail`, a flag of `pair/dsv41.json`'s prefill step fit, keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |

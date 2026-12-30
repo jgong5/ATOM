@@ -234,9 +234,10 @@ What a row's state means:
 
 ## 6. Optional: grade the results
 
-- **Held-out real runs:** run `gpool_steps.sh NODES real:OUT/cal/A.cmd:16
-  real:OUT/cal/B.cmd:16 ...`, into `PIT2_DATA/real/<candidate>-c<K>`. Then, in
-  the CPU container:
+- **Held-out real runs**, of the base, or after the report of the configuration
+  chosen, never of the candidates to compare them: run
+  `gpool_steps.sh NODES real:OUT/cal/A.cmd:16`, into
+  `PIT2_DATA/real/<candidate>-c<K>`. Then, in the CPU container:
   `PYTHONPATH=$PIT2_TREE python3 $PIT2_TREE/scripts/compass/one_real.py REAL OUT/runs/A-c16`.
   - It prints each metric's error and the real run's own 95% interval.
   - It refuses a real run whose server compiled while it served. If the compile

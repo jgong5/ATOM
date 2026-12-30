@@ -268,7 +268,8 @@ What changes:
   verdict, and no candidate is `missing a law` or `calibrating`.
 - A model holding a module the roofline cannot price is `refused` with `the step
   roofline refuses each step it is asked for, leaving these modules
-  unclassified: <modules>`, and stays out.
+  unclassified: <modules>`, and stays out; the user's own model is supported
+  first, as a configuration Compass refuses is (below).
 - A point missing its readings prints its `compass measure memory` command, as
   under laws.
 - Each point runs with `--step-roofline` and no host laws, every hop at its
@@ -616,9 +617,11 @@ its results, its calibration included.
 
 xPyD leaves out:
 
-- a point under early handoff, until its simulation is on the integration
-  branch ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430));
+- a point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
+  is 0, until its simulation is on the integration branch
+  ([#4426](https://github.com/jgong5/ATOM/issues/4426),
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)): a deployment that runs
+  it waits for that support;
 - a setting for one instance apart from the rest of its side;
 - a Store whose capacity scales with the concurrency, which 1P1D lacks too.
 
@@ -857,10 +860,12 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 An agent loads the [compass skill](../../.claude/skills/compass/SKILL.md), which sends a
 search to the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md). That one
 takes it through these steps in order, and keeps these rules. Before the first,
-it aligns the code and the recipe with the user's and checks the base against its
-real run, as the compass skill's
+it aligns the code and the recipe with the user's, as the compass skill's
 [Step 1](../../.claude/skills/compass/SKILL.md#step-1-align-with-what-the-user-runs)
-says; no step after that runs a candidate on GPUs.
+says. The base, the user's own configuration, goes through the steps alone and is
+held to its real run before any other point is simulated. No step compares
+candidates by real runs: GPUs take calibrations, readings and the base's real run,
+and, after the report, a real run of its pick.
 
 1. Ask which search the user wants, unless their words settle it: listed
    configurations (`dimensions`), the best within a GPU count, or the best with
