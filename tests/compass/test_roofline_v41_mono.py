@@ -68,7 +68,7 @@ DEPLOYED["tp2 fp4"] = (2, *DEPLOYED["fp8 pool"][1:], *DEPLOYED["fp4"][2:])
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
 DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
-DEPLOYED["unwritten"] = DEPLOYED["fp8 pool"]
+DEPLOYED["unwritten"] = DEPLOYED["refused fp8"] = DEPLOYED["fp8 pool"]
 #: One norm of the draft's last stage in a dtype ATOM's `bind_layer` refuses.
 REFUSED = WALKS.replace("walks =", "draft.mtp[-1].ffn_norm.float()\nwalks =")
 #: And the norm of its context, which `MonoDraftContext` refuses.
@@ -78,7 +78,7 @@ UNWRITTEN = WALKS.replace("walks =", "draft.mtp[0].main_norm.float()\nwalks =")
 @functools.cache
 def _walks(name: str) -> list:
     config = json.loads(CONFIG.read_text())
-    script = {"refused": REFUSED, "unwritten": UNWRITTEN}.get(name, WALKS)
+    script = {"refused": REFUSED, "unwritten": UNWRITTEN}.get(name.split()[0], WALKS)
     sampler = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int("sampled" in name))}
     sampler["ATOM_DSPARK_FUSED_MARKOV_SAMPLE"] = str(int(name != "unfused"))
     with patch.dict(os.environ, sampler):
@@ -170,6 +170,7 @@ ROWS = {(4 * WIDE, 8): 1, (WIDE // 2, 1): 1, (WIDE, 1): 4}
         ("tp8", 48, ROWS, 13.899),
         ("tp8", 49, {}, 0),
         ("fp8 pool", 8, COLUMNS, 1.714),  # one launch writes the draft's context
+        ("fp8 pool", 40, ROWS, 13.162),  # the taps too, which that launch reads
         ("fp4", 48, {(WIDE, 8): 1, (WIDE, 1): 1}, 3.742),  # no taps, so no stack
         ("tp4", 11, {(WIDE, 4): 1}, None),
         ("tp4", 12, {(WIDE, 4): 1, (WIDE, 1): 1}, None),
@@ -409,6 +410,7 @@ WRITE = {"context_kv", "context_tail", "mtp.0.main_proj", "mtp.0.main_norm"}
         ("fp8 draft", 48, 640),  # whose passes no kernel runs
         ("dp8 fp8 pool", 12, 5120),
         ("tp2 fp4", 39, 2560),  # Mono leaves it wider steps
+        ("refused fp8", 48, 640),  # whose passes alone no kernel runs
         ("unwritten", None, None),
         ("tp8", None, None),
     ],
@@ -435,6 +437,10 @@ def test_only_a_decode_mono_serves_writes_the_context_in_one_launch():
         one = now.pop(f"{kv}mono_context")
         assert 0 < one < sum(was.pop(f"{kv}{k}") for k in ("gemm", "norm", "rotary"))
         assert now == was
+    cost = StepRooflineBackend(_machine(), served)  # one backend, the same requests
+    plain, verify = (_step(*[(n, 1024, True)] * 10) for n in (1, 6))
+    for step, one in (plain, True), (verify, False):
+        assert (f"{kv}mono_context" in {t.name for t in cost.price(step).terms}) == one
 
 
 def test_only_a_draft_pass_mono_serves_moves():

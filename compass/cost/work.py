@@ -731,8 +731,10 @@ def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
         return 0
     d, act, new = m.dims, ELEMENT_BYTES[ACT], sum_tokens(view.requests)
     # On no token, what counts its rows by the step's reads its weights alone; an
-    # attention, which counts the requests', its cache alone at no query head. A new
-    # kind that counts the requests' rows and is neither needs a branch here.
+    # attention, which counts the requests', its cache alone at no query head. An
+    # attention with two leading head counts needs an entry in `queries`. One whose
+    # cache lacks the row the step stores needs a branch, as does a new kind that
+    # counts the requests' rows and is neither.
     queries, rows = {"mla_attention": 2, "linear_attention": 0}, 0
     n = queries.get(m.kind, int("attention" in m.kind or m.kind == "dsa_index"))
     dims = (0,) * n + d[n:]
