@@ -845,7 +845,8 @@ def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(at_exit):
     if at_exit:  # the FFN adds its own output, so the next norm has nothing to add
         del want["model.layers.1.input_layernorm"], want["model.norm"]
     walked = walk.walk(tree, torch.bfloat16)
-    assert {m.name: m.residual for m in walked if m.residual} == want
+    for modules in walked, walk.compiled(walked, 32):
+        assert {m.name: m.residual for m in modules if m.residual} == want
 
 
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")

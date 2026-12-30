@@ -7,7 +7,6 @@ SGLang's layer types, so it imports no SGLang module."""
 
 import dataclasses
 import sys
-from collections import Counter
 from math import inf
 
 from compass import engines
@@ -186,17 +185,17 @@ def _sums(modules) -> dict[str, int | None]:
     """The `Module.residual` of each norm, by name, whose kernel Inductor also runs an
     addition of its layer in, and None for a norm that runs in another's kernel."""
     norms = [m.name for m in modules if m.kind == "norm"]
-    owners = Counter(m.name[:-4] for m in modules if m.name.endswith(".add"))
+    owners = [m.name[:-4] for m in modules if m.name.endswith(".add")]
     sums = {}
-    for owner, adds in owners.items():
+    for owner in owners:
         own = [n for n in norms if n.rpartition(".")[0] == owner]
         # A layer of a norm on both sides runs two in a kernel, which moves what they do.
-        if own and len(own) <= adds:
+        if own and len(own) <= owners.count(owner):
             # The norm reads the residual and writes the sum too, or, where a layer norms
             # what it adds, the sum in place of its output.
             after = all(n.rpartition(".")[2].startswith("post_") for n in own)
             sums |= dict.fromkeys(own, 2 - after)
-            if owner == [*owners][-1] and norms[-1] not in own:
+            if owner == owners[-1] and norms[-1] not in own:
                 # The final norm reads the last sum: nothing else does, so none is written.
                 sums |= {norms[-1]: None} if after else {own[-1]: 1}
     return sums
@@ -218,18 +217,22 @@ def compiled(modules, rows) -> list[Module]:
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
-        # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
-        if not m.launches and inf not in m.quantized[1:]:
-            m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
         plain = rotary and m.kernels == 1 and not m.launches and not m.write[0]
         own = 5 if plain else m.kernels
         most = ROTATIONS.get(own, 2 + (rows > 2)) if rotary else 1
         joint = own in (5, ONE_POSITION) and m.fmt != "fp32"
         most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
-        m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
-        m = dataclasses.replace(m, residual=sums.get(m.name, 0))
-        return dataclasses.replace(m, kernels=min(own, most), launches=past)
+        # Of the kernels that quantize for a linear, it runs DeepSeek's alone.
+        quantizes = m.launches or inf in m.quantized[1:]
+        return dataclasses.replace(
+            m,
+            fmt=ACT if rotary else m.fmt,
+            kernels=min(own, most),
+            launches=past,
+            quantized=m.quantized if quantizes else (0,) * len(m.quantized),
+            residual=sums.get(m.name, m.residual),
+        )
 
     return [fused(m) for m in modules if not m.eager]
 
