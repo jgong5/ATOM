@@ -5461,6 +5461,111 @@ def idle_floor_owed(engine_core):
     return owed
 
 
+def skip_dry_polls(engine_core) -> None:
+    """Let a simulated engine's KV polls that can find nothing pass
+    (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
+    head's throughput window and save reconcile, and at every poll while it
+    holds a request whose KV is not loading, a pipeline batch or a state pin,
+    or is held, while a prefill delayer decides or the connector looks tiers
+    up at each pass it schedules, and after a pass whose KV poll reported
+    anything, which may leave its idle drain work; a poll passed keeps the
+    drain's next time. Not
+    where a KV model cannot say when, on a DP member, or with a quiet channel
+    in, whose messages wait for a look, nor on an engine without a scheduler or
+    KV transfer, such as a test's stand-in. While its KV work waits for a
+    message, the loop's own acts end a passed wait as daemon deadlines
+    (`LPRuntime.acts`)."""
+    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
+    from atom.utils import envs
+
+    rt, scheduler = clock.installed(), getattr(engine_core, "scheduler", None)
+    kv = getattr(scheduler, "kv_connector", None)
+    models = getattr(kv, "_connectors", (kv,))
+    if (
+        rt is None
+        or kv is None
+        or not getattr(engine_core, "kv_transfer_enabled", False)
+        or rt.member is not None
+        or any(rt.table.quiet(c.name) for c in rt.table.channels_into(rt.me))
+        or not all(callable(getattr(m, "quiet_until", None)) for m in models)
+    ):
+        return
+    handler, pushed = engine_core.utility_handler, []
+    push = handler.push_metrics
+
+    def pushing(*args, **kwargs):
+        pushed[:] = [rt.now + envs.ATOM_METRICS_UPDATE_INTERVAL_S]
+        return push(*args, **kwargs)
+
+    handler.push_metrics = pushing
+    update, reported = scheduler._update_from_kv_xfer_finished, []
+
+    def updating(output):
+        # Read before and after the update: the offload filter clears a
+        # milestone it consumes, and a simulated connector adds its finished
+        # transfers to the same object (`process_completions`).
+        report = output is not None and not output.is_empty()
+        result = update(output)
+        if report or (output is not None and not output.is_empty()):
+            reported.append(True)
+        return result
+
+    scheduler._update_from_kv_xfer_finished = updating
+    head = getattr(engine_core, "is_head", True)  # a later PP stage schedules nothing
+    stats, bm = scheduler.engine_stats, getattr(scheduler, "block_manager", None)
+    timed = stats.throughput_enabled and not stats.throughput_log_interval_steps
+    abandon = getattr(scheduler, "_save_abandon_timeout_s", lambda: 0.0)
+    loading = getattr(scheduler, "_still_loading", lambda seq: False)
+    reconciles = head and abandon() > 0
+
+    def until(now: float) -> float:
+        if reported:
+            reported.clear()
+            return now
+        if (
+            not pushed
+            or scheduler.running
+            or not all(map(loading, scheduler.waiting))
+            # The loop schedules at every pass while the scheduler is not
+            # finished, and each schedule() folds a decision into a prefill
+            # delayer's state (`PrefillDelayer._adapt_observe`).
+            or (
+                getattr(scheduler, "prefill_delayer", None) is not None
+                and not scheduler.is_finished()
+            )
+            # Each schedule() also looks the waiting requests up in the
+            # connector's tiers, which refreshes the tier's LRU
+            # (`Scheduler._prefetch_waiting_lookups`).
+            or (
+                getattr(kv, "prefetch_lookups", None) is not None
+                and not scheduler.is_finished()
+            )
+            or getattr(engine_core, "_in_flight", None)
+            or engine_core._is_engine_held()
+            or getattr(engine_core, "_dynamic_chunking_enabled", False)
+            or (bm is not None and bm.has_pending_state_store_pins())
+            or getattr(bm, "_orphan_load_slots", None)
+        ):
+            return now
+        return math.inf
+
+    def acts(now: float) -> float:
+        u = min(pushed, default=math.inf)
+        if head and timed:  # a poll early: it closes at `now - last >= interval`
+            window = stats._throughput_last_log_time + stats.throughput_log_interval_s
+            u = min(u, window - step)
+        if reconciles:
+            u = min(u, scheduler._next_save_reconcile_at)
+        return u
+
+    def skipped(t: float) -> None:
+        engine_core._next_idle_kv_drain = t + step
+
+    rt.poll_s = step
+    rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    rt.acts[:] = [acts]
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -5517,6 +5622,7 @@ def engine_loop(engine_core):
             _stamp_arrivals(engine_core)
         if run is not None:
             _end_steps_at_a_stop(engine_core)
+            skip_dry_polls(engine_core)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)

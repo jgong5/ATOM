@@ -40,10 +40,7 @@ use mesh::{
     server::{build_app, AppState},
 };
 use serde_json::{json, Value};
-use tokio::{
-    net::TcpListener,
-    sync::{Notify, Semaphore},
-};
+use tokio::{net::TcpListener, sync::Semaphore};
 use tower::ServiceExt;
 
 mod compass_frames;
@@ -65,13 +62,14 @@ enum Case {
 }
 
 /// What the workers share: (prefill, worker index, prompt) for each request
-/// sent, whether a's refusal waits for b, b's arrival at prefill, and a
-/// permit for each cancel sent.
+/// sent, whether a's refusal waits for b, a's and b's arrival at prefill (a
+/// permit once each arrived, never taken), and a's and b's cancels (a permit
+/// for each cancel sent of it).
 type Shared = (
     Arc<Mutex<Vec<(bool, usize, String)>>>,
     bool,
-    Arc<Notify>,
-    Arc<Semaphore>,
+    Arc<[Semaphore; 2]>,
+    Arc<[Semaphore; 2]>,
 );
 
 /// A worker on the prefill side or not, `index` on its side. The refusing
@@ -80,15 +78,18 @@ type Shared = (
 /// Under a decode refusal of a relay prefill relays each; elsewhere the side
 /// that does not refuse answers only once a cancel came, with 499 and no stamp,
 /// as a frontend hung up by one does: under a chunked transfer the other leg
-/// gets one.
-/// Each answers a cancel 204.
+/// gets one. On the late-kv dispatch decode refuses each only once it arrived
+/// at prefill: the router drops its prefill leg at decode's answer.
+/// A cancel names its request by its seq on the leg's channel, a's 0 and b's
+/// 1, as each is sent there first. Each answers a cancel 204.
 async fn worker(
-    State((prefill, index, case, (seen, slow, b_in, cancels))): State<(bool, usize, Case, Shared)>,
+    State((prefill, index, case, shared)): State<(bool, usize, Case, Shared)>,
     body: Bytes,
 ) -> axum::response::Response {
+    let (seen, slow, in_prefill, cancels) = shared;
     let body: Value = serde_json::from_slice(&body).unwrap();
-    if body.get("compass_cancel").is_some() {
-        cancels.add_permits(1);
+    if let Some(seq) = body["compass_cancel"].as_u64() {
+        cancels[seq as usize].add_permits(1);
         return StatusCode::NO_CONTENT.into_response();
     }
     let prompt = (body["prompt"].as_str())
@@ -97,16 +98,20 @@ async fn worker(
         .to_owned();
     seen.lock().unwrap().push((prefill, index, prompt.clone()));
     let a = prompt == "a";
-    if prefill && !a {
-        b_in.notify_one();
+    let own = &in_prefill[usize::from(!a)];
+    if prefill {
+        own.add_permits(1);
     }
     let by_decode = matches!(
         case,
         Case::Decode | Case::LateKvDecode | Case::ChunkedDecode
     );
     let refuses = prefill != by_decode;
+    if case == Case::LateKvDecode && !prefill {
+        drop(own.acquire().await);
+    }
     if refuses && a && slow {
-        b_in.notified().await;
+        drop(in_prefill[1].acquire().await);
     }
     if case == Case::Decode && prefill {
         let stamp = if a { "a:0.75;s:0" } else { "a:1.75;s:1" };
@@ -114,7 +119,7 @@ async fn worker(
         return Json(params).into_response();
     }
     if !refuses {
-        cancels.acquire().await.unwrap().forget();
+        cancels[usize::from(!a)].acquire().await.unwrap().forget();
         let status = StatusCode::from_u16(499).unwrap();
         return (status, Json(json!({"detail": "client disconnected"}))).into_response();
     }
@@ -248,8 +253,8 @@ async fn run(case: Case, slow: bool) {
     let shared: Shared = (
         Arc::default(),
         slow,
-        Arc::new(Notify::new()),
-        Arc::new(Semaphore::new(0)),
+        Arc::new([Semaphore::new(0), Semaphore::new(0)]),
+        Arc::new([Semaphore::new(0), Semaphore::new(0)]),
     );
     let mut info = json!({"tp_size": 1, "kv_role": "kv_producer"});
     if matches!(case, Case::Chunked | Case::ChunkedDecode) {
@@ -357,7 +362,10 @@ fn two_runs(test: &str, case: Case) {
             .enable_all()
             .build()
             .unwrap();
-        return runtime.block_on(run(case, run_env.ends_with(" slow")));
+        runtime.block_on(run(case, run_env.ends_with(" slow")));
+        // Dropping the runtime closes the clock's connection, on which the
+        // router LP ends the process with a failure: end it first.
+        std::process::exit(0);
     }
     let placed = |mode: &str| {
         let out = Command::new(std::env::current_exe().unwrap())
