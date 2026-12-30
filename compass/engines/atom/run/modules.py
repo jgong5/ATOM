@@ -1377,14 +1377,15 @@ def _replay(tree):
 def _replayed(replay, layer: int, m: Module) -> int:
     """`Module.replay` for `m`, a module of `layer`: the decoder's window, the last
     layer's last row past what stores the window's KV (`WHOLE`), and every row
-    before the decoder and for the first decoder layer's first mix and
+    before the decoder and for the first decoder layer's Engram, first mix and
     compression."""
     if replay is None:
         return 0
     start, last, window = replay
     if layer == last and not m.name.endswith(WHOLE):
         return 1
-    before = ".attn_hc" in m.name or ".compressor" in m.name or m.kind == "index_keys"
+    before = any(part in m.name for part in (".engram", ".attn_hc", ".compressor"))
+    before = before or m.kind == "index_keys"
     return window if layer > start or layer == start and not before else 0
 
 
@@ -1411,10 +1412,9 @@ def _replay_launches(tree) -> list[Module]:
     """The launches of a V4.1 `tree` outside its modules: the reduction of the streams
     its last layer hands on (`SinglePassHCState.collapse`), and those of a prefill. On
     a rank with no request: each attention's output zeroed, or where a token graph
-    replays a fused attention its fp8 planes (`_zero_mxfp8`); each Engram's residual
-    copied; and the forward's output zeroed again, its bytes counted once
-    (`v41_end_forward`). On any rank that replays a token graph, each Engram's result
-    copied (`_EagerStep`). Of one that replays its decoder: its output zeroed, on every
+    replays a fused attention its fp8 planes (`_zero_mxfp8`);
+    and the forward's output zeroed again, its bytes counted once
+    (`v41_end_forward`). Of one that replays its decoder: its output zeroed, on every
     row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`)
     the gather of the window's rows, the normed ones, in fp8 and its scales too where
     the first mix quantizes them, and the residual copies; at the last row, those of
@@ -1428,7 +1428,6 @@ def _replay_launches(tree) -> list[Module]:
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
-    held = (True, True, False)
     found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
@@ -1437,9 +1436,6 @@ def _replay_launches(tree) -> list[Module]:
             # Q's fp8 plane, `q_lora_rank` wide, O's, and the scales, in bf16 elements.
             planes = (0, (config.q_lora_rank + attn.heads * attn.head_dim) * 33 // 64)
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
-        if layer.engram is not None:
-            own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
-            own += [Module(f"{at}.engram.copy", kind, (copies, copies), runs=held)]
         if layer is tree.layers[-1]:
             dims = (copies + width, width)
             own += [Module(f"{at}.streams", "hc_mix", dims, layer=n)]
