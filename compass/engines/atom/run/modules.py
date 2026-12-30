@@ -294,8 +294,9 @@ pass that writes its KV over the target's rows is marked apart (`CONTEXT`):
 the stages' KV projections, one fp8 product, their norms and rotation, one
 launch, window writes, and the first stage's `main_proj` and `main_norm`.
 A launch builds the block's first state (`hc_mix`). `DraftAttention` rotates its
-block's Q and KV, and attends that and the window before it; the block's LM head, the target's, runs on its vocabulary
-shard, and the Markov sampler on that shard, once a position.
+block's Q and KV, and attends that and the window before it; the block's LM head,
+the target's, runs on its vocabulary shard, and the Markov sampler on that shard,
+once a position.
 
 DeepSeek-V4's DSpark, whose weights also ship with the target's, is built
 from the target's config, as `DSparkProposer` builds it, and laid out as
@@ -2339,8 +2340,8 @@ def _dspark(module, name):
     windows too, and a bf16 window's write a stage; the launch that builds the block's
     first state, every stream of a row and its fp32 pre-mix, from its request's anchor
     (the noise row they share left out, a lower bound); the reduction of the streams
-    the block's last stage hands on; its LM head, the target's, on this rank's vocabulary
-    shard; and the Markov sampler over it."""
+    the block's last stage hands on; its LM head, the target's, on this rank's
+    vocabulary shard; and the Markov sampler over it."""
     from atom.config import get_current_atom_config
 
     stages = [block.attn for block in module.mtp]
