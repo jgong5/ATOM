@@ -1,7 +1,12 @@
-# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode for jgong5/ATOM#6597 path A
-# (12-30): c128 twice, untimed, on hpsna1, the speed-up head (7ac2c640b2) with item 1 ported (#3997 and #4744's token
-# store, #4242's rare_full_gc; cells/HPP.sh adds --rare-full-gc and ATOM_GC_THRESHOLD, lane.sh the store, cold here).
-# Each run's engine steps, client summary and client records against the old snapshot's HP_c128_time, and the two
-# runs against each other. Tags of HP_c128_time's length (#5693).
-1 ident c128 hpsna1 HP_c128_ia1a 7200 always
-2 ident c128 hpsna1 HP_c128_ia1b 7200 always
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode for jgong5/ATOM#6597 path A's
+# first batch (12-30): untimed, on hpsna2 = the speed-up head (7ac2c640b2) + #3997 and #4744's token store, #4242's
+# rare_full_gc (cells/HPP.sh adds --rare-full-gc and ATOM_GC_THRESHOLD; lane.sh the store, STORE from setup.sh's tar),
+# #6245 with its per-call check and #6238; without #6233. Each run's engine steps, client summary and client records
+# against the old snapshot's counted gpu-44 run of its point (HP_c128_time, HP_c120_time; c120's first segment,
+# posted as HP_c160_ia2a, against HP_c160_time); the step table listed apart (it may differ); the two c128 runs
+# against each other on all four. Item 2 runs under COMPASS_KV_STOP_CHECK=1: every kept stop and every kept note
+# (#6245) is projected again and must be equal. A second one-card lease beside the first takes the next free item.
+# Tags of HP_c128_time's length (#5693).
+1 ident c128 hpsna2 HP_c128_ia2a 7200 always
+2 ident c128 hpsna2 HP_c128_ia2s 10800 always COMPASS_KV_STOP_CHECK=1
+3 ident c120 hpsna2 HP_c120_ia2a 14400 always

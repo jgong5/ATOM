@@ -45,7 +45,16 @@ TREE_SHAS = {
     "hpsnpy": "510eaf44f1539323acee7af82317cbdaef1d40b9",
     "hpsnpw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
     "hpsna1": "4c47912ef73096024106a814e2f0c52664089b67",  # path A: the speed-up head + item 1 (#3997, #4744, #4242)
+    "hpsna2": "fc797d3610d43d45c0fd8de2425f1d839e1779f6",  # path A's first batch: hpsna1 + #6245 (and its check) + #6238
 }
+#: Path A's trees (hpsna<N>): each run against the old snapshot's counted timed run of its point on gpu-44 (old_timed), on
+#: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
+#: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
+#: and compared as point c160 too.
+PATH_A = re.compile(r"^hpsna[0-9]$")
+#: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
+#: this many over the run's stages (the projections made beside them are listed).
+MIN_NOTES = 100
 FIELDS = ("compared, whole: the step table (step_table.txt, sha256 and rows; where they differ under one HP manifest and "
           "row count, hashed again from the run files with line 1's law-store tree name, /tmp/xingjche_spk/4921/in_<tree>/"
           "hppkg/law_store, written TREE, and lines 2 on byte for byte); the engine steps (every steps/*.jsonl, "
@@ -204,6 +213,88 @@ def compare(runs, pa, pb):
     return None
 
 
+def note_check(runs, tag, need):
+    """(state, text) of #6245's per-call proof in a STOP_CHECK run: NOTE_CHECK (every kept note told was projected
+    again and equal, at least `need` of them over the stages), NOTE_CHECK_NOT_REACHED (fewer: not a pass) or
+    NOTE_CHECK_FAIL (a "kept the note" raise, or logs unreadable)."""
+    d = Path(runs) / tag
+    try:
+        out = subprocess.run(["grep", "-rhoE", "--binary-files=text",
+                              r"compass: KV note check, stage [0-9]+, [^:]*: [0-9]+ kept notes checked equal, [0-9]+ "
+                              r"projections made|COMPASS_KV_STOP_CHECK: stage [0-9]+ kept the note", str(d)],
+                             capture_output=True, text=True, timeout=600, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "NOTE_CHECK_FAIL", f"logs unreadable ({e.__class__.__name__})"
+    kept = {}
+    for st, k, m in re.findall(r"KV note check, stage (\d+), [^:]*: (\d+) kept notes checked equal, (\d+) projections", out):
+        kept[st] = max(kept.get(st, (0, 0)), (int(k), int(m)))
+    raised = sorted(set(re.findall(r"COMPASS_KV_STOP_CHECK: stage (\d+) kept the note", out)))
+    total = sum(k for k, _ in kept.values())
+    text = (", ".join(f"stage {st} {k} kept notes checked equal, {m} projected" for st, (k, m) in sorted(kept.items()))
+            or "no note-check line") + f"; bar {need} over the stages; raised in {raised or 'none'}"
+    if raised:
+        return "NOTE_CHECK_FAIL", text
+    if total < need:
+        return "NOTE_CHECK_NOT_REACHED", text + " (the kept-note path was not reached often enough; not a pass)"
+    return "NOTE_CHECK", text
+
+
+def path_a(runs, res, items, done, timed):
+    """Path A's lines and its verdict (A_PASS, A_FAIL, A_PENDING)."""
+    lines, bad, pending = [], False, False
+    its = [it for it in items if PATH_A.match(it["tree"])]
+    if not its:
+        return lines, None
+    runs_of = {}
+    for it in its:
+        tags = [(it["point"], it["tag"])]
+        if it["point"] == "c120":  # its server's first segment, posted as point c160
+            tags.append(("c160", f"HP_c160_{it['tag'].rsplit('_', 1)[1]}"))
+        for pt, tag in tags:
+            p = done.get(tag) or post(res, tag)
+            if p is None:
+                pending = True
+                continue
+            sc = any(e.startswith("COMPASS_KV_STOP_CHECK=") for e in it["env"])
+            ok = p.get("sha") == TREE_SHAS.get(it["tree"])
+            if not ok or p.get("rc") != [0, 0]:
+                lines.append(f"A_RUN_FAIL {pt} {tag} tree {it['tree']} sha {str(p.get('sha'))[:10]} rc {p.get('rc')}")
+                bad = True
+                continue
+            runs_of.setdefault((pt, it["tree"]), []).append(tag)
+            ref = old_timed(timed, pt) if timed else None
+            if ref is None:
+                lines.append(f"A_VS_44_NA {pt} {tag}: no counted timed run of {pt} on the old snapshot found")
+                pending = True
+            elif len(ref["tag"].split(".old")[0]) != len(tag):
+                lines.append(f"A_VS_44_NA {pt} {tag}: tag length {len(tag)}, {ref['tag']}'s differs (#5693)")
+                bad = True
+            else:
+                strip = lambda q: {**q, "hashes": {k: v for k, v in (q.get("hashes") or {}).items() if k != "step_table"}}
+                d = compare(None, strip(ref), strip(p))
+                st = "same" if (ref.get("hashes") or {}).get("step_table") == (p.get("hashes") or {}).get("step_table") \
+                    else "differs (allowed)"
+                lines.append(f"A_VS_44_DIFF {pt} {tag} {d}" if d else
+                             f"A_VS_44 {pt} {tag} steps, summary and records same as {ref['tag']} (gpu-44, timed, sha "
+                             f"{ref['sha'][:10]}); step table {st}")
+                bad = bad or bool(d)
+            if sc and pt == it["point"]:
+                state, text = stop_check(runs, tag, MIN_KEPT.get(pt, 100))
+                lines.append(f"A_{state} {pt} {tag} {text}")
+                bad = bad or state == "STOP_CHECK_FAIL"
+                state, text = note_check(runs, tag, MIN_NOTES)
+                lines.append(f"A_{state} {pt} {tag} {text}")
+                bad = bad or state == "NOTE_CHECK_FAIL"
+                pending = pending or state == "NOTE_CHECK_NOT_REACHED"
+    for (pt, tree), tags in sorted(runs_of.items()):
+        for t in tags[1:]:
+            d = compare(runs, done.get(tags[0]) or post(res, tags[0]), done.get(t) or post(res, t))
+            lines.append(f"A_REPEAT_DIFF {pt} {tree} {tags[0]} {t} {d}" if d else f"A_REPEAT {pt} {tree} {tags[0]} {t} same")
+            bad = bad or bool(d)
+    verdict = "A_FAIL" if bad else ("A_PENDING" if pending else "A_PASS")
+    return lines, verdict
+
+
 def stop_check(runs, tag, need):
     """(state, text) of a STOP_CHECK run's proof: STOP_CHECK, STOP_CHECK_NOT_REACHED or STOP_CHECK_FAIL."""
     d = Path(runs) / tag
@@ -329,10 +420,14 @@ def main():
             "" if reached else "; #5841 not passed: c16 did not reach the keep path (c16 没走到)")
     if old_diff or wrong:
         fail = dict.fromkeys(fail, "held")
+    a_lines, a_verdict = path_a(runs, res, items, done, timed)
+    lines += a_lines
     lines += sorted(set(NOTES))
     print(f"FIELDS {FIELDS}")
     print("\n".join(lines))
     print(f"VERDICT {verdict}")
+    if a_verdict:  # path A's own: its trees against the old snapshot's gpu-44 runs (the line above reads hpsnp0/1 alone)
+        print(f"A_VERDICT {a_verdict}")
     print(f"COND H_FAIL={fail['H']} X_FAIL={fail['X']} SC_FAIL={fail['SC']}")
 
 

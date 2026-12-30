@@ -56,7 +56,7 @@ say "gpu-$NODE, CPUs $PRI, siblings $SIB, job ends $(date -u -d @$END +%FT%TZ), 
 if [ "$MODE" != end ]; then
   m=$(timeout 60 $O login md5sum "$R/s6597/$VER/MD5SUMS" 2> /dev/null | cut -c1-32)
   [ "$m" = "$VER_MD5" ] || { say "~/agent_team/s6597/$VER/MD5SUMS has md5 '${m:-none}', not $VER_MD5: refused"; exit 2; }
-  senv=; for k in STORE_TAR STORE_N STORE_DIGEST; do [ -z "${!k:-}" ] || senv="$senv $k=${!k}"; done  # setup.sh's store, where a tree has one
+  senv=; for k in STORE STORE_TAR STORE_N STORE_DIGEST; do [ -z "${!k:-}" ] || senv="$senv $k=${!k}"; done  # setup.sh's store, where a tree has one
   st=$(on "mkdir -p $UI/$JOB && rm -f $UI/$JOB/$MODE.end $UI/$JOB/stop && env$senv setsid nohup bash $R/s6597/$VER/node/ident.sh $MODE $JOB $PRI $SIB $VER $STOPAT > $UI/$JOB/$MODE.out 2>&1 < /dev/null & echo started")
   [ "$st" = started ] || { say "ident.sh not started: $st"; MODE=end; }
 fi

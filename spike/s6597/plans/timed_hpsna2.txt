@@ -1,0 +1,15 @@
+# LANE KIND POINT TREE TAG TIMEOUT_S: path A's first batch, hpsna2 (fc797d3610: the speed-up head + the token store,
+# rare_full_gc, #6245 and #6238; without #6233), timed under rules.py, one lane a socket (lane A; 4 cards, CPU only).
+# Split the points across sockets that run at once by TIMED_POINTS (watch.sh passes it), one watch.sh call a socket:
+# e.g. "c120" on one socket, "c128 c140" on another, "c256" on a third, "c1 c16 c64" on a fourth. c160 is NOT a run
+# of its own: it is the first segment of c120's server (c160, then c120, as the reals were recorded), posted as
+# HP_c160_pa2t. The lane's token store starts empty (STORE=tokA, setup.sh's tar), so each point's first run is cold:
+# rules.py voids it as COLD (kept as TAG.void1, the cold column) and runs it again warm (the hot column).
+# Timeouts are twice the snapshot's estimates (est.tsv); the start gate reads the speed-up head's (SPEEDUP_MIN).
+A timed c120 hpsna2 HP_c120_pa2t 16200
+A timed c128 hpsna2 HP_c128_pa2t 6240
+A timed c140 hpsna2 HP_c140_pa2t 7440
+A timed c256 hpsna2 HP_c256_pa2t 15840
+A timed c1 hpsna2 HP_c001_pa2t 1080
+A timed c16 hpsna2 HP_c016_pa2t 1680
+A timed c64 hpsna2 HP_c064_pa2t 3720
