@@ -409,6 +409,29 @@ which `python -m compass.engines.sglang.operators` writes on that card, with the
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
   the serve's own steps again with one law at a time in place of their own seconds.
 
+**The 10% bar is met on hjbog-srdc-21** by each of three valid serves at `f953884b63`, against one
+simulated run. Both laws were fitted once, on the recordings of seeds 6203 and 6204; those, the
+products and the serves are of card `0001:82:00.0`, PTL disabled. The largest errors of the three:
+
+| Load | TTFT p90 | TPOT p90 | Output tokens/s |
+|---|---|---|---|
+| the conversation, 8 turns | +1.4% | -1.4% | +0.8% |
+| 1 stream | -1.5% | -1.0% | +1.0% |
+| 8 streams | -1.1% | -1.8% | +1.9% |
+| 32 streams | -1.4% | -1.2% | +1.5% |
+
+- **Starts:** a serve is valid by the rule of `vllm_laws.sh` above, decided before its errors are read. Of
+  eight, five are void: three for bursts in 5.5% to 14.5% of their time, one for a KFD stop of its
+  queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
+- **What is left** of the conversation's TTFT p90, on the stamped serve: the step law is 206 ms high, the
+  host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is one encode: the first prompt of
+  32,768 characters or more costs a server about 210 ms once, while SGLang parses its tokenizer's
+  configuration. No term holds it.
+- **Untested by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
+  those whose requests all have one new token, 59%
+  ([#6626](https://github.com/jgong5/ATOM/issues/6626)); and batches of uneven contexts
+  ([#6588](https://github.com/jgong5/ATOM/issues/6588)).
+
 ## `engine_tests.sh`
 
 ```
