@@ -875,6 +875,10 @@ class NicPS:
         # `next_end`'s last answer and what it read (#3720 L6 commit 6: the same answer, computed once)
         self._ne_key = None
         self._ne_val = None
+        # `PROJ_CHECK`: an answer a clone took from its original (`clone`), computed again once and compared; and the
+        # versions of the Store windows a clone shares with its original, which no pass of the clone may change
+        self._ne_check = False
+        self._shared_ver = None
         # `contention.Contention` (COMPASS_HOST_LAUNCH_RUN's law; None: unset): the stage's law, its writes' waits for the
         # device and its calls ended on the wire (each a Wire), and its latest launches, each [start, end as far as known].
         self.hc = self.idle = self.ended = self.launches = None
@@ -902,7 +906,11 @@ class NicPS:
         c = NicPS(self.law)
         c.seq, c.tl, c.token, c.late = self.seq, self.tl, self.token, self.late
         c.back = dict(self.back)
-        c.gets, c.puts = self.gets.copy(), self.puts.copy()
+        # The Store windows are shared, not copied: a pass (`settle_ps`, `next_end`, `advance`) reads them and never
+        # adds or forgets one (#6597 batch 5); `PROJ_CHECK` checks their versions after the clone's pass (`unshared`).
+        c.gets, c.puts, c.turns = self.gets, self.puts, self.turns
+        if _PROJ_CHECK:
+            c._shared_ver = (self.gets.ver, self.puts.ver)
         if self.hc is not None:
             c.hc, c.idle, c.launches = self.hc, self.idle.copy(), self.launches
         for s, f in self.flows.items():
@@ -913,7 +921,23 @@ class NicPS:
             job = remap.get(id(p[3]))
             if job is not None:
                 c.pend[(id(job), j)] = [p[0], p[1], p[2], job, j]
+        # `next_end`'s answer, where the original's is its current one: the clone's flows, windows, tl, seq and back
+        # are the original's, so its key is the same tuple and the answer the one it would compute (#6597 batch 5)
+        if self._ne_key is not None and self._ne_key == self._ne_now():
+            c._ne_key, c._ne_val, c._ne_check = self._ne_key, self._ne_val, _PROJ_CHECK
         return c
+
+    def _ne_now(self) -> tuple:
+        """`next_end`'s cache key for the fluid as it is now."""
+        return (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver, self.turns)
+
+    def unshared(self) -> None:
+        """`PROJ_CHECK`: the Store windows this clone shares with its original are as they were at the clone."""
+        if self._shared_ver is not None and self._shared_ver != (self.gets.ver, self.puts.ver):
+            raise RuntimeError(f"{PROJ_CHECK}: a clone's pass changed the Store windows it shares: {self._shared_ver} -> "
+                               f"{(self.gets.ver, self.puts.ver)}")
+        if self._shared_ver is not None:
+            _proj_checked("NicPS.clone.windows")
 
     def busy(self, job, j: int) -> bool:
         """Whether write `j` of `job` has a call on the wire."""
@@ -974,8 +998,11 @@ class NicPS:
             return None
         # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end)
         key = (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver, self.turns)
+        inherited = None
         if key == self._ne_key:
-            return self._ne_val
+            if not self._ne_check:
+                return self._ne_val
+            inherited, self._ne_check = self._ne_val, False  # `PROJ_CHECK`: the clone's taken answer, computed again
         fl, copied = self.flows, False  # read in place; copied (bytes left, bytes start) once a window passes a boundary
         t, n, back = self.tl, len(self.flows), self.back
         while True:
@@ -997,6 +1024,10 @@ class NicPS:
                 if nxt > x:
                     f[0] -= r * (nxt - x)
             t = nxt
+        if inherited is not None:
+            if inherited != best:
+                raise RuntimeError(f"{PROJ_CHECK}: a clone took next_end {inherited!r} from its original, computed {best!r}")
+            _proj_checked("NicPS.next_end.inherited")
         self._ne_key, self._ne_val = key, best
         return best
 
@@ -1439,7 +1470,10 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, nic: bool, wire: Wir
         clones.append(c)
     if ps is not None:
         remap = {id(job): c for job, c in zip(jobs, clones)}
-        proj = settle_ps(clones, math.inf, False, law, gap, ps.clone(remap), spans.copy(), cap, first=(after, writes))
+        nic = ps.clone(remap)
+        proj = settle_ps(clones, math.inf, False, law, gap, nic, spans.copy(), cap, first=(after, writes))
+        if _PROJ_CHECK:
+            nic.unshared()
         if seen is not None:
             seen.append(proj)
         return proj.at
@@ -1471,6 +1505,8 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     nic.done, nic.done_new = Wire(), []
     proj = settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    if _PROJ_CHECK:
+        nic.unshared()
     if seen is not None:
         seen.append(proj)
     return list(nic.done_new) + nic.live()
@@ -1494,6 +1530,8 @@ def project_gil(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: i
         clones.append(c)
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    if _PROJ_CHECK:
+        nic.unshared()
 
 
 def settle_shared(jobs, now: float, queue: DeviceQueue, ended=()) -> None:
