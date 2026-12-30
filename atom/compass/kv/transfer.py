@@ -1019,9 +1019,9 @@ def spans_average(done: Wire, live, a: float, b: float) -> float:
 
 
 def spans_average_local(done: Wire, live, a: float, b: float) -> float:
-    """`spans_average`'s sum read from the spans of `done` that start or end inside ``[a, b)`` (`PUT_NIC`, a
-    put a save step): those open at `a` cover all of it, each starting inside covers ``b - start``, each
-    ending inside gives back ``b - end``; no pass over the spans before `a`."""
+    """`spans_average`'s sum read from the spans of `done` that start or end inside ``[a, b)`` (`GET_NIC`'s
+    gets, `PUT_NIC`'s puts): those open at `a` cover all of it, each starting inside covers ``b - start``,
+    each ending inside gives back ``b - end``; no pass over the spans before `a`."""
     if b <= a:
         return 0.0
     s0, s1 = bisect.bisect_left(done._s, a), bisect.bisect_left(done._s, b)
