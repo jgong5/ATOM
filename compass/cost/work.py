@@ -341,8 +341,7 @@ class Module:
     index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
     decode), `copy` (as `launch`, of a slice of each token's row: one token's is
     contiguous, a view), `replay_launch` (as `launch`, on an unsplit
-    prefill, or on any step that replays a token graph where no other pads run it),
-    `pick_rows` (as `hc_mix`, only
+    prefill), `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -412,6 +411,8 @@ class Module:
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
     counting requests so, and no decode that samples (`BatchView.samples`).
     `eager` is one a compiled step fuses into another module's kernel.
+    `residual` is the bf16 values an element a `norm` moves beside its input and output:
+    the residual and the shared expert's output it reads and adds, and the sum it writes.
     `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
     blocks the mix reads a token, each a row of the norm's width, the ranks that share
     the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
@@ -479,6 +480,7 @@ class Module:
     quantized: tuple[float, ...] = ()
     saves: float = 0
     eager: bool = False
+    residual: int = 0
     mixed: tuple[int, ...] = ()
     out: str = ACT
 
@@ -584,11 +586,8 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
-    if m.kind == "replay_launch":
-        # A token graph's own, or a step's on which ATOM replays its decoder.
-        graph = m.runs[1] and not m.runs[2]
-        if split or (not view.graph_tokens if graph else view.decode):
-            return None
+    if m.kind == "replay_launch" and (view.decode or split):
+        return None  # steps ATOM replays no decoder on
     if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
     if m.kind == "copy" and (fused or tokens == 1):
@@ -668,7 +667,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = elementwise(width, fmt=m.fmt).bytes
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
-        moved += fused * sum_tokens(view.requests)
+        moved += width * m.residual * act + fused * sum_tokens(view.requests)
         if m.mixed:
             blocks, ranks, least = m.mixed
             whole = tokens < least or view.graph_rows or view.graph_tokens

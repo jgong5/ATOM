@@ -726,8 +726,8 @@ class _Facts:
         return h * 0.5
 
 
-def _stage(**declared) -> NS:
-    return NS(declaration=NS(**declared))
+def _stage(norm=None, **declared) -> NS:
+    return NS(norm=norm, declaration=NS(terminal=False, **declared))
 
 
 POST = _stage(
@@ -770,7 +770,39 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
             Work({}, 512 * HIDDEN * n) for n in each
         ]
         assert {m.layer for m in own} <= {1}
-    assert [m for m in walked if m.kind != "launch"] == bare
+    walked = [dataclasses.replace(m, residual=0) for m in walked if m.kind != "launch"]
+    assert walked == bare
+
+
+def _ends(self, h, residual):
+    h, _ = self.norm(h, residual)
+    return h
+
+
+@pytest.mark.parametrize("at_exit", [False, True])
+def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(at_exit):
+    tree = _qwen3_8b(layers=2)
+    before = None
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _whole})
+        for name, plain in ("input", True), ("post_attention", not at_exit):
+            norm = getattr(layer, f"{name}_layernorm")
+            read, update = NS(is_plain_norm=True), NS(is_plain_add=plain)
+            stage = _stage(norm, read=read, update=update, previous=before)
+            setattr(layer, f"{name}_stage", stage)
+            before = stage.declaration
+    before.terminal = True
+    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _ends})
+    want = {
+        "model.layers.0.post_attention_layernorm": 2,
+        "model.layers.1.input_layernorm": 2,
+        "model.layers.1.post_attention_layernorm": 2,
+        "model.norm": 2,
+    }
+    if at_exit:  # the FFN adds its own output, so the next norm has nothing to add
+        del want["model.layers.1.input_layernorm"], want["model.norm"]
+    walked = walk.walk(tree, torch.bfloat16)
+    assert {m.name: m.residual for m in walked if m.residual} == want
 
 
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")

@@ -92,7 +92,7 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
     modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
     where it has them and not `quantized`, those run `again` twice, what runs `apart`
-    before a kernel in place of a module's own launch, and the final norm unreduced."""
+    in place of a module's own launch, the final norm among them."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
     layers, moved = collections.defaultdict(list), collections.Counter()
     plain = {"name": "", "layer": -1, **NATIVE}
@@ -103,7 +103,6 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
             moved.update(m.apart)
             moved[own] -= bool(m.apart or final)
             if final:
-                moved[dataclasses.replace(own, ranks=1, fused=False)] += 1
                 continue
             if m.again:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
@@ -181,6 +180,7 @@ def test_a_served_verify_reduces_once_before_its_first_kernel(
     selecting layer's own input norm, the first Mono layer's too."""
     step, rows = _step(*[(drafts + 1, 1024, True)] * requests), requests * (drafts + 1)
     for walked, selecting in zip(_glm52(drafts, selects)[:2], (2, 0)):
+        assert not any(p.residual for m in walked for p in m.apart)
         backend = StepRooflineBackend(_machine(), walked)
         alone, held = collections.Counter(), _held(backend, step, rows)
         for m, count in held:

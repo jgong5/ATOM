@@ -540,7 +540,8 @@ class StepRooflineBackend(CostBackend):
             for placed, m in held:
                 at = _kernel(placed, step, peer)
                 if at == m.kind:
-                    alone[dataclasses.replace(m, ranks=1, fused=False)] += 1
+                    lone = dataclasses.replace(m, ranks=1, fused=False)
+                    alone.update(placed.apart or (lone,))
                     continue
                 if at and placed.apart:
                     own = (a for a in placed.apart if not a.mono or _kernel(a, step))

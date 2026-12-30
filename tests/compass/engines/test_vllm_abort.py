@@ -171,4 +171,4 @@ def test_an_abort_ends_a_running_completion_and_frees_its_memory(tmp_path):
     flags += ["--num-gpu-blocks-override", "129", "--max-model-len", "2048"]
     end, prefill = abort_a_running_one("vllm", tmp_path, "request_id", abort, flags)
     assert end == ("abort", pytest.approx(0.3001220703125, abs=1e-6))
-    assert prefill == pytest.approx(0.3068084104693221, abs=1e-6)
+    assert prefill == pytest.approx(0.3075103807437037, abs=1e-6)

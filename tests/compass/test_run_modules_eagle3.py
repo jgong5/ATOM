@@ -177,8 +177,8 @@ def eagle3_pass(rows, sampled: int, tokens: int = 0, first: bool = True) -> floa
     if sampled:
         works.append(elementwise(sampled * h))  # norm, in compute_draft_ids
         works.append(gemm(sampled, vocab, h) + allgather(tp, sampled * 8 * tp))
-    # post_attention_layernorm with o_proj's all-reduce in its kernel.
-    fused = price(elementwise(t * h) + allreduce(tp, t * h * 2), MACHINE)
+    # post_attention_layernorm with o_proj's all-reduce and the residual's sum in its kernel.
+    fused = price(elementwise(2 * t * h) + allreduce(tp, t * h * 2), MACHINE)
     return sum(serial(w, MACHINE) for w in works) + fused
 
 
