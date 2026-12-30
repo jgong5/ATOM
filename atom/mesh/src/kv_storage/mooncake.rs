@@ -202,9 +202,7 @@ mod tests {
         tainted.insert(TAINT_KEY.into(), Memory);
         let mut mute = pool(&[(4, Memory)]);
         mute.insert(TAINT_KEY.into(), Unknown);
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let dead = format!("http://{}", closed.local_addr().unwrap());
-        drop(closed);
+        let (dead, _held) = crate::routers::test_mocks::closed_worker_url();
         let admins = [
             admin(
                 pool(&[(0, Memory), (1, SsdOnly), (65, Memory), (66, Unknown)]),

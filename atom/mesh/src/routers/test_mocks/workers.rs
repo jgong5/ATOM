@@ -42,6 +42,14 @@ pub(crate) fn mock_http_only_worker(url: &str) -> Arc<dyn Worker> {
     build_worker(cfg)
 }
 
+/// A URL that refuses connections while the returned socket lives. Bound and never
+/// listening, the socket keeps every other server in the process off the port.
+pub(crate) fn closed_worker_url() -> (String, tokio::net::TcpSocket) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    (format!("http://{}", socket.local_addr().unwrap()), socket)
+}
+
 fn build_worker(cfg: MockWorkerConfig) -> Arc<dyn Worker> {
     let mut builder = BasicWorkerBuilder::new(cfg.url)
         .worker_type(cfg.worker_type)

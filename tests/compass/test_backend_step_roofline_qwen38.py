@@ -29,7 +29,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from test_backend_step_roofline_v4 import BOUND, _module, view
+from test_backend_step_roofline_v4 import BOUND, _module, machine, view
 from test_run_modules_mtp import BUILD, HERE, MI355X, TREE, later, serial, verify
 
 from compass.cost.resolver import CostRefused
@@ -276,6 +276,85 @@ def test_a_decode_and_a_prefill_price_qsa_and_the_streams_by_hand(built, step):
     )
     assert terms["roofline.hc_mix"] == pytest.approx(
         _streams_by_hand(tokens, True), rel=1e-12
+    )
+
+
+def test_an_image_inside_a_row_is_stored_twice_for_the_fp32_state_pool(built):
+    """Each image copies three GDN layers' fp32 state and bf16 window to its
+    slot, and the PLE layer's 9 bf16 rows and 2 token ids. Inside a row, each
+    recurrence stores that state once more first."""
+    gdn = [m for m in built["modules"] if m.kind in ("linear_attention", "image_copy")]
+    spec, state = machine(1e18), 48 * 128 * 128 * 4  # bound by bytes
+
+    def priced(*saves):
+        step = BatchView((RequestShape(8192, 8192, False),), checkpoint_offsets=saves)
+        return _cost(gdn, step, spec)
+
+    image = state + 3 * (2 * 16 * 128 + 48 * 128) * 2
+    ple, plain = 9 * 4 * 2560 * 2 + 2 * 8, priced()
+    for saves, inside in ((8192,), 0), ((4096,), 1), ((4096, 2048), 2):
+        copied = [Work({}, 2 * len(saves) * n) for n in (image, ple)]
+        gdn_copies, ple_copies = (_module(w, spec) for w in copied)
+        found = {**plain, "roofline.image_copy": 3 * gdn_copies + ple_copies}
+        again = Work({}, inside * state)
+        found["roofline.linear_attention"] += 3 * _module(again, spec)
+        assert priced(*((0, n) for n in saves)) == pytest.approx(found)
+
+
+@pytest.mark.parametrize("replays", [1, 0])
+@pytest.mark.parametrize("dtype", ["float32", "bfloat16", None])
+def test_a_row_moves_its_state_at_its_pool_s_format(built, monkeypatch, dtype, replays):
+    """The format is the config's `mamba_ssm_dtype`, fp32 without one. A decode
+    writes its state, or under ReplaySSM a record of k, u and an fp32 g a token
+    and head."""
+    from compass.engines.atom.run import modules
+
+    monkeypatch.setenv("ATOM_ENABLE_REPLAYSSM", str(replays))
+    heads = {"num_v_heads": 48, "num_k_heads": 16, "head_k_dim": 128, "head_v_dim": 128}
+    heads |= {"impl": SimpleNamespace(tp_size=1), "A_log": torch.ones(1).bfloat16()}
+    layer = _stub(
+        "Qwen4ExpLinearAttention",
+        "atom.models.qwen4_exp",
+        config=SimpleNamespace(**({"mamba_ssm_dtype": dtype} if dtype else {})),
+        conv_kernel_size=4,
+        attn=_stub("LinearAttention", "atom.model_ops.base_attention", **heads),
+    )
+    gdn = modules.walk(layer)[0]
+    if dtype == "float32" and replays:  # as the served checkpoint's own walk
+        served = [m for m in built["modules"] if m.kind == "linear_attention"]
+        assert {(m.dims, m.fmt) for m in served} == {(gdn.dims, gdn.fmt)}
+    state, record = 48 * 128 * 128 * (2 if dtype == "bfloat16" else 4), 48 * 516
+    token = (2 * 16 * 128 + 2 * 48 * 128 + 2 * 48) * 2
+    q = 4 if replays else 1  # a verify of three drafts, or a plain decode
+    decode = 64 * (q * token + state + (q * record if replays else state))
+    for rows, moved in (
+        (((q, 9000, True),) * 64, decode),
+        (((8192, 108192, False),), 8192 * token + 2 * state),
+    ):
+        found = _cost([gdn], view(*rows), machine(1e18))["roofline.linear_attention"]
+        assert found == pytest.approx(_module(Work({}, moved), machine(1e18)))
+
+
+@pytest.mark.parametrize("held, stored", [(8, 0), (12, 1)])
+def test_a_replaying_row_reads_its_records_and_stores_a_filled_buffer(
+    built, held, stored
+):
+    """A verify of three drafts: 36,928 bytes a token, the state read, a record
+    a token written; then the records it holds, and its state once they fill
+    the buffer. A view that states neither keeps its price."""
+    gdn = [m for m in built["modules"] if m.kind == "linear_attention"]
+    spec, state, record = machine(1e18), 48 * 128 * 128 * 4, 48 * 516
+    moved = 4 * (2 * 16 * 128 + 2 * 48 * 128 + 2 * 48) * 2 + state + 4 * record
+
+    def priced(step, **totals):
+        step = dataclasses.replace(step, **totals)
+        return _cost(gdn, step, spec)["roofline.linear_attention"]
+
+    row = view((4, 9000, True))
+    assert priced(row) == pytest.approx(len(gdn) * _module(Work({}, moved), spec))
+    moved += held * record + stored * state
+    assert priced(row, replayssm=(held, stored)) == (
+        pytest.approx(len(gdn) * _module(Work({}, moved), spec))
     )
 
 

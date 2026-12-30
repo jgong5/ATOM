@@ -9,6 +9,7 @@ The build owns its process because the driverless declarations are
 process-global.
 """
 
+import collections
 import functools
 import json
 import pathlib
@@ -16,6 +17,7 @@ import pathlib
 import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v4 import _module
+from test_backend_step_roofline_v4 import machine as bound_by_memory
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, allreduce, gemm
@@ -71,15 +73,37 @@ def test_every_module_is_classified_and_the_kda_layer_is_priced_as_atom_runs_it(
     assert layer == {
         ("", "kda", (12, 128, 0), "fp32", 1),
         (".conv", "conv", (3 * 1536,), "bf16", 1),
+        # A prefill's gather for the tokens run again, and an image: state and window.
+        (".gather", "kda_gather", (12, 128), "fp32", 1),
+        (".images", "image_copy", (12 * 128 * 128 * 4 + 3 * 4608 * 2,), "bf16", 1),
         (".in_proj", "gemm", (4 * 1536 + 12 + 128, 7168), "bf16", 1),
         (".f_b_proj", "gemm", (1536, 128), "bf16", 1),
         (".o_norm", "gated_norm", (1536,), "bf16", 1),
         (".o_proj", "gemm", (7168, 1536), "bf16", 8),
     }
-    # SiTU before the dense MLP's padded 4224 and the shared experts' 768.
-    assert sorted(m.dims for m in walked if m.kind == "act") == [(768,), (4224,)]
+    # SiTU before the dense MLP's padded 4224 and the shared experts' 768, and the
+    # MLA layer's output gate.
+    acts = sorted(m.dims for m in walked if m.kind == "act")
+    assert acts == [(768,), (1536,), (4224,)]
     tower = ("vision_tower", "mm_projector")
     assert not [m for m in walked if m.name.startswith(tower)]
+
+
+def test_each_attention_residual_seam_is_priced_once():
+    # A layer mixes before its attention and before its MLP, and the model
+    # once at its output: a norm and a score of the mixed rows, and the norm
+    # of the mix. The layer and its `AttnRes` both hold each of them.
+    width = CONFIG["text_config"]["hidden_size"]
+    seam = {("norm", (width,)): 2, ("gemm", (1, width)): 1}
+    counted = collections.Counter(
+        (m.layer, m.kind, m.dims) for m in _k3() if (m.kind, m.dims) in seam
+    )
+
+    assert counted == {
+        (layer, *part): seams * n
+        for layer, seams in ((0, 2), (1, 2), (-1, 1))
+        for part, n in seam.items()
+    }
 
 
 def test_a_decode_step_prices_the_kda_recurrence_by_hand():
@@ -99,6 +123,26 @@ def test_a_decode_step_prices_the_kda_recurrence_by_hand():
     assert moved == 101_654_064
     assert by_name["roofline.kda"] == pytest.approx(_module(recurrence, machine))
     assert {"roofline.conv", "roofline.gated_norm", "roofline.act"} <= set(by_name)
+
+
+def test_a_replaying_decode_moves_the_records_it_holds_and_the_states_it_stores(
+    monkeypatch,
+):
+    monkeypatch.setenv("ATOM_ENABLE_REPLAYSSM", "1")
+    (kda,) = [m for m in _k3.__wrapped__() if m.kind == "kda"]
+    spec, rows = bound_by_memory(1e18), (RequestShape(4, 4096, True),) * 64
+    # The tokens' q, k, gate, v, beta and o, the gate's weights and each row's
+    # state read; each token's record, k and u in bf16 and g in fp32, written.
+    state, record = 12 * 128 * 128 * 4, 12 * 128 * (2 * 2 + 4)
+    moved = 256 * 12 * (5 * 128 + 1) * 2 + 12 * 129 * 4 + 64 * state + 256 * record
+    for totals, more in (
+        (None, 0),
+        ((64 * 8, 0), 512 * record),
+        ((64 * 12, 64), 768 * record + 64 * state),
+    ):
+        step = BatchView(rows, graph_rows=64, replayssm=totals)
+        (term,) = StepRooflineBackend(spec, [kda]).price(step).terms
+        assert term.seconds == pytest.approx(_module(Work({}, moved + more), spec))
 
 
 #: The linears whose partial sums the layers reduce, by layer and name.

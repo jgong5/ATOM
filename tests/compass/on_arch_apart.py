@@ -15,6 +15,17 @@ import sys
 
 #: Set in the process a test runs again in.
 DECLARED = "COMPASS_ARCH_DECLARED"
+#: That process's exit code once every test it collected passed, none with a skip.
+PASSED = 100
+
+
+def pytest_sessionfinish(session):
+    """That process's plugin: `PASSED`, as 0 also ends a skip or a process cut short."""
+    ends = session.config.pluginmanager.get_plugin("terminalreporter").stats
+    ran = sum(len(ends.get(end, ())) for end in ("passed", "xfailed", "xpassed"))
+    skipped = any("skipped" in end for end in ends)
+    if session.exitstatus == 0 and ran == session.testscollected and not skipped:
+        session.exitstatus = PASSED
 
 
 @functools.cache
@@ -35,6 +46,7 @@ def handed_on(test, arch: str) -> bool:
             "-m",
             "pytest",
         ]
+        + ["-p", "tests.compass.on_arch_apart"]
         + ["-q", "-rfEs", "-p", "no:cacheprovider", target],
         env={**os.environ, DECLARED: "1"},
         capture_output=True,
@@ -42,6 +54,6 @@ def handed_on(test, arch: str) -> bool:
         timeout=900,
         check=False,
     )
-    said = f"exit {done.returncode}\n{done.stdout[-4000:]}{done.stderr[-4000:]}"
-    assert done.returncode == 0 and "skipped" not in done.stdout, said
+    said = f"exit {done.returncode}\n{done.stdout}{done.stderr}"
+    assert done.returncode == PASSED, said
     return True

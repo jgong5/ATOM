@@ -307,7 +307,7 @@ def test_decode_posts_to_every_stage_and_waits_for_each_one_s_notice(served):
     assert list(d._peers.values()) == ["engine-P-pp0"], "a release goes to the head"
     seq = SimpleNamespace(id="y", prompt_token_ids=[1, 2, 3])
     seq.kv_transfer_params = params = {"transfer_id": "t", "remote_pp_size": 3, "dp_rank": 0}
-    d._listening["t"] = [seq, 3, -INF]
+    d._listening[d._listens(params)] = [seq, 3, -INF]
     d._queued.append(("y", params, 3))
     d._post(1.0)
     assert sorted(e[0] for e in rt.send_log) == [f"engine-D->engine-P-pp{k}:kv_write_req" for k in range(3)]

@@ -16,7 +16,8 @@ walks them, and at op level by `OpGraphBackend`, over the `op_graph`s `compass
 trace ops` published in S for the spec's arch; both price the rows a replayed
 graph pads to, and the op level a target and drafter at the widths and rows a
 line states they ran at (`target_bs`, `draft_bs`, `draft_moe_rows`,
-`draft_rows`).
+`draft_rows`), and the step level the records a ReplaySSM decode read back and
+the states it stored (`replayssm`).
 Each price is compared with the step's device busy time,
 `d_busy_ns`, or on an MTP record the target's, `d_target_ns`, plus on a step
 that samples a block drafter's draft-KV pass, `d_draft_kv_ns`, which runs
@@ -35,12 +36,13 @@ ATOM's, an empty dummy counting none, or where it states none the group's
 scheduled tokens, a dummy rank's one; a stated count below those tokens
 leaves the dummies' rows out, so its dummies are empty (`empty_dummies`), as
 a simulated run's view states. Its `group_prefills`, `group_tail`,
-`group_dummies`, `group_max_tokens` and, under a DSpark drafter,
+`group_decodes`, `group_dummies`, `group_max_tokens` and, under a DSpark drafter,
 `draft_group_bs` are read off its ranks' lines there,
 and its `prefill_duty` off its rank's lines before it
 (`step_labels.prefill_duties`), None where one lacks its entry or exit stamp.
 A step on one rank states none of them; every step states its line's
-`group_needs_eager`. Under `--enable-tbo` a
+`group_needs_eager`, and a step some rank prefills the token-graph bucket ATOM
+replays it at, of those the record states (`graph_tokens`). Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
 prefill rule agrees over its ranks' lines (`features.tbo_split`).
 
@@ -101,13 +103,16 @@ from compass.cost.records import (
     group_draft_widths,
     group_dummies,
     group_peaks,
+    stated_buckets,
     stated_engine,
 )
-from compass.cost.shape import sum_tokens
+from compass.cost.shape import sum_tokens, token_graph_bucket
 from compass.cost.work import COMM, KERNEL
 from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_labels import (
+    empty_dummies,
+    group_decodes,
     group_prefills,
     group_tails,
     group_tokens,
@@ -142,8 +147,10 @@ def steps(record, tbo=False, mtp=False):
     ranks = [{s["step"]: s for s in lines} for lines in read]
     mtp = mtp or any("d_target_ns" in s for r in ranks for s in r.values())
     prefills, tails = group_prefills(read), group_tails(read)
+    decodes = group_decodes(read)
     dummies, peaks = group_dummies(read), group_peaks(read)
     widths = group_draft_widths(read, stated_engine(paths[0])) if paths else {}
+    buckets = stated_buckets(paths[0], "atom") or () if paths else ()
     duties = [
         {s["step"]: d for s, d in zip(lines, prefill_duties(lines, prefills))}
         for lines in read
@@ -168,9 +175,12 @@ def steps(record, tbo=False, mtp=False):
                 yield name, Refusal(SOURCE, UNSPLIT), None
                 continue
             tokens = group if s.get("moe_tokens") is None else s["moe_tokens"]
+            eager = step not in prefills or s.get("group_needs_eager", False)
+            bucket = token_graph_bucket(buckets, peaks[step], split is not None, eager)
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
                 graph_rows=s["rung"],
+                graph_tokens=bucket or None,
                 moe_routed_rows=s.get("moe_rows"),
                 draft_moe_routed_rows=s.get("draft_moe_rows"),
                 draft_group_bs=widths.get(step) if dp else None,
@@ -180,13 +190,16 @@ def steps(record, tbo=False, mtp=False):
                 produces_output=s["produces_output"],
                 micro_batch_tokens=split,
                 moe_tokens=tokens if dp else None,
-                empty_dummies=dp and tokens < group,
+                empty_dummies=dp and empty_dummies(s, lines),
                 group_dummies=dummies[step] if dp else 0,
                 group_max_tokens=peaks[step] if dp else None,
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=dp and step in tails,
                 group_prefills=dp and step in prefills,
+                group_decodes=dp and step in decodes,
                 prefill_duty=duties[rank][step] if dp else None,
+                replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,
+                recurrent_state=tuple(s["kda"]) if "kda" in s else None,
             )
             measured = s.get("d_target_ns", s["d_busy_ns"])
             if "d_target_ns" in s and s["produces_output"]:

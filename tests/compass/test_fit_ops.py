@@ -449,6 +449,102 @@ def test_a_prefill_kind_whose_kernel_moves_with_its_rows_at_one_t_prices_each_b(
         assert got.provenance.method is Method.MEASURED
 
 
+def _mhc(tokens, rows=None, n=None):
+    """DeepSeek-V4.1's mHC mix at a prefill of `tokens` tokens: its input a
+    `[1, rows, 4]` tensor, `rows` the tokens unless a fixed pass's, so its
+    stride leads with 4 rows; with `n`, a count beside it."""
+    x = t([1, rows or tokens, 4], "torch.float32")
+    return leaf("mix", x=x) if n is None else leaf("mix", x=x, n=n)
+
+
+def _mhc_point(tokens, ns, rows=None, n=None):
+    point = {"shape": f"prefill T={tokens} B=1", "context": 0, "cold_ns": ns}
+    sig = bench.signature(_mhc(tokens, rows, n))
+    return point | {"op": "mix", "leaf": sig, "kernels": ["mix"]}
+
+
+def test_a_prefill_size_a_fixed_multiple_of_t_is_one_family_over_t():
+    # the stride is 4 T, no count; a fixed 100-row pass of the same leaf
+    # shares its skeleton, its stride 400 at every T
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=100) for tk in (256, 512, 1024)]
+    params = ops.fit(points)
+    at = ("prefill", 768, 1, None, 0, 0)
+
+    got = ops.PriceList(params).price((_mhc(768), at, 0))
+    fixed = ops.PriceList(params).price((_mhc(768, rows=100), at, 0))
+
+    assert got.seconds == pytest.approx(3e5 * 1e-9)
+    assert got.provenance.method is Method.ESTIMATED
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
+def test_a_fixed_pass_equal_to_t_at_one_point_leaves_the_multiples_of_t():
+    # the fixed 100-row pass's stride, 400, is T itself at T = 400: that point
+    # reads it as T, and the 4 T strides stay one family over T
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=100) for tk in (256, 400, 512, 1024)]
+    params = ops.fit(points)
+    at = ("prefill", 768, 1, None, 0, 0)
+
+    got = ops.PriceList(params).price((_mhc(768), at, 0))
+    fixed = ops.PriceList(params).price((_mhc(768, rows=100), at, 0))
+
+    assert got.seconds == pytest.approx(3e5 * 1e-9)
+    assert got.provenance.method is Method.ESTIMATED
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
+def test_a_fixed_pass_another_multiple_of_t_at_the_asked_t_keeps_its_family():
+    # the fixed 200-row pass's stride, 800, is 2 T at T = 400, a multiple no
+    # point of the mix holds: it keeps its integer, and its family prices it
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=200) for tk in (256, 512, 1024)]
+    params = ops.fit(points)
+    at = ("prefill", 400, 1, None, 0, 0)
+
+    fixed = ops.PriceList(params).price((_mhc(400, rows=200), at, 0))
+
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
+def test_a_list_holding_5384_s_positions_alone_reads_no_multiple_of_t():
+    # #5384's fit wrote `times` as positions alone, as #5075's graded SD9 list
+    # holds it: such a list loads and reads no multiple of T, so the mix at an
+    # unmeasured T refuses as the lists before it did, and the fixed pass prices
+    points = [_mhc_point(tk, ns) for tk, ns in ((256, 1e5), (512, 2e5), (1024, 4e5))]
+    points += [_mhc_point(tk, 5e4, rows=100) for tk in (256, 512, 1024)]
+    params = ops.fit(points)
+    held = params.pop("multiples", None) or params["times"]
+    params["times"] = {skel: [i for i, _ in each] for skel, each in held.items()}
+    at = ("prefill", 768, 1, None, 0, 0)
+
+    got = ops.PriceList(params).price((_mhc(768), at, 0))
+    fixed = ops.PriceList(params).price((_mhc(768, rows=100), at, 0))
+
+    assert isinstance(got, Refusal)
+    assert fixed.seconds == pytest.approx(5e4 * 1e-9)
+
+
+def test_a_count_a_multiple_of_t_at_few_points_still_names_its_family():
+    # a count beside the mix that is 2 T at one point in five, as G is where
+    # both DP ranks run T tokens: the bar keeps it a count
+    counts = ((256, 512), (300, 911), (400, 1003), (500, 1201), (600, 1333))
+    points = [_mhc_point(tk, 1e5, n=g) for tk, g in counts]
+
+    params = ops.fit(points)
+    held = ops.PriceList(params).price(
+        (_mhc(300, n=911), ("prefill", 300, 1, None, 0, 0), 0)
+    )
+    other = ops.PriceList(params).price(
+        (_mhc(450, n=900), ("prefill", 450, 1, None, 0, 0), 0)
+    )
+
+    assert held.seconds == pytest.approx(1e5 * 1e-9)
+    assert isinstance(other, Refusal)
+    assert "no point of its signature" in other.reason
+
+
 def _split(tokens, b, context=0):
     """`_compressed` at a microsecond per token of a row, split-K at two rows."""
     kernel = "plain_KS2" if b == 2 else "plain"

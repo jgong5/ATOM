@@ -2,7 +2,8 @@
 """The traffic LP's aiperf start-order model (``COMPASS_HARNESS_AIPERF_START``):
 aiperf's issue order from the scheduler's timers, its sticky router's
 choice of worker, each worker's serial service before its sends start, the
-stamps that follow, and nothing of it with the variable unset. Skips by name as
+connections it opens for them, the stamps that follow, and nothing of it with
+the variable unset. Skips by name as
 ``test_harness_traffic_lp.py`` does."""
 
 import asyncio
@@ -10,10 +11,11 @@ import dataclasses
 import json
 import math
 import random
+import sys
 import uuid
 from importlib import metadata
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -40,10 +42,12 @@ from aiperf.plugin import plugins  # noqa: F401  plugin discovery, as in aiperf
 # isort: split
 import zmq
 import zmq.asyncio
+from aiohttp import web
 from aiperf.common.enums import ConversationBranchMode, CreditPhase
 from aiperf.common.mixins import CommunicationMixin, HooksMixin
 from aiperf.credit.sticky_router import StickyCreditRouter
 from aiperf.credit.structs import Credit
+from aiperf.transports.aiohttp_client import AioHttpClient
 from compass_harness.aiperf_start import (
     ENV,
     ORIGIN,
@@ -607,17 +611,24 @@ def test_the_model_comes_from_its_variable_and_is_off_without_it(tmp_path, monke
     assert StartModel.from_env() is None
 
 
-def test_a_bare_name_loads_a_parameter_set_shipped_with_the_package(monkeypatch):
-    """dsv41_cal1: fitted on DSv4.1's CAL records alone (hi c307, c256,
-    caladdps c307, b48, pb64); a session miss costs ~1.5 ms a MB of its
+@pytest.mark.parametrize(
+    "name, switches", [("dsv41_cal1", (False, False)), ("m31_cal10_conn", (True, True))]
+)
+def test_a_bare_name_loads_a_parameter_set_shipped_with_the_package(
+    monkeypatch, name, switches
+):
+    """Fitted on CAL records alone, dsv41_cal1 on DSv4.1's (hi c307, c256,
+    caladdps c307, b48, pb64), m31_cal10_conn on ten of MiniMax-M3.1's, with
+    miss_yield and connect_waits on; a session miss costs ~1.5 ms a MB of its
     conversation, whatever its kind."""
     from compass_harness.aiperf_start import PARAMS_DIR, params_path
 
-    assert params_path("dsv41_cal1") == PARAMS_DIR / "dsv41_cal1.json"
+    assert params_path(name) == PARAMS_DIR / f"{name}.json"
     assert str(params_path("/x/y.json")) == "/x/y.json"
-    monkeypatch.setenv(ENV, "dsv41_cal1")
+    monkeypatch.setenv(ENV, name)
     p = StartModel.from_env().params
-    shipped = json.loads((PARAMS_DIR / "dsv41_cal1.json").read_text())
+    assert (p.miss_yield, p.connect_waits) == switches
+    shipped = json.loads((PARAMS_DIR / f"{name}.json").read_text())
     assert shipped["cal_only"] and all("cellc" not in f for f in shipped["fitted_on"])
     assert all(0.001 < p.cost[k, True][2] < 0.002 for k in ("root", "fa", "other"))
     assert 0 < p.gap_s < 1e-4 and 0 < p.post_s_per_mb < 0.01
@@ -912,3 +923,158 @@ def test_a_cancel_stamps_a_miss_still_decoding_first(tmp_path):
 
     opened, arrivals = asyncio.run(main())
     assert _key(0) in opened and arrivals[_key(0)] == pytest.approx(10.5 + 0.002 + LOOK)
+
+
+# ---- a request that opens a connection leaves at its worker's run's end (connect_waits) ----
+
+
+def test_connect_waits_is_off_unless_the_parameters_name_it(tmp_path):
+    assert _params(tmp_path).connect_waits is False
+    assert _params(tmp_path, connect_waits=True).connect_waits is True
+    for other in (1, "true", None):
+        with pytest.raises(ValueError, match="connect_waits .* is no bool"):
+            _params(tmp_path, connect_waits=other)
+
+
+def _waiting(tmp_path, **sizes) -> StartModel:
+    """A model under the rule, whose workers hold sessions a to e, so that each
+    of their credits takes 1 ms; a miss decodes a conversation of `sizes`."""
+    p = _yield_params(tmp_path, gap_s=0.0, post_s_per_mb=0.0, connect_waits=True)
+    model = StartModel(p, Sizes(sizes))
+    model.sessions = {w: set("abcde") for w in range(2)}
+    return model
+
+
+def _starts(tmp_path, model, *instants) -> list[dict]:
+    """On one traffic LP, each of `instants`, ``(t, sends, back)``: its hold at
+    `t`, or a cancel's where `t` is None, stamps the requests `sends`,
+    ``(number, Sent)``, of empty bodies, then those numbered `back` return.
+    Each instant's starts by request."""
+
+    async def main():
+        prefix = str(tmp_path / f"lp-{uuid.uuid4().hex[:8]}")
+        traffic, out = TrafficLP(Runtime(), prefix, start_model=model), []
+        returned = traffic.hold(AsyncMock())
+        try:
+            for t, sends, back in instants:
+                traffic.rt.now = t or traffic.rt.now
+                for num, sent in sends:
+                    traffic.send(_key(num), (num,), sent=sent)
+                    traffic._take((_key(num), 0))  # its worker's report
+                before = set(traffic._arrivals)
+                traffic._stamp_placed(force=t is None)
+                stamped = traffic._arrivals.keys() - before
+                out.append({k[2]: traffic._arrivals[k] - LOOK for k in stamped})
+                for num in back:
+                    credit = SimpleNamespace(
+                        phase=CreditPhase.PROFILING, phase_index=0, id=num
+                    )
+                    await returned("w", SimpleNamespace(credit=credit, error="refused"))
+        finally:
+            traffic.done.cancel()
+        return out
+
+    return asyncio.run(main())
+
+
+def _client_runs(*lengths) -> list[list[int]]:
+    """aiperf's own client on one event loop, as a worker has it: each run's
+    requests all wait on the loop before the first starts, and are answered
+    before the next run. How many of its run had started as each one's body left."""
+
+    async def answer(request):
+        await request.read()
+        return web.json_response({})
+
+    async def main():
+        app, client = web.Application(), AioHttpClient(timeout=30.0)
+        app.router.add_post("/", answer)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.TCPSite(runner, "127.0.0.1", 0).start()
+        url, runs = f"http://127.0.0.1:{runner.addresses[0][1]}/", []
+        try:
+            for n in lengths:
+                sends = (client.post_request(url, b"{}", {}) for _ in range(n))
+                records = await asyncio.gather(*sends)
+                starts = [r.start_perf_ns for r in records]
+                left = [r.trace_data.request_send_end_perf_ns for r in records]
+                runs.append([sum(s <= at for s in starts) for at in left])
+        finally:
+            await client.close()
+            await runner.cleanup()
+        return runs
+
+    return asyncio.run(main())
+
+
+def test_a_request_leaves_when_aiperf_s_own_client_sends_it(tmp_path):
+    """Runs of 2, 4 and 4 requests at one worker, each answered before the next:
+    how many of its run had started as each one left. The first two open a
+    connection each and leave once both have; the second run's first two find
+    those idle and leave at their own starts, its others at its end; the third
+    run finds four idle."""
+    runs = [("ab", 10.0), ("abcd", 20.0), ("abcd", 30.0)]
+    instants, num = [], 0
+    for sessions, t in runs:
+        sends = [(num + k, _sent(s, workers=1)) for k, s in enumerate(sessions)]
+        num += len(sends)
+        instants.append((t, sends, [n for n, _ in sends]))
+    placed = _starts(tmp_path, _waiting(tmp_path), *instants)
+    started = [
+        [round((starts[n] - t) / 0.001) for n in sorted(starts)]
+        for starts, (_, t) in zip(placed, runs)
+    ]
+    assert started == [[2, 2], [1, 2, 4, 4], [1, 2, 3, 4]]
+    if sys.version_info < (3, 12):
+        pytest.skip("aiohttp writes a body at once only from Python 3.12 on")
+    assert started == _client_runs(2, 4, 4)
+
+
+def test_a_connection_is_idle_once_its_request_returned_and_on_its_own_worker(tmp_path):
+    """Requests 0 and 2 open worker 0's two connections and 1 opens worker 1's,
+    each leaving as its own worker's run ends; 0 and 1 return. Then on worker 0
+    request 3 takes the connection 0 gave back, while 2 keeps the other: 4 and 6
+    open one each and leave at the run's end. On worker 1, 5 takes 1's, its only
+    one so far: 7 and 8 open one each."""
+    first = [(n, _sent(s)) for n, s in enumerate("abc")]
+    then = [(n, _sent(s)) for n, s in enumerate("acbcbb", 3)]
+    instants = (10.0, first, (0, 1)), (20.0, then, ())
+    starts = _starts(tmp_path, _waiting(tmp_path), *instants)
+    assert starts[0] == pytest.approx({0: 10.002, 1: 10.001, 2: 10.002})
+    assert starts[1] == pytest.approx(
+        {3: 20.001, 4: 20.003, 5: 20.001, 6: 20.003, 7: 20.003, 8: 20.003}
+    )
+
+
+def test_what_opens_a_connection_waits_for_its_worker_s_decode(tmp_path):
+    """One worker at 10 s: two misses decode conversations of 5 MB until 10.05
+    and 10.1 s, then a hit takes 1 ms and each miss's rest 2 ms. All open a
+    connection, so none is stamped before the clock has reached the second end,
+    and they leave together at the last start."""
+    sends = [(n, None, _sent(s, workers=1)) for n, s in enumerate(("s0", "s1", "a"))]
+    model, empty = _waiting(tmp_path, s0=5_000_000, s1=5_000_000), {0: 0, 1: 0, 2: 0}
+    published, _ = asyncio.run(_stamps(tmp_path, model, sends, empty))
+    assert [k for k, *_ in published] == [_key(2), _key(0), _key(1)]
+    assert [a for _, a, *_ in published] == pytest.approx([10.105 + LOOK] * 3)
+
+
+def test_a_decode_holds_only_its_own_worker_s_requests(tmp_path):
+    """At 10 s a miss on worker 0 decodes until 10.5 s, and a hit on worker 1
+    opens a connection: it is stamped at once."""
+    model = _waiting(tmp_path, s0=50_000_000)
+    sends = [(0, _sent("s0")), (1, _sent("a"))]
+    now, later = _starts(tmp_path, model, (10.0, sends, ()), (10.5, (), ()))
+    assert now == pytest.approx({1: 10.001})
+    assert later == pytest.approx({0: 10.502})
+
+
+def test_a_cancel_stamps_what_waits_for_a_connection_first(tmp_path):
+    """At 10 s a miss decodes until 10.5 s and a hit waits behind it. A cancel, at
+    10 s too, finds another miss and hit just sent, whose run follows theirs."""
+    before = [(0, _sent("s0", workers=1)), (1, _sent("a", workers=1))]
+    since = [(2, _sent("s1", workers=1)), (3, _sent("b", workers=1))]
+    model = _waiting(tmp_path, s0=50_000_000, s1=50_000_000)
+    held, cancelled = _starts(tmp_path, model, (10.0, before, ()), (None, since, ()))
+    assert not held
+    assert cancelled == pytest.approx({0: 10.503, 1: 10.503, 2: 11.006, 3: 11.006})
