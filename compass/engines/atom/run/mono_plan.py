@@ -27,11 +27,14 @@ from __future__ import annotations
 import collections
 import contextlib
 import copy
+import functools
 import logging
 import os
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import numpy as np
 
 from compass.cost.work import ANY, CONTEXT, UNCLASSIFIED, UNPLACED, Module
 
@@ -515,6 +518,7 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
         context = draft
     else:
         draft = draft and _v41_draft(config, deploy, draft, kernels)
+        split = functools.partial(_v41_split, plan)
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
@@ -536,9 +540,12 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
         if hi:
             sharded = sliced and not m.draft
         part = next(part for start, part in V41_PARTS if name.startswith(start))
+        shares = ()
+        if name == "attn" and d[8:] and d[5] and not d[7]:
+            shares = split(d[3])
         own = {
             "attn.index_lists": (0,),  # K1 writes none, and K2 reads none
-            "attn": d[:8] + (split if hi and not d[7] else ()) if d[8:] else (),
+            "attn": d[:8] + (shares and (0, plan.tp, shares)) if d[8:] else (),
             "ffn.shared_experts": (share * dp,),
             "ffn.shared_experts.gate_up_proj": (2 * share, *d[1:2], dp),
             "ffn.shared_experts.w2": (*d[:1], share, dp),
@@ -598,8 +605,8 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
     for a `drafted` pass one a stage and one for its head; the launch that builds its
     first state stays apart. With the build plan of that draft, whether a rank folds
     the streams' columns it owns alone at any width, as it is then taken to at each, a
-    lower bound, the `sparse_attention` dims that share a long request's index keys
-    over the ranks, and the `Module.steps` they serve."""
+    lower bound, what splits a layer's index keys over the ranks, as `_v41_split`, and
+    the `Module.steps` they serve."""
     from atom.models.deepseek_v41.mono import hi_compose, hi_gate, hi_plan
     from atom.models.deepseek_v41.mono.hi.v41 import recipe, schedules
 
@@ -622,7 +629,29 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
     columns = "sharded" in {recipe.residual_layout(deploy.tp, rows=s) for s in widths}
     knobs = schedules.knobs(schedules.KV1, widths[0], tokens=hi_gate.MAX_CTX)
     steps = tuple((rows // hi_compose.REQ_ROWS, hi_compose.REQ_ROWS) for rows in widths)
-    return draft, columns, (0, deploy.tp, knobs["IDX_PCAP"]), steps
+
+    def split(ratio):
+        return ((knobs["IDX_PCAP"] // ratio,),) * widths[-1]
+
+    return draft, columns, split, steps
+
+
+def _v41_split(plan, ratio: int) -> tuple:
+    """By a step's rows, the counts of a request's index keys past which `plan`'s ranks
+    start to split them, or stop, at a layer of `ratio` (`dsa_indexer.plan.row_shares`);
+    none where they split none."""
+    from atom.mono.dsa_indexer import plan as index
+
+    if not index.splits(plan.tp, ratio):
+        return ()
+    keys, edges = np.arange(plan.index_bound_max // ratio + 2), []
+    for s in range(1, plan.max_rows + 1):
+        split = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, s)
+        split &= plan.post_key(
+            s
+        ).index_split  # a token-parallel step's ranks split rows
+        edges.append(tuple(np.flatnonzero(np.diff(split)).tolist()))
+    return tuple(edges) if any(edges) else ()
 
 
 def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:

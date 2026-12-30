@@ -553,8 +553,8 @@ def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
 @pytest.mark.parametrize("tp", [8, 2])
 def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     """Every weight, KV entry and row once: both Engrams' in one launch, and the head
-    no logits. Past 65,536 tokens the ranks share a request's index keys, but where the
-    pool of candidates is capped. The draft's streams are whole."""
+    no logits. Past 32,768 keys the ranks share a request's, but where the pool of
+    candidates is capped. The draft's streams are whole."""
     walked, hidden, rows = _walks("hi" if tp == 8 else "hi tp2")[0], 5120, 6
     heads, inter, step = 4096 * 8 // tp, 2304 // tp, _step((rows, 1024, True))
     entry, pool, pad = 1024, 512 * 1024, {8: 3, 2: 4}[tp]
@@ -569,9 +569,10 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     moves(walked, "mono_layer.3", step, layer + pool)
     moves(walked, "mono_layer.2", step, layer + pooled + (512 + 3) * 64)
     moves(walked, "mono_layer.24", step, layer + scorer + 1024 * 64)
-    for context, ranks in (65536, 1), (65538, tp):
-        long, keys = _step((rows, context, True)), context * 64
-        moves(walked, "mono_layer.2", long, layer + pooled + keys / 2 / ranks + 3 * 64)
+    for context, ranks in (65537, 1), (65538, tp):
+        long, keys = _step((rows, context, True)), context // 2 * 64
+        moves(walked, "mono_layer.2", long, layer + pooled + keys / ranks + 3 * 64)
+        moves(walked, "mono_layer.24", long, layer + scorer + 16384 * 64)
     vocab, ids = 129280 // tp, 6144
     moves(walked, "mono_engram", step, (2 * 25600 // tp + rows * 3 * 2) * ids)
     drafts = [m for m in walked if m.draft > 0]  # whose head has the target's name
@@ -632,3 +633,22 @@ def test_a_hi_deployment_leaves_ordinary_mono_the_widths_of_the_standalone_index
     for name, mono in ("hi tp2", True), ("tp2 fp4", False):
         own = _apart(_seconds(_walks(name)[0], _decode(40)))[0]
         assert any("roofline.mono_k" in k for k in own) == mono
+
+
+def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
+    """At the layers that compress two tokens into an entry, where a share's tree has a
+    level less or the step 16 rows. A token-parallel step's ranks split its rows."""
+    walked, every = _walks("hi off")[0], {32769, 65536, 65537, 131072, 131073}
+    held = [m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:]]
+    assert [m.layer for m in held] == [2, 8, 14]
+    d, levels = held[0].mono_dims, {32769, 65536, 131073}
+    for rows, split in (1, levels), (15, levels), (16, every), (47, every), (48, set()):
+        for keys in {32768} | every:
+            step, own = _step((rows, 2 * keys, True)), []
+            for dims in d[:8], d:
+                m = dataclasses.replace(held[0], dims=dims)
+                own.append(_work(m, step, rows, rows).bytes)
+            assert own[0] - own[1] == (keys * 64 * 7 / 8 if keys in split else 0)
+    cost = StepRooflineBackend(_machine(), walked).price(_step((6, 100000, True)))
+    # 833.437 less seven eighths of 50,000 keys of 64 bytes at each of three layers.
+    assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(832.091, abs=0.002)

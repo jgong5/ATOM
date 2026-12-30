@@ -310,8 +310,8 @@ class Module:
     (residual copies, width), `sparse_attention` (heads, head dim, window,
     compression ratio, top k, indexer heads and head dim, then optionally the
     most compressed entries the indexer scores, 0 for all, and the bytes an entry of
-    the index lists it reads, then the ranks that share a request's scoring past a
-    context, and that context), `block_sparse_attention`
+    the index lists it reads, then the ranks that share a request's scoring, and by the
+    step's rows the counts of its entries past which they start to, or stop), `block_sparse_attention`
     (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
@@ -1405,8 +1405,9 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     an indexer scores where it has one, every compressed entry, or at most its
     `cap`, at `index`. Q is read at `act`, O written in bf16. A replayed tail's window
     is the last of its request's `tokens` new rows, its compressed entries its whole
-    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. Its
-    hi monokernels share the scoring of a request past `most` tokens over `cp` ranks.
+    context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
+    share a request's scoring over `cp` ranks, or stop, past each entry count that
+    `edges` holds for the step's rows.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1414,15 +1415,17 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     traffic. Each request's KV entries, read once on each rank its queries
     reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
-    cap, size, cp, most = m.dims[7:] + (0, 0, 1, inf)[len(m.dims) - 7 :]
+    cap, size, cp, edges = m.dims[7:] + (0, 0, 1, ())[len(m.dims) - 7 :]
     near, decode = rows, any(r.decode for r in rows)
     if m.replay and not decode:
         near = [RequestShape(rows[0].query_tokens, min(tokens, window), False)]
     work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
+        at = edges and edges[sum_tokens(rows) - 1]
         for ranks in dict.fromkeys((1, cp)):
-            own = [r for r in rows if (r.context_tokens > most) == (ranks > 1)]
+            past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in rows)
+            own = [r for r, n in zip(rows, past) if n % 2 == (ranks > 1)]
             if own:
                 part = _index_scores(own, ratio, index_heads, index_dim, m.index, cap)
                 flops = {f: n / ranks for f, n in part.flops_by_format.items()}
