@@ -656,6 +656,8 @@ def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, rank
         ("embedding_multiplier", 1.0, 1),
         ("mup_enabled", True, 1),
         ("mup_enabled", False, 0),
+        ("use_mup", True, 1),
+        ("use_mup", False, 0),
         ("hidden_size", HIDDEN, 0),
     ],
 )

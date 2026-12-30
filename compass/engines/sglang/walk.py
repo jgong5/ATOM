@@ -259,10 +259,10 @@ def _quantized(
 
 def _scales(model) -> bool:
     """Whether `model` scales its embedding: the configs of Granite and MiniCPM hold the
-    factor it always multiplies by, and AFMoE's says whether it does."""
+    factor it always multiplies by, and AFMoE's and TeleFLM's say whether they do."""
     config = getattr(model, "config", None)
     held = any(hasattr(config, n) for n in ("embedding_multiplier", "scale_emb"))
-    return held or getattr(config, "mup_enabled", False)
+    return held or any(getattr(config, n, False) for n in ("mup_enabled", "use_mup"))
 
 
 def walk(

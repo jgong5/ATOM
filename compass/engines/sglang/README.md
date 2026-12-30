@@ -169,7 +169,8 @@ On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; 
 DeepSeek's two latent norms are one launch, with the bytes of both, but two on a gfx1250 and on a prefill that
 multiplies up-projected keys: any on aiter, and on Triton one with nothing cached or in dense fp8.
 A model scales its embedding, by a factor of 1 too, if its config holds an `embedding_multiplier` (Granite) or
-a `scale_emb` (MiniCPM), or a true `mup_enabled` (AFMoE). That is a launch of its bytes, unless compiled.
+a `scale_emb` (MiniCPM), or a true `mup_enabled` (AFMoE) or `use_mup` (TeleFLM). That is a launch of its bytes,
+unless compiled.
 AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product, and unless compiled their sigmoid.
 Past one TP rank the LM head's all-gather ends in a copy, which costs a launch floor in every mode, and is a view
 where one row is sampled.
