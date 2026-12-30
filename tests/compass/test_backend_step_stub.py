@@ -195,6 +195,7 @@ class TestPerRequestSums:
             "group_rows",
             "group_needs_eager",
             "group_tail",
+            "group_tail_bs",
             "group_decodes",
             "prefill_duty",
             "recurrent_state",

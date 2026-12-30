@@ -294,6 +294,11 @@ def batch_view(
         getattr(batch, "state_slots_committed", ()),
         getattr(batch, "state_save_all", ()),
     )
+    tail = (
+        dp_rank is not None
+        and mode.sync is not None
+        and mode.sync.max_final_requests_across_dp > 0
+    )
     return BatchView(
         shapes or (_dummy_row(batch, mode),),
         graph_rows=_rung(mode),
@@ -315,11 +320,8 @@ def batch_view(
         group_max_tokens=group_max_tokens,
         group_rows=group_rows,
         group_needs_eager=mode.sync is not None and mode.sync.any_rank_needs_eager,
-        group_tail=(
-            dp_rank is not None
-            and mode.sync is not None
-            and mode.sync.max_final_requests_across_dp > 0
-        ),
+        group_tail=tail,
+        group_tail_bs=int(mode.running_bs) if tail else None,
         group_decodes=(
             dp_rank is not None
             and mode.sync is not None
