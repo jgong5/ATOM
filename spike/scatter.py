@@ -23,6 +23,13 @@ def order(total, run=1, win=1, seed=0, stride=0):
     return i[np.lexsort((i, r.random(len(i) // run + 1)[i // run], i // win))][:total]
 
 
+def split(total, same, run, seed, block):
+    """Each token's page address in two parts, drawn from WIDE pages: every `same` tokens draw one block of `block` pages, every `run` tokens draw one run of `run` places inside theirs."""
+    i, r = np.arange(total), np.random.default_rng(seed)
+    where, at = r.integers(WIDE // block, size=total)[i // same], r.integers(block // run, size=total)[i // run]
+    return where * block + at * run + i % run
+
+
 def cases(total):
     """{(what changes, how, seed): pages}"""
     out, whole = {("in order", "first pages", 0): order(total), ("in order", "last pages", 0): order(total) + POOL - total}, -(-total // 1024) * 1024
@@ -36,6 +43,11 @@ def cases(total):
         out |= {("breaks and tiles", "runs of 128 on the tiles", s): kept[:total], ("breaks and tiles", "runs of 128 half a tile off", s): kept[64:],
                 ("breaks and tiles", "singles in every 8th tile, others whole", s): np.where(tile % 8, kept[:total], one),
                 ("breaks and tiles", "runs of 128, each shuffled inside its tile", s): kept[:total][order(total, 1, 128, s)]}
+        # chosen after the first readings: runs of 4 cost the most
+        out |= {("runs, 300,000 pages", r, s): order(total, r, wide // r * r, s) for r in (3, 5, 6, 12)}
+        out |= {("same pages, runs of 4 shuffled within", w, s): order(total, 4, w, s) for w in (128, 1024, 4096)}
+        out |= {("runs of 4, tokens they start off a multiple of 4", n, s): order(total + n, 4, wide, s)[n:] for n in (1, 2)}
+        out |= {(f"blocks of {b} pages, places in runs of {r}", f"one block for {a}", s): split(total, a, r, s, b) for b in (32, 1024) for r in (1, 4) for a in (1, 4)}
     return out | {("same pages, every n-th", n, 0): order(total, stride=n) for n in (2, 3, 4, 8, 16, 17, 32, 64, 65)}
 
 
@@ -73,16 +85,17 @@ def time(prompts, out, passes=15):
     def decode(ctx, p):
         n, ptr, p, parts = len(ctx), ends(ctx), torch.tensor(p, **i32), 16 if max(ctx) <= 4096 else 128
         return lambda: paged_attention_ragged(o[:n], room, q[:n], k[:, None], v[:, None], 128 ** -0.5, ptr, p, last, 1, parts, None, "auto", "NHD", 0.0, one, one, None, 256)
-    z, exits = np.load(prompts), {}
+    z, exits, rows = np.load(prompts), {}, {}
     for name in z.files:
         new, p = int(name.split("|")[1]), z[name]
         exits |= {(name, how, "", 0): prompt([(new, len(p) - new)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
+        rows |= {(name, how, "", 0): decode([len(p)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
     with open(out, "w") as f:
-        for part, make, loads in (("prompt", prompt, PROMPTS), ("decode", decode, DECODES), ("exit", None, None)):
+        for part, make, loads in (("prompt", prompt, PROMPTS), ("decode", decode, DECODES), ("exit", exits, None), ("exit decode", rows, None)):
             for name, load in (loads or {"": None}).items():
-                calls = {(name, *key): make(load, p) for key, p in cases(sum(sum(r) if make is prompt else r for r in load)).items()} if make else exits
+                calls = {(name, *key): make(load, p) for key, p in cases(sum(sum(r) if make is prompt else r for r in load)).items()} if load else make
                 for state, first in (("emptied", big.sum), ("as left", lambda: None)):
-                    if state == "as left": calls = {key: c for key, c in calls.items() if not make or key[1] == "in order" or key[1].startswith("runs, ")}
+                    if state == "as left": calls = {key: c for key, c in calls.items() if not load or key[1] == "in order" or key[1].startswith("runs, ")}
                     for key, l in place.timed(calls, passes, first=first).items(): f.write(json.dumps([part, state, *key, [1e3 * ms for ms, _ in l]]) + "\n")
 
 
@@ -96,9 +109,13 @@ def show(out, prompts):
         new, a, b = int(n.split("|")[1]), med(us), med(read[s, n, "in order"])
         us_ = np.mean(place.price([(new, len(prompts[n]) - new)], {m: np.array(c) for m, c in COST.items()}, SPEED, SPREAD))
         print(f"{s} | {n} of {len(prompts[n])} | {a:.0f} ({min(us):.0f} to {max(us):.0f}) | {b:.0f} | {100 * (a / b - 1):+.1f}% | {us_:.0f} | {100 * (us_ / a - 1):+.1f}% | {100 * (us_ / b - 1):+.1f}%")
+    print("\ndecode of one row, caches | context | us read | in order | order costs")
+    row = {(s, n, what): us for p, s, n, what, *_, us in rows if p == "exit decode"}
+    for (s, n, what), us in row.items():
+        if what != "in order": print(f"{s} | {n} of {len(prompts[n])} | {med(us):.0f} ({min(us):.0f} to {max(us):.0f}) | {med(row[s, n, 'in order']):.0f} | {100 * (med(us) / med(row[s, n, 'in order']) - 1):+.1f}%")
     seen, spread = {}, []
     for p, s, n, what, how, seed, us in rows:
-        if p != "exit": seen.setdefault((p, n, s), {}).setdefault((what, how), []).append(med(us)); spread.append((np.percentile(us, 90) - np.percentile(us, 10)) / med(us))
+        if "exit" not in p: seen.setdefault((p, n, s), {}).setdefault((what, how), []).append(med(us)); spread.append((np.percentile(us, 90) - np.percentile(us, 10)) / med(us))
     for key, l in seen.items():
         print(f"\n{key[0]}, {key[1]}, caches {key[2]}; in order {base[key[0], key[2], key[1]]:.0f} us | median of each seed, us | their mean over in order")
         for (what, how), us in l.items(): print(f"{what} {how} | {', '.join(f'{x:.0f}' for x in us)} | {100 * (np.mean(us) / base[key[0], key[2], key[1]] - 1):+.1f}%")
