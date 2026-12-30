@@ -417,18 +417,37 @@ def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
 
 
 @BOUND
-def test_a_decode_beside_a_prefill_gathers_its_tail_in_a_replayed_layer(spec):
-    # The decoding rank sends its graph's 8 rows, the prefilling peer a 2-row tail in
-    # a replayed layer and its own graph's 8 before one; the eager step reads 9.
-    eager = dataclasses.replace(
-        view((1, 30, True)), group_prefills=True, moe_routed_rows=9, moe_tokens=9
-    )
-    graph = dataclasses.replace(eager, graph_tokens=8)
-    for replay, rows in ((2, 8 + 2), (0, 8 + 8)):
-        moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2, replay=replay)
-        was, got = (_cost([moe], v, spec)["roofline.moe"] for v in (eager, graph))
-        sent = (rows - 9) * (2 * 32 * 2 + 2 * 2 * 4) / 2 / LINK
-        assert got - was == pytest.approx(sent)
+def test_a_decode_beside_a_prefill_gathers_the_fewest_rows_its_peers_send(spec):
+    # One of three peers prefills: it sends a tail of `replay` rows, the others no more
+    # than their own. This rank's row is known to route, and one more where a prompt ends.
+    moe = Module("experts", "moe", (*EP_OFF[:6], 4, *EP_OFF[7:]), "fp4", ranks=4)
+    decode = dataclasses.replace(view((1, 30, True)), moe_routed_rows=41, moe_tokens=41)
+    beside = dataclasses.replace(decode, group_prefills=True, group_dummies=3)
+    rows = dataclasses.replace(beside, group_rows=(9, 30, 1, 1), dp_rank=2)
+    ends = dataclasses.replace(rows, group_tail=True)
+    # A layer before the replayed ones gathers every rank's graph.
+    before = dataclasses.replace(decode, group_prefills=True, moe_tokens=1)
+
+    def cost(step, replay=0, m=moe):
+        return _cost([dataclasses.replace(m, replay=replay)], step, spec)
+
+    for step, bucket, replay, sent, real in (
+        (rows, None, 2, 1 + 2 + 2 + 1, 1),
+        (ends, None, 2, 1 + 2 + 2 + 1, 2),
+        (ends, None, 1, 1 + 1 + 1 + 1, 2),
+        (beside, None, 2, 1 + 2 + 1 + 1, 1),
+        (beside, 8, 2, 8 + 2 + 2 + 2, 1),
+        (beside, 1, 2, 1 + 2 + 1 + 1, 1),
+        (before, 8, 0, 4 * 8, 1),
+    ):
+        plain = dataclasses.replace(decode, moe_routed_rows=sent, moe_tokens=real)
+        step = dataclasses.replace(step, graph_tokens=bucket)
+        assert cost(step, replay) == pytest.approx(cost(plain))
+    # With no prefilling peer, or under expert parallelism, a replayed layer costs
+    # what any other does.
+    assert cost(decode, 2) == cost(decode)
+    ep = Module("experts", "moe", EP2, "fp4", ranks=2)
+    assert cost(ends, 2, ep) == cost(ends, 0, ep)
 
 
 def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
