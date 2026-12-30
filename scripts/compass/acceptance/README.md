@@ -91,11 +91,13 @@ captures graphs, and sizes its extensible KV cache after warmup. Both runs'
 `server.log` states the KV cache size vLLM settles on.
 `mvp_compare.sh` takes these too. A `pd` pair takes none of them.
 
-`LAWS`, for `vllm tp1` alone, is a directory with a step law and a host law,
-`step_linear.json` and `host.json`, as `vllm_laws.sh` leaves them. The run then prices
-vLLM's steps by them instead of by the roofline. The run file states the digest of the
+`LAWS`, for `tp1` alone, is a directory with a step law and a host law,
+`step_linear.json` and `host.json`, as `<engine>_laws.sh` leaves them. The run then prices
+the steps by them instead of by the roofline. The run file states the digest of the
 container's image, and a law fitted in another image or on other server flags is refused. The
 tokenizer costs what the `tokenizer` term of `host.json` states, and a law without one is refused.
+An SGLang run under them serves closed loops of 1, 8 and 32 streams after aiperf's load, whose
+requests are in `streams.jsonl`.
 
 ### `mvp.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -188,12 +190,16 @@ vLLM forward past 40960 positions faults the GPU. `TRACES`, `SESSIONS`,
 directory) gets `sim`, `mvp.sh`'s output, and `real`, the real run's directory
 with its logs and aiperf's artifacts.
 
-Under `mvp.sh`'s `LAWS`, for `vllm tp1` alone, the table states each metric's error and the
+Under `mvp.sh`'s `LAWS`, for `tp1` alone, the table states each metric's error and the
 script exits 3 where one is past its bar, 10%. Before either run it reads the real serve's
 card with the host's rocm-smi. It stops, naming `ptl`, where the card's PTL state is not the
 step law's. It prints a warning naming both nodes where the laws were recorded on another
 node or card, since the errors then hold the two cards' difference. The real server gets one
 more request after the load, because vLLM logs a step only once a later one has run.
+
+Under `LAWS`, SGLang's table states those errors for the conversation and for each of `mvp.sh`'s
+closed loops, which the real server runs once uncounted before aiperf too. `SIM`, the `sim` of
+an earlier run under the same laws and load, is compared instead of a new one.
 
 ### `mvp_compare.sh vllm|sglang pd [tp1|tp2|dp2|dp1dp2]`
 
@@ -367,6 +373,64 @@ serves' card `0001:82:00.0`, with the `tokenizer` term #6315 timed on this node.
   72,000 tokens) are charged, none fitted to a serve above.
 - Not modelled: another job's bursts on the host's CPUs, 66 to 82 ms on one turn, seen in one serve
   and inferred in two others, and a prompt's text in the other NUMA node's memory, 16 to 25 ms a turn.
+
+## `sglang_laws.sh [record|fit|tokenizer|compare|stamped|split]...`
+
+```
+GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl> \
+  scripts/compass/acceptance/sglang_laws.sh
+```
+
+`vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
+`SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
+which `python -m compass.engines.sglang.operators` writes on that card, with the servers'
+`--context-length 262144` among its server arguments.
+
+- `record` serves the load `drive` in `sglang_laws.py` draws under SGLang's recorder, once for
+  each seed of `SEEDS` (`6203 6204`): completions of 250 to 4,000 prompt tokens, alone and in
+  bursts of 8 and 32, for the host law's `http_intake`; decodes of every row count to 34, wider
+  ones to past the largest graph, and prompt steps up to SGLang's limit, some beside a running
+  decode. Their contexts are cached prompts cut at a few fixed lengths, so that the prefix tree
+  stays shallow;
+- `fit` fits both laws once on all the recordings into `OUT/laws`, prints their held-out errors,
+  and the step law's on the prompt steps whose requests all have one new token;
+- `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
+  for a prompt over 10,000 tokens, and the decode of a batch's new tokens;
+- `compare` runs `mvp_compare.sh sglang tp1` under them into `OUT/compare`: the conversation, then
+  closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens. It
+  prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`.
+  On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
+  the real host decides whether the first prompt batch takes one request or two, and where it
+  took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. `loops.log` states each
+  first batch's size. The conversation and the loops are this comparison's only loads: cc-traces
+  from end to end is yet to be compared;
+- `stamped` records the same serve with its loads, no step held. It is not a compared serve;
+- `split` divides each metric's gap between the simulated run and the stamped serve into the step
+  law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
+  the serve's own steps again with one law at a time in place of their own seconds.
+
+**The 10% bar is met on hjbog-srdc-21** by each of three valid serves at `f953884b63`, against one
+simulated run. Both laws were fitted once, on the recordings of seeds 6203 and 6204; those, the
+products and the serves are of card `0001:82:00.0`, PTL disabled. The largest errors of the three:
+
+| Load | TTFT p90 | TPOT p90 | Output tokens/s |
+|---|---|---|---|
+| the conversation, 8 turns | +1.4% | -1.4% | +0.8% |
+| 1 stream | -1.5% | -1.0% | +1.0% |
+| 8 streams | -1.1% | -1.8% | +1.9% |
+| 32 streams | -1.4% | -1.2% | +1.5% |
+
+- **Starts:** a serve is valid by the rule of `vllm_laws.sh` above, decided before its errors are read. Of
+  eight, five are void: three for bursts in 5.5% to 14.5% of their time, one for a KFD stop of its
+  queues, one for a process on the card not traced to our containers. Their errors are within 2.6%.
+- **What is left** of the conversation's TTFT p90, on the stamped serve: the step law is 206 ms high, the
+  host law 4 ms high, and the rest 80 ms low. Of that rest, 76 ms is the prompts' preparation, most
+  of it one encode: the first prompt of 32,768 characters or more costs a server about 210 ms once,
+  while SGLang parses its tokenizer's configuration. No term holds it.
+- **Untested by these serves:** prompt steps of 512 new tokens or fewer, held out 52% high at p90, and
+  those whose requests all have one new token, 59%
+  ([#6626](https://github.com/jgong5/ATOM/issues/6626)); and batches of uneven contexts
+  ([#6588](https://github.com/jgong5/ATOM/issues/6588)).
 
 ## `engine_tests.sh`
 

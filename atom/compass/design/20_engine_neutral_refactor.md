@@ -1078,19 +1078,17 @@ On the real serves, TTFT p90, TPOT p90 and tokens/s are off by:
 | Serve | TTFT p90 | TPOT p90 | Tokens/s |
 |---|---|---|---|
 | vLLM, #5988's conversation | +0.3% | +0.8% | −1.1% |
-| SGLang, 1 stream, two seeds | +2.1%, +1.5% | −2.4%, −3.8% | +1.3%, +2.3% |
-| SGLang, 8 streams | **+68.6%, −32.0%** | −1.8%, −2.3% | +2.6%, +4.9% |
-| SGLang, 32 streams | **+18.4%, +18.4%** | +6.4%, +5.6% | −7.2%, −6.3% |
+| SGLang, the conversation | +1.4% each | −1.4%, −1.1%, −1.2% | +0.8%, +0.5%, +0.6% |
+| SGLang, 1 stream | −1.1%, −1.3%, −1.5% | −1.0%, −0.8%, −0.8% | +1.0%, +0.9%, +1.0% |
+| SGLang, 8 streams | −1.0%, −1.1%, −1.1% | −1.8%, −1.7%, −1.8% | +1.9%, +1.8%, +1.9% |
+| SGLang, 32 streams | −1.4% each | −1.2% each | +1.4%, +1.4%, +1.5% |
 
-- The bold cells miss the 10% bar and count as missed. The opening requests are batched in
-  another way than on a real server ([#6492](https://github.com/jgong5/ATOM/issues/6492)), and
-  they missed under every step law tried. #6203 waits for #6492. A miss is reported with its gap
-  split, and moves neither the bar, `k` nor a column.
+- *Revised (2026-12-31, #6203):* SGLang's rows are three valid serves against one simulated run,
+  under laws fitted once on two loads with every step kept, prompts on plain sums. All meet the
+  10% bar. With `slot(2)` for prompts the conversation's TTFT p90 was 11.1% low, a miss.
 - vLLM's TPOT p90 tests no decode law: every decode there has one row, whose end the host law
   sets. Its laws are fitted on a recording that holds that conversation.
-- **Not simulated:** SGLang's laws on two loads or with every step kept, which #6203 serves
-  first. The law above dropped outliers; keeping them moves that load's step prices by −1.1% to
-  +2.2%. No serve has uneven contexts in a batch or a context past 131,072 tokens, so `slot(k)`
+- No serve has uneven contexts in a batch or a context past 131,072 tokens, so `slot(k)`
   and the dropped split are untried until [#6588](https://github.com/jgong5/ATOM/issues/6588).
 
 *Rejected:* plain sums alone, which meet the bar on the serves these do (read with #6481's double
@@ -1412,6 +1410,8 @@ step, 66.7 ms a prompt and 4.47 a decode, to the spikes' held one, 220.0 and 10.
 |---|---|---|---|---|---|---|
 | TTFT | 227.9 | 67.0 | 160.9 | 153.3 | 2.7 | 4.9 |
 | TPOT | 10.44 | 4.47 | 5.97 | 5.53 | 0 | 0.44 |
+| TTFT, both laws (#6203's stamped serve) | 227.1 | 224.0 | 3.1 | 1.4 | −0.8 | 2.5 |
+| TPOT, both laws | 10.11 | 9.99 | 0.11 | 0.09 | 0 | 0.02 |
 
 TTFT's 4.9 is 3.2 in the processes outside the scheduler and 1.7 that a prompt step on an
 idle server lasts past its held reading. TPOT's 0.44 is 0.20 of bursts and other time
@@ -1541,7 +1541,8 @@ real serve's on the recording card ([Ruling](https://github.com/jgong5/ATOM/issu
 on `mvp_compare.sh`'s conversation, and on #6046's load at 1, 8 and 32 streams, which fills
 the first table again. No constant is fitted to meet it. On a miss S5 reports the gap by the
 left-out table's causes, late results and lost device time apart. The launch's wait would go
-to the owner, since a rule keeps it unpriced.
+to the owner, since a rule keeps it unpriced. *Result (2026-12-31):* met, each metric within
+1.9% on all three serves, in the two tables above.
 
 ## D135. The acceptance scripts
 
@@ -2061,7 +2062,7 @@ off by.
 
 D134, both engines' step laws: spike #6481 (PR #6493 at
 d5486b9ebb07828c2bb53f8b04486141cc2acff5), closed, gave the columns, the rules and the errors.
-#6492 is open and blocks S5's TTFT bar, not K1 to K5.
+#6492, which blocked S5's TTFT bar, is closed.
 
 D182: SGLang's P/D task waits on W37, #5408's Dual half, which the planner files as an
 M4 task under #4814; #5408 stays in the backlog with its push half and #5224. P/D past

@@ -13,9 +13,12 @@
 # table and line. It takes mvp.sh's ATOMESH, and the real vLLM pair moves its KV by
 # RDMA over the host's NICs, the SGLang pair between its GPUs.
 #
-# `vllm tp1` takes mvp.sh's LAWS. The real serve's card must then read the PTL state of the
+# `tp1` takes mvp.sh's LAWS. The real serve's card must then read the PTL state of the
 # step law's key, and a warning names both nodes where it is not the card the laws were
 # recorded on. Each metric's error is printed beside its bar, 10%, and one past it, or NaN, exits 3.
+# SGLang then serves mvp.sh's closed loops too, each compared by itself; the real serve
+# runs them once more, uncounted, before aiperf. SIM, an earlier OUT/sim of the same laws
+# and load, is compared in place of a new run, so that one run meets several real serves.
 # Without LAWS there is no threshold.
 #
 # MVP_SERVER_ARGS, a word list, is added to the real servers' flags alone: what
@@ -65,7 +68,7 @@ for side in "${sides[@]}"; do
 done
 : "${MODEL:?MODEL names Qwen3-8B's directory, weights included}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
 : "${GPUS:?GPUS names the GPUs of the real serve, as HIP_VISIBLE_DEVICES}"
-[ -z "${LAWS:-}" ] || [ "$engine $config" = "vllm tp1" ] || { echo "mvp_compare: LAWS are of vllm tp1, not of $engine $config" >&2; exit 2; }
+[ -z "${LAWS:-}" ] || [ "$config" = tp1 ] || { echo "mvp_compare: LAWS are of tp1, not of $config" >&2; exit 2; }
 IFS=, read -ra held <<<"$GPUS"
 ((${#held[@]} >= cards)) || { echo "mvp_compare: $config${layout:+ $layout} takes $cards GPUs, and GPUS names ${#held[@]}" >&2; exit 2; }
 model=$(readlink -f -- "$MODEL")
@@ -99,7 +102,11 @@ sys.exit(r.get("factor", 1) * r.get("original_max_position_embeddings", c["max_p
     { echo "mvp_compare: the rope in $model/config.json covers fewer than $mvp_context positions" >&2; exit 2; }
 
 [ -z "${LAWS:-}" ] || mvp_smi "$gpu" python3 "$here/vllm_laws.py" check "$GPUS" "$(hostname)" <"$LAWS/step_linear.json"
-MVP_CONTAINER=$name OUT=$out/sim "$here/mvp.sh" "$engine" "$config" "$layout"
+if [ -n "${SIM:-}" ]; then
+    cp -a "$SIM" "$out/sim"
+else
+    MVP_CONTAINER=$name OUT=$out/sim "$here/mvp.sh" "$engine" "$config" "$layout"
+fi
 sim=$out/sim/run1/artifacts/profile_export_aiperf.json
 
 work=$(run_in mktemp -d /tmp/compass_mvp_real.XXXXXX)
@@ -110,6 +117,11 @@ run_in mkdir "$work/traces"
 head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$gpu" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 docker cp -q "$sim" "$gpu:$work/sim.json"
+streams=()
+if [ "$engine" = sglang ] && [ -n "${LAWS:-}" ]; then
+    docker cp -q "$out/sim/run1/streams.jsonl" "$gpu:$work/streams.jsonl"
+    streams=("$work/streams.jsonl" "$work/run/streams.jsonl")
+fi
 [ "$config" != pd ] || docker cp -q -L "$ATOMESH" "$gpu:$work/atomesh"
 
 # The real run, in the container: ROOT ENGINE DIR MODEL WORK WAIT_S
@@ -133,20 +145,7 @@ stop() {
     kill ${pid[router]:-}
 } >>kill.log 2>&1
 trap stop EXIT
-# SGLang copies a prefill's inputs by a Triton kernel built for each kind of token
-# count, batch size (1, a multiple of 16, neither) and KV slot offset (even, odd) at
-# its first use. Which ones a warm-up meets depends on how requests batch, so all are
-# built here, into the disk cache the servers read.
-[ "$engine" != sglang ] || HIP_VISIBLE_DEVICES=${gpus[0]} python3 -c 'from itertools import product
-import torch
-from sglang.kernels.ops.memory.small_copy import try_small_copy
-def zeros(n): return torch.zeros(n, dtype=torch.int64, device="cuda")
-for tokens, batch, slot in product((1, 64, 65), (1, 2, 16), (0, 1)):
-    sizes = [tokens] * 3 + [batch] * 2
-    srcs = [zeros(n) for n in sizes]
-    srcs[2] = zeros(slot + tokens)[slot:]
-    assert try_small_copy([zeros(n) for n in sizes], srcs), (tokens, batch, slot)' >small_copy.log 2>&1 ||
-    { echo "mvp_compare: building SGLang's input-copy kernels failed, see small_copy.log in $dir" >&2; exit 1; }
+mvp_small_copy "$engine" "${gpus[0]}"
 for i in "${!servers[@]}"; do
     s=${servers[i]} side=()
     mvp_width "$engine" "${@:i+1:1}"
@@ -176,11 +175,17 @@ if (($# == 2)); then
     mvp_up "$wait_s" routing router "${servers[@]}" || exit 1
 fi
 mvp_warm "$@"
+loops=0
+[ "$engine" != sglang ] || [ -z "$LAWS" ] || loops=1
+((loops == 0)) || mvp_loops "$model" "$port" 0 warm.jsonl >loops.log 2>&1 ||
+    { echo "mvp_compare: the loops before the load failed, see loops.log in $dir" >&2; exit 1; }
 mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c "$COMPASS_REAL_AIPERF" \
     "$root/compass_harness/compass_harness/session_ids.py" >aiperf.log 2>&1
 rc=$?
+((loops == 0 || rc)) || mvp_loops "$model" "$port" 1 streams.jsonl >>loops.log 2>&1 ||
+    { rc=$?; echo "mvp_compare: the loops exited $rc, see loops.log in $dir" >&2; }
 # vLLM logs a step only once a later one has run: one more request, after the load's.
-[ -z "$LAWS" ] || curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
+[ "$engine" != vllm ] || [ -z "$LAWS" ] || curl -sSf -m "$wait_s" "http://127.0.0.1:$port/v1/completions" -H "Content-Type: application/json" \
     -d "{\"model\": \"$model\", \"prompt\": \"last\", \"max_tokens\": 9}" >>warm.log 2>&1 || rc=1
 stop
 for s in "${!pid[@]}"; do
@@ -197,7 +202,8 @@ docker cp -q "$gpu:$work/run" "$out/real"
 
 # The metrics compass.tools.validate.runs grades (END_TO_END); a stat missing
 # from either export, or a failed request on either side, fails the comparison.
-docker exec -i -w / "$gpu" python3 - "$work/sim.json" "$work/run/artifacts/profile_export_aiperf.json" "${LAWS:+0.1}" <<'EOF'
+docker exec -i -w / -e PYTHONPATH="$here" "$gpu" python3 - "$work/sim.json" "$work/run/artifacts/profile_export_aiperf.json" \
+    "${LAWS:+0.1}" "${streams[@]}" <<'EOF'
 import json, sys
 
 END_TO_END = {
@@ -208,15 +214,28 @@ END_TO_END = {
 }
 sim, real = (json.load(open(path)) for path in sys.argv[1:3])
 bar, missed = float(sys.argv[3] or 0), []
+loads = {"": [[side[key][stat] for key, stat in END_TO_END.values()] for side in (sim, real)]}
+if sys.argv[4:]:
+    from sglang_laws import metrics, streams
+
+    asked, ran = map(streams, sys.argv[4:])
+    if {load: {*turns} for load, turns in asked.items()} != {load: {*turns} for load, turns in ran.items()}:
+        sys.exit("mvp_compare: the two sides' loops did not ask the same")
+    counts = [side["request_count"]["avg"] for side in (sim, real)]
+    loads = {f"conversation, turns finished: {counts[0]:.0f} simulated, {counts[1]:.0f} real": loads[""]}
+    loads |= {f"{load}, {len(turns)} requests": [metrics(asked[load]), metrics(turns)] for load, turns in ran.items()}
 print(f"{'metric':<24} {'simulated':>12} {'real':>12}  unit" + (f"; error, bar {bar:.0%}" if bar else ""))
-for name, (key, stat) in END_TO_END.items():
-    row = f"{name:<24} {sim[key][stat]:>12.4g} {real[key][stat]:>12.4g}  {real[key].get('unit', '')}"
-    if bar:
-        error = sim[key][stat] / real[key][stat] - 1
-        past = not abs(error) <= bar  # a NaN error is past it too
-        missed += [name] * past
-        row += f"; {error:+.1%}" + ", past it" * past
-    print(row)
+for load, sides in loads.items():
+    if load:
+        print(load)
+    for (name, (key, _)), ours, theirs in zip(END_TO_END.items(), *sides):
+        row = f"{name:<24} {ours:>12.4g} {theirs:>12.4g}  {real[key].get('unit', '')}"
+        if bar:
+            error = ours / theirs - 1
+            past = not abs(error) <= bar  # a NaN error is past it too
+            missed += [name] * past
+            row += f"; {error:+.1%}" + ", past it" * past
+        print(row)
 errors = {side: n for side, export in (("simulated", sim), ("real", real))
           if (n := export.get("error_request_count", {}).get("avg"))}
 if errors:
