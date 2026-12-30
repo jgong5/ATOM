@@ -729,10 +729,11 @@ def test_the_v41_flash_tp4_dspark_build_classifies_every_module(built):
     assert counted[0, 128, "mhc", (4, 5120)] == 2 * 19
     assert counted[0, 1, "mhc", (4, 5120)] == 1
     # The last layer stores the KV of the window: its first mix, its Q and KV
-    # projection, norms and rotation run there before it drops to its last row.
+    # projection, norms and rotation run there before it drops to its last row, as
+    # does the mean the draft taps before it.
     last = {name.partition("layers.39.")[2]: rows for name, rows in done["last"]}
     whole = {n for n, rows in last.items() if rows == 128}
-    assert whole == {"attn_hc"} | {
+    assert whole == {"attn_hc", "tap"} | {
         f"attn.{n}" for n in ("wqkv_a", "qk_norm", "rotary_emb", "window_write")
     }
     assert {last[n] for n in last.keys() - whole} == {1} and "attn.wq_b" in last
@@ -972,29 +973,39 @@ def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
 def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, case):
     """On the rows `wo_a` runs on: all 16 heads of 512, bf16 to the fp8 it reads, or
     their rope lanes in place where it runs in bf16; none for a target's layer whose
-    attention's kernel does it. The streams' reduction is of the same kind: 4 copies
-    and the row owed to one, on the rows the last layer hands on."""
+    attention's kernel does it. The streams' reductions are of the same kind, 4 copies
+    and the row owed to one: on the rows the last layer hands on, on the window's
+    before each of the 3 layers the draft taps, and on the draft's own; and so is the
+    launch that writes a request's 5 rows' 4 streams and fp32 pre-mix."""
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     dims = [16 * 64] * 2 if case == "bf16-out" else [16 * 512, 16 * 256]
     layers = [[0, 0, dims]] * 20 + [[0, 1, dims]] + [[0, 128, dims]] * 19
     fused = case == "fp8-fused"
-    found = layers * (not fused) + [[0, 1, [5 * 5120, 5120]]] + [[5, 0, dims]] * 3
+    mean = [5 * 5120, 5120]
+    found = layers * (not fused) + [[0, 1, mean]] + [[0, 128, mean]] * 3
+    found += [[5, 0, dims]] * 3 + [[5, 0, mean], [5, 0, [5120, 5 * 4 * 5122, 1]]]
     assert sorted(built[1]["backs"][case]) == sorted(found)
 
     def back(rows):
         width = Q_BF16 if case == "bf16-out" else Q_FP8
         return _module(Work({}, rows * width), spec)
 
+    def reduced(rows):
+        return rows and _module(Work({}, rows * 2 * 6 * 5120), spec)
+
+    def state(requests):
+        return requests and _module(Work({}, requests * 2 * (5120 + 20 * 5122)), spec)
+
     priced = built[1]["rotary"][case]
-    for step, target, blocks, rows in (
-        ("verify-16", 40 * back(16 * 6), 16, 16 * 6),
-        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1, 1),
-        ("middle", 20 * back(4096), 0, 0),
+    for step, target, blocks, rows, tapped in (
+        ("verify-16", 40 * back(16 * 6), 16, 16 * 6, 16 * 6),
+        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1, 1, 128),
+        ("middle", 20 * back(4096), 0, 0, 0),
     ):
-        reduced = rows and _module(Work({}, rows * 2 * 6 * 5120), spec)
         got = [priced[step].get(f"{n}roofline.hc_mix", 0) for n in ("", "draft ")]
-        drafts = blocks and 3 * back(blocks * 5)
-        assert got == pytest.approx([target * (not fused) + reduced, drafts])
+        drafts = blocks and 3 * back(blocks * 5) + reduced(blocks * 5) + state(blocks)
+        means = reduced(rows) + 3 * reduced(tapped)
+        assert got == pytest.approx([target * (not fused) + means, drafts])
 
 
 def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built):

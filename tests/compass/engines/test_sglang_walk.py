@@ -197,6 +197,12 @@ def test_an_fp32_head_writes_and_gathers_fp32_logits_of_a_bf16_product(ranks):
     tree.logits_processor.use_fp32_lm_head = True
     walked = walk.walk(tree, torch.bfloat16)
     view = project.batch_view(_decode(*[512] * 32))
+    if ranks == 2:  # the copy its all-gather ends in, a launch of no bytes
+        assert (
+            walked.pop()
+            == bare.pop()
+            == Module("lm_head.gather_copy", "copy", head=True)
+        )
     assert walked[:-1] == bare[:-1]
     was, logits = _work(bare[-1], view, 32, 32), 32 * VOCAB * 4
     sent = (Collective(2, logits),) * (ranks == 2)  # half of what two ranks hold
@@ -204,7 +210,8 @@ def test_an_fp32_head_writes_and_gathers_fp32_logits_of_a_bf16_product(ranks):
     for modules in walked, walk.compiled(walked, 32):
         assert _work(modules[-1], view, 32, 32) == want
     tree.lm_head.to(torch.float8_e4m3fn)  # its quantization runs the product
-    assert walk.walk(tree, torch.bfloat16)[-1].out == "bf16"
+    walked = walk.walk(tree, torch.bfloat16)
+    assert [m.out for m in walked if m.kind == "lm_head"] == ["bf16"]
 
 
 def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_none():
@@ -618,6 +625,7 @@ def test_a_norm_shared_by_query_and_key_is_priced_a_module_a_launch(
     [
         ("muse_glimmer.MuseGlimmer", "output_gate_proj"),
         ("minicpm.MiniCPM", "o_gate"),
+        ("afmoe.Afmoe", "gate_proj"),
     ],
 )
 def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, ranks):
@@ -638,6 +646,53 @@ def test_an_output_gate_is_priced_the_launches_the_source_runs(model, gate, rank
     ]
     fused = [m for m in walk.compiled(walked, 32) if m in launched]
     assert fused == launched[1:]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize(
+    "named, value, scales",
+    [
+        ("scale_emb", 12, 1),
+        ("embedding_multiplier", 1.0, 1),
+        ("mup_enabled", True, 1),
+        ("mup_enabled", False, 0),
+        ("use_mup", True, 1),
+        ("use_mup", False, 0),
+        ("hidden_size", HIDDEN, 0),
+    ],
+)
+def test_a_model_scales_its_embedding_where_its_config_says_so_unless_compiled(
+    named, value, scales, ranks
+):
+    tree = _qwen3_8b()
+    tree.model.embed_tokens.tp_size = ranks
+    bare = walk.walk(tree, torch.bfloat16)
+    tree.model.config = NS(**{named: value})
+    walked = walk.walk(tree, torch.bfloat16)
+    # It reads and writes a bf16 element.
+    assert _launched(walked, "launch", rows=32) == [HIDDEN * 4] * scales
+    assert [m for m in walked if m.kind != "launch"] == bare
+    assert walk.compiled(walked, 32) == walk.compiled(bare, 32)
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_the_logits_all_gather_ends_in_a_copy_of_two_rows_or_more(ranks):
+    tree, (a, b) = _qwen3_8b(), map(_req, "ab")
+    tree.lm_head.tp_size = ranks
+    walked = walk.walk(tree, torch.bfloat16)
+    floor = MACHINE.value("device.kernel_floor_s")
+    for copies, batch, *graphs in (
+        (0, _extend([a], [0], [512])),
+        (1, _extend([a, b], [0, 0], [512, 4])),
+        (0, _decode(513)),
+        (1, _decode(513, 513)),
+        (1, _decode(513), [2]),  # a graph's pad row is one more
+    ):
+        view = project.batch_view(batch, *graphs)
+        for modules in walked, walk.compiled(walked, 2):
+            spent = _terms(StepRooflineBackend(MACHINE, modules), view)
+            want = copies * (ranks - 1) * floor
+            assert spent.get("roofline.copy", 0) == pytest.approx(want)
 
 
 def _sandwich(self, h):  # Muse Glimmer's

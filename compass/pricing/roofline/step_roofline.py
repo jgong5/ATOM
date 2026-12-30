@@ -747,7 +747,8 @@ class StepRooflineBackend(CostBackend):
             gathers = m.kind == "moe" and m.dims[0] == m.dims[1]
             if gathers and m.replay and view.group_prefills:
                 view = _beside_tails(view, tokens, m.replay, m.dims[6])
-            return (view, tokens) if m.runs[0] else None
+            runs = view.dp_dummy and m.runs[3:] or m.runs
+            return (view, tokens) if runs[0] else None
         rows = () if view.dp_dummy else _finishing(view)
         if not m.replay:
             runs = m.runs[(1 if view.graph_tokens else 2) if view.dp_dummy else 0]

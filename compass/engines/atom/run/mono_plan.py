@@ -430,6 +430,7 @@ V41_PARTS = (
     ("attn.", "k1"),
     ("ffn.", "moe"),
     ("streams", "streams"),
+    ("tap", "k1"),
     ("", "k2"),  # its attention and its seam
 )
 #: What one launch runs after the draft's last stage, two of them that stage's own.
@@ -451,7 +452,9 @@ def v41_kernels(tree, drafted, found: list) -> list:
 
     A DSpark block's stages run as the target's layers do, each launched alone, and what
     follows them in one launch where the block is greedy, as every one is taken to be
-    but under `ATOM_SPEC_LOSSLESS_SAMPLING`, whose sampled block launches it apart.
+    but under `ATOM_SPEC_LOSSLESS_SAMPLING`, whose sampled block launches it apart, a
+    sharded one after a gather of its columns. A block's first state is a launch of its
+    own, which writes one stream a row where it reads the peers' embedding shards.
     The write of the draft's KV after a target's step it serves runs in one launch where
     `MonoDraftContext` takes the draft and the windows are fp8. The columns each rank
     then gathers from the others are left out, a lower bound.
@@ -544,6 +547,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
                 own = (0, *d[1:])
         elif verify:  # it picks its ids inside, and gathers no logits
             part, own = "verify", (*d, 1, 0) if m.kind == "lm_head" else ()
+        elif m.draft and layer in ("state", "streams"):
+            layer, part = -1, layer
         elif m.kind == "mhc":
             part = "k2" if layer in seams else "k1"
             seams.add(layer)
@@ -561,8 +566,20 @@ def v41_kernels(tree, drafted, found: list) -> list:
         if not any(at):
             return m
         mono = tuple((s * rows, at[s - 1]) for s in ends)
-        own = () if own == d else own
-        return replace(m, mono=mono, steps=() if m.draft else steps, mono_dims=own)
+        if m.draft and part == "streams":
+            # The head gathers the columns it reads.
+            left = tuple((n, None if k == "mono_head" else k) for n, k in mono)
+            columns = {"gathers": True, "ranks": built.tp, "fused": True}
+            gather = Module("", "norm", d[1:], mono=left, draft=m.draft, **columns)
+            m = replace(m, apart=(gather,))
+        if m.draft and part == "state":
+            m = replace(m, apart=(replace(m, dims=(d[0], rows * d[0], 1)),))
+        return replace(
+            m,
+            mono=mono,
+            steps=() if m.draft else steps,
+            mono_dims=() if own == d else own,
+        )
 
     return [placed(m) for m in found]
 
@@ -570,10 +587,11 @@ def v41_kernels(tree, drafted, found: list) -> list:
 def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
     """What ATOM's hi monokernels run a verify's modules in, put into `kernels`: a launch
     a layer, one for both Engrams' projections and one for the norm and the head, and
-    for a `drafted` pass one a stage and one for its head. With the build plan of that
-    draft, whether a rank folds the streams' columns it owns alone at any width, as it
-    is then taken to at each, a lower bound, and the `sparse_attention` dims that share
-    a long request's index keys over the ranks."""
+    for a `drafted` pass one a stage and one for its head; the launch that builds its
+    first state stays apart. With the build plan of that draft, whether a rank folds
+    the streams' columns it owns alone at any width, as it is then taken to at each, a
+    lower bound, and the `sparse_attention` dims that share a long request's index
+    keys over the ranks."""
     from atom.models.deepseek_v41.mono import hi_compose, hi_gate, hi_plan
     from atom.models.deepseek_v41.mono.hi.v41 import recipe, schedules
 
@@ -591,7 +609,8 @@ def _v41_hi(tree, config, deploy, drafted, kernels) -> tuple:
         for n in range(len(draft.layers)):
             for part in ("k1", "k2", "moe"):
                 kernels[f"{n}", part] = [f"mono_layer.mtp.{n}"] * len(widths)
-        kernels[-1, "head"] = ["mono_head"] * len(widths)
+        for part in ("streams", "head"):
+            kernels[-1, part] = ["mono_head"] * len(widths)
     columns = "sharded" in {recipe.residual_layout(deploy.tp, rows=s) for s in widths}
     knobs = schedules.knobs(schedules.KV1, widths[0], tokens=hi_gate.MAX_CTX)
     return draft, columns, (0, deploy.tp, knobs["IDX_PCAP"])
@@ -665,8 +684,13 @@ def _v41_draft(config, deploy, drafted, kernels):
         for n in range(len(plan.layers)):
             for part, kernel in _v41_layer(plan, rows, n, n, mark="mtp.").items():
                 kernels[f"{n}", part].append(kernel)
-        head = greedy and plan.draft_head_key(rows)
-        kernels[-1, "head"].append("mono_head" if head else None)
+        head = "mono_head" if greedy and plan.draft_head_key(rows) else None
+        kernels[-1, "head"].append(head)
+        # The last stage's reduction, as its layer's above has it, but in the head.
+        kernels[-1, "streams"].append(head or kernels[f"{n}", "streams"][-1])
+        # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
+        peers = plan.tp > 1 and plan.dp == 1
+        kernels[-1, "state"].append("hc_mix" if peers else None)
     return plan
 
 

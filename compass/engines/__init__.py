@@ -153,6 +153,7 @@ QK_NORMS = {
 }
 #: Each attention that multiplies its output by the sigmoid of a linear's, both as wide.
 GATES = {
+    "sglang.srt.models.afmoe.AfmoeAttention": "gate_proj",
     "sglang.srt.models.minicpm.MiniCPMAttention": "o_gate",
     "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
     "vllm.model_executor.models.afmoe.AfmoeAttention": "gate_proj",

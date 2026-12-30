@@ -236,7 +236,6 @@ def _streams_by_hand(tokens, sampled):
     rest = one(r, r) + one(2 * wide, h)
     pending, alone = one(wide + h + c, 2 * wide) + rest, one(wide, wide) + rest
     total = (LAYERS * 2 - 2) * pending + 2 * alone
-    total += one(h, wide)  # the embedding into the streams
     # The PLE layer: the pending combine, its gate, its sum, the stream add.
     total += one(wide + h + c, wide) + one(2 * wide + h, wide) + 2 * one(2 * wide, wide)
     total += one(wide + h + c, wide)  # the last mixer's combine
@@ -391,7 +390,7 @@ def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
     """At TP 2 ATOM runs the streams of a forward of at least
     `ATOM_QWEN4_EXP_SP_MIN_TOKENS` tokens on each rank's share of them, the
     target's and the drafter's, which nothing prices: every step is refused,
-    naming it. With the sharding off, or at TP 1, the model prices."""
+    naming it. With the sharding off, or at TP 1, none is."""
     from compass.engines.atom.run import modules
 
     monkeypatch.setattr(modules, "_tp_width", lambda: tp)
@@ -401,8 +400,6 @@ def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
     model = _stub(
         "Qwen4ExpModel",
         "atom.models.qwen4_exp",
-        config=SimpleNamespace(hidden_size=h),
-        hc_count=c,
         sp_start_layer=2,
         end_layer=hf["num_hidden_layers"],
     )
@@ -416,9 +413,8 @@ def test_above_tp_1_a_model_that_shards_its_tokens_is_refused_by_name(
     drafted = modules._qwen(predictor, "drafter.model", None, None)
     step = BatchView((RequestShape(2048, 2048, False),), produces_output=True)
     if not refused:
-        assert [(m.name, m.kind) for m in found] == [(".streams", "hc_mix")]
+        assert not found
         assert drafted[0].dims == (c * h + h, c * h)
-        assert StepRooflineBackend(MACHINE, found).price(step).target_seconds > 0
         return
     why = (
         f"each TP rank's share of a forward of {least} tokens or more "
