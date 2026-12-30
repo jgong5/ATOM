@@ -722,7 +722,7 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
         # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
         # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
         (12, 1, 16, True, True, 1416.914 - 3 * 10.609),
-        (3, 5, 4, True, True, 1580.544),
+        (3, 4, 4, True, True, 1322.345),
         # 33 rows split them, but 48 are divided over the ranks instead.
         (33, 1, 48, True, False, 3063.724),
         # Mono has no kernel of 64 rows; the real rows are priced in one all the same.
