@@ -293,8 +293,10 @@ def test_a_record_with_a_prefill_beside_an_eager_peer_fits(tmp_path, decodes):
     held = [h[0] for h in next(s for s in samples if s.rank == 2).dummy_host]
     assert held == [i for i in range(12) if i % 4 < 3]
     fit_host(samples)  # every step and dummy predicted as it launched
-    alone = [s.step for s in label(records[0])[0] if s.view.group_decodes]
+    views = {s.step: s.view for s in label(records[0])[0]}
+    alone = [step for step, view in views.items() if view.group_decodes]
     assert alone == (list(range(0, 12, 2)) if decodes else [])
+    assert views[0].group_tail_bs == (None if decodes else 16)  # not its 9 rows
 
 
 def test_a_decode_and_a_model_that_does_not_replay_its_decoder_run_no_tail():
