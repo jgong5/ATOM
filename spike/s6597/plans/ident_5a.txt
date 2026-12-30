@@ -1,0 +1,6 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode for jgong5/ATOM#6597 batch 5's
+# first piece alone, for direction and identity: hpsna5 = 2c1a1d2139 (hpsna4's code 13511a5639, its test import fixed
+# 1e44f23b56, and the stage loop answering its idle flush_pp_send itself), c120 (its c160 segment too), untimed, one card,
+# under COMPASS_KV_STOP_CHECK=1 as HP_c120_a2r1 ran, so the two walls compare. No COMPASS_PP_FLUSH_CHECK here: it would
+# send every flush again and remove the saving.
+1 ident c120 hpsna5 HP_c120_a5r1 21600 always COMPASS_KV_STOP_CHECK=1

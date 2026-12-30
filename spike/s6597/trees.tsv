@@ -18,3 +18,4 @@ hpsnd5	e692367c91a391c0ede712601893d6e7f1ddf62b	batch 5 item 2, first fix (direc
 hpsnd6	f855200b683cbae281601bb5bcaacd33fbbf7605	batch 5 item 2, second fix on the first: + a fluid clone shares its Store windows and takes the current next_end answer (COMPASS_KV_PROJ_CHECK checks both)
 hpsne4	9421cea0f2a8e7c14482ecc4f5a130aba496bf5b	batch 4 check tree (repeats only, never timed): hpsna4 + the Store shell dry-poll signature taking an empty held report as none
 hpsnf4	5a1f2360d375a60d668c34411cef815f53374354	the same on hpsnb4
+hpsna5	2c1a1d2139fcb445d65df9a3f8d72677f27d7249	hpsna4 + the stage loop answers its idle flush_pp_send (no worker RPC)

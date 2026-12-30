@@ -46,7 +46,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([ab])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-d])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -133,11 +133,21 @@ def one(d, tag, point, tree, kind, timed, other):
                 nc = ident_cmp.note_check(RUNS, d.name, ident_cmp.MIN_NOTES)
                 out["stop_check"] = {"state": sc[0], "text": sc[1]}
                 out["note_check"] = {"state": nc[0], "text": nc[1]}
+                # each check the repeat ran under (its env, the run's env.txt): its proof's state, as ident_cmp reads it
+                env = (Path(RUNS) / d.name / "env.txt").read_text(errors="replace") if (Path(RUNS) / d.name / "env.txt").is_file() else ""
+                for k, name, fn in (("dry_check", "COMPASS_DRY_POLL_CHECK=", ident_cmp.dry_check),
+                                    ("proj_check", "COMPASS_KV_PROJ_CHECK=", ident_cmp.proj_check)):
+                    if name in env or ((d / "env.txt").is_file() and name in (d / "env.txt").read_text(errors="replace")):
+                        st, tx = fn(RUNS, d.name)
+                        out[k] = {"state": st, "text": tx}
             else:  # not on the node (a regeneration on the AAC login): the checks the last verdict recorded
                 try:
                     last = json.loads((d / "verdict6597.json").read_text())
                 except (OSError, ValueError):
                     last = {}
+                for k in ("dry_check", "proj_check"):  # kept as recorded, where the run had them
+                    if last.get(k):
+                        out[k] = last[k]
                 for k in ("stop_check", "note_check"):
                     out[k] = last.get(k) or {
                         "state": "NOT_READ",
@@ -164,7 +174,9 @@ def one(d, tag, point, tree, kind, timed, other):
             }
             same = all(out["same_as_timed"][k] == "same" for k in ("steps", "summary", "records"))
             out["verdict"] = "REPEAT_SAME" if same else "REPEAT_DIFF"
-        if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]):
+        if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]) or any(
+            "FAIL" in (out.get(k) or {}).get("state", "") for k in ("dry_check", "proj_check")
+        ):
             out["verdict"] = "FAILED"
     elif not out["causality_ok"]:
         out["verdict"] = "VOID_CAUSALITY"
