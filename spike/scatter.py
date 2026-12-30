@@ -52,7 +52,7 @@ def cases(total):
 
 
 def serve(traces, out):
-    """After two fillings, of the prompts the price was read for (1,000 to 16,384 new tokens, at most 32,000 in all): the one with the median breaks a page, and the most scattered one."""
+    """After two fillings, of the prompts the price was read for (1,000 to 16,384 new tokens, at most 32,000 in all): the one with the median breaks a page, and the most scattered one. For a decode, each serve's last prompts of at most 32,000, one a stream."""
     import pages
     kept, prompt = [], pages.Serve.prompt
     def keep(self, *a):
@@ -68,6 +68,8 @@ def serve(traces, out):
             steps, n = np.unique(np.diff(p), return_counts=True)
             print(f"exit: {s} streams, {name} of {len(l)}: prompt {i}, {new} new of {len(p)}, a break after {share:.3f} of its pages, most common steps {steps[np.argsort(-n)[:5]].tolist()}")
             picked[f"{s} streams, {name}|{new}"] = p.astype(np.int32)
+        last = [p for taken, _, p in kept if taken >= 2 * POOL and len(p) <= 32000][-s:]
+        picked[f"{s} streams, last {s} together|{','.join(str(len(p)) for p in last)}"] = np.concatenate(last).astype(np.int32)
     np.savez_compressed(out, **picked)
 
 
@@ -87,9 +89,9 @@ def time(prompts, out, passes=15):
         return lambda: paged_attention_ragged(o[:n], room, q[:n], k[:, None], v[:, None], 128 ** -0.5, ptr, p, last, 1, parts, None, "auto", "NHD", 0.0, one, one, None, 256)
     z, exits, rows = np.load(prompts), {}, {}
     for name in z.files:
-        new, p = int(name.split("|")[1]), z[name]
-        exits |= {(name, how, "", 0): prompt([(new, len(p) - new)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
-        rows |= {(name, how, "", 0): decode([len(p)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
+        l, p = [int(n) for n in name.split("|")[1].split(",")], z[name]
+        if "last" not in name: exits |= {(name, how, "", 0): prompt([(l[0], len(p) - l[0])], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
+        rows |= {(name, how, "", 0): decode(l if "last" in name else [len(p)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
     with open(out, "w") as f:
         for part, make, loads in (("prompt", prompt, PROMPTS), ("decode", decode, DECODES), ("exit", exits, None), ("exit decode", rows, None)):
             for name, load in (loads or {"": None}).items():
@@ -109,7 +111,7 @@ def show(out, prompts):
         new, a, b = int(n.split("|")[1]), med(us), med(read[s, n, "in order"])
         us_ = np.mean(place.price([(new, len(prompts[n]) - new)], {m: np.array(c) for m, c in COST.items()}, SPEED, SPREAD))
         print(f"{s} | {n} of {len(prompts[n])} | {a:.0f} ({min(us):.0f} to {max(us):.0f}) | {b:.0f} | {100 * (a / b - 1):+.1f}% | {us_:.0f} | {100 * (us_ / a - 1):+.1f}% | {100 * (us_ / b - 1):+.1f}%")
-    print("\ndecode of one row, caches | context | us read | in order | order costs")
+    print("\ndecode, one row of each prompt or each serve's last prompts together, caches | contexts | us read | in order | order costs")
     row = {(s, n, what): us for p, s, n, what, *_, us in rows if p == "exit decode"}
     for (s, n, what), us in row.items():
         if what != "in order": print(f"{s} | {n} of {len(prompts[n])} | {med(us):.0f} ({min(us):.0f} to {max(us):.0f}) | {med(row[s, n, 'in order']):.0f} | {100 * (med(us) / med(row[s, n, 'in order']) - 1):+.1f}%")
