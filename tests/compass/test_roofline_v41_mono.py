@@ -19,11 +19,20 @@ import pytest
 import test_backend_step_roofline_mla as mla
 from test_backend_step_roofline_v41 import CONFIG
 from test_roofline_glm52_mono import NATIVE
-from test_roofline_kimi_mono_launches import _held, _machine, _step, kernel_seconds
+from test_roofline_kimi_mono_launches import (
+    _held,
+    _machine,
+    _step,
+    expert,
+    kernel_seconds,
+    moves,
+    one_kernel,
+    reached,
+)
 
-from compass.cost.work import Work, _work
+from compass.cost.work import _work
 from compass.pricing import CostRefused
-from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The model walked as ATOM serves it, with mono off, and with no kernel to import.
 WALKS = """
@@ -126,14 +135,14 @@ def test_atoms_plan_places_each_module_in_its_kernel(name, rows, layer, kernels)
 )
 def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
     step, walked = _decode(rows, group), _walks(name)[0]
-    ran, price = collections.defaultdict(Work), collections.Counter()
+    ran, price = collections.defaultdict(list), collections.Counter()
     for m in walked:
         if not m.draft and (kernel := _at(m, rows)):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
-            moe = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
-            ran[kernel] += moe or _work(m, step, rows, rows) or Work()
-    for kernel, work in ran.items():
-        price[f"roofline.{kernel.split('.')[0]}"] += kernel_seconds(work)
+            ran[kernel].append(m)
+    for kernel, held in ran.items():
+        one = one_kernel(kernel, held, step)
+        price[f"roofline.{kernel.split('.')[0]}"] += kernel_seconds(one)
     terms = StepRooflineBackend(_machine(), walked).price(step).terms
     own = {t.name: t.seconds for t in terms if ".mono_" in t.name}
     assert own == pytest.approx(dict(price))
@@ -293,19 +302,50 @@ def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
     block = _step(*[(5, 1029, True)] * requests)
     routed = dict.fromkeys(("moe_routed_rows", "moe_tokens"), dp * rows)
     block = dataclasses.replace(block, **routed) if dp > 1 else block
-    ran, price = collections.defaultdict(Work), collections.Counter()
+    ran, price = collections.defaultdict(list), collections.Counter()
     for m in _drafts(name):
         if kernel := _at(m, rows):
             m = dataclasses.replace(m, dims=m.mono_dims or m.dims, quantized=())
-            moe = sum(_moe(m, block, rows), Work()) if m.kind == "moe" else None
-            ran[kernel] += moe or _work(m, block, rows, rows) or Work()
-    for kernel, work in ran.items():
-        price[f"draft roofline.{kernel.split('.')[0]}"] += kernel_seconds(work)
+            ran[kernel].append(m)
+    for kernel, held in ran.items():
+        one = one_kernel(kernel, held, block)
+        price[f"draft roofline.{kernel.split('.')[0]}"] += kernel_seconds(one)
     step = _decode(requests, dp * requests if dp > 1 else None)
     step = dataclasses.replace(step, draft_group_bs=requests if dp > 1 else None)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if "draft r" in k}
     assert {k: s for k, s in own.items() if ".mono_" in k} == pytest.approx(dict(price))
     assert dp > 1 or own.keys() == price.keys()  # nothing runs apart
+
+
+def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on():
+    """No row one of its modules writes for the next, nor one of the five layers one
+    kernel runs. The compressor hands on no hidden row, nor the draft's head, which
+    reads a row of its table beside each."""
+    (tp8, *_), (fp4, *_), hidden = _walks("tp8"), _walks("fp4"), 5120
+    seam, streams = 24 * 4 * 640 * 4, 2 * 4 * 640 * 2
+    k1 = seam + 1792 * hidden + 4096 * 1280
+    scorer = 4096 * 1280 + 2 * 32 * hidden
+    k2 = seam + 1024 * 4096 + hidden * 1024 + 3 * 288 * hidden
+    moe = 2 * 384 * hidden + 6 * expert(288, hidden, pad=3)
+    entry = 512 * 2  # a window of 128 read and its new row stored, 512 pooled entries
+    pool, index = 512 * entry, 512 * 128
+    one = _decode(1)
+    k1 += entry
+    k2 += 128 * entry
+    both = k1 + k2 - entry  # one kernel holds the row it stores
+    moves(tp8, "mono_k1.2", one, k1 + scorer + streams)
+    moves(tp8, "mono_k2.2", one, k2 + moe + pool + index + streams)
+    moves(tp8, "mono_layer.0", one, both + moe + streams)
+    moves(tp8, "mono_layer.3", one, 5 * (both + moe + pool) + streams)
+    # Each row's new pooled entry gets an index key of 128 fp4 columns.
+    packs = 1024 * hidden * 2 + 128 * 512 * 2
+    whole = both + moe + pool + index / 2 + scorer + packs + 64
+    moves(fp4, "mono_layer.2", one, whole + streams)
+    moves(fp4, "mono_compress.2", _decode(48), packs + 48 * (64 + hidden * 2))
+    draft = 2 * 128 * hidden + reached(128, 3, 5) * expert(288, hidden, pad=3)
+    moves(tp8, "mono_layer.mtp.0", one, k1 - entry + k2 + draft + 5 * streams)
+    head = 16160 * (hidden + 256) * 2 + (hidden + 256) * 2
+    moves(tp8, "mono_head", one, head + 5 * (hidden + 256) * 2)
 
 
 def test_a_draft_kernel_reads_what_its_rank_holds():

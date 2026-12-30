@@ -21,13 +21,17 @@ from test_roofline_kimi_mono_launches import (
     _held,
     _machine,
     _step,
+    expert,
     kernel_seconds,
+    moves,
+    one_kernel,
+    reached,
 )
 from test_run_modules_mtp import HERE
 
 from compass.cost.shape import sum_tokens
-from compass.cost.work import Work, _work
-from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.cost.work import _work
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The experts' MXFP4, and the fp8 that ATOM's recipes quantize the rest to online.
 FP4 = json.loads((HERE / "deepseek_r1_0528_mxfp4_config.json").read_text())
@@ -69,14 +73,9 @@ def _glm52(drafts=3) -> list:
     return walks(config, skip, [*own, "*.mlp.*expert*"], *args, envs=envs)
 
 
-def launched(modules, step) -> float:
-    """The price of one kernel that runs `modules` on `step`, a `head` one on a row a
-    request, on their summed work."""
-    tokens, work = sum_tokens(step.requests), Work()
-    for m in modules:
-        rows = len(step.requests) if m.head else tokens
-        alone = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
-        work += alone or _work(m, step, tokens, rows) or Work()
+def launched(modules, step, kernel="mono_layer") -> float:
+    """The price of the one `kernel` that runs `modules` on `step` (`one_kernel`)."""
+    work = one_kernel(kernel, modules, step)
     return kernel_seconds(work)
 
 
@@ -167,7 +166,7 @@ def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
 
 
 @pytest.mark.parametrize(
-    "requests,drafts,us", [(1, 3, 559.21), (2, 3, 735.18), (1, 4, 606.05)]
+    "requests,drafts,us", [(1, 3, 558.37), (2, 3, 733.57), (1, 4, 605.01)]
 )
 def test_a_served_verify_reduces_once_before_its_first_kernel(requests, drafts, us):
     """The last dense layer's output in a launch of its own, and nothing that runs on
@@ -184,6 +183,22 @@ def test_a_served_verify_reduces_once_before_its_first_kernel(requests, drafts, 
         if selecting:
             price = sum(t.seconds for t in backend.price(step).terms)
             assert price * 1e6 == pytest.approx(us, abs=0.01)
+
+
+@pytest.mark.parametrize("requests", [1, 2])
+def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(requests):
+    """No row one of its modules writes for the next, the indexer among them."""
+    step, hidden, n = _step(*[(4, 1024, True)] * requests), 6144, 4 * requests
+    qkv, q_b, o_proj = 2624 * hidden, 4096 * 2048, hidden * 4096
+    kv_b, router = 16 * (192 + 256) * 512, 256 * hidden * 2
+    # Each request's entries, the new ones stored and the others read.
+    kv = 1024 * requests * (512 + 64)
+    moved = qkv + q_b + o_proj + kv_b + router + kv + 2 * n * hidden * 2
+    moved += (reached(256, 8, n) + 1) * expert(512, hidden)
+    index = q_b + (128 + 2 * 32) * hidden + 1024 * requests * 128
+    served, fused, _ = _glm52()
+    moves(served, "mono_layer.6", step, moved)
+    moves(fused, "mono_layer.6", step, moved + index)
 
 
 @pytest.mark.parametrize("drafts", [3, 4])
