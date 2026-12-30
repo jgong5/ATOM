@@ -22,7 +22,7 @@ TYPES = engines.LayerTypes(
     # Its kernels are index_select, 2 repeat, and for each of Q and K 2 mul, neg, add
     # and 2 cat; the long table's positions take full_like and add first.
     # Inductor fuses them all, with the copies into the attention's inputs, into one where
-    # Q and K are of one size, as MiniCPM3-4B's.
+    # Q and K are of one size, as MiniCPM3-4B's, else into two (`_by_q_and_k`).
     rotary={
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.phi3_long_rope_scaled_rope"
@@ -78,26 +78,33 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
             # several TP ranks into the first norm's, unless it calls that norm.
             fused = not (calls and m.ranks > 1)
             found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=fused))
+        if m.kind == "lm_head" and m.ranks > 1:
+            # Its all-gather ends in a copy of the sampled rows, a view of one, outside
+            # what vLLM compiles.
+            found.append(Module(f"{m.name}.gather_copy", "copy", head=True))
         if m.name == "model.norm" and hasattr(tree, "scale_width"):
             # Its `forward` divides the norm's output, one launch in every mode.
             found.append(Module("divide", "launch", m.dims * 2))
-    return _by_q_and_k(tree, found) if once and not calls else found
+    return _by_q_and_k(tree, found, calls) if once or calls else found
 
 
-def _by_q_and_k(tree, found):
+def _by_q_and_k(tree, found, calls):
     # The default mode turns Q in one kernel and K in another, or both in one where a rank's
     # are of one size, each with the norm ahead of it. Llama 4's norm follows its rope, and
     # K2 Horizon's of several groups is a kernel of its own; one over the TP group's rows
     # keeps its all-gather. Muse Glimmer's Q, scaled between its norm and its rope, takes
-    # two kernels, so an attention's are as many as its modules.
-    for rope in [m for m in found if m.kind == "rotary"]:
+    # two kernels, so an attention's are as many as its modules. A graph that `calls` the
+    # norms and the plain rope still lowers a rope of several kernels, LongRoPE, alone.
+    for rope in [
+        m for m in found if m.kind == "rotary" and (m.kernels > 1 or not calls)
+    ]:
         owner = rope.name.rpartition(".")[0]
         mine = [m for m in found if m.name.rpartition(".")[0] == owner]
         heads = [m.dims[:2] for m in mine if m.kind == "attention"]
         if not heads or engines._is(tree.get_submodule(owner), GLIMMER):
             continue
         widths = {"q": rope.dims[0], "k": 0}
-        for norm in [m for m in mine if m.kind == "norm" and not m.gathers]:
+        for norm in [m for m in mine if m.kind == "norm" and not (m.gathers or calls)]:
             of, _, rest = norm.name.rpartition(".")[2].partition("_")
             grouped = getattr(tree.get_submodule(norm.name), "n_groups", 1) != 1
             named = rest in ("norm", "layernorm") and of in ("q", "k", "query", "key")

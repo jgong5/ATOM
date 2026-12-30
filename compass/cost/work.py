@@ -341,7 +341,8 @@ class Module:
     index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
     decode), `copy` (as `launch`, of a slice of each token's row: one token's is
     contiguous, a view), `replay_launch` (as `launch`, on an unsplit
-    prefill), `pick_rows` (as `hc_mix`, only
+    prefill, or on any step that replays a token graph where no other pads run it),
+    `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -369,7 +370,7 @@ class Module:
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
     `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
-    that it runs on the rows the LM head samples, before it, none where that samples none,
+    that it runs on the rows the LM head samples, none where that samples none,
     or with `steps` on every row of a pass Mono does not split (`_serial`);
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
@@ -413,6 +414,9 @@ class Module:
     `eager` is one a compiled step fuses into another module's kernel.
     `residual` is the bf16 values an element a `norm` moves beside its input and output:
     the residual and the shared expert's output it reads and adds, and the sum it writes.
+    `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
+    blocks the mix reads a token, each a row of the norm's width, the ranks that share
+    the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -477,6 +481,7 @@ class Module:
     saves: float = 0
     eager: bool = False
     residual: int = 0
+    mixed: tuple[int, ...] = ()
 
 
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
@@ -580,8 +585,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
-    if m.kind == "replay_launch" and (view.decode or split):
-        return None  # steps ATOM replays no decoder on
+    if m.kind == "replay_launch":
+        # A token graph's own, or a step's on which ATOM replays its decoder.
+        graph = m.runs[1] and not m.runs[2]
+        if split or (not view.graph_tokens if graph else view.decode):
+            return None
     if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
     if m.kind == "copy" and (fused or tokens == 1):
@@ -661,6 +669,10 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
         moved += width * m.residual * act + fused * sum_tokens(view.requests)
+        if m.mixed:
+            blocks, ranks, least = m.mixed
+            whole = tokens < least or view.graph_rows or view.graph_tokens
+            moved += blocks * (tokens if whole else -(-tokens // ranks)) * d[0] * act
         join = allgather if m.gathers else allreduce
         apart = 2 * (0 != m.chunk < tokens)
         return Work({}, moved, launches=apart) + join(m.ranks, width * act)
@@ -1538,22 +1550,24 @@ def _kpool_index(m: Module, view: BatchView) -> Work:
     """GLM-5-Next's k-pool indexer over the step's rows
     (`sparse_attn_indexer_kpool`): one key a `pool` tokens, pooled from the
     tokens' keys by their gate. Each token's key and pooling gate are read in
-    bf16, once, and the pools the step completes written once, at `fmt`.
+    bf16, once, and the pools the step completes written once, at `fmt`, the
+    scoring's read of them staying inside.
     It scores its decode rows, and its prefill rows on a sparse prefill
     (`_sparse_prefill` past top k `top`): each such query against every
     pooled key before it, V4's indexer at ratio `pool` (`_index_scores`), at
-    `fmt`, its Q read at `fmt` and each request's pooled keys once. A prefill
+    `fmt`, its Q read at `fmt` and each request's older pooled keys once. A prefill
     run dense scores nothing, as ATOM stages it no index rows. Its top-k over
     the pools, the selection it writes, the partial pool each request keeps
     and the scores' weights are left out of this lower bound."""
     heads, dim, pool, top = m.dims
     rows = view.requests
-    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in rows)
+    scored, dense = view.decode, view.prefill
+    if _sparse_prefill(dense, top):
+        scored, dense = rows, ()
+    # A scored request's keys, written here or read, are all in `_index_scores`.
+    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in dense)
     moved = sum_tokens(rows) * 2 * dim * ELEMENT_BYTES[ACT]
     work = Work({}, moved + made * dim * ELEMENT_BYTES[m.fmt])
-    scored = view.decode
-    if _sparse_prefill(view.prefill, top):
-        scored += view.prefill
     if not scored:
         return work
     queries = Work({}, sum_tokens(scored) * heads * dim * ELEMENT_BYTES[m.fmt])

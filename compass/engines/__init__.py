@@ -99,6 +99,8 @@ IDLE_ENV = """
     AMD_LOG_* GPU_DUMP_* GPU_PRINT_CHILD_KERNEL DEBUG_HIP_GRAPH_DOT_PRINT HSA_COREDUMP_*
     HSA_DISABLE_COREDUMP_ON_EXCEPTION HSA_ENABLE_VM_FAULT_MESSAGE HSA_IMAGE_PRINT_SRD
     HSA_ENABLE_QUEUE_FAULT_MESSAGE HSA_TOOLS_REPORT_*
+    # Set to 0, as good as unset, by the recorder's rocprofiler-sdk when HSA starts.
+    HSA_TOOLS_ROCPROFILER_V1_TOOLS
 """
 
 
@@ -153,6 +155,7 @@ QK_NORMS = {
 GATES = {
     "sglang.srt.models.minicpm.MiniCPMAttention": "o_gate",
     "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+    "vllm.model_executor.models.afmoe.AfmoeAttention": "gate_proj",
     "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
 }
 

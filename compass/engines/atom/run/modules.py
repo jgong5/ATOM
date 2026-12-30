@@ -108,7 +108,8 @@ module's own per-rank parameter shapes and attributes:
   as before: the same FLOPs and weight bytes, the input read once, not three
   times.
 - Kimi-K3's `AttnRes`: nothing. Its norms and projection are its layer's (or
-  the model's) own, priced there; they run in it alone. A draft that reads a
+  the model's) own, priced there; they run in it alone, and the norm that scores
+  a mix reads the stored blocks it mixes (`_mixed`). A draft that reads a
   layer's mixture (`KimiK3DSparkGQA`) has the next layer's run once more.
 - a plain `torch.nn.Linear` or a `ReplicatedLinear` with fp32 weights (a router
   gate): a GEMM of its weight, its input and output in fp32.
@@ -1417,7 +1418,8 @@ def _replay_launches(tree) -> list[Module]:
     """The launches of a V4.1 `tree` outside its modules, on a prefill. On a rank with
     no request: each attention's output zeroed, or where a token graph replays a fused
     attention its fp8 planes (`_zero_mxfp8`); each Engram's residual copied; and the
-    forward's output zeroed again, its bytes counted once (`v41_end_forward`). Of one
+    forward's output zeroed again, its bytes counted once (`v41_end_forward`). On any
+    rank that replays a token graph, each Engram's result copied (`_EagerStep`). Of one
     that replays its decoder: its output zeroed, on every row; and where it finishes a
     prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`) the gather of the window's
     rows, the normed ones, in fp8 and its scales too where the first mix quantizes them,
@@ -1431,6 +1433,7 @@ def _replay_launches(tree) -> list[Module]:
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
+    held = (True, True, False)
     found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
@@ -1441,6 +1444,7 @@ def _replay_launches(tree) -> list[Module]:
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if layer.engram is not None:
             own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
+            own += [Module(f"{at}.engram.copy", kind, (copies, copies), runs=held)]
         found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found
@@ -1471,6 +1475,27 @@ def _replay_launches(tree) -> list[Module]:
     ]
 
 
+def _mixed(norm, parent) -> tuple[int, ...]:
+    """A `Module`'s `mixed` for `norm` of `parent`, () where it scores no Kimi-K3
+    `AttnRes` or one that has no block to mix yet."""
+    for seam in parent.children():
+        if not (_is(seam, K3_SEAM) and seam.norm is norm):
+            continue
+        blocks, ranks, least = seam.num_blocks, 1, 0
+        if blocks is None:  # the output mix: every block the layers store
+            config = parent.config
+            blocks = -(-config.num_hidden_layers // config.attn_res_block_size)
+        moe = getattr(parent, "block_sparse_moe", None)
+        if seam is getattr(parent, "mlp_attn_res", None) and moe and moe.row_shardable:
+            from atom.models.kimi_k3.model import _MOE_ROW_SHARD_MIN_TOKENS
+
+            # The rows `takes_row_tail` shards.
+            ranks = moe.tp_size
+            least = max(moe._dual_stream_token_threshold + 1, _MOE_ROW_SHARD_MIN_TOKENS)
+        return (blocks, ranks, least) if blocks else ()
+    return ()
+
+
 def _reduced_after(tree) -> dict[int, int]:
     """The linears of `tree` built not to reduce their result whose Kimi-K3
     layer all-reduces their partial sum right after them, by `id`, each to
@@ -1485,8 +1510,9 @@ def _reduced_after(tree) -> dict[int, int]:
     link hop more, which this lower bound leaves out. That tail also
     reduce-scatters the routed experts' partial where `moe` prices an
     all-reduce, and runs the routed norm and up projection and the residual
-    mix on a rank's eighth of the rows, which are priced on every row: an
-    over-count on those steps, not priced apart here."""
+    mix on a rank's eighth of the rows, which are priced on every row but for
+    the stored blocks the mix reads (`_mixed`): an over-count on those steps,
+    not priced apart here."""
     found = {}
     for module in tree.modules():
         if _is(module, K3_LAYER) and getattr(module, "post_attention_op", False):
@@ -1834,7 +1860,9 @@ def _classify(module, name, parent):
         norm = Module(name, "norm", dims, ranks=tp, fused=tp > 1, logits=logits)
         gated = _is(module, "atom.model_ops.layernorm.RMSNormGated")
         adds = not gated and (name.endswith(DRAFT_FINALS) or with_add(parent, name))
-        return dataclasses.replace(norm, write=(write, 0), residual=2 * adds)
+        return dataclasses.replace(
+            norm, write=(write, 0), residual=2 * adds, mixed=_mixed(module, parent)
+        )
     if _is(module, GATED_NORM) and _is(parent, KDA):
         # Each head of each token, its output in fp8 where it fuses o_proj's
         # per-token quant (`rmsnorm_gated`).
