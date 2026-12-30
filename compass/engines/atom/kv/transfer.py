@@ -648,6 +648,8 @@ class NicPS:
         # shares with its original, which no pass of the clone may change
         self._ne_check = False
         self._shared_ver = None
+        # `next_end`'s walk cut at a horizon: (key, time, flows as walked), to go on from
+        self._ne_walk = None
 
     def clone(self, remap: dict) -> NicPS:
         """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
@@ -754,9 +756,13 @@ class NicPS:
             a = b
         self.tl = t
 
-    def next_end(self):
+    def next_end(self, horizon: float = math.inf):
         """``(time, seq)`` of the earliest end of a call on the wire were no call to
-        start (None with none)."""
+        start (None with none). With a `horizon`, None too once the walk has passed it
+        (strictly) with no end: every end then lies past `horizon` (`settle_ps` reads
+        an end only to compare it with its next event there). The walk is kept, and a
+        later call on the same fluid goes on from it: the same steps, so the same
+        answer."""
         if not self.flows:
             return None
         key = self._ne_key_now()
@@ -766,8 +772,22 @@ class NicPS:
                 return self._ne_val
             # `PROJ_CHECK`: the answer a clone took from its original, computed again
             inherited, self._ne_check = self._ne_val, False
-        fl, copied = self.flows, False  # read in place; copied (bytes left, bytes start) once a window passes a boundary
-        t, n = self.tl, len(self.flows)
+        n, w = len(self.flows), self._ne_walk
+        if w is not None and w[0] == key and inherited is None:
+            # a walk cut short on this fluid: on from where it stopped. Past the
+            # horizon, not at it: an end can lie at exactly the walk's time
+            if w[1] > horizon:
+                if _PROJ_CHECK:
+                    self._ne_horizon_check(horizon, None)
+                return None
+            t, fl, copied = w[1], w[2], True
+            if _PROJ_CHECK:
+                _proj_checked("NicPS.next_end.resumed")
+        else:
+            # read in place; copied (bytes left, bytes start) once a window passes a
+            # boundary
+            fl, copied = self.flows, False
+            t = self.tl
         while True:
             gets, puts, nb = self._wstate(t)
             r = self.law.rate(n, gets, puts)
@@ -787,6 +807,18 @@ class NicPS:
                 if nxt > x:
                     f[0] -= r * (nxt - x)
             t = nxt
+            # No end by `horizon`: every end lies past it. Strictly past: at t ==
+            # horizon a flow whose bytes rounded to 0 at this boundary ends at exactly
+            # t, which `settle_ps` takes before an event at `horizon`. Not where a
+            # clone's taken answer is checked (`PROJ_CHECK`): that walk runs whole.
+            if t > horizon and inherited is None:
+                self._ne_walk = (key, t, fl)
+                if _PROJ_CHECK:
+                    self._ne_horizon_check(horizon, None)
+                return None
+        if _PROJ_CHECK and self._ne_walk is not None and self._ne_walk[0] == key:
+            self._ne_horizon_check(horizon, best)
+        self._ne_walk = None
         if inherited is not None:
             if inherited != best:
                 raise RuntimeError(
@@ -796,6 +828,28 @@ class NicPS:
             _proj_checked("NicPS.next_end.inherited")
         self._ne_key, self._ne_val = key, best
         return best
+
+    def _ne_horizon_check(self, horizon: float, got) -> None:
+        """`PROJ_CHECK`: `next_end`'s answer at `horizon` (`got`: None for past the
+        horizon, or a resumed walk's end) against a whole walk from tl, on a fresh
+        copy of the flows with nothing held."""
+        c = NicPS(self.law)
+        c.tl, c.seq, c.gets, c.puts = self.tl, self.seq, self.gets, self.puts
+        c.flows = {s: list(f) for s, f in self.flows.items()}
+        best = c.next_end()
+        if got is None and not best[0] > horizon:
+            raise RuntimeError(
+                f"{PROJ_CHECK}: next_end said no end by {horizon!r}, the whole walk"
+                f" ends {best!r}"
+            )
+        if got is not None and got != best:
+            raise RuntimeError(
+                f"{PROJ_CHECK}: next_end's resumed walk gave {got!r}, the whole walk"
+                f" {best!r}"
+            )
+        _proj_checked(
+            "NicPS.next_end.horizon" if got is None else "NicPS.next_end.resumed_end"
+        )
 
     def ends(self) -> dict:
         """Each call's end on the wire were no call to start, by seq."""
@@ -1183,7 +1237,9 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
 
     while True:
         tq = heap[0][0] if heap else math.inf
-        ne = nic.next_end()
+        # an end past the next event is not read here (`te <= tq` is false, and
+        # min(tq, te) is tq): the walk stops there
+        ne = nic.next_end(tq)
         te = ne[0] if ne is not None else math.inf
         if first is not None and min(tq, te) >= best:
             break
