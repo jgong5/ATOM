@@ -25,7 +25,7 @@ TRIES=${TASK_TRIES:-2}  # the tries a task's claim gate counts: 2 (a cold one, t
 mkdir -p "$CL"
 log() { echo "$(date -u +%FT%TZ) claim $LANE: $*" >> "$L/claim_$LANE.log"; }
 est() {  # POINT TREE: minutes, as lane.sh's est
-  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abdefq]* || $2 == hpsa[0-9]T ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
+  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abdefghpqr]* || $2 == hpsa[0-9]T ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
   echo "${m:-60}"
 }
 alive() {  # JOB: a claim's job still running (squeue); unknown counts as alive (ident.sh's)

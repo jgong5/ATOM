@@ -57,7 +57,7 @@ TREE_SHAS = _tree_shas()
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsn[a-fq][0-9]$")  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
+PATH_A = re.compile(r"^hpsn[a-hpqr][0-9]$")  # g, h, p, r: speed-up trees on hpsna7, judged as a  # q: a diagnostic tree (hpsnq7, the head-poll census), judged as a  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100
@@ -288,6 +288,25 @@ def dry_check(runs, tag):
     return "DRY_CHECK", text
 
 
+def spans_check(runs, tag):
+    """(state, text) of COMPASS_SPANS_CHECK's proof (the spans_average tree, hpsnr7): SPANS_CHECK (a "compass: spans
+    check" count line, no raise), SPANS_CHECK_NOT_REACHED (no count line: not a pass) or SPANS_CHECK_FAIL (a
+    "COMPASS_SPANS_CHECK:" raise, or logs unreadable); the last count lines quoted."""
+    try:
+        out = subprocess.run(["grep", "-rhoE", "--binary-files=text", r"compass: spans check[^\n]{0,200}|COMPASS_SPANS_CHECK: [^\n]{0,160}",
+                              str(Path(runs) / tag)], capture_output=True, text=True, timeout=600, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "SPANS_CHECK_FAIL", f"logs unreadable ({e.__class__.__name__})"
+    counts = re.findall(r"compass: spans check[^\n]{0,200}", out)
+    raised = re.findall(r"COMPASS_SPANS_CHECK: [^\n]{0,160}", out)
+    text = (" | ".join(c[:200] for c in counts[-3:]) or "no count line") + f"; raised {len(raised)}"
+    if raised:
+        return "SPANS_CHECK_FAIL", text + f" (first: {raised[0][:160]})"
+    if not counts:
+        return "SPANS_CHECK_NOT_REACHED", text + " (not a pass)"
+    return "SPANS_CHECK", text
+
+
 def proj_check(runs, tag):
     """(state, text) of batch 5's per-call proof in a COMPASS_KV_PROJ_CHECK run: PROJ_CHECK (a "KV projection check"
     count line, no raise), PROJ_CHECK_NOT_REACHED (no count line: not a pass) or PROJ_CHECK_FAIL (a raise, or logs
@@ -383,6 +402,11 @@ def path_a(runs, res, items, done, timed):
                 lines.append(f"A_{state} {pt} {tag} {text}")
                 bad = bad or state == "NOTE_CHECK_FAIL"
                 pending = pending or state == "NOTE_CHECK_NOT_REACHED"
+            if pt == it["point"] and any(e.startswith("COMPASS_SPANS_CHECK=") for e in it["env"]):
+                state, text = spans_check(runs, tag)
+                lines.append(f"A_{state} {pt} {tag} {text}")
+                bad = bad or state == "SPANS_CHECK_FAIL"
+                pending = pending or state == "SPANS_CHECK_NOT_REACHED"
             if pt == it["point"] and any(e.startswith("COMPASS_KV_PROJ_CHECK=") for e in it["env"]):
                 state, text = proj_check(runs, tag)
                 lines.append(f"A_{state} {pt} {tag} {text}")

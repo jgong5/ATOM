@@ -1,0 +1,4 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: the spans_average tree hpsnr7 (94b6d4cf4a = hpsna7 + spans_average
+# counting the spans before its window without a copy, bit-identical), its untimed direction run: ONE c120 server (its c160
+# segment first), STOP_CHECK only, so its wall compares with HP_c120_a7s1's. It targets c160's head store_get_price.
+1 ident c120 hpsnr7 HP_c120_r7s1 21600 always COMPASS_KV_STOP_CHECK=1

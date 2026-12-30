@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsnp7's checked runs: COMPASS_KV_PROJ_CHECK=1 (every next_end cut at
+# a horizon or resumed checked against a whole walk; the counts NicPS.next_end.horizon / .resumed / .resumed_end give the
+# real overshoot) with COMPASS_KV_STOP_CHECK=1. c64, then one c120 server; against the old snapshot (p is judged as a).
+1 ident c64 hpsnp7 HP_c064_p7r1 5400 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c120 hpsnp7 HP_c120_p7r1 21600 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1

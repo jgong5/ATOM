@@ -1,0 +1,4 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: the projection tree hpsnp7 (bec3a00d39 = hpsna7 + next_end stopping
+# its walk at settle_ps' next event and resuming it, bit-identical), its untimed direction run: ONE c120 server (its c160
+# segment first), STOP_CHECK only, so its wall compares with HP_c120_a7s1's (and HP_c120_r7s1's).
+1 ident c120 hpsnp7 HP_c120_p7s1 21600 always COMPASS_KV_STOP_CHECK=1

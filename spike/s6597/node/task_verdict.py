@@ -48,7 +48,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-dq])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dghpqr])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -56,8 +56,10 @@ def version(tree):
     # e / f: batch 4's check trees (hpsne4 / hpsnf4: hpsna4 / hpsnb4 with the Store shell's dry-poll signature fixed),
     # their repeats judged against hpsna4 / hpsnb4's timed tasks
     # q: a diagnostic tree on version a (hpsnq7: hpsna7 + the head-poll census), identity required as a's
+    # g, h, p, r: speed-up trees on hpsna7 (the registry: g no yield_gil, h KV-aggregation skip, p the projection's
+    # horizon walk, r spans_average), each judged as version a
     versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233",
-                "q": "without_6233"}
+                **dict.fromkeys("ghpqr", "without_6233")}
     return versions.get(tree[4:5], "unknown")
 
 
@@ -68,20 +70,22 @@ def load(d):
         return None
 
 
-def census(run, d):
-    """COMPASS_HEAD_POLL_CENSUS (a diagnostic): every "compass: head poll census" line of the run's logs (`run`, the node's
-    runs_6597/TAG), in file order, into the result dir's census.txt (at most 20000 lines, the count of the rest noted), so
-    nobody greps on the node; nothing written where the run logged none."""
+def census(run, d, env):
+    """COMPASS_HEAD_POLL_CENSUS (a diagnostic; only for a run whose env has it): the "compass: head poll census" lines of
+    the run's logs (`run`, the node's runs_6597/TAG), at most 20000 (grep -m per file, the read bounded), into the result
+    dir's census.txt, so nobody greps on the node; nothing written where the run logged none."""
     import subprocess
 
+    if "COMPASS_HEAD_POLL_CENSUS=" not in env:
+        return
     try:
-        out = subprocess.run(["grep", "-rh", "--binary-files=text", "compass: head poll census", str(run)],
+        out = subprocess.run(["grep", "-rh", "-m", "20001", "--binary-files=text", "compass: head poll census", str(run)],
                              capture_output=True, text=True, timeout=600, check=False).stdout.splitlines()
     except (OSError, subprocess.TimeoutExpired):
         return
     if out:
-        more = len(out) - 20000
-        (d / "census.txt").write_text("\n".join(out[:20000]) + "\n" + (f"# ... {more} more lines not copied\n" if more > 0 else ""))
+        note = "# cut at 20000 lines\n" if len(out) > 20000 else ""
+        (d / "census.txt").write_text("\n".join(out[:20000]) + "\n" + note)
 
 
 def server_of(d):
@@ -150,18 +154,19 @@ def one(d, tag, point, tree, kind, timed, other):
             not seg
         ):  # the server's run (its logs hold every segment's); a segment has no run directory of its own
             if (Path(RUNS) / d.name).is_dir():
-                census(Path(RUNS) / d.name, d)
                 # each check the repeat ran under (its env: the run's env.txt): its proof's state, as ident_cmp reads it;
                 # a run without one (e.g. the census run, COMPASS_HEAD_POLL_CENSUS alone) has no such field
                 env = (Path(RUNS) / d.name / "env.txt").read_text(errors="replace") if (Path(RUNS) / d.name / "env.txt").is_file() else ""
                 env += (d / "env.txt").read_text(errors="replace") if (d / "env.txt").is_file() else ""
+                census(Path(RUNS) / d.name, d, env)
                 if "COMPASS_KV_STOP_CHECK=" in env or not env:  # no env.txt read: as before, every repeat ran it
                     sc = ident_cmp.stop_check(RUNS, d.name, ident_cmp.MIN_KEPT.get(point, 100))
                     nc = ident_cmp.note_check(RUNS, d.name, ident_cmp.MIN_NOTES)
                     out["stop_check"] = {"state": sc[0], "text": sc[1]}
                     out["note_check"] = {"state": nc[0], "text": nc[1]}
                 for k, name, fn in (("dry_check", "COMPASS_DRY_POLL_CHECK=", ident_cmp.dry_check),
-                                    ("proj_check", "COMPASS_KV_PROJ_CHECK=", ident_cmp.proj_check)):
+                                    ("proj_check", "COMPASS_KV_PROJ_CHECK=", ident_cmp.proj_check),
+                                    ("spans_check", "COMPASS_SPANS_CHECK=", ident_cmp.spans_check)):
                     if name in env:
                         st, tx = fn(RUNS, d.name)
                         out[k] = {"state": st, "text": tx}
@@ -170,7 +175,7 @@ def one(d, tag, point, tree, kind, timed, other):
                     last = json.loads((d / "verdict6597.json").read_text())
                 except (OSError, ValueError):
                     last = {}
-                for k in ("dry_check", "proj_check"):  # kept as recorded, where the run had them
+                for k in ("dry_check", "proj_check", "spans_check"):  # kept as recorded, where the run had them
                     if last.get(k):
                         out[k] = last[k]
                 env = (d / "env.txt").read_text(errors="replace") if (d / "env.txt").is_file() else ""
@@ -202,11 +207,12 @@ def one(d, tag, point, tree, kind, timed, other):
             same = all(out["same_as_timed"][k] == "same" for k in ("steps", "summary", "records"))
             out["verdict"] = "REPEAT_SAME" if same else "REPEAT_DIFF"
             # checked means every check the run had reads its pass: one not reached, or not read here, leaves it unchecked
-            states = [(out.get(k) or {}).get("state", "") for k in ("stop_check", "note_check", "dry_check", "proj_check")]
+            states = [(out.get(k) or {}).get("state", "") for k in ("stop_check", "note_check", "dry_check", "proj_check",
+                                                                    "spans_check")]
             if same and any(x.endswith("NOT_REACHED") or x == "NOT_READ" for x in states):
                 out["verdict"] = "REPEAT_SAME_UNCHECKED"
         if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]) or any(
-            "FAIL" in (out.get(k) or {}).get("state", "") for k in ("dry_check", "proj_check")
+            "FAIL" in (out.get(k) or {}).get("state", "") for k in ("dry_check", "proj_check", "spans_check")
         ):
             out["verdict"] = "FAILED"
     elif not out["causality_ok"]:

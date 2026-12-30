@@ -26,3 +26,5 @@ hpsna7	47051508e901838f94221d6fccc0f51e50736673	path A batch 7 (the formal timin
 hpsnb7	585173b9358906895ff3b4c5d19fe29d149629bc	the same + #6233
 hpsa7T	47051508e901838f94221d6fccc0f51e50736673	hpsna7 traced (#5855 trace hooked in, stage.sh TRACED=1): crit.py figures only, never timed
 hpsnq7	d78d5e190c5e9a197f64dc83aa7433ed32436bfa	hpsna7 + COMPASS_HEAD_POLL_CENSUS (diagnostic, counts and logs only)
+hpsnr7	94b6d4cf4abb89c02de2e871415aacd1dc863f9a	hpsna7 + spans_average counts the spans before its window without a copy (bit-identical; COMPASS_SPANS_CHECK)
+hpsnp7	bec3a00d3991d5e16c2df885c49a0454f465bed8	hpsna7 + next_end stops its walk at settle_ps' next event and resumes it (bit-identical; COMPASS_KV_PROJ_CHECK)

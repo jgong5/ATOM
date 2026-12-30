@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsnr7's checked runs: COMPASS_SPANS_CHECK=1 (spans_average computed
+# the long way too and compared; raises on a difference) with COMPASS_KV_STOP_CHECK=1. c64, then one c120 server. Each
+# against the old snapshot (identity required: r is judged as version a) and ident_cmp's A_SPANS_CHECK line.
+1 ident c64 hpsnr7 HP_c064_r7r1 5400 always COMPASS_SPANS_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c120 hpsnr7 HP_c120_r7r1 21600 always COMPASS_SPANS_CHECK=1 COMPASS_KV_STOP_CHECK=1
