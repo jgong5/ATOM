@@ -46,14 +46,25 @@ est() {  # POINT TREE KIND: minutes
   echo "${m:-60}"
 }
 hm_of() { (HP_MANIFEST_SHA256=none; [ ! -s "$B/in_$1/hppkg.env" ] || . "$B/in_$1/hppkg.env"; echo "$HP_MANIFEST_SHA256"); }
+want_profile() {  # TREE KIND: P's OFFLOAD_PROFILE in this tree's run (rules.offload_profile's on / off): off where the
+  # tree's cell drops it (cells/HPP.sh from v12b, laid in at stage time) unless HPP_KEEP_OFFLOAD_PROFILE reaches the
+  # container (RUN_ENV: untimed kinds only), on with a cell from before (which kept the package's OFFLOAD_PROFILE=1)
+  if grep -q HPP_KEEP_OFFLOAD_PROFILE "$B/tree/$1/ATOM/spike/cells/${CELL:-HPP}.sh" 2> /dev/null; then
+    if [ "$2" != timed ] && [[ " ${RUN_ENV:-} " =~ \ HPP_KEEP_OFFLOAD_PROFILE=[^\ ] ]]; then echo on; else echo off; fi
+  else echo on; fi
+}
 done_before() {  # TAG TREE KIND: RES/TAG's post (post.v8.json, a re-judged one, before post.json) holds it done on the
-  # tree's commit and the package now laid out
+  # tree's commit and the package now laid out, with P's OFFLOAD_PROFILE as this run would have it (a post of the other
+  # state is not done: walls with it on and off are never one cell)
   local p=$RES/$1/post.json; [ -s "$RES/$1/post.v8.json" ] && p=$RES/$1/post.v8.json
   [ -s "$p" ] && python3 -B -I -c 'import json, sys
+sys.path.insert(0, sys.argv[6])
+import rules
 d = json.load(open(sys.argv[1])); v = d["verdict"]
 sys.exit(not (d.get("sha") == sys.argv[2] and d.get("hp_manifest_sha256") == sys.argv[4]
+             and rules.offload_profile(d) == sys.argv[5]
              and (v["counted"] if sys.argv[3] == "timed" else d.get("rc") == [0, 0])))' \
-    "$p" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" 2> /dev/null &&
+    "$p" "$(git -C "$B/tree/$2/ATOM" rev-parse HEAD)" "$3" "$(hm_of "$2")" "$(want_profile "$2" "$3")" "$V" 2> /dev/null &&
     { [ "$3" != trace ] || [ -s "$RES/$1/crit.json" ]; }  # a trace is done once its crit.json is (a stand-in's too)
 }
 clean_ctr() { podman stop -t 20 $CTR > /dev/null 2>&1; podman rm -f $CTR > /dev/null 2>&1; }
@@ -87,7 +98,7 @@ while read -r -u 3 kind point tree tag to; do
     [ "$ts" = 1 ] || { log "$tag skipped: tree $tree has no token-ids store"; continue; }
     grep -qx "$point" "$TOK/warmed.txt" && { log "$tag skipped: the lane store holds $point's texts"; continue; }
   elif done_before "$tag" "$tree" "$kind"; then
-    log "$tag done before on $sha: skipped"; continue
+    log "$tag done before on $sha (OFFLOAD_PROFILE $(want_profile "$tree" "$kind")): skipped"; continue
   fi
   for try in $(seq 1 "$(python3 -B -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import rules; print(rules.MAX_TRIES)' "$V")"); do
     [ $try -gt 1 ] && [ -e "$L/stop" ] && { log "stop file: $tag's rerun not started"; break 2; }

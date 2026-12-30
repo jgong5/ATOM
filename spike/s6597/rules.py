@@ -105,6 +105,34 @@ def cold(growth, requests):
     return growth > max(COLD_FLOOR_FILES, COLD_PER_REQUEST * (requests or 0))
 
 
+# P's OFFLOAD_PROFILE (#6597 logging (a), owner 12-30 15:22): only log lines in a simulated run, yet a run with it on and
+# one with it off are never one cell. v12b's cells/HPP.sh drops it from P's words (HPP_KEEP_OFFLOAD_PROFILE=1 keeps it);
+# a tree staged before carries the old HPP.sh, which kept it. The real recordings ran with it on.
+OFFLOAD_PROFILE_LEGACY = "on"  # a post written before post6597.py recorded it: every such run ran with it on
+OFFLOAD_PROFILE_REALS = "on"
+OFFLOAD_LINES = re.compile(rb"\[OFFLOAD-(?:PERF|SAVE-PROF|LOAD-PROF)\]")  # what it writes in P's logs
+
+
+def flag_on(value):
+    """ATOM's `envs._flag_env` reading of a flag's value: stripped, empty, 0, false, no and off are off."""
+    raw = (value or "").strip().lower()
+    return bool(raw) and raw not in ("0", "false", "no", "off")
+
+
+def offload_profile_of_words(words):
+    """"on" or "off": P's OFFLOAD_PROFILE in its words (PREFILL_ENV, space-separated; the last one wins, as an
+    export of them does); None for None (no words recorded)."""
+    if words is None:
+        return None
+    vals = [w.split("=", 1)[1] for w in words.split() if w.startswith("OFFLOAD_PROFILE=")]
+    return "on" if vals and flag_on(vals[-1]) else "off"
+
+
+def offload_profile(post):
+    """A post's OFFLOAD_PROFILE state (post6597.py's `offload_profile`); one written before the field: on."""
+    return post.get("offload_profile", OFFLOAD_PROFILE_LEGACY)
+
+
 def verdict(r):
     """r: a run's facts (post6597.py). Returns counted, void and provisional with their reasons."""
     void, prov, bad = [], [], []
@@ -136,6 +164,8 @@ def verdict(r):
         void.append(
             f"cold: store grew {r['store_growth']} files over {r.get('requests')} requests"
         )
+    if r.get("offload_profile") == "off" and r.get("offload_profile_lines"):
+        bad.append(f"OFFLOAD_PROFILE off in P's words, yet {r['offload_profile_lines']} [OFFLOAD-*] lines in P's logs")
     m = r.get("lane_mhz")
     if m is None or not MHZ_BAND[0] <= m <= MHZ_BAND[1]:
         prov.append(f"lane clock {m} MHz outside {MHZ_BAND[0]}-{MHZ_BAND[1]}")

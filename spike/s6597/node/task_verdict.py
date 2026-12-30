@@ -118,6 +118,7 @@ def one(d, tag, point, tree, kind, timed, other):
         "aiperf_version": p.get("aiperf_version"),
         "rc": p.get("rc"),
         "causality_ok": p.get("causality_ok"),
+        "offload_profile": p.get("offload_profile", "on"),  # P's OFFLOAD_PROFILE (rules.offload_profile: before v12b, on)
         "counted": v.get("counted"),
         "void_why": v.get("void_why") or [],
         "provisional": v.get("provisional") or [],

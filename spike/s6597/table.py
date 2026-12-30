@@ -97,9 +97,17 @@ def check_one_tree(dirs):
 
 
 def chosen(rs):
-    """The point's counted run: the last counted one (a void or cold run's rerun comes after it)."""
+    """The point's counted run: the last counted one (a void or cold run's rerun comes after it); None, refused, when
+    its counted runs mix P's OFFLOAD_PROFILE on and off (mixed())."""
     c = [r for r in rs if r["verdict"]["counted"]]
-    return c[-1] if c else None
+    return c[-1] if c and not mixed(rs) else None
+
+
+def mixed(rs):
+    """The OFFLOAD_PROFILE states (rules.offload_profile) of a point's counted runs when more than one: a cell that
+    mixes walls with it on and off is refused; [] otherwise."""
+    states = sorted({str(rules.offload_profile(r)) for r in rs if r["verdict"]["counted"]})
+    return states if len(states) > 1 else []
 
 
 def rows(dirs):
@@ -126,6 +134,7 @@ def rows(dirs):
                 "by_window": b,
                 "below": below,
                 "near": near,
+                "mixed": mixed(by.get(p, [])),
             }
         )
     return out
@@ -195,6 +204,12 @@ def table(dirs):
             else ""
         )
     )
+    states = {x["point"]: rules.offload_profile(x["run"]) for x in out if x["run"]}
+    kinds = sorted(set(map(str, states.values())))
+    print(
+        f"OFFLOAD_PROFILE in P: {kinds[0] + ' in every counted run' if len(kinds) == 1 else 'by row (flags)' if kinds else '-'}"
+        f"; the real recordings ran with it {rules.OFFLOAD_PROFILE_REALS}"
+    )
     print(
         "| point | tree | real client wall, min (recordings) | simulated client wall, min | real / simulated, client wall "
         "| real window, s | simulated window, s | real / simulated, window | K2: client wall / window | flags |"
@@ -209,10 +224,14 @@ def table(dirs):
             flags.append(
                 "below 1" + (f" (within {rules.NEAR_ONE:.0%})" if x["near"] else "")
             )
-        if not r:
+        if x["mixed"]:
+            flags.append(f"refused: its counted runs mix OFFLOAD_PROFILE {' and '.join(x['mixed'])}")
+        elif not r:
             flags.append(f"no counted run ({len(x['tried'])} tried)")
         elif r.get("segment_of"):
             flags.append(f"the first segment of {r['segment_of']}'s server")
+        if r and len(kinds) > 1:
+            flags.append(f"OFFLOAD_PROFILE {rules.offload_profile(r)}")
         same = identical(dirs, r, x["point"])
         alt = alt_reference(dirs, r, x["point"]) if same not in (None, "SAME") else None
         if alt and alt[0]:
@@ -249,11 +268,15 @@ def table(dirs):
                 f"requests={r.get('requests')} store+={r.get('store_growth')} socket_outside={r.get('socket_foreign_mean')}/"
                 f"{r.get('socket_foreign_max')} other_lane={r.get('other_lane_mean')} foreign={r.get('foreign_mean')} "
                 f"MHz={r.get('lane_mhz')} run_delay={r.get('run_delay_per_wall')} image={str(r.get('image_id'))[:12]} package={str(r.get('hp_manifest_sha256'))[:12]}"
+                f" offload_profile={rules.offload_profile(r)}"
                 + (f" void: {'; '.join(v['void_why'])}" if v["void"] else "")
                 + (f" bad: {'; '.join(v['bad'])}" if v["bad"] else "")
             )
     below = [x["point"] for x in out if x["below"]]
     print(f"\nbelow 1: {' '.join(below) or 'none'}")
+    refused = [x["point"] for x in out if x["mixed"]]
+    if refused:
+        print(f"REFUSED: counted runs with OFFLOAD_PROFILE on and off in one cell: {', '.join(refused)}")
     if noted:
         print(f"NOTE: published by named exception (rules.IDENTITY_EXCEPTIONS): {', '.join(noted)}")
     if alts:

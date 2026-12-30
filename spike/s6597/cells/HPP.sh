@@ -13,6 +13,8 @@
 #     that turn it on refuse the run;
 #   - COMPASS_LP_PLACE=0 where the tree has it and the words carry COMPASS_LOOP_PLACE_ON_LOOP=1 (the tip refuses the
 #     two together; K2P.sh does the same for K2's words).
+#   - OFFLOAD_PROFILE=1 taken out of P's words (#6597 logging (a): it only adds log lines), unless
+#     HPP_KEEP_OFFLOAD_PROFILE=1.
 # Words that set AITER_CONFIG_GEMM_BF16 for P refuse the run (the second landing's P runs without it).
 # Each segment's client wall, launch to return (warmup in, the deployment's startup out), goes to its directory's
 # client_wall.json: the last segment's directory is OUT itself (what result.py and window.py read), an earlier one
@@ -42,6 +44,13 @@ if [ "$HAS_EARLY_HANDOFF" = 1 ]; then
   printf '%s\n' "${ALL[@]}" | grep -qx 'ATOM_PD_EARLY_HANDOFF=0' || { ALL+=(ATOM_PD_EARLY_HANDOFF=0); ADDED+=(ALL:ATOM_PD_EARLY_HANDOFF=0); }
   printf '%s\n' "${PE[@]}" | grep -qx 'ATOM_PD_EARLY_HANDOFF=0' || { PE+=(ATOM_PD_EARLY_HANDOFF=0); ADDED+=(P_ENV:ATOM_PD_EARLY_HANDOFF=0); }
   printf '%s\n' "${DE[@]}" | grep -qx 'ATOM_PD_EARLY_HANDOFF=0' || { DE+=(ATOM_PD_EARLY_HANDOFF=0); ADDED+=(D_ENV:ATOM_PD_EARLY_HANDOFF=0); }
+fi
+# #6597 logging (a): the package's P_ENV carries OFFLOAD_PROFILE=1 (cmds/k2_words.sh), which in a simulated run only
+# writes the Store worker's [OFFLOAD-SAVE-PROF] / [OFFLOAD-LOAD-PROF] lines and the minute's [OFFLOAD-PERF] line; no
+# check, judge, table or causality tool reads them. Timing runs drop it; HPP_KEEP_OFFLOAD_PROFILE=1 keeps it.
+if [ -z "${HPP_KEEP_OFFLOAD_PROFILE:-}" ]; then
+  kept=(); for w in "${PE[@]}"; do [ "$w" = OFFLOAD_PROFILE=1 ] || kept+=("$w"); done
+  if [ ${#kept[@]} -lt ${#PE[@]} ]; then PE=("${kept[@]}"); ADDED+=(P_ENV:-OFFLOAD_PROFILE=1); fi
 fi
 if [ "$HAS_LP_PLACE" = 1 ] && printf '%s\n' "${ALL[@]}" | grep -qx 'COMPASS_LOOP_PLACE_ON_LOOP=1' &&
   ! printf '%s\n' "${ALL[@]}" | grep -q '^COMPASS_LP_PLACE='; then

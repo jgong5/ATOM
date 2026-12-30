@@ -65,6 +65,33 @@ def lp_delay(sched):
     }
 
 
+def offload_profile(run):
+    """(state, lines) of a run's P OFFLOAD_PROFILE: "on" / "off" by P's words, the PREFILL_ENV line timed.sh writes in
+    RUN/env.txt (rules.offload_profile_of_words; None without it); and its [OFFLOAD-PERF] / [OFFLOAD-SAVE-PROF] /
+    [OFFLOAD-LOAD-PROF] lines in P's logs (deploy.sh's RUN/sim/prefill*.log and the logs under RUN/sim/prefill*/; a
+    segment's are its server's), counted to 1000 a file: what P really ran with, words in the container's own env
+    included; None where no P log is (a re-judge reads RES's copy, which keeps none)."""
+    words = None
+    env = Path(run) / "env.txt"
+    if env.is_file():
+        for line in env.read_text(errors="replace").splitlines():
+            if line.startswith("PREFILL_ENV="):
+                words = line[len("PREFILL_ENV="):]
+    sim = Path(run) / "sim"
+    logs = sorted(sim.glob("prefill*.log")) + sorted(f for d in sorted(sim.glob("prefill*")) if d.is_dir() for f in d.rglob("*.log"))
+    lines = None
+    for f in logs:
+        n = 0
+        with open(f, "rb") as h:
+            for line in h:
+                if rules.OFFLOAD_LINES.search(line):
+                    n += 1
+                    if n == 1000:
+                        break
+        lines = (lines or 0) + n
+    return rules.offload_profile_of_words(words), lines
+
+
 def segment(kv, res, contend):
     """An earlier client segment: (res, export, window stats, requests) with the segment's own figures."""
     sys.path.insert(0, str(Path(kv["tree_dir"]) / "spike"))
@@ -180,6 +207,7 @@ def main():
         **lp_delay(sched),
         "memory": bst.get("memory"),
         "hashes": bst.get("hashes"),
+        **dict(zip(("offload_profile", "offload_profile_lines"), offload_profile(run))),
     }
     if kv.get("segment"):
         r.update(tag=kv.get("tag", r["tag"]), segment_of=run.name, hashes=None)
