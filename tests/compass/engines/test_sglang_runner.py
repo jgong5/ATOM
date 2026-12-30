@@ -526,6 +526,40 @@ def test_a_server_on_mi455_b0_starts_from_its_assumed_readings(tmp_path):
     assert re.search(note + "replaces it", " ".join(log.split()))
 
 
+#: Prints whether the plugin serves the server each set of flags starts.
+CHECK = """
+import json
+import sys
+from sglang.srt.plugins import load_plugins
+load_plugins()
+from sglang.srt.runtime_context import SpawnRanks, publish
+from sglang.srt.server_args import prepare_server_args
+from compass.core import runfile
+from compass.engines.sglang import plugin
+model, held, *cases = sys.argv[1:]
+run = runfile.spec() | {"on_refusal": "abort", "memory_readings": [json.loads(held)]}
+for flags in cases:
+    flags = ["--skip-server-warmup", *flags.split()]
+    args = prepare_server_args(["--model-path", model, *flags])
+    publish(args, role="scheduler", ranks=SpawnRanks(world_rank=0, gpu_id=0))
+    try:
+        print("start", plugin.check_server(run, args))
+    except ValueError as e:
+        print("start", str(e).partition(":")[0])
+"""
+
+
+def test_symmetric_memory_is_refused_above_one_tp_rank_alone(tmp_path):
+    held = json.loads(TP1.read_text())
+    platform = machine_platform(MachineSpec.from_mapping(MACHINE))
+    held["key"] |= keyed_platform(Kind.MEMORY_READINGS, platform)
+    held["key"]["engine_config"] = '{"enable_symm_mem": true, "engine": "sglang"}'
+    flag = "--enable-symm-mem"
+    cases = [json.dumps(held), flag, f"{flag} --tp-size 2"]
+    out = _under_a_run(tmp_path, CHECK, *cases)
+    assert [x for x in out if x.startswith("start")] == ["start None", "start " + flag]
+
+
 #: Prints what SGLang runs a linear layer by in the model each set of flags makes
 #: the runner build, or why it makes none, in a process that imports its modules
 #: before the plugins, as a scheduler's does.

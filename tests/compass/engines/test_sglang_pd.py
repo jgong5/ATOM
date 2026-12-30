@@ -252,6 +252,7 @@ def sgl(monkeypatch, tmp_path):
             "get_exec": lambda: NS(
                 overlap=ctx.overlap,
                 graph=NS(cuda_graph_config=NS(prefill=ctx.prefill_graph)),
+                comm=NS(enable_symm_mem=False),
             ),
             "get_lora": lambda: ctx.lora,
             "get_memory": lambda: ctx.memory,
