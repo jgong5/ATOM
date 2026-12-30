@@ -2297,6 +2297,46 @@ class StoreShell:
                 pending = pending or any(a or b for a, b in self._pp_lag0.values())
         return pending or self._inner.has_pending_work()
 
+    def quiet_until(self, now: float) -> float:
+        """When a KV poll may first find anything to do here, were no message to
+        come (`LPRuntime.quiet`): a copy's next step on the stage stream, which a
+        poll decides a note's margin later, so a poll early at most. ``now``
+        while an offer, a report held, lagging or unreplied, or an ended copy
+        waits, and with the stage stream off. It calls nothing of ATOM's."""
+        if self.__dict__.get("_inert"):
+            return math.inf
+        stage, held = self._stage, self._held
+        if (
+            self._offered
+            or (held is not None and not held.is_empty())
+            or self.__dict__.get("_unreplied")
+            or self.__dict__.get("_pp_hold")
+            or any(a or b for a, b in self.__dict__.get("_pp_lag0", {}).values())
+            or stage is None
+            or stage._done
+        ):
+            return now
+        return stage._events[0][0] if stage._events else math.inf
+
+    def dry_sig(self) -> tuple:
+        """`COMPASS_DRY_POLL_CHECK` (`run.skip_dry_polls`): what an idle KV poll
+        would change here were it to find work: its offers, reports held and
+        stage-stream events and ended copies (not `_decided`, which a passed
+        poll keeps by `skipped`)."""
+        stage, held = self.__dict__.get("_stage"), self.__dict__.get("_held")
+        return (
+            len(self.__dict__.get("_offered") or ()),
+            None if held is None else held.is_empty(),
+            None if stage is None else (len(stage._events), len(stage._done)),
+            bool(self.__dict__.get("_pp_hold")),
+        )
+
+    def skipped(self, t: float) -> None:
+        """A KV poll passed at `t`: where it would have decided steps up to,
+        for a late note's count; it decided none."""
+        if "late_notes" in self.__dict__.get("counts", ()):  # an inert shell has none
+            self._decided = t - stage_stream.NOTE_MARGIN_S
+
     def offload_statistics(self) -> dict:
         """ATOM's counters, rank 0's priced copies, and the shell's counts."""
         if self.__dict__.get("_inert"):

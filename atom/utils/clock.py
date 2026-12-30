@@ -283,6 +283,15 @@ class LPRuntime:
         self.on_stop = None
         self.stop_every = math.inf
         self.n_released = 0  # messages released so far (`next_event` under `stop_fn`)
+        # A KV-polling engine's loop and KV models (`run.skip_dry_polls`), each
+        # ``(until, skipped)``: the earliest instant a poll may find anything to
+        # do, were no message to come, and what the last poll passed would keep.
+        self.quiet: list = []
+        self.poll_s = math.inf  # the loop's KV poll interval
+        # `calls` after a KV poll whose wait ended at its own poll, nothing
+        # released: a pass from it that makes no clock call left no work.
+        self.dry_from = None
+        self.dry_check = None  # COMPASS_DRY_POLL_CHECK's (`run._DryPollCheck`): no poll passed, each checked
         self.trigger_chs = frozenset(
             c.name for c in table.channels_into(me)
             if not c.source.name.startswith("engine")
@@ -472,7 +481,53 @@ class LPRuntime:
         time, and calls `on_stop` there, and after a grant that released a
         message; it returns only where the call it stands for would: at `t`,
         the daemon deadline or a release.
+
+        A KV poll, at `idle` or a socket poll, one `poll_s` on, waits for the
+        first poll past every `quiet` instant (`_past_dry_polls`); the caller
+        is read from its frame, as `idle` is in `atom_digest`.
         """
+        if self.dry_check is not None:  # COMPASS_DRY_POLL_CHECK: the pass that ends here, read at once
+            self.dry_check.end()
+        poll = self.now + self.poll_s
+        if self.quiet and (t == poll or (t == math.inf and t_daemon == poll)):
+            import sys
+
+            polls = idle.__code__, WrappedSocket.poll.__code__  # no owner_poll here: vLLM's coordinator only
+            if sys._getframe(1).f_code in polls:
+                return self._past_dry_polls(t, t_daemon, poll)
+        return self._next_stops(t, t_daemon)
+
+    def _past_dry_polls(self, t: float, t_daemon: float, poll: float) -> float:
+        """Wait from the KV poll at `poll` to the first poll past every `until`,
+        stepped as the loop steps them, each the last plus `poll_s`; then tell
+        each `skipped` the last poll the wait passed. Only from a pass that
+        followed a quiet poll (`dry_from`): one that took a message may leave
+        its idle drain work, which the next poll dispatches."""
+        step, tick, n = self.poll_s, poll, self.n_released
+        check = self.dry_check
+        if self.dry_from == self.calls:
+            until = min(u(self.now) for u, _ in self.quiet)
+            while tick < until:
+                tick += step
+        if check is not None:  # COMPASS_DRY_POLL_CHECK: no poll passed; each that would have been starts a checked pass
+            G = self._next_stops(t, t_daemon)
+            self.dry_from = self.calls if G == poll and n == self.n_released else None
+            check.begin(G, poll, tick, n != self.n_released)
+            return G
+        G = self._next_stops(
+            tick if t == poll else t, tick if t_daemon == poll else t_daemon
+        )
+        self.dry_from = self.calls if G == tick and n == self.n_released else None
+        last, p = None, poll
+        while p < tick and p < G < math.inf:
+            last, p = p, p + step
+        if last is not None:
+            for _, skipped in self.quiet:
+                skipped(last)
+        return G
+
+    def _next_stops(self, t: float, t_daemon: float) -> float:
+        """`next_event` with no poll passed."""
         if self.stop_fn is None:
             return self._next_event(t, t_daemon)
         while True:

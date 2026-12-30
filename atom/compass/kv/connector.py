@@ -1145,6 +1145,18 @@ class SimulatedKVConnector(KVConnectorBase):
         return set(), set()
 
 
+#: What a connector's KV poll settles on the clock alone (`quiet_until`): a
+#: report held back, a write request queued, a write served or waiting for the
+#: send pool, a chunked send, admission or allocation; and this tree's own
+#: (#6223's port): `COMPASS_KV_WRITE_TASKS`' requests of ranks a step late
+#: (`_behind`, asked at the second poll without a forward) and its groups of
+#: writes still to end (`_groups`), and the messages read off the stage sockets
+#: ahead of their take (`_peeked`). Read with a default: a connector built
+#: without `__init__`, or without the switch, has none of them.
+CLOCK_WORK = ("_snapshot", "_queued", "_jobs", "_pool_waiting", "_sends", "_notices", "_reads", "_relay", "_waiting",
+              "_behind", "_groups", "_peeked")
+
+
 #: Set to N (opt-in; unset or 1: one poll behind), a decode connector reports a
 #: finished receive N polls after the first whose clock reached it
 #: (`SimulatedKVConnectorScheduler.process_completions`): MiniMax-M3.1's D ran a
@@ -2134,6 +2146,43 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
             or self._jobs
             or bool(getattr(self, "_pool_waiting", ()))
         )
+
+    def quiet_until(self, now: float) -> float:
+        """When a KV poll may first find anything to do here, were no message to
+        come (`LPRuntime.quiet`): a transfer's report due; ``now`` while
+        anything else waits on the clock (`CLOCK_WORK`), a NIC's writes, or a
+        serving stage's fluid holds a call (`CALL_NIC_PS`: on the wire, asked
+        and not yet posted, or through and not yet back, `send_card`). It reads
+        no socket: a message released ends the wait, and the poll after it runs
+        (`LPRuntime.dry_from`). (#6223's port: this tree has no failed receive
+        reports and no LP fabric; `contention`'s launches, the GIL token's
+        segments, the launch heads and `host_rest` are priced at a forward,
+        which no idle poll runs, and a serving stage's transfers in service
+        keep it at ``now`` through `_jobs`.)"""
+        nic = getattr(self, "_nic", None)
+        if (
+            any(getattr(self, name, None) for name in CLOCK_WORK)
+            or any(getattr(self, "_held", ()))
+            or any(nic.busy() for nic in getattr(self, "_nics", {}).values())
+            or (nic is not None and (nic.flows or nic.pend or getattr(nic, "back", None)))
+        ):
+            return now
+        return min(getattr(self, "_due", {}).values(), default=math.inf)
+
+    def dry_sig(self) -> tuple:
+        """`COMPASS_DRY_POLL_CHECK` (`run.skip_dry_polls`): what an idle KV poll
+        would change here were it to find work: the sizes of the clock work and
+        of the reports due."""
+        nic = getattr(self, "_nic", None)
+        return (
+            *(len(getattr(self, name, None) or ()) for name in CLOCK_WORK),
+            len(getattr(self, "_held", ()) or ()),
+            len(getattr(self, "_due", {})),
+            None if nic is None else (len(nic.flows), len(nic.pend), len(getattr(nic, "back", None) or ())),
+        )
+
+    def skipped(self, t: float) -> None:
+        """A KV poll passed at `t` would have kept nothing here."""
 
     # -- a stage's serving of its own writes (the link's `ServeModel`) --------
 

@@ -4407,6 +4407,175 @@ def _stamp_arrivals(engine_core) -> None:
     scheduler.add, scheduler.extend, scheduler.schedule = counted_add, counted_extend, stamped
 
 
+def skip_dry_polls(engine_core) -> None:
+    """Let a simulated engine's KV polls that can find nothing pass
+    (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
+    head's throughput window and save reconcile, and at every poll while it
+    holds a request whose KV is not loading, a pipeline batch or a state pin,
+    or is held, while a prefill delayer decides or the connector looks tiers
+    up at each pass it schedules, and after a pass whose KV poll reported
+    anything, which may leave its idle drain work; a poll passed keeps the
+    drain's next time. Not
+    where a KV model cannot say when, or on a DP member. (#6223's port: this
+    tree has no quiet channels, which come with the LP fabric; a pipeline
+    stage's `COMPASS_PP_QUIET` send floor is another thing, a stage that sends
+    nothing until a message reaches it.) Under `DRY_POLL_CHECK` no poll is
+    passed and each one that would have been is checked (`_DryPollCheck`)."""
+    from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
+    from atom.utils import envs
+
+    rt, scheduler = clock.installed(), engine_core.scheduler
+    kv = getattr(scheduler, "kv_connector", None)
+    models = getattr(kv, "_connectors", (kv,))
+    if (
+        rt is None
+        or kv is None
+        or not engine_core.kv_transfer_enabled
+        or rt.member is not None
+        or not all(callable(getattr(m, "quiet_until", None)) for m in models)
+    ):
+        return
+    handler, pushed = engine_core.utility_handler, []
+    push = handler.push_metrics
+
+    def pushing(*args, **kwargs):
+        pushed[:] = [rt.now + envs.ATOM_METRICS_UPDATE_INTERVAL_S]
+        return push(*args, **kwargs)
+
+    handler.push_metrics = pushing
+    update, reported, nrep = scheduler._update_from_kv_xfer_finished, [], [0]
+
+    def updating(output):
+        # Read before and after the update: the offload filter clears a
+        # milestone it consumes, and a simulated connector adds its finished
+        # transfers to the same object (`process_completions`).
+        report = output is not None and not output.is_empty()
+        result = update(output)
+        if report or (output is not None and not output.is_empty()):
+            reported.append(True)
+            nrep[0] += 1
+        return result
+
+    scheduler._update_from_kv_xfer_finished = updating
+    head = getattr(engine_core, "is_head", True)  # a later PP stage schedules nothing
+    stats, bm = scheduler.engine_stats, getattr(scheduler, "block_manager", None)
+    timed = stats.throughput_enabled and not stats.throughput_log_interval_steps
+    abandon = getattr(scheduler, "_save_abandon_timeout_s", lambda: 0.0)
+    loading = getattr(scheduler, "_still_loading", lambda seq: False)
+    reconciles = head and abandon() > 0
+
+    def until(now: float) -> float:
+        if reported:
+            reported.clear()
+            return now
+        if (
+            not pushed
+            or scheduler.running
+            or not all(map(loading, scheduler.waiting))
+            # The loop schedules at every pass while the scheduler is not
+            # finished, and each schedule() folds a decision into a prefill
+            # delayer's state (`PrefillDelayer._adapt_observe`).
+            or (
+                getattr(scheduler, "prefill_delayer", None) is not None
+                and not scheduler.is_finished()
+            )
+            # Each schedule() also looks the waiting requests up in the
+            # connector's tiers, which refreshes the tier's LRU
+            # (`Scheduler._prefetch_waiting_lookups`).
+            or (
+                getattr(kv, "prefetch_lookups", None) is not None
+                and not scheduler.is_finished()
+            )
+            or getattr(engine_core, "_in_flight", None)
+            or engine_core._is_engine_held()
+            or getattr(engine_core, "_dynamic_chunking_enabled", False)
+            or (bm is not None and bm.has_pending_state_store_pins())
+            or getattr(bm, "_orphan_load_slots", None)
+        ):
+            return now
+        u = pushed[0]
+        if head and timed:  # a poll early: it closes at `now - last >= interval`
+            window = stats._throughput_last_log_time + stats.throughput_log_interval_s
+            u = min(u, window - step)
+        if reconciles:
+            u = min(u, scheduler._next_save_reconcile_at)
+        return u
+
+    def skipped(t: float) -> None:
+        engine_core._next_idle_kv_drain = t + step
+
+    rt.poll_s = step
+    rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    if os.environ.get(DRY_POLL_CHECK, "0") not in ("", "0"):
+
+        def sig() -> tuple:  # what a poll that found work would have changed (not the drain's next time)
+            return (
+                nrep[0],
+                tuple(pushed),
+                len(scheduler.running),
+                len(scheduler.waiting),
+                scheduler.is_finished(),
+                getattr(stats, "_throughput_last_log_time", None),
+                getattr(scheduler, "_next_save_reconcile_at", None),
+                *(m.dry_sig() for m in models if callable(getattr(m, "dry_sig", None))),
+            )
+
+        rt.dry_check = _DryPollCheck(rt, sig)
+        import logging
+
+        logging.getLogger(__name__).info("compass: dry poll check, %s: on (no KV poll passed; each one that would have been checked)", rt.me)
+
+
+#: Set to anything but 0 (opt-in, untimed: the repeat tasks), no KV poll is
+#: passed (`skip_dry_polls`), so the run is the one without the passing, and
+#: each poll the quiet models would have passed is checked to find nothing
+#: (`_DryPollCheck`): the run raises otherwise.
+DRY_POLL_CHECK = "COMPASS_DRY_POLL_CHECK"
+
+
+class _DryPollCheck:
+    """`DRY_POLL_CHECK` (`LPRuntime._past_dry_polls` hands it every KV poll's
+    wait, none shortened). A wait that ended at its own poll, nothing released,
+    at a poll the quiet models would have passed (before the first poll past
+    every `until`), starts a pass that must find nothing: at the LP's next
+    `next_event`, whatever it asks, the LP's clock calls and released messages
+    and the engine's and each KV model's signature (`dry_sig`) must be as at the
+    pass's start, or the run raises. Counted, and told at 1, 10, 100, every
+    10000 and at exit."""
+
+    def __init__(self, rt, sig) -> None:
+        self.rt, self.sig, self.at, self.tick, self.s0, self.counts = rt, sig, None, None, None, [0, 0]
+        atexit.register(self.told, "at exit")
+
+    def end(self) -> None:
+        """The pass since the last poll: nothing found where it was to be passed."""
+        if self.at is not None:
+            s1 = (self.rt.calls, self.rt.n_released, self.sig())
+            if s1 != self.s0:
+                raise RuntimeError(
+                    f"{DRY_POLL_CHECK}: {self.rt.me}: the KV poll at {self.at!r}, which the quiet models would have "
+                    f"passed (to {self.tick!r}), found work: {self.s0!r} -> {s1!r}"
+                )
+            self.counts[0] += 1
+            n = self.counts[0]
+            if n in (1, 10, 100) or n % 10000 == 0:
+                self.told(f"at {self.rt.now!r} simulated s")
+        self.at = None
+
+    def begin(self, G: float, poll: float, tick: float, released: bool) -> None:
+        """A poll's wait has ended at `G`: its pass is checked when the quiet models would have passed `poll`."""
+        if poll < tick:
+            self.counts[1] += 1
+            if G == poll and not released:
+                self.at, self.tick, self.s0 = G, tick, (self.rt.calls, self.rt.n_released, self.sig())
+
+    def told(self, when: str) -> None:
+        import logging
+
+        logging.getLogger(__name__).info("compass: dry poll check, %s, %s: %d passed polls checked dry, %d claimed", self.rt.me, when,
+                    *self.counts)
+
+
 @contextlib.contextmanager
 def engine_loop(engine_core):
     """Around the engine's loop: `engine_done` once it leaves, which raises if
@@ -4456,6 +4625,8 @@ def engine_loop(engine_core):
             stage_stream.install(engine_core)  # COMPASS_STORE_STAGE_STREAM=1
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
+        if run is not None:
+            skip_dry_polls(engine_core)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)
