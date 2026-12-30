@@ -1,0 +1,11 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode for #6223 (a)'s early check
+# (ctrix, 12-30 11:50): untimed, never in a table, on hpsnc5 = 5d32217361 (hpsna2 fc797d3610 + #6223 (a)), three
+# one-card leases at once, each taking the next free item. Tags HP_c<NNN>_c5<d|s>1: d under COMPASS_DRY_POLL_CHECK=1
+# and COMPASS_KV_STOP_CHECK=1 (no KV poll passed; each one the quiet models would have passed checked to find nothing;
+# every kept stop and note projected again), s with polls really passed and no check. Each against the old snapshot's
+# counted gpu-44 run of its point (HP_c064_time, HP_c016_time) on the engine steps, the client summary and the client
+# records, and d against s of the same point on the same three (the step table differs by design: d passes no poll).
+1 ident c64 hpsnc5 HP_c064_c5d1 5400 always COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c64 hpsnc5 HP_c064_c5s1 5400 always
+3 ident c16 hpsnc5 HP_c016_c5d1 3600 always COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_STOP_CHECK=1
+4 ident c16 hpsnc5 HP_c016_c5s1 3600 always

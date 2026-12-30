@@ -11,3 +11,4 @@ hpsna2	fc797d3610d43d45c0fd8de2425f1d839e1779f6	path A's first batch: hpsna1 + #
 hpsnb2	cb172bb880225742c575edc48044d05ffd6570a2	the same with #6233 on top (its one commit)
 hpsna3	b4e9248f409ffb55a835a2abf20a9c24697dfb7a	path A's second batch: hpsna2 + six #4149 commits + #4454
 hpsnb3	426243b12c01925edb442648d64cacc430058290	the same + #6233
+hpsnc5	5d322173611617881c20a2407c9ac7d6360f160b	check-only (never timed, never in a table): hpsna2 + #6223 (a), its early check run

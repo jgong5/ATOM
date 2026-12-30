@@ -57,7 +57,7 @@ TREE_SHAS = _tree_shas()
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsn[ab][0-9]$")
+PATH_A = re.compile(r"^hpsn[abc][0-9]$")  # c: a check-only tree (hpsnc5, #6223 (a)'s early check)
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100
@@ -263,6 +263,31 @@ def compare(runs, pa, pb):
     return None
 
 
+def dry_check(runs, tag):
+    """(state, text) of #6223's per-call proof in a COMPASS_DRY_POLL_CHECK run: DRY_CHECK (an engine's "dry poll check
+    ... on" line, a passed poll checked dry, no raise), DRY_CHECK_NOT_REACHED (none checked: not a pass) or
+    DRY_CHECK_FAIL (a "found work" raise, no "on" line, or logs unreadable)."""
+    try:
+        out = subprocess.run(["grep", "-rhoE", "--binary-files=text",
+                              r"compass: dry poll check, [^:,]+(: on|, [^:]*: [0-9]+ passed polls checked dry, [0-9]+ claimed)"
+                              r"|COMPASS_DRY_POLL_CHECK: [^:]+: the KV poll at [^ ]+", str(Path(runs) / tag)],
+                             capture_output=True, text=True, timeout=600, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "DRY_CHECK_FAIL", f"logs unreadable ({e.__class__.__name__})"
+    on = sorted(set(re.findall(r"dry poll check, ([^:,]+): on", out)))
+    best = {}
+    for lp, k, m in re.findall(r"dry poll check, ([^:,]+), [^:]*: (\d+) passed polls checked dry, (\d+) claimed", out):
+        best[lp] = max(best.get(lp, (0, 0)), (int(k), int(m)))
+    raised = sorted(set(re.findall(r"COMPASS_DRY_POLL_CHECK: ([^:]+): the KV poll", out)))
+    text = (f"on in {on or 'none'}; " + (", ".join(f"{lp} {k} checked dry of {m} claimed" for lp, (k, m) in sorted(best.items()))
+            or "no count line") + f"; raised in {raised or 'none'}")
+    if raised or not on:
+        return "DRY_CHECK_FAIL", text + ("" if on else " (no 'dry poll check ... on' line)")
+    if sum(k for k, _ in best.values()) < 1:
+        return "DRY_CHECK_NOT_REACHED", text + " (no passed poll checked: not a pass)"
+    return "DRY_CHECK", text
+
+
 def note_check(runs, tag, need):
     """(state, text) of #6245's per-call proof in a STOP_CHECK run: NOTE_CHECK (every kept note told was projected
     again and equal, at least `need` of them over the stages), NOTE_CHECK_NOT_REACHED (fewer: not a pass) or
@@ -314,7 +339,8 @@ def path_a(runs, res, items, done, timed):
             if pt != it["point"]:  # c120's first segment: its post carries no hashes; it takes its server run's identity
                 lines.append(f"A_SEGMENT {pt} {tag} takes {it['tag']}'s identity (c120's server's first segment)")
                 continue
-            runs_of.setdefault((pt, it["tree"]), []).append(tag)
+            dry = any(e.startswith("COMPASS_DRY_POLL_CHECK=") for e in it["env"])
+            runs_of.setdefault((pt, it["tree"]), []).append((tag, dry))
             ident = identity_vs_old(timed, pt, p) if timed else {"verdict": "NO_REFERENCE"}
             if ident["verdict"] == "NO_REFERENCE":
                 lines.append(f"A_VS_44_NA {pt} {tag}: no counted timed run of {pt} on the old snapshot found")
@@ -334,10 +360,21 @@ def path_a(runs, res, items, done, timed):
                 lines.append(f"A_{state} {pt} {tag} {text}")
                 bad = bad or state == "NOTE_CHECK_FAIL"
                 pending = pending or state == "NOTE_CHECK_NOT_REACHED"
+            if pt == it["point"] and any(e.startswith("COMPASS_DRY_POLL_CHECK=") for e in it["env"]):
+                state, text = dry_check(runs, tag)
+                lines.append(f"A_{state} {pt} {tag} {text}")
+                bad = bad or state == "DRY_CHECK_FAIL"
+                pending = pending or state == "DRY_CHECK_NOT_REACHED"
     for (pt, tree), tags in sorted(runs_of.items()):
-        for t in tags[1:]:
-            d = compare(runs, done.get(tags[0]) or post(res, tags[0]), done.get(t) or post(res, t))
-            lines.append(f"A_REPEAT_DIFF {pt} {tree} {tags[0]} {t} {d}" if d else f"A_REPEAT {pt} {tree} {tags[0]} {t} same")
+        (t0, dry0) = tags[0]
+        for t, dry in tags[1:]:
+            pa, pb = done.get(t0) or post(res, t0), done.get(t) or post(res, t)
+            if dry or dry0:  # under COMPASS_DRY_POLL_CHECK no poll is passed: its step table differs by design
+                strip = lambda q: {**q, "hashes": {k: v for k, v in (q.get("hashes") or {}).items() if k != "step_table"}}
+                pa, pb = strip(pa), strip(pb)
+            d = compare(runs, pa, pb)
+            what = "steps, summary and records" if (dry or dry0) else "all four"
+            lines.append(f"A_REPEAT_DIFF {pt} {tree} {t0} {t} {d}" if d else f"A_REPEAT {pt} {tree} {t0} {t} same ({what})")
             bad = bad or bool(d)
     verdict = "A_FAIL" if bad else ("A_PENDING" if pending else "A_PASS")
     return lines, verdict
