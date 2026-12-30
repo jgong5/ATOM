@@ -92,6 +92,7 @@ def time(prompts, out, passes=15):
         l, p = [int(n) for n in name.split("|")[1].split(",")], z[name]
         if "last" not in name: exits |= {(name, how, "", 0): prompt([(l[0], len(p) - l[0])], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
         rows |= {(name, how, "", 0): decode(l if "last" in name else [len(p)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
+        if "last" in name: rows |= {(name, f"in order, {gap} pages between rows", "", 0): decode(l, order(len(p)) + np.repeat(np.arange(len(l)), l) * gap) for gap in (1, 17, 64, 1024)}
     with open(out, "w") as f:
         for part, make, loads in (("prompt", prompt, PROMPTS), ("decode", decode, DECODES), ("exit", exits, None), ("exit decode", rows, None)):
             for name, load in (loads or {"": None}).items():
@@ -111,10 +112,10 @@ def show(out, prompts):
         new, a, b = int(n.split("|")[1]), med(us), med(read[s, n, "in order"])
         us_ = np.mean(place.price([(new, len(prompts[n]) - new)], {m: np.array(c) for m, c in COST.items()}, SPEED, SPREAD))
         print(f"{s} | {n} of {len(prompts[n])} | {a:.0f} ({min(us):.0f} to {max(us):.0f}) | {b:.0f} | {100 * (a / b - 1):+.1f}% | {us_:.0f} | {100 * (us_ / a - 1):+.1f}% | {100 * (us_ / b - 1):+.1f}%")
-    print("\ndecode, one row of each prompt or each serve's last prompts together, caches | contexts | us read | in order | order costs")
+    print("\ndecode, one row of each prompt or each serve's last prompts together, caches | contexts | pages | us read | in order | order costs")
     row = {(s, n, what): us for p, s, n, what, *_, us in rows if p == "exit decode"}
     for (s, n, what), us in row.items():
-        if what != "in order": print(f"{s} | {n} of {len(prompts[n])} | {med(us):.0f} ({min(us):.0f} to {max(us):.0f}) | {med(row[s, n, 'in order']):.0f} | {100 * (med(us) / med(row[s, n, 'in order']) - 1):+.1f}%")
+        if what != "in order": print(f"{s} | {n} of {len(prompts[n])} | {what} | {med(us):.0f} ({min(us):.0f} to {max(us):.0f}) | {med(row[s, n, 'in order']):.0f} | {100 * (med(us) / med(row[s, n, 'in order']) - 1):+.1f}%")
     seen, spread = {}, []
     for p, s, n, what, how, seed, us in rows:
         if "exit" not in p: seen.setdefault((p, n, s), {}).setdefault((what, how), []).append(med(us)); spread.append((np.percentile(us, 90) - np.percentile(us, 10)) / med(us))
