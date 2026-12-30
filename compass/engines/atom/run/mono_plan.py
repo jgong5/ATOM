@@ -33,7 +33,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from compass.cost.work import ANY, UNCLASSIFIED, UNPLACED, Module
+from compass.cost.work import ANY, CONTEXT, UNCLASSIFIED, UNPLACED, Module
 
 logger = logging.getLogger("atom")
 
@@ -65,6 +65,7 @@ def refusal(config, arch: str) -> str | None:
     from atom.models.deepseek_v41.mono import config as mono_config
     from atom.models.deepseek_v41.mono import hi_gate
     from atom.mono.runtime import deployment
+    from atom.utils import envs
 
     folded = _Folded(config)
     with (
@@ -80,7 +81,9 @@ def refusal(config, arch: str) -> str | None:
             drafter = None
             if _dspark(config):
                 model = SimpleNamespace(block_backbone=None)
-                drafter = SimpleNamespace(model=model, lossless=None)
+                # `DSparkLossless.arm`: a sampler, or none unless asked for.
+                lossless = envs.ATOM_SPEC_LOSSLESS_SAMPLING or None
+                drafter = SimpleNamespace(model=model, lossless=lossless)
             host = SimpleNamespace(uva=True, overlap=True)
             builder = SimpleNamespace(engram=SimpleNamespace(host=host))
             ranks = deployment.dp_attention_ranks(folded)
@@ -446,7 +449,9 @@ def v41_kernels(tree, drafted, found: list) -> list:
     A DSpark block's stages run as the target's layers do, each launched alone, and what
     follows them in one launch where the block is greedy, as every one is taken to be
     but under `ATOM_SPEC_LOSSLESS_SAMPLING`, whose sampled block launches it apart.
-    The write of the draft's KV after the target's step keeps its modules' launches."""
+    The write of the draft's KV after a target's step it serves runs in one launch where
+    `MonoDraftContext` takes the draft and the windows are fp8. The columns each rank
+    then gathers from the others are left out, a lower bound."""
     from atom.config import get_current_atom_config
     from atom.models.deepseek_v41.mono.config import MAX_ROWS
     from atom.mono.runtime.consensus import MonoUnsupported
@@ -488,13 +493,19 @@ def v41_kernels(tree, drafted, found: list) -> list:
                 for part, kernel in runs_in.items():
                     kernels[n, part].append(kernel)
     draft = drafted if _dspark(config) else None
+    context = draft and deploy.kv_fp8 and plan.draft_ctx_key(1) is not None
+    context = context and runner.MonoDraftContext._refusal(draft) is None
     draft = draft and _v41_draft(config, deploy, draft, kernels)
     seams = set()  # layers whose first `mhc`, the attention's, is placed
 
     def placed(m):
+        layer, built, rows, d = m.layer, plan, 1, m.dims
+        if context and m.draft == CONTEXT:
+            mono = ((len(kernels[0, "k1"]), "mono_context"),)
+            own = (d[0] // plan.tp, d[1]) if m.name.endswith("main_proj") else ()
+            return replace(m, mono=mono, steps=ANY, mono_dims=own)
         if m.draft < 0 or (draft is None if m.draft else m.layer < 0):
             return m
-        layer, built, rows, d = m.layer, plan, 1, m.dims
         name = m.name.partition(f"layers.{layer}.")[2]
         if m.draft:
             built, rows = draft, m.draft
@@ -517,7 +528,7 @@ def v41_kernels(tree, drafted, found: list) -> list:
             seams.add(layer)
             own = (d[0], d[1] // built.tp) if sharded else ()
             if part == "k2" and not m.draft and layer == len(plan.layers) - 1:
-                m = replace(m, apart=_v41_gathers(plan, deploy, d[1]))
+                m = replace(m, apart=_v41_gathers(plan, deploy, d[1], context))
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
         elif name == "ffn.experts":
@@ -534,12 +545,12 @@ def v41_kernels(tree, drafted, found: list) -> list:
     return [placed(m) for m in found]
 
 
-def _v41_gathers(plan, deploy, hidden: int) -> tuple:
+def _v41_gathers(plan, deploy, hidden: int, context) -> tuple:
     """What `plan`'s runner launches after its last kernel, by the rows it does at: the
     gather of every row of a token-parallel step, the DSpark taps' with it, or of every
     column of a sharded one, whose taps the kernels push. Those are then landed by a
-    launch of their own, but where one launch writes the draft's context from them, as
-    it does into fp8 windows alone (`V41MonoDecodeRunner.write_context`)."""
+    launch of their own, but where one launch writes the draft's `context` from them
+    (`V41MonoDecodeRunner.write_context`)."""
 
     def launch(runs, vectors, **group):
         at = [(s, "gather" if runs(s) else None) for s in range(1, plan.max_rows + 1)]
@@ -549,7 +560,7 @@ def _v41_gathers(plan, deploy, hidden: int) -> tuple:
     taps, group = len(deploy.aux_ids), {"ranks": plan.tp, "fused": True}
     rows = launch(plan.tok_par, 1 + taps, gathers=True, **group)
     columns = launch(plan.shard, 1, gathers=True, **group)
-    landed = (launch(plan.pushes_taps, taps),) if taps and not deploy.kv_fp8 else ()
+    landed = (launch(plan.pushes_taps, taps),) if taps and not context else ()
     return rows, columns, *landed
 
 

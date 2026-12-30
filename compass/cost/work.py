@@ -414,8 +414,8 @@ class Module:
     `eager` is one a compiled step fuses into another module's kernel.
     `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
     blocks the mix reads a token, each a row of the norm's width, the ranks that share
-    the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
-    `launches` adds V4.1's rotation of its replayed last layer's query, and
+    the rows of a step that replays no graph, 1 where none do, and the fewest tokens of
+    such a step. `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
     is the `act` of such a linear's products in latent space, where it is another: on a
@@ -742,6 +742,8 @@ def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
         rows = 2 * d[1] * d[2] * act
     elif m.kind == "window_write":
         kept /= 2  # read as stored
+    elif m.kind == "rotary" and m.draft == CONTEXT:
+        rows = -sum(d[1:]) * ELEMENT_BYTES["fp8"]  # the KV it stores in fp8
     elif m.kind == "block_attention":
         rows = d[1] * act
     elif m.kind == "block_sparse_attention" and d[5]:

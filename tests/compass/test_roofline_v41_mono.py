@@ -30,7 +30,7 @@ from test_roofline_kimi_mono_launches import (
     reached,
 )
 
-from compass.cost.work import _work
+from compass.cost.work import CONTEXT, _work
 from compass.pricing import CostRefused
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -63,17 +63,22 @@ DEPLOYED["dp8 draft"] = (*DP, *DEPLOYED["tp8"][2:])
 DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
 FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
 DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
+DEPLOYED["dp8 fp8 pool"] = (*DEPLOYED["dp8 draft"], "--kv-cache-dtype=fp8")
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
+DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
 DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
+DEPLOYED["unwritten"] = DEPLOYED["fp8 pool"]
 #: One norm of the draft's last stage in a dtype ATOM's `bind_layer` refuses.
 REFUSED = WALKS.replace("walks =", "draft.mtp[-1].ffn_norm.float()\nwalks =")
+#: And the norm of its context, which `MonoDraftContext` refuses.
+UNWRITTEN = WALKS.replace("walks =", "draft.mtp[0].main_norm.float()\nwalks =")
 
 
 @functools.cache
 def _walks(name: str) -> list:
     config = json.loads(CONFIG.read_text())
-    script = REFUSED if name == "refused" else WALKS
-    sampler = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int(name == "sampled"))}
+    script = {"refused": REFUSED, "unwritten": UNWRITTEN}.get(name, WALKS)
+    sampler = {"ATOM_SPEC_LOSSLESS_SAMPLING": str(int("sampled" in name))}
     sampler["ATOM_DSPARK_FUSED_MARKOV_SAMPLE"] = str(int(name != "unfused"))
     with patch.dict(os.environ, sampler):
         printed = mla._printed(script, json.dumps(DEPLOYED[name]), config)
@@ -162,6 +167,7 @@ COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
         ("tp8", 48, {(4 * WIDE, 8): 1}, 4.952),
         ("tp8", 49, {}, 0),
         ("fp8 pool", 8, COLUMNS, 1.714),  # one launch writes the draft's context
+        ("unwritten", 8, COLUMNS | TAPS, 3.468),
         ("fp4", 48, COLUMNS, 1.944),  # no taps
         ("tp4", 11, {(WIDE, 4): 1}, None),
         ("tp4", 12, {(WIDE, 4): 1}, None),
@@ -276,6 +282,7 @@ def _drafts(name: str) -> list:
         ("fp8 pool", 8, "mono_layer", "mono_layer", "mono_head"),
         ("fp8 draft", 1, None, None, None),
         ("sampled", 8, "mono_layer", "mono_layer", None),
+        ("fp4 sampled", 8, "mono_layer", "mono_layer", None),
         ("unfused", 8, "mono_layer", "mono_layer", None),
         ("refused", 1, None, None, None),
     ],
@@ -346,6 +353,12 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on
     moves(tp8, "mono_layer.mtp.0", one, k1 - entry + k2 + draft + 5 * streams)
     head = 16160 * (hidden + 256) * 2 + (hidden + 256) * 2
     moves(tp8, "mono_head", one, head + 5 * (hidden + 256) * 2)
+    # The rank's columns of the three taps' projection, whose rows are read once, a pad
+    # one too, and the three stages' K and V, which no pad row stores.
+    held, taps, kv = 640 * 3 * hidden + 3 * 512 * hidden, 3 * hidden * 2, 3 * 512
+    fp8, padded = _walks("fp8 pool")[0], dataclasses.replace(_decode(5), graph_rows=8)
+    moves(fp8, "mono_context", one, held + taps + kv)
+    moves(fp8, "mono_context", padded, held + 8 * taps + 5 * kv)
 
 
 def test_a_draft_kernel_reads_what_its_rank_holds():
@@ -361,6 +374,43 @@ def test_a_draft_kernel_reads_what_its_rank_holds():
     held = [dataclasses.replace(m, dims=m.mono_dims or m.dims) for m in held]
     moved = sum(_work(m, block, 5, 5).bytes for m in held)
     assert moved == 2 * (vocab + 5) * (hidden + rank)
+
+
+WRITE = {"context_kv", "context_tail", "mtp.0.main_proj", "mtp.0.main_norm"}
+
+
+@pytest.mark.parametrize(
+    "name,most,columns",
+    [
+        ("fp8 pool", 48, 640),
+        ("fp8 draft", 48, 640),  # whose passes no kernel runs
+        ("dp8 fp8 pool", 12, 5120),
+        ("unwritten", None, None),
+        ("tp8", None, None),
+    ],
+)
+def test_one_kernel_writes_the_drafts_context_into_fp8_windows(name, most, columns):
+    wrote = {m.name: m for m in _walks(name)[0] if m.draft == CONTEXT}
+    assert wrote.keys() - {"drafter.window_write"} == {f"drafter.{n}" for n in WRITE}
+    placed = ((most, "mono_context"),) if most else ()
+    assert {m.mono for m in wrote.values()} == {placed}
+    held = wrote["drafter.mtp.0.main_proj"]
+    assert (held.mono_dims or held.dims)[0] == (columns or 5120)
+
+
+def test_only_a_decode_mono_serves_writes_the_context_in_one_launch():
+    served, kv = _walks("fp8 pool")[0], "draft_kv roofline."
+    bare = [dataclasses.replace(m, **NATIVE) if m.draft < 0 else m for m in served]
+    prefill = dataclasses.replace(_step((512, 1024, False)), produces_output=True)
+    peer = dataclasses.replace(_decode(1), group_prefills=True)
+    for step in _decode(49), prefill, peer:
+        assert _seconds(served, step) == _seconds(bare, step)
+        assert f"{kv}gemm" in _seconds(served, step)
+    for step in _decode(1), _decode(48), _step((6, 1024, True), (3, 1024, True)):
+        now, was = _seconds(served, step), _seconds(bare, step)
+        one = now.pop(f"{kv}mono_context")
+        assert 0 < one < sum(was.pop(f"{kv}{k}") for k in ("gemm", "norm", "rotary"))
+        assert now == was
 
 
 def test_only_a_draft_pass_mono_serves_moves():

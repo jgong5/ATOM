@@ -126,8 +126,8 @@ kind of its kernels (`_kernels`): Kimi-K3's `roofline.mono_k1` and `roofline.mon
 DeepSeek-V4's those or `roofline.mono_layer`,
 GLM-5.2's and Qwen3.8's `roofline.mono_layer`, DeepSeek-V4.1's all three, and its
 `roofline.mono_compress` and `roofline.mono_engram`; its DSpark draft's passes the
-first three and `roofline.mono_head`; MiniMax-M3's `roofline.mono_layer`,
-`roofline.mono_pre` and `roofline.mono_post`. A term is `declared`, its
+first three and `roofline.mono_head`, its draft-KV pass `roofline.mono_context`;
+MiniMax-M3's `roofline.mono_layer`, `roofline.mono_pre` and `roofline.mono_post`. A term is `declared`, its
 note naming each input, when a spec field one of its modules read for the
 bound that won, or for its collective, is neither from a datasheet nor
 probed, and `analytical` otherwise. Its `by_bound` holds each module's kernel
@@ -367,7 +367,8 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
     width = max(streams or [p.dims[1] for p in m.parts if p.kind == "gemm"])
     # Check a newly placed kernel against its arguments: no branch here refuses it.
     ends = 2
-    if m.kind in ("mono_compress", "mono_head"):  # it writes KV alone, or ids
+    # It writes KV alone, or ids.
+    if m.kind in ("mono_compress", "mono_head", "mono_context"):
         ends = 1
     # MiniMax-M3 and Kimi-K3 hand a layer's output on beside the residual, not added:
     # a row more for the kernel that opens a layer, and for the one that closes it.
@@ -526,19 +527,22 @@ class StepRooflineBackend(CostBackend):
         by = {kernel: p[kernel]} | {k: p[k] for k in COMM if p[k]}
         return (comm[0], p[kernel] + comm[1], comm[2]), notes, by
 
-    def _kernels(self, held, shapes: Counter, step, peer=False) -> tuple[Counter, str]:
+    def _kernels(
+        self, held, shapes: Counter, step, peer=False, wrote=None
+    ) -> tuple[Counter, str]:
         """`shapes`, the target's modules or the drafter's; on a `step` Mono serves
         some of `held`, the same modules, on, those one of its kernels runs are one
         module of its name, priced on their summed work but its own `_traffic`: a
         bandwidth curve's times hold a launch each, so dropping their floors alone would
-        keep them. And what the price says where Mono's kernels do not import."""
+        keep them. And what the price says where Mono's kernels do not import. A drafter's
+        KV pass runs on `wrote`, the target's step."""
         if not held or step is None:
             return shapes, ""
-        key = held is self.blocks, step, peer
+        key = held is self.blocks, step, peer, wrote
         if key not in self.served:
             kernels, alone, said = {}, Counter(), ""
             for placed, m in held:
-                at = _kernel(placed, step, peer)
+                at = _kernel(placed, wrote if m.draft == CONTEXT else step, peer)
                 if at == m.kind:
                     alone[dataclasses.replace(m, ranks=1, fused=False)] += 1
                     continue
@@ -649,10 +653,10 @@ class StepRooflineBackend(CostBackend):
         idle = self._idle(batch_view)
         drafting = bool(sampled) or batch_view.moe_routed_rows is not None
         held: dict[tuple, list] = {}  # by pass, what one kernel of a drafter runs
-        step = None
+        wrote, step = step, None
         if self.blocks and (decode or _finishing(batch_view)):
             step = self._draft_bs(batch_view), max(m.draft for m, _ in self.blocks)
-        drafted, _ = self._kernels(self.blocks, self.drafted, step)
+        drafted, _ = self._kernels(self.blocks, self.drafted, step, peer, wrote)
         for m, count in ({} if idle else drafted).items():
             sums = kv if samples and m.draft == CONTEXT else drafts
             if m.passes:
