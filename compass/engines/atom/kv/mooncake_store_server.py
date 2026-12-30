@@ -83,7 +83,6 @@ standard library.
 from __future__ import annotations
 
 import argparse
-import collections
 import heapq
 import itertools
 import math
@@ -394,6 +393,7 @@ def _wake(t: float) -> int:
 class _Object:
     group: str
     publisher: str
+    size: int  # its bytes (`Master.size`)
     published: bool = False
 
 
@@ -401,6 +401,7 @@ class _Object:
 class _Group:
     deadline: float = -math.inf  # the lease its members share
     published: list = field(default_factory=list)  # filed members, by key
+    published_bytes: int = 0  # their bytes
     pending: int = 0  # members put and not yet published
     rank: int | None = None  # the bucket it is filed in, None while unfiled
     order: int = 0  # its place among its bucket's groups
@@ -456,8 +457,15 @@ class Master:
         self.groups: dict[str, _Group] = {}
         self.used = 0
         self.filed = 0  # published objects
-        self._filing: list = []  # heap of (bucket, order, group id), lazily stale
-        self._deadlines: list = []  # heap of (deadline, group id), lazily stale
+        # The filing index: each bucket's (order, group id) in filing order, and
+        # the buckets that hold any, a heap; an entry is stale once its group's
+        # (rank, order) is no longer its own.
+        self._buckets: dict[int, deque] = {}
+        self._ranks: list = []
+        # A heap of (deadline, group id) holding an entry no later than each
+        # filed group's deadline: a lease that extends a deadline leaves its
+        # entry behind, and `next_tick` moves an entry up when it reads it.
+        self._deadlines: list = []
         self._order = itertools.count()
         self._last_wake = -math.inf  # the wake of the latest round
 
@@ -470,15 +478,16 @@ class Master:
                 new.append((key, gid))
             elif obj.published:
                 self._lease(obj.group, now + self.ttl)
-        need = sum(self.size(key) for key, _ in new)
+        sizes = [self.size(key) for key, _ in new]
+        need = sum(sizes)
         if self.used + need > self.capacity:
             raise MooncakeStoreRefusal(
                 f"a put of {len(new)} objects ({need} B) at {now:.6f} s, with "
                 f"{self.used} of the Store's {self.capacity} B in use: Mooncake "
                 "fails it at once, which ATOM answers with its failed-save path"
             )
-        for key, gid in new:
-            self.objects[key] = _Object(gid, publisher)
+        for (key, gid), size in zip(new, sizes):
+            self.objects[key] = _Object(gid, publisher, size)
             self.groups.setdefault(gid, _Group()).pending += 1
         self.used += need
         return [key for key, _ in new]
@@ -492,6 +501,7 @@ class Master:
             g = self.groups[obj.group]
             g.pending -= 1
             g.published.append(key)
+            g.published_bytes += obj.size
             self.filed += 1
             self._lease(obj.group, now)
             self._file(obj.group, _bucket(g.deadline))
@@ -513,69 +523,83 @@ class Master:
         groups, while used bytes are above the mark; else never."""
         if not self.used / self.capacity > self.mark:
             return math.inf
-        heap = self._deadlines
-        while heap and not self._live(*heap[0]):
-            heapq.heappop(heap)
-        if not heap:
-            return math.inf
-        return max(_wake(max(now, heap[0][0])), self._last_wake + 1) / TICKS_PER_S
+        heap, groups = self._deadlines, self.groups
+        while heap:
+            deadline, gid = heap[0]
+            g = groups.get(gid)
+            if g is None or g.rank is None or deadline > g.deadline:
+                heapq.heappop(heap)  # gone, unfiled, or an evicted namesake's
+            elif deadline < g.deadline:
+                heapq.heapreplace(heap, (g.deadline, gid))  # leased since
+            else:
+                return max(_wake(max(now, deadline)), self._last_wake + 1) / TICKS_PER_S
+        return math.inf
 
     def evict(self, now: float) -> Round:
-        """One eviction round at `now`."""
+        """One eviction round at `now`. A group under lease stays where it is
+        filed: the round passes it and puts it back in its place."""
         target = max(self.ratio, self.used / self.capacity - self.mark + self.ratio)
         goal = math.ceil(self.filed * min(target, 1.0))
         self._last_wake = _wake(now)
-        last, evicted, gone, skipped, kept = _bucket(now), 0, [], [], []
-        while evicted < goal and self._filing and self._filing[0][0] <= last:
-            rank, order, gid = heapq.heappop(self._filing)
-            g = self.groups.get(gid)
-            if g is None or (g.rank, g.order) != (rank, order):
-                continue
-            if (real := _bucket(g.deadline)) > rank:
-                self._file(gid, real)
-                skipped.append((gid, "moved"))
-            elif now < g.deadline:
-                kept.append((rank, order, gid))
-                skipped.append((gid, "lease"))
+        last, evicted, gone, skipped, left = _bucket(now), 0, [], [], []
+        while evicted < goal and self._ranks and self._ranks[0] <= last:
+            rank = heapq.heappop(self._ranks)
+            filed, kept = self._buckets[rank], []
+            while evicted < goal and filed:
+                order, gid = filed.popleft()
+                g = self.groups.get(gid)
+                if g is None or (g.rank, g.order) != (rank, order):
+                    continue
+                if (real := _bucket(g.deadline)) > rank:
+                    self._file(gid, real)
+                    skipped.append((gid, "moved"))
+                elif now < g.deadline:
+                    kept.append((order, gid))
+                    skipped.append((gid, "lease"))
+                else:
+                    for key in g.published:
+                        del self.objects[key]
+                    evicted += len(g.published)
+                    self.used -= g.published_bytes
+                    self.filed -= len(g.published)
+                    g.published, g.published_bytes, g.rank = [], 0, None
+                    if not g.pending:
+                        del self.groups[gid]
+                    gone.append(gid)
+            filed.extendleft(reversed(kept))
+            if filed:
+                left.append(rank)
             else:
-                for key in g.published:
-                    del self.objects[key]
-                evicted += len(g.published)
-                self.used -= sum(self.size(key) for key in g.published)
-                self.filed -= len(g.published)
-                g.published, g.rank = [], None
-                if not g.pending:
-                    del self.groups[gid]
-                gone.append(gid)
-        for entry in kept:
-            heapq.heappush(self._filing, entry)
+                del self._buckets[rank]
+        for rank in left:
+            heapq.heappush(self._ranks, rank)
         return Round(target, goal, evicted, gone, skipped)
 
     def _lease(self, gid: str, deadline: float) -> None:
         """Extend group `gid`'s lease to `deadline`; it never shortens."""
         g = self.groups[gid]
-        if deadline > g.deadline:
-            g.deadline = deadline
-            if g.rank is not None:
-                self._push_deadline(gid, g)
+        g.deadline = max(g.deadline, deadline)
 
     def _file(self, gid: str, rank: int) -> None:
         """File group `gid` last in bucket `rank`, unless it is filed there."""
         g = self.groups[gid]
         if g.rank != rank:
+            unfiled = g.rank is None
             g.rank, g.order = rank, next(self._order)
-            heapq.heappush(self._filing, (rank, g.order, gid))
-            self._push_deadline(gid, g)
+            if (filed := self._buckets.get(rank)) is None:
+                filed = self._buckets[rank] = deque()
+                heapq.heappush(self._ranks, rank)
+            filed.append((g.order, gid))
+            if unfiled:
+                self._push_deadline(gid, g)
 
     def _push_deadline(self, gid: str, g: _Group) -> None:
         heapq.heappush(self._deadlines, (g.deadline, gid))
-        if len(self._deadlines) > 4 * len(self.groups) + 64:  # drop the stale
-            self._deadlines = [e for e in self._deadlines if self._live(*e)]
+        if len(self._deadlines) > 4 * len(self.groups) + 64:  # one a filed group
+            self._deadlines = [
+                (h.deadline, i) for i, h in self.groups.items() if h.rank is not None
+            ]
             heapq.heapify(self._deadlines)
-
-    def _live(self, deadline: float, gid: str) -> bool:
-        g = self.groups.get(gid)
-        return g is not None and g.rank is not None and g.deadline == deadline
 
 
 def master_of(entry: dict):
@@ -605,25 +629,34 @@ class Pools:
             first.threads,
             first.chunk_bytes,
         )
+        self._by_dir: dict[str, Master] = {}  # key directory -> its pool (`_pool`)
 
     def _pool(self, key: str) -> Master:
-        m = KEY_RANK.search(key)
+        """The pool of the rank `key` names (`KEY_RANK`), read once for each key
+        directory, the key up to its last "/": a match ends at a "/", so the
+        directory holds it."""
+        head = key[: key.rfind("/") + 1]
+        if (pool := self._by_dir.get(head)) is not None:
+            return pool
+        m = KEY_RANK.search(head)
         if m is None:
             raise MooncakeStoreRefusal(
                 f"key {key!r} names no rank, and the {ENTRY} entry states a pool a "
                 "rank"
             )
-        return self.masters[int(m[1])]
+        pool = self._by_dir[head] = self.masters[int(m[1])]
+        return pool
 
-    def _split(self, keys, groups=None) -> dict:
-        by = collections.defaultdict(lambda: ([], []))
+    def _split(self, keys, groups=None):
+        """`keys` (and their `groups`) by pool, in one pass: (pool, (keys,
+        groups)) pairs, each pool first where its first key is."""
+        by: dict = {}
         for i, key in enumerate(keys):
-            held = by[id(pool := self._pool(key))]
+            if (held := by.get(pool := self._pool(key))) is None:
+                held = by[pool] = ([], [])
             held[0].append(key)
             held[1].append(None if groups is None else groups[i])
-            by[id(pool)] = held
-        pools = {id(m): m for m in self.masters}
-        return {pools[k]: v for k, v in by.items()}.items()
+        return by.items()
 
     def size(self, key: str) -> int:
         return self._pool(key).size(key)
