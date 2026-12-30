@@ -151,6 +151,8 @@ nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
 A tied model's LM head is its embedding, priced as the head it is and once more as the lookup.
+Under `--enable-fp32-lm-head` a head that is not quantized writes fp32 logits, which its all-gather
+carries past one TP rank. Its product stays at the bf16 rate.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.

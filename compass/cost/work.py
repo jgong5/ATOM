@@ -415,6 +415,7 @@ class Module:
     `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
     blocks the mix reads a token, each a row of the norm's width, the ranks that share
     the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
+    `out` is the format an `lm_head` writes its logits in and gathers them.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -479,6 +480,7 @@ class Module:
     saves: float = 0
     eager: bool = False
     mixed: tuple[int, ...] = ()
+    out: str = ACT
 
 
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
@@ -649,10 +651,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
             hidden = allgather(dp, rows * d[1] * act)
             logits = all_to_all(dp, rows * d[3] * act)
             return gemm(rows, d[0] // dp, d[1], b=m.fmt) + hidden + logits
-        gathered = sampled * d[0] * m.ranks * act
+        gathered = sampled * d[0] * m.ranks * ELEMENT_BYTES[m.out]
         if m.passes:  # a serial drafter's argmax: each rank's (value, id) pair
             gathered = sampled * pair * m.ranks
-        return gemm(sampled, *d[:2], b=m.fmt) + allgather(m.ranks, gathered)
+        work = gemm(sampled, *d[:2], b=m.fmt, out=m.out)
+        return work + allgather(m.ranks, gathered)
     if m.kind == "logprobs":
         size = ELEMENT_BYTES[m.fmt]
         # A top-k writes each id it picks as an int64 beside its value.

@@ -181,7 +181,8 @@ def compiled(modules, rows) -> list[Module]:
     it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
     It fuses a native norm into one, and an activation (at 1 and 8 rows), and a rotation
     into `ROTATIONS`, a plain one into one where K is as wide as Q (at 1, 2, 3, 8 and 32
-    rows). A tied head's cast of its weight stays one."""
+    rows). A tied head's cast of its weight stays one, but not that of its input, which
+    `--enable-fp32-lm-head` has it cast instead."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
 
     def fused(m):
@@ -191,7 +192,8 @@ def compiled(modules, rows) -> list[Module]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
         most = ROTATIONS.get(m.kernels, 2 + (rows > 2)) if rotary else 1
-        most += (m.kind == "lm_head") - (m.kernels == 5 and even.get(m.layer, False))
+        most += m.kind == "lm_head" and m.out == ACT
+        most -= m.kernels == 5 and even.get(m.layer, False)
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
         return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 
@@ -295,10 +297,14 @@ def walk(
     asked = {(getattr(m, "kv_cache_dtype", ""), attention(m.attn_mqa)) for m in layers}
     dense = gfx95 and backends[0] == "triton" and asked == {("fp8_e4m3", shape)}
     native = any(getattr(m, "_force_native", False) for m in tree.modules())
+    # A quantized head ignores `--enable-fp32-lm-head`.
+    wide = any(getattr(m, "use_fp32_lm_head", False) for m in tree.modules())
     latents = [m for m in layers if hasattr(m, "q_a_layernorm")]
     aiter = [n for m in latents for n in (m.q_a_layernorm, m.kv_a_layernorm)]
     found = []
     for m in engines.walk(tree, TYPES, attention):
+        if m.kind == "lm_head" and wide and m.fmt == ACT:
+            m = dataclasses.replace(m, out="fp32")
         if m.kind in ("rotary", "attention"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))

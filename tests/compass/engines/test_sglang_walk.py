@@ -182,6 +182,29 @@ def test_a_tied_models_embedding_is_its_head_too(named, ranks, held):
     for modules in walked, walk.compiled(walked, 8):
         assert _kernels(modules, "lm_head") == want
     assert _kernels(walk.walk(untied, torch.bfloat16), "lm_head") == [1]
+    # An fp32 product casts its input instead, which Inductor fuses into the last norm.
+    tied.logits_processor.use_fp32_lm_head = True
+    walked = walk.walk(tied, torch.bfloat16)
+    assert _kernels(walked, "lm_head") == want
+    assert _kernels(walk.compiled(walked, 8), "lm_head") == [1]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_an_fp32_head_writes_and_gathers_fp32_logits_of_a_bf16_product(ranks):
+    tree = _qwen3_8b()
+    tree.lm_head.tp_size = ranks
+    bare = walk.walk(tree, torch.bfloat16)
+    tree.logits_processor.use_fp32_lm_head = True
+    walked = walk.walk(tree, torch.bfloat16)
+    view = project.batch_view(_decode(*[512] * 32))
+    assert walked[:-1] == bare[:-1]
+    was, logits = _work(bare[-1], view, 32, 32), 32 * VOCAB * 4
+    sent = (Collective(2, logits),) * (ranks == 2)  # half of what two ranks hold
+    want = dataclasses.replace(was, bytes=was.bytes + logits / 2, comm=sent)
+    for modules in walked, walk.compiled(walked, 32):
+        assert _work(modules[-1], view, 32, 32) == want
+    tree.lm_head.to(torch.float8_e4m3fn)  # its quantization runs the product
+    assert walk.walk(tree, torch.bfloat16)[-1].out == "bf16"
 
 
 def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_none():
