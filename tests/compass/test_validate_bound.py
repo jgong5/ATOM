@@ -183,6 +183,8 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     rank1 = [_line(short), dummy, _line([[200, 200, False]]), _line(decode)]
     record(tmp_path, rank0, rank=0)
     record(tmp_path, rank1, rank=1)
+    engine = tmp_path / "steps" / "dp0.engine.json"
+    engine.write_text(json.dumps({"prefill_buckets": [128, 8192, 16384]}))
 
     got = list(bound.steps(tmp_path, tbo=True))
     views = {name.split(" ", 1)[1]: v for name, v, _ in got}
@@ -190,6 +192,9 @@ def test_a_dp_step_joins_every_ranks_line_by_atoms_rules(tmp_path):
     # 9000 clears the 8192-token bar and both ranks split at their midpoints.
     assert views["dp0 step 0"].micro_batch_tokens == ((4500, 50), (4500, 50))
     assert views["dp1 step 0"].moe_tokens == 9100
+    # A split step replays no token graph; the whole one after it does.
+    assert views["dp0 step 0"].graph_tokens is None
+    assert views["dp0 step 1"].graph_tokens == 16384
     # A dummy rank counts one token and cannot split; nor can a decoding one.
     assert views["dp0 step 1"].moe_tokens == 9001
     assert views["dp0 step 1"].micro_batch_tokens is None

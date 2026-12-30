@@ -314,9 +314,11 @@ def _moe(m: Module, view: BatchView, tokens: int) -> tuple[Work, Work, Work]:
             out = allreduce(m.pcp, tokens * hidden * act) + out
         return Work(), work, out
     if local == experts:
-        # Every rank of a replayed prefill sends its graph's rows, pads too.
+        # Every rank of a replayed prefill sends its graph's rows, pads too, but in
+        # a `replay` layer a peer that does not decode sends only its tail. No view
+        # tells which peers decode, so each counts at one tail, a lower bound.
         if tokens == view.graph_tokens:
-            rows = dp * tokens
+            rows = tokens + (dp - 1) * (m.replay or tokens)
         gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
     padding = m.replay and view.dp_dummy and view.prefill

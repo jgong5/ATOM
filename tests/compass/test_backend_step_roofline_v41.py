@@ -416,6 +416,21 @@ def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
     }
 
 
+@BOUND
+def test_a_decode_beside_a_prefill_gathers_its_tail_in_a_replayed_layer(spec):
+    # The decoding rank sends its graph's 8 rows, the prefilling peer a 2-row tail in
+    # a replayed layer and its own graph's 8 before one; the eager step reads 9.
+    eager = dataclasses.replace(
+        view((1, 30, True)), group_prefills=True, moe_routed_rows=9, moe_tokens=9
+    )
+    graph = dataclasses.replace(eager, graph_tokens=8)
+    for replay, rows in ((2, 8 + 2), (0, 8 + 8)):
+        moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2, replay=replay)
+        was, got = (_cost([moe], v, spec)["roofline.moe"] for v in (eager, graph))
+        sent = (rows - 9) * (2 * 32 * 2 + 2 * 2 * 4) / 2 / LINK
+        assert got - was == pytest.approx(sent)
+
+
 def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
     batch = linear_view((1, 10, True), rung=4)
     with pytest.raises(CostRefused) as refused:
