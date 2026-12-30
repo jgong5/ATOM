@@ -29,6 +29,7 @@ import pytest
 
 from atom.compass import run as compass_run
 from atom.model_engine.early_load import EarlyLoadState
+from atom.model_engine.sequence import SequenceStatus
 from tests.compass.clock.test_lp_runtime import ENGINE, _runtime
 
 INF = math.inf
@@ -100,12 +101,27 @@ class _Kv:
         self.metas.append(t)
 
 
-def _head(in_flight, running=(), flight=(), waiting=(), finished=True):
+def _head(
+    in_flight, running=(), flight=(), waiting=(), finished=True, loads=(), statuses=None
+):
     """A pipeline head (4 stages, two batches in flight at most) under
     `skip_dry_polls`, its metrics pushed at 0: the runtime, the engine, its KV
-    model and `until`, `replayed`."""
+    model and `until`, `replayed`. A waiting request in `loads` has its Store
+    load in flight (an early-load entry); each one's status is `statuses`' (by
+    id), else WAITING_FOR_REMOTE_KVS if it loads, else WAITING."""
     kv = _Kv()
     early = EarlyLoadState()
+    queued = []
+    for i in waiting:
+        default = (
+            SequenceStatus.WAITING_FOR_REMOTE_KVS
+            if i in loads
+            else SequenceStatus.WAITING
+        )
+        queued.append(SimpleNamespace(id=i, status=(statuses or {}).get(i, default)))
+    for seq in queued:
+        if seq.id in loads:
+            early.entries[seq.id] = (seq, 0.0)
     scheduler = SimpleNamespace(
         kv_connector=kv,
         _update_from_kv_xfer_finished=lambda output: None,
@@ -114,9 +130,9 @@ def _head(in_flight, running=(), flight=(), waiting=(), finished=True):
         ),
         block_manager=None,
         _save_abandon_timeout_s=lambda: 0.0,
-        _still_loading=lambda seq: False,
+        _still_loading=lambda seq: seq.id in loads,
         running=[SimpleNamespace(id=i) for i in running],
-        waiting=[SimpleNamespace(id=i) for i in waiting],
+        waiting=queued,
         prefill_delayer=None,
         is_finished=lambda: finished,
         _partial_prefill_count=0,
@@ -206,3 +222,66 @@ def test_without_the_key_a_head_with_batches_in_flight_polls_now(monkeypatch):
 
 def test_the_run_file_key_is_a_per_run_bool():
     assert compass_run.SKIP_HEAD_POLLS in compass_run.PER_RUN
+
+
+# --- a head whose waiting requests all load (batch 8, #6441) ---------------------
+
+
+def test_a_head_whose_waiting_requests_all_load_waits_and_its_replay_ticks_and_prunes_to_them(
+    monkeypatch,
+):
+    rt, engine, kv, early, until, replayed = _install(
+        monkeypatch, True, 0, waiting=(3, 4), loads=(3, 4), finished=False
+    )
+    assert rt.replay_each and until(0.0) > 0.0
+    replayed(0.001)
+    assert (engine.scheduler._schedule_tick, early.tick, kv.metas) == (1, 1, [0.001])
+    early.settled |= {3, 9}
+    early.tick = early.PRUNE_TICKS - 1
+    replayed(0.002)
+    assert early.tick == early.PRUNE_TICKS and early.settled == {
+        3
+    }  # pruned to the requests waiting
+
+
+@pytest.mark.parametrize(
+    "loads, statuses",
+    [
+        ((3,), None),  # request 4 waits, not loading
+        (
+            (3, 4),
+            {4: SequenceStatus.WAITING},
+        ),  # request 4 is WAITING: the early-load scan may admit it
+    ],
+)
+def test_a_head_with_a_waiting_request_its_passes_can_act_on_polls_now(
+    monkeypatch, loads, statuses
+):
+    *_, until, _ = _install(
+        monkeypatch,
+        True,
+        0,
+        waiting=(3, 4),
+        loads=loads,
+        statuses=statuses,
+        finished=False,
+    )
+    assert until(0.0) == 0.0
+
+
+def test_the_dry_poll_check_holds_a_checked_pass_to_its_replay(monkeypatch):
+    """`_DryPollCheck` with a `state` and its replay's `predict`: a pass that leaves `state()` where the replay would
+    passes; one that leaves it elsewhere raises (batch 8)."""
+    monkeypatch.setattr(compass_run.atexit, "register", lambda *a, **k: None)
+    rt = SimpleNamespace(calls=0, n_released=0, me="engine-P-pp0", now=0.0)
+    cell = [5]
+    check = compass_run._DryPollCheck(
+        rt, lambda: (), lambda: cell[0], lambda: cell[0] + 1
+    )
+    check.begin(0.001, 0.001, 0.004, False)
+    cell[0] = 6
+    check.end()
+    check.begin(0.002, 0.002, 0.004, False)
+    cell[0] = 8
+    with pytest.raises(RuntimeError, match="where its replay writes 7"):
+        check.end()

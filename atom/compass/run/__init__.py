@@ -4523,10 +4523,40 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
             and not (early is not None and early.entries)
         )
 
+    from atom.model_engine.sequence import SequenceStatus
+
+    remote, waiting_status = SequenceStatus.WAITING_FOR_REMOTE_KVS, (
+        SequenceStatus.WAITING,
+        SequenceStatus.WAITING_FOR_REMOTE_KVS,
+    )
+
+    def loading_held() -> bool:
+        """A head that holds requests with nothing in flight or running, every waiting one's Store load in flight
+        (WAITING_FOR_REMOTE_KVS, `_still_loading`): each pass's `schedule()` admits none of them and starts nothing
+        (`_early_load_candidate` takes only WAITING requests; Phase 2 keeps a loading head in place), so its passes
+        act on nothing until a load's report or a message (jgong5/ATOM#6597 batch 8, #6441)."""
+        s = scheduler
+        return (
+            early_ticks
+            and bool(s.waiting)
+            and not s.running
+            and not s._partial_prefill_count
+            and all(seq.status == remote and loading(seq) for seq in s.waiting)
+            and not s._rejected
+            and not s._abort_awaits_meta
+            and not s.finished_recving_kv_req_ids
+            and not s.failed_recving_kv_req_ids
+            and s.prefill_delayer is None
+            and s.delay_factor <= 0
+            and all(seq.status in waiting_status for seq, _ in early.entries.values())
+        )
+
     def kind() -> str | None:
-        """The head's passes until a message: parked, drained, or neither."""
-        if not parks or not engine_core._in_flight:
+        """The head's passes until a message: parked, drained, loading, or neither."""
+        if not parks:
             return None
+        if not engine_core._in_flight:
+            return "loading" if loading_held() else None
         if len(engine_core._in_flight) >= engine_core.pp_max_inflight:
             return "parked"
         return "drained" if drained() else None
@@ -4584,12 +4614,12 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     builds = getattr(kv, "is_offload", False) or getattr(kv, "is_producer", False)
 
     def replayed(t: float) -> None:
-        if passing[0] == "drained":  # `Scheduler._schedule` on its empty path
+        if passing[0] in ("drained", "loading"):  # `Scheduler._schedule`, which schedules nothing
             scheduler._schedule_tick += 1
             if early_ticks:
                 early.tick += 1
-                if early.tick % early.PRUNE_TICKS == 0:
-                    early.prune(set())
+                if early.tick % early.PRUNE_TICKS == 0:  # to the requests waiting: none when drained
+                    early.prune({seq.id for seq in scheduler.waiting})
         elif passing[0] is None:  # the idle drain (`_advance_idle_kv_transfer`)
             engine_core._next_idle_kv_drain = t + step
             if not builds:  # `_dispatch_idle_offload_work` builds no metadata
@@ -4624,7 +4654,53 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
                 *(m.dry_sig() for m in models if callable(getattr(m, "dry_sig", None))),
             )
 
-        rt.dry_check = _DryPollCheck(rt, sig)
+        def builds_counted(m) -> dict | None:
+            """ATOM's counters `StoreShell.replay_meta` bumps for `m`, None where it bumps none."""
+            d = getattr(m, "__dict__", {})
+            if not callable(getattr(m, "replay_meta", None)) or d.get("_inert") or d.get("_stage") is None:
+                return None
+            inner = d.get("_inner")
+            return None if inner is None else inner.__dict__.get("_perf_counters", {})
+
+        def state() -> tuple:  # what `replayed` writes, as it stands (batch 8)
+            counts = [builds_counted(m) for m in models]
+            return (
+                scheduler._schedule_tick,
+                None
+                if early is None
+                else (
+                    early.tick,
+                    frozenset(early.settled),
+                    tuple(sorted(early.retry_at.items(), key=repr)),
+                    frozenset(early._counted),
+                    tuple(sorted(early.skips.items())),
+                ),
+                tuple(seq.id for seq in scheduler.waiting),
+                tuple(None if c is None else c.get("build_meta_n", 0) for c in counts),
+            )
+
+        def predict() -> tuple | None:
+            """What the replay of a passed pass of this kind would leave `state()` at; None (not compared) for a
+            kind whose writes the replay does not restate (an idle pass's drain only)."""
+            kind_now = passing[0] if parks else None
+            if kind_now not in ("parked", "drained", "loading"):
+                return None
+            tick, ea, waiting, metas = state()
+            if kind_now == "parked":
+                return (tick, ea, waiting, metas)
+            if ea is not None and early_ticks:
+                n, settled, retry, counted, skips = ea
+                n += 1
+                if n % early.PRUNE_TICKS == 0:
+                    keep = set(waiting)
+                    settled = frozenset(x for x in settled if x in keep)
+                    retry = tuple(kv_ for kv_ in retry if kv_[0] in keep)
+                    counted = frozenset(x for x in counted if x[0] in keep)
+                ea = (n, settled, retry, counted, skips)
+            metas = tuple(None if n is None else n + 1 for n in metas)  # ATOM's build, counted (`replay_meta`)
+            return (tick + 1, ea, waiting, metas)
+
+        rt.dry_check = _DryPollCheck(rt, sig, state, predict)
         import logging
 
         logging.getLogger(__name__).info("compass: dry poll check, %s: on (no KV poll passed; each one that would have been checked)", rt.me)
@@ -4647,8 +4723,11 @@ class _DryPollCheck:
     pass's start, or the run raises. Counted, and told at 1, 10, 100, every
     10000 and at exit."""
 
-    def __init__(self, rt, sig) -> None:
+    def __init__(self, rt, sig, state=None, predict=None) -> None:
         self.rt, self.sig, self.at, self.tick, self.s0, self.counts = rt, sig, None, None, None, [0, 0]
+        # batch 8: `state()`, what a passed pass's replay writes as it stands, and `predict()`, what the replay would
+        # make of it; a checked pass must leave `state()` at the prediction made at its start
+        self.state, self.predict, self.want = state, predict, None
         atexit.register(self.told, "at exit")
 
     def end(self) -> None:
@@ -4660,11 +4739,16 @@ class _DryPollCheck:
                     f"{DRY_POLL_CHECK}: {self.rt.me}: the KV poll at {self.at!r}, which the quiet models would have "
                     f"passed (to {self.tick!r}), found work: {self.s0!r} -> {s1!r}"
                 )
+            if self.want is not None and (got := self.state()) != self.want:
+                raise RuntimeError(
+                    f"{DRY_POLL_CHECK}: {self.rt.me}: the pass after the KV poll at {self.at!r} wrote {got!r}, where "
+                    f"its replay writes {self.want!r}"
+                )
             self.counts[0] += 1
             n = self.counts[0]
             if n in (1, 10, 100) or n % 10000 == 0:
                 self.told(f"at {self.rt.now!r} simulated s")
-        self.at = None
+        self.at = self.want = None
 
     def begin(self, G: float, poll: float, tick: float, released: bool) -> None:
         """A poll's wait has ended at `G`: its pass is checked when the quiet models would have passed `poll`."""
@@ -4672,6 +4756,7 @@ class _DryPollCheck:
             self.counts[1] += 1
             if G == poll and not released:
                 self.at, self.tick, self.s0 = G, tick, (self.rt.calls, self.rt.n_released, self.sig())
+                self.want = None if self.predict is None else self.predict()
 
     def told(self, when: str) -> None:
         import logging
