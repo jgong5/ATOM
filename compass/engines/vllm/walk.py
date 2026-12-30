@@ -5,8 +5,6 @@
 vLLM's model built on the meta device by `compass.engines.walk` over vLLM's
 layer types, so it imports no vLLM module."""
 
-import inspect
-import re
 from dataclasses import replace
 
 from compass import engines
@@ -60,9 +58,7 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
     for m in engines.walk(tree, TYPES, _attention):
         if (m.kind, m.fmt) == ("attention", "fp8"):
             m = replace(m, act="fp8", backends=_fp8_products(tree, m))
-        if m.name == "model.norm" and once and not calls:
-            m = replace(m, residual=m.residual // 2)  # Inductor drops the unread sum
-        if calls and m.kind == "launch" and m.name.endswith(".add"):
+        if calls and (m.kind == "norm" or m.name.endswith(".add")):
             m = replace(m, eager=False)
         if m.kind == "gemm" and m.name.endswith(".wqkv"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
@@ -87,40 +83,14 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         if m.name == "model.norm" and hasattr(tree, "scale_width"):
             # Its `forward` divides the norm's output, one launch in every mode.
             found.append(Module("divide", "launch", m.dims * 2))
-    if once:
-        found = _with_sums(tree, found)
+    if once and not calls:
+
+        def after(norm):  # whether its layer runs a block ahead of its first norm
+            ran = engines.called(tree.get_submodule(norm.rpartition(".")[0]))
+            return not any(engines._is(n, *TYPES.norms) for n in ran[:1])
+
+        found = engines.with_sums(found, after)
     return _by_q_and_k(tree, found, calls) if once or calls else found
-
-
-def _with_sums(tree, found):
-    # Inductor fuses an addition of a layer's own `forward` into a norm's kernel, which
-    # reads the residual too and writes the sum for the next addition. An addition of a
-    # norm's output, as Exaone 4's, writes the sum in place of that output, and the last
-    # one's kernel runs the final norm. A layer of a norm on both sides, as Muse Glimmer's,
-    # runs two in a kernel, which moves what the two are charged already.
-    owners = [m.name[:-4] for m in found if m.eager and m.name.endswith(".add")]
-    final = [i for i, m in enumerate(found) if m.kind == "norm"][-1:]
-    for owner in dict.fromkeys(owners):
-        layer = tree.get_submodule(owner)
-        mine = [
-            i
-            for i, m in enumerate(found)
-            if m.kind == "norm" and m.name.rpartition(".")[0] == owner
-        ]
-        if not mine or len(mine) > owners.count(owner):
-            continue
-        # Whether it norms what it adds to later: the first call to run holds no other.
-        source = inspect.getsource(type(layer).forward)
-        first = re.search(r"self\.(\w+)\([^()]*\)", source)[1]
-        before = engines._is(getattr(layer, first), *TYPES.norms)
-        for i in mine:
-            found[i] = replace(found[i], residual=1 + before)
-        if owner == owners[-1] and final[0] not in mine:
-            if before:  # the final norm adds the last sum, which nothing reads
-                found[mine[-1]] = replace(found[mine[-1]], residual=1)
-            else:
-                found[final[0]] = replace(found[final[0]], eager=True)
-    return found
 
 
 def _by_q_and_k(tree, found, calls):

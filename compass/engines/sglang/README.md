@@ -180,8 +180,8 @@ An addition a decoder layer runs outside its modules is a launch, as the two of 
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0. A compiled decode launches
 none of them: an addition runs in a norm's kernel, which then moves the residual and, but for the last, the sum
 that the next one reads. Where a layer norms what it adds, as EXAONE-4.0 does, it moves the residual alone, and
-the last addition's kernel runs the final norm. A layer of a norm on both sides of a block, as Muse Glimmer's,
-runs two norms in a kernel, and is charged one for each.
+the last addition's kernel runs the final norm. In a layer of a norm on both sides of a block, as Muse
+Glimmer's, AFMoE's and GLM-4's, one kernel runs a block's output norm, the addition and the next norm.
 So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
 
 - EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3

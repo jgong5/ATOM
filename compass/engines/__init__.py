@@ -236,8 +236,7 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
     stages declare. A norm that takes the residual adds it in its own kernel."""
     from compass.cost.work import Module
 
-    grandchildren = (a for c in layer.children() for a in c.children())
-    if not any(_is(a, types.attention) for a in grandchildren):
+    if not _attends(layer, types):
         return []
     written, adds, ops = [type(layer).forward], 0, []
     for stage in vars(layer).values():
@@ -260,6 +259,53 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
     fused = types.fuses or adds > 0
     scale = Module(f"{name}.scale", "launch", (wide, wide), eager=fused)
     return [scale] * scales + [add] * adds
+
+
+def _attends(layer, types: LayerTypes) -> bool:
+    return any(_is(a, types.attention) for c in layer.children() for a in c.children())
+
+
+def called(layer) -> list:
+    """The children of `layer` that its `forward` calls, in the order it runs them, a stage of
+    SGLang's as the norm it reads through or, at its end, the one its output does."""
+    source = ast.parse(textwrap.dedent(inspect.getsource(type(layer).forward)))
+    calls = [n for n in ast.walk(source) if isinstance(n, ast.Call)]
+    ran, own = [], [*layer.children()]
+    # A call ends after those of its arguments, which run first.
+    for call in sorted(calls, key=lambda c: (c.end_lineno, c.end_col_offset)):
+        _, name, step = f"{ast.unparse(call.func)}..".split(".", 2)
+        m = getattr(layer, name, None)
+        if declared := getattr(m, "declaration", None):
+            end = getattr(declared, "output_transform", None)
+            m = m.norm if step.startswith("prepare") else getattr(end, "apply", None)
+        ran += [c for c in own if c is m and c not in ran]
+    return ran
+
+
+def with_sums(modules, after: Callable[[str], bool]) -> list[Module]:
+    """`modules` as Inductor compiles them: a kernel that runs a norm runs the addition
+    ahead of it too, so it also reads the residual and writes the sum for the next addition,
+    but the last, whose sum nothing reads. A norm that is ``after`` a block, by name, with no
+    norm behind it (EXAONE 4's) writes the sum in place of its output, and the last one's
+    kernel runs the final norm. One with a norm behind it is `eager` already."""
+    norms = [m for m in modules if m.kind == "norm" and not m.eager]
+    names = [m.name for m in norms]
+    owners = [m.name[:-4] for m in modules if m.eager and m.name.endswith(".add")]
+    # A final norm, outside the layers, that is handed the last sum's two terms reads one.
+    ends = [m for m in norms if not re.search(r"\.\d+\.", m.name)]
+    moved = {m.name: m.residual // 2 for m in ends}
+    for owner in owners:
+        own = [n for n in names if n.rpartition(".")[0] == owner]
+        if own and len(own) <= owners.count(owner):
+            behind = all(map(after, own))
+            moved |= dict.fromkeys(own, 2 - behind)
+            if owner == owners[-1] and names[-1] not in own:
+                moved |= {names[-1]: None} if behind else {own[-1]: 1}
+    values = [moved.get(m.name, m.residual) for m in modules]
+    return [
+        dataclasses.replace(m, eager=m.eager or n is None, residual=n or 0)
+        for m, n in zip(modules, values)
+    ]
 
 
 def handed(module, name, parent) -> int:
@@ -334,7 +380,13 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
             return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
-            return Module(name, "norm", (width,), residual=handed(module, name, parent))
+            ran = called(parent) if types.fuses and _attends(parent, types) else []
+            # Inductor runs a block's output norm, the addition and the norm behind it, of
+            # this layer or the next, in one kernel.
+            behind = dict(zip(ran, ran[1:] + ran[:1])).get(module, module)
+            fused = behind is not module and _is(behind, *types.norms)
+            adds = handed(module, name, parent)
+            return Module(name, "norm", (width,), eager=fused, residual=adds)
         heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)

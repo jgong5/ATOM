@@ -181,26 +181,6 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
     return dataclasses.replace(m, kernels=8 + add * (3 - wide) - (first and wide))
 
 
-def _sums(modules) -> dict[str, int | None]:
-    """The `Module.residual` of each norm, by name, whose kernel Inductor also runs an
-    addition of its layer in, and None for a norm that runs in another's kernel."""
-    norms = [m.name for m in modules if m.kind == "norm"]
-    owners = [m.name[:-4] for m in modules if m.name.endswith(".add")]
-    sums = {}
-    for owner in owners:
-        own = [n for n in norms if n.rpartition(".")[0] == owner]
-        # A layer of a norm on both sides runs two in a kernel, which moves what they do.
-        if own and len(own) <= owners.count(owner):
-            # The norm reads the residual and writes the sum too, or, where a layer norms
-            # what it adds, the sum in place of its output.
-            after = all(n.rpartition(".")[2].startswith("post_") for n in own)
-            sums |= dict.fromkeys(own, 2 - after)
-            if owner == owners[-1] and norms[-1] not in own:
-                # The final norm reads the last sum: nothing else does, so none is written.
-                sums |= {norms[-1]: None} if after else {own[-1]: 1}
-    return sums
-
-
 def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
@@ -212,8 +192,9 @@ def compiled(modules, rows) -> list[Module]:
     where K is as wide as Q (at 1, 2, 3, 8 and 32 rows). A tied head's cast of its weight
     stays one. A layer's own sum runs in a norm's kernel (at 1 and 32 rows)."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
-    sums = _sums(modules)
-    modules = [m for m in modules if sums.get(m.name, 0) is not None]
+    # Its layers that norm a block's output alone name those norms so.
+    after = lambda norm: norm.rpartition(".")[2].startswith("post_")
+    modules = engines.with_sums(modules, after)
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
@@ -227,8 +208,7 @@ def compiled(modules, rows) -> list[Module]:
         joint = own in (5, ONE_POSITION) and m.fmt != "fp32"
         most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt, launches=past)
-        moved = sums.get(m.name, m.residual)
-        return dataclasses.replace(m, kernels=min(own, most), residual=moved)
+        return dataclasses.replace(m, kernels=min(own, most))
 
     return [fused(m) for m in modules if not m.eager]
 
