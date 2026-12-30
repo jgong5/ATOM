@@ -4679,10 +4679,14 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
                 tuple(None if c is None else c.get("build_meta_n", 0) for c in counts),
             )
 
+        def checked_kind() -> str | None:
+            """The kind of head pass a checked poll's pass is (`kind`, set by `until` for that poll); None: an idle pass."""
+            return passing[0] if parks else None
+
         def predict() -> tuple | None:
             """What the replay of a passed pass of this kind would leave `state()` at; None (not compared) for a
             kind whose writes the replay does not restate (an idle pass's drain only)."""
-            kind_now = passing[0] if parks else None
+            kind_now = checked_kind()
             if kind_now not in ("parked", "drained", "loading"):
                 return None
             tick, ea, waiting, metas = state()
@@ -4700,7 +4704,7 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
             metas = tuple(None if n is None else n + 1 for n in metas)  # ATOM's build, counted (`replay_meta`)
             return (tick + 1, ea, waiting, metas)
 
-        rt.dry_check = _DryPollCheck(rt, sig, state, predict)
+        rt.dry_check = _DryPollCheck(rt, sig, state, predict, checked_kind)
         import logging
 
         logging.getLogger(__name__).info("compass: dry poll check, %s: on (no KV poll passed; each one that would have been checked)", rt.me)
@@ -4713,6 +4717,11 @@ def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
 DRY_POLL_CHECK = "COMPASS_DRY_POLL_CHECK"
 
 
+#: The kinds of pass `_DryPollCheck` counts: a head's parked, drained and loading passes (`skip_dry_polls`'s `kind`),
+#: and any other passed poll's (idle).
+DRY_CHECK_KINDS = ("parked", "drained", "loading", "idle")
+
+
 class _DryPollCheck:
     """`DRY_POLL_CHECK` (`LPRuntime._past_dry_polls` hands it every KV poll's
     wait, none shortened). A wait that ended at its own poll, nothing released,
@@ -4723,11 +4732,14 @@ class _DryPollCheck:
     pass's start, or the run raises. Counted, and told at 1, 10, 100, every
     10000 and at exit."""
 
-    def __init__(self, rt, sig, state=None, predict=None) -> None:
+    def __init__(self, rt, sig, state=None, predict=None, kind=None) -> None:
         self.rt, self.sig, self.at, self.tick, self.s0, self.counts = rt, sig, None, None, None, [0, 0]
         # batch 8: `state()`, what a passed pass's replay writes as it stands, and `predict()`, what the replay would
         # make of it; a checked pass must leave `state()` at the prediction made at its start
         self.state, self.predict, self.want = state, predict, None
+        # batch 9: `kind()`, the checked pass's kind (parked, drained, loading; None: idle), its checked passes counted
+        # by kind and told, so a run shows which kinds its check reached
+        self.kind, self.kind_at, self.kinds = kind, None, dict.fromkeys(DRY_CHECK_KINDS, 0)
         atexit.register(self.told, "at exit")
 
     def end(self) -> None:
@@ -4745,6 +4757,7 @@ class _DryPollCheck:
                     f"its replay writes {self.want!r}"
                 )
             self.counts[0] += 1
+            self.kinds[self.kind_at or "idle"] += 1
             n = self.counts[0]
             if n in (1, 10, 100) or n % 10000 == 0:
                 self.told(f"at {self.rt.now!r} simulated s")
@@ -4757,12 +4770,18 @@ class _DryPollCheck:
             if G == poll and not released:
                 self.at, self.tick, self.s0 = G, tick, (self.rt.calls, self.rt.n_released, self.sig())
                 self.want = None if self.predict is None else self.predict()
+                self.kind_at = None if self.kind is None else self.kind()
 
     def told(self, when: str) -> None:
         import logging
 
-        logging.getLogger(__name__).info("compass: dry poll check, %s, %s: %d passed polls checked dry, %d claimed", self.rt.me, when,
-                    *self.counts)
+        logging.getLogger(__name__).info(
+            "compass: dry poll check, %s, %s: %d passed polls checked dry, %d claimed; checked by kind: %s",
+            self.rt.me,
+            when,
+            *self.counts,
+            ", ".join(f"{k} {n}" for k, n in self.kinds.items()),
+        )
 
 
 @contextlib.contextmanager

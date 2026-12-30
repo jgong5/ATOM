@@ -22,6 +22,7 @@ an `EarlyLoadState` with no early-load pass ahead of `schedule()`).
 """
 
 import collections
+import logging
 import math
 from types import SimpleNamespace
 
@@ -162,9 +163,13 @@ def _head(
     return rt, engine, kv, early
 
 
-def _install(monkeypatch, head_polls, *args, **kwargs):
+def _install(monkeypatch, head_polls, *args, check=False, **kwargs):
     rt, engine, kv, early = _head(*args, **kwargs)
-    monkeypatch.delenv(compass_run.DRY_POLL_CHECK, raising=False)
+    if check:  # `DRY_POLL_CHECK`: the check made, its exit line not registered
+        monkeypatch.setenv(compass_run.DRY_POLL_CHECK, "1")
+        monkeypatch.setattr(compass_run.atexit, "register", lambda *a, **k: None)
+    else:
+        monkeypatch.delenv(compass_run.DRY_POLL_CHECK, raising=False)
     monkeypatch.setattr(compass_run.clock, "installed", lambda: rt)
     compass_run.skip_dry_polls(engine, head_polls)
     engine.utility_handler.push_metrics()  # the next push at 0 + ATOM_METRICS_UPDATE_INTERVAL_S
@@ -285,3 +290,45 @@ def test_the_dry_poll_check_holds_a_checked_pass_to_its_replay(monkeypatch):
     cell[0] = 8
     with pytest.raises(RuntimeError, match="where its replay writes 7"):
         check.end()
+
+
+def test_the_dry_poll_check_counts_its_checked_passes_by_kind_and_tells_them(
+    monkeypatch, caplog
+):
+    """`_DryPollCheck` with a `kind`: each checked pass is counted under the kind it was at its start (None: idle),
+    and its line tells the counts (batch 9), after the part the kit reads."""
+    monkeypatch.setattr(compass_run.atexit, "register", lambda *a, **k: None)
+    rt = SimpleNamespace(calls=0, n_released=0, me="engine-P-pp0", now=0.0)
+    kinds = iter(["loading", "loading", None, "parked"])
+    check = compass_run._DryPollCheck(rt, lambda: (), kind=lambda: next(kinds))
+    for t in (0.001, 0.002, 0.003, 0.004):
+        check.begin(t, t, 0.009, False)
+        check.end()
+    assert check.kinds == {"parked": 1, "drained": 0, "loading": 2, "idle": 1}
+    # ATOM's loggers may not propagate to caplog's
+    logger = logging.getLogger(compass_run.__name__)
+    logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.INFO, logger=compass_run.__name__):
+            check.told("at exit")
+    finally:
+        logger.removeHandler(caplog.handler)
+    assert (
+        "compass: dry poll check, engine-P-pp0, at exit: 4 passed polls checked dry, 4 claimed; "
+        "checked by kind: parked 1, drained 0, loading 2, idle 1"
+    ) in caplog.text
+
+
+def test_a_loading_head_s_checked_pass_is_counted_as_loading(monkeypatch):
+    """Under `DRY_POLL_CHECK` the check reads the kind `until` set for the poll: a head whose waiting requests all
+    load is a loading pass (batch 9)."""
+    rt, *_, until, _ = _install(
+        monkeypatch, True, 0, waiting=(3, 4), loads=(3, 4), finished=False, check=True
+    )
+    until(0.0)
+    assert rt.dry_check.kind() == "loading"
+    rt, *_, until, _ = _install(
+        monkeypatch, True, 2, running=(1, 2), flight=(1,), waiting=(3,), check=True
+    )
+    until(0.0)
+    assert rt.dry_check.kind() == "parked"
