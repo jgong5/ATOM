@@ -52,6 +52,10 @@ from atom.utils.clock import LPRuntime, WrappedSocket
 from atom.utils.compass_loop import CompassEventLoop
 from tests.compass.held_ports import held_ports
 
+#: An engine's scheduler with no KV connector: `skip_dry_polls` (#6223's port) reads
+#: it at `engine_loop`'s start, and passes no poll of an engine without one.
+NO_KV = SimpleNamespace(kv_connector=None)
+
 with stubbed_aiter():
     from atom.model_engine.engine_core import EngineCore
     from atom.model_engine.engine_core_mgr import CoreManager
@@ -130,7 +134,7 @@ def call_func(name, wait_out):
     return said[name]
 
 print("ready", flush=True)
-with compass_run.engine_loop(SimpleNamespace(runner_mgr=SimpleNamespace(call_func=call_func))):
+with compass_run.engine_loop(SimpleNamespace(scheduler=SimpleNamespace(kv_connector=None), runner_mgr=SimpleNamespace(call_func=call_func))):
     while not clock.idle(lambda: math.inf):
         pass
 """
@@ -155,6 +159,7 @@ def call_func(name, wait_out):
     return said[name]
 
 engine = SimpleNamespace(
+    scheduler=SimpleNamespace(kv_connector=None),
     runner_mgr=SimpleNamespace(call_func=call_func),
     output_queue=SimpleNamespace(put_nowait=lambda _: print("ready", flush=True)),
     _ready_payload=lambda: None,
@@ -360,7 +365,7 @@ def test_a_sigterm_while_an_engine_asks_for_its_bundle_stops_no_worker(
     try:
         with (
             pytest.raises(RuntimeError) if refused else contextlib.nullcontext(),
-            compass_run.engine_loop(SimpleNamespace(runner_mgr=workers)),
+            compass_run.engine_loop(SimpleNamespace(scheduler=NO_KV, runner_mgr=workers)),
         ):
             pass
         assert (stopped, signal.getsignal(signal.SIGTERM)) == ([], atom)
@@ -405,6 +410,7 @@ def test_an_engine_has_the_handler_it_set_aside_at_ready_back_as_it_leaves(
     stopped, sent = [], []
     said = {"refused_commands": [], "priced_steps": {}, "predicted_memory": {}}
     engine = SimpleNamespace(
+        scheduler=NO_KV,
         runner_mgr=SimpleNamespace(call_func=lambda name, wait_out: said[name]),
         output_queue=SimpleNamespace(put_nowait=sent.append),
         _ready_payload=lambda: None,
@@ -480,7 +486,7 @@ def test_an_engine_stopped_holding_a_read_request_hands_in_no_straggler(
         t.start()
     said = {"refused_commands": [], "priced_steps": {}, "predicted_memory": {}}
     workers = SimpleNamespace(call_func=lambda name, wait_out: said[name])
-    loop = compass_run.engine_loop(SimpleNamespace(runner_mgr=workers))
+    loop = compass_run.engine_loop(SimpleNamespace(scheduler=NO_KV, runner_mgr=workers))
     with contextlib.suppress(clock.Straggler), loop:  # it hands a raise in first
         while not clock.idle(lambda: math.inf):
             pass
@@ -554,7 +560,7 @@ def test_an_engine_whose_input_thread_reads_shutdown_first_takes_the_released_re
         monkeypatch.setattr(signal, "signal", lambda sig, handler: signal.SIG_DFL)
 
         def engine_loop():
-            with compass_run.engine_loop(SimpleNamespace(runner_mgr=workers)):
+            with compass_run.engine_loop(SimpleNamespace(scheduler=NO_KV, runner_mgr=workers)):
                 while not clock.idle(lambda: math.inf):
                     pass
 
@@ -646,7 +652,7 @@ def test_an_engine_whose_step_a_stop_ends_hands_in_as_at_the_finish(
     ended = "engine: the +inf grant ended the run at its TAR to 0.25, from 0.0"
     raised = pytest.raises(LPRuntime.RunEnded) if workers == "stopped" else None
     loop = compass_run.engine_loop(
-        SimpleNamespace(runner_mgr=SimpleNamespace(call_func=call_func))
+        SimpleNamespace(scheduler=NO_KV, runner_mgr=SimpleNamespace(call_func=call_func))
     )
     with raised or contextlib.nullcontext(), loop:
         clock.charge(SimpleNamespace(predicted_s=0.25, out_s=0.05))
