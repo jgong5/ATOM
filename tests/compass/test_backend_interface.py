@@ -68,7 +68,6 @@ BACKENDS = [
     "compass.pricing.op.op_work",
     "compass.pricing.roofline.step_roofline",
     "compass.pricing.step.accuracy",
-    "compass.pricing.step.attention_walk",
     "compass.pricing.step.copy_contention",
     "compass.pricing.step.launch",
     "compass.pricing.step.stage_parts",

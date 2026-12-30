@@ -367,11 +367,8 @@ another over the fit to it.
 from __future__ import annotations
 
 import copy
-import functools
-import heapq
-import itertools
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 from compass.cost import features as step_features
 from compass.cost.base import CostBackend, Granularity
@@ -541,54 +538,6 @@ def rung_key(law: Mapping, rung: int, part: int = 0) -> str:
     return decode_key(rung, routed[part])
 
 
-#: The query tokens a work group of vLLM's prefill attention kernel computes, and
-#: the cached tokens one turn of its loop over a prompt's cache reads.
-TILE, TURN = 128, 32
-#: The tokens of a row's context a work group of its decode attention kernel reads.
-PARTITION = 256
-
-
-@functools.lru_cache(maxsize=KEPT)
-def attention_s(
-    prompts: tuple[tuple[int, int], ...],
-    heads: int,
-    card: tuple[int, int, int],
-    costs: tuple[float, ...],
-    tiles: int = 0,
-) -> float:
-    """The seconds one launch of vLLM's prefill attention kernel takes over
-    `prompts`, each request's (query tokens, cached tokens) in its launch's order,
-    on a `card` of (dies, engines a die, units an engine), at `costs`,
-    `Operators.COSTS`'.
-
-    The launch has a work group per tile, head and request, the requests varying
-    fastest: the tiles, of `TILE` query tokens, are the longest prompt's, or `tiles`
-    where that is more. The groups go to the dies in turn, and a die's to its engines
-    in turn; a die starts its groups in order, each once a unit of its engine is free,
-    so one that waits holds up those behind it. A group reads its prompt's cache, in
-    turns of `TURN` tokens, and its own tiles up to the group's, none past the
-    prompt's end; one of a request of one token returns."""
-    launch, group, own, cached, past_end, returning = costs
-    dies, engines, units = card
-    work = []
-    for tile in range(max(tiles, -(-max(q for q, _ in prompts) // TILE))):
-        row = []
-        for query, cache in prompts:
-            inside = tile * TILE < query
-            begin, last = (group, own * (tile + 1)) if inside else (past_end, 0)
-            read = cached * (-(-cache // TURN) * TURN / TILE)
-            row.append((begin, read, last) if query > 1 else (returning, 0, 0))
-        work += row * heads
-    end = 0.0
-    for die in range(dies):
-        free, start = [[0.0] * units for _ in range(engines)], 0.0
-        for engine, (begin, read, last) in zip(itertools.cycle(free), work[die::dies]):
-            start = max(start, engine[0])
-            heapq.heapreplace(engine, start + begin + read + last)
-        end = max(end, *map(max, free))
-    return launch + end
-
-
 class Operators:
     """The seconds a step's matrix products take, from their times alone on one card,
     as an engine's `operators` command writes them: its `STATED` entries, and no other.
@@ -598,12 +547,6 @@ class Operators:
     launched back to back; without it such a step takes `products_s` too."""
 
     STATED = ("layers", "products_s", "step_products_s")
-    #: What an operators file's `attention_s` states, and how it was timed; no law reads it.
-    COSTS = (
-        *("launch", "group", "own_tile", "cached_tile"),
-        *("past_end_group", "returning_group"),
-    )
-    TIMED = "over a KV cache of more than 2 GiB, each launch behind another kernel"
 
     def __init__(self, spec: Mapping) -> None:
         self.layers, self.products, self.step_products = map(spec.get, self.STATED)
@@ -628,28 +571,6 @@ class Operators:
                 f"up to {len(timed)}"
             )
         return timed[rows - 1] * (1 if whole else self.layers)
-
-
-def engine_context(contexts: Sequence[int], kv_heads: int, engines: int) -> float:
-    """The context the busiest of a card's `engines` reads in vLLM's decode attention
-    kernel over rows at `contexts`, in their launch's order, times `engines`, for one
-    KV head: Sum N_KV where the engines share it evenly.
-
-    The launch has a work group per row, `PARTITION` tokens of the longest context and
-    KV head, the rows varying fastest, and the groups go to the engines in turn."""
-    rows, load = len(contexts), [0] * engines
-    for row, context in enumerate(contexts):
-        whole, rest = divmod(context, PARTITION)
-        for part in range(min(whole, engines)):
-            turns = -(-(whole - part) // engines)
-            load[(row + rows * part) % engines] += turns * PARTITION
-        load[(row + rows * whole) % engines] += rest
-    head = rows * -(-max(contexts) // PARTITION)  # the groups of one KV head
-    busiest = max(
-        sum(load[(engine - head * i) % engines] for i in range(kv_heads))
-        for engine in range(engines)
-    )
-    return busiest * engines / kv_heads
 
 
 class _Kept(dict):
