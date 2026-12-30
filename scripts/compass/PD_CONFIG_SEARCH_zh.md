@@ -36,7 +36,8 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
 - **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
-- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 decode TBO（`--enable-tbo all`，[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
+- **由用户决定的**要问，不能替用户选：recipe 没给的值。
+- **集成分支头部不接受的设置**，不能提议作为 departure 去掉：它拒绝的，比如 DeepSeek-V4.1 的 decode TBO（`--enable-tbo all`，[FAQ](#faq拒绝和卡住)）；或者它不建模、检查却一声不吭放过的，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。用户的部署用到它时，按 compass skill 的[表](../../.claude/skills/compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)里对应的那一类处理：先对齐代码树，或者先让 Compass 支持它。只有用户自己明确说出来，才作为 departure 去掉，这时每个 decode 实例只开一个 API server。
 
 ## 2. 检查
 
@@ -94,7 +95,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 
 ## 4. 寻优
 
-现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
+现在或之后的会话里再跑一次 `compass advice SPACE OUT`：每个 searchable 的点被仿真（[ADVICE.md 第 2 步](ADVICE.md#2-run-the-search)）。用 step linear law 时，基准候选先单独跑，用自己的 space 和 OUT，和它的真实运行对照（第 5 步）之后，才仿真其他点。同时跑几个点，见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The ranks** 一条。
 
 ## 5. 相信排序之前
 
@@ -123,7 +124,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
     made by: no calibrate.sh command: it records both sides on one node, and they take 10 cards, where a node holds 8; a deployment across two nodes is not one command
 ```
 
-最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：这由用户决定（第 1 步）。
+最后一行是 `0 points searchable`。D 的 `--api-server-count 4` 一声不吭地通过了检查，但本分支不建模它：用到它的部署要等 Compass 支持（第 1 步）。
 
 读到的平台是入库的那份，它的 aiter 不是最新栈的，所以第一次校准前要把目标机的平台读数放进 store。recipe 的 P 和 D 用两个不同的 aiter 构建：用 `--stack` 指定平台时，运行按每一侧自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)），案例的树在头部之前就带了这项改动。
 
@@ -216,9 +217,9 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 | 现象 | 原因 | 怎么做 |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 问用户：把 `--enable-tbo all` 作为 departure 去掉，或不要这个候选 |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 用户的 ATOM 能跑它时，仿真那棵树（[在自己的 ATOM 版本上仿真](#在自己的-atom-版本上仿真)）；用户的 ATOM 也拒绝它时，它的服务根本起不来：问用户实际服务用的是哪条命令 |
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
-| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
+| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了，所以用多个的部署要等 Compass 支持（[第 1 步](#1-填写-space-文件)），之后再校准 |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |
 | 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
 | 运行拒绝，报 `... state 2 stacks, and one run reads one platform` | 两侧的 laws 跑在两个 aiter 构建上，而没有用 `--stack` 指定平台（`compass/engines/atom/drive/runfile.py::spec`） | 指定 `--stack`：每一侧就按自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)） |
@@ -230,5 +231,6 @@ ADVICE.md 的 [Traps](ADVICE.md#traps) 列出每次寻优都会遇到的拒绝�
 
 - 每侧只建模一个 API server：`compass/` 下没有代码建模一侧的多个 API server，`compass record` 拒绝大于 1 的 `--api-server-count`（[#4411](https://github.com/jgong5/ATOM/pull/4411)），检查却一声不吭地放过它。完整案例的树建模了 recipe 的四个。
 - 打印的校准只用一个节点；超过一个节点的一对会打印为什么没有命令（[D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)）。
-- 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)），不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
+- 不支持 early handoff 下的点（[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）；除非 `ATOM_PD_EARLY_HANDOFF` 设为 0、prefill 开了 `enable_chunked_transfer`，或者 decode 的 TP 不是 prefill 的 TP 的倍数，ATOM 就在用它，用到它的部署要等 Compass 支持。手工跑时，有 router LP（带 `--dp-aware`，或一侧多于一个实例）的 `deploy.sh run` 能仿真它，但缓存命中 token 数不对；不带 `--dp-aware` 的 1P1D 会卡住，带 PP 的 prefill 会被拒绝。
+- 不能单独设定一侧中的某个实例，Store 容量不随并发缩放，点运行之前不估计墙钟时间（ADVICE.md 的 [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)）。
 - [FAQ](#faq拒绝和卡住) 里的拒绝和卡住，有 issue 的附 issue。

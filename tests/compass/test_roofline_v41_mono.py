@@ -150,6 +150,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 
 WIDE = 5120  # the hidden size
 COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
+ROWS = {(4 * WIDE, 8): 1, (WIDE // 2, 1): 1, (WIDE, 1): 4}
 
 
 @pytest.mark.parametrize(
@@ -157,22 +158,23 @@ COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
     [
         ("tp8", 8, COLUMNS | TAPS, 3.468),
         ("tp8", 39, COLUMNS | TAPS, 3.732),
-        ("tp8", 40, {(4 * WIDE, 8): 1}, 4.284),
+        ("tp8", 40, ROWS, 13.162),
         ("tp8", 41, COLUMNS | TAPS, 3.758),
-        ("tp8", 48, {(4 * WIDE, 8): 1}, 4.952),
+        ("tp8", 48, ROWS, 13.899),
         ("tp8", 49, {}, 0),
         ("fp8 pool", 8, COLUMNS, 1.714),  # one launch writes the draft's context
-        ("fp4", 48, COLUMNS, 1.944),  # no taps
+        ("fp4", 48, {(WIDE, 8): 1, (WIDE, 1): 1}, 3.742),  # no taps, so no stack
         ("tp4", 11, {(WIDE, 4): 1}, None),
-        ("tp4", 12, {(WIDE, 4): 1}, None),
+        ("tp4", 12, {(WIDE, 4): 1, (WIDE, 1): 1}, None),
         ("tp2", 12, {(WIDE, 2): 1}, None),
         ("tp2", 13, {}, 0),
         ("dp8", 12, {}, 0),
     ],
 )
 def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched, us):
-    """The rows of a token-parallel step, hidden state and taps at once, or the hidden
-    state's columns of a sharded one, whose taps may take a launch more."""
+    """The rows of a token-parallel step, hidden state and any taps stacked, gathered at
+    once and copied out one by one, or the hidden state's columns of a sharded one,
+    whose taps may take a launch more."""
     walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
     without = [dataclasses.replace(m, apart=()) for m in walked]
     ran, bare = (
@@ -182,8 +184,28 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     assert not bare - ran
     added = {(m.dims[0], m.ranks): count for m, count in (ran - bare).items()}
     assert added == launched
+    assert all((m.kind == "hc_mix") == (m.ranks == 1) for m in ran - bare)
     more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
     assert us is None or more * 1e6 == pytest.approx(us, abs=0.001)
+
+
+@pytest.mark.parametrize(
+    "name,step,us,off",
+    [
+        ("tp8", _decode(8), 0, 1.754),
+        ("tp8", _decode(48), 1.999, 1.999),
+        ("tp2", _decode(12), 0, 1.778),
+        ("tp2", _decode(13), 1.783, 1.783),
+        ("dp8", _decode(12, 96), 1.778, 1.778),
+        ("tp8", _step((512, 1024, False)), 1.707, 1.707),  # its last row alone
+    ],
+    ids=["columns", "rows", "tp2 columns", "tp2 whole", "dp8", "prefill"],
+)
+def test_the_streams_are_reduced_once_by_a_gather_or_a_launch(name, step, us, off):
+    for walked, price in zip(_walks(name), (us, off)):
+        kept = [m for m in walked if not m.name.endswith(".streams")]
+        more = sum(_seconds(walked, step).values()) - sum(_seconds(kept, step).values())
+        assert more * 1e6 == pytest.approx(price, abs=0.001)
 
 
 @pytest.mark.parametrize(

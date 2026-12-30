@@ -27,10 +27,12 @@
 1. **先问场景；其余只问，不替用户选。** 场景、并发、SLO，以及每一处偏离 recipe 的地方，都由用户定；场景 1 里，形状和每一侧
    的并行方式也由用户定。用户没给的值就是要问的问题，模板里有值也一样。场景 2 和 3 里，布局和实例数由搜索决定：不要
    问，没有用户同意也不要缩小搜索范围。
-2. **用户不点头，不动 GPU。** 每条命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，或者写完整
+2. **用户不点头，不动 GPU；寻优本身不用 GPU。** 搜索和它的候选都在 CPU 上跑。GPU 只用来做校准或读数；用户没有真跑时，做一次[基准](#先检查基准)的真跑；
+   报告之后，用户想核对时，对选出的配置做一次真跑。不用真跑比较候选。每条命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，或者写完整
    案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
-3. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
+3. **拒绝也是结果。** 原样报告，再按入口 skill 的[表](../compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)里它的类别处理：用户的部署在用、而 Compass 缺的特性，
+   要先支持，不作为偏离去掉，也不把候选排除在外。没有用户同意，不改 key、law 或空间文件去绕过拒绝。
 4. **按打印的报告**，不加自己的判断：每个点都带上它的 SLO 标记、评分状态和外推 step 占比。场景 1 不挑任何一个，由用户
    选择（[D111](../../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up)）。
    场景 2 和 3 的推荐就是用 step linear law 搜索时 cell 的最后一行，它写明找到的最佳配置
@@ -40,6 +42,8 @@
 5. **推荐以 step linear 的结果为准。** law 由真实录制拟合，它的点和真跑的误差比 step roofline 的小；step roofline 是不含
    host 时间的理想情况。roofline 的结果不能作为推荐，只作为理想值参考，和 step linear 的结果并列给出
    （见[两种后端](#两种后端)）。
+6. **只在同一个并发下比较，并发指整个部署的总并发。** 每个形状，不管 1P1D 还是 xPyD，都在用户问的并发下仿真，不乘 prefill 或 decode 的实例数，
+   也只和这个并发下的点排名。表里有几个并发时，一个一个看；它的 frontier 跨所有并发。
 
 ## 首先：选场景
 
@@ -52,11 +56,12 @@
 | **2. 指定 GPU 数** | 最多几张 GPU；要限制机器数时再给机器数 | 自动生成布局和实例数，给出这么多 GPU 以内找到的最佳配置 | `budget`：`gpus` 按用户给的写；`nodes` 按用户给的写，没给就写放得下的最少机器数 |
 | **3. 不做限制** | 布局、实例数、GPU 数都不给 | 自由搜索布局、实例数和 GPU 数，给出找到的最佳配置 | `budget`，大到再加大也不可能更好（见下） |
 
-“最佳”指满足 SLO、没有拒绝的点里，每 GPU 吞吐最高的那个。
+“最佳”指同一个并发（规则 6）下，满足 SLO、没有拒绝的点里，每 GPU 吞吐最高的那个。
 
 然后只问该场景还缺、用户又没说的：
 
-- **每种场景都要**：并发、负载、recipe 和 SLO。后端不用问，两种后端各做什么见[两种后端](#两种后端)。问 SLO 之前，
+- **每种场景都要**：并发、负载、recipe 和 SLO，以及入口 skill 的[第 1 步](../compass/SKILL_zh.md#第-1-步和用户实际运行的对齐)查出缺的每一项：
+  先有用户的代码版本和设置，再写空间文件。后端不用问，两种后端各做什么见[两种后端](#两种后端)。问 SLO 之前，
   先读 [ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file) 里 `slo` 那一行，再按它说明在这个
   场景下不写 SLO 意味着什么。
 - **场景 1**：列出的配置里没写清的部分。不要自己补实例数或并行方式。用户给了布局、没给实例数，且负载是 AgentX 时，
@@ -79,7 +84,7 @@
 | 需要什么 | 显存读数 | 显存读数，以及每种布局的校准 |
 | 在场景 2 和 3 里的作用 | 先跑：哪些布局被界排除，哪些值得校准 | 后跑：排名和推荐 |
 
-场景 2 和 3 按这个顺序做：
+场景 2 和 3 在[基准](#先检查基准)达标之后，按这个顺序做：
 
 1. 用 `"backend": "step_roofline"` 搜这个空间，写到 ROOF_OUT。
 2. 用 step linear law 搜同一个空间，加 `--roofline ROOF_OUT`。有 law 的布局直接仿真；缺 law 的布局会标为
@@ -129,7 +134,7 @@
 - 每个值取自 recipe 或用户真跑的命令，取不到的就问（规则 1）；
 - 每一处偏离都写上原因，按
   [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out)
-  和 [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) 写；
+  和 [What the user decides](../../../scripts/compass/ADVICE.md#what-the-user-decides) 写；不能用偏离去绕过 Compass 缺的特性（规则 3）；
 - PD 配比写成一个形状维度，每个值是 `{"deployment": "<x>p<y>d"}`，两侧只在 `common` 里写一次；并行策略写成
   设置某一侧 TP、DP 或 EP 参数的取值；
 - recipe 里某个值随并发变化时，每个并发一个候选：一侧多于一个实例时，`per_concurrency` 会被拒绝；
@@ -146,7 +151,8 @@
 clone、不带 GPU 设备的容器、空间文件里的每个路径都挂进容器，xPyD 还要用这个 clone 编译的 `ATOMESH`。然后运行
 `compass advice SPACE OUT`，按打印的报告每个候选的状态：
 [Each candidate's state](../../../scripts/compass/ADVICE.md#each-candidates-state) 列出了所有状态。同一条命令会在
-CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜索的点时，运行前先告诉用户。
+CPU 上仿真每个可搜索的点，一个点可能要几个小时：有可搜索的点时，运行前先告诉用户。所以用 step linear law 时，先让基准的空间文件单独走完
+第 2 到第 4 步（[先检查基准](#先检查基准)），基准达标后再跑寻优的空间文件。
 
 ## 第 3 步：用 IRSW4 校准
 
@@ -193,6 +199,13 @@ SPACE 重跑，再放宽 margin。
 一对的两侧都在各自的 key 上之后，这一对上的所有形状都可搜索：重新运行 `compass advice SPACE OUT`，让它仿真。重跑会
 跳过已完成的点；只改 SLO 的话，几秒钟就重新给每行标记。
 
+### 先检查基准
+
+用 step linear law 时，在其他任何点之前，做入口 skill 的[基准检查](../compass/SKILL_zh.md#先检查基准)：把 recipe 的原配置单独列在 `dimensions` 里，用单独的空间文件和 OUT，
+并发取用户那次真跑的并发；校准这一对（第 3 步），仿真它，再用
+`PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM` 比较。按用户的误差界报告每项误差。超出界就不开始寻优，先找原因。
+完整案例在开网格之前，用这种方法逐请求配对检查了两次 900 s 真跑。
+
 ### 从瓶颈提出候选
 
 搜索会在两种情况下漏掉最佳布局：这个布局缺显存读数或 law，或者估算把本来稳定的布局判成不稳定。
@@ -219,7 +232,7 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
 4. **安排仿真。** 告诉用户打算仿真哪些候选、为什么、每个还缺什么。把它们完整地写进一个单独空间文件的 `dimensions`，用新的
    OUT，其余都和搜索一致。然后按[两种后端](#两种后端)的顺序做。每个 PP 宽度、每种分层都是另一个 key，它的显存读数和校准要用
    GPU，用户同意后才启动（第 3 步）。只改实例数的候选不用，所以先仿真它们。
-5. **对比，再从新的最佳点重复**：看实际用到的每 GPU 吞吐，旁边列出按整机算的吞吐，因为空出一张卡的布局按整机算可能没有提升。
+5. **对比，再从新的最佳点重复**，都在搜索的那个并发下（规则 6）：看实际用到的每 GPU 吞吐，旁边列出按整机算的吞吐，因为空出一张卡的布局按整机算可能没有提升。
    某个 stage 明显比其他的忙时，用 `VLLM_PP_LAYER_PARTITION` 把层挪走。每个相邻配置都被排除或仿真过后，停止。
    如果这个点不满足 SLO，而且每个相邻配置都被排除，说明只走一步不够：在用卡更多的相邻配置里，先挑 `at best` 仍不满足的
    条数最少的，条数相同再挑最接近要求的那个，仿真它，再从它继续，不超过用户给的 GPU 数。
@@ -231,23 +244,22 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
 
 - **外推占比**：看每个点由 law 外推的 step 占比，以及每个实例的负载份额和它的已覆盖负载。超出校准覆盖范围的点，指标
   依据的是没有测量过的 step：在它旁边注明。
-- **基准候选和它的真跑对比**，在给出推荐之前做：用户有 recipe 原配置的真跑时，用
-  `PYTHONPATH=$T python3 $T/scripts/compass/one_real.py REAL SIM` 对比它的仿真点，报告每项误差。完整案例在开网格
-  之前，用这种方法逐请求配对检查了两次 900 s 真跑。
+- **基准的误差**（[先检查基准](#先检查基准)）和排序并列给出。检查之后基准又变了，比如合并了代码、换了 law 或改了设置，就重新检查。
 - **用 step roofline 时**，每个点都是 `ungraded`、外推 0%，也不和真跑对比：roofline 给的是不含 host 时间的下界，
   所以报告点之间的顺序，不报告它们的绝对水平，作为理想值参考（规则 5）。
 
 ## 第 6 步：报告
 
-按打印的结果表（每个点带它的 SLO 标记）、`OUT/dashboard.html`、每个点的评分状态和外推占比、第 5 步的误差，以及寻优遇到的每条
-下面列的限制。预算空间还要报告每个 cell 的输出行：每个跳过及其界、注明 `unproven` 的地方、在点数上限处仍 open 的每个
+按打印的结果表（一个并发一个并发地看，每个点带它的 SLO 标记）、`OUT/dashboard.html`、每个点的评分状态和外推占比、对齐表、基准的误差、
+寻优等过的或用户决定不要的每个特性，以及寻优遇到的每条下面列的限制。预算空间还要报告每个 cell 的输出行：每个跳过及其界、注明 `unproven` 的地方、在点数上限处仍 open 的每个
 部署及其界、该处每个 level 已仿真、达标和仍 open 的个数，以及最后一行。从瓶颈提出的候选要报告：依据的那份瓶颈报告、
 仿真过的每一个，以及没有仿真的每一个和它的上限或 KV 显存。
 
 ## 限制
 
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
-  （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。
+  （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。用到它的部署要等这项支持（规则 3）：除非
+  `ATOM_PD_EARLY_HANDOFF` 设为 0、prefill 开了 `enable_chunked_transfer`，或者 decode 的 TP 不是 prefill 的 TP 的倍数，ATOM 就在用它。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
 - 预算寻优：见指南[该节](../../../scripts/compass/ADVICE.md#a-budget-search-budget)链接的未决问题。
 
@@ -259,9 +271,9 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
 |---|---|---|
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
 | `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
-| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | 分支上的 DeepSeek-V4.1 拒绝 decode TBO（`--enable-tbo all`） | 问用户：作为偏离去掉它，或者这个候选不参加 |
-| `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
-| 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | 不用提前交接（见限制） |
+| `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | 分支上的 DeepSeek-V4.1 拒绝 decode TBO（`--enable-tbo all`） | 这是 ATOM 的话，被它拒绝的服务根本起不来：用户的 ATOM 接受这个参数时，对齐代码树（入口 skill 的第 1 步）；也拒绝时，问用户实际服务用的是哪条命令 |
+| `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制；用多个的部署要等 Compass 支持（规则 3），之后再校准 |
+| 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | Compass 缺的特性：先支持它（见限制和规则 3） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
 | 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `pair/dsv41.json` 的 prefill step 拟合的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |
 | c768 和 c1280 下真跑 TTFT 是仿真的 2 到 4 倍 | 真跑 Store 的前缀读取失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)） | 只比较失败出现之前的时段 |
