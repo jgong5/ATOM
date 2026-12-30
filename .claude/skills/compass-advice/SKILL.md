@@ -359,8 +359,9 @@ memory.
 
 - Early handoff: xPyD takes no point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)). A deployment that runs it, as one that leaves
-  `ATOM_PD_EARLY_HANDOFF` unset does, waits for that support (Rule 3).
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)). A deployment that runs it waits for that
+  support (Rule 3): ATOM does unless `ATOM_PD_EARLY_HANDOFF` is 0 or the prefill's
+  `enable_chunked_transfer` is on.
 - A side pair wider than one node: no command is printed; the records run on two nodes by hand.
 - A budget search: the open items its
   [guide section](../../../scripts/compass/ADVICE.md#a-budget-search-budget) links.
@@ -374,7 +375,7 @@ The guide's [Traps](../../../scripts/compass/ADVICE.md#traps) first. Met beyond 
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | the model directory's files are links to a path the container does not mount | mount the links' target too, read-only |
 | `readings ...: measure, requirement 1: ... ATOM src` | the store's readings were measured on another tree | the printed `compass measure memory` command, on the user's yes |
 | `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | the branch's DeepSeek-V4.1 refuses decode TBO (`--enable-tbo all`) | the words are ATOM's, and a server it refuses never starts: where the user's ATOM takes the flag, align the tree (the entry skill's Step 1); where it refuses it too, ask which command they really serve |
-| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server; a deployment that runs several waits for their support (Rule 3) |
+| `compass record` refuses `--api-server-count` above 1 | its front-end workers record no response ids, tokenizer lines or intake stamps ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server; a deployment that runs several waits for their support (Rule 3), and is calibrated after it |
 | a simulated 1P1D under early handoff hangs | no router LP starts without `--dp-aware` ([#4426](https://github.com/jgong5/ATOM/issues/4426)) | a feature Compass lacks: support it first (Limits, Rule 3) |
 | a run refuses with `0 < router_in_s < router_s` | prefill host laws with no stated router hop | refit them with the stated hops (Step 3) |
 | a fitted `prefill.peer_small` of seconds (2.37 s in the complete case) | `--keep-peer-tail`, a flag of `pair/dsv41.json`'s prefill step fit, keeping a few slow steps | refit without it, as the complete case's `cbfit3` did |

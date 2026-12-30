@@ -60,9 +60,9 @@
 | 项目 | 向用户要什么 | 怎样算对齐 |
 |---|---|---|
 | ATOM | 他们服务用的仓库和提交，或者装着它的镜像；没提交的补丁；它加载的每个树外包（`ATOM_EXTENSIONS`）和提交 | `scripts/compass/pair/digest.py` 算出的 digest 和 head 的相同，否则走路线 5。digest 不包含树外包：仿真要加载同一个包 |
-| 路由、KV 层 | 路由的提交和命令；LMCache 或 Mooncake Store 的版本、启动命令和设置 | 仿真的路由由同一份源码编译；这些设置都写进运行命令、空间文件或 Store 条目 |
+| 路由、KV 层 | 路由的提交和命令；LMCache 或 Mooncake Store 的版本、启动命令和设置 | 仿真的路由由同一份源码编译，它的 `atom/mesh` 和 head 的不同时走路线 5；这些设置都写进运行命令、空间文件或 Store 条目 |
 | 平台 | GPU，以及镜像，或其中的 aiter、ROCm 和 torch | 校准和读数都取自这个 stack，还没做的也将在它上面做 |
-| recipe | 每一侧完整的命令和环境变量，以启动脚本实际传入的为准；各有几个实例 | 每个值都在运行命令或空间文件里，或者是用户自己决定的偏离 |
+| recipe | 每一侧完整的命令和环境变量，以启动脚本实际传入的为准；各有几个实例 | 每个值都在运行命令或空间文件里，或者是用户自己决定的、指南列出的偏离 |
 | 实际生效的值 | 有真跑时，要一次真跑的服务日志 | 第一次仿真启动日志里的 KV block 数、每步 token 上限、层切分和它相同：先比这些，再用这次仿真的数字 |
 | 客户端 | 压测工具和版本、traces、并发、时长和热身 | `client.sh` 跑的相同；它跑不了的版本要写明 |
 
@@ -164,7 +164,7 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 | 缺输入 | law 或读数是 `missing` 或 `stale` | 走路线 3，或者跑它打印的读数命令 |
 | 另一棵树 | `only the head is supported` | 走路线 5 |
 | 没有 key 能区分的设置 | [coverage.md 第 4 节](../compass-whatif/reference/coverage.md#4-accepted-but-not-priced-say-these-out-loud)的第一类 | 在用户自己的值下录制就能计价：在这个值下校准，单独放一个 store |
-| 只属于真实机器的设置 | 指南点了名：ADVICE.md 的 [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out)，以及节点的地址、端口、选卡、网卡和 Mooncake 传输变量 | 作为偏离写出，附指南给的原因：没有缺什么，运行会设自己的值，传输由 KV 链路文件计价 |
+| 只属于真实机器的设置 | 指南点了名：ADVICE.md 的 [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out)，以及节点的地址、端口、选卡、网卡和 Mooncake 传输变量 | 作为偏离写出，附指南给的原因，但只限运行自己会设的那部分。这个设置里的其他内容按指南说的地方写：`--kv-transfer-config` 里的 `enable_chunked_transfer` 和 `pd_admission`，以及路由的 policy |
 | 这个部署跑不了 | 是 ATOM 自己拒绝的，用户的 ATOM 也拒绝 | 是结果：它不参加；如果它是用户的基准，问用户实际服务用的是哪条命令。用户的 ATOM 能跑时，说明两棵树不同：回到[第 1 步](#第-1-步和用户实际运行的对齐) |
 | **Compass 缺一个特性** | 用户的部署在用它，而 Compass 拒绝它、在它上面失败或卡住，或者接受了却不起作用，比如大于 1 的 `--api-server-count` | 先支持它，见下 |
 

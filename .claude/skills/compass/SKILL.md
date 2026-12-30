@@ -88,9 +88,9 @@ Ask for every missing item at once, beside the backend's question, and wait for 
 | Item | Ask the user for | Aligned when |
 |---|---|---|
 | ATOM | the repository and commit they serve, or the image that holds it; its uncommitted patches; each out-of-tree package it loads (`ATOM_EXTENSIONS`), with its commit | its digest is the head's, as `scripts/compass/pair/digest.py` computes it, else route 5. The digest covers no out-of-tree package: the simulation loads the same one |
-| router, KV tier | the router's commit and command; the LMCache or Mooncake Store version, start command and settings | the simulated router is built from that source; the settings are in the run command, the space file or the Store entry |
+| router, KV tier | the router's commit and command; the LMCache or Mooncake Store version, start command and settings | the simulated router is built from that source, by route 5 where its `atom/mesh` is not the head's; the settings are in the run command, the space file or the Store entry |
 | platform | the GPU, and the image or its aiter, ROCm and torch | the calibration and the readings are, or will be, taken on that stack |
-| recipe | each side's whole command and variables, as its launcher passes them, and the instance counts | each value is in the run command or the space file, or is a departure the user made |
+| recipe | each side's whole command and variables, as its launcher passes them, and the instance counts | each value is in the run command or the space file, or is a departure the user made or the guide lists |
 | values in force | the server log of one real run, where they have one | the first simulated start logs the same KV blocks, batched tokens and layer split: compare them before using its numbers |
 | client | the benchmark and its version, the traces, the concurrency, the duration and the warmup | `client.sh` runs the same; a version it does not run is named |
 
@@ -223,7 +223,7 @@ Report the words, then act by the kind:
 | an input is missing | a law or readings `missing` or `stale` | route 3, or the readings command it prints |
 | another tree | `only the head is supported` | route 5 |
 | a setting no key tells apart | [coverage.md, section 4](../compass-whatif/reference/coverage.md#4-accepted-but-not-priced-say-these-out-loud), its first kind | records under the user's own value price it: calibrate under that value, in a store of its own |
-| a setting of the real machine alone | the guides name it: ADVICE.md's [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out), and a node's addresses, ports, cards, NICs and Mooncake transport variables | a departure with the guide's reason: nothing is missing, as the run sets its own and the KV link's file prices the transfer |
+| a setting of the real machine alone | the guides name it: ADVICE.md's [What a space file leaves out](../../../scripts/compass/ADVICE.md#what-a-space-file-leaves-out), and a node's addresses, ports, cards, NICs and Mooncake transport variables | a departure with the guide's reason, for what the run sets itself alone. What else such a setting carries goes where the guide says: `enable_chunked_transfer` and `pd_admission` of `--kv-transfer-config`, the router's policy |
 | the deployment cannot run | ATOM's own refusal, and the user's ATOM refuses it too | a result: it stays out; where it is the user's base, ask which command they really serve. Where the user's ATOM runs it, the two trees differ: [Step 1](#step-1-align-with-what-the-user-runs) |
 | **Compass lacks a feature** | the user's deployment runs it, and Compass refuses it, fails or hangs on it, or takes it without effect, as it does `--api-server-count` above 1 | support it first, as below |
 

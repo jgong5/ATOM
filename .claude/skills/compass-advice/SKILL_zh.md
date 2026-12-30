@@ -258,7 +258,8 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
 ## 限制
 
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
-  （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。用到它的部署要等这项支持（规则 3）；没有设 `ATOM_PD_EARLY_HANDOFF` 就是在用它。
+  （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。用到它的部署要等这项支持（规则 3）：除非
+  `ATOM_PD_EARLY_HANDOFF` 设为 0，或者 prefill 开了 `enable_chunked_transfer`，ATOM 就在用它。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
 - 预算寻优：见指南[该节](../../../scripts/compass/ADVICE.md#a-budget-search-budget)链接的未决问题。
 
@@ -271,7 +272,7 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
 | `refused: ATOM's config: ValueError: Unrecognized model in <dir>` | 模型目录里的文件是链接，指向容器没挂载的路径 | 把链接的目标也只读挂进容器 |
 | `readings ...: measure, requirement 1: ... ATOM src` | store 里的读数是在另一棵树上测的 | 用户同意后，跑打印的 `compass measure memory` 命令 |
 | `refused: ... DeepSeek-V4.1 runtime does not support decode TBO` | 分支上的 DeepSeek-V4.1 拒绝 decode TBO（`--enable-tbo all`） | 这是 ATOM 的话，被它拒绝的服务根本起不来：用户的 ATOM 接受这个参数时，对齐代码树（入口 skill 的第 1 步）；也拒绝时，问用户实际服务用的是哪条命令 |
-| `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制；用多个的部署要等 Compass 支持（规则 3） |
+| `compass record` 拒绝大于 1 的 `--api-server-count` | 它的前端 worker 不记录 response id、tokenizer 行和 intake 时间戳（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制；用多个的部署要等 Compass 支持（规则 3），之后再校准 |
 | 提前交接下的仿真 1P1D 卡住 | 没有 `--dp-aware` 时不启动 router LP（[#4426](https://github.com/jgong5/ATOM/issues/4426)） | Compass 缺的特性：先支持它（见限制和规则 3） |
 | 运行拒绝，报 `0 < router_in_s < router_s` | P 侧 host law 没有 stated router hop | 带上 stated hop 重新拟合（第 3 步） |
 | 拟合出的 `prefill.peer_small` 达到秒级（完整案例里 2.37 s） | `pair/dsv41.json` 的 prefill step 拟合的 `--keep-peer-tail` 保留了几个慢 step | 去掉它重新拟合，如完整案例的 `cbfit3` |

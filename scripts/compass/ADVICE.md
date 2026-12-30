@@ -187,7 +187,7 @@ when every candidate's recipe sets it:
 |---|---|
 | `--host`, `--server-port` | unset: compass run and compass record assign it and refuse it among ATOM's arguments |
 | `--served-model-name`, when the recipe sets it to the model path | unset: ATOM then serves the model under its --model path, the value the recipe gives |
-| `--kv-transfer-config` | unset: deploy.sh adds each side's and refuses one among ATOM's arguments |
+| `--kv-transfer-config` | unset: deploy.sh adds each side's and refuses one among ATOM's arguments; the recipe's other keys, such as `enable_chunked_transfer` and `pd_admission`, are `PREFILL_KV_EXTRA`'s and `DECODE_KV_EXTRA`'s, JSON variables of the block's `env` outside `prefill` and `decode`, which deploy.sh merges into that side's |
 | `HIP_VISIBLE_DEVICES` | unset: a real side's cards are deploy.sh's --gpu, and a simulated side uses none |
 | `ATOM_HOST_IP` | unset: a node's own address, which a real side takes from scripts/compass/README.md's 1P1D deployment |
 | `MC_ENABLE_DEST_DEVICE_AFFINITY` | unset: a real side on crsuse2-m2m-v3-005 and -013 takes scripts/compass/README.md's Mooncake variables instead |
@@ -196,7 +196,7 @@ when every candidate's recipe sets it:
 | `PYTHONUNBUFFERED` | unset: it orders log lines, not the engine's work |
 | `--block-size`, on a DeepSeek-V4 checkpoint | unset: ATOM sets 256 on any DeepSeek-V4 checkpoint, so the recipe's value has no effect |
 | `ATOM_KV_OFFLOAD_EXTRA_CONFIG`, when it names only the LMCache server's host and port | unset: compass advice sets it to each point's own lmcache server, whose host and port it assigns |
-| the router's `--policy` | unset where the block gives no `router`: compass advice starts the router with its own flags, then the block's `router`; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does |
+| the router's `--policy` | unset where the block gives no `router`: compass advice starts the router with its own flags, then the block's `router`; with one worker a side no policy chooses, and with more atomesh's default, cache_aware, does; the policy a recipe sets for several workers goes into the block's `router` |
 
 Some things a recipe sets are no instance's and take no departure: the rest of
 the router's command (`deploy.sh` starts it, with `compass advice`'s flags), the
@@ -618,7 +618,8 @@ its results, its calibration included.
 xPyD leaves out:
 
 - a point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
-  is 0, until its simulation is on the integration branch
+  is 0 or the prefill's `enable_chunked_transfer` is on, until its simulation is
+  on the integration branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)): a deployment that runs
   it waits for that support;
@@ -862,8 +863,8 @@ search to the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.m
 takes it through these steps in order, and keeps these rules. Before the first,
 it aligns the code and the recipe with the user's, as the compass skill's
 [Step 1](../../.claude/skills/compass/SKILL.md#step-1-align-with-what-the-user-runs)
-says. The base, the user's own configuration, goes through the steps alone and is
-held to its real run before any other point is simulated. No step compares
+says. Under step linear laws the base, the user's own configuration, goes through
+the steps alone and is held to its real run before any other point is simulated. No step compares
 candidates by real runs: GPUs take calibrations, readings and the base's real run,
 and, after the report, a real run of its pick.
 
