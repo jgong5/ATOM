@@ -34,7 +34,7 @@ mkdir -p "$CL"
 . "$V/node/profile.sh"  # want_profile, post_profile: P's OFFLOAD_PROFILE a tree's run has, and a post's
 log() { echo "$(date -u +%FT%TZ) claim $LANE: $*" >> "$L/claim_$LANE.log"; }
 est() {  # POINT TREE: minutes, as lane.sh's est
-  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abdefghjkmnpqrvw]* || $2 == hps[am][0-9]T ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
+  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abdefghjkmnpqrvwz]* || $2 == hps[am][0-9]T ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
   echo "${m:-60}"
 }
 alive() {  # JOB: a claim's job still running (squeue); unknown counts as alive (ident.sh's)

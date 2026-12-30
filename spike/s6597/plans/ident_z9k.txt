@@ -1,0 +1,9 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: the new table's timing tree hpsnz9 (hpsnc9's code e599cfb0a9,
+# OFFLOAD_PROFILE off) under every check (COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1
+# COMPASS_PP_FLUSH_CHECK=1 COMPASS_SPANS_CHECK=1 COMPASS_AGG_CHECK=1): each raises on a difference. For gpu-43 (untimed:
+# id6597.sh with IDENT_PLAN=ident_z9k.txt; ident.sh takes ident*.txt plans only). c16, c64, then one c120 server (its
+# c160 segment with it); each judged against the old snapshot (z is judged as a) and the timed task of the same point
+# (HP_c<NNN>_z9r1 -> _z9t1, plans/tasks_z9.txt).
+1 ident c16 hpsnz9 HP_c016_z9r1 3600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1 COMPASS_SPANS_CHECK=1 COMPASS_AGG_CHECK=1
+2 ident c64 hpsnz9 HP_c064_z9r1 5400 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1 COMPASS_SPANS_CHECK=1 COMPASS_AGG_CHECK=1
+3 ident c120 hpsnz9 HP_c120_z9r1 21600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1 COMPASS_KV_PROJ_CHECK=1 COMPASS_PP_FLUSH_CHECK=1 COMPASS_SPANS_CHECK=1 COMPASS_AGG_CHECK=1

@@ -48,7 +48,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-dghjkmnpqrw])(\d)([trskyxv])(\d)$")  # y: beside a profiler; x: a split run; v: on a check tree  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dghjkmnpqrwz])(\d)([trskyxv])(\d)$")  # y: beside a profiler; x: a split run; v: on a check tree  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -62,7 +62,10 @@ def version(tree):
                 **dict.fromkeys("ghpqr", "without_6233"),
                 # m / n: batch 8's merged trees (hpsnm8 / hpsnn8), as a / b
                 "m": "without_6233", "n": "with_6233", "k": "without_6233", "c": "without_6233",
-                "v": "without_6233", "j": "without_6233", "w": "without_6233"}  # c, v, w: check trees; j: batch 9's  # k: projection #2's tree (hpsnk8)
+                "v": "without_6233", "j": "without_6233", "w": "without_6233",
+                # z: the new table's timing tree hpsnz9, hpsnc9's code (e599cfb0a9, on hpsnm8, without #6233) staged with
+                # OFFLOAD_PROFILE off (v12b's cells/HPP.sh): identity required as a's
+                "z": "without_6233"}  # c, v, w: check trees; j: batch 9's  # k: projection #2's tree (hpsnk8)
     return versions.get(tree[4:5], "unknown")
 
 

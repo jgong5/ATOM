@@ -181,7 +181,7 @@ PY
         L=$I V=$V RES=$RES STOPAT=$STOPAT IMG=$IMG CTR_MEM=${CTR_MEM:-200g} CELL=HPP RUN_ENV="${env:-}" SLICE_S=${SLICE_S:-300} KEEP_GOING=1 \
           bash "$V/node/lane.sh" "I$JOB" "$CPUS" "$SIBS" "" "$OURS" "$I/item.txt" >> "$LOG" 2>&1; rc=$?
         log "item $id lane rc=$rc: $(grep -E "end $tag|$tag skipped|STOPAT|stop file" "$I/lane_I$JOB.log" | tail -1 | cut -c1-300)"
-        case $tree in hpsn[a-hjkmnpqrvw][0-9])  # path A's repeat task (a/b versions, c/d/e/f check and speed-up trees): its verdict6597.json (node/task_verdict.py)
+        case $tree in hpsn[a-hjkmnpqrvwz][0-9])  # path A's repeat task (a/b versions, c/d/e/f check and speed-up trees): its verdict6597.json (node/task_verdict.py)
           python3 -B -I "$V/node/task_verdict.py" "$RES" "$tag" "$tree" repeat "$TIMED" "$H/results/tasks" 2>&1 |
             while read -r l; do log "verdict $l"; done ;; esac
         touch "$CL/$tag/done"

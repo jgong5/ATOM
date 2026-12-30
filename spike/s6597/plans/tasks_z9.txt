@@ -1,0 +1,13 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: the new table's timing tree hpsnz9 (hpsnc9's code e599cfb0a9, without
+# #6233, staged with OFFLOAD_PROFILE off: owner 12-30, the new table all off), its eight points (drive.sh step tasks,
+# node/claim_lane.sh), one try each (TASK_TRIES=1 at launch), in ctrix's order: the c120 server first (its first
+# segment is c160, posted as HP_c160_z9t1), then c140, c128, c64, c256, c16, c1. Tags HP_c<NNN>_z9t1: the version
+# letter z (the tree's, hpsnz9: task_verdict.py's regeneration maps the tag back to it; c9 would name hpsnc9, on) and
+# the batch digit 9. Timeouts as plans/tasks_m8.txt's.
+timed c120 hpsnz9 HP_c120_z9t1 16200
+timed c140 hpsnz9 HP_c140_z9t1 7440
+timed c128 hpsnz9 HP_c128_z9t1 6240
+timed c64 hpsnz9 HP_c064_z9t1 3720
+timed c256 hpsnz9 HP_c256_z9t1 15840
+timed c16 hpsnz9 HP_c016_z9t1 1680
+timed c1 hpsnz9 HP_c001_z9t1 1080
