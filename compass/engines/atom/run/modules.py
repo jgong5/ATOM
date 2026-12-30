@@ -735,8 +735,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     _feed(tree, found)
     if v41:
         found += _replay_launches(tree)
-    if _decodes_token_graph():
-        found += _graph_copies(tree, found)
+    copies = _graph_copies(tree, found)
+    if copies and _decodes_token_graph():
+        found += copies
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
