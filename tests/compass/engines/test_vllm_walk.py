@@ -662,7 +662,7 @@ def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, 
     # The last addition's kernel runs the final norm where a layer norms what it adds.
     last = forward is _post_norms and graph in ("cut", "whole")
     assert walked["model.norm"].eager == last
-    if fused and graph == "cut" and ranks > 1:
+    if fused and ranks > 1:
         # The normed embedding leaves the kernel, for the sum behind the attention.
         first = bare["model.layers.0.input_layernorm"]
         bare[first.name] = dataclasses.replace(first, residual=first.residual + 1)

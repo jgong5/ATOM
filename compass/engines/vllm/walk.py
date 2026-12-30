@@ -89,8 +89,8 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         after = lambda n: not any(engines._is(c, *TYPES.norms) for c in ran(n))
         embeds = {m.kind for m in found if m.layer < 0 and (m.eager or m.ranks > 1)}
         found = engines.with_sums(found, after)
-        if {"norm", "embedding"} <= embeds and not whole:
-            # The kernel that norms the embedding writes that too where the graph ends at the
+        if {"norm", "embedding"} <= embeds:
+            # The kernel that norms the embedding writes that too, for the sum behind the
             # attention, at one TP rank in place of the embedding, whose row holds the value.
             own = [m for m in found if m.kind == "norm" and not m.eager]
             first = next(m for m in own if m.name.split(".")[-2] == str(m.layer))
