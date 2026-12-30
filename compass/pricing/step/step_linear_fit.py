@@ -251,10 +251,10 @@ context, each a cost whatever its history's length.
 mixed form, for the steps of an engine that batches prefill and decode rows in one.
 Its vectors are over `ENGINE_COLUMNS`, the products of `fit`'s `operators` option at a
 coefficient of 1, the prompt ones in the row order of its `order` option. `slots`
-gives `slot`'s `k` by kind, `pick_slots` those left out. No step is dropped as an outlier, nor so
-called warm: where nearly every step has one row, those of more are the outliers. Each
-vector states, under `fit.vif`, the variance inflation factor of each column solved
-for (`_vif`). It takes no other option and no drafted sample.
+gives `slot`'s `k` by kind, `pick_slots` those left out. No step is dropped as an
+outlier, nor so called warm: where nearly every step has one row, those of more are the
+outliers. Each vector states, under `fit.vif`, the variance inflation factor of each
+column solved for (`_vif`). It takes no other option and no drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
