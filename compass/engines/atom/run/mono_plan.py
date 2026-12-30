@@ -647,9 +647,8 @@ def _v41_split(plan, ratio: int) -> tuple:
     keys, edges = np.arange(plan.index_bound_max // ratio + 2), []
     for s in range(1, plan.max_rows + 1):
         split = (keys > index.SPLIT_FROM) & index.split_gains(keys, plan.tp, s)
-        split &= plan.post_key(
-            s
-        ).index_split  # a token-parallel step's ranks split rows
+        # A token-parallel step's ranks split its rows instead.
+        split &= plan.post_key(s).index_split
         edges.append(tuple(np.flatnonzero(np.diff(split)).tolist()))
     return tuple(edges) if any(edges) else ()
 
