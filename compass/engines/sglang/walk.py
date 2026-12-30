@@ -305,6 +305,16 @@ def walk(
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "lm_head" and wide and m.fmt == ACT:
             m = dataclasses.replace(m, out="fp32")
+        at = m.name.removesuffix("kv_a_layernorm")
+        first = [n for n in found if n.name == at + "q_a_layernorm"]
+        if m.kind == "norm" and first and tree.get_submodule(at.rstrip(".")) in layers:
+            # aiter norms both latents in one kernel, on the latent path. A prefill over
+            # up-projected keys norms each apart, and so does a gfx1250, on any step.
+            up = False, backends[0] != "unified", dense or backends[0] == "aiter"
+            found.remove(first[0])
+            dims = (first[0].dims[0] + m.dims[0],)
+            past = tuple(int(gfx1250 or n) for n in up)
+            m = dataclasses.replace(first[0], dims=dims, launches=past)
         if m.kind in ("rotary", "attention"):
             layer = tree.get_submodule(m.name.rpartition(".")[0])
             m = dataclasses.replace(m, write=_fused_write(layer, kv_dtype))

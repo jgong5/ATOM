@@ -159,11 +159,13 @@ and a plain RoPE's prefill norms and rotates in one, or in three under `--no-ena
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
 plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the above, keeps its embedding and
 what its norms write in fp32 and, if tied, casts its head's weight in a launch. Gemma's own norm stays one kernel,
-as do those aiter runs for DeepSeek: its latents', and one that also quantizes, for blocks under `weight_scale`.
+as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A compiled decode runs a norm or an activation in one launch,
 and a rotary embedding in two, one where K is as wide as Q, or a Qwen3's in four. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
+DeepSeek's two latent norms are one launch, with the bytes of both, but two on a gfx1250 and on a prefill that
+multiplies up-projected keys: any on aiter, and on Triton one with nothing cached or in dense fp8.
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0, but for one Inductor
 fuses into the addition it feeds.

@@ -1619,6 +1619,45 @@ def test_a_latent_attention_launches_the_kernels_of_its_step(
     assert tuple(_work(up, v, 0, 0).launches for v in views) == (1, 1, *projected)
 
 
+@pytest.mark.parametrize(
+    ("backends", "device", "past"),
+    [
+        # Past the first launch: on a decode, a prefill with nothing cached, one of a prefix.
+        (("triton", "triton"), None, (0, 1, 0)),
+        (("unified", "triton"), None, (0, 0, 0)),
+        (("aiter", "aiter"), None, (0, 1, 1)),
+        (("triton", "triton"), "gfx95", (0, 1, 1)),  # in dense fp8
+        (("unified", "triton"), "gfx95", (0, 0, 0)),
+        (("triton", "triton"), "gfx1250", (1, 1, 1)),
+        (("unified", "triton"), "gfx1250", (1, 1, 1)),
+    ],
+)
+@pytest.mark.parametrize("native", [False, True])
+def test_a_deepseeks_latent_norms_share_a_kernel_but_ahead_of_up_projected_keys(
+    native, backends, device, past
+):
+    def norms(*names, sarvam=False):
+        layer = _up_projected(12, 128, "fp8_e4m3", sarvam)
+        layer.rotary_emb = _with(Rotary, rotary_dim=64, _force_native=native)
+        for name in names:
+            setattr(layer, name, _with(RMSNorm, 1536 if name[0] == "q" else 512))
+        flags = {device: True} if device else {}
+        found = walk.walk(layer, torch.float8_e4m3fn, True, backends, **flags)
+        return [m for m in found if m.kind == "norm"]
+
+    (both,) = norms("q_a_layernorm", "kv_a_layernorm")
+    prefills = [_extend([_req("a")], [cached], [128]) for cached in (0, 1024)]
+    views = [project.batch_view(s) for s in (_decode(1024), *prefills)]
+    want = [Work({}, 128 * 4 * (1536 + 512), launches=n) for n in past]
+    assert [_work(both, v, 128, 0) for v in views] == want
+    assert (both.kernels, walk.compiled([both], 1)) == (1, [both])
+    # Without a `q_lora_rank` there is the one, and Sarvam calls each itself.
+    own = [8 if native else 1]
+    assert _kernels(norms("kv_a_layernorm"), "norm") == own
+    apart = norms("q_a_layernorm", "kv_a_layernorm", sarvam=True)
+    assert _kernels(apart, "norm") == own * 2
+
+
 @pytest.mark.parametrize("cached", [0, 6144])
 def test_sarvam_prefills_on_the_latent_kernel(cached):
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
