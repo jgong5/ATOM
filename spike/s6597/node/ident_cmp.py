@@ -38,16 +38,21 @@ RANDOM = {"x_request_id", "x_correlation_id", "root_correlation_id", "parent_cor
 ID = re.compile(rb"(?:chatcmpl|early)-[0-9a-f]{32}|xfer-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MIN_KEPT = {"c16": 100, "c256": 1000}
 OLD_SHA = "5d22db8ea6bd082330631cc6f122c836e87e31f2"
-TREE_SHAS = {
-    "hpsnp0": OLD_SHA,
-    "hpsnp1": "7ac2c640b236bd03a0ce310c59c61f51f4c5c674",
-    "hpsnpx": "470fc48361d06c032026a695cb8d172b0c40bce5",
-    "hpsnpy": "510eaf44f1539323acee7af82317cbdaef1d40b9",
-    "hpsnpw": "29f9334e76efaf1a69a7c55930a20241d8e1031c",
-    "hpsna1": "4c47912ef73096024106a814e2f0c52664089b67",  # path A: the speed-up head + item 1 (#3997, #4744, #4242)
-    "hpsna2": "fc797d3610d43d45c0fd8de2425f1d839e1779f6",  # path A's first batch: hpsna1 + #6245 (and its check) + #6238
-    "hpsnb2": "cb172bb880225742c575edc48044d05ffd6570a2",  # the same with #6233 on top (its one commit)
-}
+
+
+def _tree_shas():
+    """trees.tsv (beside this VER's node/): NAME, SHA and a note a line; the old snapshot's first."""
+    out = {}
+    for line in (Path(__file__).resolve().parent.parent / "trees.tsv").read_text().splitlines():
+        w = line.split("\t")
+        if line.strip() and not line.startswith("#"):
+            out[w[0]] = w[1]
+    if out.get("hpsnp0") != OLD_SHA:
+        raise SystemExit(f"trees.tsv: hpsnp0 is {out.get('hpsnp0')}, not the old snapshot {OLD_SHA}")
+    return out
+
+
+TREE_SHAS = _tree_shas()
 #: Path A's trees (hpsna<N>): each run against the old snapshot's counted timed run of its point on gpu-44 (old_timed), on
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>

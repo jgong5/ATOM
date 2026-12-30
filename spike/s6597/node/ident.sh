@@ -128,7 +128,8 @@ PY
     finish 0 "$v" ;;
   identity | c256check)
     : "${STOPAT:?}"
-    PLAN=$V/plans/ident.txt TIMED=$H/results/timed
+    PLAN=$V/plans/${IDENT_PLAN:-ident.txt} TIMED=$H/results/timed  # IDENT_PLAN (id6597.sh's): a plans/ident*.txt of this VER
+    [[ ${IDENT_PLAN:-ident.txt} =~ ^ident[a-z0-9_]*\.txt$ && -s $PLAN ]] || finish 2 "IDENT_PLAN '${IDENT_PLAN:-}' is not an ident*.txt plan of $V/plans"
     [ "$MODE" = c256check ] && PLAN=$V/plans/ident_c256.txt
     P=$RES/${MODE}_$JOB; mkdir -p "$P"
     taskset -c "$CPUS,$SIBS" bash "$V/node/img6597.sh" "$CPUS,$SIBS" "$JOB" > "$P/image.txt" 2>&1 || finish 20 "image: $(tail -1 "$P/image.txt")"

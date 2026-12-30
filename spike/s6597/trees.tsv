@@ -1,0 +1,13 @@
+# NAME	SHA	WHAT: the node trees of jgong5/ATOM#6597 and the ATOM commit each is staged at (stage.sh); node/ident_cmp.py's
+# TREE_SHAS (and so task_verdict.py's and retime_cmp.py's): a run's post must carry its tree's sha. A later batch adds its
+# lines here, no code change. Tab-separated; the third column is a note.
+hpsnp0	5d22db8ea6bd082330631cc6f122c836e87e31f2	the old snapshot (wip/p2/hp)
+hpsnp1	7ac2c640b236bd03a0ce310c59c61f51f4c5c674	the speed-up head
+hpsnpx	470fc48361d06c032026a695cb8d172b0c40bce5	the head without #5357
+hpsnpy	510eaf44f1539323acee7af82317cbdaef1d40b9	without #5357 and #5841
+hpsnpw	29f9334e76efaf1a69a7c55930a20241d8e1031c	without #5841
+hpsna1	4c47912ef73096024106a814e2f0c52664089b67	path A: the speed-up head + item 1 (#3997, #4744, #4242)
+hpsna2	fc797d3610d43d45c0fd8de2425f1d839e1779f6	path A's first batch: hpsna1 + #6245 (and its check) + #6238
+hpsnb2	cb172bb880225742c575edc48044d05ffd6570a2	the same with #6233 on top (its one commit)
+hpsna3	b4e9248f409ffb55a835a2abf20a9c24697dfb7a	path A's second batch: hpsna2 + six #4149 commits + #4454
+hpsnb3	426243b12c01925edb442648d64cacc430058290	the same + #6233
