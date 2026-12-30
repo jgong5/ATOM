@@ -864,13 +864,14 @@ def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
 def test_a_dummys_tail_runs_all_of_its_layers_but_the_attention(built, case):
     """ATOM's `v41_attention` returns before the attention's first launch on a step of
     no request, its output zeroed. The mixes around it and the FFN run on the padding,
-    and the gathers of its rows, residual and position. Layer 20's first mix runs on the full rows.
+    the gathers of its rows, residual and position, and the reduction of its streams.
+    Layer 20's first mix runs on the full rows.
     """
     ffn = ("gate", "experts", "shared_experts")
     ffn += ("shared_experts.gate_up_proj", "shared_experts.w2")
     parts = ("", ".attn_hc", ".attn.zeros", *(f".ffn.{n}" for n in ffn))
     runs = {f"layers.{i}{part}" for i in range(20, 40) for part in parts}
-    runs |= {"replay.tail", "replay.residual", "replay.positions"}
+    runs |= {"replay.tail", "replay.residual", "replay.positions", "layers.39.streams"}
     assert set(built[1]["padded"][case]) == runs - {"layers.20.attn_hc"}
 
 
@@ -941,27 +942,29 @@ def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
 def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, case):
     """On the rows `wo_a` runs on: all 16 heads of 512, bf16 to the fp8 it reads, or
     their rope lanes in place where it runs in bf16; none for a target's layer whose
-    attention's kernel does it."""
+    attention's kernel does it. The streams' reduction is of the same kind: 4 copies
+    and the row owed to one, on the rows the last layer hands on."""
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     dims = [16 * 64] * 2 if case == "bf16-out" else [16 * 512, 16 * 256]
     layers = [[0, 0, dims]] * 20 + [[0, 1, dims]] + [[0, 128, dims]] * 19
     fused = case == "fp8-fused"
-    drafts = [[5, 0, dims]] * 3
-    assert sorted(built[1]["backs"][case]) == layers * (not fused) + drafts
+    found = layers * (not fused) + [[0, 1, [5 * 5120, 5120]]] + [[5, 0, dims]] * 3
+    assert sorted(built[1]["backs"][case]) == sorted(found)
 
     def back(rows):
         width = Q_BF16 if case == "bf16-out" else Q_FP8
         return _module(Work({}, rows * width), spec)
 
     priced = built[1]["rotary"][case]
-    for step, target, blocks in (
-        ("verify-16", 40 * back(16 * 6), 16),
-        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1),
-        ("middle", 20 * back(4096), 0),
+    for step, target, blocks, rows in (
+        ("verify-16", 40 * back(16 * 6), 16, 16 * 6),
+        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1, 1),
+        ("middle", 20 * back(4096), 0, 0),
     ):
+        reduced = rows and _module(Work({}, rows * 2 * 6 * 5120), spec)
         got = [priced[step].get(f"{n}roofline.hc_mix", 0) for n in ("", "draft ")]
         drafts = blocks and 3 * back(blocks * 5)
-        assert got == pytest.approx([0 if fused else target, drafts])
+        assert got == pytest.approx([target * (not fused) + reduced, drafts])
 
 
 def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built):

@@ -1419,7 +1419,8 @@ def _replay_launches(tree) -> list[Module]:
     the last layer's Q in fp8 and of its residual, then of its position and its index
     pointers, a few words each; the window's and the last row's own index pointers and
     the latter's lists, a few KiB; and the last row written into the output. A tail of
-    padding gathers its rows, residual and position, and runs none of the others."""
+    padding gathers its rows, residual and position, reduces its streams, and runs none
+    of the others."""
     from atom.config import get_current_atom_config
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
