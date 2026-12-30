@@ -78,6 +78,13 @@ way or unanswered.
 *What-ifs* are the keys of one registry, which `run.json` records and every grader refuses,
 `host.skip` set by `--host-skip` (`23` D162, D165).
 
+**Revised 2026-12-27 by the owner's ruling on [#6216](https://github.com/jgong5/ATOM/issues/6216):**
+under the keys `serve_lead`, `pipeline_lead` and `relay_floor`, off by default, D3.8 lets K2P's
+decode side run beside its pipelined prefill: standing bounds on the serving stages'
+notices, stage least sends past a forward's start and past a meta, and floors per channel
+group, each checked where its send is stamped, at its departure; `decode_lead` runs without
+LP `router`.
+
 **Scope of this document.** The execution architecture: what a simulated run *is*,
 which processes exist, how virtual time advances, and what contract the rest of the
 system must honour. It does **not** cover the cost model, the memory model, model
@@ -845,7 +852,8 @@ them off; [#3968](https://github.com/jgong5/ATOM/issues/3968)). Three changes ra
   traffic, not at the router's relay hop. Under the key `decode_lead` the distances add
   declared delays, an LP that declares or promises takes one term per channel out in every
   state, and the cycle drops a first hop into an LP waiting in TAR only where that LP's
-  term is the plain one (D3.7).
+  term is the plain one (D3.7). Under D3.8's keys a floor per channel group raises a term on
+  its covered channels, and a chain stops at a channel under a standing bound (D3.8).
 
 #### Invariants
 
@@ -2017,6 +2025,411 @@ per-request cancels, a ceiling for an LP with members, input points, every per-s
 Acceptance: paired short cells at 8 CPUs a cell, the key on against off, client metrics
 identical and a wall gain of at least 18%; wall per simulated second and the LPs'
 parallelism each way. A client metric that moves points at decision 8 first.
+
+---
+
+## D3.8. The decode side beside a pipelined prefill: notices, stage sends and floors
+
+**Status:** designed 2026-12-27 for [#6216](https://github.com/jgong5/ATOM/issues/6216), under
+the run-file keys `serve_lead`, `pipeline_lead` and `relay_floor` (`13`), each off by
+default, beside `decode_lead`, which it lets run without LP `router`. Design only: no code
+lands until the owner and jgong5 have read it; the prototype is on branch
+`task-6216-proto`, not run until the owner agrees to its runs. The owner's
+ruling of 2026-12-27, as #6216's body carries it: every lookahead states why it is a true
+least delay, a run that breaks one refuses by name and never continues silently, and LPs
+running beside each other keep the simulation causal and deterministic (decisions 11 and 12).
+
+### Problem
+
+K2P, MiniMax-M3.1 1P1D on K2's inputs, runs one LP at a time: LP work holds 86% to 91% of its
+critical path ([#5855](https://github.com/jgong5/ATOM/issues/5855)). Its prefill is
+`-tp 1 -pp 4`, each stage serving its own layers' KV writes (`kv_serve`) beside the Mooncake
+Store; its decode is `-tp 4`; its router is no LP. The decode engine's LBTS rests on every
+prefill stage: on each stage's `kv_write_done` at its clock plus `kv_write_req_s`, 0.106 ms,
+and on each stage through `output`, frontend-P's `relay` and frontend-D's `request` at its
+clock plus about 1.6 ms (`topology.py::prefill_decode_table`, `pd.py::prefill_decode_rows`).
+So decode steps only as far as the prefill clocks, and its LP work adds to theirs on the
+path. D3.7 does not reach it: `decode_lead` refuses a run with no `router_in_s`
+(`topology.py::_decode_lead`), gives a pipelined prefill no promise (`least_output_step`),
+and leaves `kv_write_done` plain. With every drafted serial fix and the idle-poll fix, c120,
+c140 and c160 stay short of twice real (Projection, below).
+
+### Scenarios
+
+**Decode steps while the pipeline computes.** Each term of engine-D's LBTS rests on a least
+delay, a floor or a promise, none on a prefill clock alone:
+
+```text
+engine-D: TAR(T') granted once every term below is past T'    (s<k>: stage k's least send)
+  engine-P-pp3, in a forward to f3      f3 + 3.2 ms: report, finish, relay, intake, request
+  engine-P-pp1, in a forward to f1      f1 + s2 + s3 + 3.3 ms
+  engine-P-pp0, idle or computing       its next send + s1 + s2 + s3 + 3.4 ms
+  each serving stage                    its notice bound + 0.106 ms
+  frontend-P, taking new requests       its next finish's arrival + 3.1 ms (its relay floor)
+  traffic, the Store                    through frontend-P or the head, later still
+```
+
+**A KV write's notice** (`serve_lead`):
+
+```text
+engine-D: kv_write_req, arriving at a --> stage k serves its share on its device queue
+stage k, each clock call: promise = least notice time over its writes open since their release
+stage k's bound = min(promise, a + least notice for each request since, its clock + least notice)
+stage k: a notice leaving at c (its arrival less 0.106 ms), never below the bound --> engine-D
+```
+
+**A finish reaching decode** (`pipeline_lead`, `relay_floor`). Each floor is stated with every
+TAR and NER, `+inf` while nothing it covers can come; its trigger voids it as it is released:
+
+```text
+engine-P-pp3: forward returns, tokens at r      engine-P-pp0's finish floor: +inf, trigger tokens
+engine-P-pp0: tokens released, floor voided      stated again at its clock until postprocessed
+engine-P-pp0: postprocess, finish at f >= r      frontend-P's relay floor: +inf, trigger finish
+frontend-P: finish released, floor voided        stated again at its clock until relayed or answered
+frontend-P: relay at s, past finish's arrival    frontend-D: relay released at s + 1.5 ms
+frontend-D: request at >= s + 1.5 + 1.43 ms      engine-D: the request, one IPC hop on
+a finish under engine-P-pp0's floor, a relay under frontend-P's, a request under its
+least intake: refused by name where stamped (LPRuntime.stamp_send), nothing sent
+```
+
+**A send that breaks a declaration** refuses where it is stamped:
+
+```text
+engine-P-pp2: its forward began at b, pp_data leaving at s < b + s2
+LPRuntime.stamp_send refuses it by name (LP, channel, s, b, s2): nothing is sent, the run ends refused
+```
+
+**Two runs of one input, one beside other CPU load**: each grant releases the messages at or
+below it, in `(arrival, channel, seq)`; wall order moves which grants are local and how many
+calls run, never a row of the step table or a client record.
+
+### Decisions
+
+1. **The lead without LP router.** `decode_lead` runs a prefill-decode run with no
+   `router_in_s`. Traffic declares `stream`, `final` and `answer` provoking `http`, and
+   promises nothing: its cancels go to frontend-P's own URL on `http`
+   (`compass_harness/compass_harness/traffic_lp.py`'s module text), where they provoke no
+   `relay` (D3.7 decision 9's frontend-P row). D3.7's other rows stand. Basis: code, as
+   cited. Rejected: running K2P's router as LP `router`, which has no choice to make in 1P1D
+   (D3's LP table) and adds a hop and a turn a message.
+2. **A serving stage's notices: a standing bound** (`serve_lead`). At each clock call a
+   serving stage promises no `kv_write_done` before the least notice time of each write
+   open there, `+inf` with none; a write is open from its request's release to the stage,
+   and its least notice time is its next undecided call's ask plus the least its remaining
+   calls take, then the least tail before the notice (a request not yet taken: its arrival
+   plus the least notice). Its `kv_write_req` opens `kv_write_done` no sooner than the least
+   notice (decision 3). Its bound is the least of that promise, each request's arrival
+   plus the least notice for a request released since the promise, and its clock plus the
+   least notice, which a request not yet released arrives no sooner than. The
+   bound never falls (decision 9). Why it is a true least delay: a notice leaves at
+   `max(c_n, now)` (`kv/connector.py::SimulatedKVConnectorScheduler._serve_decide`), `c_n`
+   its write's notice time, no earlier than its least notice time; a call is decided only
+   at or past its ask, takes at least its least and moves the next ask past it
+   (`kv/transfer.py::StageServe.advance`, `SerialServe`, `settle_ps`), so no decision lowers
+   a least notice time; and a write opens only from a request, no sooner than its arrival
+   plus the least notice. Each check reads a notice's departure, its arrival less the
+   lookahead, not the clock that stamps it: 11% to 25% of K2P's notices are stamped before
+   they leave, by up to 4.5 ms ([#6222's first review](https://github.com/jgong5/ATOM/pull/6222#issuecomment-8118954593)). Basis: code, as cited. Rejected:
+   `kv_write_req` provoking `kv_write_done` after the least notice, declared alone: a
+   forward's price can decide a write and send its notice at once
+   (`SimulatedKVConnectorScheduler.served_forward`, `serial_priced`), so `meta` and
+   `pp_data` would provoke `kv_write_done` at 0, and the head's chain through any stage would
+   hold decode at the head's clock plus 0.2 ms.
+3. **The least notice is the serving model's own, from the run file.** The serving code
+   states the least seconds from a write request's arrival to its notice from its own
+   terms, the least over a write's call count `n` (`least_notice_s`, which the code task adds
+   to `kv/transfer.py` beside `ServeModel`): the
+   gather, `serve_gather_s` plus `serve_gather_one_s` over `n`; `n` calls, each its fixed
+   part, `serve_call_s`, or under `CALL_NIC_PS`, whose calls charge none (`settle_ps`), the
+   call law's `call_ps_c0_s`, and its bytes at the solo rate, `n - 1` whole chunks moved;
+   `n - 1` least gaps; under the helper host its least first-call head (`head_excess_s`,
+   which may be negative) and least tail before the notice (`tail_a_s`) for `n`'s size;
+   every wait at least 0. The serving mode and the call law are environment switches
+   (`COMPASS_KV_SERIAL_SLOTS`, `COMPASS_KV_HELPER_HOST`, `COMPASS_KV_CALL_LAW` and
+   others), while #4161's first Ruling (item 4) computes every declaration from the run
+   file. So the declared least is the least over every mode the code can run, and the run
+   command copies the call law into the run file as `kv_call_law`, a per-run key; a
+   process whose variable names another law refuses by name, and a run file without it
+   declares 0, which `serve_lead` refuses. A stage's own promise reads the mode it runs,
+   never below the declared least. Property tests hold that no write a mode prices beats
+   its least, as D3.7 decision 7's roofline bound is held. A one-call write is not the
+   least: on the CAL serve fields (`ServeModel`) one call gives 11.8 ms and three about
+   8.5 ms, 7.8 ms with a helper-host law whose head excess reaches -1.5 ms; K2P's own law
+   file gives its figure. Measured, the least of 55,104 notices over 13,776 transfers in
+   K2P's c120, c128 and c256 runs is 18.70 ms (#6216's design PR, its Evidence). Basis: code,
+   `kv/transfer.py`, `kv/helper_host.py::HelperHost`. Rejected: the measured least: a
+   record's least is not a bound.
+4. **A standing bound ends a chain.** No send on a standing channel precedes its bound,
+   whatever provoked it, so `ChannelTable.reach` takes no path out on such a channel: its
+   sender's term there is the bound, never below its clock, plus the lookahead and `reach`
+   on (`ClockAuthority._standing_start`), and a chain into the sender continues only on its
+   other channels. The floor is its clock, not its N: a message on an offering channel can
+   wake it before its N, a Store's request on K2P, and under `COMPASS_KV_NOTICE_AT_DONE` it
+   decides writes at such a wake (`_at_stop`). So the bound caps the requester's lead at
+   the stage's clock plus the least notice; a request released since the promise bounds its
+   own notice at its arrival plus the least notice, not at a promise made before it. `_ceiling_of` takes LBTS, so a chain the bound ends still bounds a write's
+   return to its requester. D3.7's promises, which may be lowered (D3.7 decision 4), keep
+   their place in chains. Basis: D3's grant guarantee; D3.7 decision 3's term. Rejected:
+   the promise in the sender's own term only, as D3.7 has it: a chain through any stage, on
+   `meta` or `pp_data`, would pass it.
+5. **A pipeline stage's least send** (`pipeline_lead`). A stage sends down the pipeline only
+   at a forward's launch end: past the head, `pp_data` at its launch end and the last stage's
+   report on `tokens` after its forward returns
+   (`pp_engine_core.py::PPEngineCoreProc._downstream_busy_loop`, `_report_last_stage`;
+   `runner/pp_send.py::StageSends.send`); the head sends `meta#pp<k>` before its own
+   forward, or with none for a connector-only batch, and `pp_data` at its launch end
+   (`PPEngineCoreProc._pp_head_step`, `_dispatch_connector_only_batch`). The host
+   recurrence states each stage's `least_send_s`, the least host seconds it charges from a
+   forward call's start to its launch end, from the run file's host entry alone (decision
+   14), 0 where a column may fall below 0 without bound, held by a property test
+   (`runner/overrides.py::HostDeviceRecurrence`), with nothing received inside the launch
+   (`W_recv` 0). Each stage then declares: every inbound kind provokes its pipeline
+   send (`pp_data`, the last stage's `tokens`) no sooner than its `least_send_s`; an inbound
+   `meta#pp<k>` provokes stage k's pipeline send no sooner than the head's and each stage's
+   least sends up to its own, with the `pp_data` lookaheads between, less the meta's
+   lookahead, since the batch it names reaches stage k only through the head's forward and
+   each stage's before it; `pp_ack#dp0` provokes `pp_data` at 0 (a slot of the IPC ring
+   freed); every other send at 0. Why it is a true least delay: a stage starts a forward
+   only on a batch it has taken, after the message that let it start, and sends no sooner
+   than that forward's launch end; the head's meta for a batch leaves before the head's
+   forward on it, and each stage's input for that batch leaves at the stage before's launch
+   end. Measured on K2P's three runs: a forward's least charge is 23.23 ms on the head and
+   20.94 ms on stages 1 to 3, over 50,433 forwards a stage, with no refused step in 92,526
+   to 203,890. Basis: code, as cited. Rejected: the cost backend's least device time: a
+   stage's message leaves at its host launch end, and its device time reaches the next stage
+   as the release, data no declaration reads.
+6. **The head finishes only on a report** (`pipeline_lead`). The head postprocesses only a
+   report from the last stage, as it takes it (`PPEngineCoreProc._collect_pp_completions`), so a
+   `finish` follows a `tokens` released to it. With each TAR and NER it states a floor on
+   `finish`: its clock while a report released to it is not yet postprocessed, else `+inf`;
+   `tokens` is the floor's trigger. A stage past the head postprocesses nothing, so it
+   declares its `finish` provoked by nothing and keeps it under a floor no trigger voids.
+   Basis: code, as cited; D3.7 decision 13's floor, taken for one channel group. Rejected: a
+   promise on `finish`: it must bound the finishes that reports not yet arrived provoke, so
+   it can stand no later than the clock.
+7. **Frontend-P relays only a finish** (`relay_floor`). It relays a request only once its
+   engine finished it (`carriers.py::with_relay_stamp`, `kv/connector.py::request_finished`).
+   With each TAR and NER it states a floor on `relay`: its clock while a `finish` released to
+   it is unsettled, its response not yet relayed or answered, else `+inf`; `finish` is the
+   trigger. `COMPASS_SEND_FLOOR` states the same shape for a frontend's channels into its
+   engines (`loop.py::CompassEventLoop.send_floor`). Basis: code, as cited. Rejected: D3.7's
+   plain term: frontend-P's own events, an intake a new request, would hold decode at its
+   clock plus about 3 ms.
+8. **A floor per channel group.** The channel table names each floored group, its covered
+   channels and its triggers, beside `mark_promising`; an LP states each group's floor with
+   its TAR or NER, and a trigger released to it voids that group's. Another LP's term on a
+   covered channel is the later of its start and the group's floor lowered to its earliest
+   unreleased trigger, as `ClockAuthority._raised` raises a plain term today, now in
+   `_starts_of` too. The floors today are groups of one LP: a quiet stage's and an idle
+   decode group's cover every channel out, `COMPASS_SEND_FLOOR`'s the channels into engines.
+   Basis: code, `ClockAuthority` (`_floor`, `_covered`, `_triggers`, `_raised`,
+   `_starts_of`). Rejected: one floor over an LP's union of groups: the relay floor and the
+   engine floor have different triggers.
+9. **Refused where the send is stamped.** `LPRuntime.stamp_send` refuses, by name and before
+   anything is sent, each bound read at the send's departure, its arrival less the
+   lookahead, as `ClockAuthority._register` reads it (today it reads the stamping clock): a
+   send before its promise or standing bound; a send on a floored group under its floor in
+   force; a pipeline send earlier than its least past the start of the forward that makes
+   it, or than its least past the `meta#pp<k>` of the batch it forwards, metas and sends
+   taken in order (a meta whose batch runs no forward is answered by none); and a decode
+   frontend's `request` or `control` earlier than its least intake past the relay it
+   answers, D3.7's delay, which no sender checks today (an intake outside its fitted bytes
+   is charged by its term since #6265, D3.7 decision 10, so it never beats the delay). `LPRuntime.promise` refuses a
+   promise below its standing bound. Each reads the sender's own state, so a broken
+   declaration refuses every run of the input alike.
+   `BackdatedEvent`, the authority's floor check and the straggler check stay behind them.
+   Basis: the owner's ruling; code, `LPRuntime.stamp_send`. Rejected: the authority's checks
+   alone, as D3.7 decision 10 has them: they fire only where a grant already rested on the
+   broken bound, which wall order decides.
+10. **Keys.** `serve_lead` needs `decode_lead`, whose terms alone read it
+    (`ClockAuthority._starts_of`), and `kv_serve`; `pipeline_lead` needs `decode_lead` and a
+    pipelined prefill; `relay_floor` needs `decode_lead`. Each is a flat run-file key, off by
+    default, so per deployment, and per run (`runfile.PER_RUN`): none adds a channel, and a
+    run's schedule and sends are those of the run without it. A bundle carries no per-run
+    key (`drive/bundle.py::LEFT_OUT`), so a deployment records them on its run command, with
+    its other run switches. None gains alone, so each key's timed pair is every key on
+    against that one off; a key goes on for a deployment only once its pair is faster with
+    it. Basis: the owner's ruling (each
+    declaration a per-deployment key, off by default); `13`'s run switches. Rejected: one key
+    for the three, D3.7 decision 11's shape, which the ruling replaces.
+11. **Causality.** A message not yet registered into engine-D ends a chain that starts at an
+    LP's own event or a registered message. Each link is no sooner than its sender's least
+    delay past the link before (decision 5, D3.7), its floor's trigger (decisions 6 to 8) or
+    its standing bound (decisions 2 to 4), so the chain arrives at or past the term LBTS
+    took for it. Each bound is checked where the send is stamped (decision 9), and every run
+    the acceptance names ends with `DetectorState.stragglers` 0.
+12. **Determinism.** Each LP's records are a function of what it takes and when (D3.4). A
+    grant to `G` releases exactly the messages at or below `G`, in `(arrival, channel, seq)`,
+    since every term is a lower bound; the declarations raise terms only by such bounds, so
+    they change when, in wall time, grants are made, not what they release. No standing
+    bound falls, so no lowering check races a grant, and every refusal reads the sender's
+    own state, D3.7's least intake included (decision 9). So LPs running beside each other
+    give one step table and one set of client records whatever the wall order; local grants replay as D3 has them.
+13. **K2P's timing settings stay.** `COMPASS_SEND_FLOOR` is decision 8's engine group;
+    `COMPASS_PP_QUIET`'s floor covers a stage's every channel. Under these keys a per-LP send
+    floor in force raises each group it covers in `_starts_of`, as `_raised` raises a plain
+    term: under `decode_lead` every engine LP of K2P declares, so its floors would otherwise
+    not reach its terms. `COMPASS_NER_WIDE` and `COMPASS_CA_TAR_CUT` widen own steps up to a
+    ceiling the declarations only raise. The refined LBTS (`ClockAuthority._refined_eit`)
+    reads no declaration and no group floor, a lower bound consulted only when no LP is due
+    on the main rule. Basis: code, as cited. Rejected: refusing them under these keys: K2P's
+    walls today rest on them.
+14. **The least send from the run file.** K2P's least send is its launch pool's least
+    constant, priced only under `COMPASS_HOST_LAUNCH_POOL=1`, an environment switch, while
+    #4161's first Ruling (item 4) computes every declaration from the run file. So
+    `least_send_s` is the lesser of its bound under the host laws' own launch and under the
+    host entry's `launch_pool` constants, both in the run file, a bound whichever the switch
+    picks (`least_pipeline_sends`, which the code task adds to `runner/overrides.py`, from
+    `launch_pool_entry` and `HostDeviceRecurrence._launch_pool`). On K2's run file (#5671's
+    `K2_c1_r1`) it gives 22.65 ms at the head and 20.84 ms past it; the projection took
+    20.9 ms. A forward of a kind no host law prices is charged nothing under `--on-refusal
+    mark`, so the bound counts only the kinds the entry prices, as under `abort`, and such a
+    forward's send under its least is refused at the sender (decision 9), every run alike;
+    K2P's three runs refused no step. Basis: code, as cited; K2's run file. Rejected: moving
+    the switch into the run file, which changes every K2 run's recorded configuration for a
+    bound the lesser of the two gives; the least over every kind, 0 under `mark`.
+
+| LP | send toward decode | its bound, and what provokes it | on K2P | refused as |
+|---|---|---|---|---|
+| `engine-P-pp<k>`, serving | `kv_write_done` | standing bound: its promise over its open writes; each request since, and its clock, plus the least notice | least notice about 8 ms on the CAL serve fields (decision 3); measured 18.70 ms | a departure below its bound; a promise below it |
+| `engine-P-pp<k>` | `pp_data`, `tokens` | `least_send_s` past its forward's start; past an inbound `meta#pp<k>`, the stages' least sends up to its own; `pp_ack` at 0 | 20.84 ms, head 22.65 ms (decision 14); measured least charge 20.94 ms, 23.23 ms | a send before its least past its forward or its meta |
+| `engine-P-pp0` | `finish` | floor: only on a report not yet postprocessed | 0 past the report, by construction | a finish under its floor |
+| `frontend-P` | `relay` | floor: only on a finish not yet relayed or answered | 0 past the finish, by construction | a relay under its floor |
+| `frontend-D`, traffic | `request`; `http` | D3.7's rows, without LP router | least intake 1.43 ms (K2P's run file) | a request under its least intake past its relay |
+
+### Projection
+
+From #5855's route (PR #5882 at c260b2cebe): real over simulated client wall, each point's
+timed run less #5813's cut and each measure's share of its traced phase. The base is the
+drafted serial fixes (Store get pricing, the KV projection, #5814, head logging) and the
+idle-poll fix (#6213), without PP merge, which
+[the Ruling on #6212](https://github.com/jgong5/ATOM/issues/6212#issuecomment-8141374405)
+stopped. The bound
+hides the decode side's on-path working hops behind the rest (`route.py`'s `pd_overlap`). The
+estimate hides them where the declared terms leave the decode engine a lead: at each of its
+forwards in K2P's c120, c128 and c256 runs, the lead `H` before the least term above
+(pp3's report, pp2's next send plus pp3's least, a notice due within 10 ms), and the hidden
+share `min(1, rho (H + 3.2 ms) / T)`, `T` the forward's spacing and `rho` the rest of the
+path over the decode side's hops: 0.93 of the bound at c120 and c128 (c128's run taken at
+c64, c140 and c160) and 0.97 at c256. aiperf 0.16 is carried from #5758's tip runs as #5855
+carries it, PP merge's window share added back. The estimate leaves out each serving
+stage's own bound, which caps decode at that stage's clock plus the least notice
+(decision 4), below pp3's report chain while pp3 computes, so it is high by a share no run
+has measured; the bound column is not.
+
+```text
+point  real s  today | 0.12: drafted  bound  estimate | 0.16: tip  drafted  bound  estimate
+c64     1152   1.15  |        1.97    2.61    2.55    |      -       -       -       -
+c120    1134   0.74  |        1.44    2.03    1.98    |    0.88    1.47    2.08    2.02
+c128    1458   0.97  |        1.88    2.67    2.59    |    1.17    1.96    2.76    2.69
+c140    1512   0.80  |        1.80    2.45    2.39    |    1.10    2.08    2.82    2.75
+c160    1566   0.77  |        1.74    2.38    2.32    |    0.93    1.79    2.45    2.39
+c256    2346   1.34  |        3.09    3.77    3.75    |    1.46    2.79    3.81    3.77
+```
+
+Neither c120 point is shown to reach 2: on aiperf 0.12 it is 7 s short at the estimate and
+over it at the bound; on aiperf 0.16 its 2.02 needs a hidden share of at least 0.90, inside
+the estimate's overstatement above. Every other point reaches 2 at these columns, which read
+as upper bounds (below); c160 on aiperf 0.12 does only with a hidden share of at least 0.48.
+What is left at c120: c120
+has no trace of its own and takes c128's shares, and the authority, socket and clock seconds
+no drafted fix takes out are 37 s of it (#5855's `spec_rest`). The projection counts none
+of the calls [#5853](https://github.com/jgong5/ATOM/issues/5853)'s probe bounds on K2P
+c256's profiling path, each at most, as
+[the Ruling on #5853](https://github.com/jgong5/ATOM/issues/5853#issuecomment-8142759430)
+lets them stand on a quiet node (each 1.099 times the probe run's): GIL-dropping calls
+8.35%, 61% of them waiting; the doorbell ring 4.15%; the worker wake the owner sees 1.71%.
+The profile's earlier 28.5%, 11.2% and 11.9% sampled only where the owner
+releases the GIL, which these calls do, so it over-weighted them. No column and no point's
+2 rests on any of these shares. The scenario's paths take a least intake of 1.48 ms, 0.05 ms
+over K2P's run file's. The drafted fixes' gains assume the CPU they save becomes wall time
+one for one, which [#6214](https://github.com/jgong5/ATOM/issues/6214)'s first measurement
+did not show: on K2P c128, untimed and to be rechecked, it cut the P head's logging by
+52.8 s while the head's on-path time stayed flat, the freed time reappearing as zmq send
+waits, which #5853's probe puts at no more than 3.3% of c256's path. Read the drafted,
+bound and estimate columns as upper bounds until #6214's recheck.
+
+With no serial fix, the decode side beside the prefill side alone, its seconds taken as
+with the fixes (#5855's `+ P/D` against `+ PP merge`, 136 s to 242 s a point) off today's
+client wall, at the same shares:
+
+```text
+point  0.12: today  bound  estimate | 0.16: tip  bound  estimate
+c64          1.15   1.34   1.33     |      -      -      -
+c120         0.74   0.87   0.86     |    0.88   1.07   1.05
+c128         0.97   1.14   1.12     |    1.17   1.41   1.40
+c140         0.80   0.91   0.90     |    1.10   1.28   1.26
+c160         0.77   0.88   0.87     |    0.93   1.08   1.07
+c256         1.34   1.45   1.45     |    1.46   1.70   1.69
+```
+
+So these keys alone take no point to 2: they add 0.1 to 0.24, and c120, c140 and c160
+stay under 1 on aiperf 0.12. In c128's run the
+lead is under 10 ms at 11% of decode's forwards and 73 ms at the median.
+
+### Simpler alternative
+
+`decode_lead` without LP router alone, or `serve_lead` alone. Each leaves the other coupling
+at a stage's clock plus 0.1 ms or 1.6 ms, so decode still steps at the prefill clocks and no
+point gains: it fails #6216's exit at c120, c140 and c160.
+
+### Low confidence
+
+- **The estimate.** It reads each term from a run's records as if the prefill side's front
+  sat at the decode forward it holds, leaves out each serving stage's clock-plus-least-notice
+  cap (Projection), and scales the hidden share linearly in the lead. The
+  prototype's untimed identity runs and timed pairs on K2P c120, c128 and c160 settle it;
+  they wait for the owner's OK, by the node rules.
+
+### Dependencies
+
+- Spike [#5855](https://github.com/jgong5/ATOM/issues/5855), PR #5882 at c260b2cebe, closed
+  unmerged ([handoff](https://github.com/jgong5/ATOM/issues/5855#issuecomment-8085218303)):
+  its traces and `route.py`, the projection's base.
+- The base's fixes: [#6213](https://github.com/jgong5/ATOM/issues/6213) (idle polls),
+  [#6210](https://github.com/jgong5/ATOM/issues/6210), [#6211](https://github.com/jgong5/ATOM/issues/6211),
+  [#5814](https://github.com/jgong5/ATOM/issues/5814), [#6214](https://github.com/jgong5/ATOM/issues/6214).
+  None gates the code tasks; each moves the projection's base.
+- [The Ruling on #6212](https://github.com/jgong5/ATOM/issues/6212#issuecomment-8141374405):
+  the one-process pipeline (#6220, closed unmerged) is stopped, so the stages stay LPs of
+  their own, which these keys need.
+
+No sync issue: the clock is Compass's own.
+
+### Summary
+
+The deliverable: the decode side beside a pipelined prefill under `serve_lead`,
+`pipeline_lead` and `relay_floor`, and `decode_lead` without LP router; the prototype first,
+on a branch. Out of scope: the one-process pipeline, which [the Ruling on #6212](https://github.com/jgong5/ATOM/issues/6212#issuecomment-8141374405) stopped, message classes, a decode side above PP 1,
+a pipeline at DP above 1, `store_paired` (its own key, D3.7 decision 12). Code tasks:
+
+- Clock: `compass/core/clock/channels.py`, floored groups, standing channels and their
+  opening requests, least sends, `reach` stopping at a standing channel; `authority.py`, a
+  floor per group and a send floor in `_starts_of`, the standing bound
+  (`_standing_start`), `_refined_eit` unchanged; `clock_transport/wire.py`, a TAR's or NER's
+  group floors; `compass/core/runtime.py`, a floor per group stated with each TAR and NER,
+  the standing bound and every check of decision 9 at the departure; `tests/compass/`:
+  each refusal, a chain stopping at a standing channel, a group floor voided by its trigger.
+- ATOM's declarations: `compass/engines/atom/topology.py`, `decode_lead` without LP router
+  and the three keys' declarations and refusals; `compass/engines/atom/run/__init__.py`,
+  `compass/core/runfile.py` and `13`'s run switches, the keys; `runner/overrides.py`,
+  `least_send_s` (decision 14); `kv/connector.py`, `kv/transfer.py`, `kv/helper_host.py`,
+  the least notice and the promise; `compass/core/loop.py`, the relay floor, the least
+  intake's check at frontend-D (decision 9), and the floor the pipeline head's runtime
+  states on `finish`;
+  `compass_harness/compass_harness/traffic_lp.py`, the lead without a cancel channel;
+  `tests/compass/`: the least notice's and `least_send_s`'s property tests, K2P's table's
+  distances.
+
+Acceptance:
+- K2P c128 at one tree, `decode_lead` on: step tables and client records byte-identical with
+  the three keys on and off; `decode_lead` on against off, which adds channels (D3.7
+  decision 11), client records byte-identical; two runs with every key on byte-identical,
+  one untimed beside other CPU load; `DetectorState.stragglers` 0 in every run.
+- K2P c120, c128 and c160 timed with every key on against each one off, and against none,
+  base and head alternating, on both aiperf workloads; a key goes on for K2P only where its
+  pair is faster by more than its line. GLM-5.2's PP4 cell the same; #4921's five cells, 8P16D c1228 and the K table no
+  slower than their line, the protocol in #6216's body.
 
 ---
 
@@ -4485,6 +4898,7 @@ Ordered by how much they could cost.
 | D3.5 | The CA owns three outputs: an opt-in timeline log, a stall diagnostic (a stall the CA can see is resolved by deadlock detection and recovery; one it cannot see gets a diagnostic, never an abort), and a run summary written always, an early end included, carrying grants, speed ratio, lazy-trace cost, detector state, the refusals with their reasons, the predicted seconds by method, and `coverage_report` (`08` D50.1). Each quantity is counted in one place, which the summary, the step table and the timeline read; the simulated system's latency and throughput (TTFT, ITL, request counts) stay in the benchmark's output and ATOM's metrics, not the summary. | 2026-09-20; revised 2026-09-28, 2026-10-11 and 2026-10-14 (#952) |
 | D3.6 | On #3968's flag, an LP may declare which outbound channel kinds a message on each inbound kind can provoke; LBTS and the local-grant cycle follow the declarations, and the router declares its own kind, and a cancel's relay; an LP with members takes no ceiling past its rounds, and no round passes without LBTS | 2026-11-25 (#4135) |
 | D3.7 | Under the key `decode_lead`, an LP may declare a least delay per inbound and outbound kind, and promise per channel out no send before a time, with `traffic->router:cancel` and `finish#dpN` added where a declaration needs one; one term per declaring or promising LP generalises the router's, a running LP's at its clock on the channels what woke it can provoke, the second departure from `now[j]`, and at the promise on a promised one; a prefill engine promises past its pull, or from its idle clock, by its cost backend's least output step; a decode frontend takes a relayed cancel after its intake, a stated fidelity exception; the declarations come from the run's laws | 2026-11-27 (#4161); revised 2026-11-28 twice (the second departure; no message classes, step and idle promises, the cancel's intake) and 2026-12-01 (#4338: the start's floor, the roofline's bound); revised 2026-12-12 (#4748: `store_paired`, the Store's calls in pairs) |
+| D3.8 | Under the keys `serve_lead`, `pipeline_lead` and `relay_floor`, each off by default and per run, a serving prefill stage stands at a bound on its write-done notices, its promise over the writes open since their release, each request released since and its clock plus the serving model's least notice, never below its clock, at which a chain stops; each pipeline stage declares its least send past a forward's start and past its meta, from the run file's host entry; the pipeline head's `finish` and frontend-P's `relay` take floors per channel group, triggered by a report and a finish; every bound is refused by name where its send is stamped, at its departure; `decode_lead` runs without LP `router` | 2026-12-27 (#6216); revised 2026-12-28 twice (#6222's reviews: the departure, the run file, the Ruling on #6212) |
 | D4 | Every synchronization site maps to one of the PDES mechanisms K1-K9, none undecided; the boundary is the LP, not the process; a DP member's step is one TAR at its own release from the group's device end, the `max` over ranks by an `all_reduce(MAX)` (with no host time, an output rank's at the `max` of the step seconds), exchanged inside the forward by K6 waits with no cost, and the lockstep `all_reduce` is K1 for its own cost; handler threads stay and TSO delivery runs them at their message's timestamp. A forward's K1 charge is one recurrence per runner over the backend's device busy time and host segments (`E`, `W_pre`, `W_launch`, `W_post`, and under MTP `W_inputs` after R1), with wait rules R1, R4 and R6 to R8; after the return the engine LP advances the host's `out_s` (`E_out`) to its input pull, a DP member's pull joining the group rounds; `host.skip` makes a what-if; ATOM's bugs, its sync stalls included, are fixed in ATOM and listed under the `atom-issue` label | 2026-09-18; revised 2026-09-28, 2026-10-01, 2026-10-11 (#815), 2026-10-16 (#829, #1267), 2026-10-18 (#1345), 2026-10-19 (#1409) and 2026-10-21 (#1859) |
 | D5 | Every timer and clock read the CA can reach runs on the LP clock, except the out-of-band control-command reply deadline; only what it cannot reach is configured or left real; metric cadence is virtual time (revising `11` D72); the profiler and RL control commands are refused by the simulated runner with a reply, counted, and make the run a coverage report; a synchronous command from the frontend's clock owner is refused by the frontend | 2026-09-18; revised 2026-09-28, 2026-10-09, 2026-10-14, 2026-10-15 |
 | D5.1 | The simulated run uses stdlib asyncio, not uvloop: only a Python event loop can host virtual time; on a gRPC run ATOM's gRPC servicer joins that loop, its wire keeping its own thread (`23` D176) | 2026-09-28; revised 2026-12-23 |
