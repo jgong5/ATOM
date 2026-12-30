@@ -213,6 +213,7 @@ def test_a_dp_prefill_beside_a_decoding_rank_states_that_it_does(tmp_path, monke
     idle, prompt, token = None, [[300, 300, False]], [[1, 301, True]]
     steps = [(0.0, 0.1, prompt, token), (0.2, 0.3, prompt, prompt)]
     steps += [(0.4, 0.5, token, token), (0.6, 0.7, prompt, idle)]
+    steps += [(0.8, 0.9, prompt, prompt + token)]  # its decode row beside a prefill
     monkeypatch.setattr(f"{__name__}.DP_STEPS", steps)
 
     views = {n.split()[-1]: v for n, v, _ in bound.steps(dp_record(tmp_path))}
