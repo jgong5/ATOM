@@ -2405,6 +2405,12 @@ class PipelineFrames:
                 commit_pp_send_work(frames.popleft())
         return True
 
+    def compass_pp_pending(self) -> int:
+        """`pp_send.FLUSH_CHECK`: how many PP sends this runner holds uncommitted,
+        ATOM's `_pp_pending_send` that its `flush_pp_send` would commit: 0 on a
+        simulated runner, whose forward makes no send of its own."""
+        return len(getattr(self, "_pp_pending_send", None) or ())
+
     def recv_pp_frame(self, kind: str) -> Any:
         """Read one released frame from the stage before (``pp_data``) or the
         next (``pp_ack``), on TP rank 0."""

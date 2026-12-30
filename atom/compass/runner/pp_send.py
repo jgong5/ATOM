@@ -65,6 +65,12 @@ PP_IPC = "COMPASS_PP_IPC"
 #: The ring's slots, `atom.distributed.pp_ipc.SLOTS`; held here so a stage loop
 #: imports no torch for it (tests/compass/test_pp_ipc.py checks it).
 SLOTS = 3
+#: Set to 1 (opt-in, untimed: a check), a stage loop's idle ``flush_pp_send``
+#: still goes to its worker, which must hold no PP send before and after it
+#: (``compass_pp_pending`` 0) and answer ATOM's ``True`` (`StageSends.__call__`);
+#: unset or 0, the call is answered here, the worker's answer being that ``True``:
+#: a simulated runner holds no send of its own.
+FLUSH_CHECK = "COMPASS_PP_FLUSH_CHECK"
 #: The leading tensor parts the receiver's forward waits for (pp_ipc._KEYS).
 IPC_LEAD = 2
 
@@ -444,7 +450,23 @@ class StageSends:
             return self.call(name, *args, wait_out=wait_out)
         if name == "flush_pp_send":
             self.settle()
-            return self.call(name, *args, wait_out=wait_out)
+            # The flush's simulated wait is `settle`'s. The worker's answer is ATOM's
+            # own `ModelRunner.flush_pp_send`, `True` with nothing to commit: a
+            # simulated runner's forward makes no send of its own (its sends are
+            # `send` and `_ipc_forward`'s, here), so `_pp_pending_send` stays empty,
+            # and the call reads no clock and writes nothing the run reads. So it is
+            # answered here: no ring write, no worker wake, no reply to wait for.
+            if os.environ.get(FLUSH_CHECK, "0") in ("", "0"):
+                return True if wait_out else None
+            before = self.call("compass_pp_pending", wait_out=True)
+            out = self.call(name, *args, wait_out=wait_out)
+            after = self.call("compass_pp_pending", wait_out=True)
+            if (wait_out and out is not True) or before or after:
+                raise RuntimeError(
+                    f"{FLUSH_CHECK}: the worker answered flush_pp_send with {out!r}, not True, or held PP sends "
+                    f"({before} before, {after} after), not none"
+                )
+            return out
         if self.ipc:
             return self._ipc_forward(name, *args, wait_out=wait_out)
         if self.held is None:  # an eager send's rendezvous rccl part

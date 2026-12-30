@@ -148,8 +148,7 @@ def test_a_middle_stage_receives_then_sends_and_acks_both_ways():
         ("forward", batch),
         ("send_pp_frame", "pp_data", sent),
         ("recv_pp_frame", "pp_ack"),
-        ("flush_pp_send",),
-    ]
+    ]  # the idle flush is answered by the stage loop (`pp_send.FLUSH_CHECK`)
     assert rt.now == acked
 
 
@@ -686,3 +685,37 @@ def test_a_middle_chunk_launches_once_the_head_has_sent():
     last[0]["produces_output"] = False
     assert staged(last, (1, 2), sends)[0]["total"] == pytest.approx(0, abs=1e-9)
     assert staged(last, (1, 2))[0]["total"] == pytest.approx(-25)
+
+
+def test_an_idle_flush_is_answered_by_the_stage_loop_and_by_the_worker_under_the_check(
+    monkeypatch,
+):
+    """The idle `flush_pp_send` settles the previous send in the stage loop and
+    reaches no worker: ATOM's answer, `True`, is the simulated runner's always.
+    Under `FLUSH_CHECK` it goes to the worker, whose answer must be that `True`."""
+    rt, run, calls = _stage(0, (C, {}))
+    sends, on_owner = run.args[0], run.func
+    flush = partial(sends, wait_out=True)
+    monkeypatch.delenv(pp_send.FLUSH_CHECK, raising=False)
+    assert on_owner(flush, "flush_pp_send") is True
+    assert calls == [] and rt.conn.sent == []
+    monkeypatch.setenv(pp_send.FLUSH_CHECK, "1")
+
+    def worker(flushed, pending):  # the worker's answers, each call recorded
+        def call(name, *args, wait_out=False):
+            calls.append((name,))
+            return {"flush_pp_send": flushed, "compass_pp_pending": pending}[name]
+
+        return call
+
+    sends.call = worker(True, 0)
+    assert on_owner(flush, "flush_pp_send") is True
+    names = [c[0] for c in calls]
+    assert names == ["compass_pp_pending", "flush_pp_send", "compass_pp_pending"]
+    assert rt.conn.sent == []
+    for flushed, pending in ((False, 0), (True, 1)):
+        sends.call = worker(flushed, pending)
+        with pytest.raises(
+            RuntimeError, match=f"{pp_send.FLUSH_CHECK}: the worker answered"
+        ):
+            on_owner(flush, "flush_pp_send")
