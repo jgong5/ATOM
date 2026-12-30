@@ -6,13 +6,14 @@
 gpu GPUS: the rocm-smi index of HIP's GPU GPUS
 check GPUS HOST: refuses a card at another PTL state than the step law's on stdin,
     and warns where it is not the card the law was recorded on
-drive URL MODEL LOG: sends the server at URL the recording's load
+drive URL MODEL SEED LOG: sends the server at URL the recording's load, drawn from SEED
 card GPU OUT: writes OUT, until SIGTERM, the state of the rocm-smi GPU, and beside it, in
     host.jsonl, the host's, for the engine core of the container it runs in
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer and vLLM's hash of a prompt's blocks take here, timed alone on the text
     aiperf makes cc-traces' prompts of
-split SIM REAL LAWS CARD: where the seconds between a simulated run and a real one are
+split SIM REAL LAWS CARD: where the seconds between a simulated run and a real one are,
+    and both sides' steps of the unequal streams by kind, and requests of no bar
 """
 
 import bisect
@@ -45,6 +46,11 @@ ADDED, ANSWER = 1000, 300
 #: that it can.
 COUNTS, DECODES = (6, 8, 11, 16, 24, 32) + (2, 3, 4, 5) * 6, 22
 STREAMS = [84000] * 2 + [36000] * 2 + [10000] * 32
+#: Last, two prompts of PROMPTS_BESIDE new tokens, one after another, beside each of these counts of
+#: requests that decode BESIDE_DECODES tokens, their contexts drawn between BESIDE_CONTEXT.
+BESIDE, BESIDE_DECODES, BESIDE_CONTEXT = [*range(8, 16)] * 5, 60, (2000, 20000)
+PROMPTS_BESIDE = (50, 511)
+#: The seed of the text `tokenizer` times.
 SEED = 5988
 #: The prompts `tokenizer` times, in tokens, eight of each length.
 TOKENIZED = (500, 8000, 24000, 72000, 216000)
@@ -102,7 +108,7 @@ def mixes(rng: random.Random) -> list[list[tuple[int, int]]]:
     return calls
 
 
-def drive(url: str, model: str, log: str) -> None:
+def drive(url: str, model: str, seed: str, log: str) -> None:
     def send(prompts: list, tokens: int) -> list[list[int]]:
         # Drawn as the model's generation_config.json says, as a chat request's are.
         body = {"model": model, "prompt": prompts, "max_tokens": tokens}
@@ -127,7 +133,7 @@ def drive(url: str, model: str, log: str) -> None:
         [answer] = send([first], ANSWER)
         send([first + answer + added], ANSWER)
 
-    rng, began = random.Random(SEED), time.time()
+    rng, began = random.Random(int(seed)), time.time()
     with open(log, "w", buffering=1) as sink:
 
         def done(what: str) -> None:
@@ -148,6 +154,24 @@ def drive(url: str, model: str, log: str) -> None:
         for call in mixes(rng):
             send([streams[s][:tokens] for s, tokens in call], DECODES)
             done(f"contexts {[tokens for _, tokens in call]}")
+        low, high = BESIDE_CONTEXT
+        with ThreadPoolExecutor(1) as pool:
+            for count in rng.sample(BESIDE, len(BESIDE)):
+                sizes = [
+                    round(low * (high / low) ** rng.random()) for _ in range(count)
+                ]
+                rows = [
+                    rng.choice([s for s in streams if len(s) >= tokens])[:tokens]
+                    for tokens in sizes
+                ]
+                running = pool.submit(send, rows, BESIDE_DECODES)
+                time.sleep(rng.uniform(0.3, 0.5))
+                for _ in range(2):
+                    send([text(rng, rng.randint(*PROMPTS_BESIDE))], 1)
+                if running.done():
+                    sys.exit("vllm_laws: a short prompt found no request decoding")
+                running.result()
+                done(f"2 prompts beside contexts {sizes}")
 
 
 def card(index: str, out: str) -> None:
@@ -199,9 +223,9 @@ def turns(run: Path) -> dict[tuple, dict]:
     return found
 
 
-def simulated(run: Path, laws: Path) -> list[dict]:
-    """Each request's steps in the order run, (tokens before, tokens) to elapsed
-    seconds: the device's, as vLLM's iteration log times a real step. No line of the run
+def simulated(run: Path, laws: Path) -> list[tuple]:
+    """The steps in the order run, each its rows of (request, tokens, tokens before) and its
+    elapsed seconds: the device's, as vLLM's iteration log times a real step. No line of the run
     holds them, so the worker's sums are done again, from when the step table has it
     launch a step, and every advance of its clock must be one of theirs."""
     from compass.cost.shape import BatchView, RequestShape
@@ -220,18 +244,16 @@ def simulated(run: Path, laws: Path) -> list[dict]:
                 moves.append((float(since), float(to)))
                 since = None
     logged = re.findall(r"compass step batch: (.*)", (run / "server.log").read_text())
-    found, at, post = defaultdict(dict), 0, 0.0
+    found, at, post = [], 0, 0.0
     launched = ended = handed = float("-inf")
     known = {moves[0][1]}  # the engine core's first request arrives
     for line in logged:
-        [(request, tokens, before, *_)] = json.loads(line)
-        kind = added.step_kind([tokens])
-        E, W_launch, *after = (
-            sum(c * n for c, n in zip(host[kind].get(s, ()), (1, tokens, 1)))
-            for s in (*added.SEGMENTS, added.LOOP)
-        )
-        shape = RequestShape(tokens, before + tokens, decode=tokens == 1)
-        device = price(BatchView((shape,), produces_output=True)).seconds
+        batch = [row[:3] for row in json.loads(line)]
+        new = [tokens for _, tokens, _ in batch]
+        told = added.seconds(host, added.step_kind(new), sum(new), len(new))
+        E, W_launch, *after = (told.get(s, 0) for s in (*added.SEGMENTS, added.LOOP))
+        shapes = tuple(RequestShape(n, was + n, decode=n == 1) for _, n, was in batch)
+        device = price(BatchView(shapes, produces_output=True)).seconds
         while True:
             now, to = moves[at]
             at += 1
@@ -243,7 +265,7 @@ def simulated(run: Path, laws: Path) -> list[dict]:
         if now < taken + post - 1e-9:  # it launches before the last output is taken
             taken = max(taken, launched)
         handed, ended, post = taken + post, end, sum(after)
-        found[request][before, tokens] = ended - free
+        found.append((batch, ended - free))
         known |= {launched, ended, handed}
     known.add(max(ended, handed) + post)
     known = sorted(known)
@@ -251,27 +273,47 @@ def simulated(run: Path, laws: Path) -> list[dict]:
         near = bisect.bisect_left(known, to - 1e-9)
         if near == len(known) or known[near] > to + 1e-9:
             sys.exit(f"vllm_laws: {run} moves the engine core to {to}, no step's time")
-    return list(found.values())
+    return found
 
 
-def real(run: Path, count: int) -> list[dict]:
-    """`simulated`'s, of the last `count` requests of the real run but for the one
-    mvp_compare.sh sends once the load is over."""
+def real(run: Path) -> list[tuple]:
+    """The steps of the real run in order, each its requests that take prompt tokens, those
+    tokens, its requests that decode and its elapsed seconds."""
     pattern = (
-        r"Iteration\((\d+)\): \d+ context requests, (\d+) context tokens, "
+        r"Iteration\((\d+)\): (\d+) context requests, (\d+) context tokens, "
         r"\d+ generation requests, (\d+) generation tokens, iteration elapsed time: ([\d.]+) ms"
     )
     logged = re.findall(pattern, (run / "server.log").read_text())
     if [int(i) for i, *_ in logged] != list(range(len(logged))):
         sys.exit(f"vllm_laws: the iteration log of {run} lacks a step")
-    requests, decoding = [], True
-    for _, context, generation, ms in logged:
-        context, generation = int(context), int(generation)
-        if context and decoding:
-            requests.append([])
-        decoding = not context
-        requests[-1].append((context, generation, float(ms) / 1e3))
-    return requests[-1 - count : -1]
+    return [(*map(int, step), float(ms) / 1e3) for _, *step, ms in logged]
+
+
+def conversation(steps: list[tuple], outputs: list[int]) -> tuple[list[list], int]:
+    """The steps, of `real`'s, of each turn of a conversation that answers with `outputs`
+    tokens, and how many steps end with its last. The loads around it ask otherwise."""
+    starts = [
+        i for i, step in enumerate(steps) if step[0] and not (i and steps[i - 1][0])
+    ]
+    turns = [steps[a:b] for a, b in zip(starts, (*starts[1:], len(steps)))]
+    answered = [1 + sum(step[2] for step in turn) for turn in turns]
+    count = len(outputs)
+    at = [i for i in range(len(turns)) if answered[i : i + count] == outputs]
+    if len(at) != 1:
+        sys.exit(f"vllm_laws: the iteration log holds the conversation {len(at)} times")
+    return turns[at[0] : at[0] + count], (*starts, len(steps))[at[0] + count]
+
+
+def kinds(steps: list[tuple]) -> dict[str, list[float]]:
+    """The seconds of each step by its kind, of `real`'s steps from the first of more rows
+    than one to the last."""
+    wide = [i for i, (prompts, _, rows, _) in enumerate(steps) if prompts + rows > 1]
+    found = {"decodes": [], "prompts alone": [], "prompts beside decodes": []}
+    for prompts, tokens, rows, seconds in steps[wide[0] : wide[-1] + 1]:
+        # A prompt's one new token costs a decode's time.
+        kind = "prompts beside decodes" if rows else "prompts alone"
+        found[kind if tokens > prompts else "decodes"].append(seconds)
+    return found
 
 
 def texts(model: str) -> Callable[[int], str]:
@@ -395,10 +437,18 @@ def beside(card: str, theirs: dict) -> list[tuple[float, int]]:
 
 
 def split(sim: str, serve: str, laws: str, card: str) -> None:
+    from sglang_laws import GRADED, metrics, streams
+
     runs = Path(sim), Path(serve)
     ours, theirs = map(turns, runs)
-    asked = dict(zip(ours, simulated(runs[0], Path(laws))))
-    ran = dict(zip(theirs, real(runs[1], len(theirs))))
+    priced, logged = simulated(runs[0], Path(laws)), real(runs[1])
+    by_request = defaultdict(dict)
+    for batch, took in priced:
+        for request, tokens, before in batch:
+            by_request[request][before, tokens] = took
+    asked = dict(zip(ours, by_request.values()))
+    held, ended = conversation(logged, [key[-1] for key in theirs])
+    ran = dict(zip(theirs, held))
     rows = ("time inside matched steps", "different batches", "time outside steps")
     table, seconds = defaultdict(float), defaultdict(float)
     print(
@@ -412,9 +462,9 @@ def split(sim: str, serve: str, laws: str, card: str) -> None:
             for side in (ours, theirs)
         ]
         print(f"{turn:>4} {inputs:>7} {outputs:>6} ", *spans)
-        prompt = sum(context for context, _, _ in ran[key])
+        prompt = sum(context for _, context, _, _ in ran[key])
         before, steps = inputs - prompt, {}
-        for context, generation, took in ran[key]:
+        for _, context, generation, took in ran[key]:
             steps[before, context + generation] = took
             before += context + generation
         if before != inputs + outputs - 1 or len(steps) != len(ran[key]):
@@ -447,6 +497,23 @@ def split(sim: str, serve: str, laws: str, card: str) -> None:
     for at, ms in beside(card, theirs):
         turn = max(k[1] for k, t in theirs.items() if t["from"] <= at)
         print(f"KFD stopped its queues {ms} ms in turn {turn}, whose steps hold it")
+    after = sum(
+        map(len, asked.values())
+    )  # the conversation's steps are the run's first
+    news = [
+        ([n for _, n, _ in rows if n > 1], len(rows), s) for rows, s in priced[after:]
+    ]
+    ours = kinds([(len(new), sum(new), rows - len(new), s) for new, rows, s in news])
+    print("\nthe unequal streams' steps, and seconds in them: simulated, real")
+    for kind, b in kinds(logged[ended:]).items():
+        a = ours[kind]
+        print(f"{kind:<26} {len(a):>6} {len(b):>6} {sum(a):>9.3f} {sum(b):>9.3f}")
+    ours, theirs = (streams(run / "streams.jsonl.apart") for run in runs)
+    print("\nrequests no bar holds: simulated, real, error")
+    for load, ran in theirs.items():
+        for name, *sides in zip(GRADED, metrics(ours[load]), metrics(ran)):
+            a, b = sides
+            print(f"{load:<18} {name:<16} {a:>9.4g} {b:>9.4g} {a / b - 1:>+7.1%}")
 
 
 if __name__ == "__main__":

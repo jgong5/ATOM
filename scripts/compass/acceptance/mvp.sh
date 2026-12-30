@@ -36,8 +36,9 @@
 # directory, run1 and run2, and clock_scan.txt.
 # `tp1` also takes LAWS, a directory of a step law and a host law, step_linear.json
 # and host.json of `python -m compass.engines.<engine>.fit`, which then price each step, and the
-# tokenizer by the term <engine>_laws.sh adds to host.json. SGLang then serves closed loops
-# of 1, 8 and 32 streams after aiperf, whose requests are in streams.jsonl.
+# tokenizer by the term <engine>_laws.sh adds to host.json. The engine then serves the closed
+# loops of sglang_laws.py after aiperf, whose requests are in streams.jsonl, and those no
+# comparison grades in streams.jsonl.apart.
 # Prints MVP_RC=<rc> DIGESTS_EQUAL=<0/1> UNHOOKED_TIME_READS=<n> and exits
 # with <rc>: DIGESTS_EQUAL is 1 when both runs wrote the same step table, n is
 # clock_scan's count, `?` when the scan did not finish.
@@ -67,7 +68,7 @@ for side in "${sides[@]}"; do
     mvp_width "$engine" "$side"
     dps+=("$dp")
 done
-: "${MODEL:?MODEL names Qwen3-8B's directory}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
+: "${MODEL:?MODEL names the directory of Qwen3-8B}" "${TRACES:?TRACES names traces.jsonl of cc-traces-256k}"
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
 [ -z "${LAWS:-}" ] || [ "$config" = tp1 ] || { echo "mvp: LAWS are of tp1, not of $config" >&2; exit 2; }
@@ -208,7 +209,7 @@ if (($# == 2)); then
     [ "$engine" != vllm ] || kv=("tcp://127.0.0.1:$(compass_held_port $pairs)")
 fi
 loops=0
-[ "$engine" != sglang ] || [ ! -d "$work/laws" ] || loops=1
+[ ! -d "$work/laws" ] || loops=1
 # aiperf is one client run and the loops another: the end of the last is the run's
 # finish, where the step table is written and every process leaves.
 python3 -c 'import json, sys

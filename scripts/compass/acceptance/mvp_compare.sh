@@ -16,7 +16,7 @@
 # `tp1` takes mvp.sh's LAWS. The real serve's card must then read the PTL state of the
 # step law's key, and a warning names both nodes where it is not the card the laws were
 # recorded on. Each metric's error is printed beside its bar, 10%, and one past it, or NaN, exits 3.
-# SGLang then serves mvp.sh's closed loops too, each compared by itself; the real serve
+# The engine then serves mvp.sh's closed loops too, each compared by itself; the real serve
 # runs them once more, uncounted, before aiperf. SIM, an earlier OUT/sim of the same laws
 # and load, is compared in place of a new run, so that one run meets several real serves.
 # Without LAWS there is no threshold.
@@ -66,7 +66,7 @@ for side in "${sides[@]}"; do
     mvp_width "$engine" "$side"
     cards=$((cards + dp * tp))
 done
-: "${MODEL:?MODEL names Qwen3-8B's directory, weights included}" "${TRACES:?TRACES names cc-traces-256k's traces.jsonl}"
+: "${MODEL:?MODEL names the directory of Qwen3-8B, weights included}" "${TRACES:?TRACES names traces.jsonl of cc-traces-256k}"
 : "${GPUS:?GPUS names the GPUs of the real serve, as HIP_VISIBLE_DEVICES}"
 [ -z "${LAWS:-}" ] || [ "$config" = tp1 ] || { echo "mvp_compare: LAWS are of tp1, not of $config" >&2; exit 2; }
 IFS=, read -ra held <<<"$GPUS"
@@ -118,7 +118,7 @@ head -n "${SESSIONS:-1}" "$TRACES" |
     docker exec -i "$gpu" awk -v d="$work/traces" '{f = sprintf("%s/%05d.json", d, NR - 1); print > f; close(f)}'
 docker cp -q "$sim" "$gpu:$work/sim.json"
 streams=()
-if [ "$engine" = sglang ] && [ -n "${LAWS:-}" ]; then
+if [ -n "${LAWS:-}" ]; then
     docker cp -q "$out/sim/run1/streams.jsonl" "$gpu:$work/streams.jsonl"
     streams=("$work/streams.jsonl" "$work/run/streams.jsonl")
 fi
@@ -176,7 +176,7 @@ if (($# == 2)); then
 fi
 mvp_warm "$@"
 loops=0
-[ "$engine" != sglang ] || [ -z "$LAWS" ] || loops=1
+[ -z "$LAWS" ] || loops=1
 ((loops == 0)) || mvp_loops "$model" "$port" 0 warm.jsonl >loops.log 2>&1 ||
     { echo "mvp_compare: the loops before the load failed, see loops.log in $dir" >&2; exit 1; }
 mvp_aiperf "$model" "$port" "$work/traces" "$dir" "$wait_s" "$duration" python3 -c "$COMPASS_REAL_AIPERF" \

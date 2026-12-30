@@ -205,7 +205,8 @@ def test_the_split_reads_a_step_an_arrival_cuts_in_two_as_a_whole_one(
         return simulated(tmp_path, tmp_path)
 
     whole = read((*launch, "TAR"))
-    assert whole == [pytest.approx({(0, 100): 2.0, (100, 1): 0.7})]
+    ran = [["a", 100, 0]], [["a", 1, 100]]
+    assert whole == [*zip(ran, map(pytest.approx, (2.0, 0.7)))]
     assert read((1, 1.3, "ARRIVAL"), (1.3, 1.65, "TAR")) == whole
 
 
