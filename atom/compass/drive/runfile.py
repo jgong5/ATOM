@@ -47,9 +47,11 @@ then sets ``out_dir`` and ``clock_endpoint`` and hands it to the server.
   real rows; ``--local-grants``, on unless ``--no-local-grants``, which gives
   grants their ceilings; ``--rare-full-gc``, off unless given, which raises
   every simulated process's generation-2 collection threshold
-  (`run.rare_full_gc`); ``--skip-head-polls``, off unless given, which lets a
-  pipeline head holding requests pass the polls whose passes can act on
-  nothing until a message (`run.SKIP_HEAD_POLLS`).
+  (`run.rare_full_gc`); ``--skip-head-polls``, on unless
+  ``--no-skip-head-polls`` (on by default in this tree alone, path A's batch
+  of jgong5/ATOM#6597), which lets a pipeline head holding requests pass the
+  polls whose passes can act on nothing until a message
+  (`run.SKIP_HEAD_POLLS`).
 - Not flags: `FIXED`, and ``data_parallel_size``, read from ATOM's arguments.
   The server serves client runs until it is stopped.
 
@@ -120,7 +122,9 @@ def add_arguments(parser) -> None:
         "--local-grants", action=argparse.BooleanOptionalAction, default=True
     )
     parser.add_argument("--rare-full-gc", action="store_true")
-    parser.add_argument("--skip-head-polls", action="store_true")
+    parser.add_argument(
+        "--skip-head-polls", action=argparse.BooleanOptionalAction, default=True
+    )
 
 
 def spec(args, store: ArtifactStore, across: bool = False):
@@ -184,7 +188,7 @@ def build(args, atom_args, across: bool = False, env=None) -> dict:
         run.LOCAL_GRANTS: args.local_grants,
         run.RARE_FULL_GC: args.rare_full_gc,
     }
-    if args.skip_head_polls:  # a run file without it runs as before
+    if args.skip_head_polls:  # a run file without it (--no-skip-head-polls) runs as before
         out[run.SKIP_HEAD_POLLS] = True
     # Read back as the runner reads it, so a spec it would refuse refuses
     # before a server starts.
