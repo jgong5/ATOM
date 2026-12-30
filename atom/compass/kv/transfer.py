@@ -701,8 +701,9 @@ class Wire:
         # earliest starts are all before it: dropping both leaves every count
         # at floor or later as it was.
         m = bisect.bisect_left(self._e, floor)
-        del self._e[:m], self._s[:m]
-        self.ver += 1
+        if m:  # nothing dropped, nothing changed: the version (what caches key on) stays (#6597)
+            del self._e[:m], self._s[:m]
+            self.ver += 1
 
     def __len__(self) -> int:
         return len(self._e)
@@ -844,6 +845,26 @@ class PSLaw:
         return min(self.call_ps_solo_bytes_per_s, self.call_ps_nic_bytes_per_s / w)
 
 
+#: `NicPS._wstate`'s merged Store-window boundaries, one slot: (gets, its version, puts, its version, the sorted distinct
+#: boundary times, and at each bisect index the count of gets' starts, gets' ends, puts' starts and puts' ends at or
+#: before the time before it). A process's serving stage, its clones and `ends` share the two Wires, so the slot serves
+#: them all until either Wire changes.
+_WM: list = [None]
+
+
+def _merged(g, p) -> tuple:
+    times = sorted(set(g._s) | set(g._e) | set(p._s) | set(p._e))
+    counts = []
+    for xs in (g._s, g._e, p._s, p._e):
+        j, row = 0, [0]
+        for x in times:
+            while j < len(xs) and xs[j] <= x:
+                j += 1
+            row.append(j)
+        counts.append(row)
+    return (g, g.ver, p, p.ver, times, *counts)
+
+
 class NicPS:
     """`CALL_NIC_PS`: one serving stage's NIC as a fluid. `flows`: the calls on the
     wire, by post order, each ``[bytes left, bytes start, start, job, write,
@@ -952,7 +973,26 @@ class NicPS:
 
     def _wstate(self, t: float) -> tuple:
         """At `t`: the get and put windows in flight (`Wire.count`) and the next window
-        start or end after `t` (`_boundary`), from one bisect of each list."""
+        start or end after `t` (`_boundary`): one bisect of the windows' merged
+        boundaries (`_merged`, kept while neither Wire changes), whose prefix counts
+        are each list's bisect at `t`, and whose next value is the least of the four
+        lists' next ones (#6597: the same counts and boundary, one bisect for four).
+        `PROJ_CHECK` checks each against the four bisects."""
+        g, p = self.gets, self.puts
+        m = _WM[0]
+        if m is None or m[0] is not g or m[1] != g.ver or m[2] is not p or m[3] != p.ver:
+            m = _WM[0] = _merged(g, p)
+        times = m[4]
+        i = bisect.bisect_right(times, t)
+        out = (m[5][i] - m[6][i], m[7][i] - m[8][i], times[i] if i < len(times) else math.inf)
+        if _PROJ_CHECK:
+            if out != self._wstate_bisect(t):
+                raise RuntimeError(f"{PROJ_CHECK}: _wstate at {t!r} merged {out!r}, bisected {self._wstate_bisect(t)!r}")
+            _proj_checked("NicPS._wstate")
+        return out
+
+    def _wstate_bisect(self, t: float) -> tuple:
+        """`_wstate` from one bisect of each of the four lists (as before #6597's merge)."""
         nb = math.inf
         g, p = self.gets, self.puts
         gs, ge = bisect.bisect_right(g._s, t), bisect.bisect_right(g._e, t)
