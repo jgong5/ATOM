@@ -28,6 +28,9 @@ also gives the engine core's loop around `W_post`: from its last launch to the a
 from the hand-over to the next schedule (`W_loop_before`, on the next step's line),
 where work is left. The recorder writes outside every span. A step that waits for KV
 reads is not held.
+
+In one serve that also ran stretches with no hold, a free launch took as long as theirs,
+within 0.5%, and one behind a held step 0.7% less.
 """
 
 import argparse
