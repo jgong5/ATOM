@@ -41,8 +41,8 @@ Each difference counts as not dry and is logged with the attribute it names.
 With `COUNT_ONLY` the hashes and replays are left out: windows, their passes'
 dryness (clock calls, sends, worker calls) and the polls each passes count.
 Windows are counted apart by the head's kind: parked, drained (the key's) or
-idle (#6213's). Counts every `EVERY` windows and at the run's end, as
-``check6441 <lp> {...}``.
+idle (#6213's). Counts every `EVERY` windows, at a +inf grant and at the
+finish's hand-in (``"now": "hand_in"``), as ``check6441 <lp> {...}``.
 """
 
 import copy
@@ -213,6 +213,10 @@ class Check:
             fn = getattr(self.mgr, name, None)
             if fn is not None:
                 setattr(self.mgr, name, self._counted(fn))
+        # The counts at the finish, whatever wait came last: ``now`` "hand_in".
+        from compass.core.runtime import HAND_IN
+
+        rt.observe(HAND_IN, lambda _rt: self.log("hand_in"))
 
     def _counted(self, fn):
         def call(func_name, *args, **kwargs):
@@ -347,8 +351,11 @@ class Check:
             w["pre"] = (self._replayed(), self._digests())
         if w is None and rt.dry_from == rt.calls:
             until = min(u(rt.now) for u, _ in rt.quiet)
+            # As `LPRuntime._past_dry_polls`: the first poll past every `until`
+            # and every act of the loop's own (`LPRuntime.acts`, #6223).
+            end = min([until, *(a(rt.now) for a in getattr(rt, "acts", ()))])
             tick = poll
-            while tick < until:
+            while tick < end:
                 tick += rt.poll_s
             if tick > poll:
                 kind = getattr(rt, "check_kind", lambda: None)() or "idle"
