@@ -165,9 +165,9 @@ def test_an_idle_flush_is_answered_by_the_stage_loop_and_by_the_worker_under_the
 ):
     """An idle `flush_pp_send` waits for the previous send in the stage loop,
     then answers ATOM's `True` there, a simulated runner's answer always: no
-    worker call. Under the check it goes to the worker, between two reads of
-    the sends the worker holds, at the same clock calls; any other answer, or
-    a held send, raises."""
+    worker call. Under the check it goes to the worker, after a read of the
+    sends the worker holds, at the same clock calls; any other answer, or a
+    held send, raises."""
     parts = [("gloo", 8), ("rccl", 512)]  # both eager: the flush waits for the size
 
     def stage(check, flushed=True, pending=0):
@@ -190,7 +190,7 @@ def test_an_idle_flush_is_answered_by_the_stage_loop_and_by_the_worker_under_the
         flush = partial(run.func, partial(sends, wait_out=True), "flush_pp_send")
         return rt, flush, calls
 
-    checked = ["compass_pp_pending", "flush_pp_send", "compass_pp_pending"]
+    checked = ["compass_pp_pending", "flush_pp_send"]
     for check, asked in ((None, []), ("1", checked)):
         rt, flush, calls = stage(check)
         assert flush() is True

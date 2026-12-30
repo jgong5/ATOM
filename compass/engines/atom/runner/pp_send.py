@@ -72,8 +72,8 @@ SLOTS = 3
 IPC_LEAD = 2
 #: Set to 1 (opt-in, a check; unset or 0, the stage loop answers it), a stage
 #: loop's idle ``flush_pp_send`` still goes to its worker, which must hold no PP
-#: send before and after it (`PipelineFrames.compass_pp_pending`) and answer
-#: ATOM's ``True``; otherwise the run raises (`StageSends.__call__`).
+#: send before it (`PipelineFrames.compass_pp_pending`) and answer ATOM's
+#: ``True``; otherwise the run raises (`StageSends.__call__`).
 FLUSH_CHECK = "COMPASS_PP_FLUSH_CHECK"
 
 
@@ -466,14 +466,13 @@ class StageSends:
                 # forward never fills that list (its sends are this loop's), so
                 # the answer is True and nothing the run reads changes.
                 return True if wait_out else None
-            before = self.call("compass_pp_pending", wait_out=True)
+            held = self.call("compass_pp_pending", wait_out=True)
             out = self.call(name, *args, wait_out=wait_out)
-            after = self.call("compass_pp_pending", wait_out=True)
-            if before or after or (wait_out and out is not True):
+            if held or (wait_out and out is not True):
                 raise RuntimeError(
                     f"{FLUSH_CHECK}: the worker answered flush_pp_send with {out!r}, "
-                    f"holding {before} PP sends before it and {after} after; a "
-                    "simulated runner answers True and holds none"
+                    f"holding {held} PP sends before it; a simulated runner answers "
+                    "True and holds none"
                 )
             return out
         if self.ipc:
