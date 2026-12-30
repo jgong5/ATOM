@@ -98,12 +98,12 @@ many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several
 In the other modes each norm and each plain rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
-Inductor gets the attention and the cache write in one graph, it writes the pad twice, and
-the second write is waste and not priced: `mode` 1 or 2, or the default mode with
-`use_inductor_graph_partition` or with `splitting_ops` that name neither op. Empty
-`splitting_ops` turn the default `cudagraph_mode` into `FULL`, which the worker refuses,
-so set another with them. Where eager they cost 7 floors at least, with the bytes of the
-pad's fill and of the 4 copies of Q and K.
+Inductor gets the attention and the cache write in one graph, it pads V twice, priced once:
+`mode` 1 or 2, or the default mode with `use_inductor_graph_partition` or with
+`splitting_ops` that name neither op. Empty `splitting_ops` turn the default
+`cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
+eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
+Q and K.
 Muse Glimmer's and AFMoE's cost their output gate's product, and where eager its sigmoid.
 In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
 into them. There and where eager these cost at least a launch floor each:
@@ -120,7 +120,7 @@ into them. There and where eager these cost at least a launch floor each:
 - The additions a decoder layer runs over its hidden states outside its modules, as Muse
   Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
 
-InternLM2's costs a copy of V in every mode, one write also where Inductor makes two. Over
+InternLM2's costs a copy of V in every mode, priced once where Inductor makes two. Over
 several TP ranks it also costs an all-gather of Q, K and V, the copy that joins them by
 rank, and a launch floor for the copy the gather ends in, which one row does not make.
 With one KV head it costs none of these copies.
