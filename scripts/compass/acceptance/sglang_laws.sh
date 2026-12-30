@@ -78,12 +78,9 @@ record() {
     for seed in "${seeds[@]}"; do recorded "record-$seed" || return; done
 }
 fit() {
-    local seed records=("${seeds[@]/#/$out/record-}")
-    mvp_smi "$rec" python3 -m compass.engines.sglang.fit "${records[@]}" --operators "$out/operators.json" --out "$out/laws" || return
-    for seed in "${seeds[@]}"; do
-        echo "seed $seed"
-        mvp_smi "$rec" python3 "$here/sglang_laws.py" ones "$out/record-$seed" "$out/laws" || return
-    done
+    local records=("${seeds[@]/#/$out/record-}")
+    mvp_smi "$rec" python3 -m compass.engines.sglang.fit "${records[@]}" --operators "$out/operators.json" --out "$out/laws" &&
+        mvp_smi "$rec" python3 "$here/sglang_laws.py" ones "$out/laws" "${records[@]}"
 }
 tokenizer() { mvp_smi "$rec" python3 "$here/sglang_laws.py" tokenizer "$model" "$out/laws" "$(hostname)"; }
 compare() {

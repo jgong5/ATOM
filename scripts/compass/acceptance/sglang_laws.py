@@ -6,8 +6,8 @@
 loops ADDRESS MODEL SEED OUT: sends the server at ADDRESS closed loops of 1, 8 and 32
     streams, on a simulated run's clock where ATOM_COMPASS_RUN names one
 drive ADDRESS MODEL SEED LOG: sends the server at ADDRESS the recording's load
-ones RECORD LAWS: the step law's errors on the prompt steps of RECORD whose requests
-    all have one new token, apart from the others'
+ones LAWS RECORD...: the step law's errors on the prompt steps of the RECORDs whose
+    requests all have one new token, apart from the others'
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
     tokenizer takes here, timed alone as SGLang calls it
 state REAL CARD: the card's and the host's state while the real serve ran its loads
@@ -26,7 +26,6 @@ import re
 import sys
 import threading
 import time
-import urllib.request
 from bisect import bisect_right
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -67,10 +66,10 @@ def _body(model: str, prompt: list[int], tokens: int) -> bytes:
     return json.dumps(asked).encode()
 
 
-def _post(address: str, body: bytes, headers: dict = {}):  # noqa: B006 - only read
+def _post(address: str, path: str, body: bytes, headers: dict | None = None):
     connection = http.client.HTTPConnection(address)
-    headers = {"Content-Type": "application/json"} | headers
-    connection.request("POST", "/v1/completions", body, headers)
+    headers = {"Content-Type": "application/json"} | (headers or {})
+    connection.request("POST", path, body, headers)
     return connection
 
 
@@ -120,7 +119,7 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
         told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
         if run:
             headers["tracestate"] = tracestate_with(None, *clock.stamp_send(asked.name))
-        connection = _post(address, body, headers)
+        connection = _post(address, "/v1/completions", body, headers)
         threading.Thread(target=read, args=(stream, connection), daemon=True).start()
         return told | {"connection": connection}
 
@@ -284,10 +283,7 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
     def send(prompts: list, tokens: int) -> None:
         asked = {"max_new_tokens": tokens, "temperature": 0, "ignore_eos": True}
         body = json.dumps({"input_ids": prompts, "sampling_params": asked}).encode()
-        kind = {"Content-Type": "application/json"}
-        asked = urllib.request.Request(f"http://{address}/generate", body, kind)
-        with urllib.request.urlopen(asked) as answered:
-            answers = json.load(answered)
+        answers = json.load(_post(address, "/generate", body).getresponse())
         got = [answer["meta_info"]["completion_tokens"] for answer in answers]
         if got != [tokens] * len(prompts):
             raise ValueError(f"an answer is not of {tokens} tokens")
@@ -295,10 +291,9 @@ def drive(address: str, model: str, seed: str, log: str) -> None:
     def complete(sizes: list[int]) -> None:
         bodies = [_body(model, draw(size), 2) for size in sizes]
         time.sleep(0.1)
-        for sent in [_post(address, body) for body in bodies]:
+        for sent in [_post(address, "/v1/completions", body) for body in bodies]:
             if b"[DONE]" not in sent.getresponse().read():
                 raise ValueError("a completion did not end")
-            sent.close()
 
     cuts, calls = _calls(rng)
     # A request's own node, and its slot's that end within its cached tokens.
@@ -366,11 +361,11 @@ def _kind(step: dict) -> str:
     return step_kind(step["requests"], step.get("graph_rows"))
 
 
-def ones(record: str, laws: str) -> None:
+def ones(laws: str, *records: str) -> None:
     from compass.pricing.step import serve_record
 
     price, errors = _law(laws), {"one new token a request": [], "the others": []}
-    for step in serve_record.read(Path(record))["steps"]:
+    for step in (s for r in records for s in serve_record.read(Path(r))["steps"]):
         if _kind(step) == "prefill" and "device_s" in step and (cost := price(step)):
             one = all(r.query_tokens == 1 for r in step["requests"])
             errors[list(errors)[not one]].append(cost / step["device_s"] - 1)

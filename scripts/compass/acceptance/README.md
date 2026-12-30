@@ -383,19 +383,27 @@ GPUS=0 OUT=<directory> DURATION_S=130 MODEL=<Qwen3-8B dir> TRACES=<traces.jsonl>
 
 `vllm_laws.sh` for SGLang: the same card, container, inputs and exit code, with
 `SGLANG_LAWS_RC=<rc>` as its last line. It times no operator: `OUT` must hold `operators.json`,
-which `python -m compass.engines.sglang.operators` writes on that card.
+which `python -m compass.engines.sglang.operators` writes on that card, with the servers'
+`--context-length 262144` among its server arguments.
 
-- `record` serves the load `_calls` in `sglang_laws.py` draws under SGLang's recorder: decodes of
-  every row count to 34, wider ones to past the largest graph, and prompt steps up to SGLang's
-  limit, some beside a running decode. Their contexts are cached prompts cut at a few fixed
-  lengths, so that the prefix tree stays shallow;
-- `fit` fits both laws into `OUT/laws`, prints their held-out errors, and the step law's on the
-  prompt steps whose requests all have one new token;
+- `record` serves the load `drive` in `sglang_laws.py` draws under SGLang's recorder, once for
+  each seed of `SEEDS` (`6203 6204`): completions of 250 to 4,000 prompt tokens, alone and in
+  bursts of 8 and 32, for the host law's `http_intake`; decodes of every row count to 34, wider
+  ones to past the largest graph, and prompt steps up to SGLang's limit, some beside a running
+  decode. Their contexts are cached prompts cut at a few fixed lengths, so that the prefix tree
+  stays shallow;
+- `fit` fits both laws once on all the recordings into `OUT/laws`, prints their held-out errors,
+  and the step law's on the prompt steps whose requests all have one new token;
 - `tokenizer` is `vllm_laws.sh`'s, on the tokenizer calls SGLang makes: an encode, one in pieces
   for a prompt over 10,000 tokens, and the decode of a batch's new tokens;
 - `compare` runs `mvp_compare.sh sglang tp1` under them into `OUT/compare`: the conversation, then
   closed loops of 1, 8 and 32 streams of 1,000 new prompt tokens and 64 to 192 output tokens. It
-  prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`;
+  prints the card's and the host's state while they ran, from `OUT/card.json` and `OUT/host.jsonl`.
+  On both sides a loop's first request leaves 10 ms before the rest: at an equal start, a race on
+  the real host decides whether the first prompt batch takes one request or two, and where it
+  took two, at 8 streams, the simulated TTFT p90 was 152% and 158% over. `loops.log` states each
+  first batch's size. The conversation and the loops are this comparison's only loads: cc-traces
+  from end to end is yet to be compared;
 - `stamped` records the same serve with its loads, no step held. It is not a compared serve;
 - `split` divides each metric's gap between the simulated run and the stamped serve into the step
   law's part, the host law's, the wait in a launch, which no law prices, and the rest, by timing
