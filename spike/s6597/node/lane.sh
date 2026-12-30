@@ -70,6 +70,7 @@ small() {  # TAG DEST
 store=0
 while read -r _ _ t _; do [ -n "${t:-}" ] && [ "$(te "$t" HAS_TOKSTORE)" = 1 ] && store=1; done < <(grep -v '^#' "$PLAN")
 if [ $store = 1 ]; then
+  [ -n "${STORE:-}" ] || { log "a tree of the plan has the token-ids store and STORE is unset: refused (no fallback to tok6597)"; exit 4; }
   rm -rf "$TOK" && mkdir -p "$TOK" && cp -al "$B/${STORE:-tok6597}/cc.token_ids" "$TOK/" || { log "lane store copy failed"; exit 4; }
   cp "$B/${STORE:-tok6597}/warmed.txt" "$TOK/warmed.txt" 2> /dev/null || : > "$TOK/warmed.txt"  # a copy: the lane appends to it
   log "lane store $TOK: $(find "$TOK/cc.token_ids" -type f | wc -l) files, warmed: $(tr '\n' ' ' < "$TOK/warmed.txt")"

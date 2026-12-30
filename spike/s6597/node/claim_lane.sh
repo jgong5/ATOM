@@ -2,12 +2,16 @@
 # claim_lane.sh LANE CPUS SIBS OTHER OURS TASKS: jgong5/ATOM#6597 path A's timing lane on one socket (drive.sh's step
 # tasks): it claims the next free timed task of TASKS, a plan shared by every socket that runs at once, runs it by
 # node/lane.sh (a one-line plan: cold on an empty store, voided as such, then again warm), writes its verdicts
-# (node/task_verdict.py: identity against the old snapshot's gpu-44 run, causality, timing; and the matching repeat's,
-# when it has run), and claims the next, until none is left that fits before STOPAT or the stop file is there.
+# (node/task_verdict.py: identity against the old snapshot, causality, timing; and the matching repeat's, when it has
+# run), and claims the next, until none is left that fits before STOPAT or the stop file is there.
 #   A TASKS line: "timed POINT TREE TAG TIMEOUT_S [HP_SEED=N]" (one point x one version; HP_SEED, the send order's seed,
 #   default 1). A claim is a directory RES/claims/TAG made by mkdir on AAC home, which one socket alone can make (two
-#   lanes never run one task); its "by" names the job, host and lane; "done" once the task has a post. A task that left
-#   no post (stopped at STOPAT or HARD) is given back: its claim removed for another socket.
+#   lanes never run one task); its "by" names the job, host and lane; "done" once the task's warm try has posted
+#   (RES/TAG/post.json: counted, or failed). A task whose warm try left no post (stopped at STOPAT or HARD after its cold
+#   one, or never run) is given back: its claim removed for another socket, and never claimed by this lane again. A
+#   claim without "done" whose job is no longer in squeue is stale: logged, removed and claimed anew (ident.sh's alive;
+#   an unknown answer counts as alive). Every task passed over is logged with why. On TERM, INT or exit the claim in
+#   hand is given back unless it is done (a trap).
 #   A task is claimed only when twice its estimate (est.tsv, as lane.sh reads it: the cold try and the warm one) ends
 #   before STOPAT; one that does not fit here is left for another socket.
 # Environment: as lane.sh's (L, V, RES, STOPAT, IMG, CTR_MEM, CELL, STORE, SOCKCPUS, MINE, OTHER_SAME), and TASK_JOB.
@@ -21,6 +25,17 @@ est() {  # POINT TREE: minutes, as lane.sh's est
   local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[ab]* ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
   echo "${m:-60}"
 }
+alive() {  # JOB: a claim's job still running (squeue); unknown counts as alive (ident.sh's)
+  local st; st=$(timeout 30 squeue -h -j "$1" -o %T 2> /dev/null) || return 0
+  [ -n "$st" ]
+}
+hand=  # the claim in hand, given back by the trap unless done
+give_back() {  # TAG WHY
+  rm -f "$CL/$1/by"; rmdir "$CL/$1" 2> /dev/null; given="$given$1 "; log "$1 given back: $2"
+}
+trap '[ -n "$hand" ] && [ ! -e "$CL/$hand/done" ] && give_back "$hand" "the lane ended (signal or exit) before its warm try posted"; hand=' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 log "lane on $(hostname -s): CPUs $CPUS, tasks $TASKS, results $RES, runs end by $(date -u -d @"$STOPAT" +%FT%TZ)"
 given=" "  # the tasks this lane gave back: never claimed by it again (a tree lane.sh marked bad here leaves no post)
 while :; do
@@ -28,13 +43,22 @@ while :; do
   got=
   while read -r -u 3 kind point tree tag to rest; do
     [[ -z ${kind:-} || $kind == \#* || $kind != timed ]] && continue
-    [ -d "$CL/$tag" ] && continue
-    [[ $given == *" $tag "* ]] && continue
+    [[ $given == *" $tag "* ]] && { log "$tag passed over: this lane gave it back"; continue; }
+    if [ -d "$CL/$tag" ]; then
+      [ -e "$CL/$tag/done" ] && continue
+      read -r cj ch cl _ < "$CL/$tag/by" 2> /dev/null
+      if [ -n "${cj:-}" ] && [ "$cj" != "${TASK_JOB:-?}" ] && ! alive "$cj"; then
+        log "$tag: claim of job $cj ($ch, lane $cl) without done, job no longer running: stale, removed"
+        rm -f "$CL/$tag/by"; rmdir "$CL/$tag" 2> /dev/null
+      else
+        log "$tag passed over: claimed by job ${cj:-?} (${ch:-?}, lane ${cl:-?})"; continue
+      fi
+    fi
     need=$((2 * $(est "$point" "$tree") * 60))
-    [ $(($(date +%s) + need)) -le "$STOPAT" ] || { log "$tag: twice ~$((need / 120)) min does not fit before the stop: left"; continue; }
-    mkdir "$CL/$tag" 2> /dev/null || continue  # another socket's
+    [ $(($(date +%s) + need)) -le "$STOPAT" ] || { log "$tag passed over: twice ~$((need / 120)) min does not fit before the stop"; continue; }
+    mkdir "$CL/$tag" 2> /dev/null || { log "$tag passed over: another socket claimed it first"; continue; }
     echo "${TASK_JOB:-?} $(hostname -s) $LANE $(date -u +%FT%TZ)" > "$CL/$tag/by"
-    got=1; break
+    hand=$tag got=1; break
   done 3< "$TASKS"
   [ -n "$got" ] || { log "no free task fits: the lane ends"; break; }
   seed=; for w in ${rest:-}; do [[ $w == HP_SEED=[0-9]* ]] && seed=${w#HP_SEED=}; done
@@ -46,10 +70,13 @@ while :; do
     r=${tag:0:10}r${tag:11:1}  # the repeat of this point, version and seed (ident.sh's), judged again now that this has run
     [ -s "$H/results/ident/$r/post.json" ] &&
       python3 -B -I "$V/node/task_verdict.py" "$H/results/ident" "$r" "$tree" repeat "$H/results/timed" "$RES" 2>&1 | while read -r l; do log "repeat verdict $l"; done
+  fi
+  if [ -s "$RES/$tag/post.json" ]; then
     touch "$CL/$tag/done"; log "$tag done (lane rc $rc)"
   else
-    rm -f "$CL/$tag/by"; rmdir "$CL/$tag" 2> /dev/null; given="$given$tag "; log "$tag left no post (lane rc $rc): its claim given back"
+    give_back "$tag" "its warm try left no post (lane rc $rc$(compgen -G "$RES/void/$tag.void*" > /dev/null && echo ', a voided try kept'))"
   fi
+  hand=
   [ $rc = 3 ] && { log "lane.sh stopped at STOPAT or HARD: the lane ends"; break; }
 done
 log "lane ends"

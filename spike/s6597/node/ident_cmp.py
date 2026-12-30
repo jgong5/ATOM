@@ -102,6 +102,43 @@ def old_timed(timed, point):
     return None
 
 
+def old_refs(timed, point):
+    """The old snapshot's references for `point`, in order: its counted gpu-44 run (`old_timed`), then each
+    rules.ALT_REFERENCES rerun of the point on the old tree (its untimed rerun in results/ident beside TIMED, e.g. c140's
+    HP_c140_id0a: the old tree gave more than one outcome there, #5375), when that post is there with rc [0, 0] and
+    hashes. A path-A run is identical to the old snapshot when it is identical to one of them."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import rules
+
+    out = [r for r in (old_timed(timed, point),) if r is not None]
+    for (_, pt), e in rules.ALT_REFERENCES.items():
+        if pt == point and e[1] == OLD_SHA and e[0] not in {r.get("tag") for r in out}:
+            q = post(Path(timed).parent / "ident", e[0])
+            if q is not None and q.get("sha") == OLD_SHA and q.get("rc") == [0, 0] and q.get("hashes"):
+                out.append(q)
+    return out
+
+
+def identity_vs_old(timed, point, p):
+    """A path-A run's identity against the old snapshot (`old_refs`): IDENTICAL on the engine steps, the client summary
+    and the client records to one reference (the first that matches is named), else DIFFERENT (against the first),
+    NO_REFERENCE without one; the step table listed, never a fail."""
+    refs, hb = old_refs(timed, point), p.get("hashes") or {}
+    if not refs:
+        return {"verdict": "NO_REFERENCE", "refs_checked": []}
+    first = None
+    for ref in refs:
+        ha = ref.get("hashes") or {}
+        out = {"ref_tag": ref.get("tag"), "ref_sha": ref.get("sha"), "refs_checked": [r.get("tag") for r in refs]}
+        for k in ("steps", "summary", "records", "step_table"):
+            out[k] = "same" if ha.get(k) is not None and ha.get(k) == hb.get(k) else "differs"
+        out["verdict"] = "IDENTICAL" if all(out[k] == "same" for k in ("steps", "summary", "records")) else "DIFFERENT"
+        if out["verdict"] == "IDENTICAL":
+            return out
+        first = first or out
+    return first
+
+
 def first_lines(a, b, law_store=False):
     """The first differing line; with law_store, line 1's law-store tree name written TREE first (LAW_STORE)."""
     try:
@@ -267,23 +304,21 @@ def path_a(runs, res, items, done, timed):
                 lines.append(f"A_RUN_FAIL {pt} {tag} tree {it['tree']} sha {str(p.get('sha'))[:10]} rc {p.get('rc')}")
                 bad = True
                 continue
+            if pt != it["point"]:  # c120's first segment: its post carries no hashes; it takes its server run's identity
+                lines.append(f"A_SEGMENT {pt} {tag} takes {it['tag']}'s identity (c120's server's first segment)")
+                continue
             runs_of.setdefault((pt, it["tree"]), []).append(tag)
-            ref = old_timed(timed, pt) if timed else None
-            if ref is None:
+            ident = identity_vs_old(timed, pt, p) if timed else {"verdict": "NO_REFERENCE"}
+            if ident["verdict"] == "NO_REFERENCE":
                 lines.append(f"A_VS_44_NA {pt} {tag}: no counted timed run of {pt} on the old snapshot found")
                 pending = True
-            elif len(ref["tag"].split(".old")[0]) != len(tag):
-                lines.append(f"A_VS_44_NA {pt} {tag}: tag length {len(tag)}, {ref['tag']}'s differs (#5693)")
+            elif ident["verdict"] == "DIFFERENT":
+                d = " ".join(k for k in ("steps", "summary", "records") if ident[k] == "differs")
+                lines.append(f"A_VS_44_DIFF {pt} {tag} {d} differs from {', '.join(ident['refs_checked'])}")
                 bad = True
             else:
-                strip = lambda q: {**q, "hashes": {k: v for k, v in (q.get("hashes") or {}).items() if k != "step_table"}}
-                d = compare(None, strip(ref), strip(p))
-                st = "same" if (ref.get("hashes") or {}).get("step_table") == (p.get("hashes") or {}).get("step_table") \
-                    else "differs (allowed)"
-                lines.append(f"A_VS_44_DIFF {pt} {tag} {d}" if d else
-                             f"A_VS_44 {pt} {tag} steps, summary and records same as {ref['tag']} (gpu-44, timed, sha "
-                             f"{ref['sha'][:10]}); step table {st}")
-                bad = bad or bool(d)
+                lines.append(f"A_VS_44 {pt} {tag} steps, summary and records same as {ident['ref_tag']} (old snapshot, "
+                             f"sha {ident['ref_sha'][:10]}); step table {ident['step_table']}")
             if sc and pt == it["point"]:
                 state, text = stop_check(runs, tag, MIN_KEPT.get(pt, 100))
                 lines.append(f"A_{state} {pt} {tag} {text}")

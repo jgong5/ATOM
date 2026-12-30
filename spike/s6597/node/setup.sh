@@ -34,6 +34,7 @@ pin() { taskset -c "$CPUS" "$@"; }
 mkdir -p "$U" "$PREP"
 exec 8> "$U/.bst_setup.lock"
 flock -w 4800 8 || { log "another setup held the node's lock for 80 min"; exit 1; }
+[ -z "${SETUP_MARK:-}" ] || touch "$SETUP_MARK"  # ident.sh's setup.running: written once this call holds the node's lock
 [ -e $S ] || ln -s "$U" $S
 if [ ! -d $B/in ]; then
   [ -e $B ] && { log "$B exists without in/: not unpacking over it"; exit 1; }

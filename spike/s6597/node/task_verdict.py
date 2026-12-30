@@ -1,21 +1,28 @@
 # SPDX-License-Identifier: MIT
-"""task_verdict.py RES TAG TREE KIND TIMED [OTHER_RES]: jgong5/ATOM#6597 path A's verdict of one task (one point x one
-version), written as verdict6597.json into every run directory the task left: RES/TAG (the counted try of a timed task,
-or the repeat), RES/void/TAG.void<k> (a try set aside: the first, on an empty token store, normally as cold), and for
-c120 the first segment of its server, posted as point c160 (RES/HP_c160_<suffix>, RES/void/HP_c160_<suffix>.void<k>).
-Stdlib only; ident_cmp.py's comparison (same directory).
+"""task_verdict.py RES TAG TREE KIND TIMED [OTHER_RES] | --all TASKS_RES IDENT_RES TIMED: jgong5/ATOM#6597 path A's
+verdict of one task (one point x one version), written as verdict6597.json into every run directory the task left:
+RES/TAG (the counted try of a timed task, or the repeat), RES/void/TAG.void<k> (a try set aside: the first, on an empty
+token store, normally as cold), and for c120 the first segment of its server, posted as point c160 (RES/HP_c160_<suffix>,
+RES/void/HP_c160_<suffix>.void<k>). Stdlib only; ident_cmp.py's comparison (same directory).
 
-KIND timed: identity against the old snapshot's counted gpu-44 run of the point (TIMED, by sha 5d22db8ea6): the engine
-steps, the client summary and the client records must be the same (the step table is listed, never a fail); causality
-from the post; the timing from the post (rules.py's verdict). VERDICT: COUNTED (rules counted it, causality ok, and for
-version a the three hashes the same), else VOID_COLD / VOID_RULES / VOID_IDENTITY / VOID_CAUSALITY, or FAILED (rc not
-[0, 0]). Version b (with #6233) is expected to differ in the last digits: its identity is listed, never a void.
+KIND timed: identity against the old snapshot (ident_cmp.identity_vs_old: the point's counted gpu-44 run, TIMED, by sha
+5d22db8ea6, or a rules.ALT_REFERENCES rerun of the point, c140's HP_c140_id0a): the engine steps, the client summary and
+the client records must be the same as one of them (the step table is listed, never a fail); causality from the post;
+the timing from the post (rules.py's verdict). VERDICT: COUNTED (rules counted it, causality ok, and for version a
+IDENTICAL), else VOID_COLD / VOID_RULES / VOID_IDENTITY / VOID_CAUSALITY, or FAILED (rc not [0, 0], or another tree's
+sha). Version b (with #6233) is expected to differ in the last digits: its identity is listed, never a void.
+A c160 segment's post carries no hashes: it takes its server run's identity (the c120 directory of the same try), and
+for a repeat its server's comparison with the timed task.
 KIND repeat (untimed, COMPASS_KV_STOP_CHECK=1): the same identity block, the stop and note checks (RUNS, the node's
-runs_6597), and against the timed task of the same point, version and seed (OTHER_RES/HP_c<NNN>_<v><b>t<n>) on all four
-hashes: REPEAT_SAME, REPEAT_DIFF, REPEAT_PENDING (no counted timed run yet) or FAILED.
+runs_6597; where that is not there, as on the AAC login, the checks the last verdict file recorded are kept), and
+against the timed task of the same point, version and seed (OTHER_RES/HP_c<NNN>_<v><b>t<n>) on all four hashes:
+REPEAT_SAME, REPEAT_DIFF, REPEAT_PENDING (no counted timed run yet) or FAILED.
+--all: every task under TASKS_RES (HP_c<NNN>_<v><b>t<n>, in RES or only in RES/void) and every repeat under IDENT_RES
+(HP_c<NNN>_<v><b>r<n>) judged again; the tree is hpsn<v><b>. It only reads posts and writes verdict6597.json.
 """
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -36,32 +43,30 @@ TIMING = (
     "start",
     "end",
 )
+TASK = re.compile(r"^HP_c(\d{3})_([ab])(\d)([tr])(\d)$")
 
 
 def version(tree):
     return {"a": "without_6233", "b": "with_6233"}.get(tree[4:5], "unknown")
 
 
-def identity(timed, point, p):
-    ref = ident_cmp.old_timed(timed, point)
-    if ref is None:
-        return {"verdict": "NO_REFERENCE"}
-    ha, hb = ref.get("hashes") or {}, p.get("hashes") or {}
-    out = {"ref_tag": ref.get("tag"), "ref_sha": ref.get("sha")}
-    for k in ("steps", "summary", "records", "step_table"):
-        out[k] = (
-            "same" if ha.get(k) is not None and ha.get(k) == hb.get(k) else "differs"
-        )
-    out["verdict"] = (
-        "IDENTICAL"
-        if all(out[k] == "same" for k in ("steps", "summary", "records"))
-        else "DIFFERENT"
-    )
-    return out
+def load(d):
+    try:
+        return json.loads((d / "post.json").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def server_of(d):
+    """A c160 segment's server run directory: the same try's c120 one (HP_c160_<sfx>[.void<k>] -> HP_c120_...)."""
+    return d.parent / d.name.replace("HP_c160_", "HP_c120_", 1)
 
 
 def one(d, tag, point, tree, kind, timed, other):
-    p = json.loads((d / "post.json").read_text())
+    p = load(d)
+    seg = point == "c160" and tag.startswith("HP_c120_")
+    src = server_of(d) if seg else d  # the run whose hashes stand for this one
+    q = load(src) if seg else p
     v = p.get("verdict") or {}
     out = {
         "tag": d.name,
@@ -82,32 +87,64 @@ def one(d, tag, point, tree, kind, timed, other):
         "provisional": v.get("provisional") or [],
         **{k: p.get(k) for k in TIMING},
     }
-    cold = any(str(w).startswith("cold:") for w in out["void_why"])
+    if (
+        seg and q is not None
+    ):  # a segment's store growth is its server's: its void and store state too (lane.sh voids both)
+        sv = q.get("verdict") or {}
+        out["counted"] = bool(out["counted"]) and bool(sv.get("counted"))
+        out["void_why"] = out["void_why"] + [
+            f"server {src.name}: {w}" for w in sv.get("void_why") or []
+        ]
+        out["store_growth"] = q.get("store_growth")
+    cold = any(
+        str(w).split(": ", 1)[-1].startswith("cold:") or str(w).startswith("cold:")
+        for w in out["void_why"]
+    )
     out["store"] = "cold" if cold else "warm"
-    out["identity"] = identity(timed, point, p)
+    if q is None:
+        out["identity"] = {"verdict": "NO_SERVER_POST", "from": src.name}
+    else:
+        out["identity"] = ident_cmp.identity_vs_old(timed, "c120" if seg else point, q)
+        if seg:
+            out["identity"][
+                "from"
+            ] = src.name  # c120's server's first segment: its server run's identity
     must = out["version"] == "without_6233"
     if p.get("rc") != [0, 0] or p.get("sha") != ident_cmp.TREE_SHAS.get(tree):
         out["verdict"] = "FAILED"
     elif kind == "repeat":
-        name, sc, nc = d.name, ("", ""), ("", "")
+        sc = nc = None
         if (
-            name == tag
+            not seg
         ):  # the server's run (its logs hold every segment's); a segment has no run directory of its own
-            sc = ident_cmp.stop_check(RUNS, name, ident_cmp.MIN_KEPT.get(point, 100))
-            nc = ident_cmp.note_check(RUNS, name, ident_cmp.MIN_NOTES)
-            out["stop_check"] = {"state": sc[0], "text": sc[1]}
-            out["note_check"] = {"state": nc[0], "text": nc[1]}
-        tt = Path(other) / (name[:-2] + "t" + name[-1]) if other else None
-        q = (
-            json.loads((tt / "post.json").read_text())
-            if tt is not None and (tt / "post.json").is_file()
-            else None
-        )
+            if (Path(RUNS) / d.name).is_dir():
+                sc = ident_cmp.stop_check(
+                    RUNS, d.name, ident_cmp.MIN_KEPT.get(point, 100)
+                )
+                nc = ident_cmp.note_check(RUNS, d.name, ident_cmp.MIN_NOTES)
+                out["stop_check"] = {"state": sc[0], "text": sc[1]}
+                out["note_check"] = {"state": nc[0], "text": nc[1]}
+            else:  # not on the node (a regeneration on the AAC login): the checks the last verdict recorded
+                try:
+                    last = json.loads((d / "verdict6597.json").read_text())
+                except (OSError, ValueError):
+                    last = {}
+                for k in ("stop_check", "note_check"):
+                    out[k] = last.get(k) or {
+                        "state": "NOT_READ",
+                        "text": f"no {RUNS}/{d.name} here",
+                    }
+                sc, nc = (out["stop_check"]["state"],), (out["note_check"]["state"],)
+        mine = src.name
+        tt = Path(other) / (mine[:-2] + "t" + mine[-1]) if other else None
+        tq = load(tt) if tt is not None else None
         out["repeat_of"] = tt.name if tt is not None else None
-        if q is None or not (q.get("verdict") or {}).get("counted"):
+        if seg:
+            out["repeat_of_from"] = mine
+        if q is None or tq is None or not (tq.get("verdict") or {}).get("counted"):
             out["verdict"] = "REPEAT_PENDING"
         else:
-            ha, hb = q.get("hashes") or {}, p.get("hashes") or {}
+            ha, hb = tq.get("hashes") or {}, q.get("hashes") or {}
             out["same_as_timed"] = {
                 k: (
                     "same"
@@ -118,7 +155,7 @@ def one(d, tag, point, tree, kind, timed, other):
             }
             same = all(x == "same" for x in out["same_as_timed"].values())
             out["verdict"] = "REPEAT_SAME" if same else "REPEAT_DIFF"
-        if "FAIL" in sc[0] or "FAIL" in nc[0]:
+        if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]):
             out["verdict"] = "FAILED"
     elif not out["causality_ok"]:
         out["verdict"] = "VOID_CAUSALITY"
@@ -132,12 +169,44 @@ def one(d, tag, point, tree, kind, timed, other):
         json.dumps(out, indent=1, sort_keys=True) + "\n"
     )
     return (
-        f"{d.name}: {out['verdict']} (identity {out['identity']['verdict']}, causality {out['causality_ok']}, "
-        f"store {out['store']}, client wall {out['client_wall_s']})"
+        f"{d.name}: {out['verdict']} (identity {out['identity']['verdict']}"
+        f"{' from ' + src.name if seg else ''}, causality {out['causality_ok']}, store {out['store']}, "
+        f"client wall {out['client_wall_s']})"
     )
 
 
+def task(res, tag, tree, kind, timed, other):
+    point = f"c{int(tag[4:7])}"
+    names = [(tag, point)]
+    if (
+        point == "c120"
+    ):  # its server's first segment, posted as point c160 (after the server: it reads its post)
+        names.append((f"HP_c160_{tag[8:]}", "c160"))
+    for name, pt in names:
+        for d in [res / name, *sorted((res / "void").glob(f"{name}.void*"))]:
+            if (d / "post.json").is_file():
+                print(one(d, tag, pt, tree, kind, timed, other))
+
+
 def main():
+    if sys.argv[1] == "--all":
+        tasks, ident, timed = Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+        for res, k, kind, other in (
+            (tasks, "t", "timed", None),
+            (ident, "r", "repeat", tasks),
+        ):
+            names = {
+                d.name.split(".void")[0]
+                for d in [*res.glob("HP_c*"), *(res / "void").glob("HP_c*.void*")]
+            }
+            for tag in sorted(
+                n
+                for n in names
+                if (m := TASK.match(n)) and m.group(4) == k and m.group(1) != "160"
+            ):
+                m = TASK.match(tag)
+                task(res, tag, f"hpsn{m.group(2)}{m.group(3)}", kind, timed, other)
+        return
     res, tag, tree, kind, timed = (
         Path(sys.argv[1]),
         sys.argv[2],
@@ -145,15 +214,7 @@ def main():
         sys.argv[4],
         sys.argv[5],
     )
-    other = sys.argv[6] if len(sys.argv) > 6 else None
-    point = f"c{int(tag[4:7])}"
-    names = [(tag, point)]
-    if point == "c120":  # its server's first segment, posted as point c160
-        names.append((f"HP_c160_{tag[8:]}", "c160"))
-    for name, pt in names:
-        for d in [res / name, *sorted((res / "void").glob(f"{name}.void*"))]:
-            if (d / "post.json").is_file():
-                print(one(d, tag, pt, tree, kind, timed, other))
+    task(res, tag, tree, kind, timed, sys.argv[6] if len(sys.argv) > 6 else None)
 
 
 if __name__ == "__main__":

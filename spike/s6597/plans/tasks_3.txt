@@ -1,0 +1,19 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: path A's batch 3, the timed tasks (drive.sh step tasks, node/claim_lane.sh),
+# as tasks_2.txt (same order and timeouts): one point x one version a line, claimed by the next free socket, longest
+# first. Versions: hpsna3 = b4e9248f40 (A's hpsna2 fc797d3610 + #4114, #4217, #4214, #4231, #4232, #4234 in part, and
+# #4454's port; without #6233), hpsnb3 = 426243b12c (the same with #6233 on top, cb172bb880 cherry-picked). c160 is the
+# first segment of c120's server, posted as HP_c160_<suffix>. Tags HP_c<NNN>_<v>3t<seed>.
+timed c120 hpsna3 HP_c120_a3t1 16200
+timed c120 hpsnb3 HP_c120_b3t1 16200
+timed c256 hpsna3 HP_c256_a3t1 15840
+timed c256 hpsnb3 HP_c256_b3t1 15840
+timed c140 hpsna3 HP_c140_a3t1 7440
+timed c140 hpsnb3 HP_c140_b3t1 7440
+timed c128 hpsna3 HP_c128_a3t1 6240
+timed c128 hpsnb3 HP_c128_b3t1 6240
+timed c64 hpsna3 HP_c064_a3t1 3720
+timed c64 hpsnb3 HP_c064_b3t1 3720
+timed c16 hpsna3 HP_c016_a3t1 1680
+timed c16 hpsnb3 HP_c016_b3t1 1680
+timed c1 hpsna3 HP_c001_a3t1 1080
+timed c1 hpsnb3 HP_c001_b3t1 1080
