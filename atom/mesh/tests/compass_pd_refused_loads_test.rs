@@ -63,12 +63,13 @@ enum Case {
 
 /// What the workers share: (prefill, worker index, prompt) for each request
 /// sent, whether a's refusal waits for b, a's and b's arrival at prefill (a
-/// permit once each arrived, never taken), and a permit for each cancel sent.
+/// permit once each arrived, never taken), and a's and b's cancels (a permit
+/// for each cancel sent of it).
 type Shared = (
     Arc<Mutex<Vec<(bool, usize, String)>>>,
     bool,
     Arc<[Semaphore; 2]>,
-    Arc<Semaphore>,
+    Arc<[Semaphore; 2]>,
 );
 
 /// A worker on the prefill side or not, `index` on its side. The refusing
@@ -79,15 +80,16 @@ type Shared = (
 /// as a frontend hung up by one does: under a chunked transfer the other leg
 /// gets one. On the late-kv dispatch decode refuses each only once it arrived
 /// at prefill: the router drops its prefill leg at decode's answer.
-/// Each answers a cancel 204.
+/// A cancel names its request by its seq on the leg's channel, a's 0 and b's
+/// 1, as each is sent there first. Each answers a cancel 204.
 async fn worker(
     State((prefill, index, case, shared)): State<(bool, usize, Case, Shared)>,
     body: Bytes,
 ) -> axum::response::Response {
     let (seen, slow, in_prefill, cancels) = shared;
     let body: Value = serde_json::from_slice(&body).unwrap();
-    if body.get("compass_cancel").is_some() {
-        cancels.add_permits(1);
+    if let Some(seq) = body["compass_cancel"].as_u64() {
+        cancels[seq as usize].add_permits(1);
         return StatusCode::NO_CONTENT.into_response();
     }
     let prompt = (body["prompt"].as_str())
@@ -117,7 +119,7 @@ async fn worker(
         return Json(params).into_response();
     }
     if !refuses {
-        cancels.acquire().await.unwrap().forget();
+        cancels[usize::from(!a)].acquire().await.unwrap().forget();
         let status = StatusCode::from_u16(499).unwrap();
         return (status, Json(json!({"detail": "client disconnected"}))).into_response();
     }
@@ -252,7 +254,7 @@ async fn run(case: Case, slow: bool) {
         Arc::default(),
         slow,
         Arc::new([Semaphore::new(0), Semaphore::new(0)]),
-        Arc::new(Semaphore::new(0)),
+        Arc::new([Semaphore::new(0), Semaphore::new(0)]),
     );
     let mut info = json!({"tp_size": 1, "kv_role": "kv_producer"});
     if matches!(case, Case::Chunked | Case::ChunkedDecode) {
