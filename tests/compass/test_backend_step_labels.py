@@ -416,7 +416,7 @@ def _dp_view(rows, rank, **group):
 #: Each rank's views of a DP2 group's steps: a decode graph at rung 4 whose
 #: gather pads the group's 4 real rows to 8, then a prefill step split in two,
 #: which the group prefills (`group_prefills`), each rank's rows sent
-#: (`group_rows`).
+#: (`group_rows`) and its tails run at 2 requests (`group_tail_bs`).
 GROUP = [
     [
         _dp_view(
@@ -437,6 +437,9 @@ GROUP = [
             group_max_tokens=500,
             group_rows=(500, 400),
             group_prefills=True,
+            target_bs=2 if rank else None,
+            group_tail=True,
+            group_tail_bs=2,
         ),
     ]
     for rank, decode, prefill in (
