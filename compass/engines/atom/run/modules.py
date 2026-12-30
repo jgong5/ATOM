@@ -1767,6 +1767,7 @@ def _classify(module, name, parent):
                 act=act,
                 kv=kv,
                 kv_out=_kv_out(mla),
+                rope=mla.qk_rope_head_dim,
                 sparse=sparse,
                 **_mla_paths(mla),
             )
