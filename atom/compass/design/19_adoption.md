@@ -1265,7 +1265,7 @@ the what-if skill, named `compass-whatif` by `23` D170. The three searches, the 
 two backends and the recommendation are the owner's decision of 2026-12-26, recorded by
 [#6047](https://github.com/jgong5/ATOM/issues/6047). The alignment, the support before a
 simulation goes on, the concurrency and the uses of GPUs are the owner's decision of
-2026-12-30, recorded by [#TASK](https://github.com/jgong5/ATOM/issues/TASK).
+2026-12-30, recorded by [#6795](https://github.com/jgong5/ATOM/issues/6795).
 
 **Rejected.** `compass advice` calibrating what a candidate lacks, one command from space
 to results: it would spend GPU hours without the user's yes and own the
