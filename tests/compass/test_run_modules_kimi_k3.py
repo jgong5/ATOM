@@ -13,7 +13,6 @@ import collections
 import functools
 import json
 import pathlib
-from types import SimpleNamespace
 
 import pytest
 import test_backend_step_roofline_mla as mla
@@ -22,7 +21,6 @@ from test_backend_step_roofline_v4 import machine as bound_by_memory
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, allreduce, gemm
-from compass.engines.atom.run.modules import _graph_copies
 from compass.pricing import BatchView, RequestShape
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -42,13 +40,12 @@ ATTENTION = "language_model.model.layers.0.self_attn"
 
 
 @functools.cache
-def _k3(mode: str = "tp8", kda: tuple = (1,), more: str = "") -> tuple:
+def _k3(mode: str = "tp8", kda: tuple = (1,)) -> tuple:
     """Kimi-K3 cut to its KDA layers `kda` (one-based) then a full attention
     one, built at `mode` with its vision tower: by default its first two
-    layers, a KDA one with the dense MLP, then an MoE one. `more` is run on its
-    config."""
+    layers, a KDA one with the dense MLP, then an MoE one."""
     assert mla.BUILD.count(CONFIGURED) == 1
-    built = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION + more)
+    built = mla.BUILD.replace(CONFIGURED, CONFIGURED + VISION)
     text, full = CONFIG["text_config"], len(kda) + 1
     cut = {"kda_layers": list(kda), "full_attn_layers": [full]}
     cut = {**text["linear_attn_config"], **cut}
@@ -176,43 +173,6 @@ def test_each_layer_all_reduces_its_attention_and_shared_experts_output(tp):
         (0, "self_attn.o_proj"): tp,
         (0, "mlp.down_proj"): tp,
     } | {(layer, name): r for layer in (1, 2) for name, r in moe.items()}
-
-
-#: A decode that replays a token graph.
-HYBRID = """
-from atom.config import CUDAGraphMode
-config.compilation_config.cudagraph_mode = CUDAGraphMode.TR_HYBRID
-"""
-
-
-@pytest.mark.parametrize("tp,copied", [(8, (0,)), (4, (0, 1))])
-def test_a_decodes_token_graph_copies_what_a_kda_layers_own_reduce_returns(tp, copied):
-    # Layer 2's MLA projects past its region, and at TP8 an MoE layer's reduce is.
-    walked = _k3(f"tp{tp}", (1, 2), HYBRID)
-    assert [(m.name, m.dims) for m in walked if m.kind == "graph_copy"] == [
-        (ATTENTION.replace(".0.", f".{n}.") + ".copy", (7168, 7168)) for n in copied
-    ]
-    full = _k3(f"tp{tp}", (1, 2))
-    assert full == tuple(m for m in walked if m.kind != "graph_copy")
-
-
-@pytest.mark.parametrize(
-    "quant,reduces,padded,copies",
-    [
-        *(("No", False, False, 0), ("per_Token", False, False, 0)),
-        *(("per_Tensor", False, False, 0), ("per_1x32", False, False, 1)),
-        *(("No", True, False, 1), ("per_Token", False, True, 1)),
-    ],
-)
-def test_a_projection_whose_gemm_takes_no_destination_is_copied(
-    quant, reduces, padded, copies
-):
-    o = SimpleNamespace(output_size=8, tp_size=2, supports_out=lambda: quant == "No")
-    o.reduce_results, o.is_output_padded = reduces, padded
-    o.quant_type = SimpleNamespace(name=quant)
-    attn = SimpleNamespace(impl=SimpleNamespace(o_proj=o))
-    tree = SimpleNamespace(named_modules=lambda: [("attn", attn)])
-    assert len(_graph_copies(tree, [])) == copies
 
 
 def test_a_decode_step_prices_the_handed_off_reduce_by_hand():
