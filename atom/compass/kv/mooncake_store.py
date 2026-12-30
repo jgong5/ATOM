@@ -1909,9 +1909,17 @@ class StoreShell:
                 if not held:
                     self._stage_pending.pop(note.seq, None)
         self._stage.advance(now - stage_stream.NOTE_MARGIN_S)
+        StoreShell._decide_and_forget(self, now)
+        for copy in self._stage.done():
+            self._stage_finish(copy)
+
+    def _decide_and_forget(self, now: float) -> None:
+        """What a look at `now` keeps of the stage stream past its copies: where
+        it decided steps up to, for a late note's count, and the histories no
+        later step reads."""
         if "late_notes" in self.counts:
             self._decided = now - stage_stream.NOTE_MARGIN_S
-        for timeline in self._timelines:
+        for timeline in self.__dict__.get("_timelines", ()):
             timeline.forget_before(now - 600.0)
         if getattr(self, "_get_nic", None) is not None:  # COMPASS_STORE_GET_NIC: a minute back is plenty
             for w in self._pd_done:
@@ -1923,8 +1931,6 @@ class StoreShell:
                 for pair in self._line:
                     for line in pair:
                         line.forget_before(now - 60.0)
-        for copy in self._stage.done():
-            self._stage_finish(copy)
 
     def _stage_finish(self, copy) -> None:
         """Run `copy` as its rank's worker runs it at its end: a save's put
@@ -2336,6 +2342,25 @@ class StoreShell:
         for a late note's count; it decided none."""
         if "late_notes" in self.__dict__.get("counts", ()):  # an inert shell has none
             self._decided = t - stage_stream.NOTE_MARGIN_S
+
+    def replay(self, t: float) -> None:
+        """A pipeline head's pass at `t` passed under `skip_head_polls`: what
+        its KV poll's look at the stage stream would have written
+        (`_decide_and_forget`), with no copy run and no rank reporting, so
+        nothing held back."""
+        if self.__dict__.get("_inert") or self.__dict__.get("_stage") is None:
+            return  # a later stage's, or no stage stream: no poll is passed
+        StoreShell._decide_and_forget(self, t)
+        self._held = None
+
+    def replay_meta(self, t: float) -> None:
+        """Such a pass's metadata build (`build_connector_meta`), its Store work
+        none: ATOM's Store half counts the build, and the shell looks again. The
+        build's wall-clock time and log pacing are no simulation state."""
+        if self.__dict__.get("_inert") or self.__dict__.get("_stage") is None:
+            return
+        self._inner._perf_bump("build_meta_n")
+        StoreShell._decide_and_forget(self, t)
 
     def offload_statistics(self) -> dict:
         """ATOM's counters, rank 0's priced copies, and the shell's counts."""

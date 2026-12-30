@@ -122,6 +122,10 @@ clock calls and reports them with its next one, a DP member at its settle,
 ``rare_full_gc`` (optional, ``false``, the default, or ``true``: every
 process of the run, aiperf's in ``compass_harness`` included, raises CPython's
 generation-2 threshold to `RARE_FULL_GC_GEN2`, `rare_full_gc`),
+``skip_head_polls`` (optional, ``false``, the default, or ``true``: a
+pipeline head holding requests passes its KV polls while its passes can act on
+nothing until a message, each pass's writes kept as running it would,
+`skip_dry_polls`; the schedule and the sends are the same),
 ``image_preprocess_s`` (optional: seconds the frontend takes to prepare one
 image of a chat request; without it a request with an image is refused),
 ``host`` (optional: ``laws``, per forward kind and host segment, coefficients
@@ -406,6 +410,10 @@ LOCAL_GRANTS = "local_grants"
 #: process of the run, and the generation-2 threshold it sets: CPython counts
 #: one per generation-1 collection, and a full one waits for this many.
 RARE_FULL_GC, RARE_FULL_GC_GEN2 = "rare_full_gc", 1_000_000
+#: The run-file key that lets a pipeline head holding requests pass the KV
+#: polls whose passes can act on nothing until a message, each pass's writes
+#: replayed (`skip_dry_polls`).
+SKIP_HEAD_POLLS = "skip_head_polls"
 ATOM_RUNNER = "atom.model_engine.model_runner.ModelRunner"
 RAPIDSERVE_RUNNER = "atom.model_engine.model_runner.RapidServeModelRunner"
 #: The run-file key that says the deployment runs RapidServe.
@@ -423,6 +431,7 @@ PER_RUN = (
     WORKER_ORDER,
     LOCAL_GRANTS,
     RARE_FULL_GC,
+    SKIP_HEAD_POLLS,
 )
 LP_FILE, STEP_TABLE_FILE, SUMMARY_FILE = (
     "lp-{}.json",  # by LP name, or <lp>.<member> for a member
@@ -804,6 +813,8 @@ def spec() -> dict | None:
         )
     if type(rare := run.get(RARE_FULL_GC, False)) is not bool:
         raise ValueError(f"{path}: {RARE_FULL_GC} is {rare!r}; it is true or false")
+    if type(polls := run.get(SKIP_HEAD_POLLS, False)) is not bool:
+        raise ValueError(f"{path}: {SKIP_HEAD_POLLS} is {polls!r}; it is true or false")
     for host in entries(run, "host"):
         _check_host(path, host)
     stated_ingress(run)
@@ -4413,7 +4424,7 @@ def _stamp_arrivals(engine_core) -> None:
     scheduler.add, scheduler.extend, scheduler.schedule = counted_add, counted_extend, stamped
 
 
-def skip_dry_polls(engine_core) -> None:
+def skip_dry_polls(engine_core, head_polls: bool = False) -> None:
     """Let a simulated engine's KV polls that can find nothing pass
     (`LPRuntime.quiet`): its loop acts on its own at its next metrics push, a
     head's throughput window and save reconcile, and at every poll while it
@@ -4426,7 +4437,24 @@ def skip_dry_polls(engine_core) -> None:
     tree has no quiet channels, which come with the LP fabric; a pipeline
     stage's `COMPASS_PP_QUIET` send floor is another thing, a stage that sends
     nothing until a message reaches it.) Under `DRY_POLL_CHECK` no poll is
-    passed and each one that would have been is checked (`_DryPollCheck`)."""
+    passed and each one that would have been is checked (`_DryPollCheck`).
+
+    With `head_polls` (the run file's `SKIP_HEAD_POLLS`), a pipeline head
+    passes its polls while it holds requests too, where its passes can act on
+    nothing until a message: its pipeline full, so a pass schedules nothing
+    (`PPEngineCoreProc._pp_head_step`, parked); or its batches in flight with
+    nothing waiting and every running request's last token in flight, so
+    `schedule()` builds an empty batch (drained), with no delayer, delay,
+    early load, rejection or report a tick acts on. It never passes an idle
+    poll whose pass runs `schedule()` (its scheduler unfinished: a request
+    waiting, loading, or blocks whose free is deferred), and each
+    passed pass's writes are replayed (`LPRuntime.replay_each`): a drained
+    pass's scheduling tick and early-load tick (with its prune), an idle
+    pass's drain time, the metadata either builds, and each KV model's look.
+    Without it, a head's polls are passed as above, nothing replayed. (#6461's
+    port: this tree's scheduler holds a pipeline batch's requests in
+    `_pp_inflight_token_block`, and its early load runs at every `schedule()`,
+    so no early-load pass runs ahead of one.)"""
     from atom.model_engine.engine_core import KV_IDLE_DRAIN_INTERVAL_S as step
     from atom.utils import envs
 
@@ -4469,30 +4497,73 @@ def skip_dry_polls(engine_core) -> None:
     abandon = getattr(scheduler, "_save_abandon_timeout_s", lambda: 0.0)
     loading = getattr(scheduler, "_still_loading", lambda seq: False)
     reconciles = head and abandon() > 0
+    parks = head_polls and head and getattr(engine_core, "pp_size", 1) > 1
+    passing = [None]
+    early = getattr(scheduler, "_early_load", None)
+    early_ticks = (  # `Scheduler._early_load_tier_prefixes` ticks it
+        early is not None
+        and getattr(kv, "supports_early_load", False)
+        and bool(
+            getattr(scheduler, "_connector_flag", lambda name: False)("is_offload")
+        )
+    )
+
+    def drained() -> bool:
+        s = scheduler
+        return (
+            not s.waiting
+            and not s._partial_prefill_count
+            and all(seq.id in s._pp_inflight_token_block for seq in s.running)
+            and not s._rejected
+            and not s._abort_awaits_meta
+            and not s.finished_recving_kv_req_ids
+            and not s.failed_recving_kv_req_ids
+            and s.prefill_delayer is None
+            and s.delay_factor <= 0
+            and not (early is not None and early.entries)
+        )
+
+    def kind() -> str | None:
+        """The head's passes until a message: parked, drained, or neither."""
+        if not parks or not engine_core._in_flight:
+            return None
+        if len(engine_core._in_flight) >= engine_core.pp_max_inflight:
+            return "parked"
+        return "drained" if drained() else None
 
     def until(now: float) -> float:
         if reported:
             reported.clear()
             return now
+        passing[0] = kind()
         if (
             not pushed
-            or scheduler.running
-            or not all(map(loading, scheduler.waiting))
-            # The loop schedules at every pass while the scheduler is not
-            # finished, and each schedule() folds a decision into a prefill
-            # delayer's state (`PrefillDelayer._adapt_observe`).
             or (
-                getattr(scheduler, "prefill_delayer", None) is not None
-                and not scheduler.is_finished()
+                passing[0] is None
+                and (
+                    scheduler.running
+                    or not all(map(loading, scheduler.waiting))
+                    # The loop schedules at every pass while the scheduler is
+                    # not finished, and each schedule() folds a decision into a
+                    # prefill delayer's state (`PrefillDelayer._adapt_observe`).
+                    or (
+                        getattr(scheduler, "prefill_delayer", None) is not None
+                        and not scheduler.is_finished()
+                    )
+                    # Each schedule() also looks the waiting requests up in the
+                    # connector's tiers, which refreshes the tier's LRU
+                    # (`Scheduler._prefetch_waiting_lookups`).
+                    or (
+                        getattr(kv, "prefetch_lookups", None) is not None
+                        and not scheduler.is_finished()
+                    )
+                    or getattr(engine_core, "_in_flight", None)
+                    # A head's loop runs `_pp_head_step`, so `schedule()`, while
+                    # its scheduler is unfinished: a request waits, or a finished
+                    # one's blocks wait to be freed (`deferred_free_blocks`).
+                    or (parks and not scheduler.is_finished())
+                )
             )
-            # Each schedule() also looks the waiting requests up in the
-            # connector's tiers, which refreshes the tier's LRU
-            # (`Scheduler._prefetch_waiting_lookups`).
-            or (
-                getattr(kv, "prefetch_lookups", None) is not None
-                and not scheduler.is_finished()
-            )
-            or getattr(engine_core, "_in_flight", None)
             or engine_core._is_engine_held()
             or getattr(engine_core, "_dynamic_chunking_enabled", False)
             or (bm is not None and bm.has_pending_state_store_pins())
@@ -4510,8 +4581,35 @@ def skip_dry_polls(engine_core) -> None:
     def skipped(t: float) -> None:
         engine_core._next_idle_kv_drain = t + step
 
+    builds = getattr(kv, "is_offload", False) or getattr(kv, "is_producer", False)
+
+    def replayed(t: float) -> None:
+        if passing[0] == "drained":  # `Scheduler._schedule` on its empty path
+            scheduler._schedule_tick += 1
+            if early_ticks:
+                early.tick += 1
+                if early.tick % early.PRUNE_TICKS == 0:
+                    early.prune(set())
+        elif passing[0] is None:  # the idle drain (`_advance_idle_kv_transfer`)
+            engine_core._next_idle_kv_drain = t + step
+            if not builds:  # `_dispatch_idle_offload_work` builds no metadata
+                return
+        else:
+            return
+        for m in models:  # the metadata built looks at each KV model
+            meta = getattr(m, "replay_meta", None)
+            if meta is not None:
+                meta(t)
+
     rt.poll_s = step
-    rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
+    rt.replay_each = parks
+    if parks:
+        rt.quiet[:] = [
+            (until, replayed),
+            *((m.quiet_until, getattr(m, "replay", m.skipped)) for m in models),
+        ]
+    else:
+        rt.quiet[:] = [(until, skipped), *((m.quiet_until, m.skipped) for m in models)]
     if os.environ.get(DRY_POLL_CHECK, "0") not in ("", "0"):
 
         def sig() -> tuple:  # what a poll that found work would have changed (not the drain's next time)
@@ -4632,7 +4730,7 @@ def engine_loop(engine_core):
         if run is not None and os.environ.get(QUEUE_ENV) == "1":
             _stamp_arrivals(engine_core)
         if run is not None:
-            skip_dry_polls(engine_core)
+            skip_dry_polls(engine_core, run.get(SKIP_HEAD_POLLS) is True)
         if run is not None and STEP_GRID in run:
             workers = engine_core.runner_mgr
             bundle = workers.call_func("step_grid_bundle", wait_out=True)
