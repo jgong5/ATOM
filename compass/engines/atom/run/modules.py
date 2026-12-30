@@ -1414,19 +1414,21 @@ def _runs(name: str, module) -> tuple[bool, bool, bool]:
 
 
 def _replay_launches(tree) -> list[Module]:
-    """The launches of a V4.1 `tree` outside its modules, on a prefill. On a rank with
-    no request: each attention's output zeroed, or where a token graph replays a fused
-    attention its fp8 planes (`_zero_mxfp8`); each Engram's residual copied; and the
-    forward's output zeroed again, its bytes counted once (`v41_end_forward`). On any
-    rank that replays a token graph, each Engram's result copied (`_EagerStep`). Of one
-    that replays its decoder: its output zeroed, on every row; and where it finishes a
-    prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`) the gather of the window's
-    rows, the normed ones, in fp8 and its scales too where the first mix quantizes them,
-    and the residual copies; at the last row, those of the last layer's Q in fp8 and of
-    its residual, then of its position and its index pointers, a few words each; the
-    window's and the last row's own index pointers and the latter's lists, a few KiB;
-    and the last row written into the output. A tail of padding gathers its rows,
-    residual and position, and runs none of the others."""
+    """The launches of a V4.1 `tree` outside its modules: the reduction of the streams
+    its last layer hands on (`SinglePassHCState.collapse`), and those of a prefill. On
+    a rank with no request: each attention's output zeroed, or where a token graph
+    replays a fused attention its fp8 planes (`_zero_mxfp8`); each Engram's residual
+    copied; and the forward's output zeroed again, its bytes counted once
+    (`v41_end_forward`). On any rank that replays a token graph, each Engram's result
+    copied (`_EagerStep`). Of one that replays its decoder: its output zeroed, on every
+    row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`)
+    the gather of the window's rows, the normed ones, in fp8 and its scales too where
+    the first mix quantizes them, and the residual copies; at the last row, those of
+    the last layer's Q in fp8 and of its residual, then of its position and its index
+    pointers, a few words each; the window's and the last row's own index pointers and
+    the latter's lists, a few KiB; and the last row written into the output. A tail of
+    padding gathers its rows, residual and position, reduces its streams, and runs none
+    of the others."""
     from atom.config import get_current_atom_config
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
@@ -1444,6 +1446,9 @@ def _replay_launches(tree) -> list[Module]:
         if layer.engram is not None:
             own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
             own += [Module(f"{at}.engram.copy", kind, (copies, copies), runs=held)]
+        if layer is tree.layers[-1]:
+            dims = (copies + width, width)
+            own += [Module(f"{at}.streams", "hc_mix", dims, layer=n)]
         found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found

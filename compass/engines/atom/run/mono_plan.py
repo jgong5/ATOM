@@ -424,6 +424,7 @@ V41_PARTS = (
     ("attn.wo_", "k2"),
     ("attn.", "k1"),
     ("ffn.", "moe"),
+    ("streams", "streams"),
     ("", "k2"),  # its attention and its seam
 )
 #: What one launch runs after the draft's last stage, two of them that stage's own.
@@ -537,20 +538,28 @@ def v41_kernels(tree, drafted, found: list) -> list:
 def _v41_gathers(plan, deploy, hidden: int) -> tuple:
     """What `plan`'s runner launches after its last kernel, by the rows it does at: the
     gather of every row of a token-parallel step, the DSpark taps' with it, or of every
-    column of a sharded one, whose taps the kernels push. Those are then landed by a
-    launch of their own, but where one launch writes the draft's context from them, as
-    it does into fp8 windows alone (`V41MonoDecodeRunner.write_context`)."""
+    column of a sharded one, whose taps the kernels push. The first are stacked before
+    their gather, but not a hidden state that goes alone, and copied out of it one by
+    one; the taps pushed are landed by a launch of their own, but where one launch
+    writes the draft's context from them, as it does into fp8 windows alone
+    (`V41MonoDecodeRunner.write_context`)."""
 
-    def launch(runs, vectors, **group):
+    def launch(runs, kind, *dims, **group):
         at = [(s, "gather" if runs(s) else None) for s in range(1, plan.max_rows + 1)]
-        dims = (vectors * hidden,)
-        return Module("", "norm", dims, mono=tuple(at), steps=ANY, **group)
+        return Module("", kind, dims, mono=tuple(at), steps=ANY, **group)
+
+    def copy(runs, width):
+        return launch(runs, "hc_mix", width, width)
 
     taps, group = len(deploy.aux_ids), {"ranks": plan.tp, "fused": True}
-    rows = launch(plan.tok_par, 1 + taps, gathers=True, **group)
-    columns = launch(plan.shard, 1, gathers=True, **group)
-    landed = (launch(plan.pushes_taps, taps),) if taps and not deploy.kv_fp8 else ()
-    return rows, columns, *landed
+    held = (1 + taps) * hidden
+    rows = launch(plan.tok_par, "norm", held, gathers=True, **group)
+    columns = launch(plan.shard, "norm", hidden, gathers=True, **group)
+    copies = [copy(plan.tok_par, held // plan.tp)] if taps else []
+    copies += [copy(plan.tok_par, hidden)] * (1 + taps)
+    if taps and not deploy.kv_fp8:
+        copies.append(copy(plan.pushes_taps, taps * hidden))
+    return rows, columns, *copies
 
 
 def _v41_layer(plan, s, n, first, launched=False, mark="") -> dict:
@@ -564,7 +573,9 @@ def _v41_layer(plan, s, n, first, launched=False, mark="") -> dict:
         k1 = k2 = pack = f"mono_layer.{mark}{first}"
     moe = None if plan.experts_mega(s) else k2
     engram = f"mono_engram.{mark}{n}" if plan.shard(s) else None
-    return {"k1": k1, "k2": k2, "compress": pack, "moe": moe, "engram": engram}
+    parts = {"k1": k1, "k2": k2, "compress": pack, "moe": moe, "engram": engram}
+    # The gather of a sharded step's columns reduces the streams it reads.
+    return parts | {"streams": k2 if plan.shard(s) else None}
 
 
 def _v41_draft(config, deploy, drafted, kernels):
@@ -739,9 +750,10 @@ def mono_layers(tree, drafted, found: list) -> list:
         most = max(requests * query for requests, query in steps)
         mark = next((mark for at, mark in marks.items() if name.startswith(at)), {})
         if name == "input_layernorm" and summed:
-            # Only the first layer's input is still to sum, in a launch of its own.
-            both = replace(m, dims=m.dims[:1], residual=0)
-            alone = (both,) if m.layer == first[0] else ()
+            alone = ()
+            if m.layer == first[0]:  # its input summed, then the residual added
+                add = Module("", "hc_mix", (2 * m.dims[0], m.dims[0]))
+                alone = replace(m, dims=m.dims[:1], residual=0), add
             alone += (replace(m, ranks=1, fused=False, residual=0),) if mark else ()
             mark = {"again": m.dims[:1], "apart": alone} if alone else mark
         mono = ((most, m.kind if final else f"mono_layer.{m.layer}"),)

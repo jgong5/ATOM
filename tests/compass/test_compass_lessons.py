@@ -6,6 +6,7 @@
 routes to say to load it first."""
 
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,12 @@ LESSONS = (ENTRY / "LESSONS.md").read_text(encoding="utf-8")
 FIELDS = ["Routes", "When", "Do", "Why"]
 #: The skills `compass` routes to.
 ROUTED = ["compass-advice", "compass-calibration", "compass-whatif"]
+#: Every page of those skills and the entry, each language's.
+PAGES = [
+    page
+    for name in ["compass", *ROUTED]
+    for page in sorted((SKILLS / name).glob("*.md"))
+]
 
 
 def _entries():
@@ -65,3 +72,28 @@ def test_every_link_of_the_lessons_and_the_entry_resolves():
         for target in re.findall(r"\]\(([^)#]+)", text):
             if not target.startswith("http"):
                 assert (ENTRY / target).exists(), (page, target)
+
+
+def _prose(page):
+    """`page`'s text without its fenced blocks, whose # lines are no headings."""
+    return re.sub(r"(?ms)^```.*?^```", "", page.read_text(encoding="utf-8"))
+
+
+def _anchors(page):
+    """The anchors GitHub gives `page`'s headings, and those it states itself."""
+    text, seen = _prose(page), Counter()
+    found = set(re.findall(r'<a id="([^"]+)"', text))
+    for title in re.findall(r"(?m)^#{1,6} +(.*?)\s*$", text):
+        title = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title)
+        slug = re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+        found.add(f"{slug}-{seen[slug]}" if seen[slug] else slug)
+        seen[slug] += 1
+    return found
+
+
+@pytest.mark.parametrize("page", PAGES, ids=lambda p: f"{p.parent.name}/{p.name}")
+def test_every_section_a_skill_page_links_to_exists(page):
+    for target, anchor in re.findall(r"\]\(([^)#\s]*)#([^)\s]+)\)", _prose(page)):
+        linked = page.parent / target if target else page
+        if not target.startswith("http") and linked.suffix == ".md":
+            assert anchor in _anchors(linked), (target, anchor)

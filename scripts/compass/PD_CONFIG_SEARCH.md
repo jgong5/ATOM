@@ -97,13 +97,16 @@ P/D ones. For a P/D recipe:
   a multi-node recipe also its addresses, ports, card selection and NIC and
   Mooncake transport variables, as the
   [template](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) lists them.
-- **What the user decides** is asked, never picked: a value no recipe gives;
-  each setting the head refuses, such as DeepSeek-V4.1's decode TBO
-  (`--enable-tbo all`, [FAQ](#faq-refusals-and-hangs)); and each it does not
-  model, which the check passes without a word, such as a decode side's
-  `--api-server-count` above 1
-  ([Limits](#limits)). Ask whether to depart from it, each decode instance then
-  running one API server, or to keep it, which no part of the branch models.
+- **What the user decides** is asked, never picked: a value no recipe gives.
+- **What the head does not take** is no departure to offer: a setting it refuses,
+  such as DeepSeek-V4.1's decode TBO (`--enable-tbo all`,
+  [FAQ](#faq-refusals-and-hangs)), or one it does not model, which the check
+  passes without a word, such as a decode side's `--api-server-count` above 1
+  ([Limits](#limits)). Where the user's deployment runs it, align the tree or
+  support it first, as the compass skill's
+  [table](../../.claude/skills/compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet)
+  says for its kind. Only the user departs from it, in their own words, each
+  decode instance then running one API server.
 
 ## 2. Check
 
@@ -218,6 +221,8 @@ complete case ran each point under the switches its fits wrote.
 
 Run `compass advice SPACE OUT` again, now or in a later session: each searchable
 point is simulated ([ADVICE.md, step 2](ADVICE.md#2-run-the-search)).
+Under step linear laws the basis candidate goes first, in a space and an OUT of
+its own, and is held to its real run (step 5) before any other point is simulated.
 How many points run at once: **The ranks** in ADVICE.md's
 [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances).
 
@@ -289,7 +294,8 @@ then:
 ```
 
 It ends `0 points searchable`. D's `--api-server-count 4` passes without a word,
-though the branch does not model it: the user's decision (step 1).
+though the branch does not model it: a deployment that runs it waits for that
+support (step 1).
 
 The platform read is the committed copy's, whose aiter is not the latest stack's,
 so the target's platform readings go into the store before the first calibration.
@@ -490,9 +496,9 @@ classification above; if the digest still moves, a new calibration.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | ask the user: depart from `--enable-tbo all`, or leave the candidate out |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | where the user's ATOM runs it, simulate that tree ([Simulating your own ATOM tree](#simulating-your-own-atom-tree)); where it refuses it too, its server never starts: ask which command they really serve |
 | `refused: ... does not support pipeline parallel` or `context parallel` | the model refuses the shape | a result: the shape stays out |
-| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
+| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did, so a deployment that runs several waits for that support ([step 1](#1-fill-the-space-file)), and is calibrated after it |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
 | a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`compass/engines/atom/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |
@@ -508,11 +514,16 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
   without a word. The complete case's tree modeled the recipe's four.
 - A printed calibration takes one node; a wider pair prints why none serves
   ([D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
-- No point under early handoff
+- No point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
+  is 0, the prefill's `enable_chunked_transfer` is on, or the decode TP is no
+  multiple of the prefill TP: a deployment that runs it waits for that support
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
-  [#4430](https://github.com/jgong5/ATOM/issues/4430)), no setting for one
-  instance apart from its side, no Store capacity that scales with the
-  concurrency, and no wall-time estimate before a point runs (ADVICE.md's
+  [#4430](https://github.com/jgong5/ATOM/issues/4430)). By hand, `deploy.sh run`
+  simulates it where a router LP runs, under `--dp-aware` or with several
+  instances a side; its cached-token counts are then wrong, a 1P1D without
+  `--dp-aware` hangs, and a prefill with pipeline stages is refused.
+- No setting for one instance apart from its side, no Store capacity that scales
+  with the concurrency, and no wall-time estimate before a point runs (ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)).
 - The refusals and hangs of the [FAQ](#faq-refusals-and-hangs), each with its
   issue where one exists.
