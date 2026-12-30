@@ -2822,6 +2822,7 @@ def engine(config):
             holds.install(record / f"dp{rank}{holds.SUFFIX}")
         return contextlib.nullcontext()
     hooks.install(compass.engines.adapter("atom").clock_modules)
+    _no_gil_yields()
     from compass.engines.atom.kv.connector import serial_slots_on
     from compass.engines.atom.kv.stage_stream import note_at_price
 
@@ -2894,6 +2895,37 @@ def engine(config):
     if _member is not None:
         inner = shm_collectives.attaching_engine_group(inner)
     return sleeping_workers(inner)
+
+
+#: ``1``: a simulated engine's loop keeps ATOM's `yield_gil`, to check that a
+#: run's bytes do not depend on `_no_gil_yields`, which otherwise makes it a
+#: no-op. Unset, empty or ``0``: the no-op.
+GIL_YIELD_CHECK_ENV = "COMPASS_GIL_YIELD_CHECK"
+
+
+def _no_gil_yields() -> None:
+    """Make ATOM's `yield_gil` (``time.sleep(0)``, after a step's outputs and on
+    an idle pass of the engine loop and of the pipeline head's) a no-op in this
+    engine process, unless `GIL_YIELD_CHECK_ENV` keeps it (`switch_on`).
+
+    In a run the yield orders wall time alone. The loop's other threads carry
+    only what the clock stamps or releases: the output thread sends what
+    `clock.RelayQueue` stamped at its put, and the loop waits, blocked, for a
+    receiving thread to handle each message a grant releases to it. A thread
+    ready to run gets the GIL at the loop's next blocking call, or at CPython's
+    forced switch. `pp_engine_core` imports the name, so both modules' names
+    are replaced."""
+    from compass.core.switches import switch_on
+
+    if switch_on(GIL_YIELD_CHECK_ENV):
+        return
+    from atom.model_engine import engine_core, pp_engine_core
+
+    def yield_gil() -> None:
+        """A simulated engine's loop yields nothing (`_no_gil_yields`)."""
+
+    for module in (engine_core, pp_engine_core):
+        module.yield_gil = yield_gil
 
 
 @contextlib.contextmanager
