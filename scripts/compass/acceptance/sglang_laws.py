@@ -492,6 +492,8 @@ def _replay(steps: list[dict], device, host) -> list[float]:
     """When each step's result would be handed over if the step took `device`'s seconds
     and its pass `host`'s, by the simulated worker's sums: the steps are the same, and a
     pass starts as long after the one before it as in the serve."""
+    from compass.pricing.step.serve_laws import charge
+
     launch_end = end = float("-inf")
     handed, posted = [], 0.0
     for i, step in enumerate(steps):
@@ -502,8 +504,7 @@ def _replay(steps: list[dict], device, host) -> list[float]:
             was, now = steps[i - 1]["launch_end"], launch_end
         E, W_launch, W_post = host(step)
         before, launched = end, now + step["now"] - was + E
-        launch_end = launched + W_launch
-        end = max(max(launched, before) + device(step), launch_end)
+        launch_end, end = charge(launched, W_launch, device(step), before)
         if len(handed) < i:  # this pass reads the step before
             handed.append(max(launch_end, before) + posted)
         posted = W_post
