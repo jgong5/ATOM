@@ -1448,7 +1448,7 @@ def _replay_launches(tree, drafted=None) -> list[Module]:
             planes = (0, (config.q_lora_rank + attn.heads * attn.head_dim) * 33 // 64)
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if n in taps:
-            alone = (True, False, False)
+            alone = (True, False, False, False)
             own += [Module(f"{at}.tap", "hc_mix", reduced, layer=n, runs=alone)]
         if layer is tree.layers[-1]:
             own += [Module(f"{at}.streams", "hc_mix", reduced, layer=n)]

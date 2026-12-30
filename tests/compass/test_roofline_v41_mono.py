@@ -204,6 +204,9 @@ PASS = dataclasses.replace(_decode(1, 8), draft_group_bs=1)  # over a DP group
 # A rank with no request, on padding beside one that finishes a prompt.
 IDLE = dataclasses.replace(CHUNK, dp_dummy=True, group_dummies=7, group_tail=True)
 IDLE = dataclasses.replace(IDLE, moe_routed_rows=512, moe_tokens=512)
+# One decode beside a rank with no request.
+BESIDE = dataclasses.replace(_decode(1, 8), draft_group_bs=1, group_dummies=1)
+_dummy = functools.partial(dataclasses.replace, dp_dummy=True)
 
 
 @pytest.mark.parametrize(
@@ -222,6 +225,9 @@ IDLE = dataclasses.replace(IDLE, moe_routed_rows=512, moe_tokens=512)
         ("tp8", TAP, PROMPT, 7.951, 7.951),  # the 128 rows of its replay
         ("tp8", TAP, CHUNK, 0, 0),
         ("dp8 draft", TAP, IDLE, 0, 0),
+        ("dp8 draft", TAP, BESIDE, 0, 5.121),
+        ("dp8 draft", TAP, _dummy(BESIDE), 0, 0),
+        ("dp8 draft", TAP, _dummy(_decode(13, 104), draft_group_bs=13), 0, 0),
         ("tp2", TAP, _decode(8), 0, 0),  # no draft
         # The head reduces the block's rows, five a request, where it gathers them.
         ("tp8", BLOCK, _decode(8), 0, 1.954),
@@ -488,9 +494,7 @@ def test_a_padded_decodes_context_write_projects_its_pads_in_monos_kernel_alone(
 @pytest.mark.parametrize("name,us", [("dp8 fp8 pool", 14.566), ("dp8 draft", 23.760)])
 def test_a_dummy_decode_writes_no_context_and_one_beside_a_dummy_does(name, us):
     walked = _walks(name)[0]
-    beside = dataclasses.replace(_decode(1, 8), draft_group_bs=1, group_dummies=1)
-    dummy = dataclasses.replace(beside, dp_dummy=True)
-    was, now = _seconds(walked, beside), _seconds(walked, dummy)
+    was, now = _seconds(walked, BESIDE), _seconds(walked, _dummy(BESIDE))
     wrote = [was.pop(k) for k in list(was) if k.startswith("draft_kv")]
     assert sum(wrote) * 1e6 == pytest.approx(us, abs=0.001)
     assert not any(now.pop(k) for k in list(now) if k.startswith("draft_kv"))
