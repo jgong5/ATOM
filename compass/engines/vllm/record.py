@@ -29,8 +29,10 @@ from the hand-over to the next schedule (`W_loop_before`, on the next step's lin
 where work is left. The recorder writes outside every span. A step that waits for KV
 reads is not held.
 
-In one serve that also ran stretches with no hold, a free launch took as long as theirs,
-within 0.5%, and one behind a held step 0.7% less.
+Two serves also ran stretches with no hold; other jobs' bursts are left out of both.
+On a host with 2 busy CPUs at the median, a free launch took as long as theirs, within
+0.5%, and one behind a held step 0.7% less. On another host, with 34, a free launch
+took 2.9% longer; why is not known.
 """
 
 import argparse
