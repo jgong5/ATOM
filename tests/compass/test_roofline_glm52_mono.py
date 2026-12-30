@@ -61,11 +61,15 @@ def walks(config: dict, skip: list, online: list, *args, envs=()) -> list:
 
 
 @functools.cache
-def _glm52(drafts=3) -> list:
+def _glm52(drafts=3, selects=6) -> list:
     """GLM-5.2's first eleven layers at TP4, three dense ones, then MoE ones the
-    fourth and eighth of which select their own top k, and its MTP drafter: as
-    served, with the indexer in the kernel, and with mono off."""
-    config = {**GLM53, "num_hidden_layers": 11}
+    fourth and eighth of which select their own top k, or `selects` and the fourth
+    past it, and its MTP drafter: as served, with the indexer in the kernel, and with
+    mono off."""
+    kinds = [
+        "full" if n in (0, 1, 2, selects, selects + 4) else "shared" for n in range(12)
+    ]
+    config = {**GLM53, "num_hidden_layers": 11, "indexer_types": kinds}
     own = ["lm_head", "*embed_tokens*", "*.mlp.gate", "model.layers.11*"]
     skip = [*own, "*self_attn.*", "model.layers.[012].*"]
     envs = {"ATOM_GLM52_FUSED_INDEXER": "1"}, {"ATOM_MONO_ENABLE": "0"}
@@ -88,7 +92,7 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
     modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
     where it has them and not `quantized`, those run `again` twice, what runs `apart`
-    before a kernel in place of a module's own launch, and the final norm unreduced."""
+    in place of a module's own launch, the final norm among them."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
     layers, moved = collections.defaultdict(list), collections.Counter()
     plain = {"name": "", "layer": -1, **NATIVE}
@@ -99,7 +103,6 @@ def one_launch_a_kernel(walked, step, kernels: int) -> None:
             moved.update(m.apart)
             moved[own] -= bool(m.apart or final)
             if final:
-                moved[dataclasses.replace(own, ranks=1, fused=False)] += 1
                 continue
             if m.again:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
@@ -159,25 +162,33 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
     assert not [m for m in _glm53("-tp", "4", *MTP3)[0] if m.mono]
 
 
-@pytest.mark.parametrize("requests,drafts", [(1, 3), (2, 3), (1, 4)])
-def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
-    for walked in _glm52(drafts)[:2]:
+@pytest.mark.parametrize("requests,drafts,selects", [(1, 3, 6), (2, 3, 3), (1, 4, 6)])
+def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts, selects):
+    for walked in _glm52(drafts, selects)[:2]:
         one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
 
 
 @pytest.mark.parametrize(
-    "requests,drafts,us", [(1, 3, 558.37), (2, 3, 733.57), (1, 4, 605.01)]
+    "requests,drafts,selects,us",
+    [(1, 3, 6, 560.09), (2, 3, 6, 735.29), (1, 4, 6, 606.72), (1, 3, 3, 560.09)],
 )
-def test_a_served_verify_reduces_once_before_its_first_kernel(requests, drafts, us):
-    """The last dense layer's output in a launch of its own, and nothing that runs on
-    what a kernel has reduced: the final norm, a selecting layer's own input norm."""
+def test_a_served_verify_reduces_once_before_its_first_kernel(
+    requests, drafts, selects, us
+):
+    """The last dense layer's output in a launch of its own, its residual added in
+    another, and nothing that runs on what a kernel has reduced: the final norm, a
+    selecting layer's own input norm, the first Mono layer's too."""
     step, rows = _step(*[(drafts + 1, 1024, True)] * requests), requests * (drafts + 1)
-    for walked, selecting in zip(_glm52(drafts)[:2], (2, 0)):
+    for walked, selecting in zip(_glm52(drafts, selects)[:2], (2, 0)):
+        assert not any(p.residual for m in walked for p in m.apart)
         backend = StepRooflineBackend(_machine(), walked)
-        alone = collections.Counter()
-        for m, count in _held(backend, step, rows):
+        alone, held = collections.Counter(), _held(backend, step, rows)
+        for m, count in held:
             if m.kind == "norm" and m.dims[0] == 6144:
                 alone[m.ranks] += count
+        assert [(m.dims, n) for m, n in held if m.kind == "hc_mix"] == [
+            ((12288, 6144), 1)
+        ]
         # The dense layers reduce in five norms, the very first runs on the embedding.
         assert alone == {4: 5 + 1, 1: 1 + 1 + selecting}
         if selecting:

@@ -251,10 +251,10 @@ context, each a cost whatever its history's length.
 mixed form, for the steps of an engine that batches prefill and decode rows in one.
 Its vectors are over `ENGINE_COLUMNS`, the products of `fit`'s `operators` option at a
 coefficient of 1, the prompt ones in the row order of its `order` option. `slots`
-gives `slot`'s `k`, else `pick_slots` does. No step is dropped as an outlier, nor so
-called warm: where nearly every step has one row, those of more are the outliers. Each
-vector states, under `fit.vif`, the variance inflation factor of each column solved
-for (`_vif`). It takes no other option and no drafted sample.
+gives `slot`'s `k` by kind, `pick_slots` those left out. No step is dropped as an
+outlier, nor so called warm: where nearly every step has one row, those of more are the
+outliers. Each vector states, under `fit.vif`, the variance inflation factor of each
+column solved for (`_vif`). It takes no other option and no drafted sample.
 
 With `moe_routing`, the model's routed experts and top-k (`--moe-routing E,K`),
 the law states `moe_routing` and, outside `shared`, a decode rung may adopt one
@@ -4057,9 +4057,13 @@ def pick_slots(samples, options) -> dict:
     beside its evidence. A load is one recorded serve, a sample's `source`. Of the powers
     of two up to the most rows a step has, the smallest whose p90 error, on each load
     priced by the vectors solved on the others, is within `SLOT_P90` of the least; 1, and
-    why, where no two loads of `SLOT_CELL_STEPS` steps price each other."""
-    picked = {}
+    why, where no two loads of `SLOT_CELL_STEPS` steps price each other. A kind's entry
+    in the `slots` option is kept as given."""
+    picked, given = {}, options.get("slots") or {}
     for kind in ("decode", "prefill"):
+        if kind in given:
+            picked[kind] = given[kind]
+            continue
         loads: dict[str, list] = {}
         for s in samples:
             if not s.cut and _slot_kind(engine_key(s.view, None)) == kind:
@@ -4125,7 +4129,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     `propose_query_cached`, only with it, `query_cached` after `tokens`
     (`PROPOSE_QUERY_CACHED_ENV`). `operators`, `order` and `slots`
     are the mixed form's alone: what `step_linear.Operators` reads, the order of a
-    prompt step's rows, and `pick_slots`' return, which it picks where not given.
+    prompt step's rows, and `pick_slots`' return, or its entry for one kind.
     """
     from scipy.spatial import QhullError
 
@@ -4133,7 +4137,7 @@ def fit(samples, options=None, seed: int = 0, draft: bool = False) -> tuple[dict
     mixed = form == MIXED_FORM
     if mixed:
         _check_mixed(samples, options, draft)
-        slots = options.get("slots") or pick_slots(samples, options)
+        slots = pick_slots(samples, options)
         options = {**options, "slots": slots}
     # the shared decode solve (`DECODE_SHARED_ENV`) has no MoE column, as the
     # shared form's: it reads no routing, and the law states none; at

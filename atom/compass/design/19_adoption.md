@@ -1231,7 +1231,11 @@ following it fills the development template's space file from the recipe D116 na
 An agent enters Compass through the `compass` skill (`.claude/skills/compass/`), which takes
 the user's ask to its route (one case, a search, a calibration, a sim-vs-real check, the
 user's own tree, a what-if), asks the backend, but not of a search, and names the route's
-guide or skill; a search goes on through the `compass-advice` skill
+guide or skill. First it aligns the code and the recipe with the user's, asking for what is
+missing, and holds the base, the user's own configuration, to its real run; a feature the
+user's deployment runs and Compass lacks is built before the simulation goes on; a
+concurrency is the whole deployment's at every xPyD; and GPUs serve a calibration, that check
+and, after a search, its pick's verification, never the search. A search goes on through the `compass-advice` skill
 (`.claude/skills/compass-advice/`), which asks first which of three searches the user wants
 (listed configurations, the best within a GPU count, the best with no limit), follows the
 guide step by step and restates none of its commands, and a what-if, a few named settings
@@ -1259,7 +1263,9 @@ added `compass-advice`, the owner's decision of 2026-12-09, recorded by
 owner's decision of 2026-12-18, recorded by [#5087](https://github.com/jgong5/ATOM/issues/5087),
 the what-if skill, named `compass-whatif` by `23` D170. The three searches, the order of the
 two backends and the recommendation are the owner's decision of 2026-12-26, recorded by
-[#6047](https://github.com/jgong5/ATOM/issues/6047).
+[#6047](https://github.com/jgong5/ATOM/issues/6047). The alignment, the support before a
+simulation goes on, the concurrency and the uses of GPUs are the owner's decision of
+2026-12-30, recorded by [#6795](https://github.com/jgong5/ATOM/issues/6795).
 
 **Rejected.** `compass advice` calibrating what a candidate lacks, one command from space
 to results: it would spend GPU hours without the user's yes and own the

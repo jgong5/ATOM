@@ -383,27 +383,6 @@ def test_a_dummy_runs_what_its_own_row_runs_with_and_without_a_token_graph(spec)
 
 
 @BOUND
-def test_a_token_graph_copies_what_an_engram_returns(spec):
-    # On every rank the graph runs on, after an idle one's own copy of the residual.
-    # No graph, no copy.
-    clone = Module("clone", KIND, (8, 8), runs=(False, True, True))
-    copy = Module("copy", KIND, (8, 8), runs=(True, True, False))
-    chunk, decode = prefill((5, 9)), view((1, 30, True))
-    dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 8))
-    one, bucket = (_module(Work({}, n * 2 * 8 * 2), spec) for n in (1, 8))
-    beside = dataclasses.replace(decode, group_prefills=True)
-    for step, eager, graph in (
-        (dummy, one, 2 * bucket),
-        (chunk, 0, bucket),
-        (beside, 0, bucket),
-    ):
-        for tokens, seconds in ((None, eager), (8, graph)):
-            on = dataclasses.replace(step, graph_tokens=tokens)
-            got = _cost([TARGET, clone, copy], on, spec)
-            assert got.get(f"roofline.{KIND}", 0) == pytest.approx(seconds)
-
-
-@BOUND
 def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
     # 5 tokens in an 8-token graph, a peer's 6 beside: the projection runs on 8 rows
     # and the MoE moves both ranks' 8. The attention, the experts, the LM head and the
@@ -438,18 +417,38 @@ def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
 
 
 @BOUND
-def test_a_decode_beside_a_prefill_gathers_its_tail_in_a_replayed_layer(spec):
-    # The decoding rank sends its graph's 8 rows, the prefilling peer a 2-row tail in
-    # a replayed layer and its own graph's 8 before one; the eager step reads 9.
-    eager = dataclasses.replace(
-        view((1, 30, True)), group_prefills=True, moe_routed_rows=9, moe_tokens=9
-    )
-    graph = dataclasses.replace(eager, graph_tokens=8)
-    for replay, rows in ((2, 8 + 2), (0, 8 + 8)):
-        moe = Module("experts", "moe", EP_OFF, "fp4", ranks=2, replay=replay)
-        was, got = (_cost([moe], v, spec)["roofline.moe"] for v in (eager, graph))
-        sent = (rows - 9) * (2 * 32 * 2 + 2 * 2 * 4) / 2 / LINK
-        assert got - was == pytest.approx(sent)
+def test_a_decode_beside_a_prefill_gathers_the_fewest_rows_its_peers_send(spec):
+    # One of three peers prefills: it sends a tail of `replay` rows, the others no more
+    # than their own. This rank's row is known to route, and one more where a prompt ends.
+    moe = Module("experts", "moe", (*EP_OFF[:6], 4, *EP_OFF[7:]), "fp4", ranks=4)
+    decode = dataclasses.replace(view((1, 30, True)), moe_routed_rows=41, moe_tokens=41)
+    beside = dataclasses.replace(decode, group_prefills=True, group_dummies=3)
+    rows = dataclasses.replace(beside, group_rows=(9, 30, 1, 1), dp_rank=2)
+    ends = dataclasses.replace(rows, group_tail=True)
+    # A layer before the replayed ones gathers every rank's graph.
+    before = dataclasses.replace(decode, group_prefills=True, moe_tokens=1)
+
+    def cost(step, replay=0, m=moe):
+        return _cost([dataclasses.replace(m, replay=replay)], step, spec)
+
+    for step, bucket, replay, sent, real in (
+        (rows, None, 2, 1 + 2 + 2 + 1, 1),
+        (ends, None, 2, 1 + 2 + 2 + 1, 2),
+        (ends, None, 1, 1 + 1 + 1 + 1, 2),
+        (beside, None, 2, 1 + 2 + 1 + 1, 1),
+        (beside, 8, 2, 8 + 2 + 2 + 2, 1),
+        (beside, 1, 2, 1 + 2 + 1 + 1, 1),
+        (before, 8, 0, 4 * 8, 1),
+        (before, None, 0, 41, 1),
+    ):
+        plain = dataclasses.replace(decode, moe_routed_rows=sent, moe_tokens=real)
+        step = dataclasses.replace(step, graph_tokens=bucket)
+        assert cost(step, replay) == pytest.approx(cost(plain))
+    # With no prefilling peer, or under expert parallelism, a replayed layer costs
+    # what any other does.
+    assert cost(decode, 2) == cost(decode)
+    ep = Module("experts", "moe", EP2, "fp4", ranks=2)
+    assert cost(ends, 2, ep) == cost(ends, 0, ep)
 
 
 def test_a_step_the_law_refuses_takes_the_drafters_terms_from_the_roofline():
@@ -885,13 +884,14 @@ def test_a_v41_group_of_layers_builds_its_index_lists_once(built, case, size):
 def test_a_dummys_tail_runs_all_of_its_layers_but_the_attention(built, case):
     """ATOM's `v41_attention` returns before the attention's first launch on a step of
     no request, its output zeroed. The mixes around it and the FFN run on the padding,
-    and the gathers of its rows, residual and position. Layer 20's first mix runs on the full rows.
+    the gathers of its rows, residual and position, and the reduction of its streams.
+    Layer 20's first mix runs on the full rows.
     """
     ffn = ("gate", "experts", "shared_experts")
     ffn += ("shared_experts.gate_up_proj", "shared_experts.w2")
     parts = ("", ".attn_hc", ".attn.zeros", *(f".ffn.{n}" for n in ffn))
     runs = {f"layers.{i}{part}" for i in range(20, 40) for part in parts}
-    runs |= {"replay.tail", "replay.residual", "replay.positions"}
+    runs |= {"replay.tail", "replay.residual", "replay.positions", "layers.39.streams"}
     assert set(built[1]["padded"][case]) == runs - {"layers.20.attn_hc"}
 
 
@@ -962,27 +962,29 @@ def test_a_v41_layer_rotates_in_its_own_launch_but_where_its_norms_do(
 def test_a_v41_layer_rotates_its_output_back_in_a_launch_but_where_fused(built, case):
     """On the rows `wo_a` runs on: all 16 heads of 512, bf16 to the fp8 it reads, or
     their rope lanes in place where it runs in bf16; none for a target's layer whose
-    attention's kernel does it."""
+    attention's kernel does it. The streams' reduction is of the same kind: 4 copies
+    and the row owed to one, on the rows the last layer hands on."""
     spec = MachineSpec.from_mapping(json.loads(MI455.read_text()))
     dims = [16 * 64] * 2 if case == "bf16-out" else [16 * 512, 16 * 256]
     layers = [[0, 0, dims]] * 20 + [[0, 1, dims]] + [[0, 128, dims]] * 19
     fused = case == "fp8-fused"
-    drafts = [[5, 0, dims]] * 3
-    assert sorted(built[1]["backs"][case]) == layers * (not fused) + drafts
+    found = layers * (not fused) + [[0, 1, [5 * 5120, 5120]]] + [[5, 0, dims]] * 3
+    assert sorted(built[1]["backs"][case]) == sorted(found)
 
     def back(rows):
         width = Q_BF16 if case == "bf16-out" else Q_FP8
         return _module(Work({}, rows * width), spec)
 
     priced = built[1]["rotary"][case]
-    for step, target, blocks in (
-        ("verify-16", 40 * back(16 * 6), 16),
-        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1),
-        ("middle", 20 * back(4096), 0),
+    for step, target, blocks, rows in (
+        ("verify-16", 40 * back(16 * 6), 16, 16 * 6),
+        ("prefill", 20 * back(4096) + 19 * back(128) + back(1), 1, 1),
+        ("middle", 20 * back(4096), 0, 0),
     ):
+        reduced = rows and _module(Work({}, rows * 2 * 6 * 5120), spec)
         got = [priced[step].get(f"{n}roofline.hc_mix", 0) for n in ("", "draft ")]
         drafts = blocks and 3 * back(blocks * 5)
-        assert got == pytest.approx([0 if fused else target, drafts])
+        assert got == pytest.approx([target * (not fused) + reduced, drafts])
 
 
 def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built):
@@ -995,11 +997,9 @@ def test_a_v41_prefill_that_finishes_a_prompt_gathers_the_rows_it_replays(built)
     moves = [(128, tail, tail), (1, 640, 640), (1, 4 * 5120, 4 * 5120)]
     moves += [(1, 0, 0)] * 4 + [(128, 0, 0), (1, 5120, 5120)]
     found = [(n, *dims) for _, n, kind, dims, *_ in built[1]["modules"] if kind == KIND]
-    # On padding alone, each attention's zeros, an Engram's copy of the residual in
-    # layers 1 and 14, and the forward's output zeroed again, its bytes counted above.
-    # On a token graph, each Engram's result copied to where the graph reads it.
+    # On padding alone, each attention's zeros and the forward's output zeroed again,
+    # its bytes counted above.
     idle = [(0, 0, 5120)] * 20 + [(128, 0, 5120)] * 19 + [(1, 0, 5120), (0, 0, 0)]
-    idle += [(0, 4 * 5120, 4 * 5120)] * 4
     assert sorted(found) == sorted([*moves, (0, 0, 5120), *idle])
     # A chunk that finishes no prompt zeroes its output alone.
     zeros = _module(Work({}, 4096 * 2 * 5120), spec)
@@ -1057,8 +1057,13 @@ for mode in "auto", "off":
                   [m.dims[-1] for m in walk(tree) if m.kind == "launch"],
                   [[m.dims, m.runs] for m in walk(tree) if m.kind == "replay_launch"
                    and m.dims[0] and m.name.startswith("layers.")]]
+from atom.config import CUDAGraphMode
+config.compilation_config.cudagraph_mode = CUDAGraphMode.TR_HYBRID
+tree.layers[20].engram, tree.layers[14].engram = tree.layers[14].engram, None
+engrams = [[m.name, m.kind, m.dims, m.runs, m.replay] for m in walk(tree)
+           if ".engram" in m.name]
 print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads,
-                  "a8w4": a8w4}))
+                  "a8w4": a8w4, "engrams": engrams}))
 """
 
 
@@ -1072,19 +1077,44 @@ def test_a_v41_layer_over_an_fp4_pool_takes_atoms_choice_of_q(dep4):
     # prefill attends a bf16 copy of the KV row, on each of its 40 layers; the last
     # rotates its one query apart. At TP 1 a rank holds all 64 heads.
     # A8W4 lists its entries in int32, the bf16 Q's attention in int64.
-    # An idle rank clones the residual with and without a token graph, for both Engrams;
-    # a token graph copies their results on every rank, and no attention's output.
+    # No layer copies the residual, an Engram's result or an attention's output.
     for mode, act, query, copy, entry in (
         ("auto", "fp8", 4 * Q_FP8, 0, 4),
         ("off", "bf16", 4 * Q_BF16, 512 * 2, 8),
     ):
         rotary, acts, lists, copies = dep4["a8w4"][mode]
-        held, residual = [True, True, False], [4 * 5120] * 2
-        engrams = [[residual, [False, True, True]], [residual, held]]
-        assert sorted(copies) == sorted(engrams * 2)
-        assert acts == [act] * 40 and lists == [entry] * 9
+        assert acts == [act] * 40 and lists == [entry] * 9 and copies == []
         assert rotary[:-1] == [[[512] * 2, [query, query + copy]]] * 39
         assert rotary[-1] == [[512] * 2, [query, copy]]
+
+
+def test_an_engram_before_the_decoder_runs_on_every_row_outside_its_graph(dep4):
+    # Layer 20's, moved from layer 14: its lookup alone, on every row.
+    found = {name: replay for name, *_, replay in dep4["engrams"]}
+    assert found == {f"layers.{n}.engram.wkv": 0 for n in (1, 20)}
+
+
+@BOUND
+def test_no_step_copies_what_an_engram_returns(dep4, spec):
+    # A rank with a request runs the lookups. An idle one runs nothing for an Engram:
+    # its price is the projection's alone, on its row or on its token graph's.
+    engrams = [
+        Module(name, kind, tuple(dims), runs=tuple(runs), replay=replay)
+        for name, kind, dims, runs, replay in dep4["engrams"]
+    ]
+    chunk, decode = prefill((5, 9)), view((1, 30, True))
+    dummy = BatchView((RequestShape(1, 1, False),), dp_dummy=True, group_rows=(1, 8))
+    beside = dataclasses.replace(decode, group_prefills=True)
+    graph = dataclasses.replace(decode, graph_rows=8)
+    for tokens, rows in (None, 1), (8, 8):
+        idle, *steps = (
+            _cost([TARGET, *engrams], dataclasses.replace(s, graph_tokens=tokens), spec)
+            for s in (dummy, chunk, beside)
+        )
+        assert idle == {"roofline.gemm": _module(gemm(rows, 8, 8), spec)}
+        assert all(set(priced) == {"roofline.gemm"} for priced in steps)
+    for step in decode, graph:
+        assert set(_cost([TARGET, *engrams], step, spec)) == {"roofline.gemm"}
 
 
 #: V4.1-Flash at TP4 under DSpark5 on MI355X with no GPU, its walks' modules over

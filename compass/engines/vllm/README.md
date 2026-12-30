@@ -83,16 +83,19 @@ The worker captures no graph. Without `--enforce-eager` it prices each step at t
 size of the graph vLLM would replay: `project.batch_view` pads it as
 `CudaGraphManager.dispatch` does, over vLLM's resolved capture sizes, and a step no
 graph holds runs at its own. vLLM runs the LM head outside the graph, so it is priced
-on one row a request. `cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`,
-`FULL_DECODE_ONLY`, `PIECEWISE` or `NONE`.
+on one row a request. Over several TP ranks its all-gather ends in a copy, which costs a
+launch floor in every mode, eager too, and is a view where one row is sampled.
+`cudagraph_mode` is vLLM's default `FULL_AND_PIECEWISE`, `FULL_DECODE_ONLY`,
+`PIECEWISE` or `NONE`.
 LongRoPE's rotary embedding costs a launch floor a kernel where vLLM runs
-eagerly or its compile backend is `eager`, else one, as read off the code Inductor
-generates for MiniCPM3-4B in the default and the stock (`mode` 1) compile mode.
+eagerly or its compile backend is `eager`. Compiled in any mode it costs one where a rank
+has as many heads of K as of Q, else two, as read off the code Inductor generates for
+MiniCPM3-4B and for MiniCPM4.1-8B.
 In the default mode one kernel turns Q and another K, each with its norm inside, so the
 rope and these norms cost two launch floors together. They cost one where a rank has as
 many heads of K as of Q. A norm that follows the rope (Llama 4) or takes several groups
 (K2 Horizon) costs its own floor beside those. Muse Glimmer's rope and norms cost three.
-In the other modes each norm and each rope costs its own.
+In the other modes each norm and each plain rope costs its own.
 Each attention also costs the write of its KV cache. MiniCPM3's costs two launches more,
 the pad of V and the cut of its output, each its bytes and at least a launch floor. Where
 Inductor gets the attention and the cache write in one graph, the pad is written twice:
@@ -101,7 +104,7 @@ Inductor gets the attention and the cache write in one graph, the pad is written
 `cudagraph_mode` into `FULL`, which the worker refuses, so set another with them. Where
 eager they cost 7 floors at least, with the bytes of the pad's fill and of the 4 copies of
 Q and K.
-Muse Glimmer's costs its output gate's product, and where eager its sigmoid.
+Muse Glimmer's and AFMoE's cost their output gate's product, and where eager its sigmoid.
 In `mode` 1 or 2 Inductor leaves vLLM's norm and rotary ops as calls, so it fuses nothing
 into them. There and where eager these cost at least a launch floor each:
 

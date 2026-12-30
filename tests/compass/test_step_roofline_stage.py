@@ -152,8 +152,8 @@ def by_hand(stage):
         gemm(rows, h, heads * d),  # o_proj
         gemm(rows, 2 * inter, h),  # gate_up_proj
         gemm(rows, h, inter),  # down_proj
-        elementwise(rows * h),  # input_layernorm
-        elementwise(rows * h),  # post_attention_layernorm
+        elementwise(2 * rows * h),  # input_layernorm, which adds the residual
+        elementwise(2 * rows * h),  # post_attention_layernorm, which does too
         elementwise(rows * d),  # q_norm, at its head's width
         elementwise(rows * d),  # k_norm
         elementwise(rows * d),  # rotary_emb, over its rotary_dim
@@ -163,12 +163,16 @@ def by_hand(stage):
     ]
     ends = [
         [elementwise(rows * h)],  # embed_tokens
-        [elementwise(rows * h), gemm(rows, hf["vocab_size"], h)],  # norm, lm_head
+        [elementwise(2 * rows * h), gemm(rows, hf["vocab_size"], h)],  # norm, lm_head
     ][stage]
     layers = hf["num_hidden_layers"] // 2
-    return layers * sum(price(w, machine) for w in layer) + sum(
+    total = layers * sum(price(w, machine) for w in layer) + sum(
         price(w, machine) for w in ends
     )
+    if stage == 0:  # the first input norm has no residual to add
+        added, alone = (elementwise(n * rows * h) for n in (2, 1))
+        total -= price(added, machine) - price(alone, machine)
+    return total
 
 
 @pytest.mark.parametrize("tp", [1, 2])

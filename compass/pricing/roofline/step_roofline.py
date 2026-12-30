@@ -71,7 +71,8 @@ a lower bound. Under data-parallel attention a rank replays so too
 gather carries. A rank that finishes none, a dummy or not, runs them on a tail
 of padding, as many rows, which routes to no expert, beside a peer that finishes
 one (`BatchView.group_tail`) or decodes (`group_decodes`). A step with decode rows
-or a split replays nothing. `Module.runs` says what runs on padding: that tail, or a
+or a split replays nothing, but a decoding rank's MoE there gathers its peers' tails
+(`_beside_tails`). `Module.runs` says what runs on padding: that tail, or a
 dummy's own row, which a token graph replays where the view states its `graph_tokens`.
 
 Drafter. A module with a `draft` width is a block drafter's: after the
@@ -263,6 +264,22 @@ def _drafter_group(view: BatchView, block, dp: int, width: int) -> BatchView:
     return BatchView(block, moe_routed_rows=gathered, moe_tokens=real)
 
 
+def _beside_tails(view: BatchView, tokens: int, tail: int, dp: int) -> BatchView:
+    """A decoding rank's batch in a replayed MoE beside a peer that prefills: its own
+    `tokens` rows and the fewest its peers can send. The one that prefills sends `tail`
+    rows at least; each other, which may decode, its own rows or `tail`, the fewer, and
+    one row where the view states none. Of all those rows only one is known to be real,
+    where some rank finishes a prompt."""
+    each = tokens if tokens == view.graph_tokens else 1
+    rows = view.group_rows or [each] * dp
+    peers = [min(n, tail) for k, n in enumerate(rows) if k != (view.dp_rank or 0)]
+    sent = tokens + tail + sum(sorted(peers)[:-1])
+    real = sum_tokens(view.requests) + view.group_tail
+    return dataclasses.replace(
+        view, moe_routed_rows=sent, moe_tokens=real, group_dummies=0
+    )
+
+
 def _moe(m: Module, view: BatchView, tokens: int, inside=False) -> tuple[Work, ...]:
     """The exchange before the routed experts, the experts, and the exchange
     after, routing uniform and independent.
@@ -316,10 +333,10 @@ def _moe(m: Module, view: BatchView, tokens: int, inside=False) -> tuple[Work, .
             out = allreduce(m.pcp, tokens * hidden * act) + out
         return Work(), work, out
     if local == experts:
-        # A peer sends its graph's rows, pads too, but in a `replay` layer only its tail
-        # unless it decodes: no view tells, so it counts at the tail, a lower bound.
-        if tokens == view.graph_tokens:
-            rows = tokens + (dp - 1) * (m.replay or tokens)
+        # Every rank sends its graph's rows, pads too; `_beside_tails` counted a
+        # `replay` layer's.
+        if tokens == view.graph_tokens and not m.replay:
+            rows = dp * tokens
         gather = allgather(dp, rows * (hidden * ELEMENT_BYTES[m.wire[0]] + ids))
         return gather, work, reduce_scatter(dp, rows * hidden * act)
     padding = m.replay and view.dp_dummy and view.prefill
@@ -333,8 +350,9 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
     """The bytes `m`, a Mono kernel of several modules, moves on `tokens` rows: what each
     module holds, and the hidden state read once and written once. A row of it is a
     hyper-connection's streams, or the widest a linear of the kernel reads, each kernel
-    projecting the state itself. V4.1's last MoE output, which its next kernel adds, and
-    the blocks Kimi-K3's residual attention reads are left out, a lower bound."""
+    projecting the state itself. The blocks a residual attention mixes are rows too, read
+    once where a kernel runs two. V4.1's last MoE output, which its next kernel adds, is
+    left out, a lower bound."""
     moved, kinds = 0, {p.kind for p in m.parts}
     for p in m.parts:
         if p.kind == "moe":
@@ -357,6 +375,7 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
         ends = 4
     elif not streams and m.kind != "mono_layer":
         ends = 3
+    ends += max((p.mixed[0] for p in m.parts if p.mixed), default=0)
     return moved + tokens * ends * width * ELEMENT_BYTES[ACT]
 
 
@@ -521,7 +540,8 @@ class StepRooflineBackend(CostBackend):
             for placed, m in held:
                 at = _kernel(placed, step, peer)
                 if at == m.kind:
-                    alone[dataclasses.replace(m, ranks=1, fused=False)] += 1
+                    lone = dataclasses.replace(m, ranks=1, fused=False)
+                    alone.update(placed.apart or (lone,))
                     continue
                 if at and placed.apart:
                     own = (a for a in placed.apart if not a.mono or _kernel(a, step))
@@ -715,6 +735,10 @@ class StepRooflineBackend(CostBackend):
             graph = len(rows) if fits else None
             return BatchView(block, graph_rows=graph), width * len(rows)
         if view.decode or view.micro_batch_tokens is not None:
+            # Under expert parallelism a rank sends its own real rows alone.
+            gathers = m.kind == "moe" and m.dims[0] == m.dims[1]
+            if gathers and m.replay and view.group_prefills:
+                view = _beside_tails(view, tokens, m.replay, m.dims[6])
             return (view, tokens) if m.runs[0] else None
         rows = () if view.dp_dummy else _finishing(view)
         if not m.replay:

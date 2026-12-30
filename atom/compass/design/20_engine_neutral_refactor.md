@@ -989,15 +989,18 @@ no column of either engine's step law names a kernel, its split or where it plac
 [holds here](https://github.com/jgong5/ATOM/issues/4814#issuecomment-8152289130). Each column
 is a statistic of the batch, or the matrix products timed alone.
 
+*Revised (2026-12-30, #6833, [Ruling](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8222336808)):*
+SGLang's prompt steps take plain sums and no `k`.
+
 Each row below is one vector, for every row count and graph size. N_Q is a row's query
 tokens, N_KV its context with them, cached is N_KV − N_Q, and n is the step's rows.
 
 | Vector | Columns | Order of the rows |
 |---|---|---|
 | SGLang, decode | `step`, `rows` n, `context` Σ N_KV, `graph_padding` n·max N_KV − Σ N_KV, `slot(k)` of N_KV, `products` at n rows | Scheduled, padding last |
-| SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, `slot(k)` of N_Q², of N_Q·cached and of cached (`history`), `products` at Σ N_Q rows | Scheduled |
+| SGLang, a prompt in the step | `step`, `tokens` Σ N_Q, `rows` n, Σ N_Q², Σ N_Q·cached and Σ cached (`history`), `products` at Σ N_Q rows | None: a sum has no order |
 | vLLM, decode | As SGLang's | Scheduled |
-| vLLM, prompts only | As SGLang's with a prompt | By N_Q, ties as scheduled |
+| vLLM, prompts only | As SGLang's with a prompt, `slot(k)` in place of its last three sums | By N_Q, ties as scheduled |
 | vLLM, a prompt and a one-token row | The same, and `ones_context`, Σ cached of the one-token rows, which weigh 0 in the slots | By N_Q, ties as scheduled |
 
 **`slot(k)`.** For n rows of weights w and g = gcd(n, k), it is g times the largest sum of w
@@ -1024,9 +1027,16 @@ and shuffled rows keep most of the gain, since where n divides `k` the slot is n
 - vLLM's two prompt vectors share one `k`, since neither has 100 steps in each load. Alone they
   disagree: prompt-only steps read 7.8% at 1 and 13.4% at 16, mixed ones 94.5% and 51.5%.
 - With under two loads of 100 steps, `k` is 1, a plain sum that claims no order, and the law
-  says so. That is both engines' case today, prompts and decodes: SGLang's `fit` has one load, not
-  the three spike serves of #6143 behind the figures above. #6203's two loads decide
-  SGLang's, #6588's vLLM's.
+  says so. That is vLLM's case today, prompts and decodes, until #6588's loads decide both.
+  #6203's two loads decide SGLang's decodes: 16, at a held-out p90 of 3.3%.
+
+**SGLang's prompts take no `k`.** They take plain sums, and the law says why. A step of one
+prompt weighs the same at any `k`, while one of uneven rows weighs more at 2 than at 1. One
+coefficient serves both, so `k` 2, which the rule picks on #6203's two loads, prices a lone
+prompt of 6,000 tokens or more 3 to 13% low. ATOM's prefill law takes plain sums too. Held out
+by span, steps of 8,192 new tokens or more go from +18.0% to +2.9% at p90. The cost is the
+steps of 512 or fewer, from +40.0% to +52.3%. A form states a kind's `k` in its `slots`, and
+the rule picks the kinds it leaves out.
 
 **No step is dropped.** Each engine's `fit` keeps the outliers, as the code does today, with one
 load or more. Dropping them gains under a point held out on SGLang: 3.9% against 4.2% on those
@@ -1045,10 +1055,10 @@ its steps at 131,072 tokens of context, where it leaves its paged attention kern
 marks a step past the recorded contexts, 84,021 at most today, as `EXTRAPOLATED`.
 
 **Recordings.** Rows, longest context, mean context and a long row's place vary apart, and
-prompts of unequal length share a step; else the columns take each other's cost. Each engine
-has one such load to fit on, so `k` is 1 until #6203 records SGLang's second and #6588 vLLM's.
-vLLM's is #6315's. `fit` refuses #5988's and #6092's first together: they come from two cards
-and two KV cache settings.
+prompts of unequal length share a step; else the columns take each other's cost. SGLang has
+two such loads, #6203's. vLLM has one, #6315's, so its `k` is 1 until #6588 records a second.
+`fit` refuses #5988's and #6092's first together: they come from two cards and two KV cache
+settings.
 
 **What stays wrong.** Errors of these laws, fitted once, on loads they were not fitted on unless
 said. vLLM's are #6092's second load and an earlier recording of #5988's.
@@ -1414,7 +1424,7 @@ which hold each reading, its run and its range:
 | Part | Depends on | Read as |
 |---|---|---|
 | Matrix products, 206 of 220 ms at 1,000 prompt tokens | The row count alone, by jumps, since hipBLASLt picks a kernel by it: 7,000 rows take longer than 14,000. A decode graph runs its padded rows (`BaseCudaGraphRunner._pad_to_bucket`) | Timed alone at every row count, and given |
-| Prompt attention | Each request's new and cached tokens | Fitted: `slot(k)` of N_Q², N_Q·cached and cached |
+| Prompt attention | Each request's new and cached tokens | Fitted: the sums of N_Q², N_Q·cached and cached |
 | Decode attention | Each row's context and place, and the graph's size. The summed context alone hardly matters | Fitted: `context`, `graph_padding` and `slot(k)` of N_KV |
 | The rest: norms, rotary, sampling | The step's rows | Fitted: `step`, `rows`, `tokens` |
 
@@ -1439,9 +1449,9 @@ registry and without a profiler. They write each batch as `project.batch_view` r
   most of an idle server's 2.7 ms.
 
 Two serves of this load, at two seeds, fit both laws, and each is a load of the rule for
-`k`. Held-out errors say nothing of a batch they lack: #6128 found vLLM's law up to 377% off
-on long rows among short. So each holds, with row count, longest and mean context, and place
-drawn independently from seeds posted before it:
+the decodes' `k`. Held-out errors say nothing of a batch they lack: #6128 found vLLM's law up
+to 377% off on long rows among short. So each holds, with row count, longest and mean context,
+and place drawn independently from seeds posted before it:
 
 - decodes of 1 to 34 rows at least, on both sides of a graph size;
 - eager decodes, of over 512 short requests at once: past the largest graph by SGLang's
@@ -2156,7 +2166,7 @@ take an MI308X node.
 | D131 | `BatchView` fields renamed to engine-neutral names by a checked-in script. | 2026-12-14 (#4815) |
 | D132 | The device schema names its vendor, pins software as a map, declares PP carriers by name and holds the arch tables, each reader changed with it; the roofline keeps its derates, bandwidth curve and kernel floor; H100 from its datasheet; a non-AMD device under ATOM states `build_arch`; `measure device` and `measure memory` are optional stage-1 probes. | 2026-12-14 (#4815) |
 | D133 | `EngineAdapter`, a frozen dataclass of the parts #4810 lists but the runner, with the contract each part keeps; the runner stays each engine's own entry point under the same contract (Ruling on #5114). Revised: a socket several LPs share, a ROUTER, a PULL or an XPUB with its XSUBs, is L0's job, not a seam error. Revised: the walk may list a model's own attention or decoder layer, by its full class name, where its `forward` changes what its layers launch and the layers do not show it, and matches no other model class. Revised: that limit is the vLLM and SGLang walk's; ATOM's own walk may match any class of ATOM's models, by its full class name with a comment that says why, and `mono_plan.py` may look up a whole model by its bare class name. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)) and 2026-12-29 ([#6382](https://github.com/jgong5/ATOM/issues/6382), [Ruling](https://github.com/jgong5/ATOM/issues/6382#issuecomment-8173240800); [#6619](https://github.com/jgong5/ATOM/issues/6619), [Ruling](https://github.com/jgong5/ATOM/issues/6619#issuecomment-8176453598)) |
-| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. Revised: vLLM's steps are priced by a step law and a host law measured on serves of vLLM, a mixed step by one vector, and by the step roofline until they land. Revised: SGLang's steps are priced by two laws of the same form, measured on serves of SGLang, and by the step roofline until they land. Revised: both engines' step laws take their columns from the batch and from the matrix products timed alone, `slot(k)` among them, and no kernel's placement. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling); revised 2026-12-25 ([#5465](https://github.com/jgong5/ATOM/issues/5465), [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)); revised 2026-12-27 ([#6130](https://github.com/jgong5/ATOM/issues/6130), [Ruling](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8107301170)); revised 2026-12-29 ([#6482](https://github.com/jgong5/ATOM/issues/6482), [Ruling](https://github.com/jgong5/ATOM/issues/6481#issuecomment-8172835989)) |
+| D134 | The MVP on vLLM v0.35.0 and SGLang v1.0.0 images pinned by digest, loaded through each engine's plugin entry points, DP2 declared over L0's constructs. Revised: DP2's shared sockets are L0's, not an adapter's escalation (D133). Revised: P/D joins M4, as D182 decides. Revised: vLLM's steps are priced by a step law and a host law measured on serves of vLLM, a mixed step by one vector, and by the step roofline until they land. Revised: SGLang's steps are priced by two laws of the same form, measured on serves of SGLang, and by the step roofline until they land. Revised: both engines' step laws take their columns from the batch and from the matrix products timed alone, `slot(k)` among them, and no kernel's placement. Revised: SGLang's prompt steps take plain sums, with no `k`. | 2026-12-14 (#4815); revised 2026-12-21 ([#5220](https://github.com/jgong5/ATOM/issues/5220), [Ruling](https://github.com/jgong5/ATOM/pull/5209#issuecomment-7896842342)); revised 2026-12-23 ([#5533](https://github.com/jgong5/ATOM/issues/5533), owner's ruling); revised 2026-12-25 ([#5465](https://github.com/jgong5/ATOM/issues/5465), [Ruling](https://github.com/jgong5/ATOM/issues/5465#issuecomment-8068236111)); revised 2026-12-27 ([#6130](https://github.com/jgong5/ATOM/issues/6130), [Ruling](https://github.com/jgong5/ATOM/issues/6046#issuecomment-8107301170)); revised 2026-12-29 ([#6482](https://github.com/jgong5/ATOM/issues/6482), [Ruling](https://github.com/jgong5/ATOM/issues/6481#issuecomment-8172835989)); revised 2026-12-30 ([#6833](https://github.com/jgong5/ATOM/issues/6833), [Ruling](https://github.com/jgong5/ATOM/issues/6203#issuecomment-8222336808)) |
 | D135 | Four acceptance scripts under `scripts/compass/acceptance/`; a run's digest is its step table's, which L0's recording authority writes. | 2026-12-14 (#4815) |
 | D136 | The five cycles and every upward edge out of L2 removed by moving each shared helper to the lowest layer holding its inputs: the record format to `cost/records.py`, ATOM reads passed down as arguments; drive/validate broken by ATOM's meta build moving to `run/modules.py`, validate/report by `validate/curves.py` moving to `report`, both kept by a contract; the cycle inside the ATOM adapter left to #4834. Revised: `parity.busy` stays in ATOM's adapter, reached through the feature provider (D130), and where the upward-edge table and D138's split rule disagree, the split rule decides. Revised: `bench.measure`'s `read_inputs` and `grid_plan` go to `pricing/step/fit/steps.py`, not `cost/records.py`: they read L2's step plan, so L2 is the lowest layer holding their inputs. | 2026-12-14 (#4815); revised 2026-12-20 ([#4855](https://github.com/jgong5/ATOM/issues/4855), [Ruling](https://github.com/jgong5/ATOM/pull/5139#issuecomment-7879553887)); revised 2026-12-20 ([#4857](https://github.com/jgong5/ATOM/issues/4857), [Ruling](https://github.com/jgong5/ATOM/pull/5169#issuecomment-7886098494)) |
 | D137 | The RFC is `compass/RFC.md`, written after the MVP's results, its stage 1 shipping the two probes. | 2026-12-14 (#4815) |

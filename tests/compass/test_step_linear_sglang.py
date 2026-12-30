@@ -11,6 +11,7 @@ import pytest
 
 from compass.cost.resolver import CostRefused
 from compass.cost.shape import BatchView, RequestShape
+from compass.engines.sglang.fit import FORM as STATED
 from compass.pricing import StepLinearBackend, StepLinearLaw
 from compass.pricing.step import serve_fit
 from compass.pricing.step.step_labels import Sample
@@ -101,6 +102,14 @@ def test_one_vector_serves_every_prompt_and_one_every_graph_size_and_none(law):
     assert price == pytest.approx(_seconds(_decode(ROWS + [1] * 3)), rel=1e-6)
     assert source == SOURCE and price != _price(law, _decode(ROWS))[0]
     assert price == _price(law, _decode(ROWS + [1] * 3, 8))[0]
+
+
+def test_sglangs_prompts_take_plain_sums_where_the_rule_would_pick_4(law):
+    stated = fit(_run(1) + _run(2), STATED | {"operators": OPERATORS})[0]
+    assert stated["slots"]["prefill"]["k"] == stated["prefill"]["slot"] == 1
+    assert stated["slots"]["prefill"]["why"] == STATED["slots"]["prefill"]["why"]
+    assert stated["slots"]["decode"] == law["slots"]["decode"]
+    assert stated["decode"] == law["decode"]
 
 
 def test_the_check_of_a_serves_elapsed_times_prices_its_longest_contexts(law):

@@ -155,6 +155,7 @@ QK_NORMS = {
 GATES = {
     "sglang.srt.models.minicpm.MiniCPMAttention": "o_gate",
     "sglang.srt.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
+    "vllm.model_executor.models.afmoe.AfmoeAttention": "gate_proj",
     "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention": "output_gate_proj",
 }
 
@@ -260,6 +261,30 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
     return [scale] * scales + [add] * adds
 
 
+def handed(module, name, parent) -> int:
+    """The `residual` of `module`, a norm of `parent`'s: 2 where it is handed one to add, by a
+    call in `parent`'s or a base's `forward` of it and two values or more, or by a stage of
+    SGLang's. A stack's first layer or an MTP block has none for its first norm."""
+    final = [*getattr(parent, "layers", ())][-1:]
+    for stage in [s for m in (parent, *final) for s in vars(m).values()]:
+        made = getattr(stage, "declaration", None)
+        if made and stage.norm is module:
+            before = made.read.is_plain_norm and made.previous
+            return 2 * bool(before and before.update.is_plain_add)
+        if made and made.terminal and not made.update.is_plain_add:
+            return 0  # the stack's end adds it ahead of the final norm
+    norm = "self." + name.rpartition(".")[2]
+    forwards = (c.forward for c in type(parent).__mro__ if hasattr(c, "forward"))
+    source = next((s for s in map(inspect.getsource, forwards) if norm in s), "")
+    norms = "|".join(n for n, c in parent.named_children() if type(c) is type(module))
+    first = ".0." in name or "mtp_block." in name
+    if first and re.findall(rf"self\.(?:{norms})\b", source)[:1] == [norm]:
+        return 0
+    nodes = ast.walk(ast.parse(textwrap.dedent(source)))
+    held = [[*map(ast.unparse, (n.func, *n.args))] for n in nodes if hasattr(n, "func")]
+    return 2 * any(norm in h and len(h) - (h[0] != norm) > 2 for h in held)
+
+
 def _is(module, *names: str) -> bool:
     """Whether `module`'s class is, or derives from, a class of `names`."""
     return any(
@@ -308,7 +333,7 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
             return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
-            return Module(name, "norm", (width,))
+            return Module(name, "norm", (width,), residual=handed(module, name, parent))
         heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)

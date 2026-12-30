@@ -8,8 +8,8 @@
 
 It is `compass.engines.vllm.fit` for the records of `compass.engines.sglang.record`
 and the FILE of `compass.engines.sglang.operators`, and writes and prints the same.
-SGLang's differ in this: the step law's key is its `sglang_key`; a prompt step's rows are
-taken as scheduled, and one vector prices every step with a prompt; the decode vector
+SGLang's differ in this: the step law's key is its `sglang_key`; a prompt step's columns
+are plain sums, `k` = 1, and one vector prices every step with a prompt; the decode vector
 prices a graph's step at the graph's rows, and is fitted on every graph's step too, held
 or not; the host law's kinds are `laws.KINDS`, of which `idle`, a pass that
 launches nothing, has `E` alone; and `host.json` gets the API server's
@@ -21,7 +21,16 @@ from compass.pricing.step import serve_fit, step_linear_fit
 from compass.pricing.step.serve_laws import charge
 from compass.pricing.step.step_linear import SCHEDULED
 
-FORM = {"form": step_linear_fit.MIXED_FORM, "order": SCHEDULED}
+PLAIN = {
+    "k": 1,
+    "why": "stated, not picked: one row weighs the same at any k and uneven rows more "
+    "above 1, so one coefficient for both would price a lone prompt low",
+}
+FORM = {
+    "form": step_linear_fit.MIXED_FORM,
+    "order": SCHEDULED,
+    "slots": {"prefill": PLAIN},
+}
 
 
 def _kind(view) -> str:

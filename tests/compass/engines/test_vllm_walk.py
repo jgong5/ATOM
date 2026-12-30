@@ -8,6 +8,7 @@ which the engine's own dispatch picks where vLLM is installed; and the adapter,
 which imports no vLLM module.
 """
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -53,6 +54,9 @@ LMHead = _cls(L + "vocab_parallel_embedding.ParallelLMHead", Embedding)
 RMSNorm = _cls(L + "layernorm.RMSNorm")
 GemmaRMSNorm = _cls(L + "layernorm.GemmaRMSNorm")
 Rotary = _cls(L + "rotary_embedding.base.RotaryEmbedding")
+LongRoPE = _cls(
+    L + "rotary_embedding.phi3_long_rope_scaled_rope.Phi3LongRoPEScaledRotaryEmbedding"
+)
 Attention = _cls(L + "attention.attention.Attention")
 SiluAndMul = _cls(L + "activation.SiluAndMul")
 Logits = _cls(L + "logits_processor.LogitsProcessor")
@@ -167,10 +171,6 @@ def test_an_embedding_that_is_the_head_is_priced_as_both(named):
 
 @pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
 def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
-    LongRoPE = _cls(
-        L + "rotary_embedding.phi3_long_rope_scaled_rope"
-        ".Phi3LongRoPEScaledRotaryEmbedding"
-    )
     tree = _qwen3_8b()
     for layer in tree.model.layers:
         rope = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=offsets)
@@ -377,6 +377,42 @@ def test_the_default_mode_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
     assert round(price / MACHINE.value("device.kernel_floor_s")) == len(want)
 
 
+@pytest.mark.parametrize("kv_heads", [KV_HEADS, HEADS])
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_a_longrope_is_a_kernel_for_q_and_one_for_k_unless_of_one_size(graph, kv_heads):
+    layer = _layer()
+    attn = layer.self_attn
+    attn.num_kv_heads = attn.attn.num_kv_heads = kv_heads
+    step = BatchView((RequestShape(1, 512, decode=True),))
+
+    def priced():
+        modules = walk.walk(layer, *GRAPHS[graph])
+        d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
+        ropes = [m for m in modules if m.kind == "rotary"]
+        moved = sum(_work(m, step, 1, 1).bytes for m in ropes)
+        return _terms(build_backend({"step_roofline": True}, d), step), moved
+
+    plain, moved = priced()
+    attn.rotary_emb = _with(LongRoPE, rotary_dim=HEAD_DIM, use_long_rope=False)
+    long, still = priced()
+    # The default mode takes two for a plain rope too, which modes 1 and 2 call.
+    more = 14 if graph == "eager" else graph in CALLS and kv_heads != HEADS
+    floors = more * MACHINE.value("device.kernel_floor_s")
+    rope = plain.pop("roofline.rotary") + floors
+    assert long.pop("roofline.rotary") == pytest.approx(rope)
+    assert (long, still) == (plain, moved)
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_a_norm_over_the_tp_groups_q_or_k_keeps_its_all_gather(graph):
+    layer, wide = _layer(), [2 * n * HEAD_DIM for n in (HEADS, KV_HEADS)]
+    attn = layer.self_attn
+    attn.__dict__.update(tp_size=2, head_dim=HEAD_DIM)
+    attn.q_norm, attn.k_norm = (_with(RMSNorm, n) for n in wide)
+    modules = walk.walk(layer, *GRAPHS[graph])
+    assert [m.dims[0] for m in modules if m.kind == "norm" and m.gathers] == wide
+
+
 def _launched(attention, graph, rows, each, **attrs):
     """What `attention` launches beside Qwen3's, whose other prices it keeps, and the
     price of `each`: the values a token a launch moves, and the kernels it is made of.
@@ -400,6 +436,16 @@ def _launched(attention, graph, rows, each, **attrs):
         alone = [Module("x", "hc_mix", (n, 0), kernels=kernels)]
         want += _terms(StepRooflineBackend(MACHINE, alone), step)["roofline.hc_mix"]
     return launched, pytest.approx(want)
+
+
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_afmoes_output_gate_is_a_product_and_eagerly_a_sigmoid_too(graph, rows):
+    wide = HEADS * HEAD_DIM
+    each = [(3 * wide, 1)] + [(2 * wide, 1)] * (graph == "eager")
+    gate = {"gate_proj": object()}
+    launched, want = _launched("afmoe.AfmoeAttention", graph, rows, each, **gate)
+    assert launched == want
 
 
 @pytest.mark.parametrize("rows", [1, 8192])
@@ -487,6 +533,51 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
         want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
         assert terms(layer, graph)["roofline.launch"] == pytest.approx(want)
     assert terms(layer, "cut") == terms(layer, "whole") == bare
+
+
+def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
+    if residual is None:
+        residual, h = h, self.pre_attention_norm(h)
+    else:
+        h, residual = self.pre_attention_norm(h, residual)
+    h = self.self_attn(h)
+    if self.training:  # openPangu's, under its `sandwich_norm`
+        h = self.post_attention_layernorm(h)
+    h, residual = self.post_attention_layernorm(h, residual)
+    return self.mlp(h), residual
+
+
+def _ends(self, h, residual):
+    for layer in self.h:
+        h, residual = layer(h, residual)
+    h, _ = self.norm(h, residual)
+    return h
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(graph):
+    tree = _qwen3_8b()
+    tree.model.h = tree.model._modules.pop("layers")  # EXAONE's name for them
+    for layer in tree.model.h:
+        layer.pre_attention_norm = layer._modules.pop("input_layernorm")
+    bare = walk.walk(tree, *GRAPHS[graph])
+    assert not [m for m in bare if m.residual]
+    for layer in tree.model.h:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _handed})
+    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _ends})
+    walked = walk.walk(tree, *GRAPHS[graph])
+    assert {m.name: m.residual for m in walked if m.residual} == {
+        "model.h.0.post_attention_layernorm": 2,
+        "model.h.1.pre_attention_norm": 2,
+        "model.h.1.post_attention_layernorm": 2,
+        # Nothing reads its sum, which Inductor drops from a kernel of its own.
+        "model.norm": 1 if graph in ("cut", "whole") else 2,
+    }
+    assert [dataclasses.replace(m, residual=0) for m in walked] == bare
+    # Mistral's own `forward` hands the call to the base's.
+    own = {"forward": lambda self, h, residual: super().forward(h, residual)}
+    tree.model.__class__ = type("Mistral", (type(tree.model),), own)
+    assert walk.walk(tree, *GRAPHS[graph]) == walked
 
 
 def _launches(tree, change, graph, rows):
@@ -739,6 +830,33 @@ def test_a_step_of_middle_chunks_runs_the_lm_head_on_one_row_a_chunk():
         assert chunks == step(512, **rows)[0]
         assert chunks["roofline.lm_head"] > 0
         assert not any(sampled)
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_the_lm_heads_all_gather_ends_in_a_copy_of_two_sampled_rows_or_more(
+    graph, ranks
+):
+    tree = _qwen3_8b()
+    tree.lm_head.tp_size = ranks
+    modules = walk.walk(tree, *GRAPHS[graph])
+    d = Deployment(machine=MACHINE, modules=modules, fuses=graph != "eager")
+    roofline = build_backend({"step_roofline": True}, d)
+    decode, prefill = RequestShape(1, 512, True), RequestShape(512, 512, False)
+    padded = {"graph_rows": 8, "lm_head_unpadded": True}
+    for rows, view, copies in [
+        ([decode], padded, 0),
+        ([prefill], {}, 0),
+        ([decode] * 2, {"produces_output": False}, 0),
+        ([decode] * 2, {}, 1),
+        ([prefill, decode], {}, 1),
+        ([prefill] * 2, {}, 1),
+    ]:
+        copied = _terms(roofline, BatchView(tuple(rows), **view)).get(
+            "roofline.copy", 0
+        )
+        floor = copies * (ranks > 1) * MACHINE.value("device.kernel_floor_s")
+        assert copied == pytest.approx(floor)
 
 
 def test_the_step_roofline_prices_the_projected_steps_and_refuses_unmatched():

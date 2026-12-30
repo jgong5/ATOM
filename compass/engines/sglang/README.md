@@ -151,17 +151,23 @@ nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
 A tied model's LM head is its embedding, priced as the head it is and once more as the lookup.
+Under `--enable-fp32-lm-head` a head that is not quantized writes fp32 logits, which its all-gather
+carries past one TP rank. Its product stays at the bf16 rate.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
+DeepSeek's, of a checkpoint with a `rope_scaling`, costs 15 and two, with the option below or without, but
+one on a decode whose KV write rotates too: aiter's on a gfx95, and any on a gfx1250.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
 plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the above, keeps its embedding and
-what its norms write in fp32 and, if tied, casts its head's weight in a launch. Gemma's own norm stays one kernel,
-as do those aiter runs for DeepSeek: its latents', and one that also quantizes, for blocks under `weight_scale`.
+what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
+as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A compiled decode runs a norm or an activation in one launch,
 and a rotary embedding in two, one where K is as wide as Q, or a Qwen3's in four. The walk reads the option
 from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
+DeepSeek's two latent norms are one launch, with the bytes of both, but two on a gfx1250 and on a prefill that
+multiplies up-projected keys: any on aiter, and on Triton one with nothing cached or in dense fp8.
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0, but for one Inductor
 fuses into the addition it feeds.
@@ -301,9 +307,10 @@ out of the host law. It fits every free step of a recording without those readin
 `step_linear` gives a step's device seconds `D`: its products as `operators` states them,
 and a fitted price of its rows. It has a vector for a decode and one for a step with a
 prompt, over [vLLM's columns](../vllm/README.md#step-law-and-host-law) of the same names,
-a prompt step's rows as scheduled. A decode that replays a graph is priced at the graph's
+a prompt step's as plain sums, `k` = 1. A decode that replays a graph is priced at the graph's
 rows, its padding ones last at one token of context, a larger one at its own. `fit` picks
-`slot`'s `k` from two recordings or more, and takes 1 with one, as `slots` in the law says.
+the decode vector's `k` from two recordings or more, and takes 1 with one. `slots` in the law
+says why for both vectors.
 A law fitted before these columns is refused: fit it again. A step priced outside the recorded range logs
 `compass step extrapolated:` and the price's source.
 
@@ -395,6 +402,9 @@ before it sends the output; and the scheduler's advance its rank's scheduler LP.
 A kind the term lacks is charged 0 s, and one warning before the server starts names
 it. A one-row decode outside `tokens` is charged 0 s; the first one warns. SGLang's own
 encodes as its app starts are not charged. Without a term nothing is hooked.
+
+Known gap: the first prompt of 32,768 characters or more costs a server about 210 ms once,
+while SGLang builds its plan for splitting prompts. No term holds it.
 
 No recorder fits `decode_batch`: time it on the host the entry's `key` names, with
 the model's tokenizer, and state it by hand. Time `batch_decode` of 2, 8 and 64 rows of

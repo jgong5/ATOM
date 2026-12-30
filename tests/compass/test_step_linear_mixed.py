@@ -171,6 +171,13 @@ def test_a_k_no_two_loads_tell_or_that_gains_under_a_point_is_1():
         assert told["k"] == 1 and p90["4"] < p90["1"] < p90["4"] + 0.01
 
 
+@pytest.mark.parametrize("kind, other", [("prefill", "decode"), ("decode", "prefill")])
+def test_a_k_stated_for_one_kind_is_kept_and_the_others_picked(law, kind, other):
+    told = {"k": 2, "why": "stated"}
+    slots = fit(_run(1) + _run(2), FORM | {"slots": {kind: told}})[0]["slots"]
+    assert slots == {kind: told, other: law["slots"][other]}
+
+
 def test_a_load_is_priced_by_the_vectors_solved_on_the_others():
     # Each load's law misses the other's steps by the 2 ms between the two.
     one, two = _run(1, ("decode",)), _run(2, ("decode",))
