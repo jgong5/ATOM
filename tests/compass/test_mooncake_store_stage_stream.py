@@ -7,7 +7,9 @@ queued before it; a later stage's timeline and hand-offs from its notes on
 ``kv_status``. Unset, nothing changes."""
 
 import functools
+import logging
 import pickle
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -341,3 +343,40 @@ def test_a_load_past_its_lease_is_refused_by_name_and_fails_at_its_missing_windo
     assert done == [(0, "load", "r", 1.0)]
     assert refused == [(0, 0.0, -1.0)]
     assert fake.counts["loads"] == 1
+
+
+def test_rank_0_s_copy_logs_at_info_and_every_other_rank_s_at_debug(monkeypatch, caplog):
+    """A finished copy's line, word for word: rank 0's at INFO, as `Lanes`
+    logs its copies, the other ranks' at DEBUG only."""
+    fake, req, clock, done, sent, refused = _shell(world=2)
+    monkeypatch.setattr(stage_stream, "drain", lambda: [])
+    for k in (0, 1):
+        fake._stage_queue(k, "save", req, 0.0)
+    clock.t = 5.0
+    caplog.set_level(logging.DEBUG, logger="atom.compass.kv.mooncake_store")
+    fake._stage_run_due()
+    assert sorted(d[:2] for d in done) == [(0, "save"), (1, "save")]
+    lines = {
+        r.getMessage(): r.levelno
+        for r in caplog.records
+        if r.getMessage().startswith("compass: mooncake_store save of r,")
+    }
+    pattern = (
+        r"compass: mooncake_store save of r, \d+ chunks: queued at 0\.0, from (\S+) "
+        r"to (\S+), (\S+) s on the stream, rank (\d)"
+    )
+    by_rank = {int(re.fullmatch(pattern, m).group(4)): (m, lv) for m, lv in lines.items()}
+    assert {k: lv for k, (_, lv) in by_rank.items()} == {0: logging.INFO, 1: logging.DEBUG}
+    puts = {(put[3], put[4]) for put in sent}
+    for k, (m, _) in by_rank.items():
+        start, end = re.fullmatch(pattern, m).group(1, 2)
+        assert (float(start), float(end)) in puts
+    caplog.clear()
+    caplog.set_level(logging.INFO, logger="atom.compass.kv.mooncake_store")
+    for k in (0, 1):
+        fake._stage_queue(k, "save", req, 5.0)
+    clock.t = 10.0
+    fake._stage_run_due()
+    assert [
+        r.getMessage()[-6:] for r in caplog.records if r.getMessage().startswith("compass: mooncake_store save of r,")
+    ] == ["rank 0"]
