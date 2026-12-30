@@ -239,8 +239,10 @@ def test_a_v41_dummy_at_a_step_its_group_needs_eager_launches_as_predicted(tmp_p
         r.write_text("".join(json.dumps(x) + "\n" for x in lines))
     held = label_run(records)[1][0][0].dummy_host
 
-    # `_pair`'s group peaks all stay under this one bucket.
-    graphs = {"token": {"prefill": [32768]}, "decoder": [[1, True]]}
+    # `_pair`'s group peaks all stay under this one bucket, and its prefills hold
+    # 1 to 3 requests.
+    decoder = [[n, True] for n in (1, 2, 3)]
+    graphs = {"token": {"prefill": [32768]}, "decoder": decoder}
     assert [h[0] for h in held] == dummies and eager - tails and eager & tails
     for step, view, _, launch in held:
         assert view.group_needs_eager == (step in eager)
