@@ -302,7 +302,7 @@ named alone reads the earlier ones' there:
   at the head of `vllm_laws.py`: sessions of two turns at each concurrency, then single
   completions and batches of long and short contexts;
 - `operators` times a layer's matrix products at each row count, and a decode step's, alone
-  on the card;
+  on the card, in 65 minutes;
 - `fit` fits both laws into `OUT/laws`, and prints their held-out errors and the check of a
   step's elapsed time;
 - `tokenizer` times the model's tokenizer on this host's CPUs and states it as the `tokenizer`
@@ -336,19 +336,21 @@ turn still running 30 s later is cancelled, and the run fails.
 
 **The 10% bar is met on hjbog-srdc-21**, an MI308X node with two Xeon Platinum 8480C, by each of three
 valid serves of the same seven turns at `500581340eaf`, one request at a time, against one simulated
-run. Both laws were fitted once, at `71a3462fec`, on the recording of
-[#6315](https://github.com/jgong5/ATOM/issues/6315), on the serves' card `0001:82:00.0`,
-with the `tokenizer` term #6315 timed on this node.
+run. Both laws were fitted once, at `64961c98b3`, on the recording of
+[#6315](https://github.com/jgong5/ATOM/issues/6315) and the products
+[#6293](https://github.com/jgong5/ATOM/issues/6293) timed behind kernels that only read, both on the
+serves' card `0001:82:00.0`, with the `tokenizer` term #6315 timed on this node.
 
 | Serves 1, 2 and 4 against | TTFT p90 | TPOT p90 | Requests/s and output tokens/s |
 |---|---|---|---|
-| these laws ([#6665](https://github.com/jgong5/ATOM/issues/6665)) | +0.6% each | +8.4%, +8.7%, +8.6% | -3.7% to -3.8% |
-| #6315's, whose step law named a kernel and is refused now | +1.1%, +1.1%, +1.0% | the same | -3.8% each |
+| these laws | +0.6% each | +8.4%, +8.7%, +8.6% | -3.7% to -3.8% |
+| [#6665](https://github.com/jgong5/ATOM/issues/6665)'s, on #6315's products, a prompt's timed on an idle card | the same | the same | the same |
 
 - **Untested by these serves**, whose every step has one row: `k`, for one row reads the same at any; decode
   steps' prices, for each decode ends with its launch, which the host law prices; and a prompt beside
   one-token rows, held out up to 197% high at p90, where #6315's law read at most 8.3% high
-  ([#6626](https://github.com/jgong5/ATOM/issues/6626)). 7 of the 10 prompt steps are extrapolated.
+  ([#6626](https://github.com/jgong5/ATOM/issues/6626)). Its 0.66 ms a row rests on 102 such steps, one of them a
+  prompt under 512 tokens beside more than 7 rows. 7 of the 10 prompt steps are extrapolated.
 - **`k` is 1**, for the recording holds one load. [#6588](https://github.com/jgong5/ATOM/issues/6588)
   records the second; a prompt `k` above 1 needs at least 100 prompt steps in each.
 - **Host state:** the laws hold for the core's CPU at 2,900 MHz and about 20 of 224 CPUs busy. A serve

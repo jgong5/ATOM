@@ -139,15 +139,18 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
             return 1e3 * (end.at - self.at)
 
     class NoCard(TorchFunctionMode):
-        """Random tensors allocate nothing, and the others are on the host."""
+        """Large tensors allocate nothing, the others are on the host, and a sum is a
+        kernel on the card that only reads."""
 
         def __torch_function__(self, func, types, args=(), kwargs=None):
-            at = "meta" if func is torch.randn else "cpu"
+            if func is torch.Tensor.sum:
+                return behind.append(launch(1))
+            at = "meta" if func in (torch.randn, torch.ones) else "cpu"
             at = {"device": at} if "device" in (kwargs or {}) else {}
             return func(*args, **(kwargs or {}) | at)
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
-    monkeypatch.setattr(torch, "mm", lambda *_: behind.append(launch(1)))
+    monkeypatch.setattr(torch, "mm", lambda *_: pytest.fail("a kernel that writes"))
     slower = functools.partial(product, seconds=2 * product_s)
     monkeypatch.setattr(torch.nn.functional, "linear", slower)
     kernels = NS(rocm_unquantized_gemm_impl=product)
@@ -174,10 +177,12 @@ def test_a_run_writes_the_products_alone_as_a_law_reads_them(monkeypatch, tmp_pa
     assert {*told} == {"key", "node", "passes", "seconds", "operators"}
     assert told["passes"] == {"products": 9, "step_products": 5}
     assert {*told["operators"]} == {"layers", "products_s", "step_products_s"}
-    assert len(behind) == 3 * 5  # one ahead of each timed launch of a step's products
+    # The kernels that only read are ahead of every timed launch.
+    layer, step = operators.READS
+    assert len(behind) == layer * 2 * 9 + step * 3 * 5
     law = Operators(told["operators"])
     assert law.layers == 2
-    # A layer's four products are torch's own, and start late on an idle card. A step's
-    # nine are the function vLLM's layers call, and do not.
-    assert law.products == pytest.approx([8 * product_s * n + late for n in (1, 2)])
+    # A layer's four products are torch's own, a step's nine the function vLLM's layers
+    # call. None starts late, as on an idle card.
+    assert law.products == pytest.approx([8 * product_s * n for n in (1, 2)])
     assert law.step_products == pytest.approx([9 * product_s * n for n in (1, 2, 3)])

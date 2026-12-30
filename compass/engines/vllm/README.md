@@ -225,12 +225,10 @@ candidate's error. One recording alone, or two of under 100 such steps, gives `k
 A law fitted before these columns is refused, as is one that states no `operators`, and a
 step of more rows than they were timed at.
 
-One layer's products timed alone hold the gaps between their launches, about 2 ms a
-step, and under 5 rows a slower kernel than vLLM's function picks: 10 ms against 4 for a
-step of one row. So a decode step's are timed whole. A step with a prompt has too many row
-counts for that. At its thousands of rows the two ways agree within 1%, and the 2 ms are
-the same at any count, so the fit takes them out of the seconds of a step or of a row, by
-the steps it is given.
+Each launch waits behind kernels that only read, so its products follow one another as in a
+serve. Under 5 rows torch's `linear`, which times a layer's, picks a slower kernel than
+vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
+whole. A step with a prompt has too many row counts for that.
 
 The three runs that make the laws, in the image they are for:
 
