@@ -64,6 +64,7 @@ DEPLOYED["fp8 pool"] = (*DEPLOYED["tp8"], "--kv-cache-dtype=fp8")
 FP8_DRAFT = '--dspark-config={"draft_kv_dtype":"fp8"}'
 DEPLOYED["fp8 draft"] = (*DEPLOYED["fp8 pool"], FP8_DRAFT)
 DEPLOYED["dp8 fp8 pool"] = (*DEPLOYED["dp8 draft"], "--kv-cache-dtype=fp8")
+DEPLOYED["tp2 fp4"] = (2, *DEPLOYED["fp8 pool"][1:], *DEPLOYED["fp4"][2:])
 DEPLOYED["sampled"] = (8, "gfx950", *DSPARK)  # its block draws from its q
 DEPLOYED["fp4 sampled"] = (*DEPLOYED["fp4"], *DSPARK)  # hi serves it unsampled
 DEPLOYED["unfused"] = DEPLOYED["refused"] = DEPLOYED["tp8"]
@@ -385,6 +386,7 @@ WRITE = {"context_kv", "context_tail", "mtp.0.main_proj", "mtp.0.main_norm"}
         ("fp8 pool", 48, 640),
         ("fp8 draft", 48, 640),  # whose passes no kernel runs
         ("dp8 fp8 pool", 12, 5120),
+        ("tp2 fp4", 39, 2560),  # Mono leaves it wider steps
         ("unwritten", None, None),
         ("tp8", None, None),
     ],
