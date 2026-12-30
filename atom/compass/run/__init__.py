@@ -2414,6 +2414,7 @@ def engine(config):
         substitute()
     _offload_tier(config, run)
     _store_shell(config, run)
+    _answer_kv_aggregation(config)
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
     name = lp.name if _member is None else f"{lp.name}.{_member}"
@@ -2664,6 +2665,142 @@ def _watch_forwards() -> None:
 
     watched.compass_watched = True
     AsyncIOProcManager.call_func = watched
+
+
+#: Set to 1 (opt-in, untimed: a check), an engine whose workers run
+#: `CompassModelRunner` still sends each KV aggregation poll to them, and every
+#: rank's reply must be an empty `KVConnectorOutput`, in by `clock.REPLY_WAIT_S`;
+#: otherwise the run raises. Unset or 0, the engine answers the poll itself
+#: (`_answer_kv_aggregation`).
+AGG_CHECK = "COMPASS_AGG_CHECK"
+#: Under `AGG_CHECK`, a line every this many polls checked, a manager.
+AGG_CHECK_EVERY = 10000
+
+
+class _CheckedAggregator:
+    """`AGG_CHECK`: the manager's aggregator, which first checks that every
+    rank's reply is the empty one a simulated worker gives."""
+
+    def __init__(self, inner, label: str) -> None:
+        self.inner, self.label, self.checked = inner, label, 0
+
+    def aggregate(self, worker_outputs):
+        from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+
+        bad = [
+            (k, o) for k, o in enumerate(worker_outputs) if o != KVConnectorOutput()
+        ]
+        if len(worker_outputs) != self.inner.world_size or bad:
+            raise RuntimeError(
+                f"{AGG_CHECK}: {self.label}: {len(worker_outputs)} replies of "
+                f"{self.inner.world_size}, not empty: {bad!r}"
+            )
+        self.checked += 1
+        if self.checked == 1 or self.checked % AGG_CHECK_EVERY == 0:
+            import logging
+
+            logging.getLogger(__name__).info(
+                "compass: KV aggregation check, %s: %d polls checked empty",
+                self.label,
+                self.checked,
+            )
+        return self.inner.aggregate(worker_outputs)
+
+
+def _simulated_leaves(config) -> str | None:
+    """Why `config`'s workers may report a finished KV transfer, or None when
+    they cannot: every leaf connector (`KVConnectorFactory.leaf_connectors`,
+    `multi` expanded) is registered with a worker class that is a
+    `SimulatedKVConnector` keeping its `get_finished`, ``(set(), set())``."""
+    import importlib
+
+    from atom.compass.kv.connector import SimulatedKVConnector
+    from atom.kv_transfer.disaggregation.factory import KVConnectorFactory
+
+    leaves = KVConnectorFactory.leaf_connectors(config)
+    if not leaves:
+        return f"no leaf connector ({leaves!r})"
+    for name, _ in leaves:
+        entry = KVConnectorFactory._registry.get(name)
+        worker = None
+        if entry is not None:
+            worker = getattr(importlib.import_module(entry["worker_module"]), entry["worker_class"], None)
+        if not (
+            isinstance(worker, type)
+            and issubclass(worker, SimulatedKVConnector)
+            and worker.get_finished is SimulatedKVConnector.get_finished
+        ):
+            return f"leaf {name!r}'s worker is {worker!r}"
+    return None
+
+
+def _answer_kv_aggregation(config) -> None:
+    """Have an engine whose workers run `CompassModelRunner` answer its KV
+    aggregation poll (`async_proc_aggregation`) itself, once in a process,
+    where every leaf connector's registered worker is a `SimulatedKVConnector`
+    keeping its `get_finished` (`_simulated_leaves`): a simulated worker that
+    reports a completion leaves every poll to the workers.
+
+    Such a worker's KV connector is `SimulatedKVConnector`: `compass`'s, and the
+    `lmcache_mp`, `lmcache_offload` and `mooncake_store` halves its
+    `set_kv_cache_data` substitutes (`SimulatedStoreWorker` overrides no
+    `get_finished`), or ATOM's `MultiConnector` over them; it refuses any
+    other. Each `get_finished` answers ``(set(), set())``, so ATOM's
+    `ModelRunner.async_proc_aggregation` answers every poll with an empty
+    `KVConnectorOutput`. With the clock installed each rank's reply is waited
+    for (`clock.reply_queue`), so ATOM's pipelined poll returns the aggregate
+    of empty replies at every call, never None. The replies travel on plain
+    zmq, no clock channel, and the worker's call reads no clock and writes
+    nothing the run reads. So the poll is answered here, through the manager's
+    own aggregator with one empty reply a rank, as ATOM's would aggregate the
+    workers': no ring write, no worker wake, no reply to wait for."""
+    import logging
+
+    from atom.kv_transfer.disaggregation.aggregator import KVOutputAggregator
+    from atom.kv_transfer.disaggregation.types import KVConnectorOutput
+    from atom.model_engine.async_proc import AsyncIOProcManager
+
+    call = AsyncIOProcManager.call_func_with_aggregation
+    if getattr(call, "compass_answered", False):
+        return
+    why = _simulated_leaves(config)
+    logging.getLogger(__name__).info(
+        "compass: KV aggregation %s",
+        "answered by the engine" if why is None else f"left to the workers: {why}",
+    )
+    if why is not None:
+        return
+    ours = COMPASS_RUNNER_QUALNAME.rsplit(".", 1)[-1]
+
+    @functools.wraps(call)
+    def answered(self, func_name, *args, **kwargs):
+        if (
+            func_name != "async_proc_aggregation"
+            or args
+            or getattr(self, "runner_label", None) != ours
+            or clock.installed() is None
+        ):
+            return call(self, func_name, *args, **kwargs)
+        if self.kv_output_aggregator is None:
+            self.kv_output_aggregator = KVOutputAggregator(world_size=self.proc_num)
+        if os.environ.get(AGG_CHECK, "0") in ("", "0"):
+            return self.kv_output_aggregator.aggregate(
+                [KVConnectorOutput() for _ in range(self.proc_num)]
+            )
+        if not isinstance(self.kv_output_aggregator, _CheckedAggregator):
+            self.kv_output_aggregator = _CheckedAggregator(
+                self.kv_output_aggregator, self.label
+            )
+        out = call(self, func_name, *args, **kwargs)
+        if out is None:
+            raise RuntimeError(
+                f"{AGG_CHECK}: {self.label}: a rank's KV aggregation reply did not "
+                f"come in {clock.REPLY_WAIT_S} s"
+            )
+        return out
+
+    answered.compass_answered = True
+    AsyncIOProcManager.call_func_with_aggregation = answered
 
 
 @contextlib.contextmanager
