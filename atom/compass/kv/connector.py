@@ -521,14 +521,34 @@ def pd_note(t: float):
                 ahead = tuple(nic.live())
             elif kept is not None and kept.t == t and kept.proj.holds(t, kept.new, False):
                 ahead = kept.ahead = kept.ahead[len(new):]
+                if getattr(stage, "_stop_check", False):  # STOP_CHECK: the kept note projected again all the same
+                    _note_check(stage, t, jobs, nic, kept, ahead)
             else:
                 seen: list = []
                 ahead = tuple(project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans,
                                          stage._pool_cap, nic, seen=seen))
                 if getattr(stage, "_notice", False):
                     stage._note = KeptNote(t, seen[0], ahead)
+                    if getattr(stage, "_stop_check", False):
+                        stage._note_counts[1] += 1
             return new, ahead
     return None
+
+
+def _note_check(stage, t: float, jobs, nic, kept, ahead: tuple) -> None:
+    """`STOP_CHECK`: a note `pd_note` told from its `KeptNote` must be the one a projection now gives (`transfer.
+    project_ps` on copies, which leaves the stage as it was); counted, and told as the kept stops are."""
+    again = tuple(project_ps(jobs, t + PD_CALLS_AHEAD_S, stage._call_law, stage._call_gap, stage._wspans,
+                             stage._pool_cap, nic))
+    if again != ahead:
+        raise RuntimeError(
+            f"{STOP_CHECK}: stage {stage._stage} kept the note {ahead!r} at {t!r}, projected again {again!r} "
+            f"({kept.proj!r}, earliest new input {kept.new!r})"
+        )
+    stage._note_counts[0] += 1
+    n = stage._note_counts[0]
+    if n in (1, 10, 100) or n % 1000 == 0:
+        stage._stop_check_told(f"at {t!r} simulated s")
 
 
 def ps_law_check(law, serve, producer: bool):
@@ -1421,7 +1441,7 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
                     _hook_stops(self)
                     logger.info("compass: KV notice at done, stage %d: on", self._stage)
                     if self._stop_check:  # STOP_CHECK: the kept stops checked and the projections made, told as they go
-                        self._stop_counts = [0, 0]
+                        self._stop_counts, self._note_counts = [0, 0], [0, 0]
                         atexit.register(self._stop_check_told, "at exit")
                         logger.info("compass: KV stop check, stage %d: on", self._stage)
 
@@ -2237,9 +2257,12 @@ class SimulatedKVConnectorScheduler(KVConnectorSchedulerBase):
         return self._stop_at
 
     def _stop_check_told(self, when: str) -> None:
-        """`STOP_CHECK`: log the kept stops checked equal and the projections made so far."""
+        """`STOP_CHECK`: log the kept stops and notes (`KeptNote`) checked equal and the projections made so far."""
         kept, made = self._stop_counts
         logger.info("compass: KV stop check, stage %d, %s: %d kept stops checked equal, %d projections made", self._stage,
+                    when, kept, made)
+        kept, made = self._note_counts
+        logger.info("compass: KV note check, stage %d, %s: %d kept notes checked equal, %d projections made", self._stage,
                     when, kept, made)
 
     def _at_stop(self, now: float) -> None:
