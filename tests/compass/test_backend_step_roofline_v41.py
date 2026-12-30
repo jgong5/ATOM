@@ -200,6 +200,15 @@ def test_a_decode_drafts_its_block_and_writes_the_drafters_kv_in_the_targets_tim
 
 
 @BOUND
+def test_a_padded_decodes_kv_pass_runs_on_the_pads_unless_its_drafter_cuts_them(spec):
+    step = dataclasses.replace(view(*[(1, 9, True)] * 5), graph_rows=8)
+    cuts = dataclasses.replace(DRAFTER[3], runs=(True, False, False))
+    for kv, rows in (DRAFTER[3], 8), (cuts, 5):
+        target, _ = _sides([kv], step, spec)
+        assert target == pytest.approx({"draft_kv roofline.gemm": _kv(rows, spec)})
+
+
+@BOUND
 def test_a_prefill_drafts_one_block_and_a_middle_chunk_drafts_none(spec):
     # Which rows finish their prompts a view does not say: one block, at the
     # shortest context. The KV pass runs on every row of either: the target's
@@ -473,7 +482,7 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
     # roofline prices its target alone and marks it an idle group's step, the
     # drafter, which never proposes there, and its KV pass, which a dummy
     # skips, unpriced; one rank's dummy beside a busy peer, a prefill dummy, and
-    # any step off a producer, not marked, a drafter's terms all priced.
+    # any step off a producer, not marked, a drafter's passes priced, its KV at 0 s.
     from compass.cost.cost import IDLE_DP_GROUP
 
     modules = [TARGET, *DRAFTER] if drafted else [TARGET]
@@ -494,6 +503,7 @@ def test_alone_on_a_producer_a_whole_group_idle_dummy_takes_the_idle_treatment(
     assert alone.price(beside) == off
     assert bool(off.draft_terms) is drafted
     assert len(off.terms) == len(target.terms) + drafted  # the draft KV pass
+    assert off.target_seconds == target.target_seconds
 
 
 #: A drafter's MoE over a data-parallel group of 2, its block 3 wide: with

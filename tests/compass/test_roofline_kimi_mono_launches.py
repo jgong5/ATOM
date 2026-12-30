@@ -280,6 +280,8 @@ def test_a_residual_attention_reads_the_blocks_stored_before_it(tokens, graph, s
             moved = Work({}, (2 * tokens + rows) * 7168 * 2)
             price = StepRooflineBackend(_machine(), [m]).price(step).seconds
             assert price == pytest.approx(_module(moved, _machine())), m.name
+        else:
+            assert not m.mixed, m.name
     assert not read
 
 

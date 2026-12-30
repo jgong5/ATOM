@@ -415,8 +415,8 @@ class Module:
     the residual and the shared expert's output it reads and adds, and the sum it writes.
     `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
     blocks the mix reads a token, each a row of the norm's width, the ranks that share
-    the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
-    `out` is the format an `lm_head` writes its logits in and gathers them.
+    the rows of a step that replays no graph, 1 where none do, and the fewest tokens of
+    such a step. `out` is the format an `lm_head` writes its logits in and gathers them.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -733,8 +733,10 @@ def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
         return 0
     d, act, new = m.dims, ELEMENT_BYTES[ACT], sum_tokens(view.requests)
     # On no token, what counts its rows by the step's reads its weights alone; an
-    # attention, which counts the requests', its cache alone at no query head. A new
-    # kind that counts the requests' rows and is neither needs a branch here.
+    # attention, which counts the requests', its cache alone at no query head. An
+    # attention with two leading head counts needs an entry in `queries`. One whose
+    # cache lacks the row the step stores needs a branch, as does a new kind that
+    # counts the requests' rows and is neither.
     queries, rows = {"mla_attention": 2, "linear_attention": 0}, 0
     n = queries.get(m.kind, int("attention" in m.kind or m.kind == "dsa_index"))
     dims = (0,) * n + d[n:]
@@ -744,6 +746,8 @@ def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
         rows = 2 * d[1] * d[2] * act
     elif m.kind == "window_write":
         kept /= 2  # read as stored
+    elif m.kind == "rotary" and m.draft == CONTEXT:
+        rows = -sum(d[1:]) * ELEMENT_BYTES["fp8"]  # the KV it stores in fp8
     elif m.kind == "block_attention":
         rows = d[1] * act
     elif m.kind == "block_sparse_attention" and d[5]:
