@@ -1415,11 +1415,11 @@ def _replay_launches(tree) -> list[Module]:
     (`v41_end_forward`). Of one that replays its decoder: its output zeroed, on every
     row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`)
     the gather of the window's rows, the normed ones, in fp8 and its scales too where
-    the first mix quantizes them, and the residual copies; at the last row, those of the last layer's Q in fp8 and of
-    its residual, then of its position and its index pointers, a few words each; the
-    window's and the last row's own index pointers and the latter's lists, a few KiB;
-    and the last row written into the output. A tail of padding gathers its rows,
-    residual and position, and runs none of the others."""
+    the first mix quantizes them, and the residual copies; at the last row, those of
+    the last layer's Q in fp8 and of its residual, then of its position and its index
+    pointers, a few words each; the window's and the last row's own index pointers and
+    the latter's lists, a few KiB; and the last row written into the output. A tail of
+    padding gathers its rows, residual and position, and runs none of the others."""
     from atom.config import get_current_atom_config
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
