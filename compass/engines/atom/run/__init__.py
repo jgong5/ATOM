@@ -2906,8 +2906,7 @@ GIL_YIELD_CHECK_ENV = "COMPASS_GIL_YIELD_CHECK"
 def _no_gil_yields() -> None:
     """Make ATOM's `yield_gil` (``time.sleep(0)``, after a step's outputs and on
     an idle pass of the engine loop and of the pipeline head's) a no-op in this
-    engine process, unless `GIL_YIELD_CHECK_ENV` keeps it; a value other than
-    ``0`` or ``1`` is refused.
+    engine process, unless `GIL_YIELD_CHECK_ENV` keeps it (`switch_on`).
 
     In a run the yield orders wall time alone. The loop's other threads carry
     only what the clock stamps or releases: the output thread sends what
@@ -2916,10 +2915,9 @@ def _no_gil_yields() -> None:
     ready to run gets the GIL at the loop's next blocking call, or at CPython's
     forced switch. `pp_engine_core` imports the name, so both modules' names
     are replaced."""
-    value = os.environ.get(GIL_YIELD_CHECK_ENV) or "0"
-    if value not in ("0", "1"):
-        raise ValueError(f"{GIL_YIELD_CHECK_ENV}={value!r} is not 0 or 1")
-    if value == "1":
+    from compass.core.switches import switch_on
+
+    if switch_on(GIL_YIELD_CHECK_ENV):
         return
     from atom.model_engine import engine_core, pp_engine_core
 

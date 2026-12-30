@@ -65,7 +65,7 @@ def test_only_a_simulated_engine_s_loop_without_the_check_does_not_yield(
 
 def test_a_check_other_than_0_or_1_is_refused(yields, monkeypatch):
     monkeypatch.setenv(compass_run.GIL_YIELD_CHECK_ENV, "yes")
-    with pytest.raises(ValueError, match="COMPASS_GIL_YIELD_CHECK='yes'"):
+    with pytest.raises(ValueError, match="COMPASS_GIL_YIELD_CHECK='yes' is refused"):
         compass_run._no_gil_yields()
     engine_core.yield_gil()
     assert yields == [1] and pp_engine_core.yield_gil is engine_core.yield_gil
