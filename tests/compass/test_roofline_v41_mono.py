@@ -600,8 +600,9 @@ def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
     assert all(m.mono for m in served if m.other)
     query, five = (6, 1024, True), (5, 1024, True)
+    ragged = _step(five, (4, 1024, True))
     prefill = _step((512, 1024, False))
-    for step in _step(five), _decode(1), _decode(6), _decode(48), _step(query, five):
+    for step in _step(five), _decode(1), _decode(6), _decode(48), ragged:
         target, drafts = _apart(_seconds(served, step))
         assert target == _apart(_seconds(ordinary, step))[0]
         verify = _step(*[query] * len(step.requests))
