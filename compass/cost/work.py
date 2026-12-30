@@ -369,7 +369,7 @@ class Module:
     runs once before them, 0 for any other module;
     `gathers` that a `gemm`'s collective all-gathers its output shards over
     `ranks` rather than all-reducing its output, and a `norm`'s its input; `head`
-    that it runs on the rows the LM head samples, before it, none where that samples none,
+    that it runs on the rows the LM head samples, none where that samples none,
     or with `steps` on every row of a pass Mono does not split (`_serial`);
     `logits` that it runs in the model's `compute_logits`, before the LM
     head, on every row of the step, none where that samples none; `qrep` the
