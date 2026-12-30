@@ -2332,7 +2332,10 @@ class StoreShell:
         stage, held = self.__dict__.get("_stage"), self.__dict__.get("_held")
         return (
             len(self.__dict__.get("_offered") or ()),
-            None if held is None else held.is_empty(),
+            # a report held, as every reader of `_held` takes it: an empty one is no report (`process_completions`
+            # merges only its sets, all empty; `has_pending_work` and `quiet_until` read `not is_empty()`), and
+            # a passed pass leaves None for it (`replay`)
+            held is not None and not held.is_empty(),
             None if stage is None else (len(stage._events), len(stage._done)),
             bool(self.__dict__.get("_pp_hold")),
         )
