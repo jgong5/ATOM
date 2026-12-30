@@ -14,13 +14,15 @@ recurrence, which composes it with this price. Nothing is fitted.
 
 Rows. A module that runs per token runs at the rows the step's replayed graph
 pads to, `BatchView.graph_rows` rows of the decode rows' query length or
-`BatchView.graph_tokens` where it replays a prefill's, or at the real rows when
-built with `padded=False` (the run file's ``padding: none``), or on a decode
-DeepSeek-V4's Mono serves, whose graph's pad rows run the head's modules alone.
+`BatchView.graph_tokens` where it replays a prefill's, or at those an eager decode
+does: `BatchView.target_bs` requests, or its own with `rectangular`, of the longest
+one's query length (`_eager`). It runs at the real rows when built with
+`padded=False` (the run file's ``padding: none``), or on a decode DeepSeek-V4's
+Mono serves, whose pad rows run the head's modules alone.
 Attention, a `kv_write` and a recurrence run over the real rows, a pad row holding no
 context and no state. The LM head
 runs on each prefill row's last token (`ParallelLMHead.forward` cuts to
-them) and on every row of a decode, a graph's pad rows too, which the runner
+them) and on every row of a decode, its pad rows too, which the runner
 hands it (`running_tokens`), unless the step runs its head outside the graph
 (`BatchView.lm_head_unpadded`); on none of a step that produces no output. A
 target LM head at TP 1 that its data-parallel group shards (`lm_head`'s group
@@ -225,12 +227,14 @@ DRAFT_KV = "draft_kv "
 
 
 def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
-    """A decode's requests, pad rows too, and the tokens each runs, or, not all alike,
-    its rows and 0; None on another step."""
+    """A decode's requests, pad rows too, and the tokens each runs, or, not all padded
+    alike, its rows and 0; None on another step."""
     each = {r.query_tokens for r in view.requests}
     if view.prefill or not each:
         return None
-    return (tokens / min(each), min(each)) if len(each) == 1 else (tokens, 0)
+    most = max(each)
+    short = view.graph_rows or tokens < len(view.requests) * most
+    return (tokens, 0) if len(each) > 1 and short else (tokens / most, most)
 
 
 def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
@@ -360,7 +364,7 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
             rows = sampled if p.head else tokens
             moved += sum(_moe(p, view, rows, inside=True), Work()).bytes
         else:
-            moved += held_bytes(p, view, sampled)
+            moved += held_bytes(p, view, tokens, sampled)
         if p.kind == "sparse_attention" and "window_write" in kinds:
             # The window it reads holds the rows this kernel stores.
             moved -= sum_tokens(view.requests) * p.dims[1] * ELEMENT_BYTES[p.fmt]
@@ -411,7 +415,7 @@ class StepRooflineBackend(CostBackend):
     `stage_share` is a pipeline stage's (layer, paged layer) share of the
     stack, None for the whole stack; `tp` and `hidden` the TP group a stage
     all-gathers each sharded tensor it receives over, and that tensor's
-    elements a row (`all_gather_s`)."""
+    elements a row (`all_gather_s`). `rectangular` is `Deployment`'s."""
 
     def __init__(
         self,
@@ -419,13 +423,14 @@ class StepRooflineBackend(CostBackend):
         modules,
         *,
         padded: bool = True,
+        rectangular: bool = False,
         stage_share: tuple[float, float] | None = None,
         tp: int = 1,
         hidden: int = 0,
         idle_group: int | None = None,
     ) -> None:
         self.machine = machine
-        self.padded = padded
+        self.padded, self.rectangular = padded, rectangular
         self.stage_share = stage_share
         self.tp, self.hidden = tp, hidden
         #: Alone on a P/D producer of a data-parallel group this wide: its
@@ -443,6 +448,7 @@ class StepRooflineBackend(CostBackend):
         self.mono = [(m, dataclasses.replace(m, **plain)) for m in target]
         self.mono = self.mono if any(m.mono for m in target) else []
         self.live = any(m.live for m in target)
+        self.full = {step for m in target if m.full for step in m.steps}
         self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
@@ -620,16 +626,15 @@ class StepRooflineBackend(CostBackend):
             refuse.append("unclassified modules: " + ", ".join(self.unclassified))
         if refuse:
             raise CostRefused(batch_view, [Refusal(SOURCE, r) for r in refuse])
-        rows = batch_view.requests
-        tokens = sum_tokens(rows)
-        decode = batch_view.decode
+        batch_view, tokens = self._eager(batch_view)
+        rows, decode = batch_view.requests, batch_view.decode
         if self.padded and batch_view.graph_rows:
             pad = batch_view.graph_rows - len(decode)
             tokens += pad * max(r.query_tokens for r in decode)
         if self.padded and batch_view.graph_tokens:
             tokens = batch_view.graph_tokens
         # The rows the LM head runs on: a prefill's last ones, or a decode's
-        # every row, its graph's pad rows too unless the head runs outside it.
+        # every row, its pad rows too unless the head runs outside its graph.
         sampled = 0
         if batch_view.produces_output is not False:
             sampled = tokens
@@ -701,6 +706,24 @@ class StepRooflineBackend(CostBackend):
         terms += self._terms(kv, DRAFT_KV, "of the drafter's KV pass")
         draft = self._terms(drafts, DRAFT, "of the drafter")
         return StepCost(terms, idle, draft_terms=draft)
+
+    def _eager(self, view: BatchView) -> tuple[BatchView, int]:
+        """`view`, its last request whole where a kernel runs it so (`Module.full`),
+        and its rows, an eager decode's pad rows among them, a graph's not."""
+        rows, own = view.requests, sum_tokens(view.requests)
+        bs = view.target_bs or (self.rectangular and len(rows))
+        apart = view.prefill or view.group_prefills or view.graph_rows
+        if not (self.padded and bs) or apart:
+            return view, own
+        *earlier, last = rows
+        most = max(r.query_tokens for r in rows)
+        if (bs, most) in self.full:
+            if any(r.query_tokens < most for r in earlier):
+                return view, own  # refused by ATOM, so left at its own rows
+            context = last.context_tokens + most - last.query_tokens
+            last = RequestShape(most, context, True)
+            view = dataclasses.replace(view, requests=(*earlier, last))
+        return view, bs * most
 
     def _idle(self, view: BatchView) -> tuple[str, ...]:
         """`IDLE_DP_GROUP` for a dummy of an idle group of `idle_group`

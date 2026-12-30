@@ -413,7 +413,8 @@ class Module:
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
     counting requests so, and no decode that samples (`BatchView.samples`).
     `other` is the module as another placement has it on the decodes `steps` leaves out,
-    None where it runs alone on those.
+    None where it runs alone on those. `full` says a step of `steps` whose last request
+    alone is shorter runs that one whole, and one with a shorter one before it nowhere.
     `eager` is one a compiled step fuses into another module's kernel.
     `residual` is the bf16 values an element a `norm` moves beside its input and output:
     the residual and the shared expert's output it reads and adds, and the sum it writes.
@@ -478,6 +479,7 @@ class Module:
     mono_fp8: int = 0
     live: bool = False
     other: Module | None = None
+    full: bool = False
     launches: tuple[int, ...] = ()
     latent_act: str = ""
     most: int = 0
@@ -493,6 +495,7 @@ class Module:
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
 UNPLACED = {"mono": (), "steps": (), "again": (), "apart": ()}
 UNPLACED |= {"mono_dims": (), "mono_fp8": 0, "live": False, "other": None}
+UNPLACED["full"] = False
 
 
 def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
@@ -728,12 +731,13 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
 
 
-def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
+def held_bytes(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
     """The bytes `m` moves on a decode in a kernel whose other modules write the rows it
     reads and read those it writes: its weights, and the KV, index keys and recurrent
     state it reads and stores. The context an attention reads holds the step's own rows,
     so one it stores counts once. A pooled KV entry stored, and a KV row whose attention
-    another kernel runs and no write here states, are left out, a lower bound."""
+    another kernel runs and no write here states, are left out, a lower bound. V4.1's
+    attention splits its index keys by the `tokens` rows the step runs."""
     if (m.head or m.logits) and not sampled:
         return 0
     d, act, new = m.dims, ELEMENT_BYTES[ACT], sum_tokens(view.requests)
@@ -746,7 +750,8 @@ def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
     n = queries.get(m.kind, int("attention" in m.kind or m.kind == "dsa_index"))
     dims = (0,) * n + d[n:]
     alone = dataclasses.replace(m, head=False, logits=False, write=(0, 0), dims=dims)
-    kept = getattr(_work(alone, view, 0, 0), "bytes", 0)
+    ran = tokens if m.kind == "sparse_attention" else 0
+    kept = getattr(_work(alone, view, ran, 0), "bytes", 0)
     if m.kind == "kv_write":
         rows = 2 * d[1] * d[2] * act
     elif m.kind == "lm_head":
@@ -1407,7 +1412,8 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     is the last of its request's `tokens` new rows, its compressed entries its whole
     context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
     share a request's scoring over `cp` ranks, or stop, past each entry count that
-    `edges` holds for the step's rows, its graph's pad rows too.
+    `edges` holds for the step's rows, its pad rows too, a graph's even where `tokens`
+    leaves them out.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1424,6 +1430,7 @@ def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     if ratio and index_heads:
         pads = (view.graph_rows or len(rows)) - len(rows)
         ran = sum_tokens(rows) + pads * max(r.query_tokens for r in rows)
+        ran = max(ran, tokens)  # an eager step's pad rows
         # Priced without its pads, a step may replay a graph Mono has no kernel for.
         at = edges and edges[min(ran, len(edges)) - 1]
         for ranks in dict.fromkeys((1, cp)):

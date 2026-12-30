@@ -88,6 +88,7 @@ def _step_roofline(entry, d):
             d.machine,
             modules,
             padded=d.padded,
+            rectangular=d.rectangular,
             stage_share=d.stage_share,
             tp=d.tp,
             hidden=d.hidden,

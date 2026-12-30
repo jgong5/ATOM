@@ -85,7 +85,7 @@ def launched(modules, step, kernel="mono_layer") -> float:
 
 #: The fields that place a module in a kernel, as one that ATOM launches holds them.
 NATIVE = {"mono": (), "steps": (), "again": (), "apart": ()}
-NATIVE |= {"mono_dims": (), "mono_fp8": 0, "other": None}
+NATIVE |= {"mono_dims": (), "mono_fp8": 0, "other": None, "full": False}
 
 
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
