@@ -117,7 +117,7 @@ into them. There and where eager these cost at least a launch floor each:
 - A Gemma norm's cast of its weight and the addition of 1, which are 2 floors where eager.
 - The scaling of K2 Horizon's Q and K after their norms, where a norm takes several groups.
 - A model's scaling of its embedding, unless compiled for one TP rank.
-- Muse Glimmer's norm of its embedding, whatever `normalize_tok_embeddings` says.
+- Muse Glimmer's norm of its embedding. A serve that takes images, refused, always does so.
 - The additions a decoder layer runs over its hidden states outside its modules, as Muse
   Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
 
