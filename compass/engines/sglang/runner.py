@@ -366,7 +366,9 @@ class Runner(model_runner.ModelRunner):
         # On an AMD GPU SGLang keeps the rotary table FP32; with no GPU to see, this
         # switch does, so the meta build holds the buffers the rank does.
         rope = envs.SGLANG_ROPE_CACHE_FP32.override(True)
-        with rope, set_default_torch_dtype(config.dtype), torch.device("meta"):
+        # Under `--rl-on-policy-target` it moves the frequencies there from the CPU.
+        cuda = mock.patch.object(torch.Tensor, "cuda", lambda t: t.to("meta"))
+        with rope, cuda, set_default_torch_dtype(config.dtype), torch.device("meta"):
             self.model = _initialize_model(config, LoadConfig(), quant)
             # As SGLang's own load ends: the table grown past the context.
             reserve_rope_cache_for_long_sequences(self.model, config)

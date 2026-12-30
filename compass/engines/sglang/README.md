@@ -150,6 +150,7 @@ rank 0 step on the input rank 0 broadcasts, so they hold no clock and charge
 nothing: rank 0 charges the step once. Every sampled token is the first of the
 vocabulary that has text, as a client takes an empty reply for a failed one: only the
 output's length, which the scheduler and the client set, is simulated.
+A tied model's LM head is its embedding, priced as the head it is and once more as the lookup.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
@@ -164,7 +165,9 @@ So is what these attentions launch around their rotary embedding, by the table `
   step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
   A compiled decode keeps the copies. A Muse Glimmer whose `use_qk_norm` is false makes none.
 - OLMo2 norms Q and K in eight launches each, and copies both first, where a step has more than one
-  token. A compiled decode runs one launch a norm, with the copy in it at one TP rank.
+  token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
+  the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
+  with the copy inside it.
 - MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
 - Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
