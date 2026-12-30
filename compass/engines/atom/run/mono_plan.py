@@ -506,7 +506,7 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
         weights.refuse_unsorted_experts(tree.config.n_routed_experts)
         weights.bind_model(tree, Dims(plan.tp, plan.ep), plan.moe_tp)
     except MonoUnsupported:  # ATOM runs its own modules
-        return opened()
+        return found
     # `compress_launch` writes this index alone; the model's compressor any other.
     launched = deploy.index_layout == FP4_MFMA
     # A hi deployment has none, so leaves it no width (`HiDecodeModel`).
@@ -690,11 +690,12 @@ def _v41_metadata(found: list, tree, config, layers: int = 0, rest=False) -> lis
     It reads a row's position and request, and writes its ring row and key range, and
     each walk plan's 256 tasks, one plan a compression ratio whose full layers score an
     fp4 index. The words of a row's share are left out, a lower bound, and so is the
-    launch of uneven requests beside a rank that prefills or past 255 rows."""
+    launch of 43 to 64 verifies of 6, and of a decode the indexer serves beside a rank
+    that prefills. 129 to 255 one-token decodes are 1.57 us high: ATOM pads them to 256,
+    which its indexer refuses."""
     from atom.model_ops.deepseek_v41.index_plane import FP4_MFMA
     from atom.models.deepseek_v41.mono.config import indexer_enabled
-    from atom.mono.dsa_indexer.build import DP_MAX_ROWS, MAX_ROWS
-    from atom.mono.dsa_indexer.plan import WALK_ROWS
+    from atom.mono.dsa_indexer.build import DP_MAX_ROWS
     from atom.mono.plan.execution import BLOCKS
     from atom.mono.runtime.deployment import dp_attention_ranks
 
@@ -709,27 +710,15 @@ def _v41_metadata(found: list, tree, config, layers: int = 0, rest=False) -> lis
         if block.attn.indexer is not None and spec.candidate_source is None
     }
     meta = Module("", "launch", (6, 10, 2048 * len(scored) * fp4))
-    spec = config.speculative_config
-    query = 1 + (0 if spec is None else int(spec.num_speculative_tokens))
-    most = (DP_MAX_ROWS if dp > 1 else MAX_ROWS) if alone else layers
-    # As `indexer_dispatch.pieces_fit`.
-    steps = tuple(
-        (n, q)
-        for q in range(1, query + 1)
-        for n in range(1, most // q + 1)
-        if min(n * q, n * -(-q // WALK_ROWS)) < BLOCKS
-    )
-
-    def placed(m):
-        if m.kind != "embedding" or m.draft:
-            return m
-        at = functools.partial(replace, m, apart=(m, meta))
-        any_split = at(mono=((min(most, BLOCKS - 1), m.kind),), steps=ANY)
-        if not alone:
-            return any_split
-        return at(mono=((most, m.kind),), steps=steps, other=any_split)
-
-    return [placed(m) for m in found]
+    most = (DP_MAX_ROWS if dp > 1 else BLOCKS - 1) if alone else layers
+    return [
+        (
+            replace(m, mono=((most, m.kind),), steps=ANY, apart=(m, meta))
+            if m.kind == "embedding" and not m.draft
+            else m
+        )
+        for m in found
+    ]
 
 
 def _v41_beside(plan, deploy, hidden: int, context) -> tuple:

@@ -228,18 +228,17 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
         ("dp8", _decode(13, 104), 0),
         ("tp8", _step((512, 1024, False)), 0),
         ("tp8", _step((1, 1024, True), (3, 1024, True)), 2.915),
-        # The indexer alone: 9,760, 16,352, 20,480, 9,472, 8,608 and 8,224 bytes.
+        # The indexer alone: 9,760, 16,352, 9,472, 8,608 and 8,224 bytes.
         ("fp4", _decode(49), 1.572),
         ("fp4", _decode(255), 1.573),
         ("fp4", _decode(256), 0),  # a plan holds 255 requests' pieces
         ("fp4", _step((512, 1024, False)), 0),
-        ("hi off", _step(*[(6, 1024, True)] * 64), 1.597),
-        ("hi off", _step(*[(6, 1024, True)] * 65), 0),
+        ("hi off", _step(*[(6, 1024, True)] * 64), 0),  # a lower bound
         ("hi off", _step(*[(6, 1024, True)] * 9, (5, 1024, True)), 1.572),
         ("hi", _decode(49), 0),
         ("tp2 fp4", _decode(40), 1.572),
         ("dp8 fp4", _decode(13, 104), 1.572),
-        ("dp8 fp4", PEER, 1.572),
+        ("dp8 fp4", PEER, 0),
         ("dp8 fp4", _decode(193, 8 * 193), 0),
         ("dp4 fp4", _decode(1, 4), 1.572),
     ],
@@ -251,9 +250,7 @@ def test_a_decode_opens_in_the_launches_atom_writes_its_state_in(name, step, us)
     of tasks."""
     walked = _walks(name)[0]
     without = [
-        dataclasses.replace(
-            m, apart=_opens(m, "embedding", "norm", "hc_mix"), other=None
-        )
+        dataclasses.replace(m, apart=_opens(m, "embedding", "norm", "hc_mix"))
         for m in walked
     ]
     more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
@@ -396,12 +393,12 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
     prefill, decode = (512, 1024, False), (1, 1024, True)
     uneven = _step(decode, (3, 1024, True))
     peer = dataclasses.replace(_decode(1), group_prefills=True)
-    for step in _decode(256), _step(prefill), _step(prefill, decode):
+    for step in _decode(256), _step(prefill), _step(prefill, decode), peer:
         assert _seconds(served, step) == _seconds(off, step)
-    for step in _decode(49), peer:  # but for the launch its indexer opens in
-        own, bare = _seconds(served, step), _seconds(off, step)
-        more = own.pop("roofline.launch") - bare.pop("roofline.launch")
-        assert more * 1e6 == pytest.approx(1.572, abs=0.001) and own == bare
+    # But for the launch its indexer opens in.
+    own, bare = _seconds(served, _decode(49)), _seconds(off, _decode(49))
+    more = own.pop("roofline.launch") - bare.pop("roofline.launch")
+    assert more * 1e6 == pytest.approx(1.572, abs=0.001) and own == bare
     cost = StepRooflineBackend(_machine(), served)  # one backend, both steps
     alone, fused = (cost.price(s).terms for s in (peer, _decode(1)))
     assert not any(".mono_" in t.name for t in alone)
