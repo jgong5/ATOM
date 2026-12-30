@@ -98,7 +98,8 @@ def _by_q_and_k(tree, found):
         for norm in [m for m in mine if m.kind == "norm" and not m.gathers]:
             of, _, rest = norm.name.rpartition(".")[2].partition("_")
             grouped = getattr(tree.get_submodule(norm.name), "n_groups", 1) != 1
-            if rest and of in ("q", "k", "query", "key") and not grouped:
+            named = rest in ("norm", "layernorm") and of in ("q", "k", "query", "key")
+            if named and not grouped:
                 widths[of[0]] += norm.dims[0]
                 found.remove(norm)
         q, k = heads[0]

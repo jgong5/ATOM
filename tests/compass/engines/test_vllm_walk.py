@@ -341,6 +341,7 @@ CALLS = ("stock", "once")
         ("some.Query", "query_layernorm key_layernorm", 1),
         ("granite.Granite", "", 1),
         ("k2_horizon.K2Horizon", "q_norm k_norm", 4),
+        ("some.LowRank", "q_a_layernorm kv_a_layernorm", 1),
         ("llama4.Llama4", "qk_norm", 1),
         ("muse_glimmer.MuseGlimmer", "qk_norm", 1),
     ],
@@ -361,9 +362,11 @@ def test_the_default_mode_turns_q_and_k_in_a_kernel_each_unless_of_one_size(
         if m.name.startswith("self_attn.") and m.kind in ("norm", "rotary")
     ]
     qk = [HEADS * HEAD_DIM, kv_heads * HEAD_DIM] if norms else []
+    if low_rank := "_a_" in norms:  # norms between the two halves of a projection
+        qk = [HEAD_DIM, HEAD_DIM]
     want = [HEAD_DIM, *qk]
     if graph in ("cut", "whole") and "Glimmer" not in model:
-        folds = qk and groups == 1 and norms != "qk_norm"
+        folds = qk and groups == 1 and norms != "qk_norm" and not low_rank
         q, k = qk if folds else (0, 0)
         want = [HEAD_DIM + q + k] if kv_heads == HEADS else [HEAD_DIM + q, k]
         want += [] if folds else qk
