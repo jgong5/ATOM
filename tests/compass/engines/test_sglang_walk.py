@@ -698,38 +698,55 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
 
 
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")
+LLAMA = "model", "layers", "input_layernorm", "post_attention_layernorm", "norm"
+INTERNLM2 = "model", "layers", "attention_norm", "ffn_norm", "norm"
+EXAONE = "transformer", "h", "ln_1", "ln_2", "ln_f"  # and the first Qwen's
 
 
 @pytest.mark.parametrize(
-    "norm, forward, first, later",
+    "names, norm, forward, first, later",
     [
-        (RMSNorm, None, 8, 11),  # the layers' norms add the residual, once there is one
-        (RMSNorm, _sandwich, 8, 8),
-        (Gemma, None, 1, 1),
+        # The layers' norms add the residual, once there is one.
+        pytest.param(LLAMA, RMSNorm, None, 8, 11, id="llama"),
+        pytest.param(INTERNLM2, RMSNorm, None, 8, 11, id="internlm2"),
+        pytest.param(EXAONE, RMSNorm, None, 8, 11, id="exaone"),
+        pytest.param(LLAMA, RMSNorm, _sandwich, 8, 8, id="sums"),
+        pytest.param(EXAONE, RMSNorm, _sandwich, 8, 8, id="qwen"),
+        pytest.param(LLAMA, Gemma, None, 1, 1, id="gemma"),
     ],
 )
 def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
-    norm, forward, first, later
+    names, norm, forward, first, later
 ):
     tree = _qwen3_8b()
-    tree.model.norm = _with(norm, HIDDEN)
-    tree.model.layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in "ab")
-    for layer in tree.model.layers:
+    model, at, *own, last = names
+    layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in "ab")
+    for layer in layers:
         layer.self_attn.rotary_emb._force_native = True
-        layer.input_layernorm = _with(norm, HIDDEN)
-        layer.post_attention_layernorm = _with(norm, HIDDEN)
+        layer.self_attn.q_norm = _with(norm, HEAD_DIM)
+        layer.self_attn.k_norm = _with(norm, HEAD_DIM)
+        del layer.input_layernorm, layer.post_attention_layernorm
+        for name in own:
+            setattr(layer, name, _with(norm, HIDDEN))
         if forward:
             layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    inner = tree.model
+    del tree.model, inner.layers, inner.norm
+    setattr(tree, model, inner)
+    setattr(inner, at, layers)
+    setattr(inner, last, _with(norm, HIDDEN))
     walked = walk.walk(tree, torch.bfloat16)
-    assert _kernels(walked, "norm") == [8, 8, first, later, 8, 8, later, later, later]
+    want = [first] * 3 + [later] + [first] * 2 + [later] * 3  # Q's and K's come first
+    assert _kernels(walked, "norm") == want
     assert _kernels(walked, "rotary") == [5, 5]
     assert _kernels(walked, "act") == [2, 2]
     compiled = walk.compiled(walked, 8)
     assert _kernels(compiled, "norm") == [1] * 9
     assert _kernels(compiled, "rotary") == [2, 2]
-    tree.model.layers[0].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
+    layers[1].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
     compiled = walk.compiled(walk.walk(tree, torch.bfloat16), 8)
-    assert _kernels(compiled, "rotary") == [1, 2]
+    # The layers of `h`, all alike in a real model, have no number to tell them by.
+    assert _kernels(compiled, "rotary") == [1 + (at == "layers"), 1]
 
 
 @pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])

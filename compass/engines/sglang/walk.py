@@ -72,8 +72,8 @@ OLMO2 = MODELS + "olmo2.Olmo2Attention"
 MROPE = LAYERS + "rotary_embedding.mrope.MRotaryEmbedding"
 # The norms a layer's residual goes through, but for one that adds it itself, and those of
 # them that the first layer calls before there is one.
-FIRST = "input_layernorm", "attention_norm"
-SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "hidden_norm", "norm"
+FIRST = "input_layernorm", "attention_norm", "ln_1"
+SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "ln_2", "norm", "ln_f"
 ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
 # The kernels Inductor fuses a rotation's own into: one for Q and one for K, and a cast to
 # bf16 of each where a Qwen3 rotates in fp32.
@@ -164,12 +164,12 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
     own = tree.get_submodule(m.name)
     if own in aiter:
         return m
-    if heads:  # a Qwen3's reads bf16 and writes fp32
+    if heads and engines._is(own, TYPES.norms[0]):  # a Qwen3's reads bf16, writes fp32
         return dataclasses.replace(m, kernels=8, dims=(m.dims[0] * (2 + wide) // 2,))
     m = dataclasses.replace(m, fmt="fp32" if wide else m.fmt)
-    if not engines._is(own, LAYERS + "layernorm.RMSNorm"):  # an embedding, or Gemma's
+    if not engines._is(own, TYPES.norms[0]):  # an embedding, or Gemma's
         return m
-    first = m.layer == 0 and name in FIRST
+    first = name in FIRST and at.endswith(".0")
     add = name in SUMS and not adds and not first
     return dataclasses.replace(m, kernels=8 + add * (3 - wide) - (first and wide))
 
