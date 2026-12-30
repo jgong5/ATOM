@@ -213,6 +213,7 @@ def test_a_dp_prefill_beside_a_decoding_rank_states_that_it_does(tmp_path, monke
     idle, prompt, token = None, [[300, 300, False]], [[1, 301, True]]
     steps = [(0.0, 0.1, prompt, token), (0.2, 0.3, prompt, prompt)]
     steps += [(0.4, 0.5, token, token), (0.6, 0.7, prompt, idle)]
+    steps += [(0.8, 0.9, prompt, prompt + token)]  # its decode row beside a prefill
     monkeypatch.setattr(f"{__name__}.DP_STEPS", steps)
 
     views = {n.split()[-1]: v for n, v, _ in bound.steps(dp_record(tmp_path))}
@@ -274,7 +275,8 @@ def keyed_record(path, lines=LINES, atom=ATOM, **more):
     """`record`, with the key a recording runner writes beside its steps,
     its graph sets among the engine config's fields."""
     rec = record(path, lines, **more)
-    engine = ENGINE | {GRAPHS: {"architecture": "AnyForCausalLM"}}
+    graphs = {"architecture": "AnyForCausalLM", "token": {"prefill": [], "decode": []}}
+    engine = ENGINE | {GRAPHS: graphs}
     key = {"host_cpu": "a cpu", "atom": atom, "model": MODEL, "engine": engine}
     (rec / "steps" / "dp0.key.json").write_text(json.dumps(key))
     return str(rec)

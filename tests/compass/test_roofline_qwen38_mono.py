@@ -11,7 +11,7 @@ import functools
 import pytest
 from test_backend_step_roofline_qwen38 import ARGS, CONFIG, json
 from test_roofline_glm52_mono import launched, one_launch_a_kernel, walks
-from test_roofline_kimi_mono_launches import _machine, _step
+from test_roofline_kimi_mono_launches import _machine, _step, expert, moves, reached
 
 from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
@@ -46,6 +46,26 @@ def test_every_layer_is_one_kernel_but_the_block_before_it_the_drafters_too():
 @pytest.mark.parametrize("requests", [1, 4])
 def test_a_served_verify_prices_a_layer_as_one_launch_and_moves_no_work(requests):
     one_launch_a_kernel(_qwen38()[0], _step(*[(4, 1024, True)] * requests), 48)
+
+
+@pytest.mark.parametrize("requests", [1, 4])
+def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on(
+    requests,
+):
+    """No row one of its modules writes for the next, of a layer of either attention."""
+    step, hidden, n = _step(*[(4, 1024, True)] * requests), 2560, 4 * requests
+    streams, mix = 4 * hidden, 2 * (324 + 320) * 4 * hidden * 2
+    mlp = (513 + 1280 + 640) * hidden * 2
+    mlp += reached(512, 10, n) * expert(640, hidden, pad=4)
+    moved = mix + mlp + 6144 * hidden + 2 * n * streams * 2
+    # The recurrence reads each request's state and stores each token's k, u and gate.
+    linear = (16384 + 96 * 2) * hidden + requests * 48 * 128 * 128 * 4
+    linear += n * 48 * (2 * 128 * 2 + 4)
+    # K and V of two heads, an fp32 scale each, and an index key every four tokens.
+    kv = 1024 * requests * 2 * 2 * (256 + 4) + requests * 256 * 128 * 2
+    sparse = (13312 + 640 * 2) * hidden + kv
+    moves(_qwen38()[0], "mono_layer.6", step, moved + linear)
+    moves(_qwen38()[0], "mono_layer.3", step, moved + sparse)
 
 
 def _drafts(cost) -> dict:

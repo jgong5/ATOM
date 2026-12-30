@@ -111,12 +111,14 @@ class DeepseekV41(LaunchFeatures):
     decoder on its tail, replaying the request graph recorded for the step's
     `running_bs` or eagerly. A decode is neither. `install` counts what
     replayed; `recorded` states the decoder's buckets, None where it does not
-    replay; `predict` reads `running_bs` off the view's `target_bs`, which
-    `ForwardMode.decide` settles, runs a DP dummy's tail where its group's
-    runs (`group_tail`), and runs body and tail eagerly on a step its group
-    needs eager (`group_needs_eager`: a score workspace too small for one
-    band, an image prefill). A step ATOM runs eagerly for a reason a view
-    does not carry refuses its fit by name."""
+    replay; `predict` reads `running_bs`, which `ForwardMode.decide` settles
+    for the whole DP group, off the view's `group_tail_bs` or `target_bs`,
+    runs a tail on a DP rank that finishes no prompt, a dummy too, where a
+    peer's runs (`group_tail`) or a peer decodes (`group_decodes`, eagerly),
+    and runs body and tail eagerly on a step its group needs eager
+    (`group_needs_eager`: a score workspace too small for one band, an image
+    prefill). A step ATOM runs eagerly for a reason a view does not carry
+    refuses its fit by name."""
 
     features = ("eager_body", "eager_tail")
 
@@ -176,13 +178,14 @@ class DeepseekV41(LaunchFeatures):
         # collectives being the group's (`BatchView.group_tail`).
         tokens = max(sum_tokens(view.requests), view.group_max_tokens or 0)
         decoder = graphs["decoder"]
-        # A DP dummy runs the decoder only beside a peer's tail: it samples
-        # nothing of its own, though its line produces output.
+        # A DP dummy runs the decoder only beside a peer's tail or a decoding
+        # peer (`group_decodes`): it samples nothing of its own, though its
+        # line produces output.
         own = bool(view.produces_output) and not view.dp_dummy
         # A peer that decodes runs it on every rank too, and the group then
         # replays no request graph.
         tail = (own or view.group_tail or view.group_decodes) and decoder is not None
-        running_bs = view.target_bs or len(view.requests)
+        running_bs = view.group_tail_bs or view.target_bs or len(view.requests)
         # A step some rank's attention backend refuses a graph for runs
         # eagerly as one group, its tail included (`ForwardMode.decide`,
         # `graphable`).

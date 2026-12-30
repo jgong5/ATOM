@@ -341,7 +341,8 @@ class Module:
     index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
     decode), `copy` (as `launch`, of a slice of each token's row: one token's is
     contiguous, a view), `replay_launch` (as `launch`, on an unsplit
-    prefill), `pick_rows` (as `hc_mix`, only
+    prefill, or on any step that replays a token graph where no other pads run it),
+    `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -404,7 +405,8 @@ class Module:
     request), () for any whose requests run alike, `ANY` for any; `parts` the modules a
     kernel runs;
     `again` the `dims` that kernel runs it at once more, after its own launch, () where not;
-    `apart` what ATOM launches before that kernel in place of its own launch, () where not;
+    `apart` what ATOM launches beside that kernel in place of its own launch, one with `mono`
+    at the rows it names a launch for alone, () where not;
     `mono_dims` those it runs it at instead of `dims`, which its own launch pads, () where
     alike; `mono_fp8` how many of a linear's weight rows it reads in fp8, the rest at `fmt`;
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
@@ -524,8 +526,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "gemm" and m.qrep:
         # MLA's query projection under query replication: a decode row's query
         # at the group's heads (`_q_proj_and_k_up_proj(group=True)`), a prefill
-        # row's at this rank's heads alone (`_local_q_proj`, a row view).
+        # row's at this rank's heads alone (`_local_q_proj`, a row view), a prefill
+        # graph's pad row with them.
         local = sum_tokens(view.prefill)
+        if view.graph_tokens:
+            local = tokens - sum_tokens(view.decode)
         work = gemm(local, d[0] // m.qrep, d[1], m.act, m.fmt) if local else Work()
         if decoded := tokens - local:
             work += gemm(decoded, d[0], d[1], m.act, m.fmt)
@@ -573,8 +578,11 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         rows = sum(min(r.query_tokens, d[1]) for r in view.requests)
         return None if fused else Work({}, 2 * rows * d[0])
     split = view.micro_batch_tokens is not None
-    if m.kind == "replay_launch" and (view.decode or split):
-        return None  # steps ATOM replays no decoder on
+    if m.kind == "replay_launch":
+        # A token graph's own, or a step's on which ATOM replays its decoder.
+        graph = m.runs[1] and not m.runs[2]
+        if split or (not view.graph_tokens if graph else view.decode):
+            return None
     if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
     if m.kind == "copy" and (fused or tokens == 1):
@@ -616,7 +624,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "mla_attention":
         return _mla_attention(m, view) + Work(launches=_mla_launches(m, view, tokens))
     if m.kind == "mla_up":
-        return _mla_up(m, view, tokens - sum_tokens(view.prefill))
+        return _mla_up(m, view, tokens)
     if m.kind == "lm_head":
         if not sampled:
             return None
@@ -703,6 +711,47 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     # ponytail: the state is priced at the bf16 rate, a lower bound on an
     # fp32 accumulation the spec states no rate for.
     return Work({ACT: 4 * real * vh * dk * dv}, moved)
+
+
+def held_bytes(m: Module, view: BatchView, sampled: int) -> float:
+    """The bytes `m` moves on a decode in a kernel whose other modules write the rows it
+    reads and read those it writes: its weights, and the KV, index keys and recurrent
+    state it reads and stores. The context an attention reads holds the step's own rows,
+    so one it stores counts once. A pooled KV entry stored, and a KV row whose attention
+    another kernel runs and no write here states, are left out, a lower bound."""
+    if (m.head or m.logits) and not sampled:
+        return 0
+    d, act, new = m.dims, ELEMENT_BYTES[ACT], sum_tokens(view.requests)
+    # On no token, what counts its rows by the step's reads its weights alone; an
+    # attention, which counts the requests', its cache alone at no query head. A new
+    # kind that counts the requests' rows and is neither needs a branch here.
+    queries, rows = {"mla_attention": 2, "linear_attention": 0}, 0
+    n = queries.get(m.kind, int("attention" in m.kind or m.kind == "dsa_index"))
+    dims = (0,) * n + d[n:]
+    alone = dataclasses.replace(m, head=False, logits=False, write=(0, 0), dims=dims)
+    kept = getattr(_work(alone, view, 0, 0), "bytes", 0)
+    if m.kind == "kv_write":
+        rows = 2 * d[1] * d[2] * act
+    elif m.kind == "window_write":
+        kept /= 2  # read as stored
+    elif m.kind == "block_attention":
+        rows = d[1] * act
+    elif m.kind == "block_sparse_attention" and d[5]:
+        q = ELEMENT_BYTES["fp8"] if m.index == "fp4" else act
+        for ranks, own in _mono_scored(m, view.requests):
+            kept -= ranks * sum_tokens(own) * d[5] * d[6] * q
+        rows = -d[6] * ELEMENT_BYTES[m.index]
+    elif m.kind == "dsa_index":
+        rows = d[1] * act / m.ranks
+    elif m.kind == "kda":
+        rows = d[0] * (5 * d[1] + 1) * act
+    elif m.kind == "linear_attention":
+        rows = 2 * (d[1] * d[2] + d[0] * d[3] + d[0]) * act
+    elif m.kind == "index_keys":
+        for r in view.requests:
+            made = r.context_tokens // d[2] - r.cached_tokens // d[2]
+            kept -= made * (d[0] + d[1]) * act
+    return kept - new * rows
 
 
 def _rerun(view: BatchView) -> tuple[RequestShape, ...]:
@@ -1133,8 +1182,8 @@ def _dcp_merge(q: int, heads: int, dcp: int, v: int, packed: bool = True) -> Wor
     return pack + all_to_all(dcp, sent) + combined
 
 
-def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
-    """MLA's up-projection of the latent KV, at `decoded` decode rows.
+def _mla_up(m: Module, view: BatchView, tokens: int) -> Work:
+    """MLA's up-projection of the latent KV, on a step of `tokens` rows.
 
     A decode step absorbs it into two fp8 batched GEMMs, one weight a head:
     each query's no-rope part into the latent width, and the attention's
@@ -1148,7 +1197,9 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     (`_chunked`). The one-pass gather writes bf16, the chunked one `kv_out`:
     fp8 where it feeds an fp8 prefill attention through FlyDSL's gather. Either
     also reads each row's rope once and writes it into every head's K, but for the
-    zero lanes the attention slices off (`zero_rope`).
+    zero lanes the attention slices off (`zero_rope`). A prefill's token graph holds
+    the linear, on its every row, whatever its attention, outside the graph, gathers
+    (`forward_prefill_split`).
 
     Under a decode context-parallel group (`dims[4]`), with the query
     replicated and the output projected before the merge, a decode absorbs
@@ -1165,6 +1216,7 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     dcp = m.dims[4] if len(m.dims) > 4 else 1
     work = Work()
     if view.decode:
+        decoded = tokens - sum_tokens(view.prefill)
         work += _absorbed(decoded, heads * dcp, heads * dcp, nope, v, latent)
     if not (rows := view.prefill):
         return work
@@ -1175,11 +1227,14 @@ def _mla_up(m: Module, view: BatchView, decoded: int) -> Work:
     cached = sum_context(rows) - new
     chunked = _chunked(m, rows, dcp)
     linear = new if not cached or chunked else 0
+    gathered = cached + new - linear
+    if view.graph_tokens:
+        linear = tokens - sum_tokens(view.decode)
     if linear:
         work += gemm(linear, width, latent, m.act, m.fmt)
         unread = linear * latent * (ELEMENT_BYTES[ACT] - ELEMENT_BYTES[m.act])
         work += Work({}, unread, launches=int(m.act != ACT))
-    if gathered := cached + new - linear:
+    if gathered:
         rate = _wider(m.kv, ACT if m.fmt == "fp4" else m.fmt)
         out = m.kv_out if chunked else ACT
         moved = gemm(gathered, width, latent, m.kv, m.fmt, out).bytes
@@ -1484,22 +1539,24 @@ def _kpool_index(m: Module, view: BatchView) -> Work:
     """GLM-5-Next's k-pool indexer over the step's rows
     (`sparse_attn_indexer_kpool`): one key a `pool` tokens, pooled from the
     tokens' keys by their gate. Each token's key and pooling gate are read in
-    bf16, once, and the pools the step completes written once, at `fmt`.
+    bf16, once, and the pools the step completes written once, at `fmt`, the
+    scoring's read of them staying inside.
     It scores its decode rows, and its prefill rows on a sparse prefill
     (`_sparse_prefill` past top k `top`): each such query against every
     pooled key before it, V4's indexer at ratio `pool` (`_index_scores`), at
-    `fmt`, its Q read at `fmt` and each request's pooled keys once. A prefill
+    `fmt`, its Q read at `fmt` and each request's older pooled keys once. A prefill
     run dense scores nothing, as ATOM stages it no index rows. Its top-k over
     the pools, the selection it writes, the partial pool each request keeps
     and the scores' weights are left out of this lower bound."""
     heads, dim, pool, top = m.dims
     rows = view.requests
-    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in rows)
+    scored, dense = view.decode, view.prefill
+    if _sparse_prefill(dense, top):
+        scored, dense = rows, ()
+    # A scored request's keys, written here or read, are all in `_index_scores`.
+    made = sum(r.context_tokens // pool - r.cached_tokens // pool for r in dense)
     moved = sum_tokens(rows) * 2 * dim * ELEMENT_BYTES[ACT]
     work = Work({}, moved + made * dim * ELEMENT_BYTES[m.fmt])
-    scored = view.decode
-    if _sparse_prefill(view.prefill, top):
-        scored += view.prefill
     if not scored:
         return work
     queries = Work({}, sum_tokens(scored) * heads * dim * ELEMENT_BYTES[m.fmt])

@@ -154,8 +154,8 @@ def _sparse_attention(rows) -> Work:
 def _kpool(rows) -> Work:
     """The k-pool indexer over `rows`, by hand: 32 heads of 128 score each
     query against the pooled keys before it, a key a 4 tokens, at fp8; each
-    token's fp8 query and bf16 key and gate read, each request's pooled keys
-    read and the pools the step completes written, at fp8."""
+    token's fp8 query and bf16 key and gate read, and each request's pooled keys
+    read, or written where the step completes them, at fp8."""
     scored = sum(
         x // 4
         for r in rows
@@ -163,10 +163,7 @@ def _kpool(rows) -> Work:
     )
     q = sum(r.query_tokens for r in rows)
     pools = sum(r.context_tokens // 4 for r in rows)
-    made = sum(
-        r.context_tokens // 4 - (r.context_tokens - r.query_tokens) // 4 for r in rows
-    )
-    moved = pools * 128 + q * (32 * 128 + 2 * 128 * 2) + made * 128
+    moved = pools * 128 + q * (32 * 128 + 2 * 128 * 2)
     return Work({"fp8": 2 * 32 * 128 * scored}, moved)
 
 

@@ -108,9 +108,10 @@ def backend(config, tmp_path):
     return OpGraphBackend(SPEC, _op_graphs(store.root, config, "gfx950"), kv="bf16")
 
 
-def view(batch, counts, split=None, unified=False, rung=None):
+def view(batch, counts, split=None, unified=False, rung=None, bucket=None):
     """Rank 0's view of `batch` in a group whose ranks schedule `counts`
-    tokens, split `split`, as `batch_view` builds it from the step's mode."""
+    tokens, split `split`, replaying the prefill token graph of `bucket`
+    tokens, as `batch_view` builds it from the step's mode."""
     r = runner(None, dp_size=DP)
     r.drafter = None
     sync = SimpleNamespace(
@@ -125,7 +126,8 @@ def view(batch, counts, split=None, unified=False, rung=None):
         is_prefill=batch.has_prefill,
         tbo_collective_active=split is not None,
         running_tokens_are_unified=unified,
-        running_tokens=rung,
+        prefill_token_graph=bucket is not None,
+        running_tokens=bucket or rung,
         running_bs=rung or 1,
         use_cudagraph=rung is not None,
     )
@@ -138,6 +140,13 @@ def test_a_prefill_beside_a_decoding_rank_states_that_it_does():
     assert view(decode(3), COUNTS).group_decodes
     assert not view(prefill(7), COUNTS).group_decodes
     assert not view(decode(3), [3] * DP, unified=True, rung=4).group_decodes
+
+
+def test_every_rank_of_a_step_that_replays_a_prefills_graph_states_its_bucket():
+    for batch in prefill(7), decode(3):
+        assert view(batch, COUNTS, bucket=16).graph_tokens == 16
+        assert view(batch, COUNTS).graph_tokens is None
+    assert view(decode(3), [3] * DP, unified=True, rung=4).graph_tokens is None
 
 
 def gemms(*rows):

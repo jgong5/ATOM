@@ -77,6 +77,8 @@ def test_the_key_moves_with_all_that_may_move_a_steps_time(monkeypatch, tmp_path
         "QKV_VERSION": "EXPERIMENTAL",
         "HIP_LAUNCH_BLOCKING": "1",
         "AMD_SERIALIZE_KERNEL": "3",
+        "HSA_ENABLE_SDMA": "0",
+        "HSA_TOOLS_LIB": "tool.so",
     }.items():
         with monkeypatch.context() as patch:
             patch.setenv(name, value)
@@ -88,6 +90,7 @@ def test_the_key_leaves_out_what_a_record_states_and_what_moves_no_time(monkeypa
     plain = _key()
     monkeypatch.setenv("AITER_JIT_DIR", "/kernels")
     monkeypatch.setenv("GPU_PINNED_MIN_XFER_SIZE", "4194304")  # SGLang's own
+    monkeypatch.setenv("HSA_TOOLS_ROCPROFILER_V1_TOOLS", "0")  # the recorder's tool's
     recorded = {"max_running_requests": 4, "schedule_policy": "lpm"}
     assert _key(**recorded, mem_fraction_static=0.7, log_level="warning") == plain
 

@@ -1558,16 +1558,18 @@ def empty_dummies(line: dict, lines) -> bool:
     return stated is not None and None not in lines and stated < group_tokens(lines)
 
 
-def group_tails(ranks: Iterable[list[dict]]) -> frozenset[int]:
+def group_tails(ranks: Iterable[list[dict]]) -> dict[int, int]:
     """The steps at which some rank of `ranks`, one run's rank records as their
     lines, finishes a prompt's prefill: its line names a request (`named`
-    holds a request whose prompt was digested whole at its final chunk)."""
-    return frozenset(
-        s["step"]
+    holds a request whose prompt was digested whole at its final chunk). By
+    step, the group's `running_bs` (`BatchView.group_tail_bs`), which that line
+    states as `target_bs` where its rows are fewer."""
+    return {
+        s["step"]: s.get("target_bs") or len(s["rows"])
         for lines in ranks
         for s in lines
         if s.get("named") and not s["is_dummy_run"]
-    )
+    }
 
 
 def context_only(lines: list[dict]) -> bool:
@@ -2109,6 +2111,7 @@ def _dummy_hosts(
                 group_max_tokens=peaks.get(s["step"]),
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=s["step"] in tails,
+                group_tail_bs=tails.get(s["step"]),
                 group_decodes=s["step"] in decodes,
             )
         )
@@ -2202,7 +2205,7 @@ def _label(
         dummy_host = _dummy_hosts(
             lines,
             peaks,
-            tails or frozenset(),
+            tails or {},
             peer_cut,
             starts,
             group_busy,
@@ -2257,6 +2260,7 @@ def _label(
             group_rows=(sent or {}).get(s["step"]) if dp else None,
             group_needs_eager=s.get("group_needs_eager", False),
             group_tail=dp and s["step"] in (tails or ()),
+            group_tail_bs=(tails or {}).get(s["step"]) if dp else None,
             group_prefills=dp and s["step"] in prefills,
             group_decodes=dp and s["step"] in decodes,
             prefill_duty=duties[i],

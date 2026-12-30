@@ -21,13 +21,17 @@ from test_roofline_kimi_mono_launches import (
     _held,
     _machine,
     _step,
+    expert,
     kernel_seconds,
+    moves,
+    one_kernel,
+    reached,
 )
 from test_run_modules_mtp import HERE
 
 from compass.cost.shape import sum_tokens
-from compass.cost.work import Work, _work
-from compass.pricing.roofline.step_roofline import StepRooflineBackend, _moe
+from compass.cost.work import _work
+from compass.pricing.roofline.step_roofline import StepRooflineBackend
 
 #: The experts' MXFP4, and the fp8 that ATOM's recipes quantize the rest to online.
 FP4 = json.loads((HERE / "deepseek_r1_0528_mxfp4_config.json").read_text())
@@ -69,14 +73,9 @@ def _glm52(drafts=3) -> list:
     return walks(config, skip, [*own, "*.mlp.*expert*"], *args, envs=envs)
 
 
-def launched(modules, step) -> float:
-    """The price of one kernel that runs `modules` on `step`, a `head` one on a row a
-    request, on their summed work."""
-    tokens, work = sum_tokens(step.requests), Work()
-    for m in modules:
-        rows = len(step.requests) if m.head else tokens
-        alone = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
-        work += alone or _work(m, step, tokens, rows) or Work()
+def launched(modules, step, kernel="mono_layer") -> float:
+    """The price of the one `kernel` that runs `modules` on `step` (`one_kernel`)."""
+    work = one_kernel(kernel, modules, step)
     return kernel_seconds(work)
 
 
@@ -88,12 +87,20 @@ NATIVE |= {"mono_dims": (), "mono_fp8": 0}
 def one_launch_a_kernel(walked, step, kernels: int) -> None:
     """`step`'s target runs `kernels` layers in one kernel each, priced on their
     modules' summed work, and holds each module once, at its `mono_dims` and `mono_fp8`
-    where it has them and not `quantized`, and those run `again` twice."""
+    where it has them and not `quantized`, those run `again` twice, what runs `apart`
+    before a kernel in place of a module's own launch, and the final norm unreduced."""
     backend, tokens = StepRooflineBackend(_machine(), walked), sum_tokens(step.requests)
     layers, moved = collections.defaultdict(list), collections.Counter()
     plain = {"name": "", "layer": -1, **NATIVE}
     for m in walked:
         if m.mono and not m.passes:
+            own = dataclasses.replace(m, **plain)
+            final = m.mono[0][1] == m.kind
+            moved.update(m.apart)
+            moved[own] -= bool(m.apart or final)
+            if final:
+                moved[dataclasses.replace(own, ranks=1, fused=False)] += 1
+                continue
             if m.again:
                 dims = m.again + tuple(map(abs, m.dims[len(m.again) :]))
                 m = dataclasses.replace(m, dims=dims, ranks=1, fused=False)
@@ -134,10 +141,14 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
     assert {(6, "self_attn.indexer.wq_b"), (10, "self_attn.indexer.wq_b")} <= apart
     assert all(name.startswith("self_attn.indexer") for _, name in apart)
     again = {key: m.again for key, m in at.items() if m.again}
-    assert again == {(n, name): dims for n in (6, 10) for name, dims in INDEXER.items()}
-    assert not [m for m in fused if 3 <= m.layer < 11 and (m.again or not m.mono)]
+    rerun = {(n, name): dims for n in (6, 10) for name, dims in INDEXER.items()}
+    first = {(3, "input_layernorm"): (6144,)}  # its input reduced before it
+    assert again == rerun | first
+    assert [m.layer for m in fused if m.again] == [3]
+    assert not [m for m in fused if 3 <= m.layer < 11 and not m.mono]
     for walked in (served, fused):
-        assert not [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
+        placed = [m for m in walked if (m.layer < 3 or m.passes) and m.mono]
+        assert [m.name for m in placed] == ["model.norm"]
     for walked, once in (served, {3, 4, 5, 7, 8, 9}), (fused, set(range(3, 11))):
         qkv = [m for m in walked if m.layer >= 3 and m.name.endswith("qkv_a_proj")]
         assert {m.dims for m in qkv if not m.passes} == {PADDED}
@@ -152,6 +163,42 @@ def test_a_moe_layer_is_one_kernel_and_its_indexer_apart_unless_the_kernel_holds
 def test_a_served_verify_prices_a_layer_as_one_launch(requests, drafts):
     for walked in _glm52(drafts)[:2]:
         one_launch_a_kernel(walked, _step(*[(drafts + 1, 1024, True)] * requests), 8)
+
+
+@pytest.mark.parametrize(
+    "requests,drafts,us", [(1, 3, 558.37), (2, 3, 733.57), (1, 4, 605.01)]
+)
+def test_a_served_verify_reduces_once_before_its_first_kernel(requests, drafts, us):
+    """The last dense layer's output in a launch of its own, and nothing that runs on
+    what a kernel has reduced: the final norm, a selecting layer's own input norm."""
+    step, rows = _step(*[(drafts + 1, 1024, True)] * requests), requests * (drafts + 1)
+    for walked, selecting in zip(_glm52(drafts)[:2], (2, 0)):
+        backend = StepRooflineBackend(_machine(), walked)
+        alone = collections.Counter()
+        for m, count in _held(backend, step, rows):
+            if m.kind == "norm" and m.dims[0] == 6144:
+                alone[m.ranks] += count
+        # The dense layers reduce in five norms, the very first runs on the embedding.
+        assert alone == {4: 5 + 1, 1: 1 + 1 + selecting}
+        if selecting:
+            price = sum(t.seconds for t in backend.price(step).terms)
+            assert price * 1e6 == pytest.approx(us, abs=0.01)
+
+
+@pytest.mark.parametrize("requests", [1, 2])
+def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(requests):
+    """No row one of its modules writes for the next, the indexer among them."""
+    step, hidden, n = _step(*[(4, 1024, True)] * requests), 6144, 4 * requests
+    qkv, q_b, o_proj = 2624 * hidden, 4096 * 2048, hidden * 4096
+    kv_b, router = 16 * (192 + 256) * 512, 256 * hidden * 2
+    # Each request's entries, the new ones stored and the others read.
+    kv = 1024 * requests * (512 + 64)
+    moved = qkv + q_b + o_proj + kv_b + router + kv + 2 * n * hidden * 2
+    moved += (reached(256, 8, n) + 1) * expert(512, hidden)
+    index = q_b + (128 + 2 * 32) * hidden + 1024 * requests * 128
+    served, fused, _ = _glm52()
+    moves(served, "mono_layer.6", step, moved)
+    moves(fused, "mono_layer.6", step, moved + index)
 
 
 @pytest.mark.parametrize("drafts", [3, 4])

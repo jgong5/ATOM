@@ -336,10 +336,10 @@ def test_a_dummy_s_loop_is_labelled_under_the_switch_and_only_then(monkeypatch):
         _line(2, True, 2000, pull=2380),
     ]
     starts = [450, 1400, 2400]  # the latest pull over the ranks after each line
-    off = step_labels._dummy_hosts(lines, {1: 8, 2: 8}, frozenset())
+    off = step_labels._dummy_hosts(lines, {1: 8, 2: 8}, {})
     assert all(set(h) <= set(step_labels.DUMMY_SEGMENTS) for _, _, h, _ in off)
     on = step_labels._dummy_hosts(
-        lines, {1: 8, 2: 8}, frozenset(), None, starts, [False, True, False]
+        lines, {1: 8, 2: 8}, {}, None, starts, [False, True, False]
     )
     (s1, _, h1, _), (s2, _, h2, _) = on
     assert (s1, s2) == (1, 2)
