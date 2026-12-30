@@ -575,6 +575,44 @@ class PSLaw:
         return min(self.call_ps_solo_bytes_per_s, self.call_ps_nic_bytes_per_s / w)
 
 
+#: ``COMPASS_KV_PROJ_CHECK=1`` (opt-in, for untimed check runs; unset or 0, nothing changes): each
+#: shortcut `settle_ps` and `NicPS` take in place of computing again (`settle_ps`' kept count of
+#: writes with bytes left, a clone's `next_end` answer taken from its original and the Store windows
+#: it shares) is computed the long way too and must be equal, or the run raises
+#: "COMPASS_KV_PROJ_CHECK: ..."; the shortcuts checked are logged by name ("compass: KV projection
+#: check, ...") at 1, 10, 100, every 100000 and at exit. Read once, at import.
+PROJ_CHECK = "COMPASS_KV_PROJ_CHECK"
+_PROJ_CHECK = switch_on(PROJ_CHECK)
+#: `PROJ_CHECK`'s counts: the shortcuts checked equal, by name.
+_PROJ_COUNTS: dict = {}
+
+
+def _proj_checked(name: str) -> None:
+    """`PROJ_CHECK`: one shortcut of `name` checked equal; told at 1, 10, 100 and
+    every 100000 of a name."""
+    n = _PROJ_COUNTS[name] = _PROJ_COUNTS.get(name, 0) + 1
+    if n in (1, 10, 100) or n % 100000 == 0:
+        _proj_told(f"{name} at {n}")
+
+
+def _proj_told(when: str = "at exit") -> None:
+    import logging
+    import os
+
+    logging.getLogger(__name__).info(
+        "compass: KV projection check, pid %d, %s: %s checked equal",
+        os.getpid(),
+        when,
+        ", ".join(f"{k} {v}" for k, v in sorted(_PROJ_COUNTS.items())) or "none",
+    )
+
+
+if _PROJ_CHECK:
+    import atexit
+
+    atexit.register(_proj_told)
+
+
 class NicPS:
     """`CALL_NIC_PS`: one serving stage's NIC as a fluid. `flows`: the calls on the
     wire, by post order, each ``[bytes left, bytes start, start, job, write,
@@ -605,13 +643,25 @@ class NicPS:
         # `next_end`'s last answer and what it read (the same answer, computed once)
         self._ne_key = None
         self._ne_val = None
+        # `PROJ_CHECK`: an answer a clone took from its original (`clone`), computed
+        # again on its first use; and the versions of the Store windows a clone
+        # shares with its original, which no pass of the clone may change
+        self._ne_check = False
+        self._shared_ver = None
 
     def clone(self, remap: dict) -> NicPS:
         """A copy whose calls belong to the jobs ``remap[id(job)]`` (`first_done`'s
-        clones); the windows are copied, the original left as it was."""
+        clones), the original left as it was. The Store windows are shared, not
+        copied: a pass (`settle_ps`, `next_end`, `advance`) reads them and never
+        adds or forgets one (`PROJ_CHECK`: `check_shared_windows` after the
+        clone's pass). Where the original's `next_end` answer is current, the clone
+        takes it: its flows, windows, tl and seq are the original's, so its key is
+        the same tuple and the answer the one it would compute."""
         c = NicPS(self.law)
         c.seq, c.tl, c.token = self.seq, self.tl, self.token
-        c.gets, c.puts = self.gets.copy(), self.puts.copy()
+        c.gets, c.puts = self.gets, self.puts
+        if _PROJ_CHECK:
+            c._shared_ver = (self.gets.ver, self.puts.ver)
         for s, f in self.flows.items():
             job = remap[id(f[3])]
             c.flows[s] = [f[0], f[1], f[2], job, f[4], f[5]]
@@ -620,7 +670,37 @@ class NicPS:
             job = remap.get(id(p[3]))
             if job is not None:
                 c.pend[(id(job), j)] = [p[0], p[1], p[2], job, j]
+        if self._ne_key is not None and self._ne_key == self._ne_key_now():
+            c._ne_key, c._ne_val = self._ne_key, self._ne_val
+            c._ne_check = _PROJ_CHECK
         return c
+
+    def _ne_key_now(self) -> tuple:
+        """`next_end`'s cache key for the fluid as it is now, what its answer reads:
+        the flows change only with tl (`advance`), seq (a post) or their count (an
+        end)."""
+        return (
+            self.tl,
+            self.seq,
+            len(self.flows),
+            self.gets,
+            self.gets.ver,
+            self.puts,
+            self.puts.ver,
+        )
+
+    def check_shared_windows(self) -> None:
+        """`PROJ_CHECK`: the Store windows this clone shares with its original are
+        as they were at the clone."""
+        if self._shared_ver is None:
+            return
+        now = (self.gets.ver, self.puts.ver)
+        if now != self._shared_ver:
+            raise RuntimeError(
+                f"{PROJ_CHECK}: a clone's pass changed the Store windows it shares:"
+                f" versions {self._shared_ver} -> {now}"
+            )
+        _proj_checked("NicPS.clone.windows")
 
     def busy(self, job, j: int) -> bool:
         """Whether write `j` of `job` has a call on the wire."""
@@ -679,10 +759,13 @@ class NicPS:
         start (None with none)."""
         if not self.flows:
             return None
-        # what the answer reads: the flows change only with tl (`advance`), seq (a post) or their count (an end)
-        key = (self.tl, self.seq, len(self.flows), self.gets, self.gets.ver, self.puts, self.puts.ver)
+        key = self._ne_key_now()
+        inherited = None
         if key == self._ne_key:
-            return self._ne_val
+            if not self._ne_check:
+                return self._ne_val
+            # `PROJ_CHECK`: the answer a clone took from its original, computed again
+            inherited, self._ne_check = self._ne_val, False
         fl, copied = self.flows, False  # read in place; copied (bytes left, bytes start) once a window passes a boundary
         t, n = self.tl, len(self.flows)
         while True:
@@ -704,6 +787,13 @@ class NicPS:
                 if nxt > x:
                     f[0] -= r * (nxt - x)
             t = nxt
+        if inherited is not None:
+            if inherited != best:
+                raise RuntimeError(
+                    f"{PROJ_CHECK}: a clone took next_end {inherited!r} from its"
+                    f" original, computed {best!r}"
+                )
+            _proj_checked("NicPS.next_end.inherited")
         self._ne_key, self._ne_val = key, best
         return best
 
@@ -994,8 +1084,27 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     # Each heap entry carries the time of the event that pushed it (`at`; the first loop's, -inf).
     read, heads, crossed, found, at, last, prev = -math.inf, False, math.inf, math.inf, -math.inf, None, None
 
+    # The writes with bytes left, counted once and kept as the pass ends their last
+    # bytes (`end_call`, the only place a write's bytes change in the pass): at a
+    # `t` no job arrived after, every job counts, so the kept count is the recount's.
+    live_n = sum(1 for job in jobs for w in job.writes if w[1] > 0)
+    a_last = max((job.a for job in jobs), default=-math.inf)
+
     def tasks(t: float) -> int:
-        live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
+        if t >= a_last:
+            live = live_n
+            if _PROJ_CHECK:
+                again = sum(
+                    1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0
+                )
+                if again != live:
+                    raise RuntimeError(
+                        f"{PROJ_CHECK}: settle_ps' writes with bytes left at {t!r}:"
+                        f" kept {live}, recounted {again}"
+                    )
+                _proj_checked("settle_ps.tasks")
+        else:
+            live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
         return min(cap, live + spans.count(t))
 
     def asked(w) -> bool:
@@ -1033,12 +1142,15 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     best = math.inf
 
     def end_call(seq: int, t: float) -> None:
-        nonlocal best, found
+        nonlocal best, found, live_n
         f = nic.flows.pop(seq)
         job, j = f[3], f[4]
         del nic.where[(id(job), j)]
         w = job.writes[j]
+        had = w[1] > 0
         w[1] -= f[5]
+        if had and not w[1] > 0:  # its last bytes: one write with bytes left fewer
+            live_n -= 1
         w[0] = t
         if nic.done is not None:  # COMPASS_STORE_GET_NIC: the head prices its gets on these
             nic.done.add(f[2], t)
@@ -1156,7 +1268,20 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: in
         clones.append(c)
     if ps is not None:
         remap = {id(job): c for job, c in zip(jobs, clones)}
-        proj = settle_ps(clones, math.inf, False, law, gap, ps.clone(remap), spans.copy(), cap, first=(after, writes))
+        nic = ps.clone(remap)
+        proj = settle_ps(
+            clones,
+            math.inf,
+            False,
+            law,
+            gap,
+            nic,
+            spans.copy(),
+            cap,
+            first=(after, writes),
+        )
+        if _PROJ_CHECK:
+            nic.check_shared_windows()
         if seen is not None:
             seen.append(proj)
         return proj.at
@@ -1186,6 +1311,8 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     nic.done, nic.done_new = Wire(), []
     proj = settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    if _PROJ_CHECK:
+        nic.check_shared_windows()
     if seen is not None:
         seen.append(proj)
     return list(nic.done_new) + nic.live()
