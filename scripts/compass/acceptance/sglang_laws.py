@@ -473,9 +473,9 @@ def tokenizer(model: str, laws: str, at: str) -> None:
 
 
 def streams(file: str | Path) -> dict[str, dict]:
-    """`vllm_laws.turns` of each number of streams of `file`, which `loops` wrote."""
+    """`vllm_laws.turns` of each number of streams of `file`, which `loops` wrote, if it did."""
     found: dict[str, dict] = {}
-    for line in Path(file).read_text().splitlines():
+    for line in Path(file).read_text().splitlines() if Path(file).exists() else ():
         r = json.loads(line)
         key = r["stream"], -r["left"], r["inputs"], r["outputs"]
         told = {k: r[k] for k in ("from", "ttft", "decode")}

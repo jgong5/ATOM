@@ -78,7 +78,7 @@ fit() { mvp_smi "$rec" python3 -m compass.engines.vllm.fit "${seeds[@]/#/$out/re
 tokenizer() { mvp_smi "$rec" python3 "$here/vllm_laws.py" tokenizer "$model" "$out/laws" "$(hostname)"; }
 compare() { MVP_SERVER_ARGS=--enable-logging-iteration-details mvp_beside vllm; }
 split() {
-    mvp_smi "$rec" python3 "$here/vllm_laws.py" split "$out/compare/sim/run1" "$out/compare/real" "$out/laws" "$out/card.json" &&
+    mvp_smi "$rec" python3 "$here/vllm_laws.py" split "$out/compare/sim/run1" "$out/compare/real" "$out/laws" &&
         mvp_smi "$rec" python3 "$here/sglang_laws.py" state "$out/compare/real" "$out/card.json"
 }
 mvp_stages "$@"

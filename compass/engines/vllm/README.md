@@ -256,8 +256,8 @@ A law fitted before these columns is refused, as is one that states no `operator
 step of more rows than they were timed at.
 
 Each launch waits behind kernels that only read, so its products follow one another as in
-the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a slower kernel than
-vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
+the recorded serve's held steps. Under 5 rows torch's `linear`, which times a layer's, picks a
+slower kernel than vLLM's function: 7.5 ms against 4.0 for a step of one row. So a decode step's are timed
 whole. A step with a prompt has too many row counts for that.
 
 The three runs that make the laws, in the image they are for:
