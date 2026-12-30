@@ -99,7 +99,7 @@ def _with_sums(tree, found):
     # one's kernel runs the final norm. A layer of a norm on both sides, as Muse Glimmer's,
     # runs two in a kernel, which moves what the two are charged already.
     owners = [m.name[:-4] for m in found if m.eager and m.name.endswith(".add")]
-    final = [i for i, m in enumerate(found) if m.name == "model.norm"]
+    final = [i for i, m in enumerate(found) if m.kind == "norm"][-1:]
     for owner in dict.fromkeys(owners):
         layer = tree.get_submodule(owner)
         mine = [
@@ -115,7 +115,7 @@ def _with_sums(tree, found):
         before = engines._is(getattr(layer, first), *TYPES.norms)
         for i in mine:
             found[i] = replace(found[i], residual=1 + before)
-        if final and owner == owners[-1]:
+        if owner == owners[-1] and final[0] not in mine:
             if before:  # the final norm adds the last sum, which nothing reads
                 found[mine[-1]] = replace(found[mine[-1]], residual=1)
             else:

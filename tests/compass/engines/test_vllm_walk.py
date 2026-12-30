@@ -550,7 +550,8 @@ def _both_norms(self, h):  # Muse Glimmer's
 
 
 @pytest.mark.parametrize("graph", GRAPHS)
-@pytest.mark.parametrize("final", [True, False])  # a pipeline's earlier stage has none
+# ChatGLM's name for it, and none, as in a pipeline's earlier stage.
+@pytest.mark.parametrize("final", ["norm", "final_layernorm", None])
 @pytest.mark.parametrize(
     "forward, sums, last",
     [
@@ -568,10 +569,10 @@ def test_a_fused_sum_moves_what_inductors_kernels_do(forward, sums, last, final,
         if forward is _both_norms:
             layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
             layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
+    norm = tree.model._modules.pop("norm")
     if final:
+        setattr(tree.model, final, norm)
         sums = sums[:-1] + last
-    else:
-        del tree.model.norm
     walked = walk.walk(tree, *GRAPHS[graph])
     norms = [m for m in walked if m.kind == "norm" and "self_attn" not in m.name]
     if graph in ("eager", *CALLS):  # whose additions are launches of their own
