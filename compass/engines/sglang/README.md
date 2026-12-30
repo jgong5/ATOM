@@ -176,14 +176,14 @@ unless compiled.
 AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product, and unless compiled their sigmoid.
 Past one TP rank the LM head's all-gather ends in a copy, which costs a launch floor in every mode, and is a view
 where one row is sampled.
-A MiniCPM's division of its last norm's output, over all the step's rows, is a launch of its bytes, compiled or not. So are,
-over the sampled rows of the logits:
+A MiniCPM's division of its last norm's output, over all the step's rows, is a launch of its bytes, compiled or not.
+So are, over the sampled rows of the logits:
 
 - A `logit_scale` on the model's logits processor that is not None, a 1 included, as Granite, Granite 4.0 and a TeleFLM
   with `use_mup` set. A compiled decode multiplies in the head's product, unless that writes fp32 logits of two
-  rows or more. That takes Inductor's own product, where autotuning can pick PyTorch's, which adds a launch.
-- A soft cap, as Muse Glimmer's. It casts the logits to fp32 too, and reads fp32 ones past one TP rank as
-  they were gathered, in place of the copy.
+  rows or more. That is a lower bound: a launch of its own would add 4.6 us to 32 decodes of granite-4.0-350m
+  at 512 tokens, at TP1 on one MI308X (0.54%).
+- A soft cap, as Muse Glimmer's. It casts the logits to fp32 too, and past one TP rank takes the place of the copy.
 
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0. A compiled decode launches
@@ -224,8 +224,8 @@ SGLang also runs work that it could skip, the first two for an MLA model on aite
 - It scales Devstral-2-123B's Q by 1, in eight launches a layer, for a `llama_4_scaling_beta` of
   0.0 (#6668). Not priced: at TP1 on one MI308X, a prefill of 8192 tokens would take 8.99 ms more
   (0.19%), and 32 decodes at 8192 tokens, not compiled, 1.27 ms more (2.52%).
-- It casts a bf16 head's logits to fp32 in a launch of their own, where the product can write fp32, as under
-  `--enable-fp32-lm-head`, or past one TP rank the all-gather's copy (#6829). Not priced: at TP1 on one MI308X,
+- It casts a bf16 head's logits to fp32 in a launch of their own (#6872), where at one TP rank its samplers take
+  bf16 ones, and past one the all-gather's copy could cast them. Not priced: at TP1 on one MI308X,
   32 decodes of Qwen3-8B at 512 tokens would take 8.1 us more (0.18%), and of granite-4.0-350m, compiled,
   6.0 us more (0.71%).
 

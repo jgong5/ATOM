@@ -155,8 +155,8 @@ def _fused_write(layer, kv_dtype) -> tuple[float, float]:
 
 def _around_head(head, model) -> list[Module]:
     """What `model` launches between its last norm and the end of its forward, but its LM
-    `head`, whose product and all-gather could themselves write the fp32 logits that
-    SGLang casts bf16 ones to: that cast has no price."""
+    `head`. The cast of a bf16 head's logits to fp32 has no price: at one TP rank SGLang's
+    samplers take bf16 ones, and past one its kernel that copies the gathered can cast."""
     wide, found = 1 + (head.out == "fp32"), []
     logits = getattr(model, "logits_processor", None)
     if hasattr(model, "scale_width"):  # MiniCPM divides all rows, not the sampled
@@ -169,7 +169,7 @@ def _around_head(head, model) -> list[Module]:
     if capped:  # one kernel, which casts too
         dims = wide * logits.vocab_size, 2 * logits.vocab_size
         found.append(Module("softcap", "launch", dims, head=True))
-    if head.ranks > 1 and not (capped and wide == 2):  # that kernel reads the gathered
+    if head.ranks > 1 and not capped:  # the cap's kernel can read what was gathered
         # The logits' all-gather ends in a copy of them, a view of one row.
         found.append(Module(f"{head.name}.gather_copy", "copy", head=True))
     return found

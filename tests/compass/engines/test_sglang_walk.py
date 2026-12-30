@@ -745,14 +745,13 @@ def test_a_logit_scale_is_a_launch_unless_inductor_writes_the_product(scale, fp3
 
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("fp32", [False, True])
-def test_a_soft_cap_is_one_kernel_with_the_cast_or_the_gathers_copy(fp32, ranks):
+def test_a_soft_cap_is_one_kernel_with_the_cast_and_the_gathers_copy(fp32, ranks):
     tree = _qwen3_8b()
     tree.lm_head.tp_size = ranks
     attrs = {"final_logit_softcapping": 30.0, "vocab_size": VOCAB - 8}
     tree.logits_processor.__dict__.update(attrs, use_fp32_lm_head=fp32)
     cap = (1, 8 * (8 if fp32 else 6) * (VOCAB - 8))  # the head's padding is not read
-    copy = [(1, 0)] * (ranks == 2 and not fp32)
-    assert _past_norm(tree, 5, 5, graph=8) == [cap, *copy]
+    assert _past_norm(tree, 5, 5, graph=8) == [cap]
     tree.logits_processor.final_logit_softcapping = None
     assert _past_norm(tree, 5, 5, graph=8) == [(1, 0)] * (ranks == 2)
 
