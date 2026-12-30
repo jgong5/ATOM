@@ -5,6 +5,8 @@
 vLLM's model built on the meta device by `compass.engines.walk` over vLLM's
 layer types, so it imports no vLLM module."""
 
+import inspect
+import re
 from dataclasses import replace
 
 from compass import engines
@@ -85,7 +87,40 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         if m.name == "model.norm" and hasattr(tree, "scale_width"):
             # Its `forward` divides the norm's output, one launch in every mode.
             found.append(Module("divide", "launch", m.dims * 2))
+    if once:
+        found = _with_sums(tree, found)
     return _by_q_and_k(tree, found, calls) if once or calls else found
+
+
+def _with_sums(tree, found):
+    # Inductor fuses an addition of a layer's own `forward` into a norm's kernel, which
+    # reads the residual too and writes the sum for the next addition. An addition of a
+    # norm's output, as Exaone 4's, writes the sum in place of that output, and the last
+    # one's kernel runs the final norm. A layer of a norm on both sides, as Muse Glimmer's,
+    # runs two in a kernel, which moves what the two are charged already.
+    owners = [m.name[:-4] for m in found if m.eager and m.name.endswith(".add")]
+    final = [i for i, m in enumerate(found) if m.kind == "norm"][-1:]
+    for owner in dict.fromkeys(owners):
+        layer = tree.get_submodule(owner)
+        mine = [
+            i
+            for i, m in enumerate(found)
+            if m.kind == "norm" and m.name.rpartition(".")[0] == owner
+        ]
+        if not mine or len(mine) > owners.count(owner):
+            continue
+        # Whether it norms what it adds to later: the first call to run holds no other.
+        source = inspect.getsource(type(layer).forward)
+        first = re.search(r"self\.(\w+)\([^()]*\)", source)[1]
+        before = engines._is(getattr(layer, first), *TYPES.norms)
+        for i in mine:
+            found[i] = replace(found[i], residual=1 + before)
+        if owner == owners[-1] and final[0] not in mine:
+            if before:  # the final norm adds the last sum, which nothing reads
+                found[mine[-1]] = replace(found[mine[-1]], residual=1)
+            else:
+                found[final[0]] = replace(found[final[0]], eager=True)
+    return found
 
 
 def _by_q_and_k(tree, found, calls):
@@ -170,8 +205,7 @@ def _beside(tree, m, whole, calls, once):
     copied, kind, fused = [], "launch", not calls
     if engines._is(layer := tree.get_submodule(owner), MINICPM3):
         v, rope = (m.dims[0] * d for d in (layer.v_head_dim, layer.qk_rope_head_dim))
-        # One graph writes the pad of V for the cache and again for the attention.
-        yield Module(f"{owner}.pad", "launch", (v, qk * (1 + whole)), layer=m.layer)
+        yield Module(f"{owner}.pad", "launch", (v, qk), layer=m.layer)
         yield Module(f"{owner}.slice", "launch", (v, v), layer=m.layer)
         # Run eagerly, the pad is a fill and a copy, which writes V once more. Q's rope
         # part is copied out and back, and K's two parts into K, its rope part from one
@@ -190,10 +224,9 @@ def _beside(tree, m, whole, calls, once):
             yield Module(f"{owner}.gather_copy", "copy", layer=m.layer)
         # Its QKV interleaves the heads, so its reshapes copy Q, K and V, each of every
         # rank. Inductor keeps V's alone, which an op it cannot fuse into reads. One graph
-        # copies this rank's V, for the cache and again for the attention, and this rank's
-        # Q and K for a rope it calls.
+        # copies this rank's V alone, and this rank's Q and K for a rope it calls.
         v = kv if whole else kv * tp
-        yield Module(f"{owner}.v_copy", "launch", (v, v * (1 + whole)), layer=m.layer)
+        yield Module(f"{owner}.v_copy", "launch", (v, v), layer=m.layer)
         ranks = 1 if calls else tp
         copied = [("q", qk * ranks), ("k", kv * ranks)]
     if engines._is(layer, GLIMMER):
