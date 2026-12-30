@@ -205,8 +205,7 @@ def _beside(tree, m, whole, calls, once):
     copied, kind, fused = [], "launch", not calls
     if engines._is(layer := tree.get_submodule(owner), MINICPM3):
         v, rope = (m.dims[0] * d for d in (layer.v_head_dim, layer.qk_rope_head_dim))
-        # One graph writes the pad of V for the cache and again for the attention.
-        yield Module(f"{owner}.pad", "launch", (v, qk * (1 + whole)), layer=m.layer)
+        yield Module(f"{owner}.pad", "launch", (v, qk), layer=m.layer)
         yield Module(f"{owner}.slice", "launch", (v, v), layer=m.layer)
         # Run eagerly, the pad is a fill and a copy, which writes V once more. Q's rope
         # part is copied out and back, and K's two parts into K, its rope part from one
@@ -225,10 +224,9 @@ def _beside(tree, m, whole, calls, once):
             yield Module(f"{owner}.gather_copy", "copy", layer=m.layer)
         # Its QKV interleaves the heads, so its reshapes copy Q, K and V, each of every
         # rank. Inductor keeps V's alone, which an op it cannot fuse into reads. One graph
-        # copies this rank's V, for the cache and again for the attention, and this rank's
-        # Q and K for a rope it calls.
+        # copies this rank's V alone, and this rank's Q and K for a rope it calls.
         v = kv if whole else kv * tp
-        yield Module(f"{owner}.v_copy", "launch", (v, v * (1 + whole)), layer=m.layer)
+        yield Module(f"{owner}.v_copy", "launch", (v, v), layer=m.layer)
         ranks = 1 if calls else tp
         copied = [("q", qk * ranks), ("k", kv * ranks)]
     if engines._is(layer, GLIMMER):

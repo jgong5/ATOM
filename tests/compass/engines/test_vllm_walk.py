@@ -196,10 +196,10 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     "graph, moved",
     [
         # The launches of each price and the values a head they move beside V: the
-        # padded V written once or twice, or its fill, then its copy and those of Q's
-        # rope part, out and back, and of K's two parts.
+        # padded V, or its fill, then its copy and those of Q's rope part, out and
+        # back, and of K's two parts.
         ("cut", [(1, HEAD_DIM)]),
-        ("whole", [(1, 2 * HEAD_DIM)]),
+        ("whole", [(1, HEAD_DIM)]),
         (
             "eager",
             [(1, HEAD_DIM), (5, 2 * 32 + 2 * 32 + 2 * (HEAD_DIM - 32) + 32)],
@@ -457,10 +457,9 @@ def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
     q, k = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
     each = {
         "cut": [2 * k * ranks],
-        # One graph writes this rank's V twice.
-        "whole": [3 * k],
-        "stock": [3 * k, 2 * q, 2 * k],
-        "once": [3 * k, 2 * q, 2 * k],
+        "whole": [2 * k],
+        "stock": [2 * k, 2 * q, 2 * k],
+        "once": [2 * k, 2 * q, 2 * k],
         "eager": [2 * q * ranks, 2 * k * ranks, 2 * k * ranks],
     }[graph]
     if ranks > 1:  # every rank's Q, K and V joined
