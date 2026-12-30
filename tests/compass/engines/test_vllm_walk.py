@@ -51,6 +51,7 @@ Row = _cls(L + "linear.RowParallelLinear", LinearBase)
 Embedding = _cls(L + "vocab_parallel_embedding.VocabParallelEmbedding")
 LMHead = _cls(L + "vocab_parallel_embedding.ParallelLMHead", Embedding)
 RMSNorm = _cls(L + "layernorm.RMSNorm")
+GemmaRMSNorm = _cls(L + "layernorm.GemmaRMSNorm")
 Rotary = _cls(L + "rotary_embedding.base.RotaryEmbedding")
 Attention = _cls(L + "attention.attention.Attention")
 SiluAndMul = _cls(L + "activation.SiluAndMul")
@@ -317,8 +318,8 @@ def test_muse_glimmers_gate_and_query_scale_are_the_launches_vllm_makes(
 #: What `walk` is told of a graph: `cut` is the default mode's, `stock` that of mode 1 and
 #: `once` that of mode 2.
 GRAPHS = {
-    "cut": (False, False, False),
-    "whole": (True, False, False),
+    "cut": (False, False, True),
+    "whole": (True, False, True),
     "stock": (True, True, False),
     "once": (True, True, True),
     "eager": (False, False, False),
@@ -437,13 +438,9 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
     assert terms(layer, "cut") == terms(layer, "whole") == bare
 
 
-@pytest.mark.parametrize("rows", [1, 8192])
-@pytest.mark.parametrize("groups, more", [(1, 0), (4, 14)])
-@pytest.mark.parametrize("graph", GRAPHS)
-def test_k2_horizons_grouped_norm_costs_three_launch_floors_more(
-    graph, groups, more, rows
-):
-    tree, step = _qwen3_8b(), BatchView((RequestShape(rows, 8192, rows == 1),))
+def _launches(tree, change, graph, rows):
+    """What `change` adds to the launches of `tree`, whose other prices it keeps."""
+    step = BatchView((RequestShape(rows, 8192, rows == 1),))
 
     def terms():
         modules = walk.walk(tree, *GRAPHS[graph])
@@ -451,17 +448,90 @@ def test_k2_horizons_grouped_norm_costs_three_launch_floors_more(
         return _terms(build_backend({"step_roofline": True}, d), step)
 
     before = terms()
-    grouped = _cls("vllm.model_executor.models.k2_horizon.K2HorizonRMSNorm", RMSNorm)
-    norms = [tree.model.norm]
-    for layer in tree.model.layers:
-        norms += [layer.input_layernorm, layer.post_attention_layernorm]
-    for norm in norms:
-        norm.__class__, norm.n_groups = grouped, groups
+    change(tree)
     after = terms()
-    floors = after.pop("roofline.launch", 0)
+    launched = after.pop("roofline.launch", 0) + after.pop("roofline.copy", 0)
     assert after == before
-    # Of the 5 norms the first takes no residual to add.
-    assert floors == pytest.approx(more * MACHINE.value("device.kernel_floor_s"))
+    return launched
+
+
+def _norms(tree):
+    """`tree`'s norms of the hidden states, and those of Q and K."""
+    layers, attns = tree.model.layers, [y.self_attn for y in tree.model.layers]
+    wide = [n for y in layers for n in (y.input_layernorm, y.post_attention_layernorm)]
+    return [*wide, tree.model.norm], [n for a in attns for n in (a.q_norm, a.k_norm)]
+
+
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("groups", [1, 4])
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_k2_horizons_grouped_norms_cost_the_launch_floors_vllm_makes(
+    graph, groups, rows
+):
+    grouped = _cls("vllm.model_executor.models.k2_horizon.K2HorizonRMSNorm", RMSNorm)
+
+    def change(of):
+        def swap(tree):
+            for norm in _norms(tree)[of]:
+                norm.__class__, norm.n_groups = grouped, groups
+
+        return swap
+
+    floor = MACHINE.value("device.kernel_floor_s") * (groups > 1)
+    # A fill, a scaling and an addition, which the first of the 5 norms has not.
+    wide = _launches(_qwen3_8b(), change(0), graph, rows)
+    assert wide == pytest.approx(14 * floor)
+    # Of Q and K each a fill, a scaling the rope does not fuse, and a copy, a view of one
+    # row unless the graph of more serves it.
+    each = 1 + (graph in ("eager", *CALLS)) + (rows > 1 or GRAPHS[graph][2])
+    qk = _launches(_qwen3_8b(), change(1), graph, rows)
+    assert qk == pytest.approx(4 * each * floor)
+
+
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("graph", GRAPHS)
+def test_a_gemma_norms_weight_is_a_launch_floor_unless_fused_and_two_eagerly(
+    graph, rows
+):
+    def swap(tree):
+        wide, qk = _norms(tree)
+        for norm in wide + qk:
+            norm.__class__ = GemmaRMSNorm
+
+    each = {"eager": 2, "stock": 1, "once": 1}.get(graph, 0)
+    floor = MACHINE.value("device.kernel_floor_s")
+    launched = _launches(_qwen3_8b(), swap, graph, rows)
+    assert launched == pytest.approx(9 * each * floor)
+
+
+@pytest.mark.parametrize("rows", [1, 8192])
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize(
+    "factor, divides",
+    [("normalizer", 0), ("embedding_multiplier", 0), ("scale_emb", 1)],
+)
+def test_a_model_that_scales_outside_its_layers_launches_it(
+    factor, divides, graph, ranks, rows
+):
+    tree = _qwen3_8b()
+    tree.model.embed_tokens.tp_size = ranks
+
+    def swap(tree):
+        # Gemma's model holds the factor itself, the others' configs do.
+        tree.model.config = NS()
+        holder = tree.model if factor == "normalizer" else tree.model.config
+        setattr(holder, factor, 12.0)
+        if divides:
+            tree.scale_width = 9.0
+
+    # The embedding's kernel or the first norm's fuses it, unless an all-reduce is ahead of
+    # it and the norm is called.
+    scales = graph == "eager" or ranks > 1 and graph in CALLS
+    each = StepRooflineBackend(MACHINE, [Module("x", "hc_mix", (HIDDEN, HIDDEN))])
+    step = BatchView((RequestShape(rows, 8192, rows == 1),))
+    want = (scales + divides) * _terms(each, step)["roofline.hc_mix"]
+    assert _launches(tree, swap, graph, rows) == pytest.approx(want)
 
 
 @pytest.mark.parametrize("model", ["muse_glimmer.MuseGlimmer", "llama4.Llama4"])
