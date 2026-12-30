@@ -37,3 +37,4 @@ hpsnk8	273485ffecff52d470e56a00394516216be55751	hpsna7 + projection #1 with the 
 hpsnv8	a1ccffec198c707906ce82289a0fb8e0553ea084	batch 8 check tree (checked repeats only, never timed): hpsnm8 + a clone's taken next_end answer compared under any horizon (check-only; COMPASS_KV_PROJ_CHECK)
 hpsnj7	98f11dad538386218b073953905f4f0531238088	hpsna7 + a head whose waiting requests all wait on their Store loads passes its polls, each pass replayed (10ef4e5706) + DRY_POLL_CHECK counted by kind
 hpsnw8	f2188ccd52dc2dd9ce8ff7183676f781d2191296	batch 9 check tree (checked runs only, never timed): hpsnk8 + a clone's taken next_end answer compared under any horizon (check-only; COMPASS_KV_PROJ_CHECK)
+hpsm8T	53e37c50cce155f29d917593467f45a8f6b360db	hpsnm8 traced (#5855 trace hooked in, stage.sh TRACED=1): crit.py figures only, never timed (where batch 8 left c160)

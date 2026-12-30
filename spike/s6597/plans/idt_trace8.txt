@@ -1,0 +1,6 @@
+# KIND POINT TREE TAG TIMEOUT_S: drive.sh step idt (IDT_PLAN=idt_trace8.txt), untimed: the traced c120 server on
+# hpsnm8 (tree hpsm8T, #5855's trace hooked in, as hpsa7T on hpsna7), as HP_c120_trc7: crit.py after it, and its first
+# segment's stand-in (HP_c160_trc8). Results in results/idt/HP_c120_trc8 and HP_c160_trc8 (crit.json, crit.txt). On a
+# one-card lease beside other untimed runs: launched with TRACE_SHARED=1, its crit and posts say "shared socket: shares
+# only, not wall" (node/shares_only.py) and its verdict is not counted: shares only, never a timing.
+trace c120 hpsm8T HP_c120_trc8 21600
