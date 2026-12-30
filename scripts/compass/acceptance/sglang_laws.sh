@@ -6,8 +6,9 @@
 # sglang_laws.sh [STAGE...]: fits SGLang's step law and host law on one MI308X card at TP1,
 # compares a run they price with a real serve on the same card, and splits the gap.
 # The stages, all of them in this order when none is named:
-#   record     a recorded serve (compass.engines.sglang.record) of sglang_laws.py's load
-#   fit        both laws, with their held-out errors
+#   record     a recorded serve (compass.engines.sglang.record) of sglang_laws.py's load at each
+#              seed of the word list SEEDS, default "6203 6204"
+#   fit        both laws, once, on the recordings of all of SEEDS, with their held-out errors
 #   tokenizer  the tokenizer, timed on this host's CPUs, into the host law
 #   compare    mvp_compare.sh sglang tp1 under them
 #   stamped    the same serve recorded, no step held; not a compared one
@@ -15,7 +16,7 @@
 #
 # Runs where vllm_laws.sh does, with its inputs, containers and exit code, and mvp_compare.sh's
 # SIM. OUT must hold operators.json, of `python -m compass.engines.sglang.operators` on the
-# card GPUS names, and gets what a later stage reads: record, laws, compare, stamped, card.json,
+# card GPUS names, and gets what a later stage reads: record-<seed>, laws, compare, stamped, card.json,
 # host.jsonl, tokenizer_host.jsonl and each stage's log. Prints SGLANG_LAWS_RC=<rc>.
 set -euo pipefail
 
@@ -30,7 +31,7 @@ stages="record fit tokenizer compare stamped split"
 mvp_laws sglang "$stages" "$@"
 [ -f "$out/operators.json" ] || { echo "sglang_laws: $out has no operators.json" >&2; exit 2; }
 
-# In the container: ROOT OUT MODEL WAIT_S DURATION_S GPUS GPU record|stamped, then the
+# In the container: ROOT OUT MODEL WAIT_S DURATION_S GPUS GPU record-<seed>|stamped, then the
 # recorder's --host and --image. The recorded serve has the flags of mvp_compare.sh's real
 # one, and its warm-up; the stamped one its loads too.
 serve=$(
@@ -38,8 +39,8 @@ serve=$(
 set -u
 . "$1/scripts/compass/_lib.sh"
 . "$1/scripts/compass/acceptance/mvp_serve.sh"
-root=$1 out=$2 model=$3 wait_s=$4 duration=$5 gpus=$6 gpu=$7 dir=$2/$8 stamps=()
-[ "$8" = record ] || stamps=(--stamps)
+root=$1 out=$2 model=$3 wait_s=$4 duration=$5 gpus=$6 gpu=$7 dir=$2/$8 seed=${8#record-} stamps=()
+[ "$8" != stamped ] || stamps=(--stamps)
 shift 8
 work=$(mktemp -d) && cd "$work"
 port=$(compass_held_port)
@@ -62,7 +63,7 @@ if ((${#stamps[@]})); then
             "$root/compass_harness/compass_harness/session_ids.py" >"$dir/aiperf.log" 2>&1 &&
         mvp_loops "$model" "$port" 1 "$dir/streams.jsonl" || exit 1
 else
-    python3 "$root/scripts/compass/acceptance/sglang_laws.py" drive "http://127.0.0.1:$port" "$out/load.txt" || exit 1
+    python3 "$root/scripts/compass/acceptance/sglang_laws.py" drive "127.0.0.1:$port" "$model" "$seed" "$out/load-$seed.txt" || exit 1
 fi
 failed=0
 EOF_SERVE
@@ -71,10 +72,18 @@ recorded() {
     mvp_smi "$rec" bash -c "$serve" serve "$root" "$out" "$model" "${WAIT_S:-600}" "${DURATION_S:-60}" "$GPUS" "$gpu" \
         "$1" "${at[@]}"
 }
-record() { recorded record; }
+read -ra seeds <<<"${SEEDS:-6203 6204}"
+record() {
+    local seed
+    for seed in "${seeds[@]}"; do recorded "record-$seed" || return; done
+}
 fit() {
-    mvp_smi "$rec" python3 -m compass.engines.sglang.fit "$out/record" --operators "$out/operators.json" --out "$out/laws" &&
-        mvp_smi "$rec" python3 "$here/sglang_laws.py" ones "$out/record" "$out/laws"
+    local seed records=("${seeds[@]/#/$out/record-}")
+    mvp_smi "$rec" python3 -m compass.engines.sglang.fit "${records[@]}" --operators "$out/operators.json" --out "$out/laws" || return
+    for seed in "${seeds[@]}"; do
+        echo "seed $seed"
+        mvp_smi "$rec" python3 "$here/sglang_laws.py" ones "$out/record-$seed" "$out/laws" || return
+    done
 }
 tokenizer() { mvp_smi "$rec" python3 "$here/sglang_laws.py" tokenizer "$model" "$out/laws" "$(hostname)"; }
 compare() {

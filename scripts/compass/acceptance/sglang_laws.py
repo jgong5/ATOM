@@ -5,7 +5,7 @@
 
 loops ADDRESS MODEL SEED OUT: sends the server at ADDRESS closed loops of 1, 8 and 32
     streams, on a simulated run's clock where ATOM_COMPASS_RUN names one
-drive URL LOG: sends the server at URL the recording's load
+drive ADDRESS MODEL SEED LOG: sends the server at ADDRESS the recording's load
 ones RECORD LAWS: the step law's errors on the prompt steps of RECORD whose requests
     all have one new token, apart from the others'
 tokenizer MODEL LAWS HOST: states in the host law of LAWS, fitted on HOST, what MODEL's
@@ -38,6 +38,9 @@ from statistics import median, quantiles
 
 #: `loops`' requests a stream, at each number of streams, and a prompt's tokens.
 LOOPS, PROMPT = {1: 12, 8: 8, 32: 4}, 1000
+#: Seconds a loop's first request leaves before the rest. A real server's first prompt
+#: batch takes one request or two of an equal start, by a race on its host.
+EARLY = 0.01
 #: The recording's cached prompts, whose starts are its contexts: LONG ones first.
 SLOTS, LONG = [74900] * 3 + [40000] * 5 + [10000] * 26, 8
 #: A context ends at one of a slot's few cuts, so that the prefix tree stays as shallow
@@ -46,15 +49,29 @@ SLOTS, LONG = [74900] * 3 + [40000] * 5 + [10000] * 26, 8
 SHARED, CUTS, LONG_CONTEXT = (1000, 9000, 36000), 4, 18000
 #: The new tokens of one prompt step, by SGLang's default.
 CHUNK = 16384
-SEED = 6203
+#: The recording's completions, one after another and then as bursts, each sent once the
+#: one before has ended: the prompt tokens of each, whose bodies `http_intake` is fitted on.
+LONE, BURSTS = (250, 500, 1000, 2000, 4000) * 15, [8] * 16 + [32] * 10
 #: The tokens `tokenizer` times: of prompts, eight of each length, which SGLang encodes
 #: whole under SPLIT and in pieces from there, cut where a message ends: the first is
 #: long and the REST short, as in cc-traces; and of one answer's decode, of new ids.
 ENCODED, SPLIT = (100, 500, 2000, 6000, 12000, 24000, 72000, 216000), 10000
 REST, DECODED, DECODES = (500, 1000) * 4, (5, 10, 20, 40), 200
-#: MI308X's attention speeds as #6334 has them, in place of the law's pair.
-SPEEDS = [0.845, 0.673]
 GRADED = "ttft p90 ms", "tpot p90 ms", "requests/s", "output tokens/s"
+
+
+def _body(model: str, prompt: list[int], tokens: int) -> bytes:
+    asked = {"model": model, "prompt": prompt, "max_tokens": tokens, "stream": True}
+    # As the model's generation_config.json says, which a chat request takes.
+    asked |= {"temperature": 0.6, "top_k": 20, "top_p": 0.95, "ignore_eos": True}
+    return json.dumps(asked).encode()
+
+
+def _post(address: str, body: bytes, headers: dict = {}):  # noqa: B006 - only read
+    connection = http.client.HTTPConnection(address)
+    headers = {"Content-Type": "application/json"} | headers
+    connection.request("POST", "/v1/completions", body, headers)
+    return connection
 
 
 def loops(address: str, model: str, seed: str, out: str) -> None:
@@ -99,15 +116,11 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
             events.put(error)
 
     def send(stream: int, prompt: list[int], tokens: int) -> dict:
-        body = {"model": model, "prompt": prompt, "max_tokens": tokens, "stream": True}
-        # As the model's generation_config.json says, which a chat request takes.
-        body |= {"temperature": 0.6, "top_k": 20, "top_p": 0.95, "ignore_eos": True}
-        data, headers = json.dumps(body), {"Content-Type": "application/json"}
+        body, headers = _body(model, prompt, tokens), {}
         told = {"inputs": len(prompt), "outputs": tokens, "from": now()}
         if run:
             headers["tracestate"] = tracestate_with(None, *clock.stamp_send(asked.name))
-        connection = http.client.HTTPConnection(address)
-        connection.request("POST", "/v1/completions", data, headers)
+        connection = _post(address, body, headers)
         threading.Thread(target=read, args=(stream, connection), daemon=True).start()
         return told | {"connection": connection}
 
@@ -139,26 +152,32 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
         prompt = [rng.randrange(1000, 100000) for _ in range(PROMPT)]
         return prompt, rng.randint(64, 192)
 
+    def wait(seconds: float) -> None:
+        if not run:
+            return time.sleep(seconds)
+        until = clock.now + seconds
+        while clock.now < until:
+            clock.next_event(until)
+
     early: list[tuple] = []
     with open(out, "w") as sink:
         for width, count in LOOPS.items():
             # The draw of the loops SGLang was first timed on, so both ask the same.
             rng = random.Random(f"{seed}/{width}:{count}:64:192:{PROMPT}")
             todo = [[ask(rng) for _ in range(count)] for _ in range(width)]
-            if run:
-                idle = clock.now + 2
-                while clock.now < idle:
-                    clock.next_event(idle)
-            else:
-                time.sleep(2)
-            live = {
-                stream: send(stream, *asks.pop(0)) for stream, asks in enumerate(todo)
-            }
+            wait(2)
+            live, firsts = {}, []
+            for stream, asks in enumerate(todo):
+                if stream == 1:
+                    wait(EARLY)
+                live[stream] = send(stream, *asks.pop(0))
             while live:
                 for _, stream, at, ended in pumped():
                     told = live[stream]
                     if not ended:
-                        told.setdefault("first", at)
+                        if "first" not in told:
+                            told["first"] = at
+                            firsts.append(at)
                         told["last"] = at
                         continue
                     del live[stream]
@@ -169,6 +188,9 @@ def loops(address: str, model: str, seed: str, out: str) -> None:
                     sink.write(json.dumps({"stream": stream} | told) + "\n")
                     if todo[stream]:
                         live[stream] = send(stream, *todo[stream].pop(0))
+            # The next batch's first tokens come a prompt step later, over 0.1 s.
+            batch = sum(at < min(firsts) + 0.02 for at in firsts)
+            print(f"{width} streams: the first prompt batch held {batch}")
     if run:
         while clock.next_event(math.inf) != math.inf:
             pass
@@ -253,8 +275,8 @@ def _calls(rng: random.Random) -> tuple[list[list[int]], list[tuple]]:
     return cuts, calls
 
 
-def drive(url: str, log: str) -> None:
-    rng, began = random.Random(SEED), time.time()
+def drive(address: str, model: str, seed: str, log: str) -> None:
+    rng, began = random.Random(int(seed)), time.time()
 
     def draw(tokens: int) -> list[int]:
         return [rng.randrange(1000, 100000) for _ in range(tokens)]
@@ -263,12 +285,20 @@ def drive(url: str, log: str) -> None:
         asked = {"max_new_tokens": tokens, "temperature": 0, "ignore_eos": True}
         body = json.dumps({"input_ids": prompts, "sampling_params": asked}).encode()
         kind = {"Content-Type": "application/json"}
-        asked = urllib.request.Request(f"{url}/generate", body, kind)
+        asked = urllib.request.Request(f"http://{address}/generate", body, kind)
         with urllib.request.urlopen(asked) as answered:
             answers = json.load(answered)
         got = [answer["meta_info"]["completion_tokens"] for answer in answers]
         if got != [tokens] * len(prompts):
             raise ValueError(f"an answer is not of {tokens} tokens")
+
+    def complete(sizes: list[int]) -> None:
+        bodies = [_body(model, draw(size), 2) for size in sizes]
+        time.sleep(0.1)
+        for sent in [_post(address, body) for body in bodies]:
+            if b"[DONE]" not in sent.getresponse().read():
+                raise ValueError("a completion did not end")
+            sent.close()
 
     cuts, calls = _calls(rng)
     # A request's own node, and its slot's that end within its cached tokens.
@@ -284,6 +314,11 @@ def drive(url: str, log: str) -> None:
             sink.write(f"{time.time() - began:.0f} s: {what}\n")
 
         done(f"prefix tree nodes: median {median(depths):.0f}, most {max(depths)}")
+        for size in rng.sample(LONE, len(LONE)):
+            complete([size])
+        for count in BURSTS:
+            complete([PROMPT] * count)
+        done(f"{len(LONE)} completions alone, {len(BURSTS)} bursts")
         slots = [draw(size) for size in SLOTS]
 
         def drawn(rows: list) -> list[list[int]]:
@@ -306,15 +341,13 @@ def drive(url: str, log: str) -> None:
             done(f"{len(beside)} beside {len(rows)} rows, {new} new tokens")
 
 
-def _law(laws: str, speeds: list | None = None):
+def _law(laws: str):
     """What prices a step by the step law in `laws`, or None where the law refuses it."""
     from compass.cost.resolver import CostRefused
     from compass.cost.shape import BatchView
     from compass.pricing.step.step_linear import StepLinearBackend, StepLinearLaw
 
     law = json.loads((Path(laws) / "step_linear.json").read_text())
-    if speeds:
-        law["operators"]["attention_s"]["prompt"]["speeds"] = speeds
     price = StepLinearBackend(StepLinearLaw(law)).price
 
     def priced(step: dict) -> float | None:
@@ -504,7 +537,7 @@ def split(sim: str, stamped: str, laws: str) -> None:
     from compass.pricing.step import serve_laws, serve_record
 
     record = Path(stamped)
-    steps, price, other = _steps(record), _law(laws), _law(laws, SPEEDS)
+    steps, price = _steps(record), _law(laws)
     host = json.loads((Path(laws) / "host.json").read_text())["laws"]
     refused = 0
     for step in steps:
@@ -532,7 +565,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
         )
         idle = step["before"] < step["launched"] and _kind(step) == "graph_decode"
         step["D but idle"] = step["took" if idle else "D"]
-        step["D at speeds"] = other(step) or step["D"]
     print(f"{len(steps)} steps; the {refused} the step law refuses keep their seconds")
     replays = {
         "itself": ("took", "real"),
@@ -540,7 +572,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
         "but idle": ("D but idle", "real"),
         "host law": ("D", "law waiting"),
         "no wait": ("D", "law"),
-        "speeds": ("D at speeds", "law"),
     }
     real = [step["handed"] for step in steps]
     moved = {
@@ -584,7 +615,6 @@ def split(sim: str, stamped: str, laws: str) -> None:
             "  the host law": less("host law", "step law"),
             "  the launch's wait, unpriced": less("no wait", "host law"),
             "  neither": list(neither),
-            f"at speeds {SPEEDS} it moves by": less("speeds", "no wait"),
         }
         print(f"\n{name}, {len(ran)} requests, {len(asked)} simulated")
         print(f"{'':<40}", *(f"{metric:>16}" for metric in GRADED))
