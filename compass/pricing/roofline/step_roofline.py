@@ -331,21 +331,25 @@ def _traffic(m: Module, view: BatchView, tokens: int, sampled: int) -> float:
     hyper-connection's streams, or the widest a linear of the kernel reads, each kernel
     projecting the state itself. V4.1's last MoE output, which its next kernel adds, and
     the blocks Kimi-K3's residual attention reads are left out, a lower bound."""
-    moved = 0
+    moved, kinds = 0, {p.kind for p in m.parts}
     for p in m.parts:
         if p.kind == "moe":
             rows = sampled if p.head else tokens
             moved += sum(_moe(p, view, rows, inside=True), Work()).bytes
         else:
             moved += held_bytes(p, view, sampled)
+        if p.kind == "sparse_attention" and "window_write" in kinds:
+            # The window it reads holds the rows this kernel stores.
+            moved -= sum_tokens(view.requests) * p.dims[1] * ELEMENT_BYTES[p.fmt]
     streams = [p.dims[0] * p.dims[1] for p in m.parts if p.kind == "mhc"]
     width = max(streams or [p.dims[1] for p in m.parts if p.kind == "gemm"])
+    # Check a newly placed kernel against its arguments: no branch here refuses it.
     ends = 2
     if m.kind in ("mono_compress", "mono_head"):  # it writes KV alone, or ids
         ends = 1
     # MiniMax-M3 and Kimi-K3 hand a layer's output on beside the residual, not added:
     # a row more for the kernel that opens a layer, and for the one that closes it.
-    elif any(p.kind == "block_sparse_attention" for p in m.parts):
+    elif "block_sparse_attention" in kinds:
         ends = 4
     elif not streams and m.kind != "mono_layer":
         ends = 3

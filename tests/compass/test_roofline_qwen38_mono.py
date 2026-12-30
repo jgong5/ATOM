@@ -62,7 +62,7 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on
     linear = (16384 + 96 * 2) * hidden + requests * 48 * 128 * 128 * 4
     linear += n * 48 * (2 * 128 * 2 + 4)
     # K and V of two heads, an fp32 scale each, and an index key every four tokens.
-    kv = (1024 * requests + n) * 2 * 2 * (256 + 4) + requests * 256 * 128 * 2
+    kv = 1024 * requests * 2 * 2 * (256 + 4) + requests * 256 * 128 * 2
     sparse = (13312 + 640 * 2) * hidden + kv
     moves(_qwen38()[0], "mono_layer.6", step, moved + linear)
     moves(_qwen38()[0], "mono_layer.3", step, moved + sparse)

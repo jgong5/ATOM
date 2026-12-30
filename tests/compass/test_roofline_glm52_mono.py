@@ -160,8 +160,8 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(req
     step, hidden, n = _step(*[(4, 1024, True)] * requests), 6144, 4 * requests
     qkv, q_b, o_proj = 2624 * hidden, 4096 * 2048, hidden * 4096
     kv_b, router = 16 * (192 + 256) * 512, 256 * hidden * 2
-    # Each request's entries read, each new one stored.
-    kv = (1024 * requests + n) * (512 + 64)
+    # Each request's entries, the new ones stored and the others read.
+    kv = 1024 * requests * (512 + 64)
     moved = qkv + q_b + o_proj + kv_b + router + kv + 2 * n * hidden * 2
     moved += (reached(256, 8, n) + 1) * expert(512, hidden)
     index = q_b + (128 + 2 * 32) * hidden + (1024 * requests + n) * 128

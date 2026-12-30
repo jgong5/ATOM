@@ -131,7 +131,8 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_row_it_takes_and_hands_on(row
     new, row = rows * 2 * 128, rows * hidden * 2
     experts = (reached(128, 4, rows) + 1) * expert(768, hidden)
     index = 2 * 128 * hidden + rows * 128  # its query's and key's columns, its key
-    moved = qkv + index + o_proj + router + experts + 1024 * new + new + 4 * row
+    # The new K and V are of the 1024 read.
+    moved = qkv + index + o_proj + router + experts + 1024 * new + 4 * row
     moves(walked, "mono_layer.3", step, moved)
     moves(walked, "mono_layer.4", step, moved - index)  # another's selection
     moves(walked, "mono_pre.1", step, qkv + new + 3 * row)

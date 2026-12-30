@@ -291,13 +291,14 @@ def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on
     one = _decode(1)
     k1 += entry
     k2 += 128 * entry
+    both = k1 + k2 - entry  # one kernel holds the row it stores
     moves(tp8, "mono_k1.2", one, k1 + scorer + streams)
     moves(tp8, "mono_k2.2", one, k2 + moe + pool + index + streams)
-    moves(tp8, "mono_layer.0", one, k1 + k2 + moe + streams)
-    moves(tp8, "mono_layer.3", one, 5 * (k1 + k2 + moe + pool) + streams)
+    moves(tp8, "mono_layer.0", one, both + moe + streams)
+    moves(tp8, "mono_layer.3", one, 5 * (both + moe + pool) + streams)
     # Each row's new pooled entry gets an index key of 128 fp4 columns.
     packs = 1024 * hidden * 2 + 128 * 512 * 2
-    whole = k1 + k2 + moe + pool + index / 2 + scorer + packs + 64
+    whole = both + moe + pool + index / 2 + scorer + packs + 64
     moves(fp4, "mono_layer.2", one, whole + streams)
     moves(fp4, "mono_compress.2", _decode(48), packs + 48 * (64 + hidden * 2))
     draft = 2 * 128 * hidden + reached(128, 3, 5) * expert(288, hidden, pad=3)
