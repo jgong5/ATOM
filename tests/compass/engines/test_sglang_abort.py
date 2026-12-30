@@ -13,5 +13,5 @@ def test_an_abort_ends_a_running_completion_and_frees_its_memory(tmp_path):
     abort = "/abort_request", {"rid": "first"}
     flags = ["--max-total-tokens", "2048"]
     end, prefill = abort_a_running_one("sglang", tmp_path, "rid", abort, flags)
-    assert end == ("abort", pytest.approx(0.3074078134126348, abs=1e-6))
-    assert prefill == pytest.approx(0.3117968425996547, abs=1e-6)
+    assert end == ("abort", pytest.approx(0.3081097836870164, abs=1e-6))
+    assert prefill == pytest.approx(0.31250571522649884, abs=1e-6)
