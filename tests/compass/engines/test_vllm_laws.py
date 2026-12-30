@@ -326,6 +326,7 @@ def test_the_worker_refuses_laws_of_another_start(load, where, value, message):
         ("HIP_LAUNCH_BLOCKING", "1"),
         ("AMD_SERIALIZE_KERNEL", "3"),
         ("HSA_ENABLE_SDMA", "0"),
+        ("HSA_TOOLS_LIB", "tool.so"),
         ("HIP_FORCE_DEV_KERNARG", None),
         ("DISABLE_DEFERRED_ALLOC", "1"),
         ("REMOTE_ALLOC", "1"),
@@ -345,6 +346,10 @@ def test_laws_of_a_start_with_another_hip_variable_are_refused(
 
     with pytest.raises(ValueError, match=f"vllm_key is another engine's: {name} None"):
         load(change)
+
+
+def test_the_variable_the_recorders_tool_sets_is_in_no_key(load, monkeypatch):
+    load(lambda run: monkeypatch.setenv("HSA_TOOLS_ROCPROFILER_V1_TOOLS", "0"))
 
 
 def test_a_host_law_prices_the_kinds_its_engine_names_alone():
