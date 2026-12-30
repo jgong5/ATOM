@@ -338,11 +338,11 @@ class Module:
     token reads, elements a token writes, and the rows a request it runs on where
     not its tokens), `kv_write` (as `attention`),
     `window_write` (bytes a row, copied as stored, and the last rows a request
-    writes at most), `launch` (as `hc_mix`, or none: its floor alone, or V4.1's
-    index lists: compression ratio, top k, window, bytes an entry on a prefill and on a
-    decode), `copy` (as `launch`, of a slice of each token's row: one token's is
-    contiguous, a view), `replay_launch` (as `launch`, on an unsplit
-    prefill), `pick_rows` (as `hc_mix`, only
+    writes at most), `launch` (as `hc_mix`, but a third the elements it moves whatever its
+    tokens, or none: its floor alone, or V4.1's index lists: compression ratio, top k,
+    window, bytes an entry on a prefill and on a decode), `copy` (as `launch`, of a slice
+    of each token's row: one token's is contiguous, a view), `replay_launch` (as
+    `launch`, on an unsplit prefill), `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
     ids its top-k picks a row). `fmt` is its weight, KV or state format, `act`
@@ -595,7 +595,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
     if m.kind == "copy" and (fused or tokens == 1):
         return None
     if m.kind in ("launch", "copy", "pick_rows", "replay_launch"):
-        return Work({}, tokens * sum(d) * act)
+        return Work({}, (tokens * sum(d[:2]) + sum(d[2:])) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:
         # `d[0]` elements a token read and `d[1]` written, in bf16.

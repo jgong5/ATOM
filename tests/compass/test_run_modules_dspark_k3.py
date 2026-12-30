@@ -140,11 +140,12 @@ def _walked(root, draft, kda=(1,), mono="0"):
         env={**os.environ, "PYTHONPATH": str(TREE), "ATOM_MONO_ENABLE": mono},
     )
     assert done.returncode == 0, done.stderr[-4000:]
-    rows = json.loads(done.stdout.splitlines()[-1])
-    return [
-        Module(**{k: tuple(v) if isinstance(v, list) else v for k, v in m.items()})
-        for m in rows
-    ]
+    return json.loads(  # each object a module, those of `apart` too
+        done.stdout.splitlines()[-1],
+        object_hook=lambda m: Module(
+            **{k: tuple(v) if isinstance(v, list) else v for k, v in m.items()}
+        ),
+    )
 
 
 def _counted(modules, draft):
