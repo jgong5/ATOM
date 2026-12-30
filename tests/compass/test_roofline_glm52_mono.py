@@ -67,7 +67,7 @@ def _glm52(drafts=3, selects=6) -> list:
     past it, and its MTP drafter: as served, with the indexer in the kernel, and with
     mono off."""
     kinds = [
-        "full" if n in (0, 1, 2, selects, selects + 4) else "shared" for n in range(11)
+        "full" if n in (0, 1, 2, selects, selects + 4) else "shared" for n in range(12)
     ]
     config = {**GLM53, "num_hidden_layers": 11, "indexer_types": kinds}
     own = ["lm_head", "*embed_tokens*", "*.mlp.gate", "model.layers.11*"]
