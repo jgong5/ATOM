@@ -92,11 +92,12 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         module = lambda m: tree.get_submodule(m.name)
         norms = [m for m in found if m.kind == "norm" and [module(m)] == ran(m.name)]
         if norms and getattr(module(norms[0]), "n_groups", 1) == 1:
-            # Its kernel looks the embedding up at one TP rank, and runs the embedding's own
-            # norm at any. It writes what it makes there too, for the sum behind the attention.
+            # Its kernel looks the embedding up at one TP rank, and scales or norms it at
+            # any. It writes what it makes there too, for the sum behind the attention.
             looked = [m for m in found if m.kind == "embedding" and m.ranks == 1]
+            scales = [f"{m.name}.scale" for m in found if m.kind == "embedding"]
             normed = [m for m in found if m.layer < 0 and m.kind == "norm" and m.eager]
-            if looked or normed:
+            if looked or normed or any(m.name in scales for m in found):
                 first = replace(norms[0], residual=norms[0].residual + 1)
                 found[found.index(norms[0])] = first
             found = [replace(m, eager=True) if m in looked else m for m in found]
