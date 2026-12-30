@@ -91,8 +91,9 @@ def time(prompts, out, passes=15):
     for name in z.files:
         l, p = [int(n) for n in name.split("|")[1].split(",")], z[name]
         if "last" not in name: exits |= {(name, how, "", 0): prompt([(l[0], len(p) - l[0])], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
-        rows |= {(name, how, "", 0): decode(l if "last" in name else [len(p)], x) for how, x in (("the serve's order", p), ("in order", order(len(p))))}
-        if "last" in name: rows |= {(name, f"in order, {gap} pages between rows", "", 0): decode(l, order(len(p)) + np.repeat(np.arange(len(l)), l) * gap) for gap in (1, 17, 64, 1024)}
+        _, at, of = np.unique(p, return_index=True, return_inverse=True)
+        kept = np.argsort(np.argsort(at))[of] + 1  # in order, a page two rows share still shared
+        rows |= {(name, how, "", 0): decode(l if "last" in name else [len(p)], x) for how, x in (("the serve's order", p), ("in order", kept), ("in order, no page shared", order(len(p))))}
     with open(out, "w") as f:
         for part, make, loads in (("prompt", prompt, PROMPTS), ("decode", decode, DECODES), ("exit", exits, None), ("exit decode", rows, None)):
             for name, load in (loads or {"": None}).items():
