@@ -342,6 +342,7 @@ class Module:
     decode), `copy` (as `launch`, of a slice of each token's row: one token's is
     contiguous, a view), `replay_launch` (as `launch`, on an unsplit
     prefill, or on any step that replays a token graph where no other pads run it),
+    `graph_copy` (as `launch`, on a decode that replays a graph),
     `pick_rows` (as `hc_mix`, only
     where its `most` leaves rows out or repeats some), `pcp_gather` (bytes a row),
     `logprobs` (vocabulary, the times it reads and writes it a sampled row, the
@@ -583,11 +584,13 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         graph = m.runs[1] and not m.runs[2]
         if split or (not view.graph_tokens if graph else view.decode):
             return None
+    if m.kind == "graph_copy" and not (view.decode and view.graph_rows):
+        return None
     if m.kind == "launch" and len(d) == 5:
         return _index_lists(m, view)
     if m.kind == "copy" and (fused or tokens == 1):
         return None
-    if m.kind in ("launch", "copy", "pick_rows", "replay_launch"):
+    if m.kind in ("launch", "copy", "pick_rows", "replay_launch", "graph_copy"):
         return Work({}, tokens * sum(d) * act)
     if m.kind == "hc_mix":
         # One elementwise kernel over Qwen4-Exp's hyper-connection streams:

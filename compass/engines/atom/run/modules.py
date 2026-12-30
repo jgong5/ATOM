@@ -735,6 +735,8 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     _feed(tree, found)
     if v41:
         found += _replay_launches(tree)
+    if _decodes_token_graph():
+        found += _graph_copies(tree, found)
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
@@ -1376,14 +1378,15 @@ def _replay(tree):
 def _replayed(replay, layer: int, m: Module) -> int:
     """`Module.replay` for `m`, a module of `layer`: the decoder's window, the last
     layer's last row past what stores the window's KV (`WHOLE`), and every row
-    before the decoder and for the first decoder layer's first mix and
+    before the decoder and for the first decoder layer's Engram, first mix and
     compression."""
     if replay is None:
         return 0
     start, last, window = replay
     if layer == last and not m.name.endswith(WHOLE):
         return 1
-    before = ".attn_hc" in m.name or ".compressor" in m.name or m.kind == "index_keys"
+    before = any(part in m.name for part in (".engram", ".attn_hc", ".compressor"))
+    before = before or m.kind == "index_keys"
     return window if layer > start or layer == start and not before else 0
 
 
@@ -1436,7 +1439,8 @@ def _replay_launches(tree) -> list[Module]:
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if layer.engram is not None:
             own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
-            own += [Module(f"{at}.engram.copy", kind, (copies, copies), runs=held)]
+            if not replay or n < replay[0]:  # else outside any token graph
+                own += [Module(f"{at}.engram.copy", kind, (copies, copies), runs=held)]
         found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found
@@ -1465,6 +1469,35 @@ def _replay_launches(tree) -> list[Module]:
         )
         for name, (n, rows) in gathers.items()
     ]
+
+
+def _decodes_token_graph() -> bool:
+    """Whether a decode replays a token graph (`ModelRunner._tr_hybrid_active`),
+    but for `enforce_eager`, whose steps state no graph."""
+    from atom.config import get_current_atom_config
+
+    mode = get_current_atom_config().compilation_config.cudagraph_mode
+    return mode is not None and mode.uses_tr_hybrid()
+
+
+def _graph_copies(tree, found: list) -> list[Module]:
+    """The copies of eager regions' results to where a decode's token graph reads
+    them (`_EagerStep`), of a region whose last kernel takes no destination: each
+    Engram's, and an MLA or KDA attention's whose output projection reduces its
+    result itself, cuts a padded one, or runs a GEMM that takes none."""
+    engrams = [m for m in found if m.name.endswith(".engram.clone")]
+    own = [Module(m.name[:-5] + "copy", "graph_copy", m.dims) for m in engrams]
+    for name, module in tree.named_modules():
+        holder = module if _is(module, KDA) else getattr(module, "impl", None)
+        o = getattr(holder, "o_proj", None)
+        if not hasattr(o, "supports_out"):  # Kimi-K3's MLA projects past its region
+            continue
+        # Whatever `supports_out` says, `tgemm.mm` and AITER's per-token FP8 GEMM take one.
+        takes = o.supports_out() or o.quant_type.name in ("per_Token", "per_Tensor")
+        if o.tp_size > 1 and o.reduce_results or o.is_output_padded or not takes:
+            width = (o.output_size, o.output_size)
+            own.append(Module(f"{name}.copy", "graph_copy", width))
+    return own
 
 
 def _reduced_after(tree) -> dict[int, int]:

@@ -24,6 +24,7 @@ import numpy as np
 import pytest
 from test_backend_step_roofline_mla import BUILD, MI355X, TREE, _build
 from test_backend_step_roofline_v4 import BOUND, _module, _price, view
+from test_run_modules_kimi_k3 import HYBRID
 
 from compass.cost.spec import MachineSpec
 from compass.cost.work import Work, all_to_all
@@ -255,6 +256,12 @@ def _run(script: str, config: dict, mode: str = "tp4"):
         )
     assert done.returncode == 0, done.stderr[-4000:]
     return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_token_graph_is_charged_no_copy_an_attention_kernel_could_have_written():
+    # MiniMax-M3's attention kernels take the output that ATOM allocates.
+    walked = _run(BUILD.replace(CONFIGURED, CONFIGURED + HYBRID), M3)
+    assert not [m for m in walked if m[1] in ("graph_copy", "replay_launch")]
 
 
 def test_the_indexer_scores_at_its_own_caches_format(monkeypatch):

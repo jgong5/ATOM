@@ -404,6 +404,18 @@ def test_a_token_graph_copies_what_an_engram_returns(spec):
 
 
 @BOUND
+def test_a_decodes_token_graph_copies_at_its_rows_and_no_other_step_does(spec):
+    copy, decode = Module("copy", "graph_copy", (8, 8)), view((1, 30, True))
+    beside = dataclasses.replace(decode, group_prefills=True, graph_tokens=8)
+    chunk = dataclasses.replace(prefill((5, 9)), graph_tokens=8)
+    graph = dataclasses.replace(decode, graph_rows=4)
+    for step, rows in ((decode, 0), (graph, 4), (beside, 0), (chunk, 0)):
+        seconds = _module(Work({}, rows * 2 * 8 * 2), spec) if rows else 0
+        got = _cost([TARGET, copy], step, spec).get("roofline.graph_copy", 0)
+        assert got == pytest.approx(seconds)
+
+
+@BOUND
 def test_a_prefills_token_graph_runs_its_launches_at_the_bucket(spec):
     # 5 tokens in an 8-token graph, a peer's 6 beside: the projection runs on 8 rows
     # and the MoE moves both ranks' 8. The attention, the experts, the LM head and the
@@ -1057,8 +1069,12 @@ for mode in "auto", "off":
                   [m.dims[-1] for m in walk(tree) if m.kind == "launch"],
                   [[m.dims, m.runs] for m in walk(tree) if m.kind == "replay_launch"
                    and m.dims[0] and m.name.startswith("layers.")]]
+from atom.config import CUDAGraphMode
+config.compilation_config.cudagraph_mode = CUDAGraphMode.TR_HYBRID
+tree.layers[20].engram, tree.layers[14].engram = tree.layers[14].engram, None
+engrams = [[m.name, m.kind, m.dims, m.replay] for m in walk(tree) if ".engram" in m.name]
 print(json.dumps({"dp": config.parallel_config.data_parallel_size, "heads": heads,
-                  "a8w4": a8w4}))
+                  "a8w4": a8w4, "engrams": engrams}))
 """
 
 
@@ -1085,6 +1101,19 @@ def test_a_v41_layer_over_an_fp4_pool_takes_atoms_choice_of_q(dep4):
         assert acts == [act] * 40 and lists == [entry] * 9
         assert rotary[:-1] == [[[512] * 2, [query, query + copy]]] * 39
         assert rotary[-1] == [[512] * 2, [query, copy]]
+
+
+def test_an_engram_before_the_decoder_runs_on_every_row_outside_its_graph(dep4):
+    # Layer 20's, moved from layer 14: its lookup and an idle rank's clone on every row,
+    # and no copy on a prefill. A decode's token graph holds both.
+    copies, late = {"replay_launch": [], "graph_copy": []}, []
+    for name, kind, dims, replay in dep4["engrams"]:
+        if name.endswith(".copy"):
+            copies[kind].append((name, dims))
+        late += [replay] * name.startswith("layers.20.")
+    one, last = ((f"layers.{n}.engram.copy", [4 * 5120] * 2) for n in (1, 20))
+    assert copies == {"replay_launch": [one], "graph_copy": [one, last]}
+    assert len(late) > 2 and not any(late)
 
 
 #: V4.1-Flash at TP4 under DSpark5 on MI355X with no GPU, its walks' modules over
