@@ -672,7 +672,7 @@ def m3_kernels(tree, found: list) -> list:
             own = (*m.dims[:7], heads.count, *kept)
         elif name == "input_layernorm" and m.layer == first and not split:
             # `MonoDecodeRunner.run_dense` sums the last dense output, then copies it.
-            summed = replace(m, dims=m.dims[:1])
+            summed = replace(m, dims=m.dims[:1], residual=0)
             apart = summed, replace(summed, ranks=1, fused=False)
             m = replace(m, again=m.dims, apart=apart)
         own = () if own == m.dims else own
@@ -743,6 +743,7 @@ def mono_layers(tree, drafted, found: list) -> list:
         final = summed and layers and m.layer < 0 and not m.passes
         if final:  # on what the last layer's kernel has summed
             steps = layers[first][0]
+            marks = {"": {"apart": (replace(m, ranks=1, fused=False, residual=0),)}}
         name = "" if final or not steps else m.name.split(f"layers.{m.layer}.", 1)[1]
         if not steps or name.startswith(apart):
             return m
@@ -752,8 +753,8 @@ def mono_layers(tree, drafted, found: list) -> list:
             alone = ()
             if m.layer == first[0]:  # its input summed, then the residual added
                 add = Module("", "hc_mix", (2 * m.dims[0], m.dims[0]))
-                alone = replace(m, dims=m.dims[:1]), add
-            alone += (replace(m, ranks=1, fused=False),) if mark else ()
+                alone = replace(m, dims=m.dims[:1], residual=0), add
+            alone += (replace(m, ranks=1, fused=False, residual=0),) if mark else ()
             mark = {"again": m.dims[:1], "apart": alone} if alone else mark
         mono = ((most, m.kind if final else f"mono_layer.{m.layer}"),)
         return replace(m, mono=mono, steps=steps, **mark)

@@ -417,6 +417,7 @@ import contextlib
 import dataclasses
 import functools
 import inspect
+import itertools
 import os
 import tempfile
 from math import inf
@@ -425,7 +426,7 @@ from types import SimpleNamespace as NS
 import torch
 
 from compass.cost.work import ACT, CONTEXT, ELEMENT_BYTES, LAYER, UNCLASSIFIED, Module
-from compass.engines import _is
+from compass.engines import _is, handed
 from compass.engines.atom.run.mono_plan import _draft_kv_fp8, k3_kernels, mono_layers
 
 #: Weight, KV and state formats a module is priced at, by dtype.
@@ -491,6 +492,7 @@ V41_BLOCK, DRAFT_BLOCK = V41 + "model.Block", V41 + "dspark.DraftBlock"
 V41_RUNTIME = V41 + "runtime.DeepseekV41RuntimeModel"
 #: The models whose final norm runs in `compute_logits`, not in the forward.
 NORMED_IN_LOGITS = (V4 + "DeepseekV4Model", V41_RUNTIME)
+DRAFT_FINALS = (".shared_head.norm", "drafter.final_norm")  # called by another class
 #: What V4.1's last layer runs before it drops to its asked rows (`QueryRows.take`).
 WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write")
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
@@ -683,6 +685,9 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     seen: set[type] = set()
     replay, v41 = _replay(tree), _is(tree, V41_RUNTIME)
     reduced = _reduced_after(tree)
+    # The norms that read the routed and the shared output of the MoE before them.
+    tp1 = [m for m in tree.modules() if hasattr(m, "tp1_defer")]
+    apart = {id(b.input_layernorm) for a, b in itertools.pairwise(tp1) if a.tp1_defer}
     ring = getattr(getattr(drafted, "window_ring", None), "ring_tokens", 0)
 
     def visit(module, name, parent, draft, passes=0):
@@ -698,6 +703,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
             p = dataclasses.replace(
                 p, layer=layer, draft=p.draft or draft, passes=passes, ranks=ranks
             )
+            p = dataclasses.replace(p, residual=p.residual + (id(module) in apart))
             if p.mailbox and (p.draft or passes):
                 held = min(p.mailbox, _draft_rows(p.draft or 1))
                 p = dataclasses.replace(p, mailbox=held)
@@ -1852,6 +1858,9 @@ def _classify(module, name, parent):
         if _is(parent, V4 + "DeepseekV4Attention") and module is parent.kv_norm:
             write = sum(w.write[0] for w in _v4_writes(parent, name, 0))
         norm = Module(name, "norm", dims, ranks=tp, fused=tp > 1, logits=logits)
+        gated = _is(module, "atom.model_ops.layernorm.RMSNormGated")
+        adds = 2 if name.endswith(DRAFT_FINALS) else handed(module, name, parent)
+        norm = dataclasses.replace(norm, residual=0 if gated else adds)
         return dataclasses.replace(norm, write=(write, 0), mixed=_mixed(module, parent))
     if _is(module, GATED_NORM) and _is(parent, KDA):
         # Each head of each token, its output in fp8 where it fuses o_proj's

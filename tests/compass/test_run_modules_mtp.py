@@ -179,7 +179,8 @@ def one_pass(rows, heads: int, tokens: int = 0, head: float | None = None) -> fl
     t = tokens or sum(r.query_tokens for r in rows)
     works = [
         elementwise(t * h),  # embed_tokens
-        *[elementwise(t * h)] * 5,  # the two pre-fc norms, the layer's two, the last
+        *[elementwise(t * h)] * 3,  # the two pre-fc norms, the layer's input norm
+        *[elementwise(2 * t * h)] * 2,  # its other and the last, which add the residual
         gemm(t, h, 2 * h),  # fc, over the embedding and the hidden state
         gemm(t, 2 * q * d + 2 * kv * d, h),  # qkv_proj, its query gated
         elementwise(t * q * d, reads=2),  # the sigmoid gate on the attention's output

@@ -411,6 +411,8 @@ class Module:
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
     counting requests so, and no decode that samples (`BatchView.samples`).
     `eager` is one a compiled step fuses into another module's kernel.
+    `residual` is the bf16 values an element a `norm` moves beside its input and output:
+    the residual and the shared expert's output it reads and adds, and the sum it writes.
     `mixed` holds, for the `norm` that scores a residual attention's mix, the stored
     blocks the mix reads a token, each a row of the norm's width, the ranks that share
     the rows of an uncompiled step, 1 where none do, and the fewest tokens of such a step.
@@ -478,6 +480,7 @@ class Module:
     quantized: tuple[float, ...] = ()
     saves: float = 0
     eager: bool = False
+    residual: int = 0
     mixed: tuple[int, ...] = ()
     out: str = ACT
 
@@ -664,7 +667,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = elementwise(width, fmt=m.fmt).bytes
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
-        moved += fused * sum_tokens(view.requests)
+        moved += width * m.residual * act + fused * sum_tokens(view.requests)
         if m.mixed:
             blocks, ranks, least = m.mixed
             whole = tokens < least or view.graph_rows or view.graph_tokens

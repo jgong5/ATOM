@@ -58,6 +58,8 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
     for m in engines.walk(tree, TYPES, _attention):
         if (m.kind, m.fmt) == ("attention", "fp8"):
             m = replace(m, act="fp8", backends=_fp8_products(tree, m))
+        if m.name == "model.norm" and once and not calls:
+            m = replace(m, residual=m.residual // 2)  # Inductor drops the unread sum
         if calls and m.kind == "launch" and m.name.endswith(".add"):
             m = replace(m, eager=False)
         if m.kind == "gemm" and m.name.endswith(".wqkv"):
