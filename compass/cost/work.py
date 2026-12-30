@@ -311,8 +311,8 @@ class Module:
     compression ratio, top k, indexer heads and head dim, then optionally the
     most compressed entries the indexer scores, 0 for all, and the bytes an entry of
     the index lists it reads, then the ranks that share a request's scoring, and by the
-    step's rows the counts of its entries past which they start to, or stop), `block_sparse_attention`
-    (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
+    step's rows, pads too, the counts of its entries past which they start to, or
+    stop), `block_sparse_attention` (heads, KV heads, head dim, top-k blocks, block width, indexer heads and
     head dim, no indexer heads where the layer reuses an earlier layer's
     selection, then the indexer's context-parallel width where above 1),
     `latent_attention` (heads, KV heads, latent, rope: SGLang's latent kernels, on
@@ -608,7 +608,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         return _qsa_attention(m, view.requests)
     if m.kind == "sparse_attention":
         share = m.pcp if view.prefill else 1
-        return _sparse_attention(m, view.requests, tokens, share)
+        return _sparse_attention(m, view, tokens, share)
     if m.kind == "pcp_gather":
         if not view.prefill:
             return None  # a step ATOM does not split gathers nothing
@@ -1399,7 +1399,7 @@ def _windowed_attention(m: Module, rows) -> Work:
     return Work({_wider(ACT, m.fmt): 4 * heads * dim * keys}, moved * dim)
 
 
-def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
+def _sparse_attention(m: Module, view: BatchView, tokens: int, share=1) -> Work:
     """V4's attention (`_sparse_products`) at Q's format `act` and the KV's
     `fmt`, at most the top `k` compressed entries where it has a top k, which
     an indexer scores where it has one, every compressed entry, or at most its
@@ -1407,7 +1407,7 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     is the last of its request's `tokens` new rows, its compressed entries its whole
     context's. V4.1's kernels read each key's id off the lists `_index_lists` prices. They
     share a request's scoring over `cp` ranks, or stop, past each entry count that
-    `edges` holds for the step's rows.
+    `edges` holds for the step's rows, its graph's pad rows too.
 
     On a prefill split over `share` ranks, the mean rank's share of it: its
     queries are one in `share` of the step's, each over its request's whole
@@ -1416,13 +1416,16 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     reach, are counted at that share too, a lower bound."""
     heads, dim, window, ratio, top, index_heads, index_dim = m.dims[:7]
     cap, size, cp, edges = m.dims[7:] + (0, 0, 1, ())[len(m.dims) - 7 :]
-    near, decode = rows, any(r.decode for r in rows)
-    if m.replay and not decode:
+    near = rows = view.requests
+    if m.replay and not view.decode:
         near = [RequestShape(rows[0].query_tokens, min(tokens, window), False)]
     work = _sparse_products(near, heads, dim, m.act, m.fmt, window, 0)
     work += _sparse_products(rows, heads, dim, m.act, m.fmt, 0, ratio, top or None)
     if ratio and index_heads:
-        at = edges and edges[sum_tokens(rows) - 1]
+        pads = (view.graph_rows or len(rows)) - len(rows)
+        ran = sum_tokens(rows) + pads * max(r.query_tokens for r in rows)
+        # Priced without its pads, a step may replay a graph Mono has no kernel for.
+        at = edges and edges[min(ran, len(edges)) - 1]
         for ranks in dict.fromkeys((1, cp)):
             past = (bisect.bisect_left(at, r.context_tokens // ratio) for r in rows)
             own = [r for r, n in zip(rows, past) if n % 2 == (ranks > 1)]
@@ -1433,7 +1436,7 @@ def _sparse_attention(m: Module, rows, tokens: int, share: int = 1) -> Work:
     if size:
         inside = _sparse_reads(near, window, 0)[0]
         new = near if m.replay else _alone(rows)
-        new = 0 if decode else _sparse_reads(new, window, 0)[0]
+        new = 0 if view.decode else _sparse_reads(new, window, 0)[0]
         picked = _sparse_reads(rows, 0, ratio, top)[0]
         work += Work({}, size * (picked + inside - new) + 4 * new)
     q = sum_tokens(rows) * heads * dim

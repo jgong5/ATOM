@@ -714,3 +714,34 @@ def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
     assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(
         832.091 + 3.030, abs=0.002
     )
+
+
+@pytest.mark.parametrize(
+    "rows, query, graph, padded, split, us",
+    [
+        # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
+        # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
+        (12, 1, 16, True, True, 1416.914 - 3 * 10.609),
+        (3, 5, 4, True, True, 1580.544),
+        # 33 rows split them, but 48 are divided over the ranks instead.
+        (33, 1, 48, True, False, 3063.724),
+        # Mono has no kernel of 64 rows; the real rows are priced in one all the same.
+        (41, 1, 64, False, False, 3473.060),
+    ],
+)
+def test_a_graphs_pad_rows_count_where_its_index_keys_split(
+    rows, query, graph, padded, split, us
+):
+    """As in ATOM's `write_step_meta`, which writes the shares over every row it runs."""
+    walked = _walks("hi off")[0]
+    step = _step(*[(query, 200000, True)] * rows)
+    step = dataclasses.replace(step, graph_rows=graph)
+    held = next(m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:])
+    d = held.mono_dims
+    whole, own = (
+        _work(dataclasses.replace(held, dims=dims), step, 0, 0).bytes
+        for dims in (d[:8], d)
+    )
+    assert whole - own == split * rows * 100000 * 64 * 7 / 8
+    cost = StepRooflineBackend(_machine(), walked, padded=padded).price(step)
+    assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(us, abs=0.002)
