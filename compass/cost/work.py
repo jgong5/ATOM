@@ -353,7 +353,8 @@ class Module:
     `index` the format a `sparse_attention`'s or `block_sparse_attention`'s
     indexer scores at; `replay`
     the rows of each finishing request a replayed prefill runs it on, 0 for
-    every row, and `runs` whether requests' rows, token-graph pads, other pads run it;
+    every row, and `runs` whether requests' rows, token-graph pads, other pads run it,
+    then, where not as the first, a dummy's decode;
     `draft` a drafter's block width, `CONTEXT` for a drafter's
     module on the target's rows, 0 for the target's; `kv` the format of the
     cache an `mla_up` gathers a prefill's context from, and `chunk` the
@@ -441,7 +442,7 @@ class Module:
     wire: tuple[str, str] = (ACT, ACT)
     index: str = "fp8"
     replay: int = 0
-    runs: tuple[bool, bool, bool] = (True, True, True)
+    runs: tuple[bool, ...] = (True, True, True)
     draft: int = 0
     kv: str = "fp8"
     chunk: int = 0
