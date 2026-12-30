@@ -33,7 +33,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from compass.cost.work import ANY, UNCLASSIFIED, UNPLACED
+from compass.cost.work import ANY, UNCLASSIFIED, UNPLACED, Module
 
 logger = logging.getLogger("atom")
 
@@ -516,6 +516,8 @@ def v41_kernels(tree, drafted, found: list) -> list:
             part = "k2" if layer in seams else "k1"
             seams.add(layer)
             own = (d[0], d[1] // built.tp) if sharded else ()
+            if part == "k2" and not m.draft and layer == len(plan.layers) - 1:
+                m = replace(m, apart=_v41_gathers(plan, deploy, d[1]))
         elif part == "engram":
             own = d[0] // plan.tp, d[1]
         elif name == "ffn.experts":
@@ -530,6 +532,25 @@ def v41_kernels(tree, drafted, found: list) -> list:
         return replace(m, mono=mono, steps=steps, mono_dims=() if own == d else own)
 
     return [placed(m) for m in found]
+
+
+def _v41_gathers(plan, deploy, hidden: int) -> tuple:
+    """What `plan`'s runner launches after its last kernel, by the rows it does at: the
+    gather of every row of a token-parallel step, the DSpark taps' with it, or of every
+    column of a sharded one, whose taps the kernels push. Those are then landed by a
+    launch of their own, but where one launch writes the draft's context from them, as
+    it does into fp8 windows alone (`V41MonoDecodeRunner.write_context`)."""
+
+    def launch(runs, vectors, **group):
+        at = [(s, "gather" if runs(s) else None) for s in range(1, plan.max_rows + 1)]
+        dims = (vectors * hidden,)
+        return Module("", "norm", dims, mono=tuple(at), steps=ANY, **group)
+
+    taps, group = len(deploy.aux_ids), {"ranks": plan.tp, "fused": True}
+    rows = launch(plan.tok_par, 1 + taps, gathers=True, **group)
+    columns = launch(plan.shard, 1, gathers=True, **group)
+    landed = (launch(plan.pushes_taps, taps),) if taps and not deploy.kv_fp8 else ()
+    return rows, columns, *landed
 
 
 def _v41_layer(plan, s, n, first, launched=False, mark="") -> dict:
