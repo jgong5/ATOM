@@ -154,7 +154,13 @@ A tied model's LM head is its embedding, priced as the head it is and once more 
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
-Under `--rl-on-policy-target` a Qwen3 fuses none of these: each operator of its norms, rotary embedding and activation is a launch.
+Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
+plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the above, keeps its embedding and
+what its norms write in fp32 and, if tied, casts its head's weight in a launch. Gemma's own norm stays one kernel,
+as do those aiter runs for DeepSeek: its latents', and one that also quantizes, for blocks under `weight_scale`.
+Linears in other blocks quantize their own input. A compiled decode runs a norm or an activation in one launch,
+and a rotary embedding in two, one where K is as wide as Q, or a Qwen3's in four. The walk reads the option
+from the rotary embedding, so that a model without one, or with LongRoPE's, keeps its price.
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0, but for one Inductor
@@ -163,11 +169,11 @@ So is what these attentions launch around their rotary embedding, by the table `
 
 - EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3
   step that no kernel fuses copy Q and K ahead of their norms, where a step has more than one token.
-  A compiled decode keeps the copies. A Muse Glimmer whose `use_qk_norm` is false makes none.
+  A compiled decode keeps the copies, but under `--rl-on-policy-target`. A Muse Glimmer whose `use_qk_norm` is false makes none.
 - OLMo2 norms Q and K in eight launches each, and copies both first, where a step has more than one
   token: at one TP rank inside the norm, so for a launch and no bytes. Past one rank each is copied for
   the all-gather, and the gathered whole again inside the norm. A compiled decode runs one launch a norm,
-  with the copy inside it.
+  with the copy inside it. The copy ahead of the gather stays a launch.
 - MiniCPM casts Q and K to fp32, rotates them in it, and casts them back.
 - Ministral-3 scales Q by its positions, in eight launches. A `llama_4_scaling_beta` of 0.0, as
   Devstral-2-123B's, runs them for nothing: SGLang could skip them, so they are not priced (below).
