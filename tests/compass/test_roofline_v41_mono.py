@@ -602,6 +602,7 @@ def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
             "mono_engram": 1,
             "mono_layer": 40,
             "mono_head": 1,
+            "launch": 2,  # what opens the verify, and what accepts its drafts
         }
     names = {_at(m, 5 * 8) for m in walked if m.draft > 0}  # None: its first state
     assert names == {None, "mono_head", *(f"mono_layer.mtp.{n}" for n in range(3))}
@@ -677,9 +678,10 @@ def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
     # and thirteen layers alone: those that select or tap, and 0 and 1.
     assert (kinds["mono_layer"], kinds["mono_engram"]) == (20, 2)
     # Ordinary Mono opens a target step in a floor and its metadata launch, 1.572 us for
-    # 4,096 bytes of each of its two ratios, and a draft pass in two floors.
+    # 4,096 bytes of each of its two ratios, and a draft pass in two floors. The hi path
+    # opens a verify and accepts its drafts in a floor each.
     for walked, step, us in (
-        (served, _step(query), [821.935, 64.991]),
+        (served, _step(query), [821.935 + 2 * 1.4575, 64.991]),
         (ordinary, _step(query), [830.268 + 3.030, 63.273 + 2 * 1.4575]),
         (served, _decode(1), [402.738 + 3.030, 64.991]),
         (served, _step(five), [747.663 + 3.030, 64.991]),

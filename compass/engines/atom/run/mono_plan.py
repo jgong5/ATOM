@@ -475,7 +475,8 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
 
     Where the hi monokernels serve the deployment, `_v41_hi` places the verifies they
     run, and `Module.other` holds a target's module as ATOM's own plan places it on the
-    `rest` of the decodes. The draft's passes stay hi's after those too. A step of a
+    `rest` of the decodes. The draft's passes stay hi's after those too. The launches
+    that open a verify and accept its drafts stand beside its embedding. A step of a
     6-row and a 5-row verify is one of the rest, 4% to 6% low: ATOM pads it to 12 rows
     and runs them on the hi path."""
     from atom.config import get_current_atom_config
@@ -537,6 +538,10 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
             mono = ((len(kernels[0, "k1"]), "mono_context"),)
             own = (d[0] // plan.tp, d[1]) if m.name.endswith("main_proj") else ()
             return replace(m, mono=mono, steps=steps, mono_dims=own)
+        if hi and m.kind == "embedding" and not m.draft:
+            most = steps[-1][0] * steps[-1][1]
+            apart = m, OPENS, OPENS  # `HiLayers.begin_step`, `PostVerify.launch`
+            return replace(m, mono=((most, m.kind),), steps=steps, apart=apart)
         verify = hi and m.name in ("norm", "head")
         if m.draft < 0 or (draft is None if m.draft else m.layer < 0 and not verify):
             return m
