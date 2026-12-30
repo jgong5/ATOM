@@ -620,7 +620,11 @@ def m3_kernels(tree, found: list) -> list:
 
     def placed(m):
         name, own = m.name.partition(f"layers.{m.layer}.")[2], ()
-        if m.layer < (0 if split else first) or m.draft or m.passes:
+        if m.draft or m.passes:
+            return m
+        if m.kind == "norm" and m.layer < 0 and m.fused:  # the model's final norm
+            return replace(m, mono=((most, m.kind),))
+        if m.layer < (0 if split else first):
             return m
         if (layer := bound.get(m.layer)) is None:
             if name == "self_attn.attn":

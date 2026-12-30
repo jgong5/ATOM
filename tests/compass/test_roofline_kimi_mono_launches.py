@@ -172,6 +172,13 @@ def _machine():
     return MachineSpec.from_mapping(json.loads(mla.MI355X.read_text()))
 
 
+def kernel_seconds(work: Work) -> float:
+    """One kernel's price on its modules' summed `work`: one floor, and its
+    all-reduces one more bound of it."""
+    own = dataclasses.replace(work, launches=0, comm=())
+    return max(_module(w, _machine()) for w in (own, Work(comm=work.comm)))
+
+
 def _held(backend, step, tokens: int):
     """The target's modules on `step`, by the kernel that runs them, and how often."""
     split = _split(step, tokens)
@@ -200,9 +207,9 @@ def test_a_decode_prices_each_kernel_as_one_launch_and_moves_no_work(walk):
 
     for kernel in ("mono_k1", "mono_k2"):
         works = [w for name, w in ran.items() if name.startswith(kernel)]
-        alone = [dataclasses.replace(w, launches=0) for w in works]
-        price = sum(_module(w, _machine()) for w in alone)
+        price = sum(map(kernel_seconds, works))
         assert by_name[f"roofline.{kernel}"] == pytest.approx(price)
+        assert any(w.comm for w in works) == (kernel == "mono_k2")
     held = collections.Counter()
     for m, count in _held(backend, step, 1):
         for part in m.parts or [m]:

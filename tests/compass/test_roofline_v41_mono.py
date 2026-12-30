@@ -17,10 +17,9 @@ from unittest.mock import patch
 
 import pytest
 import test_backend_step_roofline_mla as mla
-from test_backend_step_roofline_v4 import _module
 from test_backend_step_roofline_v41 import CONFIG
 from test_roofline_glm52_mono import NATIVE
-from test_roofline_kimi_mono_launches import _machine, _step
+from test_roofline_kimi_mono_launches import _machine, _step, kernel_seconds
 
 from compass.cost.work import Work, _work
 from compass.pricing import CostRefused
@@ -132,8 +131,7 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
             moe = sum(_moe(m, step, rows), Work()) if m.kind == "moe" else None
             ran[kernel] += moe or _work(m, step, rows, rows) or Work()
     for kernel, work in ran.items():
-        one = dataclasses.replace(work, launches=0)
-        price[f"roofline.{kernel.split('.')[0]}"] += _module(one, _machine())
+        price[f"roofline.{kernel.split('.')[0]}"] += kernel_seconds(work)
     terms = StepRooflineBackend(_machine(), walked).price(step).terms
     own = {t.name: t.seconds for t in terms if ".mono_" in t.name}
     assert own == pytest.approx(dict(price))
@@ -262,8 +260,7 @@ def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
             moe = sum(_moe(m, block, rows), Work()) if m.kind == "moe" else None
             ran[kernel] += moe or _work(m, block, rows, rows) or Work()
     for kernel, work in ran.items():
-        one = dataclasses.replace(work, launches=0)
-        price[f"draft roofline.{kernel.split('.')[0]}"] += _module(one, _machine())
+        price[f"draft roofline.{kernel.split('.')[0]}"] += kernel_seconds(work)
     step = _decode(requests, dp * requests if dp > 1 else None)
     step = dataclasses.replace(step, draft_group_bs=requests if dp > 1 else None)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if "draft r" in k}
