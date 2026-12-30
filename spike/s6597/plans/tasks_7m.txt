@@ -1,0 +1,13 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: batch 7's c160 multi-seed runs: c160 is the first segment of c120's
+# server, so each task is a c120 server under another send-order seed HP_SEED=N, versions a (hpsna7) and b
+# (hpsnb7), one try each (TASK_TRIES=1). The tag's last digit is the seed: HP_c120_<v>7t<N>, its c160 segment
+# HP_c160_<v>7t<N>; seed 1 is tasks_7.txt's own run. A seed other than 1 reads identity NOT_APPLICABLE (the old
+# snapshot ran seed 1) and never voids on it. Pairs a, b per seed.
+timed c120 hpsna7 HP_c120_a7t2 16200 HP_SEED=2
+timed c120 hpsnb7 HP_c120_b7t2 16200 HP_SEED=2
+timed c120 hpsna7 HP_c120_a7t3 16200 HP_SEED=3
+timed c120 hpsnb7 HP_c120_b7t3 16200 HP_SEED=3
+timed c120 hpsna7 HP_c120_a7t4 16200 HP_SEED=4
+timed c120 hpsnb7 HP_c120_b7t4 16200 HP_SEED=4
+timed c120 hpsna7 HP_c120_a7t5 16200 HP_SEED=5
+timed c120 hpsnb7 HP_c120_b7t5 16200 HP_SEED=5

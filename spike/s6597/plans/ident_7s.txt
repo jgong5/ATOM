@@ -1,0 +1,18 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode, batch 7's repeats on the
+# timed code path: ONLY COMPASS_KV_STOP_CHECK=1 (it changes no decision), each judged REPEAT_SAME/REPEAT_DIFF against the
+# timed task of the same point, version and seed (HP_c<NNN>_<v>7s1 -> results/tasks/HP_c<NNN>_<v>7t1) and against
+# the old snapshot. Longest first, as ident_4s.txt. Its first item is ident_7d.txt's (the same tag): start 7d first.
+1 ident c120 hpsna7 HP_c120_a7s1 21600 always COMPASS_KV_STOP_CHECK=1
+2 ident c256 hpsna7 HP_c256_a7s1 14400 always COMPASS_KV_STOP_CHECK=1
+3 ident c140 hpsna7 HP_c140_a7s1 10800 always COMPASS_KV_STOP_CHECK=1
+4 ident c128 hpsna7 HP_c128_a7s1 10800 always COMPASS_KV_STOP_CHECK=1
+5 ident c120 hpsnb7 HP_c120_b7s1 21600 always COMPASS_KV_STOP_CHECK=1
+6 ident c256 hpsnb7 HP_c256_b7s1 14400 always COMPASS_KV_STOP_CHECK=1
+7 ident c140 hpsnb7 HP_c140_b7s1 10800 always COMPASS_KV_STOP_CHECK=1
+8 ident c128 hpsnb7 HP_c128_b7s1 10800 always COMPASS_KV_STOP_CHECK=1
+9 ident c64 hpsna7 HP_c064_a7s1 5400 always COMPASS_KV_STOP_CHECK=1
+10 ident c64 hpsnb7 HP_c064_b7s1 5400 always COMPASS_KV_STOP_CHECK=1
+11 ident c16 hpsna7 HP_c016_a7s1 3600 always COMPASS_KV_STOP_CHECK=1
+12 ident c16 hpsnb7 HP_c016_b7s1 3600 always COMPASS_KV_STOP_CHECK=1
+13 ident c1 hpsna7 HP_c001_a7s1 3600 always COMPASS_KV_STOP_CHECK=1
+14 ident c1 hpsnb7 HP_c001_b7s1 3600 always COMPASS_KV_STOP_CHECK=1
