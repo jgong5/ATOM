@@ -96,6 +96,35 @@ from dataclasses import dataclass
 #: Opt-in (`settle_shared`): a stage's concurrent transfers share its NIC.
 SHARE_NIC = "COMPASS_KV_SERVE_SHARE_NIC"
 
+#: Set to anything but 0 (opt-in, untimed: the repeat runs): each shortcut `settle_ps` and `NicPS` take in place of a
+#: recount (jgong5/ATOM#6597 batch 5) is computed the long way too and must equal it, or the run raises
+#: "COMPASS_KV_PROJ_CHECK: ..."; the counts are logged ("compass: KV projection check, ...") at 1, 10, 100, every
+#: 100000 and at exit. Read once, at import.
+PROJ_CHECK = "COMPASS_KV_PROJ_CHECK"
+_PROJ_CHECK = os.environ.get(PROJ_CHECK, "0") not in ("", "0")
+#: `PROJ_CHECK`'s counts: the shortcuts checked equal, by name.
+_PROJ_COUNTS: dict = {}
+
+
+def _proj_checked(name: str) -> None:
+    """`PROJ_CHECK`: one shortcut of `name` checked equal; told at 1, 10, 100 and every 100000 of a name."""
+    n = _PROJ_COUNTS[name] = _PROJ_COUNTS.get(name, 0) + 1
+    if n in (1, 10, 100) or n % 100000 == 0:
+        _proj_told(f"{name} at {n}")
+
+
+def _proj_told(when: str = "at exit") -> None:
+    import logging
+
+    logging.getLogger(__name__).info("compass: KV projection check, pid %d, %s: %s checked equal", os.getpid(), when,
+                                     ", ".join(f"{k} {v}" for k, v in sorted(_PROJ_COUNTS.items())) or "none")
+
+
+if _PROJ_CHECK:
+    import atexit
+
+    atexit.register(_proj_told)
+
 
 def share_nic() -> bool:
     """Whether ``COMPASS_KV_SERVE_SHARE_NIC=1`` is set in this process."""
@@ -1195,8 +1224,22 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     # Each heap entry carries the time of the event that pushed it (`at`; the first loop's, -inf).
     read, heads, crossed, found, at, last, prev = -math.inf, False, math.inf, math.inf, -math.inf, None, None
 
+    # The writes with bytes left, counted once and kept as the pass ends them (`end_call`, the only place a write's
+    # bytes change here): at a `t` no job arrived after, every job counts, and the count is the recount's
+    # (jgong5/ATOM#6597 batch 5: the recount over every write at each end was a seventh of a P stage's work).
+    live_n = sum(1 for job in jobs for w in job.writes if w[1] > 0)
+    a_last = max((job.a for job in jobs), default=-math.inf)
+
     def tasks(t: float) -> int:
-        live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
+        if t >= a_last:
+            live = live_n
+            if _PROJ_CHECK:
+                again = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
+                if again != live:
+                    raise RuntimeError(f"{PROJ_CHECK}: settle_ps' writes with bytes left at {t!r}: kept {live}, recounted {again}")
+                _proj_checked("settle_ps.tasks")
+        else:
+            live = sum(1 for job in jobs if job.a <= t for w in job.writes if w[1] > 0)
         return min(cap, live + spans.count(t))
 
     def asked(w) -> bool:
@@ -1245,13 +1288,16 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     best = math.inf
 
     def end_call(seq: int, t: float) -> None:
-        nonlocal best, found
+        nonlocal best, found, live_n
         f = nic.flows.pop(seq)
         nic.back.pop(seq, None)
         job, j = f[3], f[4]
         del nic.where[(id(job), j)]
         w = job.writes[j]
+        had = w[1] > 0
         w[1] -= f[5]
+        if had and not w[1] > 0:  # its last bytes: one write with bytes left fewer (`tasks`)
+            live_n -= 1
         w[0] = t
         if job.log is not None:
             job.log.append((f[2], t))
