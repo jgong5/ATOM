@@ -1,0 +1,6 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsnh7's checked runs: COMPASS_AGG_CHECK=1 (the engine's answer to the
+# aggregation poll checked against the workers'; raises on a difference) with COMPASS_KV_STOP_CHECK=1. c64, then one c120
+# server; each against the old snapshot (h is judged as version a). ident_cmp reads A_AGG_CHECK and quotes the "KV
+# aggregation answered by the engine / left to the workers" lines.
+1 ident c64 hpsnh7 HP_c064_h7r1 5400 always COMPASS_AGG_CHECK=1 COMPASS_KV_STOP_CHECK=1
+2 ident c120 hpsnh7 HP_c120_h7r1 21600 always COMPASS_AGG_CHECK=1 COMPASS_KV_STOP_CHECK=1

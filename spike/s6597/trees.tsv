@@ -28,3 +28,5 @@ hpsa7T	47051508e901838f94221d6fccc0f51e50736673	hpsna7 traced (#5855 trace hooke
 hpsnq7	d78d5e190c5e9a197f64dc83aa7433ed32436bfa	hpsna7 + COMPASS_HEAD_POLL_CENSUS (diagnostic, counts and logs only)
 hpsnr7	94b6d4cf4abb89c02de2e871415aacd1dc863f9a	hpsna7 + spans_average counts the spans before its window without a copy (bit-identical; COMPASS_SPANS_CHECK)
 hpsnp7	bec3a00d3991d5e16c2df885c49a0454f465bed8	hpsna7 + next_end stops its walk at settle_ps' next event and resumes it (bit-identical; COMPASS_KV_PROJ_CHECK)
+hpsng7	04841e3c9b2b0c42fbac7b9b4fd07387724ba1a4	hpsna7 + a simulated engine loop's yield_gil a no-op (engine_core, pp_engine_core; item 5)
+hpsnh7	182658a9d302723a7b60dec1f00f778d3c0d00c5	hpsna7 + the KV-aggregation poll answered by the engine where every leaf is simulated (COMPASS_AGG_CHECK)

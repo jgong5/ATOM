@@ -1,0 +1,4 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: the no-yield tree hpsng7 (04841e3c9b = hpsna7 + a simulated
+# engine loop's yield_gil a no-op, engine_core and pp_engine_core; item 5), its untimed direction run: ONE c120 server
+# (its c160 segment first), STOP_CHECK only, so its wall compares with HP_c120_a7s1's. It targets D's on-path yield.
+1 ident c120 hpsng7 HP_c120_g7s1 21600 always COMPASS_KV_STOP_CHECK=1

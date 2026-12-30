@@ -1,0 +1,5 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsng7's repeats: c64, then one c120 server, STOP_CHECK only (the
+# change has no check env: a no-op yield has no second path to compare). Each against the old snapshot (identity
+# required: g is judged as version a); HP_c120_g7r1 with HP_c120_g7s1 are the c120 pair that must agree.
+1 ident c64 hpsng7 HP_c064_g7r1 5400 always COMPASS_KV_STOP_CHECK=1
+2 ident c120 hpsng7 HP_c120_g7r1 21600 always COMPASS_KV_STOP_CHECK=1

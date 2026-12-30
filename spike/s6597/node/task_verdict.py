@@ -48,7 +48,7 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-dghpqr])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dghmnpqr])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
@@ -59,7 +59,9 @@ def version(tree):
     # g, h, p, r: speed-up trees on hpsna7 (the registry: g no yield_gil, h KV-aggregation skip, p the projection's
     # horizon walk, r spans_average), each judged as version a
     versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233",
-                **dict.fromkeys("ghpqr", "without_6233")}
+                **dict.fromkeys("ghpqr", "without_6233"),
+                # m / n: batch 8's merged trees (hpsnm8 / hpsnn8), as a / b
+                "m": "without_6233", "n": "with_6233"}
     return versions.get(tree[4:5], "unknown")
 
 
@@ -166,7 +168,8 @@ def one(d, tag, point, tree, kind, timed, other):
                     out["note_check"] = {"state": nc[0], "text": nc[1]}
                 for k, name, fn in (("dry_check", "COMPASS_DRY_POLL_CHECK=", ident_cmp.dry_check),
                                     ("proj_check", "COMPASS_KV_PROJ_CHECK=", ident_cmp.proj_check),
-                                    ("spans_check", "COMPASS_SPANS_CHECK=", ident_cmp.spans_check)):
+                                    ("spans_check", "COMPASS_SPANS_CHECK=", ident_cmp.spans_check),
+                                    ("agg_check", "COMPASS_AGG_CHECK=", ident_cmp.agg_check)):
                     if name in env:
                         st, tx = fn(RUNS, d.name)
                         out[k] = {"state": st, "text": tx}
@@ -175,7 +178,7 @@ def one(d, tag, point, tree, kind, timed, other):
                     last = json.loads((d / "verdict6597.json").read_text())
                 except (OSError, ValueError):
                     last = {}
-                for k in ("dry_check", "proj_check", "spans_check"):  # kept as recorded, where the run had them
+                for k in ("dry_check", "proj_check", "spans_check", "agg_check"):  # kept as recorded, where the run had them
                     if last.get(k):
                         out[k] = last[k]
                 env = (d / "env.txt").read_text(errors="replace") if (d / "env.txt").is_file() else ""
@@ -208,11 +211,11 @@ def one(d, tag, point, tree, kind, timed, other):
             out["verdict"] = "REPEAT_SAME" if same else "REPEAT_DIFF"
             # checked means every check the run had reads its pass: one not reached, or not read here, leaves it unchecked
             states = [(out.get(k) or {}).get("state", "") for k in ("stop_check", "note_check", "dry_check", "proj_check",
-                                                                    "spans_check")]
+                                                                    "spans_check", "agg_check")]
             if same and any(x.endswith("NOT_REACHED") or x == "NOT_READ" for x in states):
                 out["verdict"] = "REPEAT_SAME_UNCHECKED"
         if (sc and "FAIL" in sc[0]) or (nc and "FAIL" in nc[0]) or any(
-            "FAIL" in (out.get(k) or {}).get("state", "") for k in ("dry_check", "proj_check", "spans_check")
+            "FAIL" in (out.get(k) or {}).get("state", "") for k in ("dry_check", "proj_check", "spans_check", "agg_check")
         ):
             out["verdict"] = "FAILED"
     elif not out["causality_ok"]:

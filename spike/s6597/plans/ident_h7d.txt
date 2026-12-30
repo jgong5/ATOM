@@ -1,0 +1,4 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: hpsnh7 (182658a9d3 = hpsna7 + the KV-aggregation poll answered by the
+# engine where every leaf is simulated), its untimed direction run: ONE c120 server (its c160 segment first), STOP_CHECK
+# only, so its wall compares with HP_c120_a7s1's. With ident_h7k.txt's c120 (HP_c120_h7r1) the two c120 runs that must agree.
+1 ident c120 hpsnh7 HP_c120_h7s1 21600 always COMPASS_KV_STOP_CHECK=1
