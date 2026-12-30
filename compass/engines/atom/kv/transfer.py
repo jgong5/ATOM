@@ -932,8 +932,9 @@ class GetNicLaw:
 
 @dataclass(frozen=True, slots=True)
 class Projection:
-    """`first_done` on a stage's `CALL_NIC_PS` fluid: its answer `at`, and how
-    long the stage may keep it. The stage's own passes since (`settle_ps` to its
+    """`first_done` on a stage's `CALL_NIC_PS` fluid: its answer `at` (``inf`` for
+    a note's projection, `project_ps`), and how long the stage may keep it. The
+    stage's own passes since (`settle_ps` to its
     clock) decide the calls the projection decided, in its order, so a
     projection after them gives `at` again (`holds`) while nothing it read
     reads otherwise: no write request started, no Store window joined and
@@ -963,7 +964,7 @@ class Projection:
 
 
 def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: NicPS, spans: Wire, cap: int,
-              first: tuple | None = None) -> Projection | None:
+              first: tuple | None = None) -> Projection:
     """`CALL_NIC_PS`: decide every call asked by `until` (before it, with
     `before`) of one stage's `SerialServe` jobs on the stage's fluid `nic`, in
     time order: a call asked is ready at its post (`SerialServe.call_start`: its
@@ -984,8 +985,8 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
     calls on the NIC at the post (``nsum``) are kept as `decide` keeps them. With `first` (`first_done`, ``until`` inf) it stops once nothing left
     can end before the earliest transfer (with `writes`, write) end past `after`
     it has decided, and returns it (``inf`` for none) as a `Projection`, with what
-    deciding it read that the stage's later passes could read otherwise; None
-    otherwise."""
+    deciding it read that the stage's later passes could read otherwise; without,
+    the pass's own `Projection`, its `at` ``inf`` (a note's, `project_ps`)."""
     ps = nic.law
     hold = ps.call_ps_issue_hold_s
     # For a `Projection`: the latest ask whose serial wait was read, whether a first slot's helper-host head was
@@ -1132,8 +1133,7 @@ def settle_ps(jobs, until: float, before: bool, law: CallLaw, gap: bool, nic: Ni
             f[3].writes[f[4]][0] = end
         for (_, j), p in nic.pend.items():  # asked, not yet posted: the next ask is its ready time / post
             p[3].writes[j][0] = p[1]
-        return None
-    return Projection(best, -math.inf if heads else min(found, crossed), read, first[1])
+    return Projection(best, -math.inf if heads else min(found, crossed), read, first is not None and first[1])
 
 
 def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: int,
@@ -1163,15 +1163,17 @@ def first_done(jobs, after: float, law: CallLaw, gap: bool, spans: Wire, cap: in
     return settle_serial(clones, math.inf, False, law, gap, spans.copy(), cap, first=(after, writes))
 
 
-def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS) -> list:
+def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: int, ps: NicPS,
+               seen: list | None = None) -> list:
     """`GET_NIC` (`connector.pd_note`): the calls of one stage's `SerialServe`
     `jobs` on its fluid `ps`, were nothing new to come, each ``(post, end)``: those
     on the wire now and those their writes go on to post by `until`, ended as
     `settle_ps` ends them, then those still on the wire at `until`, with their ends
     were nothing new to come -- on copies of the jobs (as `first_done` makes them),
-    `ps` and `spans`, which are left as they were. (A note that told only the calls
-    on the wire, a write's one call in flight, left the head's view of the stage at
-    none one call after it; #3720.)"""
+    `ps` and `spans`, which are left as they were; its `Projection` appended to
+    `seen` where given. (A note that told only the calls on the wire, a write's one
+    call in flight, left the head's view of the stage at none one call after it;
+    #3720.)"""
     clones = []
     for job in jobs:
         c = copy.copy(job)
@@ -1183,7 +1185,9 @@ def project_ps(jobs, until: float, law: CallLaw, gap: bool, spans: Wire, cap: in
         clones.append(c)
     nic = ps.clone({id(job): c for job, c in zip(jobs, clones)})
     nic.done, nic.done_new = Wire(), []
-    settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    proj = settle_ps(clones, until, False, law, gap, nic, spans.copy(), cap)
+    if seen is not None:
+        seen.append(proj)
     return list(nic.done_new) + nic.live()
 
 
