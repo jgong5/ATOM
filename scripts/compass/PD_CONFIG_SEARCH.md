@@ -515,13 +515,13 @@ ADVICE.md's [Traps](ADVICE.md#traps) list the refusals every search meets.
 - A printed calibration takes one node; a wider pair prints why none serves
   ([D123](../../atom/compass/design/19_adoption.md#d123-xpyd-deployments-x-prefill-and-y-decode-instances-each-side-priced-by-its-own-designed-calibration)).
 - No point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
-  is 0 or the prefill's `enable_chunked_transfer` is on: a deployment that runs it
-  waits for that support
+  is 0, the prefill's `enable_chunked_transfer` is on, or the decode TP is no
+  multiple of the prefill TP: a deployment that runs it waits for that support
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)). By hand, `deploy.sh run`
   simulates it where a router LP runs, under `--dp-aware` or with several
-  instances a side; its cached-token counts are then wrong, and a 1P1D without
-  `--dp-aware` hangs.
+  instances a side; its cached-token counts are then wrong, a 1P1D without
+  `--dp-aware` hangs, and a prefill with pipeline stages is refused.
 - No setting for one instance apart from its side, no Store capacity that scales
   with the concurrency, and no wall-time estimate before a point runs (ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances)).

@@ -618,8 +618,8 @@ its results, its calibration included.
 xPyD leaves out:
 
 - a point under early handoff, which ATOM runs unless `ATOM_PD_EARLY_HANDOFF`
-  is 0 or the prefill's `enable_chunked_transfer` is on, until its simulation is
-  on the integration branch
+  is 0, the prefill's `enable_chunked_transfer` is on, or the decode TP is no
+  multiple of the prefill TP, until its simulation is on the integration branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)): a deployment that runs
   it waits for that support;

@@ -88,7 +88,7 @@ Ask for every missing item at once, beside the backend's question, and wait for 
 | Item | Ask the user for | Aligned when |
 |---|---|---|
 | ATOM | the repository and commit they serve, or the image that holds it; its uncommitted patches; each out-of-tree package it loads (`ATOM_EXTENSIONS`), with its commit | its digest is the head's, as `scripts/compass/pair/digest.py` computes it, else route 5. The digest covers no out-of-tree package: the simulation loads the same one |
-| router, KV tier | the router's commit and command; the LMCache or Mooncake Store version, start command and settings | the simulated router is built from that source, by route 5 where its `atom/mesh` is not the head's; the settings are in the run command, the space file or the Store entry |
+| router, KV tier | the router's commit and command; the LMCache or Mooncake Store version, start command and settings | the simulated router is built from that source, by route 5 where its `atom/mesh` differs from the head's by more than Compass's own changes; the settings are in the run command, the space file or the Store entry |
 | platform | the GPU, and the image or its aiter, ROCm and torch | the calibration and the readings are, or will be, taken on that stack |
 | recipe | each side's whole command and variables, as its launcher passes them, and the instance counts | each value is in the run command or the space file, or is a departure the user made or the guide lists |
 | values in force | the server log of one real run, where they have one | the first simulated start logs the same KV blocks, batched tokens and layer split: compare them before using its numbers |

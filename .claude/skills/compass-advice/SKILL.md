@@ -360,8 +360,8 @@ memory.
 - Early handoff: xPyD takes no point under it until its simulation is on the branch
   ([#4426](https://github.com/jgong5/ATOM/issues/4426),
   [#4430](https://github.com/jgong5/ATOM/issues/4430)). A deployment that runs it waits for that
-  support (Rule 3): ATOM does unless `ATOM_PD_EARLY_HANDOFF` is 0 or the prefill's
-  `enable_chunked_transfer` is on.
+  support (Rule 3): ATOM does unless `ATOM_PD_EARLY_HANDOFF` is 0, the prefill's
+  `enable_chunked_transfer` is on, or the decode TP is no multiple of the prefill TP.
 - A side pair wider than one node: no command is printed; the records run on two nodes by hand.
 - A budget search: the open items its
   [guide section](../../../scripts/compass/ADVICE.md#a-budget-search-budget) links.

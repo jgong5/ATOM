@@ -286,9 +286,9 @@ optionally `commit`, `calibration_config`, `backend`, `slo`, `common`. Blocks ho
 sizes), `prefill`/`decode`, `mooncake_store`, `lmcache_offload`, `lmcache_server`, `topology`, `router`
 (`compass/tools/advice/space.py`); `router` is a P/D candidate's `atomesh launch` words after advice's own
 flags. ADVICE.md leaves early-handoff points out of a search, though nothing in `compass advice` refuses one
-and ATOM runs it unless `ATOM_PD_EARLY_HANDOFF` is 0 or the prefill's `enable_chunked_transfer` is on: a
-deployment that runs it waits for that support, as the `compass` skill says, and one that turns it off states
-`ATOM_PD_EARLY_HANDOFF=0` in each prefill side's `env`.
+and ATOM runs it unless `ATOM_PD_EARLY_HANDOFF` is 0, the prefill's `enable_chunked_transfer` is on, or the
+decode TP is no multiple of the prefill TP: a deployment that runs it waits for that support, as the `compass`
+skill says, and one that turns it off states `ATOM_PD_EARLY_HANDOFF=0` in each prefill side's `env`.
 `per_concurrency` is refused above one instance a side and on `pd`, and advice runs only at the head's ATOM
 digest.
 

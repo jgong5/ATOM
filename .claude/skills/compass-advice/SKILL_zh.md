@@ -259,7 +259,7 @@ PYTHONPATH=$T python3 -m compass.tools.report.bottleneck OUT/runs/<point> \
 
 - 提前交接（early handoff）：在它的仿真进分支之前，xPyD 不包含用它的点
   （[#4426](https://github.com/jgong5/ATOM/issues/4426)、[#4430](https://github.com/jgong5/ATOM/issues/4430)）。用到它的部署要等这项支持（规则 3）：除非
-  `ATOM_PD_EARLY_HANDOFF` 设为 0，或者 prefill 开了 `enable_chunked_transfer`，ATOM 就在用它。
+  `ATOM_PD_EARLY_HANDOFF` 设为 0、prefill 开了 `enable_chunked_transfer`，或者 decode 的 TP 不是 prefill 的 TP 的倍数，ATOM 就在用它。
 - 一对两侧超过一台机器：不打印命令；录制手工在两台机器上跑。
 - 预算寻优：见指南[该节](../../../scripts/compass/ADVICE.md#a-budget-search-budget)链接的未决问题。
 
