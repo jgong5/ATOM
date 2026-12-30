@@ -137,6 +137,39 @@ def test_a_get_priced_on_its_stage_s_nic(clean):
     assert GET(sh, 0, 10.0, 2.0) == pytest.approx(8 / min(5.0, 9.0 / (0.5 + 1.5)))
 
 
+class _Reads(list):
+    """A span list that keeps the length of the longest slice read from it."""
+
+    def __init__(self, items):
+        super().__init__(items)
+        self.most = 0
+
+    def __getitem__(self, i):
+        out = super().__getitem__(i)
+        if isinstance(i, slice):
+            self.most = max(self.most, len(out))
+        return out
+
+
+def test_a_get_reads_only_the_calls_in_its_lone_window_and_prices_as_the_whole_history_does(clean):
+    # each stage: 1,000 calls ended before the get's lone window, three in it; stage 1 also one live call
+    sh, own = shell(), Wire()
+    for w in (sh._pd_done[1], own):
+        for i in range(1000):
+            w.add(i * 1e-3, i * 1e-3 + 5e-4)
+        for s, e in ((8.5, 9.6), (9.2, 12.0), (9.9, 9.95)):
+            w.add(s, e)
+    sh._pd_live[1] = ((9.5, 11.0),)
+    clean.setattr(connector, "pd_state", lambda: (own, ()))
+    # rank 1: 4 B alone at 4 B/s, [9, 10]: 0.6 + 0.8 + 0.05 + 0.5 live; rank 0: 8 B at 5 B/s, [8.4, 10]: 1.1 + 0.8 + 0.05
+    for k, done, live, nbytes, lone in ((1, sh._pd_done[1], sh._pd_live[1], 4, 1.0), (0, own, (), 8, 1.6)):
+        whole = spans_average(done, live, 10.0 - lone, 10.0)  # every call back to the first
+        assert whole == pytest.approx(1.95 / lone)
+        done._s, done._e = _Reads(done._s), _Reads(done._e)
+        assert GET(sh, k, 10.0, 2.0) == pytest.approx(nbytes / (9.0 / (whole + 1.5)), rel=1e-9)
+        assert done._s.most <= 3 and done._e.most <= 3  # the calls starting or ending in the window, not the 1,000 before
+
+
 def test_the_store_layout_is_one_on_the_fitted_entry_and_scales_the_get_elsewhere(clean):
     cal = (0.00018763334418942163, 0.0002068154761904762, 0.00020050189393939393, 0.00015044878981731847)
     target = (9.978269411631975e-05, 0.00010265476705243272, 0.00010614962447493754, 7.974603794325698e-05)
