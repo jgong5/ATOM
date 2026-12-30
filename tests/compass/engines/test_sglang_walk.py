@@ -743,8 +743,10 @@ def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
 ):
     tree = _qwen3_8b()
     model, at, *own, last = names
-    layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in "ab")
+    layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in range(11))
     for layer in layers:
+        # GLM-4's third norm, whose output its forward adds. None takes the residual.
+        layer.post_self_attn_layernorm = _with(norm, HIDDEN)
         layer.self_attn.rotary_emb._force_native = True
         layer.self_attn.q_norm = _with(norm, HEAD_DIM)
         layer.self_attn.k_norm = _with(norm, HEAD_DIM)
@@ -759,17 +761,18 @@ def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
     setattr(inner, at, layers)
     setattr(inner, last, _with(norm, HIDDEN))
     walked = walk.walk(tree, torch.bfloat16)
-    want = [first] * 3 + [later] + [first] * 2 + [later] * 3  # Q's and K's come first
+    # A layer's Q and K norms and the third come first. Layer 10 is no first layer.
+    want = [first] * 4 + [later] + ([first] * 3 + [later] * 2) * 10 + [later]
     assert _kernels(walked, "norm") == want
-    assert _kernels(walked, "rotary") == [5, 5]
-    assert _kernels(walked, "act") == [2, 2]
+    assert _kernels(walked, "rotary") == [5] * 11
+    assert _kernels(walked, "act") == [2] * 11
     compiled = walk.compiled(walked, 8)
-    assert _kernels(compiled, "norm") == [1] * 9
-    assert _kernels(compiled, "rotary") == [2, 2]
-    layers[1].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
+    assert _kernels(compiled, "norm") == [1] * 56
+    assert _kernels(compiled, "rotary") == [2] * 11
+    layers[-1].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
     compiled = walk.compiled(walk.walk(tree, torch.bfloat16), 8)
     # The layers of `h`, all alike in a real model, have no number to tell them by.
-    assert _kernels(compiled, "rotary") == [1 + (at == "layers"), 1]
+    assert _kernels(compiled, "rotary") == [1 + (at == "layers")] * 10 + [1]
 
 
 @pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])
