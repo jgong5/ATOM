@@ -25,3 +25,4 @@ hpsnaT	1e47b856487eb7c11f166298123a6ce1b69739c1	hpsna6 traced (#5855 trace hooke
 hpsna7	47051508e901838f94221d6fccc0f51e50736673	path A batch 7 (the formal timing tree): hpsna6 + _lbts takes the send floor's terms (#4231 port's gap) + test_stopped_server fixture; without #6233
 hpsnb7	585173b9358906895ff3b4c5d19fe29d149629bc	the same + #6233
 hpsa7T	47051508e901838f94221d6fccc0f51e50736673	hpsna7 traced (#5855 trace hooked in, stage.sh TRACED=1): crit.py figures only, never timed
+hpsnq7	d78d5e190c5e9a197f64dc83aa7433ed32436bfa	hpsna7 + COMPASS_HEAD_POLL_CENSUS (diagnostic, counts and logs only)

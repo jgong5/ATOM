@@ -48,14 +48,16 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([a-d])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
+TASK = re.compile(r"^HP_c(\d{3})_([a-dq])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
     # d: batch 5's speed-up trees, each on hpsna4 (without #6233): identity required as version a's
     # e / f: batch 4's check trees (hpsne4 / hpsnf4: hpsna4 / hpsnb4 with the Store shell's dry-poll signature fixed),
     # their repeats judged against hpsna4 / hpsnb4's timed tasks
-    versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233"}
+    # q: a diagnostic tree on version a (hpsnq7: hpsna7 + the head-poll census), identity required as a's
+    versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233",
+                "q": "without_6233"}
     return versions.get(tree[4:5], "unknown")
 
 
@@ -64,6 +66,22 @@ def load(d):
         return json.loads((d / "post.json").read_text())
     except (OSError, ValueError):
         return None
+
+
+def census(run, d):
+    """COMPASS_HEAD_POLL_CENSUS (a diagnostic): every "compass: head poll census" line of the run's logs (`run`, the node's
+    runs_6597/TAG), in file order, into the result dir's census.txt (at most 20000 lines, the count of the rest noted), so
+    nobody greps on the node; nothing written where the run logged none."""
+    import subprocess
+
+    try:
+        out = subprocess.run(["grep", "-rh", "--binary-files=text", "compass: head poll census", str(run)],
+                             capture_output=True, text=True, timeout=600, check=False).stdout.splitlines()
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    if out:
+        more = len(out) - 20000
+        (d / "census.txt").write_text("\n".join(out[:20000]) + "\n" + (f"# ... {more} more lines not copied\n" if more > 0 else ""))
 
 
 def server_of(d):
@@ -132,17 +150,19 @@ def one(d, tag, point, tree, kind, timed, other):
             not seg
         ):  # the server's run (its logs hold every segment's); a segment has no run directory of its own
             if (Path(RUNS) / d.name).is_dir():
-                sc = ident_cmp.stop_check(
-                    RUNS, d.name, ident_cmp.MIN_KEPT.get(point, 100)
-                )
-                nc = ident_cmp.note_check(RUNS, d.name, ident_cmp.MIN_NOTES)
-                out["stop_check"] = {"state": sc[0], "text": sc[1]}
-                out["note_check"] = {"state": nc[0], "text": nc[1]}
-                # each check the repeat ran under (its env, the run's env.txt): its proof's state, as ident_cmp reads it
+                census(Path(RUNS) / d.name, d)
+                # each check the repeat ran under (its env: the run's env.txt): its proof's state, as ident_cmp reads it;
+                # a run without one (e.g. the census run, COMPASS_HEAD_POLL_CENSUS alone) has no such field
                 env = (Path(RUNS) / d.name / "env.txt").read_text(errors="replace") if (Path(RUNS) / d.name / "env.txt").is_file() else ""
+                env += (d / "env.txt").read_text(errors="replace") if (d / "env.txt").is_file() else ""
+                if "COMPASS_KV_STOP_CHECK=" in env or not env:  # no env.txt read: as before, every repeat ran it
+                    sc = ident_cmp.stop_check(RUNS, d.name, ident_cmp.MIN_KEPT.get(point, 100))
+                    nc = ident_cmp.note_check(RUNS, d.name, ident_cmp.MIN_NOTES)
+                    out["stop_check"] = {"state": sc[0], "text": sc[1]}
+                    out["note_check"] = {"state": nc[0], "text": nc[1]}
                 for k, name, fn in (("dry_check", "COMPASS_DRY_POLL_CHECK=", ident_cmp.dry_check),
                                     ("proj_check", "COMPASS_KV_PROJ_CHECK=", ident_cmp.proj_check)):
-                    if name in env or ((d / "env.txt").is_file() and name in (d / "env.txt").read_text(errors="replace")):
+                    if name in env:
                         st, tx = fn(RUNS, d.name)
                         out[k] = {"state": st, "text": tx}
             else:  # not on the node (a regeneration on the AAC login): the checks the last verdict recorded
@@ -153,12 +173,14 @@ def one(d, tag, point, tree, kind, timed, other):
                 for k in ("dry_check", "proj_check"):  # kept as recorded, where the run had them
                     if last.get(k):
                         out[k] = last[k]
-                for k in ("stop_check", "note_check"):
-                    out[k] = last.get(k) or {
-                        "state": "NOT_READ",
-                        "text": f"no {RUNS}/{d.name} here",
-                    }
-                sc, nc = (out["stop_check"]["state"],), (out["note_check"]["state"],)
+                env = (d / "env.txt").read_text(errors="replace") if (d / "env.txt").is_file() else ""
+                if "COMPASS_KV_STOP_CHECK=" in env or not env:  # the run had the stop check (or no env.txt to say)
+                    for k in ("stop_check", "note_check"):
+                        out[k] = last.get(k) or {
+                            "state": "NOT_READ",
+                            "text": f"no {RUNS}/{d.name} here",
+                        }
+                    sc, nc = (out["stop_check"]["state"],), (out["note_check"]["state"],)
         mine = src.name
         tt = Path(other) / (mine[:-2] + "t" + mine[-1]) if other else None
         tq = load(tt) if tt is not None else None

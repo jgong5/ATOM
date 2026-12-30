@@ -1,0 +1,6 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode for jgong5/ATOM#6597 batch 8's
+# design data: hpsnq7 = d78d5e190c (hpsna7 47051508e9 + COMPASS_HEAD_POLL_CENSUS, a diagnostic that only counts and logs),
+# c120 (its c160 segment too), untimed, one card. Each engine logs "compass: head poll census, <lp>, ...": every KV poll
+# skip_dry_polls weighed, passed or kept, by what kept it. Its engine steps, client summary and records should equal
+# hpsna7's: the census reads state and logs, nothing else.
+1 ident c120 hpsnq7 HP_c120_q7r1 21600 always COMPASS_HEAD_POLL_CENSUS=1
