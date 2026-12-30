@@ -59,14 +59,16 @@ def test_a_dcp_decode_runs_the_groups_heads_over_its_share_then_merges_by_hand(s
     step = BatchView(tuple(RequestShape(*r) for r in DECODE))
     # Eight kernel heads score each of the rank's half of the 23 pairs at
     # 8 + 4 and sum values at 8: Q of 3 tokens at the 8 heads and half the
-    # 17 entries at a byte, the latent output in bf16 and an fp32 LSE a head.
+    # 17 entries at a byte, the latent output in bf16.
     kernel = Work({"fp8": 23 / 2 * 8 * (2 * 12 + 2 * 8)})
-    kernel += Work({}, 3 * 8 * 12 + 17 / 2 * 12 + 3 * 8 * (8 * 2 + 4))
+    kernel += Work({}, 3 * 8 * 12 + 17 / 2 * 12 + 3 * 8 * 8 * 2)
     # The group's 4 real heads of the 3 tokens, projected to 5 and the LSE in
-    # two bf16 slots: read to pack them, exchanged, then read and combined
-    # into the rank's 2 heads.
+    # two bf16 slots: read to pack them, but for the LSE the kernel wrote
+    # inside the module, exchanged, then read and combined into the rank's 2
+    # heads.
     sent = 3 * 4 * (5 + 2) * 2
-    merge = Work({}, sent) + all_to_all(2, sent) + Work({}, sent + 3 * 2 * 5 * 2)
+    merge = Work({}, 3 * 4 * 5 * 2) + all_to_all(2, sent)
+    merge += Work({}, sent + 3 * 2 * 5 * 2)
     # The absorbed products at the group's 4 heads, a weight a head.
     head = grouped_gemm(12, 8, 6, 4, "fp8", "fp8")
     head += grouped_gemm(12, 5, 8, 4, "fp8", "fp8")
@@ -82,7 +84,7 @@ def test_a_dcp_decode_runs_the_groups_heads_over_its_share_then_merges_by_hand(s
 @BOUND
 def test_a_dcp_prefill_gathers_the_cached_entries_over_the_group_by_hand(spec):
     attn = Module("attn", "mla_attention", DCP, "fp8", 2)
-    up = Module("up", "mla_up", UP, "fp8", act="fp8", chunk=16384)
+    up = Module("up", "mla_up", UP, "fp8", act="fp8", chunk=16384, rope=4)
     # Two heads, QK at 6 + 4 and PV at 5, in bf16, over the whole context, a new
     # K's rope of 4 read once a token, not a head.
     moved = ((4 + 10) * 2 * 15 - 4 * 4) * 2
@@ -92,9 +94,10 @@ def test_a_dcp_prefill_gathers_the_cached_entries_over_the_group_by_hand(spec):
     gather = Work({}, 3 * 12) + allgather(2, 6 * 12)
     # Under DCP the chunked path even below the chunk: the 4 new rows run the
     # linear, their latent of 8 read in bf16, the 6 cached ones the gathered
-    # product.
+    # product, their rope of 4 read at a byte and written in bf16 to both heads.
     linear = gemm(4, 22, 8, "fp8", "fp8") + Work({}, 4 * 8)
     gathered = Work({"fp8": 2 * 6 * 22 * 8}, gemm(6, 22, 8, "fp8", "fp8").bytes)
+    gathered += Work({}, 6 * 4 * (1 + 2 * 2))
     by_name = _price([attn, up], view(*PREFILL), spec)
 
     assert by_name["roofline.mla_attention"] == pytest.approx(
@@ -295,7 +298,7 @@ def test_an_fp8_prefill_reads_what_reaches_its_module_once_by_hand(spec, path):
     attn = Module(
         "attn", "mla_attention", DCP if group > 1 else mla.MLA, "fp8", group, **fp8
     )
-    up = Module("up", "mla_up", UP if group > 1 else UP[:4], "fp8", **fp8)
+    up = Module("up", "mla_up", UP if group > 1 else UP[:4], "fp8", rope=4, **fp8)
     # Two heads over the 34 pairs, QK at 10 and PV at 5, in fp8: Q of the 4
     # tokens at 10 and O at 5, both in bf16. The fp8 copies stay inside.
     kernel = Work({"fp8": 34 * 2 * (2 * 10 + 2 * 5)}, 4 * 2 * (10 + 5) * 2 + kv)
@@ -303,7 +306,9 @@ def test_an_fp8_prefill_reads_what_reaches_its_module_once_by_hand(spec, path):
         # This rank's 3 of the 6 cached entries read, the 6 all-gathered over
         # the group, as at bf16.
         kernel += Work({}, 3 * 12) + allgather(2, 6 * 12)
+    # Each gathered row's rope of 4 read at a byte, and written to both heads.
     moved = gemm(gathered, 22, 8, "fp8", "fp8", wrote).bytes
+    moved += gathered * 4 * (1 + 2 * {"fp8": 1, "bf16": 2}[wrote])
     product = Work({"fp8": 2 * gathered * 22 * 8}, moved)
     if linear:
         product += gemm(linear, 22, 8, "fp8", "fp8") + Work({}, linear * 8)

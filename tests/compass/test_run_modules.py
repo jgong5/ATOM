@@ -16,7 +16,7 @@ import sys
 
 import pytest
 import test_backend_step_roofline_mla as mla
-from test_run_modules_minimax_m3 import MXFP4
+from test_run_modules_minimax_m3 import M3, MXFP4
 
 TREE = pathlib.Path(__file__).resolve().parents[2]
 CONFIG = pathlib.Path(__file__).with_name("qwen3_5_27b_config.json")
@@ -258,18 +258,33 @@ def test_a_replicated_router_gate_is_a_product_in_fp32(config, gate):
     assert facts == (*gate, "gemm", "fp32", "fp32", 1)
 
 
-#: The passes of each launch that gates and sums a shared expert, its bytes on 8 tokens.
+#: The passes of each launch that sums a shared expert, its bytes on 8 tokens, and the
+#: modules priced inside its block; then again where the kernels that take one do.
 SHARED = """
 import sys
 from compass.cost.shape import BatchView, RequestShape
 from compass.cost.work import _work
 from compass.engines.atom.run.modules import _build, drafter, walk
-args = ["--method", "mtp", "--num-speculative-tokens", "1"]
-config, tree = _build(sys.argv[1] + "/model", 4, args, "gfx950", sys.argv[1])
+root, tp, *args = sys.argv[1:]
+config, tree = _build(root + "/model", int(tp), args, "gfx950", root)
 step = BatchView((RequestShape(8, 8, False),))
-for m in walk(tree, drafter(config)):
-    if m.name.endswith(".shared_gate"):
-        print("@", m.passes, _work(m, step, 8, 8).bytes)
+def show(mark):
+    walked = walk(tree, drafter(config))
+    for m in walked:
+        block, _, end = m.name.rpartition(".")
+        if end in ("shared_gate", "shared_sum"):
+            held = [n.name.removeprefix(block + ".").split(".")[0] for n in walked
+                    if n.draft == m.draft and n.name.startswith(block + ".")]
+            print(mark, m.passes, _work(m, step, 8, 8).bytes, *sorted({*held} - {end}))
+show("@")
+for m in tree.modules():
+    if hasattr(m, "_shared_in_expert"):
+        object.__setattr__(m, "_shared_in_expert", m)
+    if hasattr(m, "tp1_defer") and tp == "1":
+        m.tp1_defer = True
+    if hasattr(m, "tp_mega"):
+        m.tp_mega = tp != "1"
+show("taken")
 """
 
 
@@ -285,9 +300,56 @@ def test_a_shared_expert_run_apart_is_gated_and_summed_in_one_launch(
     held["quantization_config"] = {**MXFP4, "exclude": bf16}
     (tmp_path / "model").mkdir()
     (tmp_path / "model" / "config.json").write_text(json.dumps(held))
-    found = [x for x in _ran([SHARED, str(tmp_path)], {}) if x.startswith("@ ")]
+    args = ["4", "--method", "mtp", "--num-speculative-tokens", "1"]
+    ran = _ran([SHARED, str(tmp_path), *args], {})
+    found = [x for x in ran if x.startswith("@ ")]
     # Two bf16 values read and one written, over the hidden width of 2048: in each of
     # the target's layers, and in the drafter's one pass.
-    moved = 8 * 2048 * 3 * 2
+    moved = f"{8 * 2048 * 3 * 2} experts gate shared_expert"
     each = [f"@ 0 {moved}", f"@ 0 {moved}", f"@ 1 {moved}"]
     assert found == (each if apart else [])
+
+
+V3, V4, GLM5 = (
+    json.loads(CONFIG.with_name(f"{name}_config.json").read_text())
+    for name in ("deepseek_v3", "deepseek_v4_flash", "glm5_3_flash")
+)
+V3.pop("auto_map")
+V3.update(num_hidden_layers=2, first_k_dense_replace=0)
+#: GLM-4.5's block, at DeepSeek-V3's sizes.
+GLM4 = {**V3, "architectures": ["Glm4MoeForCausalLM"], "model_type": "glm4_moe"}
+GLM4.update(head_dim=128, partial_rotary_factor=0.5, attention_bias=True)
+APART = {**MXFP4, "exclude": ["*shared_expert*", "*self_attn*"]}
+#: A dense layer and two MoE ones.
+M3_MOE = {**M3, "num_hidden_layers": 3, "moe_layer_freq": [0, 1, 1]}
+M3_MOE.update(n_shared_experts=1, use_routing_bias=True, scoring_func="sigmoid")
+M3_MOE["sparse_attention_config"] = {
+    **M3["sparse_attention_config"],
+    "sparse_attention_freq": [1, 1, 1],
+}
+
+
+@pytest.mark.parametrize(
+    "config, args, hidden, sums, taken",
+    [
+        ({**V3, "quantization_config": APART}, ["4"], 7168, 2, 2),
+        ({**V3, "quantization_config": MXFP4}, ["4"], 7168, 0, 0),
+        ({**GLM4, "quantization_config": APART}, ["4"], 7168, 2, 2),
+        # A dense layer and an MoE one.
+        ({**GLM5, "quantization_config": APART}, ["4"], 4096, 1, 1),
+        ({**M3_MOE, "quantization_config": APART}, ["1"], 6144, 2, 0),
+        ({**M3_MOE, "quantization_config": APART}, ["4"], 6144, 2, 0),
+        ({**V4, "num_hidden_layers": 2}, ["1"], 4096, 2, 0),
+        # The all-reduce sums it.
+        ({**V4, "num_hidden_layers": 2}, ["4"], 4096, 0, 0),
+    ],
+    ids=["v3", "v3-fused", "glm4", "glm5", "m3-tp1", "m3", "v4-tp1", "v4"],
+)
+def test_a_shared_expert_run_apart_is_summed_in_one_launch_where_no_kernel_takes_it(
+    config, args, hidden, sums, taken, tmp_path
+):
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_text(json.dumps(config))
+    ran = [x for x in _ran([SHARED, str(tmp_path), *args], {}) if x[:2] in ("@ ", "ta")]
+    one = f"0 {8 * hidden * 3 * 2} experts gate shared_experts"
+    assert ran == [f"@ {one}"] * sums + [f"taken {one}"] * taken

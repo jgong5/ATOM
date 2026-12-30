@@ -157,6 +157,19 @@ def _seconds(walked, step) -> dict:
     return {t.name: t.seconds for t in terms}
 
 
+@pytest.mark.parametrize("name", ["m3", "m31"])
+def test_the_final_norm_reduces_no_rows_the_last_layers_kernel_reduced(name):
+    walks = _walks(name)
+    (served,), (norm,) = (
+        [m for m in w if m.name.endswith("model.norm")] for w in walks
+    )
+    alone = dataclasses.replace(norm, ranks=1, fused=False)
+    for rows, runs in (12, alone), (13, norm):
+        step = _step(*[(1, 1024, True)] * rows)
+        assert _seconds([served], step) == _seconds([runs], step)
+        assert _seconds([alone], step) != _seconds([norm], step)
+
+
 def test_a_step_or_a_deployment_mono_does_not_serve_prices_its_modules_alone():
     decode, prefill = (1, 1024, True), (512, 1024, False)
     for name in DEPLOYED:
@@ -187,7 +200,8 @@ def test_m31s_last_dense_output_is_summed_and_copied_by_launches_of_their_own(
         2 * 2 * 6144 * rows
     ] * 2
     assert (summed.ranks, copied.ranks) == (4, 1)
-    alone = [m for m in walked if m.kind == "norm" and not m.mono]
+    lone = [m for m in walked if m.kind == "norm" and not m.mono]
+    alone = [*lone, *(m for m in walked if m.name.endswith("model.norm"))]
     launches = [_seconds([m], step)["roofline.norm"] for m in (*alone, summed, copied)]
     assert _seconds(walked, step)["roofline.norm"] == pytest.approx(sum(launches))
 

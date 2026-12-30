@@ -77,7 +77,7 @@ def test_an_absorbed_decode_step_by_hand(spec):
 @BOUND
 def test_a_prefill_step_up_projects_each_context_by_hand(spec):
     attn = Module("attn", "mla_attention", MLA, "fp8")
-    up = Module("up", "mla_up", (2, 6, 5, 8), "fp8", act="fp8")
+    up = Module("up", "mla_up", (2, 6, 5, 8), "fp8", act="fp8", rope=4)
     rows = [(4, 4, False), (3, 9, False)]
     # Two heads, QK at 6 + 4 and PV at 5, in bf16: Q and O of 7 tokens, K and
     # V of the 4 + 9 context tokens, cached ones included.
@@ -88,13 +88,17 @@ def test_a_prefill_step_up_projects_each_context_by_hand(spec):
 
     assert pairs == 34
     assert by_name["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
-    # A zero rope pad is sliced off: QK at 6.
+    # One gather of the 13 rows: beside the product, each row's rope of 4 read
+    # at a byte and written in bf16 to both heads' K.
+    product = gemm(13, 22, 8, "fp8", "fp8")
+    rope = Work({}, 13 * 4 * (1 + 2 * 2))
+    assert by_name["roofline.mla_up"] == pytest.approx(_module(product + rope, spec))
+    # A zero rope pad is sliced off: QK at 6, and no rope gathered.
     kernel = Work({"bf16": pairs * 2 * (2 * 6 + 2 * 5)}, (7 + 13) * 2 * (6 + 5) * 2)
-    padded = _price([dataclasses.replace(attn, zero_rope=True)], view(*rows), spec)
+    padded = [dataclasses.replace(m, zero_rope=True) for m in (attn, up)]
+    padded = _price(padded, view(*rows), spec)
     assert padded["roofline.mla_attention"] == pytest.approx(_module(kernel, spec))
-    assert by_name["roofline.mla_up"] == pytest.approx(
-        _module(gemm(13, 22, 8, "fp8", "fp8"), spec)
-    )
+    assert padded["roofline.mla_up"] == pytest.approx(_module(product, spec))
 
 
 @BOUND
@@ -238,10 +242,15 @@ def _build(mode: str, config: dict) -> tuple:
     `tp8ep8` with expert parallelism, and with an all-to-all's expert layout
     `tp8ep8a2a`, or DP attention over 8 ranks, `dpa` or, with expert
     parallelism, `ep8`."""
-    script = BUILD.replace("m.write]", "m.write, m.backends]")
+    script = BUILD.replace("m.write]", "m.write, m.backends, m.rope]")
     return tuple(
-        Module(n, k, tuple(d), f, r, x, a, layer, write=tuple(w), backends=tuple(b))
-        for n, k, d, f, a, r, x, layer, w, b in json.loads(
+        Module(
+            *(n, k, tuple(d), f, r, x, a, layer),
+            write=tuple(w),
+            backends=tuple(b),
+            rope=rope,
+        )
+        for n, k, d, f, a, r, x, layer, w, b, rope in json.loads(
             _printed(script, mode, config)
         )
     )
@@ -271,6 +280,8 @@ def test_the_v3_build_classifies_every_module(mode):
     attn = ("mla_attention", (heads, heads, 512, 64, 128, 128), "fp8", "bf16", 1)
     assert found[attn] == 61
     assert found[("mla_up", (heads, 128, 128, 512), "fp8", "fp8", 1)] == 61
+    # Its gather copies the rope the attention reads.
+    assert {m.rope for m in _v3(mode) if m.kind == "mla_up"} == {64}
     assert not [m for m in found if m[0] == "gemm" and m[1][1] == 512]
     # The fp8 experts read fp8 activations, the shared expert fused beside the
     # 256 routed ones, an eighth of each expert's 2048 on a rank: its fp8

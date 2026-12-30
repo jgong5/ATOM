@@ -218,6 +218,11 @@ def walk(tree, types: LayerTypes, attention: Callable) -> list[Module]:
             found.append(Module(f"{cls} at {name or 'the root'}{why}", UNCLASSIFIED))
 
     visit(tree, "", None)
+    headless = hasattr(tree, "logits_processor") and not hasattr(tree, "lm_head")
+    if headless and all(m.kind != "lm_head" for m in found):
+        # A tied MiniCPM or Gemma 2 multiplies by its embedding and names no head.
+        for embedding in [m for m in tree.modules() if _is(m, types.embedding)][:1]:
+            visit(embedding, "lm_head", tree)
     return found
 
 
@@ -269,9 +274,13 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     or why it is, as its `Module`'s name ends."""
     from compass.cost.work import Module
 
-    weight = getattr(module, "weight", None)
-    fmt = _fmt(getattr(weight, "dtype", None))
-    if _is(module, types.lm_head):
+    weight, last = getattr(module, "weight", None), name.rpartition(".")[2]
+    dtype = getattr(weight, "dtype", None)
+    fmt = _fmt(dtype)
+    if _is(module, types.lm_head) or last == "lm_head" and _is(module, types.embedding):
+        # A tied model's head is its embedding. One that SGLang holds in fp32, under
+        # `--rl-on-policy-target`, it casts to bf16 for the product.
+        fmt = "bf16" if str(dtype) == "torch.float32" else fmt
         return fmt and Module(name, "lm_head", tuple(weight.shape), fmt, module.tp_size)
     if _is(module, types.embedding):
         return Module(name, "embedding", (weight.shape[1],), ranks=module.tp_size)
@@ -284,7 +293,6 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
     if _is(module, *types.norms):
         width = weight.shape[0]
         # Some attentions state the whole model's `num_heads` beside the rank's own.
-        last = name.rpartition(".")[2]
         if last in ("q_norm", "q_layernorm", "query_layernorm"):
             counts = "num_local_q_heads", "num_local_heads", "num_heads"
         elif last in ("k_norm", "k_layernorm", "key_layernorm"):

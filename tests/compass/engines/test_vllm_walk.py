@@ -153,6 +153,17 @@ def test_qwen3_8b_walks_to_the_modules_the_roofline_prices():
     ]
 
 
+@pytest.mark.parametrize("named", [True, False])
+def test_an_embedding_that_is_the_head_is_priced_as_both(named):
+    # Domyn Edge's `lm_head` is its embedding, and a Gemma 2 has none. Any other tied
+    # model's is a `ParallelLMHead` of the embedding's weight.
+    tree = _qwen3_8b()
+    del tree.lm_head
+    if named:
+        tree.lm_head = tree.model.embed_tokens
+    assert walk.walk(tree) == walk.walk(_qwen3_8b())
+
+
 @pytest.mark.parametrize("offsets, kernels", [(False, 15), (True, 17)])
 def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     LongRoPE = _cls(

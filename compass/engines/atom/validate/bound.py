@@ -112,6 +112,7 @@ from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
 from compass.pricing.step.step_labels import (
     empty_dummies,
+    group_decodes,
     group_prefills,
     group_tails,
     group_tokens,
@@ -146,6 +147,7 @@ def steps(record, tbo=False, mtp=False):
     ranks = [{s["step"]: s for s in lines} for lines in read]
     mtp = mtp or any("d_target_ns" in s for r in ranks for s in r.values())
     prefills, tails = group_prefills(read), group_tails(read)
+    decodes = group_decodes(read)
     dummies, peaks = group_dummies(read), group_peaks(read)
     widths = group_draft_widths(read, stated_engine(paths[0])) if paths else {}
     buckets = stated_buckets(paths[0], "atom") or () if paths else ()
@@ -159,10 +161,6 @@ def steps(record, tbo=False, mtp=False):
         # Every rank's scheduled tokens, a dummy's one: an older line's count.
         group = group_tokens(lines)
         split = tbo_split(lines) if tbo and whole else None
-        decodes = any(
-            s and not s["is_dummy_run"] and all(d for _, _, d in s["rows"])
-            for s in lines
-        )
         for rank, (path, s) in enumerate(zip(paths, lines)):
             if s is None or s["is_dummy_run"]:
                 continue
@@ -198,7 +196,7 @@ def steps(record, tbo=False, mtp=False):
                 group_needs_eager=s.get("group_needs_eager", False),
                 group_tail=dp and step in tails,
                 group_prefills=dp and step in prefills,
-                group_decodes=dp and step in prefills and decodes,
+                group_decodes=dp and step in decodes,
                 prefill_duty=duties[rank][step] if dp else None,
                 replayssm=tuple(s["replayssm"]) if "replayssm" in s else None,
                 recurrent_state=tuple(s["kda"]) if "kda" in s else None,

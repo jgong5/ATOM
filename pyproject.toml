@@ -67,7 +67,6 @@ atom = [
     "mesh/target/release/libmesh.so",
     "benchmarks/results/schemas/*.json",
 ]
-compass = ["pricing/step/attention_walk.c"]
 
 [project.entry-points."vllm.platform_plugins"]
 # by default the entry-points will be installed anyway
