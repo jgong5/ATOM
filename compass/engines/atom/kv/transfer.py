@@ -734,9 +734,82 @@ class NicPS:
         return [(self.flows[s][2], e) for s, e in sorted(ends.items())]
 
 
+#: ``COMPASS_SPANS_CHECK=1`` (opt-in, for untimed check runs; unset or 0, nothing changes): each
+#: `spans_average` is also computed by the walk it replaces (`_spans_average_walk`) and must have the
+#: same bits, or the run raises "COMPASS_SPANS_CHECK: ..."; the calls checked are logged ("compass:
+#: spans check, ...") at 1, 10, 100, every 100000 and at exit. Read once, at import.
+SPANS_CHECK = "COMPASS_SPANS_CHECK"
+_SPANS_CHECK = switch_on(SPANS_CHECK)
+#: `SPANS_CHECK`'s count: the calls checked equal.
+_SPANS_COUNT = [0]
+
+
+def _spans_told(when: str = "at exit") -> None:
+    import logging
+    import os
+
+    logging.getLogger(__name__).info(
+        "compass: spans check, pid %d, %s: %d calls checked equal",
+        os.getpid(),
+        when,
+        _SPANS_COUNT[0],
+    )
+
+
+if _SPANS_CHECK:
+    import atexit
+
+    atexit.register(_spans_told)
+
+
 def spans_average(done: Wire, live, a: float, b: float) -> float:
     """The time-averaged count over ``[a, b]`` of the spans in `done` and of the
-    ``(start, end)`` in `live` (each cut at `b`)."""
+    ``(start, end)`` in `live` (each cut at `b`).
+
+    The sum is `_spans_average_walk`'s, term by term in its order: a span of
+    `done` that starts (ends) before `a` adds (gives back) ``b - max(s, a)``,
+    which is ``b - a`` for each, so that one float is added (given back) as
+    many times; one starting (ending) in ``[a, b)`` adds (gives back) ``b - s``
+    as before. No slice of the spans before `a` and no ``max`` for them."""
+    if b <= a:
+        return 0.0
+    starts, ends = done._s, done._e
+    v = b - a
+    area = 0.0
+    hi = bisect.bisect_left(starts, b)
+    lo = bisect.bisect_left(starts, a, 0, hi)
+    for _ in itertools.repeat(None, lo):
+        area += v
+    for s in starts[lo:hi]:
+        area += b - s
+    hi = bisect.bisect_left(ends, b)
+    lo = bisect.bisect_left(ends, a, 0, hi)
+    for _ in itertools.repeat(None, lo):
+        area -= v
+    for e in ends[lo:hi]:
+        area -= b - e
+    for s, e in live:
+        area += max(0.0, min(e, b) - max(s, a))
+    out = area / (b - a)
+    if _SPANS_CHECK:
+        import struct
+
+        walked = _spans_average_walk(done, live, a, b)
+        if struct.pack("<d", walked) != struct.pack("<d", out):
+            raise RuntimeError(
+                f"{SPANS_CHECK}: spans_average over [{a!r}, {b!r}], {len(starts)} spans"
+                f" and {len(live)} live, gave {out.hex()}, the walk {walked.hex()}"
+            )
+        _SPANS_COUNT[0] += 1
+        n = _SPANS_COUNT[0]
+        if n in (1, 10, 100) or n % 100000 == 0:
+            _spans_told(f"at {n}")
+    return out
+
+
+def _spans_average_walk(done: Wire, live, a: float, b: float) -> float:
+    """`spans_average` as it was, walking every span of `done` before `b`
+    (`SPANS_CHECK`)."""
     if b <= a:
         return 0.0
     area = 0.0
