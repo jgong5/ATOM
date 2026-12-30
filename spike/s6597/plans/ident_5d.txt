@@ -1,0 +1,6 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: batch 5's item 2, the untimed check of hpsnd5 (e692367c91):
+# COMPASS_KV_PROJ_CHECK=1 recounts every kept count of settle_ps (and checks each later shortcut of batch 5) and raises
+# on a difference; with COMPASS_KV_STOP_CHECK=1 and COMPASS_DRY_POLL_CHECK=1 as batch 4's repeats. c64 first (soonest),
+# then the c120 server (its c160 segment with it).
+1 ident c64 hpsnd5 HP_c064_d5r1 5400 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
+2 ident c120 hpsnd5 HP_c120_d5r1 21600 always COMPASS_KV_PROJ_CHECK=1 COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1

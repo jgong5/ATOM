@@ -57,7 +57,7 @@ TREE_SHAS = _tree_shas()
 #: the engine steps, the client summary and the client records; the step table may differ and is listed apart. Two runs
 #: of one point and tree against each other on all four. A c120 run's first segment (c160) is posted as HP_c160_<suffix>
 #: and compared as point c160 too.
-PATH_A = re.compile(r"^hpsn[abc][0-9]$")  # c: a check-only tree (hpsnc5, #6223 (a)'s early check)
+PATH_A = re.compile(r"^hpsn[a-d][0-9]$")  # c: a check-only tree (hpsnc5); d: batch 5's speed-up trees (hpsnd5, ...)
 #: A path-A run under COMPASS_KV_STOP_CHECK=1: the kept notes (#6245's `KeptNote`) a P stage checked equal, at least
 #: this many over the run's stages (the projections made beside them are listed).
 MIN_NOTES = 100
@@ -288,6 +288,29 @@ def dry_check(runs, tag):
     return "DRY_CHECK", text
 
 
+def proj_check(runs, tag):
+    """(state, text) of batch 5's per-call proof in a COMPASS_KV_PROJ_CHECK run: PROJ_CHECK (a "KV projection check"
+    count line, no raise), PROJ_CHECK_NOT_REACHED (no count line: not a pass) or PROJ_CHECK_FAIL (a raise, or logs
+    unreadable). The counts are each process's, by shortcut; the largest of each is listed."""
+    try:
+        out = subprocess.run(["grep", "-rhoE", "--binary-files=text",
+                              r"compass: KV projection check, pid [0-9]+, [^:]*: [^\n]* checked equal|COMPASS_KV_PROJ_CHECK: [^\n]{0,160}",
+                              str(Path(runs) / tag)], capture_output=True, text=True, timeout=600, check=False).stdout
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "PROJ_CHECK_FAIL", f"logs unreadable ({e.__class__.__name__})"
+    best = {}
+    for body in re.findall(r"KV projection check, pid [0-9]+, [^:]*: (.*) checked equal", out):
+        for name, n in re.findall(r"([A-Za-z_.]+) (\d+)", body):
+            best[name] = max(best.get(name, 0), int(n))
+    raised = re.findall(r"COMPASS_KV_PROJ_CHECK: [^\n]{0,160}", out)
+    text = (", ".join(f"{k} {v}" for k, v in sorted(best.items())) or "no count line") + f"; raised {len(raised)}"
+    if raised:
+        return "PROJ_CHECK_FAIL", text + f" (first: {raised[0][:160]})"
+    if not best:
+        return "PROJ_CHECK_NOT_REACHED", text + " (not a pass)"
+    return "PROJ_CHECK", text
+
+
 def note_check(runs, tag, need):
     """(state, text) of #6245's per-call proof in a STOP_CHECK run: NOTE_CHECK (every kept note told was projected
     again and equal, at least `need` of them over the stages), NOTE_CHECK_NOT_REACHED (fewer: not a pass) or
@@ -360,6 +383,11 @@ def path_a(runs, res, items, done, timed):
                 lines.append(f"A_{state} {pt} {tag} {text}")
                 bad = bad or state == "NOTE_CHECK_FAIL"
                 pending = pending or state == "NOTE_CHECK_NOT_REACHED"
+            if pt == it["point"] and any(e.startswith("COMPASS_KV_PROJ_CHECK=") for e in it["env"]):
+                state, text = proj_check(runs, tag)
+                lines.append(f"A_{state} {pt} {tag} {text}")
+                bad = bad or state == "PROJ_CHECK_FAIL"
+                pending = pending or state == "PROJ_CHECK_NOT_REACHED"
             if pt == it["point"] and any(e.startswith("COMPASS_DRY_POLL_CHECK=") for e in it["env"]):
                 state, text = dry_check(runs, tag)
                 lines.append(f"A_{state} {pt} {tag} {text}")

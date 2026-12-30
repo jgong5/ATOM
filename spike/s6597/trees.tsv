@@ -14,3 +14,4 @@ hpsnb3	426243b12c01925edb442648d64cacc430058290	the same + #6233
 hpsnc5	5d322173611617881c20a2407c9ac7d6360f160b	check-only (never timed, never in a table): hpsna2 + #6223 (a), its early check run
 hpsna4	13511a563974dc9d6295c5ba55d603d3a9577d19	path A batch 4 (the formal table): hpsna2 + #6223 (a) + #4114, #4217, #4214, #4231, #4232, #4234 part + #4454 + #6461 + its (b) switch; without #6233
 hpsnb4	6fd52d7f6e81c920971ec0d13f99dde97b971057	the same + #6233
+hpsnd5	e692367c91a391c0ede712601893d6e7f1ddf62b	batch 5 item 2, first fix (direction runs): hpsna4 + settle_ps kept count of writes with bytes left (COMPASS_KV_PROJ_CHECK checks it)

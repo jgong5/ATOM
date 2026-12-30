@@ -1,0 +1,6 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: batch 5's item 2, direction runs of its first speed-up tree hpsnd5
+# (e692367c91 = hpsna4 13511a5639 + settle_ps' kept count of writes with bytes left), one try (TASK_TRIES=1). c160 is
+# the first segment of c120's server (posted as HP_c160_d5t1, read first: about 55 min in); the c120 server line is the
+# one whose identity is checkable (HP_c120_time; a standalone c160 has no old reference). Against hpsna4's
+# HP_c120_a4t1 / HP_c160_a4t1 for the direction.
+timed c120 hpsnd5 HP_c120_d5t1 16200

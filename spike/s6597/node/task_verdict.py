@@ -50,7 +50,8 @@ TASK = re.compile(r"^HP_c(\d{3})_([ab])(\d)([tr])(\d)$")
 
 
 def version(tree):
-    return {"a": "without_6233", "b": "with_6233"}.get(tree[4:5], "unknown")
+    # d: batch 5's speed-up trees, each on hpsna4 (without #6233): identity required as version a's
+    return {"a": "without_6233", "b": "with_6233", "d": "without_6233"}.get(tree[4:5], "unknown")
 
 
 def load(d):
