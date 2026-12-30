@@ -207,9 +207,9 @@ layers are Kimi-K3's, above:
 - its MLA (`Attention` under `Glm5NextMLAAttention`), sparse over the top
   `index_topk` tokens, as the MLA above.
 
-The model's widening of the embedding into its residual copies and its mean of
-them before the final norm, tensor operations in its forward and no module's,
-are left out of this lower bound.
+The model's widening of the embedding into its residual copies, as V4's and
+V4.1's, and its mean of them before the final norm are not priced: launches ATOM
+could spare with kernels it has.
 
 Muse Spark Open's (`atom.models.muse_spark`), its residual stream in fp32:
 
@@ -492,7 +492,7 @@ V41_RUNTIME = V41 + "runtime.DeepseekV41RuntimeModel"
 #: The models whose final norm runs in `compute_logits`, not in the forward.
 NORMED_IN_LOGITS = (V4 + "DeepseekV4Model", V41_RUNTIME)
 #: What V4.1's last layer runs before it drops to its asked rows (`QueryRows.take`).
-WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write")
+WHOLE = (".attn_hc", ".wqkv_a", ".qk_norm", ".rotary_emb", ".window_write", ".tap")
 V41_ATTENTION, V41_INDEXER = V41 + "attention.Attention", V41 + "attention.Indexer"
 DRAFT_ATTENTION = V41 + "dspark.DraftAttention"
 COMPRESSOR = "atom.model_ops.deepseek_v41.compressor.Compressor"
@@ -735,7 +735,7 @@ def walk(tree: torch.nn.Module, drafted=None) -> list[Module]:
     visit(tree, "", None, 0)
     _feed(tree, found)
     if v41:
-        found += _replay_launches(tree)
+        found += _replay_launches(tree, drafted)
     from atom.distributed.pcp_utils import pcp_is_enabled
 
     if pcp_is_enabled():
@@ -1407,28 +1407,31 @@ def _runs(name: str, module) -> tuple[bool, bool, bool]:
     return True, name.partition(".attn.")[2].startswith(held), False
 
 
-def _replay_launches(tree) -> list[Module]:
+def _replay_launches(tree, drafted=None) -> list[Module]:
     """The launches of a V4.1 `tree` outside its modules: the reduction of the streams
-    its last layer hands on (`SinglePassHCState.collapse`), and those of a prefill. On
-    a rank with no request: each attention's output zeroed, or where a token graph
-    replays a fused attention its fp8 planes (`_zero_mxfp8`); each Engram's residual
-    copied; and the forward's output zeroed again, its bytes counted once
-    (`v41_end_forward`). On any rank that replays a token graph, each Engram's result
-    copied (`_EagerStep`). Of one that replays its decoder: its output zeroed, on every
-    row; and where it finishes a prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`)
-    the gather of the window's rows, the normed ones, in fp8 and its scales too where
-    the first mix quantizes them, and the residual copies; at the last row, those of
-    the last layer's Q in fp8 and of its residual, then of its position and its index
-    pointers, a few words each; the window's and the last row's own index pointers and
-    the latter's lists, a few KiB; and the last row written into the output. A tail of
-    padding gathers its rows, residual and position, reduces its streams, and runs none
-    of the others."""
+    its last layer hands on (`SinglePassHCState.collapse`), their mean before each
+    layer its DSpark `drafted` taps, which reads none of a rank with no request
+    (`write_context_kv`), and those of a prefill. On a rank with no request: each
+    attention's output zeroed, or where a token graph replays a fused attention its fp8
+    planes (`_zero_mxfp8`); each Engram's residual copied; and the forward's output
+    zeroed again, its bytes counted once (`v41_end_forward`). On any rank that replays
+    a token graph, each Engram's result copied (`_EagerStep`). Of one that replays its
+    decoder: its output zeroed, on every row; and where it finishes a prompt
+    (`DecoderGraph.run`, `QueryRows`, `_replayed`) the gather of the window's rows, the
+    normed ones, in fp8 and its scales too where the first mix quantizes them, and the
+    residual copies; at the last row, those of the last layer's Q in fp8 and of its
+    residual, then of its position and its index pointers, a few words each; the
+    window's and the last row's own index pointers and the latter's lists, a few KiB;
+    and the last row written into the output. A tail of padding gathers its rows,
+    residual and position, reduces its streams, and runs none of the others."""
     from atom.config import get_current_atom_config
 
     config, replay, kind = tree.config, _replay(tree), "replay_launch"
     width, copies = config.hidden_size, config.hc_mult * config.hidden_size
     zeros, graph, pads = (False, False, True), (False, True, False), (False, True, True)
     held = (True, True, False)
+    taps = drafted.config.dspark_target_layer_ids if _is(drafted, DSPARK) else ()
+    reduced = (copies + width, width)
     found = [Module("end_forward.zeros", kind, (0, 0), runs=pads)]
     for n, layer in enumerate(tree.layers):
         attn, at = layer.attn, f"layers.{n}"
@@ -1440,9 +1443,11 @@ def _replay_launches(tree) -> list[Module]:
         if layer.engram is not None:
             own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
             own += [Module(f"{at}.engram.copy", kind, (copies, copies), runs=held)]
+        if n in taps:
+            alone = (True, False, False)
+            own += [Module(f"{at}.tap", "hc_mix", reduced, layer=n, runs=alone)]
         if layer is tree.layers[-1]:
-            dims = (copies + width, width)
-            own += [Module(f"{at}.streams", "hc_mix", dims, layer=n)]
+            own += [Module(f"{at}.streams", "hc_mix", reduced, layer=n)]
         found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found
@@ -2324,8 +2329,9 @@ def _dspark(module, name):
     """DSpark's work outside its blocks: the pass over the target's rows that
     writes each stage's KV, one fp8 product of the stages' KV projections, one
     launch of their norms and rotation (`fused_draft_kv_tail`), which writes fp8
-    windows too, and a bf16 window's write a stage; the block's LM head, the
-    target's, on this rank's vocabulary shard; and the Markov sampler over it."""
+    windows too, and a bf16 window's write a stage; the reduction of the streams the
+    block's last stage hands on; its LM head, the target's, on this rank's vocabulary
+    shard; and the Markov sampler over it."""
     from atom.config import get_current_atom_config
 
     stages = [block.attn for block in module.mtp]
@@ -2336,9 +2342,11 @@ def _dspark(module, name):
     writes = (_v41_write(name, len(stages)),) if bf16 else ()
     tail = Module(f"{name}.context_tail", "rotary", kv[:1] if bf16 else kv[:1] * 2)
     markov = (vocab, module.mtp[-1].markov_head.rank, module.block_size)
+    streams = ((module.config.hc_mult + 1) * hidden, hidden)
     return (
         Module(f"{name}.context_kv", "gemm", kv, "fp8", act="fp8", draft=CONTEXT),
         *(dataclasses.replace(m, draft=CONTEXT) for m in (tail, *writes)),
+        Module(f"{name}.streams", "hc_mix", streams),
         Module(f"{name}.head", "gemm", (vocab, hidden)),
         Module(f"{name}.markov", "markov", markov, ranks=tp),
     )

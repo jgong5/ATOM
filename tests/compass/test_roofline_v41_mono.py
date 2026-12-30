@@ -189,21 +189,45 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     assert us is None or more * 1e6 == pytest.approx(us, abs=0.001)
 
 
+LAST, TAP, BLOCK = "layers.39.streams", ".tap", "drafter.streams"
+PROMPT = _step((512, 1024, False))
+CHUNK = dataclasses.replace(PROMPT, produces_output=False)  # of a longer prompt
+PASS = dataclasses.replace(_decode(1, 8), draft_group_bs=1)  # over a DP group
+# A rank with no request, on padding beside one that finishes a prompt.
+IDLE = dataclasses.replace(CHUNK, dp_dummy=True, group_dummies=7, group_tail=True)
+IDLE = dataclasses.replace(IDLE, moe_routed_rows=512, moe_tokens=512)
+
+
 @pytest.mark.parametrize(
-    "name,step,us,off",
+    "name,part,step,us,off",
     [
-        ("tp8", _decode(8), 0, 1.754),
-        ("tp8", _decode(48), 1.999, 1.999),
-        ("tp2", _decode(12), 0, 1.778),
-        ("tp2", _decode(13), 1.783, 1.783),
-        ("dp8", _decode(12, 96), 1.778, 1.778),
-        ("tp8", _step((512, 1024, False)), 1.707, 1.707),  # its last row alone
+        ("tp8", LAST, _decode(8), 0, 1.754),
+        ("tp8", LAST, _decode(48), 1.999, 1.999),
+        ("tp2", LAST, _decode(12), 0, 1.778),
+        ("tp2", LAST, _decode(13), 1.783, 1.783),
+        ("dp8", LAST, _decode(12, 96), 1.778, 1.778),
+        ("tp8", LAST, PROMPT, 1.707, 1.707),  # its last row alone
+        # Three taps, each a launch where no kernel of a layer writes it.
+        ("tp8", TAP, _decode(8), 0, 5.262),
+        ("tp8", TAP, _decode(48), 0, 5.996),
+        ("tp8", TAP, _decode(49), 6.013, 6.013),
+        ("tp8", TAP, PROMPT, 7.951, 7.951),  # the 128 rows of its replay
+        ("tp8", TAP, CHUNK, 0, 0),
+        ("dp8 draft", TAP, IDLE, 0, 0),
+        ("tp2", TAP, _decode(8), 0, 0),  # no draft
+        # The head reduces the block's rows, five a request, where it gathers them.
+        ("tp8", BLOCK, _decode(8), 0, 1.954),
+        ("sampled", BLOCK, _decode(8), 1.785, 1.954),  # a gather of their columns
+        ("unfused", BLOCK, _decode(8), 1.785, 1.954),
+        ("tp8", BLOCK, _decode(9), 1.982, 1.982),
+        ("dp8 draft", BLOCK, PASS, 1.722, 1.722),
     ],
-    ids=["columns", "rows", "tp2 columns", "tp2 whole", "dp8", "prefill"],
 )
-def test_the_streams_are_reduced_once_by_a_gather_or_a_launch(name, step, us, off):
+def test_the_streams_are_reduced_once_by_a_kernel_or_a_launch(
+    name, part, step, us, off
+):
     for walked, price in zip(_walks(name), (us, off)):
-        kept = [m for m in walked if not m.name.endswith(".streams")]
+        kept = [m for m in walked if not m.name.endswith(part)]
         more = sum(_seconds(walked, step).values()) - sum(_seconds(kept, step).values())
         assert more * 1e6 == pytest.approx(price, abs=0.001)
 
@@ -281,7 +305,7 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
         _seconds(served, _decode(1))
 
 
-HEAD = {"head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
+HEAD = {"streams", "head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
 
 
 def _drafts(name: str) -> list:
@@ -314,6 +338,8 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
                 k1 if part in K1 else k2
             ) and f"{k1 if part in K1 else k2}.mtp.{stage}"
             stages[stage].add(part)
+        elif part == "streams" and name in ("sampled", "unfused"):
+            kernel = "mono_layer.mtp.2"  # which hands its columns to their gather
         assert _at(m, requests * m.draft) == kernel, m.name
     assert len(stages) == 3 and all(p <= K1 | K2 for p in stages.values())
 
