@@ -311,15 +311,16 @@ def test_each_time_a_request_finishes_its_prompt_its_peer_runs_a_tail(
 ):
     """Rank 0 runs a middle chunk at every step. Rank 1 runs what ATOM's
     scheduler builds of four short prompts and a long one, preempted after its
-    final chunk so that it prefills to its end twice; `mixed` runs the long
-    one's chunks beside decodes instead, a middle one of which is no tail."""
+    final chunk so that it prefills to its end twice; under `mixed` it is not,
+    and each of its chunks runs beside decodes, the last one alone a tail."""
     batches, _, run = _drive(
         tmp_path / "atom",
         monkeypatch,
         {1: range(5)},
         lambda i: _prompt(i)[: 16 if i < 4 else None],
         blocks=4096 if mixed else 17,
-        delayer=True,
+        delayer=not mixed,
+        max_tokens=8,
         enable_mixed_prefill_decode=mixed,
     )[1]
     finals = [i for i, b in enumerate(batches) if b.final_prefill_requests()]
