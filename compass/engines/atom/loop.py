@@ -108,7 +108,6 @@ def intake_terms() -> compass_loop.IntakeTerms:
     return compass_loop.IntakeTerms(
         intake=run.http_intake(),
         hull=run.http_intake_hull(),
-        extrap=run.http_intake_extrap(),
         extrapolated=run.intake_extrapolated,
         intake_bytes=run.http_intake_bytes(),
         relay=run.relay(),

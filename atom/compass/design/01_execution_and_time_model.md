@@ -1884,10 +1884,11 @@ CA: no LP's clock or ceiling past its term from D2, the router's about 10 us pas
    | `frontend-D<k>` | `relay`: `request` and `control` after the least intake, `stream`, `final`; `output`: `stream`, `final` | none | `HttpChannel` charges a relayed request its service and intake before the app runs, and a cancel as decision 8 says; the output thread's engine sends are refused off the clock owner (`LPRuntime._require_owner`); the loop aborts only a stream that did not reach its end (`api_server.py::cleanup_stream`) |
    | `engine-P<k>` | every kind: `finish` after the least output step | decision 6 | a finish leaves only `postprocess`, after an output step's pull |
 
-10. **A refused step or intake** (the first Ruling's item 5). Under `--on-refusal mark` a
-    step outside its law's hull charges no device time and an intake outside its bytes
-    nothing, so a send can beat its delay; a prefill engine lowers its promise first,
-    through decision 4's check. Where a grant rested on the delay the message lands behind
+10. **A refused step** (the first Ruling's item 5). Under `--on-refusal mark` a
+    step outside its law's hull charges no device time, so a send can beat its delay (an
+    intake outside its bytes is charged by its term since the
+    [Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922));
+    a prefill engine lowers its promise first, through decision 4's check. Where a grant rested on the delay the message lands behind
     its receiver's clock or ceiling, which `ClockAuthority._register` or the local-step
     check aborts; elsewhere it changes nothing. Rejected: no delays under `mark`,
     how C1228 runs.
@@ -2737,9 +2738,10 @@ measured at, are in [PR #6461](https://github.com/jgong5/ATOM/pull/6461)'s evide
 ```text
 engine-P-pp0 at p, pipeline full: flush_pp_send, KV poll, recv_completion(1 ms)
 key off: NER(p + 1 ms), NER(p + 2 ms), ... until the last stage's completion at a
-key on:  until = min(next metrics push, throughput window - 1 ms, save reconcile,
-                     each KV model's quiet_until); tick = the first poll at or past it
-         NER(tick): the completion releases at a < tick, as it did
+key on:  until = min(+inf, each KV model's quiet_until) = +inf: nothing but a message
+         tick = the first poll at or past min(until, next metrics push,
+                throughput window - 1 ms, save reconcile)          (LPRuntime.acts)
+         NER(+inf, t_daemon = tick): the completion releases at a < tick, as it did
          the replay at q for each poll q < a the wait passed, in order
          the pass at a retires the batch and schedules, as it did
 ```
@@ -2865,9 +2867,11 @@ last poll passed.
    | Early loads in flight, the prefill order and delayer, a partial prefill's chunk sizing | each request's per-tick state |
    | The idle drain (`_advance_idle_kv_transfer`), where `schedule()` returns none | `_next_idle_kv_drain`, `publish_idle_state_work`, the Store's metadata build and, with work in it, a connector-only batch to every stage |
 
-3. **The instant.** Under the key a parked or drained head's `until` is #6213's for an idle
-   engine: the least of its next metrics push, a head's throughput window less one poll,
-   its save reconcile and each KV model's `quiet_until`. It answers the clock after a pass
+3. **The instant.** Under the key a parked or drained head's instant is #6213's for an idle
+   engine: the least of each KV model's `quiet_until` and the loop's own acts
+   (`LPRuntime.acts`: its next metrics push, a head's throughput window less one poll, its
+   save reconcile). While every `quiet_until` is `+inf` the wait asks no time, only a daemon
+   deadline at that poll, as #6213's does. `until` answers the clock after a pass
    whose KV poll reported anything, while the engine is held, under dynamic chunking, and with
    a state pin or an orphan load slot (`skip_dry_polls`). Nothing a parked pass reads changes
    before that instant but by a message, which ends the wait where it would have woken the
@@ -2948,8 +2952,8 @@ ticks behind.
 
 #### Dependencies
 
-- PR [#6223](https://github.com/jgong5/ATOM/pull/6223) (#6213) at `421a24178d`, whose `until`
-  and `skipped` this extends; held until its own timed pair.
+- PR [#6223](https://github.com/jgong5/ATOM/pull/6223) (#6213), landed as `ca924bfed5`,
+  whose `until`, `acts` and `skipped` this extends.
 - PR [#6222](https://github.com/jgong5/ATOM/pull/6222) (#6216) edits D3.8 and the D3 row of
   `README.md`'s component map. This section touches neither; both PRs edit the line of
   `README.md` that lists the sub-decisions, which the second to land merges.

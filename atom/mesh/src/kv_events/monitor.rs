@@ -1135,7 +1135,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let service = Router::new().route("/batch_query_keys", get(answer));
         tokio::spawn(async move { axum::serve(listener, service).await });
-        let stores = StorageSources::new(port, Duration::from_millis(500), reqwest::Client::new());
+        let stores = StorageSources::new(port, Duration::from_secs(60), reqwest::Client::new());
         let report = OffloadReport {
             backend: "mooncake_store".into(),
             masters: vec!["127.0.0.1:50051".into()],

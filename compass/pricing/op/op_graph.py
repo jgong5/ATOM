@@ -128,7 +128,7 @@ from compass.cost.provenance import Method, Provenance, Refusal, combine
 from compass.cost.resolver import CostRefused, CostSource, Resolver
 from compass.cost.shape import IMAGES, BatchView
 from compass.cost.work import Work, _reads, binding, micro_batches, overlap
-from compass.pricing.op.op_work import ROUTED, _tensors, work
+from compass.pricing.op.op_work import DP_GROUP, ROUTED, _tensors, work
 
 SOURCE = "op-graph"
 LISTED = "price-list"
@@ -292,12 +292,55 @@ def _term(name: str, prices: list, at: str) -> CostTerm:
     return CostTerm(name, seconds, provenance, fold_parts(p[6] for p in prices))
 
 
-def _cost(terms: dict) -> StepCost:
-    """A step's cost of its `terms` by name, its drafter's apart."""
+def _cost(terms: dict, run: list | None = None) -> StepCost:
+    """A step's cost of its `terms` by name, its drafter's apart, and with
+    `run`, its prices in run order, its target's `_segments`."""
     split: dict[bool, list[CostTerm]] = {False: [], True: []}
     for name, term in terms.items():
         split[name.startswith(DRAFT)].append(term)
-    return StepCost(split[False], draft_terms=split[True])
+    segments = () if run is None else _segments(run)
+    return StepCost(split[False], draft_terms=split[True], segments=segments)
+
+
+def _segments(run: list) -> tuple[float, ...]:
+    """`StepCost.segments` of a step's prices `run`, as `_priced` lists them
+    in run order: its target's seconds cut at each DP group exchange
+    (`op_work.DP_GROUP`), the exchange's own price a segment of its own. A
+    step cuts at every exchange its graph holds: one inside a two-stream
+    region whose price lists no price of it (`_hidden`) cuts after the
+    region's price, at 0 s of its own."""
+    out = [0.0]
+    for p in run:
+        if p[0].startswith(DRAFT):
+            continue
+        if _exchanges(p) - _hidden(p):
+            out += [p[1], 0.0]
+        else:
+            out[-1] += p[1]
+        out += [0.0, 0.0] * _hidden(p)
+    return tuple(out)
+
+
+def _hidden(price: tuple) -> int:
+    """The DP group exchanges inside a two-stream region that `price`, the
+    last of the region's prices, stands for unlisted (`OpGraphBackend._priced`)."""
+    return price[7] if len(price) > 7 else 0
+
+
+def _exchanges(price: tuple) -> int:
+    """The DP group exchanges `price` stands for: its own leaf's, and those
+    a two-stream region it ends holds unlisted."""
+    kind = price[0].removeprefix(DRAFT_KV).removeprefix("op.")
+    return (kind.removesuffix(".price_list") in DP_GROUP) + _hidden(price)
+
+
+def _graph_exchanges(region: dict) -> int:
+    """The DP group exchanges `region` holds."""
+    if "op" in region:
+        return int(region["op"] in DP_GROUP)
+    if "repeat" in region:
+        return region["count"] * _graph_exchanges(region["repeat"])
+    return sum(map(_graph_exchanges, region.get("seq") or region.get("par") or ()))
 
 
 class _Plan:
@@ -622,7 +665,7 @@ class OpGraphBackend(CostBackend):
         if drafted is not None and not cost.draft_terms:
             said = f"the drafter's graph at {drafted_at} launches no kernel"
             none = CostTerm(NO_KERNEL, 0.0, Provenance(Method.ANALYTICAL, said, SOURCE))
-            cost = StepCost(cost.terms, cost.treatments, [none])
+            cost = StepCost(cost.terms, cost.treatments, [none], cost.segments)
         if len(self._viewed) >= VIEWED:
             self._viewed.clear()
         self._viewed[batch_view, graph] = cost
@@ -685,7 +728,9 @@ class OpGraphBackend(CostBackend):
                 p for u in plan.names[name] for p in plan.priced[u] if p[0] == name
             ]
             plan.terms[name] = _term(name, prices, plan.at[name.startswith(DRAFT)])
-        return _cost(plan.terms)
+        # The segments a prefilling DP group meets at its exchanges.
+        run = view.group_prefills and [p for got in plan.priced for p in got]
+        return _cost(plan.terms, run or None)
 
     def _whole(self, held: tuple, view: BatchView, bounds: tuple, at: tuple):
         """A step at the graphs `held` priced whole, each part at its bound of
@@ -704,7 +749,8 @@ class OpGraphBackend(CostBackend):
         for p in priced:
             names.setdefault(p[0], []).append(p)
         return _cost(
-            {n: _term(n, ps, at[n.startswith(DRAFT)]) for n, ps in names.items()}
+            {n: _term(n, ps, at[n.startswith(DRAFT)]) for n, ps in names.items()},
+            priced if view.group_prefills else None,
         )
 
     def _shared(self, reads):
@@ -945,7 +991,7 @@ class OpGraphBackend(CostBackend):
             at.append(shape)
             bound = self.resolver and self._bound(half)
             run = [0.0]
-            for name, seconds, stated, _, comm, how, _ in self._priced(
+            for name, seconds, stated, _, comm, how, *_ in self._priced(
                 region, half, refused, bound
             ):
                 if comm is None:
@@ -1006,20 +1052,28 @@ class OpGraphBackend(CostBackend):
         summed = sum((p[3] for b in branches for p in b), Work())
         comm = None if any(p[4] is not False for b in branches for p in b) else False
         each = [fold_seconds(p[1] for p in b) for b in branches]
+        priced = None
         if region["join"] == "resource_bound":
             name = "par.resource_bound"
             unit = self._unit(name, summed, refused)
             if unit is None:
                 return []
             if not bound or unit[0] >= max(each):
-                return [(name, *unit[:2], summed, comm, ((), ()), unit[2])]
-        # The longest branch's prices stay under their own terms; the first
-        # carries every branch's work for an enclosing resource_bound.
-        longest = branches[each.index(max(each))]
-        return [
-            (*p[:3], summed if i == 0 else Work(), comm, *p[5:])
-            for i, p in enumerate(longest)
-        ]
+                priced = [(name, *unit[:2], summed, comm, ((), ()), unit[2])]
+        if priced is None:
+            # The longest branch's prices stay under their own terms; the
+            # first carries every branch's work for an enclosing resource_bound.
+            longest = branches[each.index(max(each))]
+            priced = [
+                (*p[:3], summed if i == 0 else Work(), comm, *p[5:])
+                for i, p in enumerate(longest)
+            ]
+        # The exchanges the region holds that its prices do not list ride its
+        # last price, so a step's segments cut at every one (`_segments`).
+        hidden = _graph_exchanges(region) - sum(map(_exchanges, priced))
+        if hidden and priced:
+            priced[-1] = (*priced[-1][:7], _hidden(priced[-1]) + hidden)
+        return priced
 
     def _leaf(self, leaf: dict, view: BatchView, refused: list, bound, pooled=False):
         """`_price_leaf`, once a step for each value of every path its op

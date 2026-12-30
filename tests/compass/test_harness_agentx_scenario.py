@@ -13,6 +13,7 @@ once, with the event loop's timers made to raise. Skips by name as
 
 import asyncio
 import json
+import math
 import os
 from importlib import metadata
 from types import SimpleNamespace
@@ -310,6 +311,35 @@ def test_the_cap_is_per_trace_a_busy_trace_keeps_its_own_gap(
         return at
 
     assert asyncio.run(main()) == {"a": CAP, "b": 600.0}
+
+
+def test_a_trace_s_idle_cap_left_armed_at_the_finish_holds_no_lp_past_it(
+    agentx, tmp_path, monkeypatch
+):
+    """The trace's last request returns and arms its idle watchdog, as each
+    trace's return does after the profiling phase's sending ends; then aiperf
+    finishes. The traffic LP asks for ``+inf`` alone, not for the cap, which
+    would keep every LP's daemon deadlines running to it. The watchdog's wait
+    ends cancelled, and it never fires."""
+
+    async def main():
+        traffic = await _traffic(tmp_path, monkeypatch)
+        barrier = _runner(agentx, CreditPhase.PROFILING)._replay_barrier
+        barrier.activate()
+        barrier.observe_issued(_credit("r"))
+        barrier.complete(_credit("r"))
+        watchdog = barrier._roots["r"].idle_watchdog
+        while not traffic._waiters:  # its task asks for its time
+            await asyncio.sleep(0)
+        armed = list(traffic._waiters.values())
+        traffic.finish()
+        await traffic.done
+        return armed, watchdog, barrier._roots["r"].idle_watchdog, traffic.rt.calls
+
+    armed, watchdog, left, calls = asyncio.run(main())
+    assert armed == [(CAP, False)]
+    assert calls == [math.inf]
+    assert watchdog._wait.cancelled() and left is watchdog
 
 
 def test_the_warmup_drain_ends_at_its_last_return_on_the_clock(

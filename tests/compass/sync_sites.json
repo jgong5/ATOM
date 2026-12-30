@@ -861,6 +861,18 @@
    "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the reduced seconds only add to each rank's own step price"
   },
   {
+   "id": "compass/engines/atom/runner/overrides.py::exchange_wait::torch.distributed.all_gather(got, t, group)::collective#0",
+   "file": "compass/engines/atom/runner/overrides.py",
+   "symbol": "exchange_wait",
+   "call": "torch.distributed.all_gather",
+   "expr": "torch.distributed.all_gather(got, t, group)",
+   "shape": "collective",
+   "peer": "process",
+   "why": "every data-parallel rank's worker gathers every rank's segments of an op-level step cut at the group's exchanges, on the group's CPU group, once per simulated step some rank prefills, where the group's shared-memory segment does not take the row",
+   "mechanism": "K6",
+   "mechanism_why": "a wait inside the data-parallel group's LP: every rank is a member of that one LP, the exchange is never reported to the clock authority and carries no cost; the gathered segments only add to each rank's own step price"
+  },
+  {
    "id": "compass/engines/atom/runner/pp_send.py::StageSends.__call__::self.send(t0 + ready_s, parts)::p2p#0",
    "file": "compass/engines/atom/runner/pp_send.py",
    "symbol": "StageSends.__call__",
@@ -5542,8 +5554,8 @@
    "mechanism_why": "in the measuring command, which is no LP, around a real server start it makes; a GPU command serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/operators.py::timed.seconds::start.query()::event_poll#0",
-   "file": "compass/engines/vllm/operators.py",
+   "id": "compass/pricing/step/serve_record.py::timed.seconds::start.query()::event_poll#0",
+   "file": "compass/pricing/step/serve_record.py",
    "symbol": "timed.seconds",
    "call": "start.query",
    "expr": "start.query()",
@@ -5554,8 +5566,8 @@
    "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/operators.py::timed.seconds::end.synchronize()::device_sync#0",
-   "file": "compass/engines/vllm/operators.py",
+   "id": "compass/pricing/step/serve_record.py::timed.seconds::end.synchronize()::device_sync#0",
+   "file": "compass/pricing/step/serve_record.py",
    "symbol": "timed.seconds",
    "call": "end.synchronize",
    "expr": "end.synchronize()",
@@ -5566,9 +5578,9 @@
    "mechanism_why": "in the operators' command, which is no LP; it times launches on a real device and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/record.py::Worker._size::end.synchronize()::device_sync#0",
-   "file": "compass/engines/vllm/record.py",
-   "symbol": "Worker._size",
+   "id": "compass/pricing/step/serve_record.py::_size::end.synchronize()::device_sync#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_size",
    "call": "end.synchronize",
    "expr": "end.synchronize()",
    "shape": "device_sync",
@@ -5578,16 +5590,52 @@
    "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/record.py::Worker._hold::torch.distributed.all_reduce(self.one, group=get_tp_group().device_group)::collective#0",
-   "file": "compass/engines/vllm/record.py",
-   "symbol": "Worker._hold",
+   "id": "compass/pricing/step/serve_record.py::_hold::torch.distributed.all_reduce(one, group=group)::collective#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_hold",
    "call": "torch.distributed.all_reduce",
-   "expr": "torch.distributed.all_reduce(self.one, group=get_tp_group().device_group)",
+   "expr": "torch.distributed.all_reduce(one, group=group)",
    "shape": "collective",
    "peer": "process",
    "why": "the recording worker's TP ranks leave the long kernel together, so a held step starts on each at once",
    "mechanism": "K9",
    "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/sglang/record.py::Intake.send::self.taken.get()::queue_get#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Intake.send",
+   "call": "self.taken.get",
+   "expr": "self.taken.get()",
+   "shape": "queue_get",
+   "peer": "none",
+   "why": "reads from a context variable whether the request sent is one the recorder stamps",
+   "mechanism": "K9",
+   "mechanism_why": "a context-variable read, which cannot park"
+  },
+  {
+   "id": "compass/engines/sglang/record.py::Recorder._end::step.end.query()::event_poll#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Recorder._end",
+   "call": "step.end.query",
+   "expr": "step.end.query()",
+   "shape": "event_poll",
+   "peer": "none",
+   "why": "the recorder writes the lines of the steps the device has finished, and leaves the others for a later pass",
+   "mechanism": "K9",
+   "mechanism_why": "in the scheduler of a recording serve, which only the recording command starts; it runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/engines/sglang/record.py::Recorder.run_batch.synchronize::done.synchronize()::device_sync#0",
+   "file": "compass/engines/sglang/record.py",
+   "symbol": "Recorder.run_batch.synchronize",
+   "call": "done.synchronize",
+   "expr": "done.synchronize()",
+   "shape": "device_sync",
+   "peer": "none",
+   "why": "SGLang's own wait for a step's result, which the recorder times",
+   "mechanism": "K9",
+   "mechanism_why": "in the scheduler of a recording serve, which only the recording command starts; it runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
    "id": "compass/engines/vllm/record.py::Worker.sample_tokens::self.pending[0][2].query()::event_poll#0",
@@ -5602,39 +5650,64 @@
    "mechanism_why": "in the recording worker, which only the recording command starts; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/record.py::main::subprocess.Popen( [\"vllm\", \"serve\", *args.serve, \"--worker-cls\", WORKER], stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
-   "file": "compass/engines/vllm/record.py",
-   "symbol": "main",
-   "call": "subprocess.Popen",
-   "expr": "subprocess.Popen( [\"vllm\", \"serve\", *args.serve, \"--worker-cls\", WORKER], stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
+   "id": "compass/pricing/step/serve_record.py::_watch::time.sleep(HOST_S)::sleep#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "_watch",
+   "call": "time.sleep",
+   "expr": "time.sleep(HOST_S)",
+   "shape": "sleep",
+   "peer": "none",
+   "why": "the host's sampler waits HOST_S between two readings of the CPUs",
+   "mechanism": "K9",
+   "mechanism_why": "in the recording command, which is no LP, and the sampler it starts beside a real serve; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::watch_host::of.Process(target=_watch, args=(file, thread), daemon=True)::thread_start#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "watch_host",
+   "call": "of.Process",
+   "expr": "of.Process(target=_watch, args=(file, thread), daemon=True)",
    "shape": "thread_start",
    "peer": "none",
    "lp": "none",
-   "why": "the vLLM recording command starts a real vllm serve in a process of its own session",
+   "why": "the recording command starts the host's sampler in a process of its own, so that it takes no interpreter time from what is recorded",
+   "mechanism": "K9",
+   "mechanism_why": "starting a process cannot park; in the recording command, which is no LP, and the sampler it starts beside a real serve; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
+  },
+  {
+   "id": "compass/pricing/step/serve_record.py::serve::subprocess.Popen( command, stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )::thread_start#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "serve",
+   "call": "subprocess.Popen",
+   "expr": "subprocess.Popen( command, stdout=sink, stderr=subprocess.STDOUT, env=env, start_new_session=True, )",
+   "shape": "thread_start",
+   "peer": "none",
+   "lp": "none",
+   "why": "the recording command starts a real engine's server in a process of its own session",
    "mechanism": "K9",
    "mechanism_why": "starting a process cannot park; in the recording command, which is no LP, around a real server start it makes; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/record.py::main::server.wait(node.POLL_S)::event_wait#0",
-   "file": "compass/engines/vllm/record.py",
-   "symbol": "main",
+   "id": "compass/pricing/step/serve_record.py::serve::server.wait(node.POLL_S)::event_wait#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "serve",
    "call": "server.wait",
    "expr": "server.wait(node.POLL_S)",
    "shape": "event_wait",
    "peer": "process",
-   "why": "the vLLM recording command serves until it is stopped, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, and reads the cards' clocks between",
+   "why": "the recording command serves until it is stopped, one poll interval at a time so a SIGINT or SIGTERM to the command ends the wait, and reads the cards' clocks between",
    "mechanism": "K9",
    "mechanism_why": "in the recording command, which is no LP, around a real server start it makes; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
   {
-   "id": "compass/engines/vllm/record.py::main::server.wait()::event_wait#0",
-   "file": "compass/engines/vllm/record.py",
-   "symbol": "main",
+   "id": "compass/pricing/step/serve_record.py::serve::server.wait()::event_wait#0",
+   "file": "compass/pricing/step/serve_record.py",
+   "symbol": "serve",
    "call": "server.wait",
    "expr": "server.wait()",
    "shape": "event_wait",
    "peer": "process",
-   "why": "the vLLM recording command reaps the server process once its session is killed",
+   "why": "the recording command reaps the server process once its session is killed",
    "mechanism": "K9",
    "mechanism_why": "in the recording command, which is no LP, around a real server start it makes; a recording serve runs on real devices and serves no simulated run, so the bound stays real"
   },
@@ -10534,8 +10607,8 @@
    "mechanism_why": "a read of this process's own status table, which cannot park"
   },
   {
-   "id": "compass/engines/sglang/memory.py::environment::field.get()::queue_get#0",
-   "file": "compass/engines/sglang/memory.py",
+   "id": "compass/engines/__init__.py::environment::field.get()::queue_get#0",
+   "file": "compass/engines/__init__.py",
    "symbol": "environment",
    "call": "field.get",
    "expr": "field.get()",

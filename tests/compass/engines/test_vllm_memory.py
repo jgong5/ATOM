@@ -5,6 +5,7 @@
 into a member, the entry a simulated rank takes by its key, and what the
 measuring worker, loaded over stand-ins for vLLM's, refuses."""
 
+import contextlib
 import functools
 import importlib.util
 import json
@@ -88,6 +89,7 @@ def config(
             tensor_parallel_size=tp,
             data_parallel_index=dp_rank,
             decode_context_parallel_size=1,
+            disable_custom_all_reduce=False,
             enable_expert_parallel=False,
             world_size=tp,
             world_size_across_dp=tp,
@@ -224,6 +226,8 @@ def compile_factors(monkeypatch):
         return {n: os.environ.get(n, v) == "1" for n, v in defaults.items()}
 
     monkeypatch.setitem(sys.modules, "vllm.envs", NS(compile_factors=factors))
+    for name, value in memory.IMAGE_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 @pytest.fixture
@@ -333,6 +337,11 @@ def test_a_rank_takes_its_member_of_the_entry_at_its_key(
         ),
         (
             None,
+            {"env": {"HIP_LAUNCH_BLOCKING": "1"}},
+            "engine_config.HIP_LAUNCH_BLOCKING",
+        ),
+        (
+            None,
             {"env": {"PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"}},
             "engine_config.PYTORCH_CUDA_ALLOC_CONF",
         ),
@@ -384,7 +393,7 @@ def test_readings_are_refused_once_the_topology_file_rccl_reads_is_edited(
 def test_an_eager_start_states_no_graph(measuring, monkeypatch, tmp_path):
     entry = measured(measuring, tmp_path, tp=2)
     engine = json.loads(entry["key"]["engine_config"])
-    prefixes = ("comp", "cudagraph", "VLLM_")
+    prefixes = ("comp", "cudagraph", "VLLM_", "HIP_", "HSA_", "DEBUG_")
     stated = {n: v for n, v in engine.items() if n.startswith(prefixes)}
     assert stated == {"cudagraph_mode": "NONE"}
     monkeypatch.setenv(memory.ESTIMATE, "0")
@@ -577,6 +586,17 @@ def test_a_setting_that_leaves_the_profile_alone_matches(measuring, tmp_path):
         "compilation_config.static_forward_context": {"layers.0": MODEL},
     }
     assert taken([entry], config(tmp_path / "model", changed=changed))
+
+
+@pytest.mark.parametrize("has", [True, False])
+def test_custom_all_reduce_off_is_refused_where_vllm_has_it(monkeypatch, tmp_path, has):
+    platform = NS(use_custom_allreduce=lambda: has)
+    monkeypatch.setitem(sys.modules, "vllm.platforms", NS(current_platform=platform))
+    name = "parallel_config.disable_custom_all_reduce"
+    start = config(tmp_path / "model", changed={name: True})
+    refused = pytest.raises(ValueError, match=f"^{name}: ")
+    with refused if has else contextlib.nullcontext():
+        memory.settings(start)
 
 
 def test_a_start_with_graphs_is_measured_at_the_kernels_it_compiles(

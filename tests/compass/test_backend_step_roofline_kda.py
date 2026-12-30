@@ -9,6 +9,7 @@ floor, once memory-bound and once compute-bound.
 """
 
 import copy
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -65,6 +66,16 @@ def test_a_step_with_a_prefill_row_runs_the_chunked_kernel_by_hand(bf16):
 
 
 @BOUND
+def test_an_image_inside_a_row_runs_the_tokens_before_it_as_one_more_row(bf16):
+    recurrence = Module("kda", "kda", KDA + (0,), "fp32")
+    # Both rows save an image after 8 tokens, the second row's its last.
+    rows = (40, 50, False), (8, 8, False)
+    saves = dataclasses.replace(view(*rows), checkpoint_offsets=((0, 8), (1, 8)))
+    again = _priced(bf16, [recurrence], view(*rows, (8, 18, False)))
+    assert _priced(bf16, [recurrence], saves) == again
+
+
+@BOUND
 @pytest.mark.parametrize("records", [0, 1], ids=["snapshots", "replayssm"])
 def test_a_decode_step_writes_a_snapshot_a_position_or_records_by_hand(bf16, records):
     layer = [
@@ -114,7 +125,8 @@ def test_a_kda_layer_is_its_convolution_and_its_recurrence(
         monkeypatch.setenv("ATOM_ENABLE_REPLAYSSM", override)
     monkeypatch.setenv("ATOM_GDN_SSM_DTYPE", dtype)
     layer = SimpleNamespace(num_local_heads=12, head_dim=128, local_proj_size=1536)
-    conv, recurrence = modules._kda(layer, "layers.0.self_attn")
+    layer.conv_kernel_size = 4
+    conv, recurrence, gather, images = modules._kda(layer, "layers.0.self_attn")
 
     assert (conv.name, conv.kind, conv.dims) == (
         "layers.0.self_attn.conv",
@@ -122,3 +134,7 @@ def test_a_kda_layer_is_its_convolution_and_its_recurrence(
         (4608,),
     )
     assert (recurrence.kind, (recurrence.dims, recurrence.fmt)) == ("kda", expected)
+    assert (gather.dims, gather.fmt, gather.kernels) == ((12, 128), expected[1], 6)
+    # An image: the state, and the 3 rows before it the convolution reads, in bf16.
+    state = 12 * 128 * 128 * (4 if expected[1] == "fp32" else 2)
+    assert images.dims == (state + 3 * 4608 * 2,)

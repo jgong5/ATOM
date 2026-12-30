@@ -84,6 +84,9 @@ def compare_routes(real, simulated) -> dict | None:
     }
 
 
+UNCOMPARED = ("request_ids", "response_ids", "launch", "finishes_prompt")
+
+
 def compare(real, simulated, stage: int = 0) -> dict:
     """Two record directories: per DP rank of pipeline `stage`, the first step
     whose decision differs.
@@ -92,7 +95,8 @@ def compare(real, simulated, stage: int = 0) -> dict:
     both steps, None for a record that has already ended. A record with no
     steps is refused: two runs that scheduled nothing agree, and that means
     nothing. Steps are compared and reported without timestamps, request
-    or response ids or a real line's `launch`. Under `steps`, each rank's count of step pairs compared
+    or response ids, a real line's `launch` or `finishes_prompt`, which an older
+    record lacks. Under `steps`, each rank's count of step pairs compared
     and of identical ones. Where both hold `ROUTES`, `routes` holds
     `compare_routes`'s answer.
     """
@@ -102,7 +106,7 @@ def compare(real, simulated, stage: int = 0) -> dict:
             raise ValueError(f"the {name} record has no steps to compare.")
         for steps in record.values():
             for step in steps:
-                for key in (*TIMESTAMPS, "request_ids", "response_ids", "launch"):
+                for key in (*TIMESTAMPS, *UNCOMPARED):
                     step.pop(key, None)
     first, counts = {}, {}
     for rank in sorted(records["real"].keys() | records["simulated"].keys()):

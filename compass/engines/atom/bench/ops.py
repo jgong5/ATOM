@@ -66,12 +66,14 @@ a table, the placement's, a router's
 top-k expert ids, drawn uniformly on every copy, past top-k the shared
 experts' ids ATOM fuses into them, at a point that states its real MoE
 rows (``R=``) each row past them routed to no expert as ATOM routes a pad
-row, one rank's batch holding its real rows alone (`_route`); under a reach
-table `--reach` names, which must state the run's model, routing, EP width
-and drafts or the run refuses (`Reach`), a decode point of a leaf of
-the target's that takes its layer's expert mask (`at_reach`) draws them
-within each rank's pool sized to its bin of real rows, refused at rows no
-bin holds; the count
+row, one rank's batch holding its real rows alone, and a drafter's pass's
+rows past its real requests' too (`_route`); under a reach table `--reach`
+names, which must state the run's model, EP width and drafts, and only
+routings the run's MoE layers take, or the run refuses (`Reach`), a decode
+point of an expert leaf, the target's or, at a point stating its real rows,
+the drafter's, at a routing and rung the table draws at (`at_reach`), draws
+them within each rank's pool sized to its bin of real rows, refused at rows
+no bin holds; the count
 of rows MORI's dispatch hands aiter's fused MoE, every row the leaf holds
 (`RECEIVED`), the
 `NM_OUTPUTS` slots at
@@ -359,6 +361,7 @@ from compass.pricing.op.exchange import (
     exchange_at,
     point_key,
     routed_rows,
+    routed_top_k,
     signature,
 )
 from compass.pricing.op.op_graph import DRAFT, DRAFT_KV, KV, PERMILLE
@@ -1102,8 +1105,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--reach",
         metavar="FILE",
-        help="a reach table, at whose live reach an expert-parallel decode "
-        "point of the routed experts draws its expert ids",
+        help="a reach table, at whose live reach a decode point of the routed "
+        "experts draws its expert ids",
     )
     p.add_argument(
         "--llc-mib",
@@ -1125,6 +1128,19 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _gpu() -> str:
+    """This run's first GPU by its HIP ordinal, which ROCm indexes alike."""
+    return os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]
+
+
+@functools.cache
+def _card() -> dict:
+    """This run's first GPU as it reads (`driverless.card`)."""
+    from compass.engines.atom.capture import driverless
+
+    return driverless.card(int(_gpu()))
+
+
 def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
     """The `op_graph` `trace ops` published for `config` at `shape` on `arch`,
     this GPU's when it is None, as JSON: of a step that produces output, or
@@ -1136,8 +1152,8 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
     here as in its trace (`capture.lookup_by_files`), loaded as a run loads it
     (`run.load_graph`): one whose row states another torch, ATOM source or
     model refuses, naming the axis. A miss where the store
-    holds the shape under another engine config or torch, or of a file that
-    reads otherwise, refuses naming what differs. A
+    holds the shape under another engine config or torch, or of a file, or with
+    no `arch` this GPU, that reads otherwise, refuses naming what differs. A
     two-batch-overlap micro-batch's `shape` reads its own graph, and a shape
     stating its real MoE rows the graph of all of them."""
     from compass.cost.artifacts import ArtifactRefusal, Rule
@@ -1155,9 +1171,10 @@ def graph(store, config, shape, arch=None, output=True, draft=False) -> dict:
         micro_batch=shape.micro_batch,
     )
     key = graph_key(at, str(shape), traced_source())
+    card = None if arch else _card
     if not store.directory_for(key).exists():
-        key = lookup_by_files(store, at, str(shape), traced_source()) or key
-    if not store.directory_for(key).exists() and (why := missed(store, key)):
+        key = lookup_by_files(store, at, str(shape), traced_source(), card) or key
+    if not store.directory_for(key).exists() and (why := missed(store, key, card)):
         part = " that produces no output" * (not output)
         part += " as a two-batch-overlap micro-batch" * shape.micro_batch
         part += " for its drafter" * bool(draft) + "'s draft-KV pass" * (draft == KV)
@@ -1518,10 +1535,12 @@ class Stub:
         self.shared = self.topk.get("topk_ids")
         # a point's real MoE rows, its ranks and the rows its MoE runs (`point`)
         self.loads, self.real = [], None
+        # a drafter's real requests and the sequences its pass runs (`_pads`)
+        self.requests = None
         # the reach table `REACH` names, the point's leaves drawn at it and
         # what the leaf timed last drew there (`_route`)
         self.reach_table, self.pooled, self.drawn = (
-            _reach(runner, self.moe),
+            _reach(runner, self.moe, self.draft_moe),
             set(),
             None,
         )
@@ -1995,6 +2014,7 @@ class Stub:
             dp = self.alone or self.runner.config.parallel_config.data_parallel_size
             moe = shape.gathered or dp * shape.tokens * (drafts + 1)
             self.real = shape.real, dp, moe
+            self.requests = -(-shape.real // (drafts + 1)), dp * shape.seqs
             if dp == 1:  # one rank's batch holds its real rows, padded to the
                 # rung: as few rows as hold them, each verifying its drafts
                 batch = shape._replace(tokens=-(-shape.real // (drafts + 1)))
@@ -2716,11 +2736,10 @@ class Stub:
         its drafter's for a leaf of the drafter's alone (`drafted`), seeded by
         `SEED` and `c`, and past top-k the row's ids in ATOM's buffer; where
         `pooled`, within each rank's pool the reach table sizes to the real
-        rows (`Reach.draw`), what it drew in `drawn`. At a
-        point stating its real MoE rows, ids of as many rows as its MoE runs
-        are routed past the real rows to -1, as ATOM routes a pad row: the
-        real ones spread evenly over the ranks, first in each rank's block of
-        the gather. The copy's real rows' expert loads go to `loads`."""
+        rows (`Reach.draw`), what it drew in `drawn`. At a point stating its
+        real MoE rows, rows past the real ones are routed to -1, as ATOM routes
+        a pad row (`_pads`). The copy's real rows' expert loads go to
+        `loads`."""
         moe = self.draft_moe if drafted else self.moe
         if len(moe) > 1:
             raise ValueError(
@@ -2729,25 +2748,51 @@ class Stub:
             )
         [(experts, k)] = moe
         device, rows, seed = self.runner.device, spec["shape"][0], SEED * CALLS + c
+        pad = self._pads(rows, drafted, device)
         if pooled:
-            real = self.real[0] if self.real and rows == self.real[2] else rows
-            ids, self.drawn = self.reach_table.draw(rows, real, seed, device)
+            real = rows if pad is None else int((~pad).sum())
+            draw = self.reach_table.draw
+            ids, self.drawn = draw(rows, real, seed, device, (experts, k))
         else:
             ids = uniform_ids(rows, experts, k, seed, device)
         out = _random(spec, device)
         out[:, :k] = ids
         if out.shape[1] > k:
             out[:, k:] = self.shared[: len(out), k:]
-        if self.real and len(out) == self.real[2]:
-            real, dp, rows = self.real
-            pad = torch.ones(rows, dtype=torch.bool, device=device)
-            for r in range(dp):
-                first = r * (rows // dp)
-                pad[first : first + real // dp + (r < real % dp)] = False
+        if pad is not None:
             out[pad, :k] = -1
             ids = ids[~pad]
         self.loads.append(torch.bincount(ids.flatten(), minlength=experts).tolist())
         return out
+
+    def _pads(self, rows, drafted, device):
+        """Which of a routed leaf's `rows` are pad rows at a point stating its
+        real MoE rows, None where it routes every row: of the target's leaf
+        holding as many rows as its MoE runs, all but the real ones, spread
+        evenly over the ranks, first in each rank's block of the gather; of
+        a drafter's, all but its pass's rows for the point's real requests,
+        as many each as its pass runs a request, spread so."""
+        if not self.real:
+            return None
+        real, dp, moe = self.real
+        if drafted:
+            requests, seqs = self.requests
+            per, left = divmod(rows, seqs)
+            if left:
+                raise ValueError(
+                    f"a drafter's pass of {rows} rows runs no whole count of rows "
+                    f"for each of its {seqs} sequences"
+                )
+            real, unit = requests, per
+        elif rows == moe:
+            unit = 1
+        else:
+            return None
+        pad = torch.ones(rows, dtype=torch.bool, device=device)
+        for r in range(dp):
+            first = r * (rows // dp)
+            pad[first : first + unit * (real // dp + (r < real % dp))] = False
+        return pad
 
     def _mori(self, op) -> "_Mori":
         """`_Mori` for the MORI leaf `op` on the handle ATOM builds for the
@@ -4451,12 +4496,22 @@ def layout_of(config) -> dict:
 
 def at_reach(reach, shape, op) -> str | None:
     """The digest of the reach table `reach` where the leaf `op` draws its
-    expert ids at it at `shape`: a decode point of a leaf of the target's that
-    takes its layer's expert mask (`EXPERT_MASK`), aiter's fused MoE, which
-    there is only under expert parallelism; else None."""
-    if reach is None or shape.phase != "decode" or op.get("drafted"):
+    expert ids at it at `shape`: a decode point of an expert leaf, one that
+    takes its layer's expert mask (`EXPERT_MASK`) or one of aiter's fused-MoE
+    leaves (`FUSED_MOES`), which with expert parallelism off take none, at a
+    routing the table states, told by the leaf's top-k (`routed_top_k`), at a rung
+    that routing draws at (`Reach.draws`); a drafter's leaf only at a point
+    stating its real rows. Else None."""
+    from compass.engines.atom.capture.forward import FUSED_MOES
+
+    if reach is None or shape.phase != "decode":
         return None
-    return reach.digest if isinstance(op["args"].get(EXPERT_MASK), dict) else None
+    if op.get("drafted") and shape.real is None:
+        return None
+    if not isinstance(op["args"].get(EXPERT_MASK), dict) and op["op"] not in FUSED_MOES:
+        return None
+    routing = reach.routing_of(routed_top_k(op))
+    return reach.digest if routing and reach.draws(routing, shape.seqs) else None
 
 
 def _reach_table() -> Reach | None:
@@ -4465,10 +4520,11 @@ def _reach_table() -> Reach | None:
     return Reach(Path(path).read_text()) if path else None
 
 
-def _reach(runner, moe) -> Reach | None:
-    """`_reach_table`, refused where the runner's MoE layers run under expert
-    parallelism and the table states another model, routing `moe` (`_moe`),
-    EP width or drafts."""
+def _reach(runner, moe, draft_moe) -> Reach | None:
+    """`_reach_table`, refused where it states another model, EP width (1
+    with expert parallelism off) or drafts than the run's, or a routing
+    neither the model's MoE layers, routing `moe` (`_moe`), nor its
+    drafter's, routing `draft_moe`, take, or one both take (`Reach.check`)."""
     if (reach := _reach_table()) is None:
         return None
     from compass.cost.records import _file_digest
@@ -4476,21 +4532,14 @@ def _reach(runner, moe) -> Reach | None:
     ep = sorted(
         {m.ep_size for m in runner.model.modules() if getattr(m, "use_ep", False)}
     )
-    if ep:
-        if len(moe) > 1:
-            raise ValueError(
-                f"the model's MoE layers route (experts, top-k) {moe}, and a "
-                "reach table states one"
-            )
-        [(experts, top_k)] = moe
-        spec = getattr(runner.config, "speculative_config", None)
-        reach.check(
-            model=_file_digest(runner.config.model, "config.json"),
-            experts=experts,
-            top_k=top_k,
-            ep=ep[0] if len(ep) == 1 else ep,
-            drafts=spec.num_speculative_tokens if spec else 0,
-        )
+    spec = getattr(runner.config, "speculative_config", None)
+    reach.check(
+        moe,
+        draft_moe,
+        model=_file_digest(runner.config.model, "config.json"),
+        ep=ep[0] if len(ep) == 1 else ep or 1,
+        drafts=spec.num_speculative_tokens if spec else 0,
+    )
     return reach
 
 
@@ -4721,10 +4770,13 @@ def plan(store, key, config, run, args, command: str, out: Path, atom_args=()) -
                         want[shape, at].add(fam)
     # each rung's routed leaves at each count of real rows its steps' MoE ran
     # (`_real`) and at one row's tokens, at the least context unless their kind
-    # depends on it: a leaf round 0 routed whose ids are all the rows its MoE
-    # runs, not a drafter's. A ladder's points read over `fit ops`' 5% off the
-    # line through their neighbours, the time bending under one kernel
-    if routed := [(k, r) for k, r in done.items() if r.get("routing")]:
+    # depends on it: a leaf round 0 routed, or drew at the reach table, refused
+    # there or not, whose ids are all the rows its MoE runs, not a drafter's. A
+    # ladder's points read over `fit ops`' 5% off the line through their
+    # neighbours, the time bending under one kernel
+    if routed := [
+        (k, r) for k, r in done.items() if r.get("routing") or r.get("reach")
+    ]:
         dp = config.parallel_config.data_parallel_size
         spec = config.speculative_config
         row = (spec.num_speculative_tokens if spec else 0) + 1
@@ -5062,16 +5114,12 @@ def _drafter_at(shape, op: dict, line: dict, config) -> list:
 
 
 def _rows(line, rung: int) -> tuple[int, int]:
-    """A step's lowest and highest row context: at least 1, the least over
-    `k`, the powers of two up to the rung, of `rowmod(k)` per row of the
-    `rung` a class `i mod k` holds (`k = 1`: the mean over the rung's rows,
-    padding included); and the max."""
-    from compass.pricing.step.step_linear import rowmod
+    """A step's lowest and highest row context: the mean of the `rung`'s rows, padding
+    included, a token at least, below which no `slot(k)` per row falls; and the max."""
+    from compass.pricing.step.step_linear import graph_contexts
 
-    contexts = [row[1] for row in line["rows"]]
-    ks = [1 << i for i in range(rung.bit_length())]
-    lo = min(rowmod(contexts, k) // -(-rung // k) for k in ks)
-    return max(lo, 1), max(contexts)
+    contexts = graph_contexts([row[1] for row in line["rows"]], rung)
+    return max(1, sum(contexts) // rung), max(contexts)
 
 
 def _real(line) -> int | None:
@@ -5548,8 +5596,8 @@ def _capture(config, shapes, root, arch=None, atom_args=(), records=()) -> None:
     engine = EngineArgs.add_cli_args(FlexibleArgumentParser()).parse_args(atom_args)
     argv = ["--model", config.model, "--tp", str(engine.tensor_parallel_size)]
     argv += ["--arch", arch or device_arch()]
-    if not arch:  # the card read by its HIP ordinal, which ROCm indexes alike
-        argv += ["--gpu", os.environ.get("HIP_VISIBLE_DEVICES", "0").split(",")[0]]
+    if not arch:
+        argv += ["--gpu", _gpu()]
     # under a P/D producer's drafter `--width` traces a decode verifying none
     producer = kv_config_has_producer(json.loads(engine.kv_transfer_config or "{}"))
     verifies = 0 if producer and getattr(config, "speculative_config", None) else None

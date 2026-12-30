@@ -64,7 +64,7 @@ def test_the_loop_runs_on_registered_parts_with_atom_s_engine_out_of_reach():
             return lambda *a: called.append(name) or value
 
         parts = {n: stub(n) for n in compass_loop.PARTS}
-        terms = compass_loop.IntakeTerms(*[None] * 8, knot=False)
+        terms = compass_loop.IntakeTerms(*[None] * 7, knot=False)
         parts["intake_terms"] = stub("intake_terms", terms)
         compass_loop.register(**parts)
         me = LpId("frontend")

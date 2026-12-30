@@ -179,15 +179,18 @@ def one_pass(rows, heads: int, tokens: int = 0, head: float | None = None) -> fl
     t = tokens or sum(r.query_tokens for r in rows)
     works = [
         elementwise(t * h),  # embed_tokens
-        *[elementwise(t * h)] * 5,  # the two pre-fc norms, the layer's two, the last
+        *[elementwise(t * h)] * 3,  # the two pre-fc norms, the layer's input norm
+        *[elementwise(2 * t * h)] * 2,  # its other and the last, which add the residual
         gemm(t, h, 2 * h),  # fc, over the embedding and the hidden state
         gemm(t, 2 * q * d + 2 * kv * d, h),  # qkv_proj, its query gated
+        elementwise(t * q * d, reads=2),  # the sigmoid gate on the attention's output
         gemm(t, h, q * d),  # o_proj
         elementwise(t * rotary),  # rotary_emb, a quarter of the head
         *[elementwise(t * d)] * 2,  # q_norm, k_norm
         attention(
             [r.query_tokens for r in rows], [r.context_tokens for r in rows], q, d, kv
         ),
+        Work({}, sum_tokens(rows) * 2 * kv * d * 4),  # K and V, written in bf16
         gemm(t, 2 * inter, h),  # gate_up_proj
         gemm(t, h, inter),  # down_proj
         elementwise(t * inter, reads=2),  # SiluAndMul
@@ -251,7 +254,8 @@ def test_qwen3_5_0_8b_drafter_runs_its_mtp_layer_at_the_configs_shapes(built):
             ("norm", (256,)),
         ]
         + [("attention", (8, 2, 256)), ("gemm", (7168, 1024)), ("gemm", (1024, 3584))]
-        + [("act", (3584,)), ("lm_head", (248320, 1024))]
+        + [("act", (3584,)), ("act", (2048,)), ("lm_head", (248320, 1024))]
+        + [("kv_write", (8, 2, 256))]
         + [("norm", (1024,))] * 5
     )
 

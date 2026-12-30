@@ -151,3 +151,11 @@ def test_a_simulated_record_s_prefill_steps_are_read_with_their_cost_seconds(tmp
     assert first["cold"] == 1.0  # after a decode step alone
     assert second["log_tokens"] == pytest.approx(np.log1p(700))
     assert second["eager"] == 0.0 and 0.0 < second["cold"] < 1.0
+
+
+@pytest.mark.parametrize("split,eager", [([[150], [150]], 1.0), (None, 0.0)])
+def test_a_step_its_line_states_split_runs_eagerly(tmp_path, split, eager):
+    line = _line(0, 0, [[300, 300, False]], 300, d_busy_ns=10**8, tbo_tokens=split)
+    (tmp_path / "dp0.jsonl").write_text(json.dumps(line) + "\n")
+    [row], _ = record_descriptors(tmp_path, BUCKETS)
+    assert dict(zip(DESCRIPTOR, row))["eager"] == eager

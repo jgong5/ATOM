@@ -3,8 +3,8 @@
 
 These run without a driver, which is the reason the behaviour lives in
 `compass.engines.atom.runner.overrides` rather than beside the subclass: importing
-`atom.model_engine.model_runner` runs aiter's architecture probe, which shells
-out to `rocminfo` and raises where there is no GPU. So the bodies are exercised
+`atom.model_engine.model_runner` runs aiter's architecture probe, which raises
+where there is no GPU and no declared arch. So the bodies are exercised
 directly and the binding to ATOM's class is read from the source instead.
 
 The two facts worth naming, because both were surprises:
@@ -230,7 +230,7 @@ class MonoRouted(torch.nn.Module):
 
 def _m3_mono_installer():
     """ATOM's MiniMax-M3 `install_mono_decode`, compiled from its source:
-    importing its module probes aiter's arch, which needs a GPU."""
+    importing its module needs a driver or a declared arch."""
     path = REPO / "atom" / "models" / "minimax_m3" / "mono" / "dispatch.py"
     tree = ast.parse(path.read_text())
     (fn,) = [n for n in tree.body if getattr(n, "name", "") == "install_mono_decode"]
@@ -529,8 +529,8 @@ def _import_time_imports(source):
     import at call time, on a worker that has imported the engine already, so
     counting it would forbid the reply this package exists to build. And the
     `try:`/`except ImportError:` form is the one case where this assertion is
-    the only guard there is: collecting the package without a driver would not
-    fail on it, because the `except` swallows the failure. The under-catch is
+    the only guard there is: collecting the package with no driver or declared arch
+    would not fail on it, because the `except` swallows the failure. The under-catch is
     blind in the same place: the same `except` inside a function body hides
     that import from driverless collection too.
     """
@@ -687,8 +687,8 @@ def test_every_other_module_imports_here(path):
     A source scan cannot see a driver reached through an import of an import,
     and the scan's own predicate is blind to a module-scope `try:`/`except
     ImportError:` in a module it does not read. Running the import is blind to
-    neither. In the CPU gate, with no driver, this is the whole property; on a
-    machine that has one it degrades to a syntax and resolution check, which is
+    neither. With no driver or declared arch, this is the whole property; on a
+    machine that has either it degrades to a syntax and resolution check, which is
     why the scan above is kept as well.
     """
     module = ".".join(path.relative_to(REPO).with_suffix("").parts)

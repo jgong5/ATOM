@@ -521,8 +521,8 @@ The values are the requirement's rules on the prototype's inputs for this pair: 
 ([the computation, every deployment to 28 GPUs](https://github.com/jgong5/ATOM/issues/4882#issuecomment-7723183271)). The prototype's own
 admission values, at the 5.8 GB/s m31_V41_c256 measured, are 1.41, 1.22 and 0.41:
 there 4P1D binds on admission and N* is 24 GPUs, 4P2D (*Low confidence*). The Store
-counts at no P count: half its entry's 9.85M usable tokens is far below the working set
-of the 256 sessions it would serve, about 38M tokens. The inputs task prices mu_P and the
+counts at no P count: its entry's 9.85M usable tokens are far below the working set of the
+256 sessions it would serve, about 38M tokens. The inputs task prices mu_P and the
 ITL at the start and states them beside these.
 
 ### 16. The backtest: the estimate against the grid points
@@ -633,8 +633,8 @@ router policy the replay does not model.
    v
  compass advice SPACE OUT
    phase one  each side's layouts within one node (8 GPUs) and 11 GPUs (the budget
-              less one for the other side), TP, PP and PCP each 1, 2, 4 or 8, each
-              once with the speculative words, judged once by the check:
+              less one for the other side), TP and PCP each 1, 2, 4 or 8, PP 1 to
+              8, each once with the speculative words, judged once by the check:
                 ATOM refuses its arguments           refused, with ATOM's line
                 ATOM resolves it as another layout   the same as that one
                 no readings at its key               lacking readings, with its
@@ -875,8 +875,8 @@ By ratio alone the three at 1.03 would come first and the 8-GPU point fourth.
    size     the tier (size_inputs): ATOM_KV_OFFLOAD=lmcache selects lmcache_offload;
             a rank's pool 224 GiB less the state tier's 128 GiB, over the entry's
             2,138,112 B a chunk: 48,210 chunks x 1024, 49,367,040 tokens;
-            counted where a cache's sessions x mean ISL is at most half of it
-            (24,683,520): at 2P, 64 sessions x 157K, 10.0M; at 1P, 20.1M
+            counted where a cache's sessions x mean ISL fits in it: at 2P, 64
+            sessions x 157K, 10.0M; at 1P, 20.1M
    simulate, results   as scenario 15
    |
    v
@@ -901,9 +901,10 @@ rest of a rank's pool once they reach their cap: in the grid, rank 0's tier held
 chunks beside 4,351 images at K1 c64 and K2 c64, the cap's whole images, aligned, leaving
 room for exactly that many, and at every point from c64 up 47,651 to 74,651 chunks, at
 most 66% of the whole pool's 112,490 (`results/kimi_*/summary.json`, `offload`). At c = 256 each grid cache's working
-set, 39.3M, passes the half, the grid's 2P spreading sessions at random, so the tier
-counts at none of the three c256 points: each missed the SLO (TTFT p90 115 to 156 s), as
-HBM alone calls it.
+set, 39.3M, is 0.80 of the tier, the grid's 2P spreading sessions at random, so the tier
+counts at all three c256 points: their estimated hit is 82 to 88%, where the grid simulated
+84 to 91% and the half share left 4 to 18%. Each is still called unstable, its prefill load
+6 to 10 times its bound, and each missed the SLO (TTFT p90 115 to 156 s).
 
 ### 26. The bounds on the case: MiniMax-M3.1-Flash, 12 GPUs on 2 nodes, c = 64
 
@@ -1230,7 +1231,11 @@ following it fills the development template's space file from the recipe D116 na
 An agent enters Compass through the `compass` skill (`.claude/skills/compass/`), which takes
 the user's ask to its route (one case, a search, a calibration, a sim-vs-real check, the
 user's own tree, a what-if), asks the backend, but not of a search, and names the route's
-guide or skill; a search goes on through the `compass-advice` skill
+guide or skill. First it aligns the code and the recipe with the user's, asking for what is
+missing, and holds the base, the user's own configuration, to its real run; a feature the
+user's deployment runs and Compass lacks is built before the simulation goes on; a
+concurrency is the whole deployment's at every xPyD; and GPUs serve a calibration, that check
+and, after a search, its pick's verification, never the search. A search goes on through the `compass-advice` skill
 (`.claude/skills/compass-advice/`), which asks first which of three searches the user wants
 (listed configurations, the best within a GPU count, the best with no limit), follows the
 guide step by step and restates none of its commands, and a what-if, a few named settings
@@ -1241,8 +1246,10 @@ the user a printed calibration's GPU time, starts it in the background only on t
 user's yes, reruns `compass advice` later rather than waiting, and adds no judgement of
 its own. Within a GPU count or with no limit, it takes the step roofline first, to rule
 layouts out by their bounds, and step linear laws last, and recommends what D140's cell
-names under those laws. A step roofline result is an ideal-case reference, never the
-recommendation; the search's own results still hold none (D111).
+names under those laws, or a neighbour the bottleneck report (`23` D184) did not rule
+out, listed and simulated under those laws, where that does better. A step roofline result is an
+ideal-case reference, never the recommendation; the search's own results still hold none
+(D111).
 
 **Reason.** A calibration spends GPU hours and a search CPU minutes: apart, each half is
 built and replaced alone, and a rerun takes up whatever calibration has finished; a guide
@@ -1256,7 +1263,9 @@ added `compass-advice`, the owner's decision of 2026-12-09, recorded by
 owner's decision of 2026-12-18, recorded by [#5087](https://github.com/jgong5/ATOM/issues/5087),
 the what-if skill, named `compass-whatif` by `23` D170. The three searches, the order of the
 two backends and the recommendation are the owner's decision of 2026-12-26, recorded by
-[#6047](https://github.com/jgong5/ATOM/issues/6047).
+[#6047](https://github.com/jgong5/ATOM/issues/6047). The alignment, the support before a
+simulation goes on, the concurrency and the uses of GPUs are the owner's decision of
+2026-12-30, recorded by [#6795](https://github.com/jgong5/ATOM/issues/6795).
 
 **Rejected.** `compass advice` calibrating what a candidate lacks, one command from space
 to results: it would spend GPU hours without the user's yes and own the
@@ -2635,12 +2644,15 @@ tools, and xPyD runs under its opt-in terms. Its validation is its own, Cell C's
     owner on a NIC no rank uses: about 36 GPU-hours. The fits took about 1.5 hours of CPU.
 - **The run switches** a P/D point runs under are its side pair's `pair.json`'s: IRSW4's
   2P2D set in `dsv41.json`, `COMPASS_HOST_QUEUE=1`, `COMPASS_DP_DUMMY_NO_DRAFT=1`,
-  `COMPASS_INTAKE_HULL_EXTRAP=1.10`, `COMPASS_TOKENIZER_GIL=1`,
-  `COMPASS_HTTP_INTAKE_ORDER=send`, `COMPASS_DP_WAKE_ASYM=1`, `COMPASS_RELAY_LATENCY=fixed`,
-  `COMPASS_HTTP_INTAKE_UVLOOP=1`, `COMPASS_ROUTER_POOL=1`,
+  `COMPASS_TOKENIZER_GIL=1`, `COMPASS_HTTP_INTAKE_ORDER=send`, `COMPASS_DP_WAKE_ASYM=1`,
+  `COMPASS_RELAY_LATENCY=fixed`, `COMPASS_HTTP_INTAKE_UVLOOP=1`, `COMPASS_ROUTER_POOL=1`,
   `COMPASS_ROUTER_SEED_FROM_ORDER=1`, `COMPASS_NIC_MODEL=1`, `COMPASS_STORE_OWNER_MODEL=1`,
   `COMPASS_COPY_CONTENTION=load`, `COMPASS_LP_PLACE=2`, and `COMPASS_HTTP_ADMIT`,
-  `COMPASS_HARNESS_AIPERF_START` and `COMPASS_P_WAKE` naming the pair's params. Every shape
+  `COMPASS_HARNESS_AIPERF_START` and `COMPASS_P_WAKE` naming the pair's params. A pair
+  entry written before the
+  [Ruling on #5286](https://github.com/jgong5/ATOM/issues/5286#issuecomment-8120019922)
+  still sets `COMPASS_INTAKE_HULL_EXTRAP=1.10`, which nothing reads: every intake outside
+  its term's bytes is extrapolated. Every shape
   takes them, `1p1d` included: a searched point replays no record's history, which IRSW4's
   1P runs replayed under `COMPASS_ROUTER_POOL_SEED=auto`. A point sends in the canonical
   order, with no send-order seed, so its router draws from the base seed
@@ -3052,7 +3064,13 @@ SLO mark.
   | Decode admission, when enabled | lam / y x hold / credits | 0.8 |
 
   A P cache's capacity is its KV tokens plus each tier that counts: a tier counts only where
-  the working set it serves is at most half its capacity. Credits are the
+  the working set it serves fits in it. The requirement's half share dropped the whole Store of
+  a deployment that a real run held stable ([#6383](https://github.com/jgong5/ATOM/issues/6383)),
+  and Kimi-K3's CPU tier at c = 256 (scenario 25). The replay at KV plus the tier prices what
+  leaves a nearly full one: 88.1% hit where the working set is 91% of the Store. An over-full
+  tier is left out as a caution, not on evidence that it serves nothing: MiniMax-M3.1's Stores
+  served at most 4.4% of the prefill tokens, over-full or not, and counting every tier always
+  calls the backtest's points alike. Credits are the
   `max_pending_kv_fraction` of the D KV over ISL plus `num_reserved_decode_tokens`; a
   request holds them for the transfer of the context the D does not hold, plus its prefill
   at mu_P; what the D holds is its hit in the replay at a cache of 0.9 less that fraction of
@@ -3257,9 +3275,11 @@ layouts and counts the cell chooses are those it simulates; by the
 [Ruling of 2026-12-21](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900126890)
 its last line names the one meeting the SLO with the most throughput per GPU, or that none
 meets it; and by the [Ruling of 2026-12-21](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043), item 1,
-its layouts take widths 1, 2, 4 and 8, each once with the recipe's MTP. The requirement
-fixes the budget's form, the dimensions searched, the SLO, the metric A2 grades by (D111's
-throughput per GPU) and the cap of 12 points; this decision fixes how Compass builds them.
+its layouts take widths 1, 2, 4 and 8, each once with the recipe's MTP. By the owner's
+direction of 2026-12-28 ([#6384](https://github.com/jgong5/ATOM/issues/6384)) PP takes every
+width from 1 to 8. The requirement fixes the budget's form, the dimensions searched, the SLO,
+the metric A2 grades by (D111's throughput per GPU) and the cap of 12 points; this decision
+fixes how Compass builds them.
 
 **Rule.**
 
@@ -3273,7 +3293,8 @@ throughput per GPU) and the cap of 12 points; this decision fixes how Compass bu
 - **The layouts.** For each side, every combination of ATOM's parallel dimensions, in
   ATOM's own words: TP 1, 2, 4 or 8 (`--tensor-parallel-size`, which ATOM caps at 8);
   attention TP or DP (`--enable-dp-attention`); MoE TP or EP (`--enable-expert-parallel`);
-  PP 1, 2, 4 or 8 (`--pipeline-parallel-size`); on the prefill side PCP 1, 2, 4 or 8
+  PP 1 to 8 (`--pipeline-parallel-size`), each at ATOM's default layer split unless a rule
+  below sets `VLLM_PP_LAYER_PARTITION`; on the prefill side PCP 1, 2, 4 or 8
   (`--prefill-context-parallel-size`); DCP over TP's divisors
   (`--decode-context-parallel-size`, which must divide TP), so 1, 2, 4 or 8 too; and
   MiniMax-M3's indexer-only CP (`ATOM_M3_INDEXER_CP=1`). An instance takes TP x PP x PCP
@@ -3407,8 +3428,8 @@ throughput per GPU) and the cap of 12 points; this decision fixes how Compass bu
 - **A rerun changing only the SLO** re-plans each cell's later rounds from the outcomes
   OUT holds, as D139's does, the layouts, pairs and starts kept.
 - **Where the code goes** (topic 20 D138). `compass/tools/advice/layouts.py` holds the
-  dimensions and their words, the widths (`WIDTHS`), the enumeration, the rules, the
-  names and the placement on nodes, and reads nothing of ATOM;
+  dimensions and their words, the widths (`WIDTHS`, and `PP_WIDTHS` for PP), the
+  enumeration, the rules, the names and the placement on nodes, and reads nothing of ATOM;
   `compass/tools/advice/space.py` the budget space, its refusals and the pairs as `pd`
   candidates; `compass/engines/atom/advice/check.py` phase one, which reads ATOM's
   resolved configs, and `layouts.json`;
@@ -3481,14 +3502,18 @@ nodes); `compass/tools/advice/space.py`; `compass/tools/report/curves.py::gpus`;
   holding two budgets would be two searches.
 - Whole nodes first, the last holding the rest: it assumes how the G GPUs sit on the
   nodes, which the budget does not state, and refuses TP6 + TP6 on 12 GPUs over two nodes
-  and 8 GPUs on two nodes; with widths that divide a node both accept the same
-  deployments. The GPUs spread evenly, 12 on two nodes as 6 and 6: no D DEP8 or TP8
-  instance would fit, which the 12-GPU grid ran.
-- Every width from 1 to a node's, as D140 first had it: "every layout ATOM supports" read
-  whole, a model whose heads divide by 3 or 6 included, but each width past 1, 2, 4 and 8
-  is a layout no grid ran, lacking memory readings a GPU start measures; the
+  and 8 GPUs on two nodes; with widths that divide a node, as all but PP's 3, 5, 6 and 7
+  do, both accept the same deployments. The GPUs spread evenly, 12 on two nodes as 6 and 6:
+  no D DEP8 or TP8 instance would fit, which the 12-GPU grid ran.
+- Every width of TP and PCP from 1 to a node's, as D140 first had it: "every layout ATOM
+  supports" read whole, a model whose heads divide by 3 or 6 included, but each width past
+  1, 2, 4 and 8 is a layout no grid ran, lacking memory readings a GPU start measures; the
   [Ruling of 2026-12-21](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043)
-  narrowed it.
+  narrowed it. PP is wide again: ATOM splits any layer count over any number of stages, and
+  the best prefill of a real search had 3, which no list of 1, 2, 4 and 8 could propose
+  ([#6384](https://github.com/jgong5/ATOM/issues/6384)). A width without readings is listed
+  as lacking them and starts nothing. A decode side of more than one stage is listed too, as
+  before, and reads `refused`: ATOM runs none, and that judgement stays ATOM's.
 - Each layout with the recipe's speculative settings and without them, as D140 first had
   it: two layouts to judge and measure for each one the recipe runs; the same Ruling keeps
   the recipe's.
@@ -4334,9 +4359,9 @@ counts. A space names an `lmcache_offload` entry, which every start of its candi
 and sizing reads such a prefill's CPU tier; the backtest rebuilds Kimi-K3's grid points as
 they ran (D110, D139).
 Given a budget of GPUs and nodes and no shapes, `compass advice` generates every prefill and
-decode layout ATOM supports within one node at widths 1, 2, 4 and 8, each once with the
-recipe's MTP, from the recipe's blocks and rules, judges each, sizes each pair of the
-searchable ones by D139 and searches each concurrency across the pairs by GPU level, at
+decode layout ATOM supports within one node, PP at every width from 1 to 8 and the others
+at 1, 2, 4 and 8, each once with the recipe's MTP, from the recipe's blocks and rules, judges
+each, sizes each pair of the searchable ones by D139 and searches each concurrency across the pairs by GPU level, at
 most 12 points; it shows each deployment it simulated with the GPUs it uses, its checks and
 its results, then the one meeting the SLO with the most throughput per GPU, or that none
 meets the SLO; its result table recommends none (D140).
@@ -4367,8 +4392,8 @@ their tails, single-instance deployments, any change to ATOM's scheduler, router
 admission, and the prototype's side findings; and, of D139's own, a sized candidate under a
 side pair's fabric switches and `per_concurrency` on one. Out of D140, as #5015's
 requirement: aggregated deployments, workloads other than AgentX, real runs as the
-reference and any change to ATOM; and, of D140's own, an instance across nodes, a width
-other than 1, 2, 4 or 8, a draft width other than the recipe's, a layout without the
+reference and any change to ATOM; and, of D140's own, an instance across nodes, a TP or PCP
+width other than 1, 2, 4 or 8, a draft width other than the recipe's, a layout without the
 recipe's draft where it states one, and a memory fit computed without readings. Out of
 #5007's additions: a pipelined prefill's `lmcache_offload` tier in sizing, a decode side's
 tier, Kimi-K3's case K4, and the command that writes an offload entry (#3417).
@@ -4419,7 +4444,7 @@ reused across heads.
 | `compass/engines/atom/advice/check.py::serving` | `--lmcache-offload` with the candidate's entry, on every start | D110 |
 | `compass/engines/atom/advice/size_inputs.py::_tier` | the connector ATOM selects; an `lmcache_offload` prefill's tier from LMCache's pool, the state tier's bytes and the entry's chunks; a pipelined one refused | D139 |
 | `compass/tools/advice/size.py`, `scripts/compass/backtest_points.json` | `--lmcache-offload` read; a run file's offload entry in its point's candidate; each side's variables as `sim_kimi.sh` exports them where the env script defines `role_env`; the points A1 counts, Kimi-K3's and the four DeepSeek-V4.1 pairs' added | D139 |
-| `compass/tools/advice/layouts.py` (new) | ATOM's parallel dimensions and their words, each side's layouts within a node and the budget at widths 1, 2, 4 and 8, each once with the recipe's MTP, the `layouts` rules, the names, the placement on the budget's nodes | D140 |
+| `compass/tools/advice/layouts.py` (new) | ATOM's parallel dimensions and their words, each side's layouts within a node and the budget, PP at widths 1 to 8 and the others at 1, 2, 4 and 8, each once with the recipe's MTP, the `layouts` rules, the names, the placement on the budget's nodes | D140 |
 | `compass/tools/advice/space.py` | `budget` in place of `dimensions`, `layouts`, their refusals; the searchable sides' pairs as `pd` candidates | D110, D140 |
 | `compass/engines/atom/advice/check.py` | phase one: each layout resolved once, batched, the readings verdict and command, the roofline's classification, layouts ATOM resolves alike grouped; `layouts.json` | D140 |
 | `compass/tools/advice/size.py` | the cell: its pairs' rows within the budget, the levels, the rounds, the pivot from the simulated points' outcomes, the frontier's three nearest when none is stable, each simulated deployment and why each judged one was not simulated, 12 points at most | D140 |
@@ -4635,9 +4660,9 @@ reused across heads.
     prefill layouts' memory readings at 24. There the step-roofline search ranks every
     deployment its bounds leave by roofline throughput per GPU, each skip with its bound
     (27).
-37. #5247's A1 and goal 2: on the step roofline, `--layouts` and the cell's lines list every
-    layout at widths 1, 2, 4 and 8 searchable, refused with ATOM's or the connector's line,
-    or bounded out with its bound, none lacking readings; prefill worlds 1, 2 and 4 are
+37. #5247's A1 and goal 2, whose case ran before #6384 widened PP: on the step roofline,
+    `--layouts` and the cell's lines list every layout at widths 1, 2, 4 and 8 searchable,
+    refused with ATOM's or the connector's line, or bounded out with its bound, none lacking readings; prefill worlds 1, 2 and 4 are
     searchable where ATOM accepts them; each skipped level, deployment and layout prints its
     bound, its inputs and B*'s point, and on scenario 26's rows the walk skips as listed
     there. On step linear laws, as the
@@ -4835,7 +4860,7 @@ last start ends; fits, simulations and searches run on the functional-test node'
 | D122 | A calibration carried to a CPU machine as one bundle: `store/`, a copy of each entry the run's resolution loads; `inputs/`, each file the command names outside the tree; and `manifest.json`, the command whole with its environment and each entry's and file's digest, restating no key. Written by `compass run --export` and `deploy.sh B export`, and at `calibrate.sh`'s end, refusing op-level and `--coverage` runs, `--on` and a run switch set; checked and replayed by `--bundle B` on `compass run` and `deploy.sh run`, which takes the place of every flag it replays but the per-run ones, the model directory the user's. A carried path is no part of the configuration, the check holding the replay's to the export's key by key. The idle and wake values are held by the laws of the side they price (#4380, #4341), their variables gone, and `--check` names stale a law fitted before that needs one. The image, tree, model, atomesh and workload stay the user's. A deployment's side resolves its laws under the variables its instances start with, `PREFILL_ENV` or `DECODE_ENV` and `--env` over the process's, wherever it resolves, so no side's variables need `--on`; the bundle's check compares the tree's digest before the seal and fails exactly where export refuses, a law's missing decode rungs printed and passing. Amends `13` D80, D81. | 2026-12-01 ([#4334](https://github.com/jgong5/ATOM/issues/4334)); each side's variables and the check's verdict the same day ([#4358](https://github.com/jgong5/ATOM/issues/4358)) |
 | D123 | xPyD deployments: a block's `deployment` takes `<x>p<y>d`, every instance of a side taking its block, `per_concurrency` refused above one instance a side; laws looked up by key, which x and y move not, the reuse check judging one instance a side, adding a fifth requirement, a P/D prefill side's `relay` term, and holding a side pair's laws, those its `pair.json` names, to IRSW4's Cell C validation in place of the fourth's 5% gate, their figures reported; cell X's side pair priced by IRSW4's laws re-keyed to the head and checked by one real `hi` c307:900 record, the reproduction, passing when the record is within 5% of IRSW4's own and its replay's TTFT p90 within 7.1% of the record's, the prefill step law gaining the `idle_group_s` the head's fit states on IRSW4's records, IRSW4's four records re-recorded only on a failure; each side pair calibrated by IRSW4 (#4479): designed real 1P1D records of the pair on one node and both sides' fits, recorded and fitted by one command of the tree, `scripts/compass/pair/calibrate.sh`, IRSW4's tools taken beyond DeepSeek-V4.1 by a config a model, which writes the pair's run switches, params and covered load into `pair.json`; `compass advice` printing that command once a side pair, into the shared store or the calibration's own, and no `calibrate.sh` record list; a P/D point run under IRSW4's 2P2D switches from its pair's `pair.json` and under its shape's topology, a block field; each point's C/x and C/y reported beside its side's covered load; the block field `router` optional, left out Compass's flags and atomesh's default policy; one Store a point from prefill instance 0; D111's GPU count over every instance; results D111's, rows naming the shape and router. Amends D109, D110, D111, D112, D113 and `07` D119. | 2026-12-06 ([#4483](https://github.com/jgong5/ATOM/issues/4483), [first Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7454167831)); IRSW4's calibration the same day ([second Ruling](https://github.com/jgong5/ATOM/issues/4483#issuecomment-7460119129), [#4492](https://github.com/jgong5/ATOM/issues/4492)); a pair's laws against requirement 4, 2026-12-07 ([Ruling on #4492](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7473817973)); cell X's side pair re-keyed from IRSW4's laws and checked by one real record, not recalibrated at the head, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7475138711)); the reproduction as that re-key and check, its band from IRSW4's Cell B validation, re-recording IRSW4's four records outside it, 2026-12-08 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7488043905)); both conditions gated, real against real within 5% and the replay within TTFT p90 ±7.1%, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7508139871)); the prefill step law given one measured term, `idle_group_s`, at the re-key, no coefficient refitted, as #4380 (#4518, landed after the 12-08 Ruling) makes the head refuse it without one, the same day ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7509688365)); M3 cut to one code task, the reuse check admitting a side pair's laws, and one CPU case, cell X's 4P4D at c = 512 on IRSW4's re-keyed laws equal to a hand-run `deploy.sh run`, the rest backlog, 2026-12-09 ([Ruling](https://github.com/jgong5/ATOM/issues/4492#issuecomment-7537305242)) |
 | D139 | A P/D deployment sized by Compass: `deployment` `pd`, a listed shape pair with no counts, on AgentX alone, `slo` optional there; the replay's lanes write its probe file first, and the check gives it its one start, 1P1D under that probe; the estimate, #4881's checks on inputs read from Compass (the start's pool record and its side's step prices through the backend its run installed, the connector's record and price of a transfer, the recipe, a replay of the space's traces), gives N*; round 1 simulates N*'s stable splits and their one-smaller and one-larger neighbours, later rounds the bracket of the smallest simulated deployment meeting the SLO and one step up a search, at most 8 points a shape pair, each `pd` point showing its simulated deployments with their SLO marks and that one's bracket and edge, recommending none; every judged deployment's checks, binding check and sources written and printed; a backtest command for the grid points. An `lmcache_offload` prefill's tier is the entry's chunks that fit in a rank's LMCache pool less the state tier's bytes, times the chunk size; the backtest rebuilds a grid point with its run file's offload entry and, where its env script defines `role_env`, each side's variables as its sim script exports them. Amends D110 (`slo`), D109 (the SLO-only rerun) and D123's rejected range of x and y, for `pd` alone. | 2026-12-15 ([#4882](https://github.com/jgong5/ATOM/issues/4882), the requirement on [#4881](https://github.com/jgong5/ATOM/issues/4881)); the `lmcache_offload` tier and Kimi-K3's rebuild 2026-12-18 ([#5007](https://github.com/jgong5/ATOM/issues/5007)); the point its rounds read and no recommendation the same day ([Ruling on #4881](https://github.com/jgong5/ATOM/issues/4881#issuecomment-7800179746)) |
-| D140 | A P/D deployment's layouts and counts chosen within a GPU and node budget: a space states `budget` and lists no shapes or counts; each side's layouts generated from ATOM's parallel dimensions at widths 1, 2, 4 and 8 within one node and the budget, the recipe's settings by layout from `layouts` rules, each layout once with the recipe's draft where it states one; phase one judges each layout once (ATOM's resolution, the readings, the roofline's classification, layouts ATOM resolves alike grouped), `--layouts` listing them; phase two pairs the searchable sides as `pd` candidates, each judged by its one 1P1D start; each concurrency's cell walks the GPU levels holding a stable deployment from N*, at most three a level by estimated throughput per GPU, then the bracket of its pivot, the simulated point with the most throughput per GPU among those meeting the SLO, the frontier's three nearest where none is stable, at most 12 points, each deployment not simulated with why; any placement on the budget's nodes; each cell's simulated deployments shown with the GPUs each uses of the budget, its checks and its result row, its last line the one meeting the SLO with the most throughput per GPU, every tied one, or that none meets the SLO, with the lowest TTFT p90; nothing else printed as an answer, recommendation or runner-up. Amends D110 (`dimensions`), D109 (`--layouts`), D111 (no recommendation or runner-up) and D139's search, for budget spaces alone. | 2026-12-17 ([#5016](https://github.com/jgong5/ATOM/issues/5016), the requirement on [#5015](https://github.com/jgong5/ATOM/issues/5015)); each cell's simulated deployments shown and none recommended, the same day ([Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089), [#5035](https://github.com/jgong5/ATOM/issues/5035)); widths 1, 2, 4 and 8, each layout once with the recipe's MTP, and each cell's last line its SLO-meeting deployment with the most throughput per GPU, 2026-12-21 ([Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043), [Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900126890), [#5232](https://github.com/jgong5/ATOM/issues/5232)) |
+| D140 | A P/D deployment's layouts and counts chosen within a GPU and node budget: a space states `budget` and lists no shapes or counts; each side's layouts generated from ATOM's parallel dimensions, PP at widths 1 to 8 and the others at 1, 2, 4 and 8, within one node and the budget, the recipe's settings by layout from `layouts` rules, each layout once with the recipe's draft where it states one; phase one judges each layout once (ATOM's resolution, the readings, the roofline's classification, layouts ATOM resolves alike grouped), `--layouts` listing them; phase two pairs the searchable sides as `pd` candidates, each judged by its one 1P1D start; each concurrency's cell walks the GPU levels holding a stable deployment from N*, at most three a level by estimated throughput per GPU, then the bracket of its pivot, the simulated point with the most throughput per GPU among those meeting the SLO, the frontier's three nearest where none is stable, at most 12 points, each deployment not simulated with why; any placement on the budget's nodes; each cell's simulated deployments shown with the GPUs each uses of the budget, its checks and its result row, its last line the one meeting the SLO with the most throughput per GPU, every tied one, or that none meets the SLO, with the lowest TTFT p90; nothing else printed as an answer, recommendation or runner-up. Amends D110 (`dimensions`), D109 (`--layouts`), D111 (no recommendation or runner-up) and D139's search, for budget spaces alone. | 2026-12-17 ([#5016](https://github.com/jgong5/ATOM/issues/5016), the requirement on [#5015](https://github.com/jgong5/ATOM/issues/5015)); each cell's simulated deployments shown and none recommended, the same day ([Ruling on #5015](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7800180089), [#5035](https://github.com/jgong5/ATOM/issues/5035)); widths 1, 2, 4 and 8, each layout once with the recipe's MTP, and each cell's last line its SLO-meeting deployment with the most throughput per GPU, 2026-12-21 ([Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900014043), [Ruling](https://github.com/jgong5/ATOM/issues/5015#issuecomment-7900126890), [#5232](https://github.com/jgong5/ATOM/issues/5232)); PP at every width from 1 to 8, 2026-12-28 ([#6384](https://github.com/jgong5/ATOM/issues/6384)) |
 | D140.1 | The budget search pruned only by bounds, on either backend: the closed-loop bound skips a GPU level, the estimate times its validated margin a deployment, both against the best SLO-meeting simulated point, and the estimate's checks a deployment only past the stability margin s V2 measures, at least 0.19; one walk, three open deployments a round: the estimate's three, then a level a round at the ceiling's pace while none meets and down from the least meeting level once one does, the 12-point ceiling named; a bound a point passes printed, its cell's skips unproven; margins in code with their sources and clients, widened only by a space, a cell whose points ran another client skipping nothing by B1 or B3; V1 a law beside the roofline on its records, V2 the estimate and the closed-loop bound against one client's points, aiperf 0.12.0's #4881's and #5032's, 0.16.0's #5287's; on step linear laws each layout lacking a law bounded by the same space's roofline search, its prices lowered by V1's margin, or open, listed highest bound first with its pair's command; within a level the deployments with a side, a layout and its count, not yet taken first. Amends D140's cell and phase two. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), the requirement on [#5247](https://github.com/jgong5/ATOM/issues/5247)); the stability margin the same day ([Ruling (c) on #5251](https://github.com/jgong5/ATOM/pull/5251#issuecomment-7915495371)); the sides while none meets 2026-12-22 ([#5318](https://github.com/jgong5/ATOM/issues/5318), [Ruling](https://github.com/jgong5/ATOM/issues/5318#issuecomment-7938688648)); a layout lacking a law open, not calibrated, and A6's re-check against real runs 2026-12-23 ([Ruling on the proposal](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7985098755), [Ruling on A1 and A6](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7990487920)); the comparison's laws calibrated anew for the top-ranked pairs on `rr2`'s recipe, two records a side, the same day ([Ruling on the step-linear comparison](https://github.com/jgong5/ATOM/issues/5247#issuecomment-7998927914), [Ruling (c) on #5530](https://github.com/jgong5/ATOM/issues/5530#issuecomment-7998662794)); the walk by levels and the margins by client 2026-12-26 ([#5977](https://github.com/jgong5/ATOM/issues/5977), Rulings on [#5916](https://github.com/jgong5/ATOM/issues/5916#issuecomment-8082970434) and [#5917](https://github.com/jgong5/ATOM/issues/5917#issuecomment-8082970777)); the case's step-linear search recommending, its open pairs calibrated highest bound first within 60 GPU-hours, and real runs verifying the recommendation against R*, in place of real runs pruning the ranking and the loop's re-check, 2026-12-27 ([Ruling of 12-27](https://github.com/jgong5/ATOM/issues/5247#issuecomment-8110925298)) |
 | D140.2 | A Mooncake Store entry per prefill world: a budget space's `mooncake_store` by prefill world and by prefill layout name, each pair taking its layout's entry where named, else its world's, an entry's `world` its key's; worlds 1 and 2 recorded at P DEP2 and P TP2, and the chunk forms of P TP1.PP2, TP2.PP2 and TP4 each at its own layout. Amends D110 for budget spaces. | 2026-12-21 ([#5248](https://github.com/jgong5/ATOM/issues/5248), [#5244](https://github.com/jgong5/ATOM/issues/5244)); the layout key 2026-12-25 ([Ruling (a) on #5745](https://github.com/jgong5/ATOM/issues/5745#issuecomment-8056237041)) |
 

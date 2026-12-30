@@ -12,7 +12,7 @@ to OUT/`FILE`, one JSON document, and no other file changes:
   ``response_id``, the id the server's step record names it by, and
   - ``queue_s``, from its send to the entry of the first forward holding it;
   - ``prefill_s``, from there to the return of the forward holding its final
-    prefill chunk;
+    prefill chunk, on a pipeline's last stage;
   - ``kv_transfer_s``, a deployment's only: from there to the entry of the
     decode side's first forward holding it;
   - ``decode_s``, from there, an instance's from its prefill's end, to its
@@ -22,7 +22,11 @@ to OUT/`FILE`, one JSON document, and no other file changes:
   pipeline, the runner a client's tokens come from hands an output-producing
   forward's tokens over at the return of its rank's next one
   (`tokenIDProcessor.is_deferred_out`), so the next after the decode side's
-  first forward holding it, or after an instance's final prefill chunk's.
+  first forward holding it, or after an instance's final prefill chunk's. A rank
+  with nothing left to forward hands over what it owes at once
+  (`engine_core.flush_owed_output`), so where the next forward does not hold the
+  request and its first token came before that one returned, its own return is
+  its hand-over.
   aiperf's ``ttft_s`` adds the token's way out. ``lmcache_load_tokens`` and ``lmcache_store_tokens`` are the
   tokens the scheduler handed its worker to load from LMCache and to store
   there.
@@ -77,11 +81,11 @@ simulated one by its engine id, a real one by the Mooncake handshake port
 real decode instance takes its own ``decode_offset_s``, listed by instance as
 ``decode_offsets_s``, the first field then spanning them all. In place of
 the split, ``refused`` says why there is none: a file it reads is missing or
-holds no step times, a side is a pipeline's, whose first tokens leave a stage
-whose forwards it does not read, or a request's events are out of order, each of
-its send, its prefill's first entry and final return, its decode side's first
-entry, its hand-over's return, its first token and its end at least the one
-before.
+holds no step times, a decode side or a lone instance is a pipeline's, whose
+first tokens leave a stage whose forwards it does not read, or a request's
+events are out of order, each of its send, its prefill's first entry and final
+return, its decode side's first entry and return, its hand-over's return, its
+first token and its end at least the one before.
 """
 
 import collections
@@ -188,25 +192,39 @@ def _window(path: Path, step: dict, cost) -> tuple[float, float]:
     return cost["t_s"], cost["t_s"] + cost["group_s"]
 
 
-def _record(side: Path, simulated: bool, every: bool) -> tuple[dict, dict, dict]:
+def _record(
+    side: Path, simulated: bool, every: bool, staged: bool = False
+) -> tuple[dict, dict, dict]:
     """`side`'s step record, by (DP rank, request id): the entry of the first
     forward holding each request; the response id, the entry and return of the
     forward that names it and, once one follows, the return of its rank's next
     output-producing forward, which hands that one's tokens over; and its
     LMCache tokens loaded and stored. Unless `every`, only the forwards naming
-    a request and those handing one over are read."""
+    a request and those handing one over are read. A pipeline's record is refused
+    unless `staged`: its entries are then its first stage's, and its named
+    forwards its last's."""
     steps = side / STEPS
-    if any(steps.glob("pp*.dp*.jsonl")):
+    stages = {int(p.name[2:].split(".")[0]) for p in steps.glob("pp*.dp*.jsonl")}
+    if stages and not staged:
         raise ValueError(
             f"{steps} is a pipeline's record, whose first tokens leave a stage "
             "the split does not read"
         )
-    paths = sorted(steps.glob("dp*[0-9].jsonl"))
+    first, named, lmcache = _stage(steps, "", simulated, every)
+    if stages:
+        named = _stage(steps, f"pp{max(stages)}.", simulated, every=False)[1]
+    return first, named, lmcache
+
+
+def _stage(steps: Path, stage: str, simulated: bool, every: bool):
+    """`_record`'s three of the files `stage` prefixes: a pipeline's later
+    stages' are ``pp<k>.``, its first's and every other record's bare."""
+    paths = sorted(steps.glob(f"{stage}dp*[0-9].jsonl"))
     if not paths:
         raise ValueError(f"{steps} holds no DP rank's step record")
     first, named, lmcache = {}, {}, collections.defaultdict(lambda: [0, 0])
     for path in paths:
-        rank, waiting = int(path.stem[2:]), []
+        rank, waiting = int(path.stem[len(stage) + 2 :]), []
         with open(path, "rb") as lines:
             for line, cost in zip(lines, _costs(path, simulated)):
                 # A record line is `json.dumps`'s: one naming nobody holds this.
@@ -216,9 +234,10 @@ def _record(side: Path, simulated: bool, every: bool) -> tuple[dict, dict, dict]
                 if not (step["batch"] or step.get("kv") or waiting):
                     continue
                 enter, out = _window(path, step, cost)
-                if step["produces_output"]:
+                if step["produces_output"] and waiting:
+                    held = {request for request, *_ in step["batch"]}
                     for key in waiting:
-                        named[key] += (out,)
+                        named[key] += (out, key[1] in held)
                     waiting = []
                 for request, *_ in step["batch"]:
                     first.setdefault((rank, request), enter)
@@ -239,6 +258,7 @@ def _node(path: Path) -> str | None:
 
 def _join(
     events: dict,
+    owed: dict,
     own: dict,
     decoded_by: dict,
     prefills: list,
@@ -249,8 +269,9 @@ def _join(
     client's clock, by the offset `measured` holds for that node at each event
     or else by that node's one offset, as the module says; the fields that say
     how, and each event a measured offset moved, by request, its node and that
-    offset's error. Each request's prefill instance is the first of its key in
-    `own`, its decode instance its `decoded_by`."""
+    offset's error. `owed`'s events move with them and bound no offset: one may
+    come after what follows it. Each request's prefill instance is the first of its
+    key in `own`, its decode instance its `decoded_by`."""
     paths = [path for path, _ in prefills] + decodes
     located = all((path / READY).exists() for path in paths)
     if located:
@@ -265,7 +286,7 @@ def _join(
         p = prefill_on[own[name][0]]
         d = decode_on[decoded_by[name]] if decodes else p
         where[name] = {"prefill entry": p, "prefill return": p}
-        where[name] |= {"decode entry": d, "hand-over": d}
+        where[name] |= {"decode entry": d, "decode return": d, "hand-over": d}
         for (a, x), (b, y) in itertools.pairwise(e.items()):
             here, there = where[name].get(a), where[name].get(b)
             if here is None and there is not None:
@@ -283,7 +304,7 @@ def _join(
         taken[node] = high if upper else low
     measured = {node: measured[node] for node in bounds if located and node in measured}
     moved = collections.defaultdict(dict)
-    for name, e in events.items():
+    for name, e in itertools.chain(events.items(), owed.items()):
         for event, node in where[name].items():
             if node is None or event not in e:
                 continue
@@ -347,7 +368,7 @@ def split(run) -> dict:
     # its request id, or under early handoff the request's own transfer id.
     first, named, lmcache = {}, {}, {}
     for k, (path, _) in enumerate(prefills):
-        held = _record(path, simulated, every=True)
+        held = _record(path, simulated, every=True, staged=bool(decodes))
         ids = prefill_transfer_ids(path / STEPS)
         by_id = {key: (key[0], ids[n]) for key, (n, *_) in held[1].items() if n in ids}
         for into, got in zip((first, named, lmcache), held):
@@ -368,7 +389,7 @@ def split(run) -> dict:
             )
         _, decoded, _ = _record(path, simulated, every=False)
         decode |= {name: (j, forwards) for name, *forwards in decoded.values()}
-    events, decoded_by = {}, {}
+    events, decoded_by, owed = {}, {}, {}
     for name, (record, (send, token, end)) in done.items():
         key = own.get(name)
         if key not in named or (decodes and name not in decode):
@@ -378,13 +399,15 @@ def split(run) -> dict:
         e["prefill return"], forwards = named[key][2], named[key][1:]
         if decodes:
             decoded_by[name], forwards = decode[name]
-            e["decode entry"] = forwards[0]
-        if len(forwards) < 3:
+            e["decode entry"], e["decode return"] = forwards[:2]
+        if len(forwards) == 2:
             unsplit[record["request_id"]] = (
                 "no later forward hands its first token over"
             )
             continue
-        events[name] = e | {"hand-over": forwards[2], "first token": token, "end": end}
+        *_, later, holds = forwards
+        (e if holds else owed.setdefault(name, {}))["hand-over"] = later
+        events[name] = e | {"first token": token, "end": end}
     if not events:
         raise ValueError("no request aiperf finished is named by its step records")
     clock = {"clock": "virtual" if simulated else "monotonic"}
@@ -392,8 +415,19 @@ def split(run) -> dict:
     if not simulated and meta.get("across_nodes", meta.get("kv_link") == "inter_node"):
         pairs = run / clock_pair.FILE
         measured = clock_pair.read(pairs) if pairs.exists() else {}
-        joined, moved = _join(events, own, decoded_by, prefills, decodes, measured)
+        joined, moved = _join(
+            events, owed, own, decoded_by, prefills, decodes, measured
+        )
         clock |= joined
+    for name, held in owed.items():
+        # On one clock now: the forward after its own, or a flush before that.
+        e = events[name]
+        token, end = e.pop("first token"), e.pop("end")
+        e["hand-over"] = later = held["hand-over"]
+        slack = _slack(moved.get(name, {}), "hand-over", "first token")
+        if token < later - RESOLUTION_S - slack:
+            e["hand-over"] = e["decode return" if decodes else "prefill return"]
+        e |= {"first token": token, "end": end}
     # Each measured node's requests out of order within its offsets' errors.
     violated = collections.defaultdict(set)
     requests = []

@@ -23,17 +23,21 @@ import pathlib
 import subprocess
 import sys
 
+import installed_run
 import pytest
 from test_backend_step_linear import _installed
 from test_drive_runfile import PLATFORM_AND_STORE, build, install
 from test_run_step_grid import deployment
 
 from compass.cost.cost import IDLE_DP_GROUP
+from compass.cost.deployment import Deployment
+from compass.cost.spec import MachineSpec
 from compass.engines.atom import run as compass_run
 from compass.engines.atom.drive import run as drive_run
 from compass.engines.atom.drive import runfile
-from compass.pricing import BatchView, RequestShape
+from compass.pricing import BatchView, RequestShape, build_backend
 from compass.pricing.roofline.step_roofline import (
+    Module,
     StepFallbackBackend,
     StepRooflineBackend,
 )
@@ -171,6 +175,32 @@ def test_alone_on_a_producer_under_dp_attention_it_marks_an_idle_group_s_dummy(
     idle = BatchView((RequestShape(1, 1, True),), dp_dummy=True, group_dummies=2)
 
     assert roofline.price(idle).treatments == ((IDLE_DP_GROUP,) if marks else ())
+
+
+@pytest.mark.parametrize("eager", [False, True], ids=["graphs", "eager"])
+def test_each_module_is_charged_the_launches_it_counts(monkeypatch, tmp_path, eager):
+    from compass.engines.atom.run import modules
+
+    counted = Module("clamp", "launch", (), kernels=2)
+    monkeypatch.setattr(modules, "walk", lambda tree, drafter: [counted])
+    machine = json.loads(MI308X.read_text())
+    keys = {"step_stub": None, "step_roofline": True, "machine": machine}
+    r = installed_run._installed(monkeypatch, tmp_path, eager=eager, **keys)
+    decode = BatchView((RequestShape(1, 512, True),))
+
+    floor = machine["device"]["kernel_floor_s"]
+    assert r.compass_backend.price(decode).seconds == pytest.approx(2 * floor)
+
+
+def test_modules_a_function_returns_are_charged_the_launches_they_count():
+    machine = MachineSpec.from_mapping(json.loads(MI308X.read_text()))
+    counted = Module("clamp", "launch", (), kernels=2)
+    d = Deployment(machine=machine, modules=lambda: [counted])
+    decode = BatchView((RequestShape(1, 512, True),))
+
+    floor = machine.value("device.kernel_floor_s")
+    priced = build_backend({"step_roofline": True}, d).price(decode)
+    assert priced.seconds == pytest.approx(2 * floor)
 
 
 @pytest.mark.parametrize("keys", [{}, {"step_roofline": False}], ids=["none", "off"])

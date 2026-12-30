@@ -453,7 +453,7 @@ def test_an_entry_is_published_for_the_config_the_server_resolves(
     from atom.config import Config
 
     class Read(Config):
-        def __post_init__(self):  # resolving loads aiter, which needs a driver
+        def __post_init__(self):  # resolving reads a full model config, absent here
             pass
 
     monkeypatch.setattr("atom.config.Config", Read)

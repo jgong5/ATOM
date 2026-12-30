@@ -3,8 +3,8 @@
 configuration (1P1D DPA8, prefix caching on, concurrency 256 over cc-traces 0
 to 255) brings each side, as a simulated run of it read them (#3666): its
 HTTP intakes of request bodies below and above the bytes #3525's records
-spanned, and the decode side's tokenizer decodes of 0 and 20 tokens, are
-charged, not refused.
+spanned lie inside the laws' bytes, charged and not extrapolated, and the
+decode side's tokenizer decodes of 0 and 20 tokens are charged, not refused.
 
 The intakes go through the frontend's HTTP channel and the decodes through
 its decode wrapper, each under the law's own term.
@@ -40,18 +40,18 @@ def host(side: str) -> dict:
 
 
 @pytest.mark.parametrize("side", sorted(BODIES))
-def test_each_side_takes_in_the_configurations_bodies_unrefused(
+def test_each_side_takes_in_the_configurations_bodies_inside_its_bytes(
     run, monkeypatch, tmp_path, side  # noqa: F811
 ):
     path = tmp_path / "run.json"
     entry = {"http_intake": host(side)["http_intake"]}
     path.write_text(json.dumps({"bound_s": 600.0, "host": entry}))
     monkeypatch.setenv(compass_run.ENV, str(path))
-    monkeypatch.delenv(compass_run.INTAKE_EXTRAP_ENV, raising=False)
+    monkeypatch.setattr(compass_run, "_extrapolated_intakes", extrapolated := [])
 
-    _, _, refused, _ = _served(run, monkeypatch, dict(enumerate(BODIES[side])))
+    _served(run, monkeypatch, dict(enumerate(BODIES[side])))
 
-    assert refused == []
+    assert extrapolated == []
 
 
 def test_the_decode_side_charges_its_decodes_unrefused(monkeypatch):

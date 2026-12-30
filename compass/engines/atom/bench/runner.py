@@ -2,7 +2,8 @@
 """The runner the bench starts on every worker: ATOM's recording runner with the
 bench's window.
 
-Kept apart from the package because importing `ModelRunner` needs a driver.
+Kept apart from the package because importing `ModelRunner` needs a driver or
+a declared arch (`drive.on_arch.declare`).
 """
 
 import torch

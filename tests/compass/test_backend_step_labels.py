@@ -20,7 +20,7 @@ from test_backend_step_linear_fit import (
     HOST_ADMIT,
     SPEC,
     _record,
-    _rowmod_steps,
+    _slot_steps,
     _steps,
     _timed_record,
     _view,
@@ -190,14 +190,14 @@ def test_the_report_states_inputs_vectors_and_held_out_errors_per_run(tmp_path):
 
 def test_a_seed_fixes_the_shuffles_and_the_same_inputs_give_the_same_bytes(tmp_path):
     records = [
-        _record(tmp_path / f"dp0-{s}.jsonl", _rowmod_steps(s, 150)) for s in (20, 21)
+        _record(tmp_path / f"dp0-{s}.jsonl", _slot_steps(s, 150)) for s in (20, 21)
     ]
     samples = label_records(records)[0]
     once, again = fit(samples), fit(label_records(records)[0])
 
     assert json.dumps(once) == json.dumps(again)
-    reseeded = fit(samples, seed=1)[0]["decode"]["8"]["fit"]["rowmod"]
-    evidence = once[0]["decode"]["8"]["fit"]["rowmod"]
+    reseeded = fit(samples, seed=1)[0]["decode"]["8"]["fit"]["slot"]
+    evidence = once[0]["decode"]["8"]["fit"]["slot"]
     assert reseeded["shuffled_mad"] != evidence["shuffled_mad"]
     assert reseeded["mad_without"] == evidence["mad_without"]
 
@@ -416,7 +416,7 @@ def _dp_view(rows, rank, **group):
 #: Each rank's views of a DP2 group's steps: a decode graph at rung 4 whose
 #: gather pads the group's 4 real rows to 8, then a prefill step split in two,
 #: which the group prefills (`group_prefills`), each rank's rows sent
-#: (`group_rows`).
+#: (`group_rows`) and its tails run at 2 requests (`group_tail_bs`).
 GROUP = [
     [
         _dp_view(
@@ -426,6 +426,7 @@ GROUP = [
             moe_routed_rows=8,
             moe_tokens=4,
             group_max_tokens=3,
+            replayssm=(17, 1),
         ),
         _dp_view(
             prefill,
@@ -436,6 +437,9 @@ GROUP = [
             group_max_tokens=500,
             group_rows=(500, 400),
             group_prefills=True,
+            target_bs=2 if rank else None,
+            group_tail=True,
+            group_tail_bs=2,
         ),
     ]
     for rank, decode, prefill in (
@@ -469,6 +473,9 @@ def _dp2_record(directory, monkeypatch, group=GROUP):
                 is_final_chunk=None,
                 external_request_ids=[None] * len(rows),
                 produces_output=lambda: True,
+                final_prefill_requests=lambda rows=rows: sum(
+                    not r.decode for r in rows
+                ),
             )
             record.add(batch, runner, lambda batch: None)
         record.write()
