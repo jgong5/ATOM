@@ -221,6 +221,7 @@ def test_the_27b_classifies_every_module_at_its_ranks_shapes(tp, gemma, tmp_path
 
 
 MIMO = json.loads((TREE / "tests/compass/mimo_v2_flash_config.json").read_text())
+QWEN3_NEXT = json.loads(CONFIG.with_name("qwen3_next_80b_a3b_config.json").read_text())
 MIMO.pop("auto_map")
 #: MiniMax-M2's published sizes, one layer of them.
 M2 = {
@@ -401,8 +402,14 @@ for m in walk(tree, drafter(config)):
             },
         ),
         ({**V4, "num_hidden_layers": 2}, [], {}),
+        # Nor does linear attention's, whose second value is a gate.
+        (
+            {**QWEN3_NEXT, "num_hidden_layers": 1},
+            [],
+            {"model.layers.0.post_attention_layernorm": 2, "model.norm": 2},
+        ),
     ],
-    ids=["v3-mtp", "m3", "v4"],
+    ids=["v3-mtp", "m3", "v4", "qwen3-next"],
 )
 def test_a_norm_is_charged_a_residual_where_its_kernel_adds_one(
     config, args, adds, tmp_path
