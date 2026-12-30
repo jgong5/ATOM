@@ -594,10 +594,10 @@ def v41_kernels(tree, drafted, found: list, rest=False) -> list:
         if m.draft and part == "state":
             # As `V41MonoDecodeRunner._bind_embedding` binds the peers' shards.
             peers = built.tp > 1 and built.dp == 1
-            own = replace(m, dims=(d[0], rows * d[0], 1)) if peers else m
+            opening = replace(m, dims=(d[0], rows * d[0], 1)) if peers else m
             # Of an int64 anchor, each row's position, ring row and key range: 28 bytes.
             meta = Module("", "hc_mix", (4, 14 * rows, 1), draft=m.draft)
-            m = replace(m, apart=(own, replace(OPENS, draft=m.draft), meta))
+            m = replace(m, apart=(opening, replace(OPENS, draft=m.draft), meta))
         return replace(
             m,
             mono=mono,
