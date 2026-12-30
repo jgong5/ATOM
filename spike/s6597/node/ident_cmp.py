@@ -102,18 +102,25 @@ def old_timed(timed, point):
     return None
 
 
+#: The old tree's other outcomes of a point, its untimed reruns in results/ident (ctrix, 12-30 11:30: c140 gave three in
+#: three runs, #5375's turn-order race, which #5407 fixes and neither tree has): a path-A run identical to any of them is
+#: identical to the old snapshot, the one it matched named.
+OLD_OUTCOMES = {"c140": ("HP_c140_id0a", "HP_c140_id0b")}
+
+
 def old_refs(timed, point):
     """The old snapshot's references for `point`, in order: its counted gpu-44 run (`old_timed`), then each
-    rules.ALT_REFERENCES rerun of the point on the old tree (its untimed rerun in results/ident beside TIMED, e.g. c140's
-    HP_c140_id0a: the old tree gave more than one outcome there, #5375), when that post is there with rc [0, 0] and
+    rules.ALT_REFERENCES rerun of the point on the old tree and each of OLD_OUTCOMES' (untimed reruns in results/ident
+    beside TIMED, e.g. c140's HP_c140_id0a and HP_c140_id0b), when its post is there with the old sha, rc [0, 0] and
     hashes. A path-A run is identical to the old snapshot when it is identical to one of them."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     import rules
 
     out = [r for r in (old_timed(timed, point),) if r is not None]
-    for (_, pt), e in rules.ALT_REFERENCES.items():
-        if pt == point and e[1] == OLD_SHA and e[0] not in {r.get("tag") for r in out}:
-            q = post(Path(timed).parent / "ident", e[0])
+    alt = [e[0] for (_, pt), e in rules.ALT_REFERENCES.items() if pt == point and e[1] == OLD_SHA]
+    for tag in alt + list(OLD_OUTCOMES.get(point, ())):
+        if tag not in {r.get("tag") for r in out}:
+            q = post(Path(timed).parent / "ident", tag)
             if q is not None and q.get("sha") == OLD_SHA and q.get("rc") == [0, 0] and q.get("hashes"):
                 out.append(q)
     return out

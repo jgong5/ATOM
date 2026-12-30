@@ -63,6 +63,7 @@ def main():
         post(timed / "HP_c160_time", OLD, None)  # a segment's post: no hashes
         post(timed / "HP_c140_time", OLD, hashes("c140time"))
         post(ident / "HP_c140_id0a", OLD, hashes("c140id0a"))  # the ALT reference
+        post(ident / "HP_c140_id0b", OLD, hashes("c140id0b"))  # the old tree's third outcome
         post(tasks / "HP_c120_a2t1", A2, hashes("c120", "new"), growth=3)
         post(tasks / "HP_c160_a2t1", A2, None, growth=3)
         post(
@@ -77,6 +78,8 @@ def main():
             tasks / "void" / "HP_c160_a2t1.void1", A2, None, True, [], 900
         )  # its own rules counted it
         post(tasks / "HP_c140_a2t1", A2, hashes("c140id0a", "new"))
+        post(tasks / "HP_c140_b2t1", "cb172bb880225742c575edc48044d05ffd6570a2", hashes("c140id0b", "new"))
+        post(tasks / "HP_c140_a2t2", A2, hashes("c140none", "new"))
         post(tasks / "HP_c128_a2t1", A2, hashes("other"))
         post(ident / "HP_c120_a2r1", A2, hashes("c120", "new"))
         post(ident / "HP_c160_a2r1", A2, None)
@@ -129,9 +132,15 @@ def main():
         check(
             x["verdict"] == "COUNTED"
             and x["identity"]["ref_tag"] == "HP_c140_id0a"
-            and x["identity"]["refs_checked"] == ["HP_c140_time", "HP_c140_id0a"],
+            and x["identity"]["refs_checked"] == ["HP_c140_time", "HP_c140_id0a", "HP_c140_id0b"],
             "c140: identical to the ALT HP_c140_id0a",
         )
+        x = v(tasks / "HP_c140_b2t1")
+        check(x["identity"]["verdict"] == "IDENTICAL" and x["identity"]["ref_tag"] == "HP_c140_id0b",
+              "c140: identical to the third outcome HP_c140_id0b, named")
+        x = v(tasks / "HP_c140_a2t2")
+        check(x["verdict"] == "VOID_IDENTITY" and x["identity"]["ref_tag"] == "HP_c140_time",
+              "c140 matching none of the three: VOID_IDENTITY")
         x = v(tasks / "HP_c128_a2t1")
         check(
             x["verdict"] == "NO_REFERENCE"
