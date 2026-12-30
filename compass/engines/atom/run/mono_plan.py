@@ -539,9 +539,10 @@ def _v41_gathers(plan, deploy, hidden: int) -> tuple:
     """What `plan`'s runner launches after its last kernel, by the rows it does at: the
     gather of every row of a token-parallel step, the DSpark taps' with it, or of every
     column of a sharded one, whose taps the kernels push. The first are stacked before
-    their gather and copied out of it one by one; the taps pushed are landed by a
-    launch of their own, but where one launch writes the draft's context from them, as
-    it does into fp8 windows alone (`V41MonoDecodeRunner.write_context`)."""
+    their gather, but not a hidden state that goes alone, and copied out of it one by
+    one; the taps pushed are landed by a launch of their own, but where one launch
+    writes the draft's context from them, as it does into fp8 windows alone
+    (`V41MonoDecodeRunner.write_context`)."""
 
     def launch(runs, kind, *dims, **group):
         at = [(s, "gather" if runs(s) else None) for s in range(1, plan.max_rows + 1)]
@@ -554,7 +555,7 @@ def _v41_gathers(plan, deploy, hidden: int) -> tuple:
     held = (1 + taps) * hidden
     rows = launch(plan.tok_par, "norm", held, gathers=True, **group)
     columns = launch(plan.shard, "norm", hidden, gathers=True, **group)
-    copies = [copy(plan.tok_par, held // plan.tp)]
+    copies = [copy(plan.tok_par, held // plan.tp)] if taps else []
     copies += [copy(plan.tok_par, hidden)] * (1 + taps)
     if taps and not deploy.kv_fp8:
         copies.append(copy(plan.pushes_taps, taps * hidden))

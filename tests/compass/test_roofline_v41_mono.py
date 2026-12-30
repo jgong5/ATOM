@@ -163,16 +163,16 @@ ROWS = {(4 * WIDE, 8): 1, (WIDE // 2, 1): 1, (WIDE, 1): 4}
         ("tp8", 48, ROWS, 13.899),
         ("tp8", 49, {}, 0),
         ("fp8 pool", 8, COLUMNS, 1.714),  # one launch writes the draft's context
-        ("fp4", 48, {(WIDE, 8): 1, (WIDE // 8, 1): 1, (WIDE, 1): 1}, 5.456),  # no taps
+        ("fp4", 48, {(WIDE, 8): 1, (WIDE, 1): 1}, 3.742),  # no taps, so no stack
         ("tp4", 11, {(WIDE, 4): 1}, None),
-        ("tp4", 12, {(WIDE, 4): 1, (WIDE // 4, 1): 1, (WIDE, 1): 1}, None),
+        ("tp4", 12, {(WIDE, 4): 1, (WIDE, 1): 1}, None),
         ("tp2", 12, {(WIDE, 2): 1}, None),
         ("tp2", 13, {}, 0),
         ("dp8", 12, {}, 0),
     ],
 )
 def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched, us):
-    """The rows of a token-parallel step, hidden state and taps stacked, gathered at
+    """The rows of a token-parallel step, hidden state and any taps stacked, gathered at
     once and copied out one by one, or the hidden state's columns of a sharded one,
     whose taps may take a launch more."""
     walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
