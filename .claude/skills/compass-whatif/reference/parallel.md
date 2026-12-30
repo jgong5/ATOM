@@ -24,7 +24,7 @@ DPA = `--enable-dp-attention`; EP = `--enable-expert-parallel`; DEPn = DPA + EP 
   `ATOM_DP_LM_HEAD_MODE`, `ATOM_MORI_COMBINE_QUANT`).
 - **DeepSeek-V4.1's mono decode is keyed where it serves** (`coverage.md` section 1): there its poll spacing
   (`ATOM_MONO_POLL_SLEEP_UNITS`) and, under TP, `ATOM_USE_CUSTOM_ALL_GATHER` are calibration changes, unpriced
-  elsewhere. Where the hi monokernels serve instead, the key holds no mono entry, so switching them with
+  elsewhere. Where the hi monokernels serve beside it, the entry says so, so switching them with
   `ATOM_DSV41_MONO_HI` is a calibration change. A setting that stops mono where it serves moves the key too,
   keyed list or not: under `--enable-eplb`, redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` on DEP2 and
   DEP8, the layouts with EP where mono serves; `ATOM_DSV41_SIDE_STREAMS` above 0.

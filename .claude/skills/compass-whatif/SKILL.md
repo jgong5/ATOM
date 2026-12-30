@@ -36,8 +36,8 @@ the user.
 | **refused** | not possible at this head | mixed prefill-decode, dynamic chunking, SP > 1, PP on a decode side, MoRI-IO or UMBP transfer, `power_of_two` routing, router limiters, mid-forward Store loads, async Store renewal, a Store that keeps the model's request state (Kimi-K3; MiniMax-M3 under `draft_window_state`), DSpark's confidence schedule (forced acceptance excludes it); ATOM itself refuses some settings per model (DeepSeek-V4.1: PP, PCP, DCP, decode TBO, DP without DP attention, TR_HYBRID graphs at level 3, DSpark K other than 5, relaxed MTP, `--spec-decode-kv-cache-dtype`; `reference/parallel.md` "Model support") |
 
   **DeepSeek-V4.1's mono entry cuts across the tiers.** Its key holds the entry only where ATOM's own mono decode
-  serves, not the hi monokernels, so a setting that starts or stops that decode, or changes a field of the entry,
-  moves the key whatever tier it has elsewhere: redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` under
+  serves, alone or beside the hi monokernels, so a setting that starts or stops either, or changes a field of the
+  entry, moves the key whatever tier it has elsewhere: redundant experts above 0 or `ATOM_EPLB_DECODE_STATS=1` under
   EPLB, `ATOM_DSV41_SIDE_STREAMS`, `ATOM_DSV41_MONO_HI`, a KV connector such as an offload tier on one server,
   `ATOM_MONO_POLL_SLEEP_UNITS`, `ATOM_USE_CUSTOM_ALL_GATHER`, `--dspark-config` `draft_kv_dtype`. Where it moves
   the entry the change is a calibration; `reference/coverage.md` section 1 says where it does.

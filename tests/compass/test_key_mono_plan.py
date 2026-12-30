@@ -162,3 +162,19 @@ def test_a_whole_v41_config_is_needed_to_key_mono():
         SimpleNamespace(architectures=v41, num_hidden_layers=43),
     ):
         assert mono_plan.keyed_entry(SimpleNamespace(hf_config=hf)) is None
+
+
+def test_a_deployment_the_hi_monokernels_serve_is_keyed_apart(tmp_path):
+    """From the one mono serves alone, and from one ATOM's own modules do, which keys
+    nothing."""
+    args = _args(_model(tmp_path), "kv_consumer")[:-2] + ["-tp", "8"]  # no connector
+    shapes = {"TP8": ["bf16" if a == "fp8" else a for a in args]}
+    mono = {"poll_sleep_units": 4, "custom_all_gather": False}
+    for off, entry in (
+        ({}, mono | {"hi": True}),
+        ({"ATOM_DSV41_MONO_HI": "0"}, mono),
+        ({"ATOM_DSV41_SIDE_STREAMS": "1"}, None),
+    ):
+        env = {"ATOM_USE_CUSTOM_ALL_GATHER": "0", "ATOM_MONO_POLL_SLEEP_UNITS": None}
+        got = _run("PLANS", PLANS, shapes, env | off)
+        assert [keyed for _, _, keyed in got["TP8"]] == [entry] * 2

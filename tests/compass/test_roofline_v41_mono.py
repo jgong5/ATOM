@@ -610,8 +610,8 @@ def test_the_hi_path_launches_a_verify_once_a_layer_and_a_draft_once_a_stage():
 @pytest.mark.parametrize("tp", [8, 2])
 def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     """Every weight, KV entry and row once: both Engrams' in one launch, and the head
-    no logits. Past 65,536 tokens the ranks share a request's index keys, but where the
-    pool of candidates is capped. The draft's streams are whole."""
+    no logits. Past 32,768 keys the ranks share a request's, but where the pool of
+    candidates is capped. The draft's streams are whole."""
     walked, hidden, rows = _walks("hi" if tp == 8 else "hi tp2")[0], 5120, 6
     heads, inter, step = 4096 * 8 // tp, 2304 // tp, _step((rows, 1024, True))
     entry, pool, pad = 1024, 512 * 1024, {8: 3, 2: 4}[tp]
@@ -626,9 +626,10 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     moves(walked, "mono_layer.3", step, layer + pool)
     moves(walked, "mono_layer.2", step, layer + pooled + (512 + 3) * 64)
     moves(walked, "mono_layer.24", step, layer + scorer + 1024 * 64)
-    for context, ranks in (65536, 1), (65538, tp):
-        long, keys = _step((rows, context, True)), context * 64
-        moves(walked, "mono_layer.2", long, layer + pooled + keys / 2 / ranks + 3 * 64)
+    for context, ranks in (65537, 1), (65538, tp):
+        long, keys = _step((rows, context, True)), context // 2 * 64
+        moves(walked, "mono_layer.2", long, layer + pooled + keys / ranks + 3 * 64)
+        moves(walked, "mono_layer.24", long, layer + scorer + 16384 * 64)
     vocab, ids = 129280 // tp, 6144
     moves(walked, "mono_engram", step, (2 * 25600 // tp + rows * 3 * 2) * ids)
     drafts = [m for m in walked if m.draft > 0]  # whose head has the target's name
@@ -643,23 +644,104 @@ def test_a_hi_launch_moves_what_its_rank_reads_and_writes(tp):
     moves(drafts, "mono_head", step, 2 * (vocab + 5) * (hidden + 256))
 
 
-def test_only_a_verify_the_hi_path_serves_moves():
+def _apart(prices: dict) -> tuple[dict, dict]:
+    """`prices` but the draft's passes, and those."""
+    drafts = {k: s for k, s in prices.items() if "draft r" in k}
+    return {k: s for k, s in prices.items() if k not in drafts}, drafts
+
+
+def test_a_decode_the_hi_path_leaves_runs_in_ordinary_mono():
+    """Where Mono's plan serves it, by its rows; the draft's pass, for as many requests,
+    is the hi path's after either."""
     (served, off, unread), ordinary = _walks("hi"), _walks("hi off")[0]
     assert off == [dataclasses.replace(m, **NATIVE) for m in served]
-    query = (6, 1024, True)
-    other = [_step((5, 1024, True)), _decode(1), _decode(6), _step(*[query] * 9)]
-    other += [_step((512, 1024, False)), _step(query, (5, 1024, True))]
-    for step in other:
-        now, was = _seconds(served, step), _seconds(off, step)
-        assert {k: s for k, s in now.items() if "draft r" not in k} == {
-            k: s for k, s in was.items() if "draft r" not in k
-        }
-    one = _step(query)
-    assert _seconds(unread, one) == _seconds(off, one)
-    # Ordinary Mono opens both in two launches: a floor, then its metadata, 1.572 us for
-    # the target, 4,096 bytes for each of its two ratios, and a floor for the draft.
-    opened = [830.268 + 1.458 + 1.572, 63.273 + 2 * 1.4575]
-    for walked, us in (served, [821.935, 64.991]), (ordinary, opened):
-        cost = StepRooflineBackend(_machine(), walked).price(one)
+    assert all(m.mono for m in served if m.other)
+    query, five = (6, 1024, True), (5, 1024, True)
+    ragged = _step(five, (4, 1024, True))
+    prefill = _step((512, 1024, False))
+    for step in _step(five), _decode(1), _decode(6), _decode(48), ragged:
+        target, drafts = _apart(_seconds(served, step))
+        assert target == _apart(_seconds(ordinary, step))[0]
+        verify = _step(*[query] * len(step.requests))
+        assert drafts == _apart(_seconds(served, verify))[1]
+    for step in _step(*[query] * 9), _decode(49), prefill:
+        assert _apart(_seconds(served, step))[0] == _apart(_seconds(off, step))[0]
+    for step, said in (_step(query), True), (_decode(1), True), (_decode(49), False):
+        assert _seconds(unread, step) == _seconds(off, step)
+        terms = StepRooflineBackend(_machine(), unread).price(step).terms
+        assert said == any("do not import" in t.provenance.detail for t in terms)
+    kinds = collections.Counter()
+    for m, count in _held(StepRooflineBackend(_machine(), served), _decode(1), 1):
+        kinds[m.kind] += count
+    # Four runs of layers 3-7, 9-13, 15-19 and 21-23, three of 25-27, 29-31 and 33-35,
+    # and thirteen layers alone: those that select or tap, and 0 and 1.
+    assert (kinds["mono_layer"], kinds["mono_engram"]) == (20, 2)
+    # Ordinary Mono opens a target step in a floor and its metadata launch, 1.572 us for
+    # 4,096 bytes of each of its two ratios, and a draft pass in two floors.
+    for walked, step, us in (
+        (served, _step(query), [821.935, 64.991]),
+        (ordinary, _step(query), [830.268 + 3.030, 63.273 + 2 * 1.4575]),
+        (served, _decode(1), [402.738 + 3.030, 64.991]),
+        (served, _step(five), [747.663 + 3.030, 64.991]),
+    ):
+        cost = StepRooflineBackend(_machine(), walked).price(step)
         both = [sum(t.seconds for t in part) for part in (cost.terms, cost.draft_terms)]
         assert [s * 1e6 for s in both] == pytest.approx(us, abs=0.001)
+
+
+def test_a_hi_deployment_leaves_ordinary_mono_the_widths_of_the_standalone_indexer():
+    for name, mono in ("hi tp2", True), ("tp2 fp4", False):
+        own = _apart(_seconds(_walks(name)[0], _decode(40)))[0]
+        assert any("roofline.mono_k" in k for k in own) == mono
+
+
+def test_ordinary_mono_splits_a_long_requests_index_keys_over_the_ranks():
+    """At the layers that compress two tokens into an entry, where a share's tree has a
+    level less or the step 16 rows. A token-parallel step's ranks split its rows."""
+    walked, every = _walks("hi off")[0], {32769, 65536, 65537, 131072, 131073}
+    held = [m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:]]
+    assert [m.layer for m in held] == [2, 8, 14]
+    d, levels = held[0].mono_dims, {32769, 65536, 131073}
+    for rows, split in (1, levels), (15, levels), (16, every), (47, every), (48, set()):
+        for keys in {32768} | every:
+            step, own = _step((rows, 2 * keys, True)), []
+            for dims in d[:8], d:
+                m = dataclasses.replace(held[0], dims=dims)
+                own.append(_work(m, step, rows, rows).bytes)
+            assert own[0] - own[1] == (keys * 64 * 7 / 8 if keys in split else 0)
+    cost = StepRooflineBackend(_machine(), walked).price(_step((6, 100000, True)))
+    # 836.467 less seven eighths of 50,000 keys of 64 bytes at each of three layers.
+    assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(
+        832.091 + 3.030, abs=0.002
+    )
+
+
+@pytest.mark.parametrize(
+    "rows, query, graph, padded, split, us",
+    [
+        # 16 rows split 100,000 keys, 12 alone do not: at each of three layers a rank
+        # reads 67.2 MB less, 10.609 us of the bandwidth curve between 222.9 and 290.1.
+        (12, 1, 16, True, True, 1416.914 - 3 * 10.609),
+        (3, 4, 4, True, True, 1322.345),
+        # 33 rows split them, but 48 are divided over the ranks instead.
+        (33, 1, 48, True, False, 3063.724),
+        # Mono has no kernel of 64 rows; the real rows are priced in one all the same.
+        (41, 1, 64, False, False, 3473.060),
+    ],
+)
+def test_a_graphs_pad_rows_count_where_its_index_keys_split(
+    rows, query, graph, padded, split, us
+):
+    """As in ATOM's `write_step_meta`, which writes the shares over every row it runs."""
+    walked = _walks("hi off")[0]
+    step = _step(*[(query, 200000, True)] * rows)
+    step = dataclasses.replace(step, graph_rows=graph)
+    held = next(m for m in walked if m.kind == "sparse_attention" and m.mono_dims[8:])
+    d = held.mono_dims
+    whole, own = (
+        _work(dataclasses.replace(held, dims=dims), step, 0, 0).bytes
+        for dims in (d[:8], d)
+    )
+    assert whole - own == split * rows * 100000 * 64 * 7 / 8
+    cost = StepRooflineBackend(_machine(), walked, padded=padded).price(step)
+    assert sum(t.seconds for t in cost.terms) * 1e6 == pytest.approx(us, abs=0.002)
