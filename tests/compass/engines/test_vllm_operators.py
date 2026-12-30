@@ -4,6 +4,7 @@
 """vLLM's matrix products timed alone: what a law makes of them, the launches a stop of
 the queues drops, and the file the command writes."""
 
+import math
 import sys
 from types import SimpleNamespace as NS
 
@@ -24,7 +25,14 @@ def test_a_steps_products_are_those_of_every_layer():
         Operators(held).seconds(2, decode=True)
     del held["step_products_s"]
     assert Operators(held).seconds(2, decode=True) == pytest.approx(36 * 2e-6)
-    for change in ({"products_s": []}, {"layers": None}, {"products_s": [-1.0]}):
+    for change in (
+        {"products_s": []},
+        {"layers": None},
+        {"layers": 0},
+        {"products_s": [-1.0]},
+        {"products_s": [math.inf]},
+        {"step_products_s": [-1.0]},
+    ):
         with pytest.raises(ValueError, match="the operators"):
             Operators(held | change)
 

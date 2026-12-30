@@ -48,7 +48,7 @@ def command(monkeypatch, tmp_path):
     launched = []
 
     def timed(calls, passes, ahead=None):
-        launched.extend((rows, passes, ahead) for rows in calls)
+        launched.extend((rows, passes, ahead()) for rows in calls)
         mid = passes // 2  # no pass takes a launch's seconds but the median one
         off = [0.01 * (i - mid) * (1 + 2 * (i > mid)) for i in range(passes)]
         return {rows: [PRODUCT_S * rows * (1 + x) for x in off] for rows in calls}
@@ -67,7 +67,7 @@ def command(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setitem(sys.modules, name, held_by)
     monkeypatch.setenv("HIP_VISIBLE_DEVICES", "")  # put back after `main` sets it
-    monkeypatch.setattr(operators, "reader", lambda times: f"{times} GB read")
+    monkeypatch.setattr(serve_record, "reader", lambda: "{} GB read".format)
     monkeypatch.setattr(laws, "key", lambda *_: key)
     monkeypatch.setattr(serve_record, "timed", timed)
     monkeypatch.setattr(serve_record, "products", products)
@@ -125,7 +125,7 @@ def test_the_command_writes_the_products_alone(command):
 def test_a_server_of_other_kernels_than_those_timed_is_refused_by_name(
     command, monkeypatch, capsys, name, value
 ):
-    monkeypatch.setattr(operators, "reader", lambda *_: pytest.fail("card opened"))
+    monkeypatch.setattr(serve_record, "reader", lambda: pytest.fail("card opened"))
     command.key[name] = value
     with pytest.raises(SystemExit):
         command.main()
@@ -146,7 +146,7 @@ def test_a_server_of_other_kernels_than_those_timed_is_refused_by_name(
 def test_a_command_that_cannot_end_is_refused_before_the_card(
     command, monkeypatch, capsys, flags, config, context, told
 ):
-    monkeypatch.setattr(operators, "reader", lambda *_: pytest.fail("card opened"))
+    monkeypatch.setattr(serve_record, "reader", lambda: pytest.fail("card opened"))
     command.resolved.context_length = context
     with pytest.raises(SystemExit):
         command.main(*flags, **config)
