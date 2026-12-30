@@ -193,8 +193,7 @@ def compiled(modules, rows) -> list[Module]:
     stays one. A layer's own sum runs in a norm's kernel (at 1 and 32 rows)."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
     # Its layers that norm a block's output alone name those norms so.
-    after = lambda norm: norm.rpartition(".")[2].startswith("post_")
-    modules = engines.with_sums(modules, after)
+    modules = engines.with_sums(modules, lambda norm: ".post_" in norm)
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)

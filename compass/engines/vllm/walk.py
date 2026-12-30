@@ -84,18 +84,14 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
             # Its `forward` divides the norm's output, one launch in every mode.
             found.append(Module("divide", "launch", m.dims * 2))
     if once and not calls:
-
-        def after(norm):  # whether its layer runs a block ahead of its first norm
-            ran = engines.called(tree.get_submodule(norm.rpartition(".")[0]))
-            return not any(engines._is(n, *TYPES.norms) for n in ran[:1])
-
-        # Where the graph ends at the attention, the kernel of the first layer's first norm
-        # also writes the embedding it normed, at one TP rank in place of the embedding,
-        # whose row holds that value.
-        embeds = [m for m in found if m.layer < 0 and (m.eager or m.ranks > 1)]
-        normed = {"norm", "embedding"} <= {m.kind for m in embeds} and not whole
+        # What the layer of a norm runs first: a norm, or a block it norms the output of.
+        ran = lambda n: engines.called(tree.get_submodule(n.rpartition(".")[0]))[:1]
+        after = lambda n: not any(engines._is(c, *TYPES.norms) for c in ran(n))
+        embeds = {m.kind for m in found if m.layer < 0 and (m.eager or m.ranks > 1)}
         found = engines.with_sums(found, after)
-        if normed:
+        if {"norm", "embedding"} <= embeds and not whole:
+            # The kernel that norms the embedding writes that too where the graph ends at the
+            # attention, at one TP rank in place of the embedding, whose row holds the value.
             own = [m for m in found if m.kind == "norm" and not m.eager]
             first = next(m for m in own if m.name.split(".")[-2] == str(m.layer))
             found[found.index(first)] = replace(first, residual=first.residual + 1)

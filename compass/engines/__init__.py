@@ -265,10 +265,6 @@ def _attends(layer, types: LayerTypes) -> bool:
     return any(_is(a, types.attention) for c in layer.children() for a in c.children())
 
 
-#: The class of a model's list of layers.
-MODULES = "torch.nn.modules.container.ModuleList"
-
-
 def called(layer, run=None) -> list:
     """The children of `layer` that its `forward`, or a method of its own there, calls, in the
     order it runs them, a stage of SGLang's as the norm it reads through or, at its end, the
@@ -281,7 +277,7 @@ def called(layer, run=None) -> list:
         text = ast.unparse(getattr(call, "func", call))
         of, name, step = f"{text}..".split(".", 2)
         m = getattr(layer, name, None)
-        if isinstance(call, ast.Attribute) and not _is(m, MODULES):
+        if isinstance(call, ast.Attribute) and type(m).__name__ != "ModuleList":
             continue
         if of == "self" and run is None and inspect.ismethod(m):
             ran += [c for c in called(layer, m) if c not in ran]
@@ -294,10 +290,9 @@ def called(layer, run=None) -> list:
 
 def with_sums(modules, after: Callable[[str], bool]) -> list[Module]:
     """`modules` as Inductor compiles them: a kernel that runs a norm runs the addition
-    ahead of it too, so it also reads the residual and writes the sum for the next addition,
-    but the last, whose sum nothing reads. A norm that is ``after`` a block, by name, with no
-    norm behind it (EXAONE 4's) writes the sum in place of its output, and the last one's
-    kernel runs the final norm. One with a norm behind it is `eager` already."""
+    ahead of it too, so it also reads the residual and writes the sum, but the last one's,
+    which nothing reads. A norm that is ``after`` a block, by name, with none behind it
+    (EXAONE 4's) writes the sum, not its output, and the last runs the final norm."""
     norms = [m for m in modules if m.kind == "norm" and not m.eager]
     names = [m.name for m in norms]
     owners = [m.name[:-4] for m in modules if m.eager and m.name.endswith(".add")]
@@ -393,13 +388,13 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             # Inductor runs a block's output norm, the addition and the norm behind it, of
             # this layer or the next, in one kernel. So it does an embedding's norm straight
             # ahead of the layers and the first one's, if that starts with a norm.
-            lists = [s for s in parent.children() if _is(s, MODULES)]
-            stack = next((s for s in lists if any(_attends(c, types) for c in s)), None)
+            held = [(s, c) for s in parent.children() for c in s.children()]
+            stack = next((s for s, c in held if _attends(c, types)), None)
             runs = types.fuses and (stack or _attends(parent, types))
             ran = called(parent) if runs else []
             behind = dict(zip(ran, ran[1:] + ran[: not stack])).get(module, module)
             if behind is stack:
-                behind = next(iter(called(stack[0])), module)
+                behind = next(iter(called(next(stack.children()))), module)
             fused = behind is not module and _is(behind, *types.norms)
             adds = handed(module, name, parent)
             return Module(name, "norm", (width,), eager=fused, residual=adds)
