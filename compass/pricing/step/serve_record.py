@@ -425,6 +425,17 @@ def median(*timing) -> dict[object, float]:
     return {k: statistics.median(s) for k, s in timed(*timing).items()}
 
 
+def reader() -> Callable[[int], None]:
+    """What launches a kernel that reads 1 GB and writes 8 bytes, `times` over."""
+    held = torch.ones(1 << 27, device="cuda", dtype=torch.int64)
+
+    def ahead(times):
+        for _ in range(times):
+            held.sum()
+
+    return ahead
+
+
 def products(
     config: Mapping,
     rows: int,

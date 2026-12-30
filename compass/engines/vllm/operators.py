@@ -69,12 +69,10 @@ def main(argv=None) -> None:
         "attention_backend": ["ROCM_ATTN"],
         "tensor_parallel_size": 1,
     }
-    read = torch.ones(1 << 27, device="cuda", dtype=torch.int64)
-    reads = READS[0]
+    read, reads = serve_record.reader(), READS[0]
 
     def ahead():
-        for _ in range(reads):
-            read.sum()  # reads 1 GB, writes 8 bytes
+        read(reads)
 
     def product(x, weight):
         """A decode step's, which are launched after the layer's, and untimed first."""
