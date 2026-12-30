@@ -1,0 +1,3 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: batch 8's one-card untimed direction run, the c120 server
+# on hpsnm8 (its c160 segment first), STOP_CHECK only (tag HP_c120_m8s1, paired with HP_c120_m8t1).
+1 ident c120 hpsnm8 HP_c120_m8s1 21600 always COMPASS_KV_STOP_CHECK=1

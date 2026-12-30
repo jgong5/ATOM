@@ -1,0 +1,11 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: path A's batch 8, version n (hpsnn8, with #6233): the timed tasks
+# (drive.sh step tasks, node/claim_lane.sh), one try each (TASK_TRIES=1 at launch): the c120 server first (its first
+# segment is c160, posted as HP_c160_n8t1), then the other points longest first. Tags HP_c<NNN>_n8t1: the
+# version letter n (with #6233) and the batch digit 8. hpsnn8 = 8925d65363: hpsna7 + logging + spans_average + KV-aggregation skip with its guard + no-op yield_gil + projection #1 with its tie fix.
+timed c120 hpsnn8 HP_c120_n8t1 16200
+timed c256 hpsnn8 HP_c256_n8t1 15840
+timed c140 hpsnn8 HP_c140_n8t1 7440
+timed c128 hpsnn8 HP_c128_n8t1 6240
+timed c64 hpsnn8 HP_c064_n8t1 3720
+timed c16 hpsnn8 HP_c016_n8t1 1680
+timed c1 hpsnn8 HP_c001_n8t1 1080
