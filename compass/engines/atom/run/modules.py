@@ -207,8 +207,8 @@ layers are Kimi-K3's, above:
 - its MLA (`Attention` under `Glm5NextMLAAttention`), sparse over the top
   `index_topk` tokens, as the MLA above.
 
-The model's widening of the embedding into its residual copies, as V4's and
-V4.1's, and its mean of them before the final norm are not priced: launches ATOM
+The model's widening of the embedding into its residual copies, as V4's, V4.1's
+and Qwen4-Exp's, and its mean of them before the final norm are not priced: launches ATOM
 could spare with kernels it has.
 
 Muse Spark Open's (`atom.models.muse_spark`), its residual stream in fp32:
@@ -272,9 +272,7 @@ the hyper-connections, which are priced whole:
   (`conv`), its gate, its output's sum, the stream add and the pending
   combine it materializes first (`hc_mix`); its projections and norms as
   theirs, and the windows a checkpoint image keeps (`image_copy`).
-- `Qwen4ExpModel`: the embedding copied into each stream (`hc_mix`); the
-  root's `embed_tokens`, the model's held twice (Qwen3-Next's too):
-  nothing.
+- the root's `embed_tokens`, its model's held twice (Qwen3-Next's too): nothing.
 - `Qwen4ExpSparseMoeBlock` with its shared expert apart: the shared
   expert's gated output added to the routed experts' (`act`).
 - the drafter's predictor: its input sum over the streams (`hc_mix`), its
@@ -2100,14 +2098,9 @@ def _qwen(module, name, parent, fmt):
         found.append(Module(f"{name}.images", "image_copy", (image,)))
         return (*found, DESCEND)
     if _is(module, QWEN_MODEL):
-        # Its forward copies the embedding into each stream, in no module.
         if module.sp_start_layer < module.end_layer and (why := _token_shards()):
             return why
-        hidden = module.config.hidden_size
-        streams = Module(
-            f"{name}.streams", "hc_mix", (hidden, module.hc_count * hidden)
-        )
-        return streams, DESCEND
+        return DESCEND
     if _is(parent, *QWEN_ROOTS) and module is parent.embed_tokens:
         return NOTHING  # the model's own embedding, held twice
     if _is(module, QWEN_MOE) and not module.fuse_shared:
