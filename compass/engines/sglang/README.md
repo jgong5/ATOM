@@ -182,6 +182,7 @@ none of them: an addition runs in a norm's kernel, which then moves the residual
 that the next one reads. Where a layer norms what it adds, as EXAONE-4.0 does, it moves the residual alone, and
 the last addition's kernel runs the final norm. In a layer of a norm on both sides of a block, as Muse
 Glimmer's, AFMoE's and GLM-4's, one kernel runs a block's output norm, the addition and the next norm.
+The first layer's first norm also runs Muse Glimmer's norm of its embedding.
 So is what these attentions launch around their rotary embedding, by the table `AROUND` of `walk.py`:
 
 - EXAONE-4.0, SDAR, MOSS-VL, Muse Glimmer, also in its layers without a rotary embedding, and a Qwen3

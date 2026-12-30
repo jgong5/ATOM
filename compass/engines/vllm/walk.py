@@ -89,7 +89,16 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
             ran = engines.called(tree.get_submodule(norm.rpartition(".")[0]))
             return not any(engines._is(n, *TYPES.norms) for n in ran[:1])
 
+        # Where the graph ends at the attention, the kernel of the first layer's first norm
+        # also writes the embedding it normed, at one TP rank in place of the embedding,
+        # whose row holds that value.
+        embeds = [m for m in found if m.layer < 0 and (m.eager or m.ranks > 1)]
+        normed = {"norm", "embedding"} <= {m.kind for m in embeds} and not whole
         found = engines.with_sums(found, after)
+        if normed:
+            own = [m for m in found if m.kind == "norm" and not m.eager]
+            first = next(m for m in own if m.name.split(".")[-2] == str(m.layer))
+            found[found.index(first)] = replace(first, residual=first.residual + 1)
     return _by_q_and_k(tree, found, calls) if once or calls else found
 
 

@@ -265,16 +265,26 @@ def _attends(layer, types: LayerTypes) -> bool:
     return any(_is(a, types.attention) for c in layer.children() for a in c.children())
 
 
-def called(layer) -> list:
-    """The children of `layer` that its `forward` calls, in the order it runs them, a stage of
-    SGLang's as the norm it reads through or, at its end, the one its output does."""
-    source = ast.parse(textwrap.dedent(inspect.getsource(type(layer).forward)))
-    calls = [n for n in ast.walk(source) if isinstance(n, ast.Call)]
+#: The class of a model's list of layers.
+MODULES = "torch.nn.modules.container.ModuleList"
+
+
+def called(layer, run=None) -> list:
+    """The children of `layer` that its `forward`, or a method of its own there, calls, in the
+    order it runs them, a stage of SGLang's as the norm it reads through or, at its end, the
+    one its output does, and a list of layers where it is named."""
+    source = ast.parse(textwrap.dedent(inspect.getsource(run or type(layer).forward)))
+    calls = [n for n in ast.walk(source) if isinstance(n, (ast.Call, ast.Attribute))]
     ran, own = [], [*layer.children()]
     # A call ends after those of its arguments, which run first.
     for call in sorted(calls, key=lambda c: (c.end_lineno, c.end_col_offset)):
-        _, name, step = f"{ast.unparse(call.func)}..".split(".", 2)
+        text = ast.unparse(getattr(call, "func", call))
+        of, name, step = f"{text}..".split(".", 2)
         m = getattr(layer, name, None)
+        if isinstance(call, ast.Attribute) and not _is(m, MODULES):
+            continue
+        if of == "self" and run is None and inspect.ismethod(m):
+            ran += [c for c in called(layer, m) if c not in ran]
         if declared := getattr(m, "declaration", None):
             end = getattr(declared, "output_transform", None)
             m = m.norm if step.startswith("prepare") else getattr(end, "apply", None)
@@ -380,10 +390,16 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
             return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
-            ran = called(parent) if types.fuses and _attends(parent, types) else []
             # Inductor runs a block's output norm, the addition and the norm behind it, of
-            # this layer or the next, in one kernel.
-            behind = dict(zip(ran, ran[1:] + ran[:1])).get(module, module)
+            # this layer or the next, in one kernel. So it does an embedding's norm straight
+            # ahead of the layers and the first one's, if that starts with a norm.
+            lists = [s for s in parent.children() if _is(s, MODULES)]
+            stack = next((s for s in lists if any(_attends(c, types) for c in s)), None)
+            runs = types.fuses and (stack or _attends(parent, types))
+            ran = called(parent) if runs else []
+            behind = dict(zip(ran, ran[1:] + ran[: not stack])).get(module, module)
+            if behind is stack:
+                behind = next(iter(called(stack[0])), module)
             fused = behind is not module and _is(behind, *types.norms)
             adds = handed(module, name, parent)
             return Module(name, "norm", (width,), eager=fused, residual=adds)

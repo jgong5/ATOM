@@ -907,6 +907,27 @@ def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, names
     assert [m.residual for m in norms] == sums
 
 
+def _norms_first(self, ids):  # Muse Glimmer's model
+    h = self.embed_norm(self.embed_tokens(ids))
+    for i, layer in enumerate(self.layers):
+        h = layer(h)
+    return self.norm(h)
+
+
+def test_a_compiled_step_norms_its_embedding_in_the_first_layers_first_norm():
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _afmoe})
+        layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
+        layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
+    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _norms_first})
+    bare = walk.walk(tree, torch.bfloat16)
+    tree.model.embed_norm = _with(RMSNorm, HIDDEN)
+    walked = walk.walk(tree, torch.bfloat16)
+    assert len(walked) == len(bare) + 1
+    assert walk.compiled(walked, 32) == walk.compiled(bare, 32)
+
+
 Gemma = _cls(L + "layernorm.GemmaRMSNorm")
 LLAMA = "model", "layers", "input_layernorm", "post_attention_layernorm", "norm"
 INTERNLM2 = "model", "layers", "attention_norm", "ffn_norm", "norm"

@@ -632,16 +632,41 @@ def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, sums,
     assert [m.residual for m in norms] == sums
 
 
-def _normed(self, h):  # Muse Glimmer's model: norms the embedding too
-    return self.norm(self.embed_norm(h))
+def _embed(self, ids):
+    return self.embed_norm(self.embed_tokens(ids))
 
 
-def test_a_final_norm_runs_in_a_kernel_of_its_own():
+def _normed(self, ids):  # Muse Glimmer's model: norms the embedding too
+    h = self.embed(ids)
+    for layer in self.layers:
+        h = layer(h)
+    return self.norm(h)
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("forward", [_scaled_sums, _post_norms])
+def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, graph):
     tree = _qwen3_8b()
-    tree.model.__class__ = type("Model", (nn.Module,), {"forward": _normed})
-    tree.model.embed_norm = _with(RMSNorm, HIDDEN)
-    [norm] = [m for m in walk.walk(tree) if m.name == "model.norm"]
-    assert not norm.eager
+    own = {"forward": _normed, "embed": _embed}
+    tree.model.__class__ = type("Model", (nn.Module,), own)
+    tree.model.embed_tokens.tp_size = ranks
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    bare = {m.name: m for m in walk.walk(tree, *GRAPHS[graph])}
+    norm = tree.model._modules.pop("norm")
+    tree.model.embed_norm, tree.model.norm = _with(RMSNorm, HIDDEN), norm
+    walked = {m.name: m for m in walk.walk(tree, *GRAPHS[graph])}
+    fused = forward is _scaled_sums and graph not in CALLS
+    assert walked.pop("model.embed_norm").eager == fused
+    # The last addition's kernel runs the final norm where a layer norms what it adds.
+    last = forward is _post_norms and graph in ("cut", "whole")
+    assert walked["model.norm"].eager == last
+    if fused and graph == "cut" and ranks > 1:
+        # The normed embedding leaves the kernel, for the sum behind the attention.
+        first = bare["model.layers.0.input_layernorm"]
+        bare[first.name] = dataclasses.replace(first, residual=first.residual + 1)
+    assert walked == bare
 
 
 def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
