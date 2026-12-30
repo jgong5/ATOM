@@ -151,7 +151,7 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
     """`m` in SGLang's own PyTorch, a kernel an operator, under `--rl-on-policy-target`
     (`native`) or, for OLMo2's norms of Q and K, always. A Qwen3 then holds the weights
     `fp32`, whose cast to bf16, or their output's for what reads it, is counted here.
-    `adds`: the layers add their residuals themselves. `aiter`: the norms aiter runs whatever the option.
+    `adds`: the layers add their residuals. `aiter`: the norms aiter runs all the same.
     """
     at, _, name = m.name.rpartition(".")
     heads = m.kind == "norm" and name in ("q_norm", "k_norm")
