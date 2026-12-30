@@ -178,7 +178,7 @@ PY
         echo "$JOB $(hostname -s) $(date -u +%FT%TZ)" > "$CL/$tag/by"
         echo "$kind $point $tree $tag $to" > "$I/item.txt"
         log "item $id: $kind $point $tree $tag (${env:-no extra env})"
-        L=$I V=$V RES=$RES STOPAT=$STOPAT IMG=$IMG CTR_MEM=${CTR_MEM:-200g} CELL=HPP RUN_ENV="${env:-}" SLICE_S=${SLICE_S:-300} \
+        L=$I V=$V RES=$RES STOPAT=$STOPAT IMG=$IMG CTR_MEM=${CTR_MEM:-200g} CELL=HPP RUN_ENV="${env:-}" SLICE_S=${SLICE_S:-300} KEEP_GOING=1 \
           bash "$V/node/lane.sh" "I$JOB" "$CPUS" "$SIBS" "" "$OURS" "$I/item.txt" >> "$LOG" 2>&1; rc=$?
         log "item $id lane rc=$rc: $(grep -E "end $tag|$tag skipped|STOPAT|stop file" "$I/lane_I$JOB.log" | tail -1 | cut -c1-300)"
         case $tree in hpsn[ab][0-9])  # path A's repeat task: its verdict6597.json (node/task_verdict.py)

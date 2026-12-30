@@ -46,12 +46,15 @@ TIMING = (
     "start",
     "end",
 )
-TASK = re.compile(r"^HP_c(\d{3})_([ab])(\d)([tr])(\d)$")
+TASK = re.compile(r"^HP_c(\d{3})_([ab])(\d)([trsk])(\d)$")  # t timed; r, s, k repeats (k: on the check trees)
 
 
 def version(tree):
     # d: batch 5's speed-up trees, each on hpsna4 (without #6233): identity required as version a's
-    return {"a": "without_6233", "b": "with_6233", "d": "without_6233"}.get(tree[4:5], "unknown")
+    # e / f: batch 4's check trees (hpsne4 / hpsnf4: hpsna4 / hpsnb4 with the Store shell's dry-poll signature fixed),
+    # their repeats judged against hpsna4 / hpsnb4's timed tasks
+    versions = {"a": "without_6233", "b": "with_6233", "d": "without_6233", "e": "without_6233", "f": "with_6233"}
+    return versions.get(tree[4:5], "unknown")
 
 
 def load(d):
@@ -211,10 +214,11 @@ def main():
             for tag in sorted(
                 n
                 for n in names
-                if (m := TASK.match(n)) and m.group(4) == k and m.group(1) != "160"
+                if (m := TASK.match(n)) and m.group(4) in ("t" if k == "t" else "rsk") and m.group(1) != "160"
             ):
                 m = TASK.match(tag)
-                task(res, tag, f"hpsn{m.group(2)}{m.group(3)}", kind, timed, other)
+                v = {"a": "e", "b": "f"}[m.group(2)] if m.group(4) == "k" else m.group(2)  # k: the check trees
+                task(res, tag, f"hpsn{v}{m.group(3)}", kind, timed, other)
         return
     res, tag, tree, kind, timed = (
         Path(sys.argv[1]),

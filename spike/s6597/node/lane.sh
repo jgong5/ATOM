@@ -41,7 +41,7 @@ te() {  # TREE KEY: the tree's fact (its tree.env; a tree staged before #6597, s
   if [ -s "$B/tree/$1/tree.env" ]; then sed -n "s/^$2=//p" "$B/tree/$1/tree.env"; else v=TE_$2; echo "${!v:-0}"; fi
 }
 est() {  # POINT TREE KIND: minutes
-  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abd]* ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
+  local m; m=$(awk -v p="$1" -v c="$([[ $2 == hpsn[abdef]* ]] && echo 4 || { [[ $2 == hpsn* ]] && echo 3; } || echo 2)" '$1 == p {print $c}' "$V/est.tsv")
   case $3 in smoke) m=15 ;; slice) m=${SLICE_MIN:-100} ;; trace) m=$((m * 3 / 2 + 10)) ;; esac
   echo "${m:-60}"
 }
@@ -79,7 +79,8 @@ log "lane on $(hostname -s): CPUs $CPUS (siblings $SIBS idle), other lane $OTHER
 while read -r -u 3 kind point tree tag to; do
   [[ -z $kind || $kind == \#* ]] && continue
   [ -e "$L/stop" ] && { log "stop file: lane ends before $tag"; break; }
-  [ -e "$L/bad_${LANE}_$tree" ] && { log "$tag skipped: tree $tree failed earlier on this lane"; continue; }
+  # KEEP_GOING (ident.sh's): a failed item marks nothing; each item runs whatever another's rc was
+  [ -z "${KEEP_GOING:-}" ] && [ -e "$L/bad_${LANE}_$tree" ] && { log "$tag skipped: tree $tree failed earlier on this lane"; continue; }
   sha=$(git -C "$B/tree/$tree/ATOM" rev-parse HEAD) ts=$(te "$tree" HAS_TOKSTORE)
   hm=$(hm_of "$tree")
   if [ "$kind" = warm ]; then
@@ -173,7 +174,8 @@ while read -r -u 3 kind point tree tag to; do
     [ -e "$RES/$tag" ] && mv "$RES/$tag" "$RES/$tag.old$(date -u +%Y%m%dT%H%M%S)"
     small "$tag" "$RES/$tag"
     if [ $rc != 0 ]; then
-      touch "$L/bad_${LANE}_$tree"; log "$tag rc=$rc: tree $tree's other runs on this lane are skipped"
+      if [ -n "${KEEP_GOING:-}" ]; then log "$tag rc=$rc: recorded failed; the lane goes on with its other items (KEEP_GOING)"
+      else touch "$L/bad_${LANE}_$tree"; log "$tag rc=$rc: tree $tree's other runs on this lane are skipped"; fi
       [ "$kind" = smoke ] && { log "smoke failed: lane stops"; exit 6; }
       break
     fi

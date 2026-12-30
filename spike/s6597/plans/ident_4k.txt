@@ -1,0 +1,10 @@
+# ID KIND POINT TREE TAG TIMEOUT_S COND [NAME=VALUE ...]: node/ident.sh's identity mode, batch 4's DRY_POLL_CHECK
+# repeats again, on the check trees hpsne4 / hpsnf4 (hpsna4 / hpsnb4 + the Store shell's dry-poll signature taking an
+# empty held report as none: every reader of it does; the first run raised on that alone). Under COMPASS_KV_STOP_CHECK=1
+# and COMPASS_DRY_POLL_CHECK=1; each repeat judged against the timed task of hpsna4 / hpsnb4 of the same point and seed
+# (HP_c<NNN>_<v>4k1 -> HP_c<NNN>_<v>4t1) and the old snapshot. c16 and c64 (a then b), then one c120 server (version a).
+1 ident c16 hpsne4 HP_c016_a4k1 3600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
+2 ident c16 hpsnf4 HP_c016_b4k1 3600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
+3 ident c64 hpsne4 HP_c064_a4k1 5400 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
+4 ident c64 hpsnf4 HP_c064_b4k1 5400 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
+5 ident c120 hpsne4 HP_c120_a4k1 21600 always COMPASS_KV_STOP_CHECK=1 COMPASS_DRY_POLL_CHECK=1
