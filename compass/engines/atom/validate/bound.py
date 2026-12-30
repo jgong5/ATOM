@@ -41,7 +41,8 @@ a simulated run's view states. Its `group_prefills`, `group_tail`,
 and its `prefill_duty` off its rank's lines before it
 (`step_labels.prefill_duties`), None where one lacks its entry or exit stamp.
 A step on one rank states none of them; every step states its line's
-`group_needs_eager`. Under `--enable-tbo` a
+`group_needs_eager`, and a step some rank prefills the token-graph bucket ATOM
+replays it at, of those the record states (`graph_tokens`). Under `--enable-tbo` a
 step's two-batch-overlap split, one rank's included, is the one ATOM's
 prefill rule agrees over its ranks' lines (`features.tbo_split`).
 
@@ -102,9 +103,10 @@ from compass.cost.records import (
     group_draft_widths,
     group_dummies,
     group_peaks,
+    stated_buckets,
     stated_engine,
 )
-from compass.cost.shape import sum_tokens
+from compass.cost.shape import sum_tokens, token_graph_bucket
 from compass.cost.work import COMM, KERNEL
 from compass.engines.atom.features import tbo_split
 from compass.pricing import BatchView, CostRefused, RequestShape
@@ -148,6 +150,7 @@ def steps(record, tbo=False, mtp=False):
     decodes = group_decodes(read)
     dummies, peaks = group_dummies(read), group_peaks(read)
     widths = group_draft_widths(read, stated_engine(paths[0])) if paths else {}
+    buckets = stated_buckets(paths[0], "atom") or () if paths else ()
     duties = [
         {s["step"]: d for s, d in zip(lines, prefill_duties(lines, prefills))}
         for lines in read
@@ -172,9 +175,12 @@ def steps(record, tbo=False, mtp=False):
                 yield name, Refusal(SOURCE, UNSPLIT), None
                 continue
             tokens = group if s.get("moe_tokens") is None else s["moe_tokens"]
+            eager = step not in prefills or s.get("group_needs_eager", False)
+            bucket = token_graph_bucket(buckets, peaks[step], split is not None, eager)
             view = BatchView(
                 tuple(RequestShape(q, c, bool(d)) for q, c, d in s["rows"]),
                 graph_rows=s["rung"],
+                graph_tokens=bucket or None,
                 moe_routed_rows=s.get("moe_rows"),
                 draft_moe_routed_rows=s.get("draft_moe_rows"),
                 draft_group_bs=widths.get(step) if dp else None,

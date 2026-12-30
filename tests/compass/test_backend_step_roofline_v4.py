@@ -372,6 +372,7 @@ def test_the_batch_view_states_the_real_tokens_among_the_gathered_rows():
         is_prefill=False,
         tbo_collective_active=False,
         running_tokens_are_unified=True,
+        prefill_token_graph=False,
         running_tokens=4,
         use_cudagraph=True,
         running_bs=4,
@@ -397,6 +398,7 @@ def test_a_rank_s_view_names_its_own_slot_of_the_split():
         is_prefill=True,
         tbo_collective_active=True,
         running_tokens_are_unified=False,
+        prefill_token_graph=False,
         use_cudagraph=False,
         running_bs=1,
     )
