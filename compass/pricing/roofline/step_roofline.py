@@ -227,14 +227,12 @@ DRAFT_KV = "draft_kv "
 
 
 def _step(view: BatchView, tokens: int) -> tuple[float, int] | None:
-    """A decode's requests, pad rows too, and the tokens each runs, or, not all padded
-    alike, its rows and 0; None on another step."""
+    """A decode's requests, pad rows too, and the tokens each runs, or, not all alike,
+    its rows and 0; None on another step."""
     each = {r.query_tokens for r in view.requests}
     if view.prefill or not each:
         return None
-    most = max(each)
-    short = view.graph_rows or tokens < len(view.requests) * most
-    return (tokens, 0) if len(each) > 1 and short else (tokens / most, most)
+    return (tokens / min(each), min(each)) if len(each) == 1 else (tokens, 0)
 
 
 def _kernel(m: Module, step: tuple[float, int] | None, peer=False) -> str | None:
@@ -449,6 +447,7 @@ class StepRooflineBackend(CostBackend):
         self.mono = self.mono if any(m.mono for m in target) else []
         self.live = any(m.live for m in target)
         self.full = {step for m in target if m.full for step in m.steps}
+        self.exact = any(m.exact for m in target)
         self.served: dict[tuple, tuple[Counter, str]] = {}
         self.outside = Counter(
             dataclasses.replace(m, name="") for m in target if m.layer < 0
@@ -645,7 +644,9 @@ class StepRooflineBackend(CostBackend):
         # The step's own tokens, where Mono serves it on those alone (`live`).
         ran = sum_tokens(rows) if self.live else tokens
         step, peer = _step(batch_view, ran), batch_view.group_prefills
-        step = None if self.live and batch_view.samples else step
+        eager_pad = not batch_view.graph_rows and ran > sum_tokens(rows)
+        if self.live and batch_view.samples or self.exact and eager_pad:
+            step = None
         whole, said = self._kernels(self.mono, self.shapes, step, peer)
         ran = ran if any(m.parts for m in whole) else tokens
         for m, count in (self.outside if split else whole).items():

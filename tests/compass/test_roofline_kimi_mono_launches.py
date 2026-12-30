@@ -239,7 +239,8 @@ def test_a_kernel_moves_its_weights_its_state_and_the_row_it_takes_and_hands_on(
     """No row one of its modules writes for the next. K1 reads the last layer's output
     beside the residual, and K2 writes its own beside it. K2 runs the next layer's query
     fold too, and its attention another launch, which reads the KV. Each reads the blocks
-    its residual attention mixes, once: the first layer's, and past layer 12 that one's."""
+    its residual attention mixes, once: the first layer's, and past layer 12 that one's.
+    """
     walked, step, hidden = _walk("folded"), _step(*[(1, 1024, True)] * rows), 7168
     row = rows * hidden * 2
     in_proj, f_b, res, gates = 6288 * hidden, 1536 * 128, hidden * 2, 12 * 129 * 4
@@ -267,7 +268,8 @@ def test_a_kernel_moves_its_weights_its_state_and_the_row_it_takes_and_hands_on(
 )
 def test_a_residual_attention_reads_the_blocks_stored_before_it(tokens, graph, share):
     """Layers 0 and 12 each store a block, which their MLP's mix is the first to read.
-    An MoE layer's mixes `share` rows, a rank's eighth of an eager step of 4096 tokens."""
+    An MoE layer's mixes `share` rows, a rank's eighth of an eager step of 4096 tokens.
+    """
     prompt = (RequestShape(tokens, tokens, False),)
     step = BatchView(prompt, produces_output=True, graph_tokens=graph)
     read = {(n, "self_attention_res_norm"): tokens for n in range(1, 13)}
@@ -362,9 +364,10 @@ def test_a_kernel_reads_a_projection_without_what_pads_its_own_launch(walk, rows
         ("folded", _step((4, 1024, True), (3, 1024, True))),
         ("folded", _step((32, 32, False))),
         ("folded", _step((1, 1024, False), (1, 1024, True))),
+        ("folded", dataclasses.replace(_step(*[(4, 1024, True)] * 3), target_bs=4)),
         ("no import", _step((1, 1024, True))),
     ],
-    ids=["72 rows", "uneven", "prefill", "mixed", "no import"],
+    ids=["72 rows", "uneven", "prefill", "mixed", "eager pad", "no import"],
 )
 def test_a_step_mono_does_not_run_prices_its_modules_alone(walk, step):
     walked = _walk(walk)

@@ -292,7 +292,8 @@ def k3_kernels(tree, found: list) -> list:
         # One module that K2 runs on every step served.
         opens = m.layer == min(kernels) and name == "self_attn.o_proj"
         apart = (OPENS,) if opens else ()
-        return replace(m, mono=next(at, ()), mono_dims=read, apart=apart)
+        # `step_shape` refuses rows past the scheduled tokens.
+        return replace(m, mono=next(at, ()), mono_dims=read, apart=apart, exact=True)
 
     return [placed(m) for m in found]
 
