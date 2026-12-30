@@ -214,6 +214,7 @@ def compiled(modules, rows) -> list[Module]:
     stays one. A layer's own sum runs in a norm's kernel (at 1 and 32 rows)."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
     sums = _sums(modules)
+    modules = [m for m in modules if sums.get(m.name, 0) is not None]
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
@@ -227,13 +228,10 @@ def compiled(modules, rows) -> list[Module]:
         joint = own in (5, ONE_POSITION) and m.fmt != "fp32"
         most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
-        moved = sums.get(m.name, m.residual)
-        kernels = min(own, most)
-        return dataclasses.replace(m, kernels=kernels, launches=past, residual=moved)
+        m = dataclasses.replace(m, residual=sums.get(m.name, 0))
+        return dataclasses.replace(m, kernels=min(own, most), launches=past)
 
-    return [
-        fused(m) for m in modules if not m.eager and sums.get(m.name, 0) is not None
-    ]
+    return [fused(m) for m in modules if not m.eager]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
