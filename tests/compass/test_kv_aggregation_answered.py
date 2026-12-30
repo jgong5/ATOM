@@ -8,6 +8,7 @@ raises. No device."""
 
 import logging
 import queue
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -59,14 +60,15 @@ def _manager(runner="CompassModelRunner", ranks=2):
     mgr.kv_output_aggregator = mgr._pending_kv_aggregation = None
     mgr.kv_outputs_queues = [queue.Queue() for _ in range(ranks)]
     mgr.rpc_broadcast_mq = _Ring()
+    mgr.kv_progress_event = threading.Event()
     return mgr
 
 
-def _reporting_compass(monkeypatch):
-    """Register `compass`'s worker half as `_Reporting`."""
-    entry = KVConnectorFactory._registry["compass"]
-    entry = dict(entry, worker_module=__name__, worker_class="_Reporting")
-    monkeypatch.setitem(KVConnectorFactory._registry, "compass", entry)
+def _register(monkeypatch, name, module, worker_class):
+    """Register connector `name`'s worker half as `module`'s `worker_class`."""
+    entry = KVConnectorFactory._registry[name]
+    entry = dict(entry, worker_module=module, worker_class=worker_class)
+    monkeypatch.setitem(KVConnectorFactory._registry, name, entry)
 
 
 @pytest.fixture
@@ -87,6 +89,8 @@ def test_a_simulated_engine_answers_its_poll_with_no_worker_call(answered):
         assert out is not None and out.is_empty()
     assert mgr.rpc_broadcast_mq.sent == []
     assert mgr.kv_output_aggregator.world_size == 2
+    # Set as each rank's reply would: the engine's wait for KV progress ends.
+    assert mgr.kv_progress_event.is_set()
 
 
 @pytest.mark.parametrize(
@@ -129,7 +133,7 @@ def test_a_leaf_whose_simulated_worker_reports_leaves_every_poll_to_the_workers(
     monkeypatch.setattr(
         AsyncIOProcManager, "call_func_with_aggregation", _atom_gather()
     )
-    _reporting_compass(monkeypatch)
+    _register(monkeypatch, "compass", __name__, "_Reporting")
     monkeypatch.setattr(clock, "installed", lambda: object())
     monkeypatch.delenv(compass_run.AGG_CHECK, raising=False)
     with caplog.at_level(logging.INFO, logger=compass_run.__name__):
@@ -144,15 +148,17 @@ def test_a_leaf_whose_simulated_worker_reports_leaves_every_poll_to_the_workers(
 
 
 def test_every_leaf_of_a_multi_is_read(monkeypatch):
+    subs = [{"kv_connector": "compass"}, {"kv_connector": "lmcache_offload"}]
     multi = SimpleNamespace(
-        kv_transfer_config={
-            "kv_connector": "multi",
-            "connectors": [{"kv_connector": "compass"}, {"kv_connector": "compass"}],
-        }
+        kv_transfer_config={"kv_connector": "multi", "connectors": subs}
     )
+    # The second leaf simulated, as `lmcache_offload.substitute` registers it.
+    simulated = SimulatedKVConnector.__module__, SimulatedKVConnector.__name__
+    _register(monkeypatch, "lmcache_offload", *simulated)
     assert compass_run._simulated_leaves(multi) is None
     assert compass_run._simulated_leaves(_config()) is None
-    _reporting_compass(monkeypatch)
-    assert "leaf 'compass'" in compass_run._simulated_leaves(multi)
+    # Behind a simulated first leaf, a second whose worker reports.
+    _register(monkeypatch, "lmcache_offload", __name__, "_Reporting")
+    assert "leaf 'lmcache_offload'" in compass_run._simulated_leaves(multi)
     none = SimpleNamespace(kv_transfer_config=None)
     assert "no leaf connector" in compass_run._simulated_leaves(none)

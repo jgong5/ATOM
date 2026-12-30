@@ -3551,7 +3551,9 @@ def _answer_kv_aggregation(config) -> None:
     writes nothing the run reads. So the poll is answered here, through the
     manager's own aggregator with one empty reply a rank, as ATOM's would
     aggregate the workers': no ring write, no worker wake, no reply to wait
-    for."""
+    for. A reply's arrival also set the manager's `kv_progress_event`, which
+    ends the engine's wall-time wait for KV progress
+    (`EngineCore._wait_for_kv_progress`); the answer sets it too."""
     from atom.kv_transfer.disaggregation.aggregator import KVOutputAggregator
     from atom.kv_transfer.disaggregation.types import KVConnectorOutput
     from atom.model_engine.async_proc import AsyncIOProcManager
@@ -3580,6 +3582,9 @@ def _answer_kv_aggregation(config) -> None:
         if self.kv_output_aggregator is None:
             self.kv_output_aggregator = KVOutputAggregator(world_size=self.proc_num)
         if os.environ.get(AGG_CHECK, "0") in ("", "0"):
+            # As each rank's reply sets it on arrival (`process_kv_output_sockets`).
+            if self.kv_progress_event is not None:
+                self.kv_progress_event.set()
             return self.kv_output_aggregator.aggregate(
                 [KVConnectorOutput() for _ in range(self.proc_num)]
             )
