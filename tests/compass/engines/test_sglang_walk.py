@@ -174,6 +174,25 @@ def test_a_tied_models_embedding_is_its_head_too(named, ranks, held):
     if named:
         tied.lm_head = tied.model.embed_tokens
     assert walk.walk(tied, torch.bfloat16) == walk.walk(untied, torch.bfloat16)
+    # Under the option it casts an fp32 one for the product, compiled or not.
+    for tree in tied, untied:
+        tree.model.layers[0].self_attn.rotary_emb._force_native = True
+    want = [1 + (named and held == torch.float32)]
+    walked = walk.walk(tied, torch.bfloat16)
+    for modules in walked, walk.compiled(walked, 8):
+        assert _kernels(modules, "lm_head") == want
+    assert _kernels(walk.walk(untied, torch.bfloat16), "lm_head") == [1]
+
+
+def test_a_head_under_another_name_is_the_only_one_and_an_embedding_model_has_none():
+    tree = _qwen3_8b()
+    tree.output = tree.lm_head  # InternLM 2's
+    del tree.lm_head
+    walked = walk.walk(tree, torch.bfloat16)
+    assert [m.name for m in walked if m.kind == "lm_head"] == ["output"]
+    del tree.output, tree.logits_processor  # `LlamaEmbeddingModel`, which has a pooler
+    walked = walk.walk(tree, torch.bfloat16)
+    assert [m.name for m in walked if m.kind == "lm_head"] == []
 
 
 def test_an_eager_longrope_is_priced_a_floor_a_kernel():
@@ -311,6 +330,10 @@ def _around(attention, **attrs) -> nn.Module:
     return layer
 
 
+def _kernels(modules, kind) -> list[int]:
+    return [m.kernels for m in modules if m.kind == kind]
+
+
 def _launched(modules, *kinds, rows=None) -> list[float]:
     """The bytes each launch of `kinds` moves a token, on a prefill or `rows` decodes."""
     batch = _decode(*[512] * rows) if rows else _extend([_req("a")], [0], [512])
@@ -412,6 +435,10 @@ def test_a_minicpm3_copies_into_and_out_of_its_latent_attention():
     assert _launched(walked, *kinds, rows=1) == [rope, 0, 0]
     assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
     assert _launched(walk.compiled(walked, 1), *kinds, rows=1) == []
+    # No norm reads them, so that under `--rl-on-policy-target` it keeps them too.
+    layer.self_attn.rotary_emb._force_native = True
+    walked = walk.walk(layer, torch.bfloat16, mla=True)
+    assert _launched(walk.compiled(walked, 8), *kinds, rows=8) == [latent, out]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -441,6 +468,9 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(rope, rotat
     native = {"rotary_dim": HEAD_DIM, "mrope_section": [24, 20, 20]}
     for layer in tree.model.layers:
         layer.self_attn.rotary_emb = _with(rope, **native, _force_native=True)
+    for m in tree.modules():  # as the option has SGLang build it
+        if isinstance(m, (RMSNorm, Embedding)) and m is not tree.lm_head:
+            m.float()
     walked = walk.walk(tree, torch.bfloat16, backends=("unified", "triton"))
     decode = project.batch_view(_decode(512))
 
@@ -454,7 +484,11 @@ def test_a_qwen3_under_rl_on_policy_target_costs_a_floor_an_operator(rope, rotat
     norms = 2 * (8 + 8) + 7 + 3 * 10 + 10
     assert launches(walked) == [norms, 2 * rotation, 2 * 2, 2]
     fused = {(m.kind, m.kernels) for m in walk.compiled(walked, 8) if m.kernels > 1}
-    assert fused == {("rotary", 3)}
+    assert fused == {("rotary", 4)}
+    # Q's norm reads bf16 and writes fp32; a layer's norm and the embedding are in fp32.
+    layer = [6 * Q, 6 * K, 8 * HIDDEN, 8 * HIDDEN]
+    want = [8 * HIDDEN, *layer, *layer, 8 * HIDDEN]
+    assert _launched(walked, "embedding", "norm") == want
 
 
 SCALE = torch.ones((), device="meta")
@@ -661,6 +695,41 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
         ]
         assert {m.layer for m in own} <= {1}
     assert [m for m in walked if m.kind != "launch"] == bare
+
+
+Gemma = _cls(L + "layernorm.GemmaRMSNorm")
+
+
+@pytest.mark.parametrize(
+    "norm, forward, first, later",
+    [
+        (RMSNorm, None, 8, 11),  # the layers' norms add the residual, once there is one
+        (RMSNorm, _sandwich, 8, 8),
+        (Gemma, None, 1, 1),
+    ],
+)
+def test_any_model_under_rl_on_policy_target_runs_an_operator_a_kernel(
+    norm, forward, first, later
+):
+    tree = _qwen3_8b()
+    tree.model.norm = _with(norm, HIDDEN)
+    tree.model.layers = nn.ModuleList(_around("llama.LlamaAttention") for _ in "ab")
+    for layer in tree.model.layers:
+        layer.self_attn.rotary_emb._force_native = True
+        layer.input_layernorm = _with(norm, HIDDEN)
+        layer.post_attention_layernorm = _with(norm, HIDDEN)
+        if forward:
+            layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    walked = walk.walk(tree, torch.bfloat16)
+    assert _kernels(walked, "norm") == [8, 8, first, later, 8, 8, later, later, later]
+    assert _kernels(walked, "rotary") == [5, 5]
+    assert _kernels(walked, "act") == [2, 2]
+    compiled = walk.compiled(walked, 8)
+    assert _kernels(compiled, "norm") == [1] * 9
+    assert _kernels(compiled, "rotary") == [2, 2]
+    tree.model.layers[0].self_attn.attn.tp_k_head_num = HEADS  # Q and K as one kernel
+    compiled = walk.compiled(walk.walk(tree, torch.bfloat16), 8)
+    assert _kernels(compiled, "rotary") == [1, 2]
 
 
 @pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])
@@ -1332,6 +1401,37 @@ def test_an_fp8_linear_multiplies_in_fp8_and_quantizes_its_input_once(gfx95, col
                     # Its own launch reads the input in bf16, a byte a value more.
                     bare = _work(dataclasses.replace(m, quantized=()), view, 8, 0)
                     assert work.bytes - bare.bytes == m.dims[1] * 8 * launched
+
+
+@pytest.mark.parametrize("scale", ["weight_scale_inv", "weight_scale"])
+def test_under_rl_on_policy_target_a_deepseek_quantizes_what_no_aiter_norm_does(scale):
+    # aiter's kernel norms and quantizes for a scale in blocks named `weight_scale`, and
+    # norms the two latents, whatever the option.
+    layer = _layer()
+    layer.self_attn = attn = _up_projected(12, 128, "fp8_e4m3")
+    attn.rotary_emb = _with(Rotary, rotary_dim=64)
+    attn.q_a_layernorm, attn.kv_a_layernorm = _with(RMSNorm, 1536), _with(RMSNorm, 512)
+    names = "fused_qkv_a_proj_with_mqa", "q_b_proj", "o_proj"
+    for name in names:
+        setattr(attn, name, _with(LinearBase, 512, 512).to(torch.float8_e4m3fn))
+        setattr(getattr(attn, name), scale, torch.empty(4, 4))
+        getattr(attn, name).quant_method = _method([128, 128])
+    tree = nn.Module()
+    tree.layers = nn.ModuleList([layer])
+    for native in False, True:
+        attn.rotary_emb._force_native = native
+        flags = torch.float8_e4m3fn, True, ("unified", "triton"), True
+        found = {
+            m.name.rpartition(".")[2]: m for m in walk.walk(tree, *flags) if m.kernels
+        }
+        own = native and scale == "weight_scale_inv"
+        view = project.batch_view(_decode(512))
+        launches = [_work(found[n], view, 1, 0).launches for n in names]
+        assert launches == [own, own, 1]
+        norms = "input_layernorm", "post_attention_layernorm"
+        latents = "q_a_layernorm", "kv_a_layernorm"
+        want = [8 if own else 1, 11 if native else 1, 1, 1]
+        assert [found[n].kernels for n in (*norms, *latents)] == want
 
 
 @pytest.mark.parametrize(
