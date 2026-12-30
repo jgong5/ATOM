@@ -661,7 +661,7 @@ def m3_kernels(tree, found: list) -> list:
             own = (*m.dims[:7], heads.count, *kept)
         elif name == "input_layernorm" and m.layer == first and not split:
             # `MonoDecodeRunner.run_dense` sums the last dense output, then copies it.
-            summed = replace(m, dims=m.dims[:1])
+            summed = replace(m, dims=m.dims[:1], residual=0)
             apart = summed, replace(summed, ranks=1, fused=False)
             m = replace(m, again=m.dims, apart=apart)
         own = () if own == m.dims else own
@@ -739,9 +739,12 @@ def mono_layers(tree, drafted, found: list) -> list:
         mark = next((mark for at, mark in marks.items() if name.startswith(at)), {})
         if name == "input_layernorm" and summed:
             # Only the first layer's input is still to sum, in a launch of its own.
-            alone = (replace(m, dims=m.dims[:1]),) if m.layer == first[0] else ()
-            alone += (replace(m, ranks=1, fused=False),) if mark else ()
+            both = replace(m, dims=m.dims[:1], residual=min(m.residual, 1))
+            alone = (both,) if m.layer == first[0] else ()
+            alone += (replace(m, ranks=1, fused=False, residual=0),) if mark else ()
             mark = {"again": m.dims[:1], "apart": alone} if alone else mark
+        elif final:
+            mark = {"apart": (replace(m, ranks=1, fused=False, residual=0),)}
         mono = ((most, m.kind if final else f"mono_layer.{m.layer}"),)
         return replace(m, mono=mono, steps=steps, **mark)
 

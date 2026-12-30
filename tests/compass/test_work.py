@@ -270,3 +270,17 @@ def test_one_tp2_decode_layer_priced_by_hand():
     by_price = {name: price(work, SPEC) for name, work in units.items()}
     assert by_price == pytest.approx(by_hand, rel=1e-12)
     assert sum(by_price.values()) == pytest.approx(sum(by_hand.values()), rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "residual, dims, bytes_a_value",
+    # A bf16 value read and one written; then the residual read and the sum written too;
+    # then an fp8 output in place of the bf16 one.
+    [(0, (16,), 4), (2, (16,), 8), (2, (16, 16), 7)],
+)
+def test_a_norm_that_adds_its_residual_reads_and_writes_it_beside_its_own(
+    residual, dims, bytes_a_value
+):
+    m = Module("x", "norm", dims, residual=residual)
+    step = BatchView((RequestShape(8, 8, False),))
+    assert _work(m, step, 8, 8).bytes == 8 * 16 * bytes_a_value

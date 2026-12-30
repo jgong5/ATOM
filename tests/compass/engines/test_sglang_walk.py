@@ -660,7 +660,35 @@ def test_a_layers_own_sums_and_scalings_are_launches_over_the_whole_hidden_size(
             Work({}, 512 * HIDDEN * n) for n in each
         ]
         assert {m.layer for m in own} <= {1}
-    assert [m for m in walked if m.kind != "launch"] == bare
+    walked = [dataclasses.replace(m, residual=0) for m in walked if m.kind != "launch"]
+    assert walked == bare
+
+
+def _ends(self, h, residual):
+    h, _ = self.norm(h, residual)
+    return h
+
+
+@pytest.mark.parametrize("model", ["qwen3.Qwen3Model", "exaone4.Exaone4Model"])
+def test_a_norm_handed_the_residual_reads_it_and_writes_the_sum(model):
+    tree = _qwen3_8b(layers=2)
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": _multiplied})
+        # A stage of the layer hands this one its residual.
+        layer.stage = _stage(read=NS(is_plain_norm=True))
+        layer.stage.norm = layer.post_attention_layernorm
+    tree.model.__class__ = _cls(f"sglang.srt.models.{model}")
+    tree.model.__class__.forward = _ends
+    want = {
+        "model.layers.0.post_attention_layernorm": 2,
+        "model.layers.1.input_layernorm": 2,
+        "model.layers.1.post_attention_layernorm": 2,
+        "model.norm": 2,
+    }
+    if "exaone4" in model:  # its last layer adds ahead of the norm
+        del want["model.norm"]
+    walked = walk.walk(tree, torch.bfloat16)
+    assert {m.name: m.residual for m in walked if m.residual} == want
 
 
 @pytest.mark.parametrize("layer", ["VocabParallelEmbedding", "ParallelLMHead"])

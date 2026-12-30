@@ -353,3 +353,66 @@ def test_a_shared_expert_run_apart_is_summed_in_one_launch_where_no_kernel_takes
     ran = [x for x in _ran([SHARED, str(tmp_path), *args], {}) if x[:2] in ("@ ", "ta")]
     one = f"0 {8 * hidden * 3 * 2} experts gate shared_experts"
     assert ran == [f"@ {one}"] * sums + [f"taken {one}"] * taken
+
+
+#: Every norm that moves a residual, and how many bf16 values of it.
+RESIDUALS = """
+import sys
+from compass.engines.atom.run.modules import _build, drafter, walk
+root, *args = sys.argv[1:]
+config, tree = _build(root + "/model", 1, args, "gfx950", root)
+for layer in tree.model.layers[:-1]:
+    if getattr(layer, "is_moe_layer", False) and hasattr(layer, "tp1_defer"):
+        layer.tp1_defer = True
+for m in walk(tree, drafter(config)):
+    if m.residual:
+        assert m.kind == "norm", m
+        print("@", m.name, m.residual)
+"""
+
+
+@pytest.mark.parametrize(
+    "config, args, adds",
+    [
+        # Neither layer 0's input norm, nor the drafter's block's, nor Q's and K's.
+        (
+            V3,
+            ["--method", "mtp", "--num-speculative-tokens", "1"],
+            {
+                "model.layers.0.post_attention_layernorm": 2,
+                "model.layers.1.input_layernorm": 2,
+                "model.layers.1.post_attention_layernorm": 2,
+                "model.norm": 2,
+                "mtp_block.post_attention_layernorm": 2,
+                "shared_head.norm": 2,
+            },
+        ),
+        # A norm behind an MoE layer that hands its two experts' outputs on adds both.
+        (
+            M3_MOE,
+            [],
+            {
+                "model.layers.0.post_attention_layernorm": 2,
+                "model.layers.1.input_layernorm": 2,
+                "model.layers.1.post_attention_layernorm": 2,
+                "model.layers.2.input_layernorm": 3,
+                "model.layers.2.post_attention_layernorm": 2,
+                "model.norm": 2,
+            },
+        ),
+        ({**V4, "num_hidden_layers": 2}, [], {}),
+    ],
+    ids=["v3-mtp", "m3", "v4"],
+)
+def test_a_norm_is_charged_a_residual_where_its_kernel_adds_one(
+    config, args, adds, tmp_path
+):
+    (tmp_path / "model").mkdir()
+    (tmp_path / "model" / "config.json").write_text(json.dumps(config))
+    ran = _ran([RESIDUALS, str(tmp_path), *args], {})
+    found = [line.split()[1:] for line in ran if line.startswith("@ ")]
+    drafted = ("mtp_block.", "shared_head.")
+    named = {
+        next((n[n.index(d) :] for d in drafted if d in n), n): int(v) for n, v in found
+    }
+    assert named == adds

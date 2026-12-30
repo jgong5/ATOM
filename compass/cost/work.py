@@ -411,6 +411,8 @@ class Module:
     `live` whether it runs a decode's own rows alone, not its graph's pad rows, `steps`
     counting requests so, and no decode that samples (`BatchView.samples`).
     `eager` is one a compiled step fuses into another module's kernel.
+    `residual` is the bf16 values an element a `norm` moves beside its input and output:
+    the residual and the shared expert's output it reads and adds, and the sum it writes.
     `launches` adds V4.1's rotation of its replayed last layer's query, and
     an SGLang latent attention's, `kv_b_proj`'s or write's past the first: on a
     decode, on a prefill with nothing cached and on one of a cached prefix. `latent_act`
@@ -474,6 +476,7 @@ class Module:
     quantized: tuple[float, ...] = ()
     saves: float = 0
     eager: bool = False
+    residual: int = 0
 
 
 #: The fields that place a module in a Mono kernel, as one ATOM launches holds them.
@@ -657,7 +660,7 @@ def _work(m: Module, view: BatchView, tokens: int, sampled: int) -> Work | None:
         moved = elementwise(width, fmt=m.fmt).bytes
         if len(d) > 1:  # the part it writes in fp8, for the product it feeds
             moved -= tokens * d[1] * (ELEMENT_BYTES[m.fmt] - ELEMENT_BYTES["fp8"])
-        moved += fused * sum_tokens(view.requests)
+        moved += width * m.residual * act + fused * sum_tokens(view.requests)
         join = allgather if m.gathers else allreduce
         apart = 2 * (0 != m.chunk < tokens)
         return Work({}, moved, launches=apart) + join(m.ranks, width * act)

@@ -258,6 +258,28 @@ def _arithmetic(layer, name, types: LayerTypes) -> list[Module]:
     return [scale] * scales + [add] * adds
 
 
+def with_add(parent, name) -> bool:
+    """Whether `parent` hands its norm at `name` the residual too, which the norm's kernel
+    then adds: by a call in its `forward` that holds the norm and two values or more, or
+    a stage of SGLang's. A stack's first input norm is handed none, nor an MTP block's."""
+    last = name.rpartition(".")[2]
+    first = "layers.0." in name or "mtp_block." in name
+    if first and last.startswith(("input", "att")):
+        return False
+    if _is(parent, "sglang.srt.models.exaone4.Exaone4Model"):  # added ahead of it
+        return False
+    for stage in vars(parent).values():
+        read = getattr(getattr(stage, "declaration", None), "read", None)
+        plain = getattr(read, "is_plain_norm", False)
+        if plain and stage.norm is getattr(parent, last):
+            return True
+    norm = f"self.{last}"
+    source = textwrap.dedent(inspect.getsource(type(parent).forward))
+    calls = [c for c in ast.walk(ast.parse(source)) if isinstance(c, ast.Call)]
+    held = [[ast.unparse(e) for e in (c.func, *c.args)] for c in calls]
+    return any(norm in h and len(h) - (h[0] != norm) > 2 for h in held)
+
+
 def _is(module, *names: str) -> bool:
     """Whether `module`'s class is, or derives from, a class of `names`."""
     return any(
@@ -306,7 +328,7 @@ def _classify(module, name, parent, types: LayerTypes, attention: Callable):
             widths = {1: (q + k,), 2: (q, k)}.get(launches, ())
             return [Module(name, "norm", (w,)) for w in widths if q and k] or None
         else:
-            return Module(name, "norm", (width,))
+            return Module(name, "norm", (width,), residual=2 * with_add(parent, name))
         heads = next((getattr(parent, c) for c in counts if hasattr(parent, c)), None)
         # It runs over the rank's projection, one head or all of it at a time.
         head = getattr(parent, "head_dim", width)

@@ -137,7 +137,8 @@ def next_pass(rows, sampled: int, tokens: int = 0) -> float:
     moved = groups * held + t * (h * 4 + 2 * (k + 1) * 4)
     works = [
         elementwise(t * h) + allreduce(TP, t * h * 2),  # embed_tokens
-        *[elementwise(t * h)] * 5,  # the two pre-fc norms, the layer's two, the last
+        *[elementwise(t * h)] * 3,  # the two pre-fc norms, the layer's input norm
+        *[elementwise(2 * t * h)] * 2,  # its other and the last, which add the residual
         gemm(t, h // TP, 2 * h) + allgather(TP, t * h * 2),  # fc, gathered
         gemm(t, 2 * q * d + 2 * kv * d, h),  # qkv_proj, its query gated
         elementwise(t * q * d, reads=2),  # the sigmoid gate on the attention's output
@@ -195,7 +196,8 @@ def mimo_pass(rows, sampled: int) -> float:
 
     works = [
         elementwise(t * h) + allreduce(TP, t * h * 2),  # embed_tokens
-        *[elementwise(t * h)] * 5,  # enorm, hnorm, the block's two, final
+        *[elementwise(t * h)] * 4,  # enorm, hnorm, the block's input norm, final
+        elementwise(2 * t * h),  # the block's other, which adds the residual
         gemm(t, h, 2 * h),  # eh_proj over the embedding and the hidden state
         fp8((q + kv) * d + kv * v, h),  # qkv_proj
         elementwise(t * rotary),  # rotary_emb, a third of the head
