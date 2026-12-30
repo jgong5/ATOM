@@ -44,17 +44,6 @@ MINICPM3 = "vllm.model_executor.models.minicpm3.MiniCPM3Attention"
 INTERNLM2 = "vllm.model_executor.models.internlm2.InternLM2Attention"
 MISTRAL = "vllm.model_executor.models.mistral.MistralAttention"
 GLIMMER = "vllm.model_executor.models.muse_glimmer.MuseGlimmerAttention"
-MINICPM = "vllm.model_executor.models.minicpm.MiniCPMForCausalLM"
-# Each scales its embedding in its own `forward`, which no module of it states.
-SCALE_EMBEDDING = (
-    "vllm.model_executor.models.gemma2.Gemma2Model",
-    "vllm.model_executor.models.gemma3.Gemma3Model",
-    "vllm.model_executor.models.granite.GraniteModel",
-    "vllm.model_executor.models.granitemoehybrid.GraniteMoeHybridModel",
-    "vllm.model_executor.models.hyperclovax.HyperCLOVAXModel",
-    "vllm.model_executor.models.minicpm.MiniCPMModel",
-    "vllm.model_executor.models.rnj1.Rnj1Model",
-)
 
 
 def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
@@ -80,15 +69,15 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
             found += _beside(tree, m, whole, calls, once)
         if m.kind == "norm":
             found += _in_norm(tree.get_submodule(m.name), m, not calls, once)
-        if m.kind == "embedding" and engines._is(
-            tree.get_submodule(m.name.rpartition(".")[0]), *SCALE_EMBEDDING
+        if m.kind == "embedding" and _scales(
+            tree.get_submodule(m.name.rpartition(".")[0])
         ):
             # Inductor fuses it into the embedding's kernel, or after the all-reduce of
             # several TP ranks into the first norm's, unless it calls that norm.
             fused = not (calls and m.ranks > 1)
             found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=fused))
-        if m.name == "model.norm" and engines._is(tree, MINICPM):
-            # Its `forward` divides the norm's output, outside what vLLM compiles.
+        if m.name == "model.norm" and hasattr(tree, "scale_width"):
+            # Its `forward` divides the norm's output, one launch in every mode.
             found.append(Module("divide", "launch", m.dims * 2))
     return found
 
@@ -102,6 +91,15 @@ def _fp8_products(tree, m) -> tuple[str, str]:
         return "fp8", "fp8"
     paged = name == "FLASH_ATTN" and not layer.has_sink and layer.head_size >= 64
     return "bf16", "fp8" if paged else "bf16"
+
+
+def _scales(model):
+    # Gemma holds the factor its `forward` scales the embedding by. Granite's,
+    # HyperCLOVAX's and MiniCPM's configs do.
+    config = getattr(model, "config", None)
+    return hasattr(model, "normalizer") or any(
+        hasattr(config, n) for n in ("embedding_multiplier", "scale_emb")
+    )
 
 
 def _in_norm(norm, m, fused, once):

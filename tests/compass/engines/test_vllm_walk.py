@@ -497,18 +497,22 @@ def test_a_gemma_norms_weight_is_a_launch_floor_unless_fused_and_two_eagerly(
 @pytest.mark.parametrize("ranks", [1, 2])
 @pytest.mark.parametrize("graph", GRAPHS)
 @pytest.mark.parametrize(
-    "model, divides",
-    [("minicpm.MiniCPM", 1), ("granite.Granite", 0), ("hyperclovax.HyperCLOVAX", 0)],
+    "factor, divides",
+    [("normalizer", 0), ("embedding_multiplier", 0), ("scale_emb", 1)],
 )
 def test_a_model_that_scales_outside_its_layers_launches_it(
-    model, divides, graph, ranks, rows
+    factor, divides, graph, ranks, rows
 ):
     tree = _qwen3_8b()
     tree.model.embed_tokens.tp_size = ranks
 
     def swap(tree):
-        tree.model.__class__ = _cls(f"vllm.model_executor.models.{model}Model")
-        tree.__class__ = _cls(f"vllm.model_executor.models.{model}ForCausalLM")
+        # Gemma's model holds the factor itself, the others' configs do.
+        tree.model.config = NS()
+        holder = tree.model if factor == "normalizer" else tree.model.config
+        setattr(holder, factor, 12.0)
+        if divides:
+            tree.scale_width = 9.0
 
     # The embedding's kernel or the first norm's fuses it, unless an all-reduce is ahead of
     # it and the norm is called.

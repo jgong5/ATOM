@@ -107,7 +107,7 @@ into them. There and where eager these cost at least a launch floor each:
   eager.
 - A Gemma norm's cast of its weight and the addition of 1, which are 2 floors where eager.
 - The scaling of K2 Horizon's Q and K after their norms, where a norm takes several groups.
-- Gemma's, Granite's or MiniCPM's scaling of its embedding, unless compiled for one TP rank.
+- A model's scaling of its embedding, unless compiled for one TP rank.
 - The additions a decoder layer runs over its hidden states outside its modules, as Muse
   Glimmer's two and Granite's two. Where eager Granite's two scalings are launches too.
 
@@ -120,7 +120,10 @@ scaling. In the default mode Inductor writes that sum twice, which is waste and 
 Each norm of Q and K its `query_key_norm` turns on costs the fill, that scaling and a copy
 into heads. A step of one row makes no copy in `mode` 1 or where eager.
 MiniCPM costs the division of its last norm's output in every mode.
-Any other launch a model's own `forward` adds is not priced unless `walk.py` lists its class.
+A model scales its embedding, by a factor of 1 too, if it holds a `normalizer` (Gemma) or its
+config an `embedding_multiplier` (Granite, HyperCLOVAX) or a `scale_emb` (MiniCPM). AFMoE,
+Gemma 3n, Ricursive and HRM-Text scale it under other names, which is not priced. Nor is any
+other launch a model's own `forward` adds outside its layers.
 
 The step roofline charges a kernel its launch and its bytes once, not the loads and
 stores it splits the bytes into. These kernels take longer than their charge:
