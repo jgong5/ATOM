@@ -107,7 +107,7 @@ Take each field from what the user asks for:
 | `store` | the shared store, an absolute path |
 | `commit` | only when the user freezes the search at one commit |
 | `backend` | left out, for step linear laws; `step_roofline` when the user asks for a search on memory readings alone ([below](#a-search-on-the-step-roofline-alone)), and for the pass before a budget search's step linear one ([A budget search](#a-budget-search-budget), Bounded calibration) |
-| `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at; `duration_s` only when the user names one |
+| `workload` | the traces file's absolute path; `select`, the traces (`0-255`) or `agentx`; each concurrency the user asks for, whatever band a recipe runs its variant at, the whole deployment's clients at every shape and never times its instances; `duration_s` only when the user names one |
 | `slo` | the user's bounds; a bound they do not state is left out, and bounds nothing; a space holding a `pd` candidate or a `budget` may leave `slo` out, which then reads TTFT p90 at most 5 s ([A sized search](#a-sized-search-pd)); `{}` bounds nothing |
 | `seeds` | left out, unless the user compares send orders, as a routing what-if's paired seeds: a list of send-order seeds, such as `[0, 1, 2, 3]`. Each point then runs once per seed, its client under `COMPASS_HARNESS_SEND_ORDER_SEED` and a P/D deployment's router LP seeded from it; a space with a point offloading to an lmcache server takes none |
 
@@ -339,7 +339,10 @@ A refusal is a result, not a step to work around:
   calibration of the same configuration fixes it. Tell the user; the candidate
   stays out.
 - **A configuration Compass refuses**, such as `--disagg-constrained` under
-  `--enable-rapidserve`: it stays out.
+  `--enable-rapidserve`: it stays out. Where the user's own deployment runs it,
+  Compass supports it before the search goes on, as the
+  [compass skill](../../.claude/skills/compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet)
+  says; no departure takes its place.
 
 ## 3. Calibrate what is missing
 
@@ -495,7 +498,9 @@ refusal. The mark reads `met`, or each bound the point misses with its value
 against the bound, such as `p90 TTFT 7.200 s over 5 s`; a bound whose metric
 has no value is missed, and a point with no metrics has no mark. A coverage
 report keeps its mark beside its refusal. Compass recommends none: choose among
-the rows. The metrics, the mark and the frontier are
+the rows. For the best shape at a concurrency, compare that concurrency's rows
+alone: the frontier spans every concurrency of the space. The metrics, the mark
+and the frontier are
 [19_adoption.md, D111](../../atom/compass/design/19_adoption.md#d111-results-the-frontier-the-recommendation-the-runner-up).
 No search point is graded, so every point reads `ungraded` or `coverage report`.
 A P/D row also names its shape, its router's arguments and each side's share
@@ -851,7 +856,11 @@ MiniMax-M3.1-Flash's; another budget is the same file with `budget` changed.
 
 An agent loads the [compass skill](../../.claude/skills/compass/SKILL.md), which sends a
 search to the [compass-advice skill](../../.claude/skills/compass-advice/SKILL.md). That one
-takes it through these steps in order, and keeps these rules:
+takes it through these steps in order, and keeps these rules. Before the first,
+it aligns the code and the recipe with the user's and checks the base against its
+real run, as the compass skill's
+[Step 1](../../.claude/skills/compass/SKILL.md#step-1-align-with-what-the-user-runs)
+says; no step after that runs a candidate on GPUs.
 
 1. Ask which search the user wants, unless their words settle it: listed
    configurations (`dimensions`), the best within a GPU count, or the best with

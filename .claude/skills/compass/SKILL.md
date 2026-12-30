@@ -6,7 +6,8 @@ description: "The one entry to ATOM Compass on jgong5/ATOM's feature/atomcompass
 # compass
 
 This skill is where every simulation task enters Compass, and where it ends. It reads what past
-tasks taught, takes the user's ask to one route, asks which backend prices the steps (a search
+tasks taught, holds the simulation to the code and the recipe the user runs, takes the user's ask to
+one route, asks which backend prices the steps (a search
 aside), and hands over to the route's guide or skill, which owns every command. When the route is
 done, it writes down what this task taught. Where this skill and a guide or the code disagree, the
 guide and the code win: say so to the user.
@@ -48,23 +49,78 @@ that.
    user's scenario leaves to the search is not asked. A value the user has not given stays a
    question, even where a template or a guide's case holds one; offer that value as the case's,
    never as the answer.
-2. **No GPU work without the user's yes.** Show each GPU command with the cards it takes
-   and its time: as printed, `unknown` where it prints so, or a guide's case's, said to
-   be that case's. On a yes, start it in the background and do not wait; on pit2 it
-   holds a gpool lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it
-   ends.
+2. **GPUs serve three uses, each on the user's yes.** A calibration (a law's records, memory and
+   platform readings); a real run that checks a simulation, of the user's own configuration
+   ([The base](#the-base-checked-first)) or of one they ask to check (route 4); and, once a search
+   has reported, a real run of its pick, to verify it. While a search or a what-if goes on, no real
+   run compares candidates or tries a setting: simulation alone does. Show each GPU command with the
+   cards it takes and its time: as printed, `unknown` where it prints so, or a guide's case's, said
+   to be that case's. On a yes, start it in the background and do not wait; on pit2 it holds a gpool
+   lease (`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`), released when it ends.
 3. **Say how long a simulation takes before starting one.** A guide's case gives its
    wall time; a searched point can take hours on CPU.
-4. **A refusal is a result.** Report it verbatim. Never edit a key, a law, a space file or
-   the tree to get past one without the user.
+4. **A refusal is a result.** Report it verbatim, then act by its kind
+   ([below](#a-refusal-and-what-compass-does-not-support-yet)). Never edit a key, a law, a space
+   file or the tree to get past one without the user, and never drop the setting it names.
 5. **Report as printed**, with no judgement of your own, each number beside its backend
    and what that backend's result may claim (the table above).
+6. **A concurrency is the whole deployment's**: the clients `client.sh --concurrency` holds open,
+   whatever x and y are. Asked for 128, simulate 1P1D and every xPyD at 128. Never multiply it by
+   the number of prefill or decode instances, and never rank a shape at one concurrency against a
+   shape at another. A result table's frontier spans all its concurrencies: for the best at one,
+   compare that concurrency's rows alone.
 
 ## Step 0. Read
 
 On the head of `origin/feature/atomcompass_new`, before showing the user anything, read
 whole the lessons ([below](#lessons-read-before-the-route-written-after-it)) and the documents the
 route's row names under **Reads first**, then follow its guide or skill.
+
+## Step 1. Align with what the user runs
+
+On every route but 7, which reads a run already made, and before anything is calibrated or
+simulated. A simulation answers for the code and the recipe it ran, so both must be the user's.
+Ask for every missing item at once, beside the backend's question, and wait for the answer:
+
+| Item | Ask the user for | Aligned when |
+|---|---|---|
+| ATOM | the repository and commit they serve, or the image that holds it; its uncommitted patches; each out-of-tree package it loads (`ATOM_EXTENSIONS`), with its commit | its digest is the head's, as `scripts/compass/pair/digest.py` computes it, else route 5. The digest covers no out-of-tree package: the simulation loads the same one |
+| router, KV tier | the router's commit and command; the LMCache or Mooncake Store version, start command and settings | the simulated router is built from that source; the settings are in the run command, the space file or the Store entry |
+| platform | the GPU, and the image or its aiter, ROCm and torch | the laws and the readings are at that stack |
+| recipe | each side's whole command and variables, as its launcher passes them, and the instance counts | each value is in the run command or the space file, or is a departure the user made |
+| values in force | the server log of one real run, where they have one | the simulated start logs the same KV blocks, batched tokens and layer split |
+| client | the benchmark and its version, the traces, the concurrency, the duration and the warmup | `client.sh` runs the same; a version it does not run is named |
+
+Then show the user this table filled: each item aligned, not aligned and why, or missing and who
+can give it.
+
+- **Nothing is calibrated or simulated while an item is missing or not aligned.** Ask the user for
+  the code or the setting. Never fill it from the head, a template, or a rule rebuilt from a
+  recipe's prose. Only the user waives an item, in their own words; the report then names it beside
+  every result.
+- A user with no deployment of their own names a recipe, or takes one of the repository's at its
+  commit: that is what the table is held to.
+- Look each setting of the recipe up in `compass-whatif`'s
+  [tier table](../compass-whatif/reference/coverage.md#3-tier-table), so that what Compass refuses,
+  or takes without pricing, shows
+  [before the first simulation](#a-refusal-and-what-compass-does-not-support-yet), not after it.
+- A recipe changes: read it again before each new round of runs.
+
+### The base, checked first
+
+The base is the user's configuration, aligned. Under step linear laws, before a search, a what-if or
+a comparison of shapes:
+
+1. Simulate the base at the workload and the concurrency of a real run of it. Without one, offer
+   that run, with its cards and time (Rule 2).
+2. Compare the two over the same window (route 4), against the error bounds the user gives. Ask for
+   them, offering 5% on throughput per GPU and on interactivity and 10% on TTFT p90.
+3. Within the bounds, go on. Outside them, stop, find the cause, fix it and compare again: no
+   candidate is simulated meanwhile.
+
+A user may go on without a real run, or past a miss, in their own words; every result then says that
+its base is unchecked, or by how much it misses. The step roofline is an ideal case no real run
+matches, so its own numbers take no such check.
 
 ## Routes
 
@@ -92,7 +148,8 @@ turn; ask which comes first.
 
 ### 2. A search
 
-`compass-advice` takes it from the user's scenario to the report. The space file's `backend`
+`compass-advice` takes it from the user's scenario to the report, once
+[the base](#the-base-checked-first) holds. The space file's `backend`
 field says which pass it is, the step roofline's or the step linear one
 ([ADVICE.md, step 1](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)).
 Under laws, each side configuration a search names is a calibration the store lacks; under
@@ -151,6 +208,39 @@ which shows in which part of a turn the two differ.
   before any real run. Of two candidates, take first the one the run's own calibration serves: one
   instance more or fewer. Another number of stages may need GPUs for its own.
 
+## A refusal, and what Compass does not support yet
+
+Report the words, then act by the kind:
+
+| Kind | How it shows | What to do |
+|---|---|---|
+| an input is missing | a law or readings `missing` or `stale` | route 3, or the readings command it prints |
+| another tree | `only the head is supported` | route 5 |
+| a setting no key tells apart | [coverage.md, section 4](../compass-whatif/reference/coverage.md#4-accepted-but-not-priced-say-these-out-loud), its first kind | records under the user's own value price it: calibrate under that value, in a store of its own |
+| the deployment cannot run | ATOM's own refusal, and the user's ATOM refuses it too | a result: it stays out. Where the user's ATOM runs it, the two trees differ: [Step 1](#step-1-align-with-what-the-user-runs) |
+| **Compass lacks a feature** | the user's deployment runs it, and Compass refuses it, fails or hangs on it, or takes it without effect, as it does `--api-server-count` above 1 | support it first, as below |
+
+A mechanism no setting names (the same section's second kind, such as Store read failures) is judged
+by [the base](#the-base-checked-first): within the bounds, a limit to report; where it explains a
+miss, a feature Compass lacks.
+
+**Support it first**, then go on:
+
+1. **Stop every simulation that holds the feature.** Do not drop the setting, put a near one in its
+   place, leave the configuration out, or report a number taken without it.
+2. **Tell the user** which feature it is, how it showed, and which results wait for it.
+3. **Build the support by the agent-team flow** ([agent-team.md](../../agent-team.md)). Search the
+   open issues and PRs first, and join one that covers it. Else write the brief, which the user sees
+   before it is published; then the PR, its review, its gates and its landing. Its named result is
+   the simulation that failed, now running with the feature on, and, where the feature costs time,
+   its price against a real record that holds it. Publish nothing private.
+4. **Go on once it has landed**: update the clone, take Step 1 again, since the change may have moved
+   ATOM's digest, and rerun what stopped. On the user's own tree, merge the change into it (route 5).
+
+Configurations without the feature may be simulated meanwhile, but none is named the best while one
+that has it waits. Only the user leaves a feature out, in their own words, never at your suggestion;
+the report then names it beside every result.
+
 ## Lessons: read before the route, written after it
 
 Two files hold what past tasks taught that no guide says. [LESSONS.md](LESSONS.md) is this
@@ -187,7 +277,7 @@ backend and the step grid. Tell the user no route here covers them.
 | 1, 2, roofline | `the step roofline refuses each step it is asked for, leaving these modules unclassified: ...` | the roofline has no form for a module of the model | ROOFLINE.md's [FAQ](../../../scripts/compass/ROOFLINE.md#faq) |
 | 1, laws | `lacking step linear law <token>: missing` or `stale (<what moved>)` | no law at this configuration's key | route 3, shown run by run |
 | 2 | every candidate `refused`, `... only the head is supported` | the clone is off the head | ADVICE.md's [Traps](../../../scripts/compass/ADVICE.md#traps), or route 5 for the user's own tree |
-| 3 | `--api-server-count <n> is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server |
+| 3 | `--api-server-count <n> is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/issues/4411)) | record with one API server; a recipe that serves with more runs [a feature Compass lacks](#a-refusal-and-what-compass-does-not-support-yet) |
 | 4 | `<cell> holds 1 of real*/; a cell holds two or more real runs` | one real run | `one_real.py` |
 
 Each guide's FAQ or Traps lists the refusals met after the first.

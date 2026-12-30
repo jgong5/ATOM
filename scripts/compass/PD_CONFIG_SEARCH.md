@@ -97,13 +97,16 @@ P/D ones. For a P/D recipe:
   a multi-node recipe also its addresses, ports, card selection and NIC and
   Mooncake transport variables, as the
   [template](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) lists them.
-- **What the user decides** is asked, never picked: a value no recipe gives;
-  each setting the head refuses, such as DeepSeek-V4.1's decode TBO
-  (`--enable-tbo all`, [FAQ](#faq-refusals-and-hangs)); and each it does not
-  model, which the check passes without a word, such as a decode side's
-  `--api-server-count` above 1
-  ([Limits](#limits)). Ask whether to depart from it, each decode instance then
-  running one API server, or to keep it, which no part of the branch models.
+- **What the user decides** is asked, never picked: a value no recipe gives.
+- **What the head does not take** is no departure to offer: a setting it refuses,
+  such as DeepSeek-V4.1's decode TBO (`--enable-tbo all`,
+  [FAQ](#faq-refusals-and-hangs)), or one it does not model, which the check
+  passes without a word, such as a decode side's `--api-server-count` above 1
+  ([Limits](#limits)). Where the user's deployment runs it, align the tree or
+  support it first, as the compass skill's
+  [table](../../.claude/skills/compass/SKILL.md#a-refusal-and-what-compass-does-not-support-yet)
+  says for its kind. Only the user departs from it, in their own words, each
+  decode instance then running one API server.
 
 ## 2. Check
 
@@ -232,7 +235,8 @@ How many points run at once: **The ranks** in ADVICE.md's
   [xPyD section](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) says; a side
   whose laws no side pair entry names, as one calibrated by hand, reads
   `covered unknown` and `-`.
-- **The basis candidate against its real run.** The recipe's own shape at its
+- **The basis candidate against its real run**, before any other point is
+  simulated. The recipe's own shape at its
   concurrency has a real run. Against one that `deploy.sh record` made,
   `scripts/compass/one_real.py` prints the point's errors. One the recipe's own
   launcher made holds no engine records: compare its aiperf export with the
@@ -490,9 +494,9 @@ classification above; if the digest still moves, a new calibration.
 
 | Symptom | Cause | What to do |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | ask the user: depart from `--enable-tbo all`, or leave the candidate out |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | the model refuses the setting (`atom/models/deepseek_v41/config.py::validate_runtime_config`) | where the user's ATOM runs it, simulate that tree ([Simulating your own ATOM tree](#simulating-your-own-atom-tree)); where it refuses it too, the real deployment does not run it either: take what its server log states |
 | `refused: ... does not support pipeline parallel` or `context parallel` | the model refuses the shape | a result: the shape stays out |
-| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did |
+| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` refuses more than one API server ([#4411](https://github.com/jgong5/ATOM/pull/4411)) | record the decode side with one; the branch models no several API servers, which the complete case's tree did, so a deployment that runs several waits for that support ([step 1](#1-fill-the-space-file)) |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | a printed calibration records the pair on one node | [step 3](#3-calibrate-each-side-pair-by-irsw4), by hand on two nodes |
 | a simulated point at 768 clients or more makes no progress; aiperf ends its warmup on connection resets, and the router logs `router LP: released ... has not reached the router` | the router's HTTP listener takes std's backlog of 128 (`atom/mesh/src/server.rs`), which the first sends overrun | the branch has no fix; the complete case's tree asked for 65535 |
 | a run refuses `... state 2 stacks, and one run reads one platform` | the sides' laws ran two aiter builds and no `--stack` names the platform (`compass/engines/atom/drive/runfile.py::spec`) | name `--stack`: each side then reads its laws at its own build ([#4507](https://github.com/jgong5/ATOM/issues/4507)) |

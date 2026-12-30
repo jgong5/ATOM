@@ -2,7 +2,7 @@
 
 # compass：Compass 的入口
 
-所有仿真任务都从本 skill 进入 Compass，也在这里收尾。它先读以前的任务留下的经验，把用户的需求带到一条路线上，问清由
+所有仿真任务都从本 skill 进入 Compass，也在这里收尾。它先读以前的任务留下的经验，让仿真和用户实际运行的代码、recipe 对齐，把用户的需求带到一条路线上，问清由
 哪个后端给每一步计价（寻优除外），再交给这条路线的指南或 skill，命令都由它们给出；路线走完后，把这次学到的记下来。本 skill 和指南或代码不一致时，以指南和代码为准，并告诉用户。
 
 ## Compass 是什么
@@ -33,17 +33,57 @@
 1. **只问，不替用户选。** 后端（路线 2 除外）、模型和 recipe 或真跑参数、每一侧的并行方式、形状、并发、负载和时长、SLO，以及每一
    处偏离 recipe 的地方，都由用户定；寻优时，场景里交给搜索决定的不用问。用户没给的值就是要问的问题，模板或指南的
    案例里有值也一样；可以把那个值作为案例的值提出来，不能当作答案。
-2. **用户不点头，不动 GPU。** 每条 GPU 命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，
+2. **GPU 只有三种用途，每次都要用户同意。** 校准（law 的录制、显存和平台读数）；检查仿真的真跑，对象是用户自己的配置
+   （[基准](#先检查基准)），或者用户要求检查的配置（路线 4）；寻优报告之后，对选出的配置做一次真跑来核对。寻优或 what-if
+   进行中，不用真跑比较候选、试设置，只用仿真。每条 GPU 命令都要给出它占的卡和时间：按打印的写，打印 `unknown` 就写 `unknown`，
    或者写指南案例的时间并注明是那个案例的。用户同意后在后台启动，不等它；在 pit2 上要持有 gpool 租约
    （`/share_nfs/yajizhan/gpu-pool/skill/SKILL.md`），跑完就释放。
 3. **开始仿真之前先说要跑多久。** 指南的案例给出了它的墙钟时间；寻优的一个点在 CPU 上可能要几个小时。
-4. **拒绝也是结果。** 原样报告。没有用户同意，不改 key、law、空间文件或代码树去绕过拒绝。
+4. **拒绝也是结果。** 原样报告，再按它的类别处理（[见下](#拒绝以及-compass-还不支持的特性)）。没有用户同意，不改 key、law、空间文件或代码树去绕过拒绝，
+   也不去掉它点名的设置。
 5. **按打印的报告**，不加自己的判断；每个数字旁边都注明它的后端，以及这个后端的结果能说明什么（见上表）。
+6. **并发指整个部署的总并发**：`client.sh --concurrency` 同时保持的客户端数，和 x、y 是多少无关。用户问 128 并发，1P1D 和每种
+   xPyD 都在 128 下仿真。不乘 prefill 或 decode 的实例数，也不拿一个形状在某个并发下的结果去和另一个形状在别的并发下的结果排名。
+   结果表的 frontier 跨所有并发：要看某个并发下谁最好，只比较这个并发的行。
 
 ## 第 0 步：先读
 
 在 `origin/feature/atomcompass_new` 的 head 上，给用户看任何东西之前，先把经验（[见下](#经验走路线之前读走完之后写)）和路线那一行 **先读** 列出的文档读完，
 再按它的指南或 skill 走。
+
+## 第 1 步：和用户实际运行的对齐
+
+除路线 7（它读已经跑完的运行）外，每条路线都要做，而且在任何校准和仿真之前。仿真只能说明它所跑的代码和 recipe，所以两者都必须是用户的。
+缺的各项一次问完，和后端的问题放在一起，等到回答再继续：
+
+| 项目 | 向用户要什么 | 怎样算对齐 |
+|---|---|---|
+| ATOM | 他们服务用的仓库和提交，或者装着它的镜像；没提交的补丁；它加载的每个树外包（`ATOM_EXTENSIONS`）和提交 | `scripts/compass/pair/digest.py` 算出的 digest 和 head 的相同，否则走路线 5。digest 不包含树外包：仿真要加载同一个包 |
+| 路由、KV 层 | 路由的提交和命令；LMCache 或 Mooncake Store 的版本、启动命令和设置 | 仿真的路由由同一份源码编译；这些设置都写进运行命令、空间文件或 Store 条目 |
+| 平台 | GPU，以及镜像，或其中的 aiter、ROCm 和 torch | law 和读数都在这个 stack 上 |
+| recipe | 每一侧完整的命令和环境变量，以启动脚本实际传入的为准；各有几个实例 | 每个值都在运行命令或空间文件里，或者是用户自己决定的偏离 |
+| 实际生效的值 | 有真跑时，要一次真跑的服务日志 | 仿真启动日志里的 KV block 数、每步 token 上限、层切分和它相同 |
+| 客户端 | 压测工具和版本、traces、并发、时长和热身 | `client.sh` 跑的相同；它跑不了的版本要写明 |
+
+然后把这张表填好给用户看：每一项是已对齐、没对齐（原因），还是缺失（谁能提供）。
+
+- **有一项缺失或没对齐，就不校准，也不仿真。** 向用户要对应的代码或配置。不拿 head、模板里的值来填，也不根据 recipe 的文字描述自己重写一条规则。
+  只有用户能免去某一项，而且要他们自己说出来；之后每个结果旁边都要写明这一项。
+- 用户没有自己的部署时，由他们指定一份 recipe，或者用仓库里某份 recipe 在某个提交上的版本：表就按它来对。
+- recipe 里的每个设置都到 `compass-whatif` 的[档位表](../compass-whatif/reference/coverage.md#3-tier-table)里查一遍，这样 Compass 拒绝的、或者接受了却不计价的，
+  在[第一次仿真之前](#拒绝以及-compass-还不支持的特性)就能看到，而不是之后。
+- recipe 会改：每开始新一轮运行之前，重新读一遍。
+
+### 先检查基准
+
+基准就是用户自己的配置，按上面对齐过。用 step linear law 时，在寻优、what-if 或比较形状之前：
+
+1. 在它的一次真跑的负载和并发下仿真基准。没有真跑时，提议做一次，给出卡和时间（规则 2）。
+2. 取相同的时间段比较两者（路线 4），用户给误差界。用户没给就问，可以提议每 GPU 吞吐和交互性 5%、TTFT p90 10%。
+3. 在界内就继续。超出就停下来，找到原因、修好、再比一次：这期间不仿真任何候选。
+
+用户可以在没有真跑、或误差超界时继续，但要他们自己说出来；之后每个结果都写明基准没检查过，或者差了多少。step roofline 是理想情况，
+没有真跑能和它对上，所以它自己的数字不做这项检查。
 
 ## 路线
 
@@ -69,7 +109,7 @@
 
 ### 2. 寻优
 
-`compass-advice` 从用户选的场景一直带到报告。空间文件的 `backend` 字段写这次跑的是 roofline 还是 step linear
+[基准](#先检查基准)达标后，`compass-advice` 从用户选的场景一直带到报告。空间文件的 `backend` 字段写这次跑的是 roofline 还是 step linear
 （[ADVICE.md 第 1 步](../../../scripts/compass/ADVICE.md#1-fill-the-space-file)）。用 law 时，寻优里每种一侧配置都是
 store 缺的一次校准；用 roofline 时，是一次读数。
 
@@ -113,6 +153,32 @@ store 缺的一次校准；用 roofline 时，是一次读数。
   [从瓶颈提出候选](../compass-advice/SKILL_zh.md#从瓶颈提出候选)安排仿真，再谈真跑。
   有两个候选时，先做这次运行的校准就能用的那个，也就是多一个或少一个实例；换 stage 数可能要用 GPU 重新校准。
 
+## 拒绝，以及 Compass 还不支持的特性
+
+原样报告它的话，再按类别处理：
+
+| 类别 | 表现 | 怎么做 |
+|---|---|---|
+| 缺输入 | law 或读数是 `missing` 或 `stale` | 走路线 3，或者跑它打印的读数命令 |
+| 另一棵树 | `only the head is supported` | 走路线 5 |
+| 没有 key 能区分的设置 | [coverage.md 第 4 节](../compass-whatif/reference/coverage.md#4-accepted-but-not-priced-say-these-out-loud)的第一类 | 在用户自己的值下录制就能计价：在这个值下校准，单独放一个 store |
+| 这个部署跑不了 | 是 ATOM 自己拒绝的，用户的 ATOM 也拒绝 | 是结果：它不参加。用户的 ATOM 能跑时，说明两棵树不同：回到[第 1 步](#第-1-步和用户实际运行的对齐) |
+| **Compass 缺一个特性** | 用户的部署在用它，而 Compass 拒绝它、在它上面失败或卡住，或者接受了却不起作用，比如大于 1 的 `--api-server-count` | 先支持它，见下 |
+
+没有对应设置的机制（同一节的第二类，比如 Store 读取失败）由[基准](#先检查基准)来判断：误差在界内，就作为限制报告；误差超界而且原因是它，就算 Compass 缺的特性。
+
+**先支持**，再继续：
+
+1. **停下每个用到这个特性的仿真。** 不去掉这个设置，不用相近的设置代替，不把这个配置排除在外，也不报告没有它时得到的数字。
+2. **告诉用户**是哪个特性、怎么发现的、哪些结果在等它。
+3. **按 agent-team 流程开发支持**（[agent-team.md](../../agent-team.md)）。先搜未关闭的 issue 和 PR，有人在做就加入。没有就写 brief，发布前先给用户看；
+   然后是 PR、评审、门禁和合入。它的指定结果（named result）是原来失败的那次仿真，在开着这个特性时跑通；特性本身要花时间的，还要拿含有它的真实录制核对计价。
+   不公开任何私有内容。
+4. **合入后再继续**：更新 clone，重做第 1 步，因为这个改动可能改变 ATOM 的 digest，再重跑停下的那些。用户用自己的树时，把改动合进那棵树（路线 5）。
+
+没用到这个特性的配置可以同时仿真，但用到它的配置还在等的时候，不说谁最好。只有用户能决定不要某个特性，而且要他们自己说出来，不能由你提议；
+之后每个结果旁边都要写明它。
+
 ## 经验：走路线之前读，走完之后写
 
 以前的任务学到、而指南里没有的东西，记在两个文件里。[LESSONS.md](LESSONS.md) 是本仓库的，公开（只有英文版）。**私有笔记**
@@ -142,7 +208,7 @@ store 缺的一次校准；用 roofline 时，是一次读数。
 | 1、2，roofline | `the step roofline refuses each step it is asked for, leaving these modules unclassified: ...` | roofline 对模型的某个模块没有计价公式 | ROOFLINE_zh.md 的 [FAQ](../../../scripts/compass/ROOFLINE_zh.md#faq) |
 | 1，law | `lacking step linear law <token>: missing` 或 `stale (<what moved>)` | 这个配置的 key 上没有 law | 走路线 3，逐次给出每次运行 |
 | 2 | 每个候选都 `refused`，`... only the head is supported` | clone 不在 head 上 | ADVICE.md 的 [Traps](../../../scripts/compass/ADVICE.md#traps)，用户自己的树走路线 5 |
-| 3 | `--api-server-count <n> is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制 |
+| 3 | `--api-server-count <n> is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/issues/4411)） | 用一个 API server 录制；recipe 用多个的，属于 [Compass 缺的特性](#拒绝以及-compass-还不支持的特性) |
 | 4 | `<cell> holds 1 of real*/; a cell holds two or more real runs` | 只有一次真跑 | `one_real.py` |
 
 第一个之后遇到的拒绝，见各指南的 FAQ 或 Traps。

@@ -36,7 +36,8 @@ ADVICE.md 的 [第 1 步](ADVICE.md#1-fill-the-space-file) 给出字段，以及
 - **每个并发一个候选**，当 recipe 在不同并发下设不同的值时：一个 space 里的每个候选都跑 `workload` 列出的每个并发，而一侧多于一个实例时 `per_concurrency` 系数不能表达它，所以每个并发写一个 space 文件。
 - **KV 链路和 Store。** `machine.network` 指定 KV 在节点间走的链路，`mooncake_store` 指定 Store 的计价条目，两者都拟合自这一对的 1P1D 录制（[第 3 步](#3-用-irsw4-校准每一对-pd-两侧)）。
 - **实例从所在节点拿的值**作为 departure 写出，附原因，按 ADVICE.md 的 [What a space file leaves out](ADVICE.md#what-a-space-file-leaves-out)；多节点 recipe 还包括地址、端口、选卡、网卡和 Mooncake 传输变量，[模板](spaces/deepseek-v4.1-flash-pd-latest-mi355x-pit2.json) 逐条列出。
-- **由用户决定的**要问，不能替用户选：recipe 没给的值；集成分支头部拒绝的设置，比如 DeepSeek-V4.1 的 decode TBO（`--enable-tbo all`，[FAQ](#faq拒绝和卡住)）；以及它不建模、检查却一声不吭放过的设置，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。问用户是作为 departure 去掉它，让每个 decode 实例只开一个 API server，还是保留它，而本分支没有任何部分建模它。
+- **由用户决定的**要问，不能替用户选：recipe 没给的值。
+- **集成分支头部不接受的设置**，不能提议作为 departure 去掉：它拒绝的，比如 DeepSeek-V4.1 的 decode TBO（`--enable-tbo all`，[FAQ](#faq拒绝和卡住)）；或者它不建模、检查却一声不吭放过的，比如 decode 侧大于 1 的 `--api-server-count`（[限制](#限制)）。用户的部署用到它时，按 compass skill 的[表](../../.claude/skills/compass/SKILL_zh.md#拒绝以及-compass-还不支持的特性)里对应的那一类处理：先对齐代码树，或者先让 Compass 支持它。只有用户自己明确说出来，才作为 departure 去掉，这时每个 decode 实例只开一个 API server。
 
 ## 2. 检查
 
@@ -99,7 +100,7 @@ law 的键包含录制所跑的 ATOM 源码，所以要在集成分支头部录�
 ## 5. 相信排序之前
 
 - **每一侧的外推占比。** 结果行的 `extrapolated share of steps` 统计所有 rank 上被 law 在支撑域之外定价的 step；`PYTHONPATH=$T python3 -m compass.tools.report.extrapolation OUT/runs/<point>` 按实例拆开，并给出每个组 step 的关键 rank。结果行的 `share per instance, beside its covered load` 和 `verdict on a side pair's laws, figures past 5%` 见 ADVICE.md [xPyD 一节](ADVICE.md#xpyd-x-prefill-and-y-decode-instances) 的 **The results** 一条；其 law 没有任何 side pair 条目指名的一侧（如手工校准的一侧）显示 `covered unknown` 和 `-`。
-- **基准候选对照它的真实运行。** recipe 自己的形状在它的并发下有真实运行。若真实运行由 `deploy.sh record` 产生，`scripts/compass/one_real.py` 打印该点的误差。若由 recipe 自己的启动脚本产生，没有引擎录制：按窗口比较它和该点的 aiperf 导出，做法同完整案例的 `bin/errtab.py`。真实运行遇到故障时，比如 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），只比较故障之前的窗口。
+- **基准候选对照它的真实运行**，在仿真其他任何点之前做。recipe 自己的形状在它的并发下有真实运行。若真实运行由 `deploy.sh record` 产生，`scripts/compass/one_real.py` 打印该点的误差。若由 recipe 自己的启动脚本产生，没有引擎录制：按窗口比较它和该点的 aiperf 导出，做法同完整案例的 `bin/errtab.py`。真实运行遇到故障时，比如 Store 读失败（[#4505](https://github.com/jgong5/ATOM/issues/4505)），只比较故障之前的窗口。
 
 ## 6. 汇报
 
@@ -216,9 +217,9 @@ git log --no-merges --format='%h %s' <commit>..origin/feature/atomcompass_new --
 
 | 现象 | 原因 | 怎么做 |
 |---|---|---|
-| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 问用户：把 `--enable-tbo all` 作为 departure 去掉，或不要这个候选 |
+| `refused: ATOM's config: ValueError: DeepSeek-V4.1 runtime does not support decode TBO` | 模型拒绝这个设置（`atom/models/deepseek_v41/config.py::validate_runtime_config`） | 用户的 ATOM 能跑它时，仿真那棵树（[在自己的 ATOM 版本上仿真](#在自己的-atom-版本上仿真)）；用户的 ATOM 也拒绝它时，真实部署里它同样没有生效：以服务日志里写的为准 |
 | `refused: ... does not support pipeline parallel` 或 `context parallel` | 模型拒绝这种形状 | 是结果：这个形状不进入寻优 |
-| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了 |
+| `--api-server-count 4 is among ATOM's arguments; its front-end workers record no response ids, ...` | `compass record` 拒绝多于一个 API server（[#4411](https://github.com/jgong5/ATOM/pull/4411)） | decode 侧用一个录制；本分支不建模多个 API server，案例的树建模了，所以用多个的部署要等 Compass 支持（[第 1 步](#1-填写-space-文件)） |
 | `made by: no calibrate.sh command: ... take 10 cards, where a node holds 8` | 打印的校准在一个节点上录制这一对 | [第 3 步](#3-用-irsw4-校准每一对-pd-两侧)，在两个节点上手工做 |
 | 并发 768 及以上的仿真点没有进展；aiperf 因连接被重置结束预热，路由日志有 `router LP: released ... has not reached the router` | 路由的 HTTP 监听用 std 默认的 backlog 128（`atom/mesh/src/server.rs`），开头的请求把它打满 | 本分支没有修复；案例的树把它设为 65535 |
 | 运行拒绝，报 `... state 2 stacks, and one run reads one platform` | 两侧的 laws 跑在两个 aiter 构建上，而没有用 `--stack` 指定平台（`compass/engines/atom/drive/runfile.py::spec`） | 指定 `--stack`：每一侧就按自己的构建读它的 laws（[#4507](https://github.com/jgong5/ATOM/issues/4507)） |
