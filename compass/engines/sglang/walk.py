@@ -28,7 +28,11 @@ TYPES = engines.LayerTypes(
     # token, of the long or the short table, whose scale the build multiplied in.
     # Its kernels are gt, any, float, full_like, mul, long and add on the positions,
     # index_select, 2 repeat, and for each of Q and K 2 mul, neg, add and 2 cat.
+    # DeepSeek's, a subclass of the plain one, never takes aiter's kernel: index, 2 repeat,
+    # and for each of Q and K 2 mul, neg, cat, add and a cast.
     rotary={
+        LAYERS + "rotary_embedding.rope_variant"
+        ".DeepseekScalingRotaryEmbedding": lambda rope: 15,
         LAYERS + "rotary_embedding.base.RotaryEmbedding": lambda rope: 1,
         LAYERS + "rotary_embedding.rope_variant"
         ".Phi3LongRoPEScaledRotaryEmbedding": lambda rope: 22,
@@ -77,7 +81,7 @@ SUMS = *FIRST, "post_attention_layernorm", "ffn_norm", "ln_2", "norm", "ln_f"
 ONE_POSITION = 21  # an M-RoPE's: an index into its table, and ten for each of Q and K
 # The kernels Inductor fuses a rotation's own into: one for Q and one for K, and a cast to
 # bf16 of each where a Qwen3 rotates in fp32.
-ROTATIONS = {5: 2, 7: 4, ONE_POSITION - 2: 4, ONE_POSITION: 2}
+ROTATIONS = {5: 2, 7: 4, 15: 2, ONE_POSITION - 2: 4, ONE_POSITION: 2}
 
 
 def _norm_copies(layer, q, k) -> list:
@@ -301,6 +305,8 @@ def walk(
     wide = any(getattr(m, "use_fp32_lm_head", False) for m in tree.modules())
     latents = [m for m in layers if hasattr(m, "q_a_layernorm")]
     aiter = [n for m in latents for n in (m.q_a_layernorm, m.kv_a_layernorm)]
+    # The kernel that joins and writes a decode's keys rotates them too.
+    joined = mha and (gfx1250 or gfx95 and backends[1] == "aiter")
     found = []
     for m in engines.walk(tree, TYPES, attention):
         if m.kind == "lm_head" and wide and m.fmt == ACT:
@@ -351,6 +357,8 @@ def walk(
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
             elif one or native and _is_mrope(rope):
                 m = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
+            elif joined and m.kernels == 15:
+                m = dataclasses.replace(m, kernels=1, launches=(0, 14, 14))
             elif native and (m.kind, m.kernels) == ("rotary", 1):
                 m = dataclasses.replace(m, kernels=5 + 2 * qwen3)
         if m.kind in ("attention", "latent_attention"):
@@ -375,7 +383,6 @@ def walk(
                 m = dataclasses.replace(m, act="fp8")
             elif gfx95 and backends[0] == "aiter" and padded:
                 m = dataclasses.replace(m, act="fp8", dims=(*m.dims, *padded))
-            joined = mha and (gfx1250 or gfx95 and backends[1] == "aiter")
             m = dataclasses.replace(m, launches=_launches(m, joined))
         elif mha and (dense or backends[0] == "aiter") and m.name.endswith("kv_b_proj"):
             # Either projects the context it reads from the cache. The model's own product

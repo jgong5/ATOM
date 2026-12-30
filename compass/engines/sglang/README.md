@@ -154,6 +154,8 @@ A tied model's LM head is its embedding, priced as the head it is and once more 
 Under `--enable-fp32-lm-head` a head that is not quantized writes fp32 logits, which its all-gather
 carries past one TP rank. Its product stays at the bf16 rate.
 LongRoPE's rotary embedding costs a launch floor a kernel, two or three if torch-compiled.
+DeepSeek's, of a checkpoint with a `rope_scaling`, costs 15 and two, with the option below or without, but
+one on a decode whose KV write rotates too: aiter's on a gfx95, and any on a gfx1250.
 A plain attention's KV write is a launch too, but a Qwen3 decode with a plain RoPE or an M-RoPE norms, rotates and writes in one,
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and

@@ -1658,6 +1658,42 @@ def test_a_deepseeks_latent_norms_share_a_kernel_but_ahead_of_up_projected_keys(
     assert _kernels(apart, "norm") == own * 2
 
 
+@pytest.mark.parametrize(
+    ("backends", "device", "sarvam", "launches"),
+    [
+        # On a decode, a prefill with nothing cached and one of a prefix; a compiled decode.
+        (("triton", "triton"), None, False, (15, 15, 15, 2)),
+        (("aiter", "aiter"), None, False, (15, 15, 15, 2)),
+        (("triton", "triton"), "gfx95", False, (15, 15, 15, 2)),
+        # The kernel that writes a decode's keys rotates them.
+        (("aiter", "aiter"), "gfx95", False, (1, 15, 15, 1)),
+        (("triton", "triton"), "gfx1250", False, (1, 15, 15, 1)),
+        (("triton", "triton"), "gfx1250", True, (15, 15, 15, 2)),
+    ],
+)
+@pytest.mark.parametrize("native", [False, True])
+def test_a_deepseeks_rotary_embedding_is_a_launch_an_operator_but_in_its_write(
+    native, backends, device, sarvam, launches
+):
+    def rotary(cls):
+        layer = _up_projected(12, 128, "fp8_e4m3", sarvam)
+        layer.rotary_emb = _with(cls, rotary_dim=64, _force_native=native)
+        flags = {device: True} if device else {}
+        walked = walk.walk(layer, torch.float8_e4m3fn, True, backends, **flags)
+        both = walked, walk.compiled(walked, 1)
+        return [[m for m in w if m.kind == "rotary"] for w in both]
+
+    name = "rotary_embedding.rope_variant.DeepseekScalingRotaryEmbedding"
+    prefills = [_extend([_req("a")], [cached], [128]) for cached in (0, 1024)]
+    views = [project.batch_view(s) for s in (_decode(1024), *prefills)]
+    (eager,), (fused,) = rotary(_cls(L + name, Rotary))
+    steps = [(eager, v) for v in views] + [(fused, views[0])]
+    counts = [m.kernels * (1 + _work(m, v, 128, 0).launches) for m, v in steps]
+    assert counts == list(launches)
+    # A checkpoint without a `rope_scaling` keeps the plain class.
+    assert _kernels(rotary(Rotary)[0], "rotary") == [5 if native else 1]
+
+
 @pytest.mark.parametrize("cached", [0, 6144])
 def test_sarvam_prefills_on_the_latent_kernel(cached):
     layer = _up_projected(12, 128, "fp8_e4m3", sarvam=True)
