@@ -88,7 +88,7 @@ key"), so the ratio is the cheapest what-if there is, once each side's configura
 | Store capacity, master lease/eviction flags | — | too small → LRU eviction, recompute, P saturates | free (a copy of the entry) |
 | Store protocol, chunk tokens, pools, owners, copy/load workers | 256 tokens, 1024/256 MiB, 1/1 | per-chunk cost and contention | calibration (new entry from a record) |
 | `OFFLOAD_MIN_LOAD_TOKENS` | 512 Store / 8192 else | load vs recompute cutoff | free (ATOM policy) |
-| `ATOM_OFFLOAD_LOAD_EVENT_WAIT`, `ATOM_OFFLOAD_LOAD_WAIT_HOLD` | 1, 1 | landed loads prefill a forward earlier: TTFT mean −20.2% | free (off beside the prefill delayer under DP, #4672) |
+| `ATOM_OFFLOAD_LOAD_EVENT_WAIT`, `ATOM_OFFLOAD_LOAD_WAIT_HOLD` | 1, 1 | landed loads prefill a forward earlier: TTFT mean −20.2% | free |
 | `ATOM_OFFLOAD_MIDFORWARD_LOAD` | 0 | Store loads start during a forward: TTFT of loaded requests −13-20% | refused |
 | `ATOM_STORE_ASYNC_RENEW` | 0 | lease renewal off the scheduler thread | refused |
 | `max_pending_saves` / `OFFLOAD_MAX_PENDING_SAVES` | unbounded for the Store | save admission | free (ATOM policy) [unverified for the Store shell] |
@@ -199,8 +199,7 @@ V4-Pro 1P1D c256, DSV4 in-process path: 2 / 1 slot → 8 / 4 slots took save rej
 **Load-wait hooks** (`ATOM_OFFLOAD_LOAD_EVENT_WAIT`, `ATOM_OFFLOAD_LOAD_WAIT_HOLD`, both 1). A landed load
 prefills one forward earlier; the hold waits for started loads at most one tick. 1P1D (P DEP4 with Store, D
 DEP4) V4.1 c256: TTFT mean −20.2%, p90 −24.9%, ITL −1.0%, throughput +0.55% [measured
-`docs/environment_variables.md`]. Modelled by `compass/engines/atom/kv/load_wait.py`; a DP member with the prefill
-delayer on runs as if off (#4672, stated in the run record).
+`docs/environment_variables.md`]. Modelled by `compass/engines/atom/kv/load_wait.py`.
 
 **`ATOM_OFFLOAD_MIDFORWARD_LOAD`** (0): TTFT of Store-loaded requests −13-20% in a stand-alone P A/B [doc PD-SA];
 refused in simulation. **`ATOM_STORE_ASYNC_RENEW`** (0): refused in simulation.
