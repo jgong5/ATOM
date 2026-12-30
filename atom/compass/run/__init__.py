@@ -2415,6 +2415,7 @@ def engine(config):
     _offload_tier(config, run)
     _store_shell(config, run)
     _answer_kv_aggregation(config)
+    _no_gil_yields()
     utils.LP_OF_RANK = dict.fromkeys(range(pc.data_parallel_size), lp)
     _member = f"dp{pc.data_parallel_rank}" if pc.data_parallel_size > 1 else None
     name = lp.name if _member is None else f"{lp.name}.{_member}"
@@ -2584,6 +2585,22 @@ def _park_before_dispatch() -> None:
 
     AsyncIOProcManager.call_func = parking
     DPEngineCoreProc._sync_dp_state = synced
+
+
+def _no_gil_yields() -> None:
+    """A simulated engine's loop does not hand the GIL on with ATOM's `yield_gil` (``time.sleep(0)``, after a step's
+    outputs and on an idle pass, engine_core.py and pp_engine_core.py's head loop): in a run its other threads only
+    carry what the clock owner stamped (the output sender a relay queue's stamped sends, K4; the input and hand-off
+    receivers frames the owner's grants release, K5), so the yield orders wall time alone (the sync inventory's K6 row
+    for it), and that time sat on the loop's critical path (jgong5/ATOM#6597: 15.8 s of the D engine's at c120). The
+    other threads run at the loop's next blocking call, a clock call. Both modules' name is replaced, in this process."""
+    from atom.model_engine import engine_core, pp_engine_core
+
+    def yield_gil() -> None:
+        """A simulated run's: nothing (`run._no_gil_yields`)."""
+
+    for module in (engine_core, pp_engine_core):
+        module.yield_gil = yield_gil
 
 
 def _watch_forwards() -> None:
