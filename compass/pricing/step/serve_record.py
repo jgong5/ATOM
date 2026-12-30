@@ -246,6 +246,9 @@ def _step(
         launch = worker["launch_end"] - launched
         step["W_launch"] = launch - worker["read_s"] - worker["blocked_s"]
         step["W_post"] = engine["handed"] - engine["arrived"]
+        # One that starts behind a running step is not charged it.
+        if worker["exposed"] and "graph_s" in worker:
+            step["W_graph"] = worker["graph_s"]
         if "W_take" in engine and "W_loop_before" in after:
             step["W_loop"] = engine["W_take"] + after["W_loop_before"]
     return step
@@ -262,7 +265,8 @@ def read(out) -> dict:
     ``evicted_s``, the most KFD stopped a rank's queues for in or near it; a held one
     has ``device_s``, and a free one that did not wait for the launch before it ``E``,
     ``W_launch`` and ``W_post``, and ``W_loop`` where its engine core timed both its
-    parts. An engine that replays graphs gives each step its ``graph_rows``, None where it is eager: a
+    parts, and ``W_graph`` where its first kernel was timed on an idle card. An engine
+    that replays graphs gives each step its ``graph_rows``, None where it is eager: a
     replayed one has ``device_s`` whatever its kind. A pass that launched nothing is of
     the kind "idle", has no request, and its time is ``E``."""
     out = Path(out)
