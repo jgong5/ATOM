@@ -21,3 +21,4 @@ hpsnf4	5a1f2360d375a60d668c34411cef815f53374354	the same on hpsnb4
 hpsna5	2c1a1d2139fcb445d65df9a3f8d72677f27d7249	hpsna4 + the stage loop answers its idle flush_pp_send (no worker RPC)
 hpsna6	1e47b856487eb7c11f166298123a6ce1b69739c1	path A batch 6 (the merged tree): 1e44f23b56 (hpsna4 + a test fix) + 5a 2c1a1d2139 + d5 + d6 + the dry_sig fix; without #6233
 hpsnb6	cebf9e677ce5702a283ca8cef6141bee3ab7be63	the same + #6233
+hpsnaT	1e47b856487eb7c11f166298123a6ce1b69739c1	hpsna6 traced (#5855 trace hooked in, stage.sh TRACED=1): crit.py figures only, never timed, never in a table

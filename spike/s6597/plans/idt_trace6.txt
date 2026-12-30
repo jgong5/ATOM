@@ -1,0 +1,4 @@
+# KIND POINT TREE TAG TIMEOUT_S: drive.sh step idt (IDT_PLAN=idt_trace6.txt), untimed: the traced c120 server on hpsna6
+# (tree hpsnaT, #5855's trace hooked in), as HP_c120_trc1 was on the speed-up head: crit.py after it, and its first
+# segment's stand-in (HP_c160_trc6). Results in results/idt/HP_c120_trc6 and HP_c160_trc6 (crit.json, crit.txt).
+trace c120 hpsnaT HP_c120_trc6 21600

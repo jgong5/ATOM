@@ -121,6 +121,9 @@ def one(d, tag, point, tree, kind, timed, other):
                 "from"
             ] = src.name  # c120's server's first segment: its server run's identity
     must = out["version"] == "without_6233"
+    if out["seed"] != 1:  # another send-order seed (HP_SEED, the tag's last digit): the old snapshot ran seed 1 alone
+        out["identity"] = {"verdict": "NOT_APPLICABLE", "why": f"seed {out['seed']}: the old snapshot's runs are seed 1"}
+        must = False
     if p.get("rc") != [0, 0] or p.get("sha") != ident_cmp.TREE_SHAS.get(tree):
         out["verdict"] = "FAILED"
     elif kind == "repeat":

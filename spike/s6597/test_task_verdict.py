@@ -79,7 +79,9 @@ def main():
         )  # its own rules counted it
         post(tasks / "HP_c140_a2t1", A2, hashes("c140id0a", "new"))
         post(tasks / "HP_c140_b2t1", "cb172bb880225742c575edc48044d05ffd6570a2", hashes("c140id0b", "new"))
-        post(tasks / "HP_c140_a2t2", A2, hashes("c140none", "new"))
+        post(tasks / "HP_c140_a3t1", "b4e9248f409ffb55a835a2abf20a9c24697dfb7a", hashes("c140none", "new"))
+        post(tasks / "HP_c120_a2t3", A2, hashes("c120seed3", "new"))  # HP_SEED=3: no old run to be identical to
+        post(tasks / "HP_c160_a2t3", A2, None)
         post(tasks / "HP_c128_a2t1", A2, hashes("other"))
         post(ident / "HP_c120_a2r1", A2, hashes("c120", "new"))
         (ident / "HP_c120_a2r1" / "verdict6597.json").write_text(json.dumps(  # the node's last verdict: the checks passed
@@ -144,9 +146,13 @@ def main():
         x = v(tasks / "HP_c140_b2t1")
         check(x["identity"]["verdict"] == "IDENTICAL" and x["identity"]["ref_tag"] == "HP_c140_id0b",
               "c140: identical to the third outcome HP_c140_id0b, named")
-        x = v(tasks / "HP_c140_a2t2")
+        x = v(tasks / "HP_c140_a3t1")
         check(x["verdict"] == "VOID_IDENTITY" and x["identity"]["ref_tag"] == "HP_c140_time",
               "c140 matching none of the three: VOID_IDENTITY")
+        x = v(tasks / "HP_c120_a2t3")
+        y = v(tasks / "HP_c160_a2t3")
+        check(x["verdict"] == "COUNTED" and x["identity"]["verdict"] == "NOT_APPLICABLE" and x["seed"] == 3
+              and y["verdict"] == "COUNTED" and y["seed"] == 3, "seed 3 (HP_SEED=3): counted, identity not applicable")
         x = v(tasks / "HP_c128_a2t1")
         check(
             x["verdict"] == "NO_REFERENCE"

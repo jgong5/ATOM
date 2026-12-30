@@ -1,0 +1,14 @@
+# KIND POINT TREE TAG TIMEOUT_S [HP_SEED=N]: batch 6's c160 multi-seed runs (owner, 12-30 12:50): c160 is the first
+# segment of c120's server, so each task is a c120 server under another send-order seed, HP_SEED=N (cells/HPP.sh: the
+# send order, launch scatter and KV rank seed), versions a (hpsna6) and b (hpsnb6), one try each (TASK_TRIES=1). The
+# tag's last digit is the seed: HP_c120_<v>6t<N>, its c160 segment HP_c160_<v>6t<N>; seed 1 is tasks_6.txt's own run.
+# A seed other than 1 has no old-snapshot run to be identical to: its verdict reads identity NOT_APPLICABLE and never
+# voids on it; causality and rules.py still do. Pairs a, b per seed, so the two versions advance together.
+timed c120 hpsna6 HP_c120_a6t2 16200 HP_SEED=2
+timed c120 hpsnb6 HP_c120_b6t2 16200 HP_SEED=2
+timed c120 hpsna6 HP_c120_a6t3 16200 HP_SEED=3
+timed c120 hpsnb6 HP_c120_b6t3 16200 HP_SEED=3
+timed c120 hpsna6 HP_c120_a6t4 16200 HP_SEED=4
+timed c120 hpsnb6 HP_c120_b6t4 16200 HP_SEED=4
+timed c120 hpsna6 HP_c120_a6t5 16200 HP_SEED=5
+timed c120 hpsnb6 HP_c120_b6t5 16200 HP_SEED=5
