@@ -270,6 +270,9 @@ def test_a_record_of_graph_decodes_and_idle_passes_gives_the_laws_a_run_prices_b
     run = fitted()
     printed = capsys.readouterr().out
     assert "unfitted: {}\n" in printed and "states no host state" in printed
+    why = fit.FORM["slots"]["prefill"]
+    assert run["step_linear"]["slots"]["prefill"] == why
+    assert f"slot's k, prefill vectors: {json.dumps(why)}\n" in printed
     run["host"]["key"]["host_cpu"] = "another"  # the laws predict the host they timed
     start(run, ALONE)
 
