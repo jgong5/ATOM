@@ -155,6 +155,13 @@ def test_a_served_decode_prices_each_kernel_as_one_launch(name, rows, group):
 
 
 WIDE = 5120  # the hidden size
+
+
+def _opens(m, *kinds) -> tuple:
+    """What ATOM launches beside `m`'s kernel, of the draft or of `kinds`."""
+    return m.apart if m.draft else tuple(a for a in m.apart if a.kind in kinds)
+
+
 COLUMNS, TAPS = {(WIDE, 8): 1}, {(3 * WIDE, 1): 1}
 ROWS = {(4 * WIDE, 8): 1, (WIDE // 2, 1): 1, (WIDE, 1): 4}
 
@@ -184,7 +191,7 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     once and copied out one by one, or the hidden state's columns of a sharded one,
     whose taps may take a launch more."""
     walked, step = _walks(name)[0], _decode(rows, 8 * rows if name == "dp8" else None)
-    without = [m if m.draft else dataclasses.replace(m, apart=()) for m in walked]
+    without = [dataclasses.replace(m, apart=_opens(m, "launch")) for m in walked]
     ran, bare = (
         collections.Counter(dict(_held(StepRooflineBackend(_machine(), w), step, rows)))
         for w in (walked, without)
@@ -195,6 +202,31 @@ def test_a_served_decode_ends_in_the_gathers_atom_launches(name, rows, launched,
     assert all((m.kind == "hc_mix") == (m.ranks == 1) for m in ran - bare)
     more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
     assert us is None or more * 1e6 == pytest.approx(us, abs=0.001)
+
+
+@pytest.mark.parametrize(
+    "name,step,us",
+    [
+        ("tp8", _decode(8), 2.915),
+        ("tp8", _decode(49), 0),
+        ("tp2", _decode(13), 2.915),
+        ("fp4", _decode(24), 3.030),
+        ("dp8", _decode(12, 96), 2.915),
+        ("dp8", _decode(13, 104), 0),
+        ("tp8", _step((512, 1024, False)), 0),
+        ("tp8", _step((1, 1024, True), (3, 1024, True)), 2.915),
+    ],
+)
+def test_a_served_decode_opens_in_two_launches(name, step, us):
+    """One that every kernel waits at, a floor, and one that writes the step's metadata:
+    12 bytes read and 20 written a row, and for each compression ratio whose full layers
+    score an fp4 index, 4,096 bytes of tasks."""
+    walked = _walks(name)[0]
+    without = [
+        dataclasses.replace(m, apart=_opens(m, "norm", "hc_mix")) for m in walked
+    ]
+    more = sum(_seconds(walked, step).values()) - sum(_seconds(without, step).values())
+    assert more * 1e6 == pytest.approx(us, abs=0.001)
 
 
 LAST, TAP, BLOCK = "layers.39.streams", ".tap", "drafter.streams"
@@ -247,15 +279,16 @@ _dummy = functools.partial(dataclasses.replace, dp_dummy=True)
         ("dp8 draft", STATE, PASS, 1.714, 1.714),
         ("dp8 draft", STATE, IDLE, 0, 0),
         # The gather of its three windows of 133 slots, read and written: 1,024 bytes a
-        # slot in bf16 and 528 in fp8, decoded for a bf16 draft. A kernel reads the pool, and
-        # one launch writes its rows' positions and key ranges, 140 bytes a request.
-        ("tp8", WINDOWS, _decode(8), 1.458, 2.456),
+        # slot in bf16 and 528 in fp8, decoded for a bf16 draft. Mono's kernels read the
+        # pool, and it launches the clear that opens a pass and what writes its rows'
+        # positions and key ranges, 140 bytes a request.
+        ("tp8", WINDOWS, _decode(8), 2.915, 2.456),
         ("tp8", WINDOWS, _decode(9), 2.576, 2.576),
-        ("tp8", WINDOWS, PROMPT, 1.458, 1.784),
+        ("tp8", WINDOWS, PROMPT, 2.915, 1.784),
         ("tp8", WINDOWS, CHUNK, 0, 0),
-        ("fp8 pool", WINDOWS, _decode(8), 1.458, 2.223),
+        ("fp8 pool", WINDOWS, _decode(8), 2.915, 2.223),
         ("fp8 draft", WINDOWS, _decode(8), 2.037, 2.037),
-        ("dp8 draft", WINDOWS, PASS, 1.458, 1.784),
+        ("dp8 draft", WINDOWS, PASS, 2.915, 1.784),
         ("dp8 draft", WINDOWS, IDLE, 0, 0),
         # The positions of its rows and 138 indices each, 2,808 bytes a request with its
         # anchor, but at TP1 in the first state's launch; and an fp8 draft's own lists.
@@ -411,7 +444,7 @@ def test_a_served_draft_pass_prices_each_kernel_as_one_launch(name, requests):
     step = dataclasses.replace(step, draft_group_bs=requests if dp > 1 else None)
     own = {k: s for k, s in _seconds(_walks(name)[0], step).items() if "draft r" in k}
     assert {k: s for k, s in own.items() if ".mono_" in k} == pytest.approx(dict(price))
-    apart = {"draft roofline.hc_mix"}  # its first state alone
+    apart = {"draft roofline.hc_mix", "draft roofline.launch"}  # what precedes them
     assert dp > 1 or own.keys() - price.keys() == apart
 
 

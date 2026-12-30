@@ -48,6 +48,24 @@ def test_a_served_verify_prices_a_layer_as_one_launch_and_moves_no_work(requests
     one_launch_a_kernel(_qwen38()[0], _step(*[(4, 1024, True)] * requests), 48)
 
 
+@pytest.mark.parametrize(
+    "rows,target,passes",
+    [
+        ([(4, 1024, True)] * 4, 1, 3),
+        ([(1, 1024, True)], 0, 2),
+        ([(4, 1024, False)], 0, 2),
+        ([(4, 1024, True)] * 5, 0, 0),
+    ],
+    ids=["verify", "1 token", "prefill", "5 requests"],
+)
+def test_a_launch_opens_each_step_and_each_pass_mono_takes(rows, target, passes):
+    """One floor each, 1.458 us: it writes a few integers a request."""
+    cost = StepRooflineBackend(_machine(), _qwen38()[0]).price(_step(*rows))
+    for terms, launches in (cost.terms, target), (cost.draft_terms, passes):
+        opening = sum(t.seconds for t in terms if t.name.endswith("roofline.launch"))
+        assert opening * 1e6 == pytest.approx(1.458 * launches, abs=0.002)
+
+
 @pytest.mark.parametrize("requests", [1, 4])
 def test_a_kernel_moves_its_weights_its_kv_and_the_streams_it_takes_and_hands_on(
     requests,
