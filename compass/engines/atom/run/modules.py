@@ -1407,10 +1407,12 @@ def _runs(name: str, module) -> tuple[bool, bool, bool]:
 
 
 def _replay_launches(tree) -> list[Module]:
-    """The launches of a V4.1 `tree` outside its modules, on a prefill. On a rank with
-    no request: each attention's output zeroed, or where a token graph replays a fused
-    attention its fp8 planes (`_zero_mxfp8`); each Engram's residual copied; and the
-    forward's output zeroed again, its bytes counted once (`v41_end_forward`). Of one
+    """The launches of a V4.1 `tree` outside its modules: the reduction of the streams
+    its last layer hands on (`SinglePassHCState.collapse`), and those of a prefill. On
+    a rank with no request: each attention's output zeroed, or where a token graph
+    replays a fused attention its fp8 planes (`_zero_mxfp8`); each Engram's residual
+    copied; and the forward's output zeroed again, its bytes counted once
+    (`v41_end_forward`). Of one
     that replays its decoder: its output zeroed, on every row; and where it finishes a
     prompt (`DecoderGraph.run`, `QueryRows`, `_replayed`) the gather of the window's
     rows, the normed ones, in fp8 and its scales too where the first mix quantizes them,
@@ -1434,6 +1436,9 @@ def _replay_launches(tree) -> list[Module]:
             own += [Module(f"{at}.attn.planes", kind, planes, runs=graph, kernels=4)]
         if layer.engram is not None:
             own += [Module(f"{at}.engram.clone", kind, (copies, copies), runs=pads)]
+        if layer is tree.layers[-1]:
+            dims = (copies + width, width)
+            own += [Module(f"{at}.streams", "hc_mix", dims, layer=n)]
         found += [dataclasses.replace(m, replay=_replayed(replay, n, m)) for m in own]
     if not replay:
         return found
