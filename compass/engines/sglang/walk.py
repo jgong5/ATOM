@@ -7,6 +7,7 @@ SGLang's layer types, so it imports no SGLang module."""
 
 import dataclasses
 import sys
+from collections import Counter
 from math import inf
 
 from compass import engines
@@ -54,6 +55,7 @@ TYPES = engines.LayerTypes(
         "sglang.srt.lora.layers.BaseLayerWithLoRA",
         "sglang.srt.models.minicpm.MiniCPMLightningMixer",
     ),
+    fuses=True,
 )
 # The head counts SGLang's aiter backend pads a prefill to at a value width: its own
 # table (`_MLA_REDUCE_V1_HEADS`), which lacks some that aiter's reduction takes.
@@ -99,12 +101,13 @@ def _latent_copies(layer, q, k) -> list:
     latent, heads = layer.attn.v_head_dim, layer.num_local_heads
     rope, out = heads * (layer.attn.head_dim - latent), heads * layer.v_head_dim
     fused = [("launch", rope, rope), ("launch",), ("launch",)]
-    return [("copy", latent, latent), *fused, ("copy", out, out)]
+    return [("copy", latent, latent), *fused, ("kept", out, out)]
 
 
 # What an attention's `forward` launches around its rotary embedding, by class: each a kind
 # and the bf16 elements a token it reads and writes, for a rank's Q and K `q` and `k` wide.
-# Inductor fuses a `launch` into its neighbour, and a `copy` into a native norm alone.
+# Inductor fuses a `launch` into its neighbour and a `copy` into the norm that reads it,
+# but no `kept` copy, which a gather or a linear reads.
 MINICPM = MODELS + "minicpm.MiniCPMAttention"
 MINISTRAL3 = MODELS + "ministral3.Ministral3Attention"
 NORMED = (
@@ -119,7 +122,7 @@ AROUND = {f"{MODELS}{n}Attention": _norm_copies for n in (*NORMED, "qwen3.Qwen3"
     # past one rank for an all-gather, which ends in a copy that the norm reads. A norm's
     # `Module` holds its gather, and a copy inside a `Module` is a launch of no bytes.
     OLMO2: lambda layer, q, k: (
-        [("copy",)] * 2 + [("copy", q, q), ("copy", k, k)] * (layer.tp_size > 1)
+        [("copy",)] * 2 + [("kept", q, q), ("kept", k, k)] * (layer.tp_size > 1)
     ),
     # The casts of Q and K to fp32, in which it rotates them, and back.
     MINICPM: lambda layer, q, k: [
@@ -179,15 +182,38 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
     return dataclasses.replace(m, kernels=8 + add * (3 - wide) - (first and wide))
 
 
+def _sums(modules) -> dict[str, int | None]:
+    """The `Module.residual` of each norm, by name, whose kernel Inductor also runs an
+    addition of its layer in, and None for a norm that runs in another's kernel."""
+    norms = [m.name for m in modules if m.kind == "norm"]
+    owners = Counter(m.name[:-4] for m in modules if m.name.endswith(".add"))
+    sums = {}
+    for owner, adds in owners.items():
+        own = [n for n in norms if n.rpartition(".")[0] == owner]
+        # A layer of a norm on both sides runs two in a kernel, which moves what they do.
+        if own and len(own) <= adds:
+            # The norm reads the residual and writes the sum too, or, where a layer norms
+            # what it adds, the sum in place of its output.
+            after = all(n.rpartition(".")[2].startswith("post_") for n in own)
+            sums |= dict.fromkeys(own, 2 - after)
+            if owner == [*owners][-1] and norms[-1] not in own:
+                # The final norm reads the last sum: nothing else does, so none is written.
+                sums |= {norms[-1]: None} if after else {own[-1]: 1}
+    return sums
+
+
 def compiled(modules, rows) -> list[Module]:
     """`modules` as SGLang launches them in a decode it compiled at a graph size of
     `rows`. Inductor fuses a LongRoPE's kernels into one for Q and one for K and, past
     two rows, one ahead of them for the test of the positions both read (from the code
     it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
-    It fuses a native norm into one, and an activation (at 1 and 8 rows), and a rotation
-    into `ROTATIONS`, a plain one into one where K is as wide as Q (at 1, 2, 3, 8 and 32
-    rows). A tied head's cast of its weight stays one."""
+    A compiled decode runs its norms, activations and rotary embeddings in PyTorch, but
+    where a kernel that writes the cache rotates. Inductor fuses a norm into one, and an
+    activation (at 1 and 8 rows), and a rotation into `ROTATIONS`, a bf16 one into one
+    where K is as wide as Q (at 1, 2, 3, 8 and 32 rows). A tied head's cast of its weight
+    stays one. A layer's own sum runs in a norm's kernel (at 1 and 32 rows)."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
+    sums = _sums(modules)
 
     def fused(m):
         past = tuple(min(n, 1 if m.kind == "kv_write" else n) for n in m.launches)
@@ -195,12 +221,19 @@ def compiled(modules, rows) -> list[Module]:
         if not m.launches and inf not in m.quantized[1:]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
-        most = ROTATIONS.get(m.kernels, 2 + (rows > 2)) if rotary else 1
-        most += (m.kind == "lm_head") - (m.kernels == 5 and even.get(m.layer, False))
+        plain = rotary and m.kernels == 1 and not m.launches and not m.write[0]
+        own = 5 if plain else m.kernels
+        most = ROTATIONS.get(own, 2 + (rows > 2)) if rotary else 1
+        joint = own in (5, ONE_POSITION) and m.fmt != "fp32"
+        most += (m.kind == "lm_head") - (joint and even.get(m.layer, False))
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
-        return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
+        moved = sums.get(m.name, m.residual)
+        kernels = min(own, most)
+        return dataclasses.replace(m, kernels=kernels, launches=past, residual=moved)
 
-    return [fused(m) for m in modules if not m.eager]
+    return [
+        fused(m) for m in modules if not m.eager and sums.get(m.name, 0) is not None
+    ]
 
 
 def _launches(m, joined) -> tuple[int, int, int]:
@@ -348,10 +381,7 @@ def walk(
                 for kind, *dims in around(
                     layer, *(n * layer.attn.head_dim for n in heads)
                 ):
-                    # Inductor fuses a copy into the native norm that reads it, as it
-                    # does OLMo2's of no bytes. A gather reads its others.
-                    normed = not dims or native and around is _norm_copies
-                    eager = kind == "launch" or normed
+                    eager, kind = kind != "kept", kind.replace("kept", "copy")
                     own = Module(f"{at}.{kind}", kind, tuple(dims), eager=eager)
                     found.append(dataclasses.replace(own, layer=m.layer, write=m.write))
             if engines._is(layer, MINICPM):
@@ -364,8 +394,9 @@ def walk(
                 m = dataclasses.replace(m, dims=dims, launches=(0, past, past))
             elif one or native and _is_mrope(rope):
                 m = dataclasses.replace(m, kernels=ONE_POSITION - 2 * qwen3)
-            elif joined and m.kernels == 15:
-                m = dataclasses.replace(m, kernels=1, launches=(0, 14, 14))
+            elif joined and (m.kernels == 15 or m.kernels == 1 and not native):
+                past = m.kernels - 1
+                m = dataclasses.replace(m, kernels=1, launches=(0, past, past))
             elif native and (m.kind, m.kernels) == ("rotary", 1):
                 m = dataclasses.replace(m, kernels=5 + 2 * qwen3)
         if m.kind in ("attention", "latent_attention"):
