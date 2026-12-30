@@ -51,8 +51,8 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
     attention followed by the launches beside it that no module makes. `whole`: Inductor
     compiles the model as one graph, which vLLM's default mode cuts at each attention.
     `calls`: that graph calls vLLM's norm and rotary ops, so Inductor fuses nothing
-    into them, where the default mode lowers them first. `once`: one such graph serves
-    every step, where stock mode compiles a step of one row anew.
+    into them, where the default mode lowers them first. `once`: one compiled graph
+    serves every step, where stock mode compiles a step of one row anew.
     """
     found = []
     for m in engines.walk(tree, TYPES, _attention):
@@ -68,7 +68,17 @@ def walk(tree, whole=False, calls=False, once=False) -> list[Module]:
         if m.kind == "attention":
             found += _beside(tree, m, whole, calls, once)
         if m.kind == "norm":
-            found += _in_norm(tree.get_submodule(m.name), m)
+            found += _in_norm(tree.get_submodule(m.name), m, not calls, once)
+        if m.kind == "embedding" and _scales(
+            tree.get_submodule(m.name.rpartition(".")[0])
+        ):
+            # Inductor fuses it into the embedding's kernel, or after the all-reduce of
+            # several TP ranks into the first norm's, unless it calls that norm.
+            fused = not (calls and m.ranks > 1)
+            found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=fused))
+        if m.name == "model.norm" and hasattr(tree, "scale_width"):
+            # Its `forward` divides the norm's output, one launch in every mode.
+            found.append(Module("divide", "launch", m.dims * 2))
     return found
 
 
@@ -83,14 +93,31 @@ def _fp8_products(tree, m) -> tuple[str, str]:
     return "bf16", "fp8" if paged else "bf16"
 
 
-def _in_norm(norm, m):
+def _scales(model):
+    # Gemma holds the factor its `forward` scales the embedding by. Granite's,
+    # HyperCLOVAX's and MiniCPM's configs do.
+    config = getattr(model, "config", None)
+    return hasattr(model, "normalizer") or any(
+        hasattr(config, n) for n in ("embedding_multiplier", "scale_emb")
+    )
+
+
+def _in_norm(norm, m, fused, once):
+    # What these pass stays in the norm, so each is its floor alone.
+    if engines._is(norm, TYPES.norms[1]):
+        # It casts its weight and adds 1, which the default mode fuses into the norm.
+        yield Module(f"{m.name}.cast", "launch", layer=m.layer, kernels=2, eager=fused)
     # K2 Horizon norms each of several groups of a row by one call of vLLM's kernel. It adds
     # the residual, fills a weight of ones for the kernel and scales the kernel's output, in
-    # every mode: what they pass stays in the norm, so each is its floor alone. The first
-    # norm takes no residual. No published config norms Q and K.
+    # every mode. The first norm takes no residual.
     if getattr(norm, "n_groups", 1) == 1:
         return
     if (last := m.name.rpartition(".")[2]) in ("q_norm", "k_norm"):
+        # It copies Q and K out of their joined rows, one row's a view unless the graph of
+        # more serves it. The default mode fuses their scaling into the rope's kernel.
+        yield Module(f"{m.name}.fill", "launch", layer=m.layer)
+        yield Module(f"{m.name}.scale", "launch", layer=m.layer, eager=fused)
+        yield Module(f"{m.name}.copy", "launch" if once else "copy", layer=m.layer)
         return
     first = m.layer == 0 and last == "input_layernorm"
     for name in ["fill", "scale"] + ["add"] * (not first):
