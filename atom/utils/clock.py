@@ -163,6 +163,10 @@ class _Wakeup(threading.Event):
 
 
 class LPRuntime:
+    # Here, not at the top: an import there would move `atom_digest`.
+    from heapq import heappop as _heappop
+    from heapq import heappush as _heappush
+
     #: An owner's own NER steps past its ceiling between two calls,
     #: at most: the call that reports them is one frame, which the clock's
     #: stream takes up to `atom.compass.clock_transport.stream.LARGEST_FRAME`
@@ -206,6 +210,9 @@ class LPRuntime:
         self.inline = tuple(c for c in into if table.recv_mode(c) is ReceiveMode.INLINE)
         # Frames read but not released, (channel, seq) -> arrival: checked at each drain.
         self.unreleased: dict[tuple[str, int], float] = {}
+        # The same as (arrival, channel, seq), least first; an entry released
+        # since is dropped once it is least.
+        self.unreleased_order: list[tuple[float, str, int]] = []
         self.taken_by: dict[threading.Thread, tuple[str, int]] = {}
         self.wakes: dict[threading.Thread, _Wakeup] = {}
         self.endpoints: dict[str, str] = {}  # address -> channel kind it carries
@@ -332,7 +339,8 @@ class LPRuntime:
             seq = self.next_seq[ch]
             self.next_seq[ch] = seq + 1
             arrival = self.now + self.table.lookahead(ch) if at is None else at
-            self.send_log.append((ch, seq, arrival))
+            # A float: a numpy one would reach the authority's frame as bytes.
+            self.send_log.append((ch, seq, float(arrival)))
             reach = arrival + self._back[ch]
             if reach < self.sent_reach:
                 self.sent_reach = reach
@@ -655,14 +663,15 @@ class LPRuntime:
             self.sent_reach = math.inf
         steps, self.steps = self.steps, []
         self.calls += 1
-        extra = (steps, ahead) if steps or ahead or rounds else ()
+        # Every time a float, as `stamp_send` logs them.
+        extra = (steps, bool(ahead)) if steps or ahead or rounds else ()
         if rounds:
-            extra += (list(rounds),)
+            extra += ([float(r) for r in rounds],)
         if self.floor_fn is not None and kind in ("TAR", "NER"):
             floor = self.floor_fn()
             if floor is not None:
-                extra = (steps, ahead, list(rounds), floor)
-        self.conn.send((kind, t, log, t_daemon, *extra))
+                extra = (steps, bool(ahead), [float(r) for r in rounds], float(floor))
+        self.conn.send((kind, float(t), log, float(t_daemon), *extra))
 
     def _own_step(self, kind: str, t: float, G: float) -> None:
         """Answer a call below the ceiling, as the authority would: walk the
@@ -681,7 +690,7 @@ class LPRuntime:
         self._step_through(G, walk)
         with self.lock:
             sent = len(self.send_log)
-        self.steps.append((kind, t, G, sent))
+        self.steps.append((kind, float(t), float(G), sent))
 
     def _grant(self, G: float, released: dict) -> None:
         """Take a grant: walk what it releases up to `G` and every message sent
@@ -754,13 +763,17 @@ class LPRuntime:
             if G == math.inf:
                 self.before_inf = self.now
             self.now = G
-            late = [(a, ch, s) for (ch, s), a in self.unreleased.items() if a < G]
-            if late and G == math.inf:  # cut off by a stop, not late (`cut_off`)
+            if G == math.inf:  # cut off by a stop, not late (`cut_off`)
+                late = [(a, ch, s) for (ch, s), a in self.unreleased.items() if a < G]
                 self.cut_off += [(ch, s, a) for a, ch, s in sorted(late)]
                 for _, ch, s in late:
                     del self.unreleased[ch, s]
-            elif late:
-                self._straggler(*min(late))
+            else:  # the least unreleased arrival, past those released since
+                order, unreleased = self.unreleased_order, self.unreleased
+                while order and order[0][1:] not in unreleased:
+                    self._heappop(order)
+                if order and order[0][0] < G:
+                    self._straggler(*order[0])
 
     def _straggler(self, arrival: float, ch: str, seq: int) -> None:
         raise Straggler(
@@ -799,6 +812,7 @@ class LPRuntime:
                     self.cut_off.append((ch, seq, arrival))
                     return
                 self.unreleased[ch, seq] = arrival
+                self._heappush(self.unreleased_order, (arrival, ch, seq))
                 if arrival < self.now:
                     self._straggler(arrival, ch, seq)
 

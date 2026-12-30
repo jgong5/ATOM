@@ -210,14 +210,14 @@
    "mechanism_why": "the run has already ended with the exception being recorded; the wall bound is real on purpose, and nothing simulated waits on it"
   },
   {
-   "id": "atom/compass/run/__init__.py::_until_end::a.done.wait(0.1)::event_wait#0",
+   "id": "atom/compass/run/__init__.py::_until_end::a.done.wait(1.0)::event_wait#0",
    "file": "atom/compass/run/__init__.py",
    "symbol": "_until_end",
    "call": "a.done.wait",
-   "expr": "a.done.wait(0.1)",
+   "expr": "a.done.wait(1.0)",
    "shape": "event_wait",
    "peer": "thread",
-   "why": "the early-end watcher beside the co-hosted clock authority polls every tenth of a wall second for the finish or for an LP that handed in before it",
+   "why": "the early-end watcher beside the co-hosted clock authority polls once a wall second for the finish or for an LP that handed in before it",
    "mechanism": "K9",
    "mechanism_why": "a watcher thread that belongs to no LP: it reads no LP clock and sends on no channel, and its cadence decides only how soon after an early end the summary is written"
   },

@@ -64,9 +64,11 @@ def test_peers_park_while_one_member_waits_and_all_leave_at_its_now(tmp_path):
     assert released["dp1"][REQUEST] == [(0, 0.25)]
     assert not any(released["dp0"].values())
     # From the clock the grant that released it found, not the release's.
-    assert [str(r) for r in ca.steps.rows if r.event == "release"] == [
-        f"engine 0.0 0.25 release {REQUEST} 0 -"
-    ]
+    assert [
+        (str(lp), t, at, ch, seq, detail)
+        for lp, t, at, event, ch, seq, detail in ca.steps.rows
+        if event == "release"
+    ] == [("engine", 0.0, 0.25, REQUEST, 0, "")]
 
 
 def test_a_tar_meeting_a_parked_member_is_refused(tmp_path):

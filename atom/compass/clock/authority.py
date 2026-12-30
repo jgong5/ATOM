@@ -994,20 +994,30 @@ class ClockAuthority:
     def _grant_due(self) -> list:
         replies = []
         state, nv = self._state, self._nv
+        # `state` iterates in name order and the sort is stable, so equal N
+        # stay in name order without comparing two LpIds.
+        waiting = sorted([i for i, s in state.items() if s != RUNNING], key=nv.get)
         while True:
             self._hint = None
-            # `state` iterates in name order and the sort is stable, so equal
-            # N stay in name order without comparing two LpIds.
-            waiting = sorted(
-                ((nv[i], i) for i, s in state.items() if s != RUNNING),
-                key=lambda waiter: waiter[0],
-            )
-            grantable = [(n, i) for n, i in waiting if n <= self._horizon]
-            due = next(((i, n) for n, i in grantable if self._due(i, n)), None)
+            # Sorted by N, the grantable ones (N <= H) come first.
+            horizon, due, grantable = self._horizon, None, 0
+            for i in waiting:
+                n = nv[i]
+                if n > horizon:
+                    break
+                grantable += 1
+                if self._due(i, n):
+                    due = i, n
+                    break
             if due is None and self._cut and grantable:
                 eit = self._refined_eit()
                 due = next(
-                    ((i, n) for n, i in grantable if n < eit[self._index[i]]), None
+                    (
+                        (i, nv[i])
+                        for i in waiting[:grantable]
+                        if nv[i] < eit[self._index[i]]
+                    ),
+                    None,
                 )
                 if due is not None:
                     self._hint = (due[0], eit[self._index[due[0]]])
@@ -1020,7 +1030,16 @@ class ClockAuthority:
             elif not grantable:
                 return replies + self._end_client_run()
             else:
-                replies.append(self._recover(grantable[0][1], grantable[0][0]))
+                due = waiting[0], nv[waiting[0]]
+                replies.append(self._recover(*due))
+            # A grant moves its own LP's N and state alone: it runs, or one
+            # with members may wait in its next round at once.
+            if state[due[0]] == RUNNING:
+                waiting.remove(due[0])
+            else:
+                waiting = sorted(
+                    [i for i, s in state.items() if s != RUNNING], key=nv.get
+                )
 
     def _grant_ahead(self, i: LpId) -> list:
         """With ceilings, after a grant at which members of `i` returned while

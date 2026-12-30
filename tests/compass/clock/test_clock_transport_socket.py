@@ -28,7 +28,7 @@ from atom.compass.clock import (
     prefill_decode_table,
     single_engine_table,
 )
-from atom.compass.clock_transport import MalformedMessage, connect, serve
+from atom.compass.clock_transport import MalformedMessage, connect, decode, serve
 
 from .test_clock_transport import (
     AB,
@@ -171,7 +171,7 @@ def test_a_scripted_run_gives_each_lp_the_same_reply_bytes_over_both_carriers(
     assert sent == tcp_sent == {name: len(inproc[name]) for name in scripts}
     # Not vacuous: every LP was granted time and read the finish.
     for frames in inproc.values():
-        assert len(frames) > 1 and frames[-1].startswith(b'{"G":"+inf"')
+        assert len(frames) > 1 and decode(frames[-1])[1] == INF
 
 
 def test_a_standalone_clock_runs_in_a_process_of_its_own():
