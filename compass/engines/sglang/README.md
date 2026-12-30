@@ -168,6 +168,11 @@ from the rotary embedding, so that a model without one, or with LongRoPE's, keep
 On Triton an fp8 one costs two more, with KV scales four or, on a prefill, six; one if compiled.
 DeepSeek's two latent norms are one launch, with the bytes of both, but two on a gfx1250 and on a prefill that
 multiplies up-projected keys: any on aiter, and on Triton one with nothing cached or in dense fp8.
+A model scales its embedding, by a factor of 1 too, if its config holds an `embedding_multiplier` (Granite) or
+a `scale_emb` (MiniCPM), or a true `mup_enabled` (AFMoE). That is a launch of its bytes, unless compiled.
+AFMoE's, MiniCPM's and Muse Glimmer's output gates cost their product, and unless compiled their sigmoid.
+Past one TP rank the LM head's all-gather ends in a copy, which costs a launch floor in every mode, and is a view
+where one row is sampled.
 An addition a decoder layer runs outside its modules is a launch, as the two of OLMo2, Granite and
 Granite 4.0 are, and so is a scaling, as the two of Granite and Granite 4.0, but for one Inductor
 fuses into the addition it feeds.

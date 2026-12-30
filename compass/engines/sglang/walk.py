@@ -257,6 +257,14 @@ def _quantized(
     return 128 * (one and ahead and name == "down_proj"), 0, 0
 
 
+def _scales(model) -> bool:
+    """Whether `model` scales its embedding: the configs of Granite and MiniCPM hold the
+    factor it always multiplies by, and AFMoE's says whether it does."""
+    config = getattr(model, "config", None)
+    held = any(hasattr(config, n) for n in ("embedding_multiplier", "scale_emb"))
+    return held or getattr(config, "mup_enabled", False)
+
+
 def walk(
     tree,
     kv_dtype=None,
@@ -409,6 +417,13 @@ def walk(
                 aiter.append(layer.input_layernorm)  # one kernel with its quantization
         if not m.name.endswith("attn_mha"):
             found.append(m)
+        above = m.name.rpartition(".")[0]
+        if m.kind == "embedding" and _scales(tree.get_submodule(above)):
+            # A compiled decode runs its norms in PyTorch, and Inductor fuses it into one.
+            found.append(Module(f"{m.name}.scale", "launch", m.dims * 2, eager=True))
+        if m.kind == "lm_head" and m.ranks > 1:
+            # The logits' all-gather ends in a copy of them, a view of one row.
+            found.append(Module(f"{m.name}.gather_copy", "copy", head=True))
     adds = any(m.name.endswith(".add") for m in found)
     weights = tree.named_parameters(remove_duplicate=False)
     fp32 = {n for n, w in weights if str(w.dtype) == "torch.float32"}
