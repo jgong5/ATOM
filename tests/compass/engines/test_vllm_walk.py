@@ -196,10 +196,10 @@ def test_an_eager_longrope_is_priced_a_floor_a_kernel(offsets, kernels):
     "graph, moved",
     [
         # The launches of each price and the values a head they move beside V: the
-        # padded V written once or twice, or its fill, then its copy and those of Q's
-        # rope part, out and back, and of K's two parts.
+        # padded V, or its fill, then its copy and those of Q's rope part, out and
+        # back, and of K's two parts.
         ("cut", [(1, HEAD_DIM)]),
-        ("whole", [(1, 2 * HEAD_DIM)]),
+        ("whole", [(1, HEAD_DIM)]),
         (
             "eager",
             [(1, HEAD_DIM), (5, 2 * 32 + 2 * 32 + 2 * (HEAD_DIM - 32) + 32)],
@@ -457,10 +457,9 @@ def test_internlm2s_copies_of_its_joined_qkv_are_the_launches_vllm_makes(
     q, k = HEADS * HEAD_DIM, KV_HEADS * HEAD_DIM
     each = {
         "cut": [2 * k * ranks],
-        # One graph writes this rank's V twice.
-        "whole": [3 * k],
-        "stock": [3 * k, 2 * q, 2 * k],
-        "once": [3 * k, 2 * q, 2 * k],
+        "whole": [2 * k],
+        "stock": [2 * k, 2 * q, 2 * k],
+        "once": [2 * k, 2 * q, 2 * k],
         "eager": [2 * q * ranks, 2 * k * ranks, 2 * k * ranks],
     }[graph]
     if ranks > 1:  # every rank's Q, K and V joined
@@ -532,7 +531,54 @@ def test_a_layers_own_sums_are_launches_where_no_norm_fuses_them():
         each = [Module("x", "hc_mix", (n * HIDDEN // 2, 0)) for n in moved]
         want = _terms(StepRooflineBackend(MACHINE, each), prefill)["roofline.hc_mix"]
         assert terms(layer, graph)["roofline.launch"] == pytest.approx(want)
+    # A norm's kernel runs each sum, which costs its bytes and no launch.
+    norms = [Module("x", "norm", (HIDDEN,), residual=2)] * 2
+    bare |= _terms(StepRooflineBackend(MACHINE, norms), prefill)
     assert terms(layer, "cut") == terms(layer, "whole") == bare
+
+
+def _post_norms(self, h):  # Exaone 4's
+    r, h = h, self.self_attn(h)
+    h = r + self.input_layernorm(h)
+    return h + self.post_attention_layernorm(self.mlp(h))
+
+
+def _both_norms(self, h):  # Muse Glimmer's
+    h = h + self.post_attention_layernorm(self.self_attn(self.input_layernorm(h)))
+    return h + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(h)))
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+# ChatGLM's name for it, and none, as in a pipeline's earlier stage.
+@pytest.mark.parametrize("final", ["norm", "final_layernorm", None])
+@pytest.mark.parametrize(
+    "forward, sums, last",
+    [
+        # Values beside its input and output, of each layer's norms and the last stage's end.
+        (_scaled_sums, [2, 2, 2, 2], [1, 0]),
+        # The last addition's kernel runs the final norm.
+        (_post_norms, [1, 1, 1, 1], [1]),
+        (_both_norms, [0] * 8, [0, 0]),
+    ],
+)
+def test_a_fused_sum_moves_what_inductors_kernels_do(forward, sums, last, final, graph):
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+        if forward is _both_norms:
+            layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
+            layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
+    norm = tree.model._modules.pop("norm")
+    if final:
+        setattr(tree.model, final, norm)
+        sums = sums[:-1] + last
+    walked = walk.walk(tree, *GRAPHS[graph])
+    norms = [m for m in walked if m.kind == "norm" and "self_attn" not in m.name]
+    if graph in ("eager", *CALLS):  # whose additions are launches of their own
+        sums = [0] * len(norms)
+    assert [m.residual for m in norms if not m.eager] == sums
+    adds = [m.eager for m in walked if m.name.endswith(".add")]
+    assert adds == [graph not in CALLS] * 4
 
 
 def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
