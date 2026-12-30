@@ -734,7 +734,7 @@ class StepRooflineBackend(CostBackend):
         if view.decode or view.micro_batch_tokens is not None:
             # Under expert parallelism a rank sends its own real rows alone.
             gathers = m.kind == "moe" and m.dims[0] == m.dims[1]
-            if gathers and m.replay and view.group_prefills and view.moe_routed_rows:
+            if gathers and m.replay and view.group_prefills:
                 view = _beside_tails(view, tokens, m.replay, m.dims[6])
             return (view, tokens) if m.runs[0] else None
         rows = () if view.dp_dummy else _finishing(view)
