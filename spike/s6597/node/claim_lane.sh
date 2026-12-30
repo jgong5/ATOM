@@ -13,12 +13,15 @@
 #   an unknown answer counts as alive). Every task passed over is logged with why. On TERM, INT or exit the claim in
 #   hand is given back unless it is done (a trap).
 #   A task is claimed only when twice its estimate (est.tsv, as lane.sh reads it: the cold try and the warm one) ends
-#   before STOPAT; one that does not fit here is left for another socket.
+#   before STOPAT, once with TASK_TRIES=1 (a merged store, node/store_pack.sh: its points warm from the start; a try
+#   rules.py still judges cold runs again as before); one that does not fit here is left for another socket.
 # Environment: as lane.sh's (L, V, RES, STOPAT, IMG, CTR_MEM, CELL, STORE, SOCKCPUS, MINE, OTHER_SAME), and TASK_JOB.
 set -u
 LANE=$1 CPUS=$2 SIBS=$3 OTHER=$4 OURS=$5 TASKS=$6
 : "${L:?}" "${V:?}" "${RES:?}" "${STOPAT:?}"
 H=$HOME/agent_team/s6597 CL=$RES/claims
+TRIES=${TASK_TRIES:-2}  # the tries a task's claim gate counts: 2 (a cold one, then warm), 1 on a merged store (store_pack.sh)
+[[ $TRIES =~ ^[12]$ ]] || { echo "claim_lane: TASK_TRIES is 1 or 2" >&2; exit 2; }
 mkdir -p "$CL"
 log() { echo "$(date -u +%FT%TZ) claim $LANE: $*" >> "$L/claim_$LANE.log"; }
 est() {  # POINT TREE: minutes, as lane.sh's est
@@ -54,8 +57,8 @@ while :; do
         log "$tag passed over: claimed by job ${cj:-?} (${ch:-?}, lane ${cl:-?})"; continue
       fi
     fi
-    need=$((2 * $(est "$point" "$tree") * 60))
-    [ $(($(date +%s) + need)) -le "$STOPAT" ] || { log "$tag passed over: twice ~$((need / 120)) min does not fit before the stop"; continue; }
+    need=$((TRIES * $(est "$point" "$tree") * 60))
+    [ $(($(date +%s) + need)) -le "$STOPAT" ] || { log "$tag passed over: $TRIES x ~$((need / 60 / TRIES)) min does not fit before the stop"; continue; }
     mkdir "$CL/$tag" 2> /dev/null || { log "$tag passed over: another socket claimed it first"; continue; }
     echo "${TASK_JOB:-?} $(hostname -s) $LANE $(date -u +%FT%TZ)" > "$CL/$tag/by"
     hand=$tag got=1; break
