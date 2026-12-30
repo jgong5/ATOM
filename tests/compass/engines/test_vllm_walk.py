@@ -543,11 +543,6 @@ def _post_norms(self, h):  # Exaone 4's
     return h + self.post_attention_layernorm(self.mlp(h))
 
 
-def _both_norms(self, h):  # Muse Glimmer's
-    h = h + self.post_attention_layernorm(self.self_attn(self.input_layernorm(h)))
-    return h + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(h)))
-
-
 @pytest.mark.parametrize("graph", GRAPHS)
 # ChatGLM's name for it, and none, as in a pipeline's earlier stage.
 @pytest.mark.parametrize("final", ["norm", "final_layernorm", None])
@@ -558,16 +553,12 @@ def _both_norms(self, h):  # Muse Glimmer's
         (_scaled_sums, [2, 2, 2, 2], [1, 0]),
         # The last addition's kernel runs the final norm.
         (_post_norms, [1, 1, 1, 1], [1]),
-        (_both_norms, [0] * 8, [0, 0]),
     ],
 )
 def test_a_fused_sum_moves_what_inductors_kernels_do(forward, sums, last, final, graph):
     tree = _qwen3_8b()
     for layer in tree.model.layers:
         layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
-        if forward is _both_norms:
-            layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
-            layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
     norm = tree.model._modules.pop("norm")
     if final:
         setattr(tree.model, final, norm)
@@ -579,6 +570,103 @@ def test_a_fused_sum_moves_what_inductors_kernels_do(forward, sums, last, final,
     assert [m.residual for m in norms if not m.eager] == sums
     adds = [m.eager for m in walked if m.name.endswith(".add")]
     assert adds == [graph not in CALLS] * 4
+
+
+def _both_norms(self, h):  # Muse Glimmer's
+    h = h + self.post_attention_layernorm(self.self_attn(self.input_layernorm(h)))
+    return h + self.post_mlp_layernorm(self.mlp(self.pre_mlp_layernorm(h)))
+
+
+def _both_handed(self, h, residual):  # Gemma 2's: the norm ahead of a block adds
+    if residual is None:
+        residual, h = h, self.input_layernorm(h)
+    else:
+        h, residual = self.input_layernorm(h, residual)
+    h = self.post_attention_layernorm(self.self_attn(h))
+    h, residual = self.pre_mlp_layernorm(h, residual)
+    return self.post_mlp_layernorm(self.mlp(h)), residual
+
+
+def _both_or_one(self, h, residual):  # openPangu's
+    h, residual = self.input_layernorm(h, residual)
+    h = self.self_attn(h)
+    if self.sandwich_norm:
+        h = self.post_attention_layernorm(h)
+        h, residual = self.pre_mlp_layernorm(h, residual)
+    else:
+        h, residual = self.post_attention_layernorm(h, residual)
+    h = self.mlp(h)
+    if self.sandwich_norm:
+        h = self.post_mlp_layernorm(h)
+    return h, residual
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize(
+    "forward, sums",
+    [
+        (_both_norms, [2, 2, 2, 1, 0]),
+        (_both_handed, [0, 2, 2, 2, 1]),
+        (_both_or_one, [0, 2, 2, 2, 1]),
+    ],
+)
+def test_a_blocks_output_norm_runs_in_the_kernel_of_the_next_norm(forward, sums, graph):
+    tree = _qwen3_8b()
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+        layer.pre_mlp_layernorm = _with(RMSNorm, HIDDEN)
+        layer.post_mlp_layernorm = _with(RMSNorm, HIDDEN)
+    if forward is not _both_norms:
+        ends = {"forward": lambda self, h, residual: self.norm(h, residual)}
+        tree.model.__class__ = type("Model", (nn.Module,), ends)
+    walked = walk.walk(tree, *GRAPHS[graph])
+    norms = [m for m in walked if m.kind == "norm" and "self_attn" not in m.name]
+    # An eager step drops no `eager` row.
+    norms = [m for m in norms if graph == "eager" or not m.eager]
+    if graph in ("eager", *CALLS):
+        assert len(norms) == 9
+        return
+    ahead = "input_layernorm", "pre_mlp_layernorm"
+    want = [f"model.layers.{i}.{n}" for i in (0, 1) for n in ahead]
+    assert [m.name for m in norms] == [*want, "model.norm"]
+    assert [m.residual for m in norms] == sums
+
+
+def _embed(self, ids):
+    return self.embed_norm(self.embed_tokens(ids))
+
+
+def _normed(self, ids):  # Muse Glimmer's model: norms the embedding too
+    h = self.embed(ids)
+    for layer in self.layers:
+        h = layer(h)
+    return self.norm(h)
+
+
+@pytest.mark.parametrize("graph", GRAPHS)
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("forward", [_scaled_sums, _post_norms])
+def test_an_embeddings_norm_runs_in_the_first_layers_first_norm(forward, ranks, graph):
+    tree = _qwen3_8b()
+    own = {"forward": _normed, "embed": _embed}
+    tree.model.__class__ = type("Model", (nn.Module,), own)
+    tree.model.embed_tokens.tp_size = ranks
+    for layer in tree.model.layers:
+        layer.__class__ = type("Layer", (nn.Module,), {"forward": forward})
+    bare = {m.name: m for m in walk.walk(tree, *GRAPHS[graph])}
+    norm = tree.model._modules.pop("norm")
+    tree.model.embed_norm, tree.model.norm = _with(RMSNorm, HIDDEN), norm
+    walked = {m.name: m for m in walk.walk(tree, *GRAPHS[graph])}
+    fused = forward is _scaled_sums and graph not in CALLS
+    assert walked.pop("model.embed_norm").eager == fused
+    # The last addition's kernel runs the final norm where a layer norms what it adds.
+    last = forward is _post_norms and graph in ("cut", "whole")
+    assert walked["model.norm"].eager == last
+    if fused and graph != "eager" and ranks > 1:
+        # The normed embedding leaves the kernel, for the sum behind the attention.
+        first = bare["model.layers.0.input_layernorm"]
+        bare[first.name] = dataclasses.replace(first, residual=first.residual + 1)
+    assert walked == bare
 
 
 def _handed(self, h, residual):  # Domyn Edge's, whose names are its own
