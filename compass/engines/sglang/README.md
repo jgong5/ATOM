@@ -160,7 +160,7 @@ A plain attention's KV write is a launch too, but a Qwen3 decode with a plain Ro
 and a plain RoPE's prefill norms and rotates in one, or in three under `--no-enable-fused-qk-norm-rope` or `--enable-deterministic-inference`.
 Under `--rl-on-policy-target` each operator of a model's RMS norms, SiLU-and-multiply activation and
 plain or M-RoPE rotary embedding is a launch. A Qwen3 then fuses none of the above, keeps its embedding and
-what its norms write in fp32 and, if tied, casts its head's weight in a launch. Gemma's own norm stays one kernel,
+what its norms write in fp32 and, if tied, casts its head's weight in a launch, unless its logits are fp32. Gemma's own norm stays one kernel,
 as do those aiter runs for DeepSeek: its two latents', and one that also quantizes, for blocks under `weight_scale`.
 Linears in other blocks quantize their own input. A compiled decode runs a norm or an activation in one launch,
 and a rotary embedding in two, one where K is as wide as Q, or a Qwen3's in four. The walk reads the option

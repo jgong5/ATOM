@@ -164,7 +164,8 @@ def _native(m, tree, native, adds, fp32, aiter) -> Module:
         return m
     wide = f"{m.name}.weight" in fp32
     if m.kind in ("act", "lm_head"):
-        return dataclasses.replace(m, kernels=2 if m.kind == "act" else 1 + wide)
+        kernels = 2 if m.kind == "act" else 1 + (wide and m.out == ACT)
+        return dataclasses.replace(m, kernels=kernels)
     own = tree.get_submodule(m.name)
     if own in aiter:
         return m
@@ -185,8 +186,7 @@ def compiled(modules, rows) -> list[Module]:
     it generates at 1 to 5, 7, 8, 32 and 64 rows). An fp8 KV write keeps one cast.
     It fuses a native norm into one, and an activation (at 1 and 8 rows), and a rotation
     into `ROTATIONS`, a plain one into one where K is as wide as Q (at 1, 2, 3, 8 and 32
-    rows). A tied head's cast of its weight stays one, but not that of its input, which
-    `--enable-fp32-lm-head` has it cast instead."""
+    rows). A tied head's cast of its weight stays one."""
     even = {m.layer: m.dims[0] == m.dims[1] for m in modules if m.kind == "attention"}
 
     def fused(m):
@@ -196,8 +196,7 @@ def compiled(modules, rows) -> list[Module]:
             m = dataclasses.replace(m, quantized=(0,) * len(m.quantized))
         rotary = m.kind == "rotary"
         most = ROTATIONS.get(m.kernels, 2 + (rows > 2)) if rotary else 1
-        most += m.kind == "lm_head" and m.out == ACT
-        most -= m.kernels == 5 and even.get(m.layer, False)
+        most += (m.kind == "lm_head") - (m.kernels == 5 and even.get(m.layer, False))
         m = dataclasses.replace(m, fmt=ACT if rotary else m.fmt)
         return dataclasses.replace(m, kernels=min(m.kernels, most), launches=past)
 

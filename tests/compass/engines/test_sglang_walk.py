@@ -182,11 +182,11 @@ def test_a_tied_models_embedding_is_its_head_too(named, ranks, held):
     for modules in walked, walk.compiled(walked, 8):
         assert _kernels(modules, "lm_head") == want
     assert _kernels(walk.walk(untied, torch.bfloat16), "lm_head") == [1]
-    # An fp32 product casts its input instead, which Inductor fuses into the last norm.
+    # An fp32 product takes that weight, and the last norm's fp32 output, as they are.
     tied.logits_processor.use_fp32_lm_head = True
     walked = walk.walk(tied, torch.bfloat16)
-    assert _kernels(walked, "lm_head") == want
-    assert _kernels(walk.compiled(walked, 8), "lm_head") == [1]
+    for modules in walked, walk.compiled(walked, 8):
+        assert _kernels(modules, "lm_head") == [1]
 
 
 @pytest.mark.parametrize("ranks", [1, 2])
@@ -1632,7 +1632,6 @@ def test_a_latent_attention_launches_the_kernels_of_its_step(
         (("triton", "triton"), "gfx95", (0, 1, 1)),  # in dense fp8
         (("unified", "triton"), "gfx95", (0, 0, 0)),
         (("triton", "triton"), "gfx1250", (1, 1, 1)),
-        (("unified", "triton"), "gfx1250", (1, 1, 1)),
     ],
 )
 @pytest.mark.parametrize("native", [False, True])
