@@ -329,7 +329,7 @@ def test_a_step_mono_does_not_serve_prices_its_modules_alone():
         _seconds(served, _decode(1))
 
 
-HEAD = {"state", "streams", "head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
+HEAD = {"streams", "head", "markov", "mtp.2.norm", "mtp.2.confidence_head.proj"}
 
 
 def _drafts(name: str) -> list:
@@ -355,7 +355,9 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
     seams, stages = collections.Counter(), collections.defaultdict(set)
     for m in _drafts(name):
         part, kernel = m.name.removeprefix("drafter."), head
-        if part not in HEAD:
+        if part == "state":  # a launch of its own, from the peers' shards
+            kernel = "hc_mix" if k1 and name[:2] != "dp" else None
+        elif part not in HEAD:
             _, stage, part = f"{part}.".split(".", 2)
             part = f"seam {seams[stage]}" if m.kind == "mhc" else part.rstrip(".")
             seams[stage] += m.kind == "mhc"
@@ -365,8 +367,6 @@ def test_atoms_draft_plan_places_a_drafts_modules(name, requests, k1, k2, head):
             stages[stage].add(part)
         elif part == "streams" and name in ("sampled", "fp4 sampled", "unfused"):
             kernel = "mono_layer.mtp.2"  # which hands its columns to their gather
-        elif part == "state":  # a launch of its own, from the peers' shards
-            kernel = k1 and name[:2] != "dp" and "hc_mix" or None
         assert _at(m, requests * m.draft) == kernel, m.name
     assert len(stages) == 3 and all(p <= K1 | K2 for p in stages.values())
 
